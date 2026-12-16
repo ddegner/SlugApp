@@ -33,6 +33,7 @@ struct ReviewPreferences: Codable, Equatable {
     }
 
     var inspectorLayout: InspectorLayout?
+    var extendedMetadataWindows: Set<ReviewWindow>?
     var metadataPasteFields: Set<InspectorField>?
     private var metadataWritePreference: String?
 

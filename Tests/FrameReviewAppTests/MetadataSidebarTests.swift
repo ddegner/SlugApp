@@ -7,6 +7,24 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct MetadataSidebarTests {
+    @Test func extendedDisclosureRemembersEachWindowAcrossReopens() {
+        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReview-Disclosure-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let defaults = testDefaults(for: root)
+        let first = testWorkspace(supportDirectory: root.appending(path: "First"), defaults: defaults)
+        #expect(first.extendedMetadataWindows.isEmpty)
+        first.rememberMetadataPasteFields([.iptc(.city)])
+        first.setExtendedMetadataExpanded(true, in: .contactSheet)
+        first.reviewWindowDidClose(.contactSheet)
+        let second = testWorkspace(supportDirectory: root.appending(path: "Second"), defaults: defaults)
+        #expect(second.extendedMetadataWindows == [.contactSheet])
+        second.setExtendedMetadataExpanded(true, in: .preview)
+        second.setExtendedMetadataExpanded(false, in: .contactSheet)
+        let third = testWorkspace(supportDirectory: root.appending(path: "Third"), defaults: defaults)
+        #expect(third.extendedMetadataWindows == [.preview])
+        #expect(third.preferences.metadataPasteFields == [.iptc(.city)])
+    }
+
     @Test func extendedFieldsMigrateWithoutChangingExistingConfiguration() throws {
         var original = InspectorLayout()
         original.setShown(true, field: .metadata(.creator), section: .metadata)
@@ -37,8 +55,8 @@ struct MetadataSidebarTests {
         #expect(restored.extendedMetadataFields.contains(.iptc(.city)))
     }
 
-    @Test(arguments: [false, true])
-    func expandedFieldsEditAndSaveAndResizingPreservesTheResponder(batch: Bool) async throws {
+    @Test(arguments: [false, true], [false, true])
+    func expandedFieldsEditAndSaveAndResizingPreservesTheResponder(batch: Bool, paste: Bool) async throws {
         _ = NSApplication.shared
         let root = FileManager.default.temporaryDirectory.appending(path: "FrameReview-MetadataSidebar-\(UUID())")
         let photos = root.appending(path: "Photos", directoryHint: .isDirectory)
@@ -46,8 +64,12 @@ struct MetadataSidebarTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let store = XMPStore()
         let names = batch ? ["First", "Second"] : ["First"]
+        let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 8, pixelsHigh: 8,
+                                                  bitsPerSample: 8, samplesPerPixel: 3, hasAlpha: false, isPlanar: false,
+                                                  colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        let jpeg = try #require(bitmap.representation(using: .jpeg, properties: [:]))
         for name in names {
-            try Data([1]).write(to: photos.appending(path: name + ".JPG"))
+            try jpeg.write(to: photos.appending(path: name + ".JPG"))
             let sidecar = photos.appending(path: name + ".xmp")
             let empty = try await store.read(sidecar)
             _ = try await store.apply(XMPPatch(caption: .set("Caption value"), headline: .set("Headline value"),
@@ -68,11 +90,22 @@ struct MetadataSidebarTests {
         defer { workspace.close(tab) }
         await tab.scanTask?.value
         await workspace.focusedMetadataTask?.value
+        if paste {
+            try await #require(workspace.copyEditorialMetadata(from: tab.captures.first)).value
+            try #require(workspace.editorialClipboard?.snapshot.values.iptc[.city] == .text("Osaka"))
+            workspace.rememberMetadataPasteFields([.iptc(.city)])
+        }
         if batch {
             tab.selection = Set(tab.captures.map(\.id))
             workspace.refreshSelectionMetadata()
             await workspace.selectionMetadataLoadTask?.value
             try #require(workspace.selectionMetadataSession?.canEdit == true)
+        }
+        if paste {
+            workspace.pasteEditorialMetadata()
+            let capture = try #require(tab.captures.first)
+            let draft = try #require(workspace.selectionMetadataSession?.draft ?? workspace.editorialPastes[capture.id]?.draft)
+            try #require(draft.isPaste && draft.checked == [.iptc(.city)])
         }
         let host = NSHostingView(rootView: MetadataInspector(workspace: workspace, tab: tab, surfaceMode: .grid))
         let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 320, height: 900),
@@ -86,6 +119,8 @@ struct MetadataSidebarTests {
         let caption = try #require(editor("Caption value", in: host))
         let headline = try #require(editor("Headline value", in: host))
         #expect(editor("Osaka", in: host) == nil)
+        #expect(editor("Accessible description", in: host) == nil)
+        #expect(editor("Creator value", in: host) == nil)
         try #require(window.makeFirstResponder(caption))
         let responder = window.firstResponder
         window.setContentSize(NSSize(width: 760, height: 900))
@@ -125,6 +160,10 @@ struct MetadataSidebarTests {
         #expect(coordinator.actualTarget(in: window) == .metadata(.iptc(IPTCEditTarget(field: .altText))))
         #expect(coordinator.advanceField(backwards: false, in: window))
         #expect(coordinator.actualTarget(in: window) == .metadata(.iptc(IPTCEditTarget(field: .city))))
+        if let draft = workspace.selectionMetadataSession?.draft ?? workspace.editorialPastes.values.first?.draft {
+            #expect(draft.checked == (paste ? [.iptc(.city)] : []))
+            #expect(draft.edits.isEmpty && draft.keywordInput == nil)
+        }
         let cityEditor = try #require((city as? NSTextField)?.currentEditor() as? NSTextView)
         cityEditor.setSelectedRange(NSRange(location: 0, length: cityEditor.string.utf16.count))
         cityEditor.insertText("Kyoto", replacementRange: cityEditor.selectedRange())
@@ -137,7 +176,11 @@ struct MetadataSidebarTests {
             }
         } else {
             let capture = try #require(tab.focused)
-            #expect(workspace.inspectorDraft(for: capture)?.value.iptc[.city] == .text("Kyoto"))
+            if paste {
+                #expect(workspace.editorialPastes[capture.id]?.draft.value(for: .iptc(.city)) == .shared(.text("Kyoto")))
+            } else {
+                #expect(workspace.inspectorDraft(for: capture)?.value.iptc[.city] == .text("Kyoto"))
+            }
             workspace.saveMetadata(capture)
             await workspace.focusedMetadataWrites[capture.id]?.value
         }
@@ -145,6 +188,13 @@ struct MetadataSidebarTests {
             let saved = try await store.read(photos.appending(path: name + ".xmp"))
             #expect(saved.metadata.iptc[.city] == .text("Kyoto"))
             #expect(saved.metadata.caption == "Caption value")
+        }
+        if paste {
+            await workspace.selectionMetadataLoadTask?.value
+            await settle(host)
+            #expect(editor("Kyoto", in: host) != nil)
+            #expect(workspace.preferences.metadataPasteFields == [.iptc(.city)])
+            return
         }
         workspace.setExtendedMetadataExpanded(false, in: .contactSheet)
         await settle(host)

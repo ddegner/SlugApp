@@ -385,6 +385,21 @@ final class ReviewInteractionUITests: XCTestCase {
         try await fixture.wait { title("Credit").exists && title("Copyright").exists }
         move("Copyright", before: "Credit")
         try await fixture.wait { title("Copyright").frame.minY < title("Credit").frame.minY }
+        fixture.app.typeKey("c", modifierFlags: [.command, .shift])
+        fixture.app.menuBars.menuBarItems["Metadata"].click()
+        try await fixture.wait { fixture.app.menuItems["Paste Metadata"].isEnabled }
+        fixture.app.typeKey(.escape, modifierFlags: [])
+        fixture.app.typeKey("v", modifierFlags: [.command, .shift])
+        try await fixture.wait { preview.buttons["Discard"].exists && title("Credit").exists }
+        XCTAssertTrue(preview.buttons["Choose fields for Metadata"].exists)
+        XCTAssertLessThan(title("Headline").frame.minX, title("Caption").frame.minX)
+        XCTAssertLessThan(title("Copyright").frame.minY, title("Credit").frame.minY)
+        XCTAssertFalse(title("XMP Label").exists)
+        move("Caption", before: "Headline")
+        try await fixture.wait { title("Caption").frame.minX < title("Headline").frame.minX }
+        preview.buttons["Discard"].click()
+        try await fixture.wait { caption.exists && title("Credit").exists }
+        XCTAssertLessThan(title("Caption").frame.minX, title("Headline").frame.minX)
         toggleSection("Extended Metadata")
         try await fixture.wait { !preview.textFields["Credit"].exists }
         toggleSection("Photo Info")
@@ -572,6 +587,7 @@ final class ReviewInteractionUITests: XCTestCase {
         try await fixture.wait { review.buttons["Check All"].exists }
         review.buttons["Check All"].click()
         try await fixture.wait { review.buttons["Uncheck All"].exists && review.staticTexts["Will clear"].firstMatch.exists }
+        XCTAssertFalse(review.checkBoxes["include-metadata-Credit"].exists)
         review.buttons["Uncheck All"].click()
         try await fixture.wait { !review.buttons["Apply"].isEnabled }
         let edited = review.textViews["selection-caption"]

@@ -17,7 +17,7 @@ enum ReviewLatencyProfile {
 }
 #endif
 
-enum ReviewWindow: String {
+enum ReviewWindow: String, Codable {
     case contactSheet = "review"
     case preview = "preview"
 }
@@ -127,7 +127,7 @@ final class Workspace {
     private(set) var editorialDiscardRequest: EditorialDiscardRequest?
     var externalEditorPicker: ExternalEditorPickerRequest?
     var captionFocusRequest: (window: ReviewWindow, token: UUID)?
-    private(set) var extendedMetadataWindows: Set<ReviewWindow> = []
+    var extendedMetadataWindows: Set<ReviewWindow> { preferences.extendedMetadataWindows ?? [] }
     var editorialCopyRequest: UUID?
     @ObservationIgnored var editorialCopyTask: Task<Void, Never>?
     var metadataErrors: [String: String] { marksStore.errorSnapshot }
@@ -1537,12 +1537,15 @@ final class Workspace {
     }
 
     func setExtendedMetadataExpanded(_ expanded: Bool, in window: ReviewWindow) {
-        if expanded { extendedMetadataWindows.insert(window) }
-        else { extendedMetadataWindows.remove(window) }
+        var windows = extendedMetadataWindows
+        guard windows.contains(window) != expanded else { return }
+        if expanded { windows.insert(window) }
+        else { windows.remove(window) }
+        preferences.extendedMetadataWindows = windows
+        savePreferences()
     }
 
     func reviewWindowDidClose(_ role: ReviewWindow) {
-        extendedMetadataWindows.remove(role)
         if photoTrashRequest?.window == role { photoTrashRequest = nil }
         if folderActionPrompt?.window == role { folderActionPrompt = nil }
         switch role {

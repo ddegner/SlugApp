@@ -6,15 +6,13 @@ import Observation
 @MainActor @Observable
 final class EditorialMetadataDraft {
     let clipboard: EditorialClipboard?
-    let initialFields: Set<InspectorField>
     private(set) var checked: Set<InspectorField>
     private(set) var edits: [InspectorField: SelectionMetadataFieldEdit] = [:]
     private(set) var keywordInput: String?
 
     init(clipboard: EditorialClipboard? = nil, fields: Set<InspectorField> = []) {
         self.clipboard = clipboard
-        initialFields = clipboard == nil ? [] : fields.intersection(InspectorField.editorialFields)
-        checked = initialFields
+        checked = clipboard == nil ? [] : fields.intersection(InspectorField.editorialFields)
     }
 
     var isPaste: Bool { clipboard != nil }

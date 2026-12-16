@@ -68,7 +68,6 @@ struct MetadataInspector: View {
     let tab: ReviewTab
     var surfaceMode: ReviewMode? = nil
     var coalescesBackgroundPresentation = false
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.reviewPaneIsVisible) private var isPaneVisible
     @State private var presentation = ContactSheetInspectorPresentation()
     @FocusState private var focusedField: FieldFocus?
@@ -238,7 +237,7 @@ struct MetadataInspector: View {
             }
         }
         .sheet(item: $configuredSection) { section in
-            InspectorFieldChooser(section: section, layout: layoutBinding, editorialOnly: editingSelection)
+            InspectorFieldChooser(section: section, layout: layoutBinding, editorialOnly: editor != nil)
                 .modifier(ReviewWindowSurface())
         }
         .environment(\.reviewFocusCoordinator, workspace.focusCoordinator(for: reviewWindow))
@@ -259,7 +258,7 @@ struct MetadataInspector: View {
             workspace: workspace, session: session, draft: draft, layout: layout,
             extendedMetadataExpanded: extendedMetadataExpanded,
             fieldFocus: $focusedGroupField, iptcFocus: $focusedGroupIPTC,
-            canEdit: canEdit, isSaving: session?.isSaving ?? snapshot.pending,
+            canEdit: canEdit, canReorder: permitsFieldReordering, isSaving: session?.isSaving ?? snapshot.pending,
             apply: {
                 if let session { workspace.saveSelectionMetadata(in: session.scope) }
                 else if let capture = snapshot.capture { saveCurrentMetadata(capture) }
@@ -653,25 +652,8 @@ struct MetadataInspector: View {
     private func metadataFields(
         _ capture: PhotoCapture, camera: CaptureInfo, editable: Bool, readOnlyValue: XMPMetadata?
     ) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            metadataGrid(capture, fields: layout.metadataFields, collection: .metadata,
-                         camera: camera, editable: editable, readOnlyValue: readOnlyValue)
-            InspectorExtendedMetadata(isExpanded: extendedMetadataExpanded) {
-                metadataGrid(capture, fields: layout.extendedMetadataFields, collection: .extendedMetadata,
-                             camera: camera, editable: editable, readOnlyValue: readOnlyValue)
-            }
-        }
-        .padding(.horizontal, Self.chromeInset)
-        .font(SidebarTypography.item)
-        .environment(\.reviewMetadataFieldOrder, visibleMetadataFields)
-    }
-
-    private func metadataGrid(
-        _ capture: PhotoCapture, fields: [InspectorField], collection: InspectorFieldCollection,
-        camera: CaptureInfo, editable: Bool, readOnlyValue: XMPMetadata?
-    ) -> some View {
-        InspectorFieldGrid(fields: fields, isEnabled: permitsFieldReordering,
-                           move: { moveFields($0, before: $1, in: collection) }) { field, title in
+        InspectorMetadataFields(layout: layout, isExtendedExpanded: extendedMetadataExpanded,
+                                canReorder: permitsFieldReordering, move: moveFields) { field, title in
             VStack(alignment: .leading, spacing: 3) {
                 title
                 if case .capture = field {
@@ -690,43 +672,29 @@ struct MetadataInspector: View {
                 }
             }
         }
+        .padding(.horizontal, Self.chromeInset)
     }
 
     @ViewBuilder
     private func metadataEditor(_ field: InspectorField, in capture: PhotoCapture) -> some View {
         switch field {
-        case .metadata(.caption):
-            caption(in: capture)
         case .metadata(.keywords):
-            keywords(in: capture)
+            textField(.keywords, in: capture, binding: keywordBinding(in: capture))
         case .metadata(let metadataField):
             if let path = metadataField.textPath {
                 textField(metadataField, in: capture, binding: edit(capture, .metadata(metadataField), path))
             }
         case .iptc(let iptc):
-            IPTCFieldsEditor(value: {
+            InspectorIPTCInput(field: iptc, focus: $focusedIPTC, captureID: capture.id, value: {
                 _ = workspace.draftStore.session(for: capture.id).field(for: .iptc($0)).value
                 return displayedDraft(for: capture)?.value.iptc[$0]
             }, edit: { field, value in
                 guard deferredSnapshot == nil else { return }
                 workspace.updateInspectorMetadata(capture, in: tab, surfaceMode: surfaceMode) { $0.iptc[field] = value }
-            }, focus: $focusedIPTC, captureID: capture.id, visibleField: iptc,
-                             showsFieldTitle: false, reservesInputSpace: true, labelFont: SidebarTypography.item)
-            .disclosureGroupStyle(InspectorDisclosureStyle(labelInset: 0, skipsHeaderFocus: true))
+            })
         case .capture:
             EmptyView()
         }
-    }
-
-    private func caption(in capture: PhotoCapture) -> some View {
-        let caption = edit(capture, .metadata(.caption), \.caption)
-        let focus = fieldFocus(.metadata(.caption), in: capture)
-        return InspectorLongText("Caption", text: caption, isFocused: focusedField == focus)
-            .focused($focusedField, equals: focus)
-            .reviewMetadataFocus(.metadata(.caption), scope: capture.id, isFocused: focusedField == focus) {
-                focusedIPTC = nil
-                focusedField = focus
-            }
     }
 
     @ViewBuilder
@@ -758,9 +726,9 @@ struct MetadataInspector: View {
         }
     }
 
-    private func keywords(in capture: PhotoCapture) -> some View {
+    private func keywordBinding(in capture: PhotoCapture) -> Binding<String> {
         let field = fieldFocus(.metadata(.keywords), in: capture)
-        let binding = Binding(
+        return Binding(
             get: {
                 _ = workspace.draftStore.session(for: capture.id).field(for: .metadata(.keywords)).value
                 guard let draft = displayedDraft(for: capture) else { return "" }
@@ -778,8 +746,6 @@ struct MetadataInspector: View {
                 }
             }
         )
-        return textField(.keywords, in: capture, binding: binding, prompt: Text("Separate keywords with commas"))
-            .help("Separate keywords with commas. Put a keyword in double quotes to include a comma.")
     }
 
     private func edit(_ capture: PhotoCapture, _ field: ReviewFieldIdentity,
@@ -802,32 +768,15 @@ struct MetadataInspector: View {
     }
 
     private func textField(
-        _ field: InspectorMetadataField, in capture: PhotoCapture, binding: Binding<String>, prompt: Text = Text("")
+        _ field: InspectorMetadataField, in capture: PhotoCapture, binding: Binding<String>
     ) -> some View {
-        let wraps = field == .headline || field == .copyright || field == .keywords
         let focus = fieldFocus(.metadata(field), in: capture)
-        return Group {
-            if field == .headline {
-                InspectorLongText(field.title, text: binding, isFocused: focusedField == focus)
-                    .focused($focusedField, equals: focus)
-            } else {
-                TextField(field.title, text: binding, prompt: prompt, axis: wraps ? .vertical : .horizontal)
-                    .foregroundStyle(ReviewTheme.text(in: colorScheme, selected: focusedField == focus))
-                    .lineLimit(wraps ? 2 : 1, reservesSpace: true)
-                    .labelsHidden()
-                    .textFieldStyle(.roundedBorder)
-                    .focusEffectDisabled()
-                    .reviewInputOutline()
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .metadataProofreading(field == .keywords ? .spelling : nil, text: binding.wrappedValue)
-                    .accessibilityLabel(field.title)
-                    .focused($focusedField, equals: focus)
+        return InspectorMetadataInput(field: field, text: binding, isFocused: focusedField == focus)
+            .focused($focusedField, equals: focus)
+            .reviewMetadataFocus(.metadata(field), scope: capture.id, isFocused: focusedField == focus) {
+                focusedIPTC = nil
+                focusedField = focus
             }
-        }
-        .reviewMetadataFocus(.metadata(field), scope: capture.id, isFocused: focusedField == focus) {
-            focusedIPTC = nil
-            focusedField = focus
-        }
     }
 
     private func fieldFocus(_ field: ReviewFieldIdentity, in capture: PhotoCapture) -> FieldFocus {

@@ -12,6 +12,7 @@ struct EditorialMetadataInspector<Status: View>: View {
     let fieldFocus: FocusState<InspectorField?>.Binding
     let iptcFocus: FocusState<IPTCEditTarget?>.Binding
     let canEdit: Bool
+    let canReorder: Bool
     let isSaving: Bool
     let apply: () -> Void
     let discard: () -> Void
@@ -19,32 +20,24 @@ struct EditorialMetadataInspector<Status: View>: View {
     let move: ([InspectorField], InspectorField?, InspectorFieldCollection) -> Void
     @ViewBuilder let status: () -> Status
     @Environment(\.reviewPaneIsVisible) private var isPaneVisible
-    @State private var showExtendedPaste = false
     @State private var replacing: Set<InspectorField> = []
 
     var body: some View {
-        // Promote copied and remembered fields without moving rows while editing.
-        let extended = layout.extendedMetadataFields.filter(\.isEditorialSnapshotField)
-        let main = layout.metadataFields.filter(\.isEditorialSnapshotField) + extended.filter(isInitiallyRelevant)
-        let remaining = extended.filter { !isInitiallyRelevant($0) }
-        let expanded = draft.isPaste ? $showExtendedPaste : $extendedMetadataExpanded
         let available = draft.availableFields
         VStack(spacing: 0) {
             header(available)
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     status()
-                    fields(main, collection: .metadata, available: available)
-                    if !remaining.isEmpty {
-                        InspectorExtendedMetadata(isExpanded: expanded) {
-                            fields(remaining, collection: .extendedMetadata, available: available)
-                        }
+                    InspectorMetadataFields(layout: layout, isExtendedExpanded: $extendedMetadataExpanded,
+                                            editorialOnly: true, checkedFields: draft.checked,
+                                            canReorder: canReorder, move: move) { field, title in
+                        row(field, title: title, available: available.contains(field))
                     }
                 }
                 .padding(.horizontal, 8)
                 .padding(.bottom, 8)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .environment(\.reviewMetadataFieldOrder, expanded.wrappedValue ? main + remaining : main)
             }
             Divider()
             footer
@@ -55,19 +48,13 @@ struct EditorialMetadataInspector<Status: View>: View {
         .onChange(of: ObjectIdentifier(draft)) { replacing.removeAll() }
     }
 
-    private func isInitiallyRelevant(_ field: InspectorField) -> Bool {
-        guard let clipboard = draft.clipboard else { return false }
-        return draft.initialFields.contains(field) || field.selectionValue(in: clipboard.snapshot.values) != nil
-    }
-
     private func header(_ available: Set<InspectorField>) -> some View {
         let allChecked = !available.isEmpty && draft.checked == available
-        return HStack {
+        return HStack(spacing: 4) {
             Text("Metadata").font(SidebarTypography.sectionHeading)
             Spacer()
             Button(allChecked ? "Uncheck All" : "Check All") {
                 draft.setAll(!allChecked)
-                if !allChecked && draft.isPaste { showExtendedPaste = true }
             }
             .font(.caption)
             .buttonStyle(.borderless)
@@ -75,52 +62,40 @@ struct EditorialMetadataInspector<Status: View>: View {
             .disabled(!canEdit || available.isEmpty)
             .help(draft.isPaste ? "Toggle all copied fields, including empty fields in Extended Metadata"
                                 : "Toggle the fields you edited for this selection")
-            if !draft.isPaste {
-                Button("Choose metadata fields", systemImage: "pencil", action: configure)
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.borderless)
-                    .focusable(false)
-            }
+            InspectorEditButton(title: "Choose fields for Metadata", action: configure)
+                .focusable(false)
         }
-        .padding(8)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 2)
     }
 
-    private func fields(_ fields: [InspectorField], collection: InspectorFieldCollection,
-                        available: Set<InspectorField>) -> some View {
-        let canReorder = !draft.isPaste && !workspace.hasReviewModal && !workspace.isQuitting
-        return InspectorFieldGrid(fields: fields, isEnabled: canReorder, move: { fields, target in
-            if canReorder { move(fields, target, collection) }
-        }) { field, title in
-            let checked = draft.checked.contains(field)
-            let dimmed = !checked && available.contains(field)
-            let value = value(for: field)
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 5) {
-                    Toggle(isOn: Binding(get: { draft.checked.contains(field) },
-                                         set: { draft.setChecked($0, for: field) })) {
-                        if draft.isPaste {
-                            Text(field.title).foregroundStyle(checked ? .primary : .secondary)
-                        }
-                    }
+    private func row(_ field: InspectorField, title: InspectorFieldTitle, available: Bool) -> some View {
+        let checked = draft.checked.contains(field)
+        let dimmed = !checked && available
+        let value = value(for: field)
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 5) {
+                Toggle(field.title, isOn: Binding(get: { draft.checked.contains(field) },
+                                                   set: { draft.setChecked($0, for: field) }))
+                    .labelsHidden()
                     .toggleStyle(.checkbox)
                     .controlSize(.small)
                     .accessibilityLabel(field.title)
                     .accessibilityIdentifier("include-metadata-\(field.title)")
-                    .disabled(!canEdit || !available.contains(field))
-                    if !draft.isPaste { title }
-                    if checked && value == .empty {
-                        Text("Will clear").font(.caption).foregroundStyle(.secondary)
-                    }
-                    if !draft.isPaste && canEdit { fieldMenu(field) }
+                    .disabled(!canEdit || !available)
+                title.foregroundStyle(dimmed ? .secondary : .primary)
+                if checked && value == .empty {
+                    Text("Will clear").font(.caption).foregroundStyle(.secondary)
                 }
-                editor(field, value: value)
-                    .disabled(!canEdit)
-                    .opacity(dimmed ? 0.55 : 1)
-                if field == .metadata(.creator), value != .empty, let creators = draft.clipboard?.snapshot.creators,
-                   creators.count > 1 {
-                    Text("With " + creators.dropFirst().joined(separator: ", "))
-                        .font(.caption).foregroundStyle(.secondary).opacity(checked ? 1 : 0.55)
-                }
+                if !draft.isPaste && canEdit { fieldMenu(field) }
+            }
+            editor(field, value: value)
+                .disabled(!canEdit)
+                .opacity(dimmed ? 0.55 : 1)
+            if field == .metadata(.creator), value != .empty, let creators = draft.clipboard?.snapshot.creators,
+               creators.count > 1 {
+                Text("With " + creators.dropFirst().joined(separator: ", "))
+                    .font(.caption).foregroundStyle(.secondary).opacity(checked ? 1 : 0.55)
             }
         }
     }
@@ -170,6 +145,12 @@ struct EditorialMetadataInspector<Status: View>: View {
     }
 
     private func set(_ field: InspectorField, _ value: IPTCValue?) {
+        // Text fields can commit their existing value on Tab. Only edits and
+        // explicit Clear actions (nil) should change which fields are checked.
+        if let value {
+            let proposed = field.normalizedSelectionValue(value).map(SelectionMetadataFieldState.shared) ?? .empty
+            guard proposed != self.value(for: field) else { return }
+        }
         if let session { workspace.editSelectionMetadata(field, value: value, in: session.scope) }
         else { draft.edit(field, value: value) }
     }
@@ -211,68 +192,39 @@ struct EditorialFieldEditor: View {
     let set: (InspectorField, IPTCValue?) -> Void
     let keywordInput: String?
     let editKeywords: (String) -> Void
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        let value = valueFor(field)
-        let mixed = value == .mixed
-        let textColor = ReviewTheme.text(in: colorScheme, selected: fieldFocus.wrappedValue == field)
+        let mixed = valueFor(field) == .mixed
         switch field {
-        case .metadata(.caption), .metadata(.headline):
-            InspectorLongText(field.title, text: textBinding(field),
-                              placeholder: mixed ? "Multiple values" : nil,
-                              isFocused: fieldFocus.wrappedValue == field)
-                .accessibilityValue(mixed ? "Multiple values" : text(value))
-                .accessibilityIdentifier(field == .metadata(.caption) ? "selection-caption" : "selection-headline")
+        case .metadata(let key):
+            let focused = fieldFocus.wrappedValue == field
+            InspectorMetadataInput(field: key, text: key == .keywords ? keywordBinding : textBinding(field),
+                                   isFocused: focused, isMixed: mixed)
+                .accessibilityIdentifier("selection-\(key.rawValue)")
                 .focused(fieldFocus, equals: field)
-                .reviewMetadataFocus(.metadata(metadataField(field)), isFocused: fieldFocus.wrappedValue == field) {
-                    iptcFocus.wrappedValue = nil
-                    fieldFocus.wrappedValue = field
-                }
-        case .metadata(.keywords):
-            let binding = Binding(get: {
-                if let keywordInput { return keywordInput }
-                if case .shared(.list(let values)) = valueFor(field) { return FlatKeywordInput.editorText(values) }
-                return ""
-            }, set: { editKeywords($0) })
-            TextField(field.title, text: binding, prompt: Text(mixed ? "Multiple values" : "Separate keywords with commas"))
-                .foregroundStyle(textColor)
-                .textFieldStyle(.roundedBorder)
-                .focusEffectDisabled()
-                .reviewInputOutline()
-                .focused(fieldFocus, equals: field)
-                .reviewMetadataFocus(.metadata(metadataField(field)), isFocused: fieldFocus.wrappedValue == field) {
-                    iptcFocus.wrappedValue = nil
-                    fieldFocus.wrappedValue = field
-                }
-        case .metadata:
-            TextField(field.title, text: textBinding(field),
-                      prompt: mixed ? Text("Multiple values") : nil)
-                .foregroundStyle(textColor)
-                .textFieldStyle(.roundedBorder)
-                .focusEffectDisabled()
-                .reviewInputOutline()
-                .focused(fieldFocus, equals: field)
-                .reviewMetadataFocus(.metadata(metadataField(field)), isFocused: fieldFocus.wrappedValue == field) {
+                .reviewMetadataFocus(.metadata(key), isFocused: focused) {
                     iptcFocus.wrappedValue = nil
                     fieldFocus.wrappedValue = field
                 }
         case .iptc(let iptc):
             if mixed { Text("Multiple values").font(.caption).foregroundStyle(.secondary) }
-            IPTCFieldsEditor(value: {
+            InspectorIPTCInput(field: iptc, focus: iptcFocus, value: {
                 if case .shared(let value) = valueFor(.iptc($0)) { return value }
                 return nil
-            }, edit: { field, value in set(.iptc(field), value) }, focus: iptcFocus,
-                             visibleField: iptc, showsFieldTitle: false, labelFont: SidebarTypography.item)
-                .disclosureGroupStyle(InspectorDisclosureStyle(labelInset: 0, skipsHeaderFocus: true))
+            }, edit: { field, value in set(.iptc(field), value) })
         case .capture:
             EmptyView()
         }
     }
 
-    private func metadataField(_ field: InspectorField) -> InspectorMetadataField {
-        guard case .metadata(let value) = field else { preconditionFailure("Only metadata controls register here") }
-        return value
+    private var keywordBinding: Binding<String> {
+        Binding(get: { keywordText }, set: { if $0 != keywordText { editKeywords($0) } })
+    }
+
+    private var keywordText: String {
+        if let keywordInput { return keywordInput }
+        if case .shared(.list(let values)) = valueFor(field) { return FlatKeywordInput.editorText(values) }
+        return ""
     }
 
     private func text(_ value: SelectionMetadataFieldState) -> String {

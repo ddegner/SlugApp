@@ -224,6 +224,55 @@ struct ReviewMarkRatingButtons: View {
     }
 }
 
+struct InspectorMetadataInput: View {
+    let field: InspectorMetadataField
+    @Binding var text: String
+    let isFocused: Bool
+    var isMixed = false
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        switch field {
+        case .caption, .headline:
+            InspectorLongText(field.title, text: $text, placeholder: isMixed ? "Multiple values" : nil, isFocused: isFocused)
+                .accessibilityValue(isMixed ? "Multiple values" : text)
+        case .keywords:
+            input.help("Separate keywords with commas. Put a keyword in double quotes to include a comma.")
+        default:
+            input
+        }
+    }
+
+    private var input: some View {
+        let wraps = field == .copyright || field == .keywords
+        let prompt = isMixed ? "Multiple values" : (field == .keywords ? "Separate keywords with commas" : "")
+        return TextField(field.title, text: $text, prompt: Text(prompt), axis: wraps ? .vertical : .horizontal)
+            .foregroundStyle(ReviewTheme.text(in: colorScheme, selected: isFocused))
+            .lineLimit(wraps ? 2 : 1, reservesSpace: true)
+            .labelsHidden()
+            .textFieldStyle(.roundedBorder)
+            .focusEffectDisabled()
+            .reviewInputOutline()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .metadataProofreading(field == .keywords ? .spelling : nil, text: text)
+            .accessibilityLabel(field.title)
+    }
+}
+
+struct InspectorIPTCInput: View {
+    let field: IPTCField
+    let focus: FocusState<IPTCEditTarget?>.Binding
+    var captureID: String?
+    let value: (IPTCField) -> IPTCValue?
+    let edit: (IPTCField, IPTCValue) -> Void
+
+    var body: some View {
+        IPTCFieldsEditor(value: value, edit: edit, focus: focus, captureID: captureID, visibleField: field,
+                         showsFieldTitle: false, reservesInputSpace: true, labelFont: SidebarTypography.item)
+            .disclosureGroupStyle(InspectorDisclosureStyle(labelInset: 0, skipsHeaderFocus: true))
+    }
+}
+
 struct InspectorLongText: View {
     let title: String
     @Binding var text: String
