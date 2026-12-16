@@ -120,7 +120,7 @@ extension Workspace {
         guard dialog == nil, !runningTransfer, !hasReviewModal, !exports.isWorking, captureOneCatalogStatus == nil else { return }
         let draft = IngestDraft()
         var options = manualIngestDefaults
-        draft.ingestLocationOverrides = IngestLocationOverrides.extract(from: &options.metadata)
+        draft.ingestLocationOverrides = TemplateLocations.extract(from: &options.metadata)
         draft.ingestOptions = options
         if let card { draft.cardSelection = .trigger(card) }
         restoreIngestDestinations(in: draft)
@@ -205,25 +205,6 @@ extension Workspace {
                 showJobOutcome(JobStatus(id: UUID(), workflow: .rename, phase: .failed,
                                          destination: capture.primary.url.path, message: error.localizedDescription))
             }
-        }
-    }
-
-    func chooseDestination(_ draft: IngestDraft, backup: Bool = false) {
-        guard canEditTransferDraft(draft) else { return }
-        let title = backup ? "Choose a destination on a second APFS volume" : "Choose an APFS destination folder"
-        pickFolder(title, transferDraft: draft) { [weak self, weak draft] url in
-            guard let self, let draft, canEditTransferDraft(draft) else { return }
-            let lease = access.authorize(url)
-            draft.invalidatePlan()
-            if backup {
-                draft.backup = lease
-                draft.ingestOptions.backupPath = lease.url.path
-            } else {
-                draft.primary = lease
-                draft.ingestOptions.primaryPath = lease.url.path
-            }
-            prepareIngestSources(draft)
-            refreshIngestGPSLocations(draft)
         }
     }
 
@@ -708,7 +689,7 @@ extension Workspace {
                     if !deliveredFirstPrimary, let folder = batch.firstVerifiedPrimaryDirectory {
                         deliveredFirstPrimary = true
                         self.recordJobLog(jobID: job.id, workflow: logWorkflow, step: "First files verified",
-                                          message: "Verified the first primary capture.", affectedPath: folder.path)
+                                          message: "Verified the first capture.", affectedPath: folder.path)
                         onFirstPrimary(folder)
                     }
                     if !batch.newlyVerifiedPrimaryDirectories.isEmpty {
@@ -758,7 +739,8 @@ extension Workspace {
                 }
                 onCompletion(latest, destinations)
                 let issue = latest.items.first { $0.error != nil }.flatMap { item in
-                    item.error.map { "\(item.role.rawValue.capitalized) · \(item.destination.lastPathComponent). \($0)" }
+                    let path = (item.destination.path as NSString).abbreviatingWithTildeInPath
+                    return item.error.map { "\(path) · \($0)" }
                 }
                 let failure = [issue ?? "Some files could not be verified.", latest.resultCounts, latest.freshStartMessage]
                     .compactMap { $0 }.joined(separator: " ")

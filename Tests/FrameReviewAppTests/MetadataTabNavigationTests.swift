@@ -8,7 +8,7 @@ import Testing
 @Suite(.serialized)
 struct MetadataTabNavigationTests {
     @Test(arguments: [false, true], [true, false])
-    func ingestStartsInTheDriveListAndTabsToNaming(drivesAppearAfterOpening: Bool, usesSlug: Bool) async throws {
+    func ingestTabsFromDrivesThroughDestinationsToNaming(drivesAppearAfterOpening: Bool, usesSlug: Bool) async throws {
         _ = NSApplication.shared
         let root = FileManager.default.temporaryDirectory.appending(path: "FrameReview-IngestSources-\(UUID())")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -19,6 +19,12 @@ struct MetadataTabNavigationTests {
         }
         let workspace = testWorkspace(supportDirectory: root.appending(path: "Support"))
         _ = workspace.access.authorize(root)
+        let outputs = try ["Working", "Archive"].map { name in
+            let url = root.appending(path: name, directoryHint: .isDirectory).standardizedFileURL
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            return IngestDestination(name: name, folder: .init(path: url.path, bookmark: nil))
+        }
+        if !drivesAppearAfterOpening { workspace.saved.ingestDestinations = outputs }
         let draft = IngestDraft()
         draft.ingestOptions = IngestOptions(slug: "Test Slug", filenamePattern: usesSlug ? "{slug}" : "{sequence}",
                                            sequenceStart: 37, sequenceDigits: 5)
@@ -63,12 +69,35 @@ struct MetadataTabNavigationTests {
         try await press(49, " ")
         #expect(draft.ingestSources.map(\.lease.url.path) == [drives[1].url.path])
 
+        #expect(monitor.handleTab(tab, in: window))
+        await layout()
+        if drivesAppearAfterOpening {
+            // An empty list remains a Tab stop and can gain rows without losing focus.
+            workspace.saved.ingestDestinations = outputs
+            await layout()
+        }
+        try await press(49, " ")
+        #expect(draft.primary?.url.path == outputs[0].id)
+        try await press(126, "\u{F700}", modifiers: [.numericPad, .function])
+        #expect(draft.ingestOptions.destinationPaths == [outputs[0].id])
+        try await press(49, " ")
+        #expect(draft.backup?.url.path == outputs[1].id)
+        try await press(125, "\u{F701}", modifiers: [.numericPad, .function])
+        try await press(49, " ")
+        #expect(draft.primary?.url.path == outputs[1].id)
+        #expect(draft.backup == nil)
+        #expect(draft.ingestSources.map(\.lease.url.path) == [drives[1].url.path])
+
         let name = usesSlug ? "Test Slug" : "00037"
         let namingField = try #require(descendants(host).compactMap { $0 as? NSTextField }.first { $0.stringValue == name })
         #expect(monitor.handleTab(tab, in: window))
         await layout()
         let focusedNaming = ownsFocus(namingField, in: window)
-        #expect(focusedNaming, "Focus after Tab is \(editorValue(window.firstResponder))")
+        #expect(focusedNaming, "Focus after the second Tab is \(editorValue(window.firstResponder))")
+        #expect(monitor.handleTab(try tabEvent(in: window, backwards: true), in: window))
+        await layout()
+        try await press(49, " ")
+        #expect(draft.ingestOptions.destinationPaths == outputs.map(\.id))
         #expect(monitor.handleTab(try tabEvent(in: window, backwards: true), in: window))
         await layout()
         try await press(49, " ")

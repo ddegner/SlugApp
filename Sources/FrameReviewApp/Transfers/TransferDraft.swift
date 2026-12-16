@@ -226,7 +226,30 @@ class TransferDraft: Identifiable {
 
 @Observable final class IngestDraft: TransferDraft {
     var ingestOptions = IngestOptions()
-    var ingestSources: [IngestSourceEntry] = []
+    var ingestSources: [IngestSourceEntry] = [] {
+        didSet { cachedIncoming = nil }
+    }
+    @ObservationIgnored private var cachedIncoming: (route: IngestHistoryRoute?, sources: [IngestSourceEntry], gps: IngestGPSAvailability)?
+
+    /// Reuse the filtered inventory and GPS status across keystrokes. Scans, history,
+    /// and metadata reads all publish through ingestSources and invalidate this together.
+    private var incoming: (route: IngestHistoryRoute?, sources: [IngestSourceEntry], gps: IngestGPSAvailability) {
+        let inventory = ingestSources
+        let route = ingestHistoryRoute
+        if let cachedIncoming, cachedIncoming.route == route { return cachedIncoming }
+        let sources = route == nil ? inventory : inventory.compactMap { $0.incoming(for: route) }
+        let gps: IngestGPSAvailability
+        if inventory.isEmpty { gps = .noSources }
+        else if sources.contains(where: { $0.gpsReports.values.contains { $0.coordinate != nil } }) { gps = .available }
+        else if checkingIngestHistory || sources.contains(where: { $0.scanning || $0.readingLocation }) { gps = .checking }
+        else if sources.contains(where: { $0.gpsReports.count < $0.captures.count }) { gps = .unchecked }
+        else { gps = .unavailable }
+        cachedIncoming = (route, sources, gps)
+        return (route, sources, gps)
+    }
+
+    var incomingIngestSources: [IngestSourceEntry] { incoming.sources }
+    var ingestGPSAvailability: IngestGPSAvailability { incoming.gps }
     var ingestFolderChoices: [FolderLease] = []
     var ingestMountedVolumes: [IngestMountedVolume] = []
     /// A listed card the app can't read yet. One grant of /Volumes covers every card.
@@ -237,8 +260,21 @@ class TransferDraft: Identifiable {
     var ingestStartFeedback: IngestStartFeedback?
     var ingestDestinationWarning: IngestStartFeedback?
     @ObservationIgnored var ingestDestinationCheck: Task<Void, Never>?
-    var ingestGPSOverride: Bool?
-    var ingestLocationOverrides = IngestLocationOverrides()
+    var ingestLocationOverrides = TemplateLocations()
+    @ObservationIgnored private var cachedRules: (assignment: CaptionTemplate, defaults: CaptionTemplate,
+                                                  locations: TemplateLocations, rules: IngestMetadataRules)?
+
+    /// The form, sample, and transfer all read one preparation for the current metadata.
+    func metadataRules(defaults: CaptionTemplate) -> IngestMetadataRules {
+        let assignment = ingestOptions.metadata
+        let locations = ingestLocationOverrides
+        if let cachedRules, cachedRules.assignment == assignment, cachedRules.defaults == defaults,
+           cachedRules.locations == locations { return cachedRules.rules }
+        let rules = IngestMetadataRules(assignment: assignment, defaults: defaults, locations: locations)
+        cachedRules = (assignment, defaults, locations, rules)
+        return rules
+    }
+
     var ingestLocationExamples = IngestLocationExamples()
     /// A path is only valid until unmount. Never transfer a suggestion or a pending choice to its replacement.
     enum CardSelection: Equatable {
@@ -249,8 +285,7 @@ class TransferDraft: Identifiable {
     /// Changes when a template load or undo replaces the metadata fields, so they redraw.
     var ingestTemplateRevision = 0
     var reverseGeocodesGPS: Bool {
-        get { ingestGPSOverride ?? (ingestGPSAvailability == .available || !ingestLocationOverrides.requestedGPS.isEmpty) }
-        set { ingestGPSOverride = newValue }
+        ingestGPSAvailability == .available || !ingestLocationOverrides.requestedGPS.isEmpty
     }
     var ingestGPSResult: IngestPlaceResults?
     @ObservationIgnored var ingestGPSLookup: Task<Void, Never>?
@@ -280,8 +315,12 @@ class TransferDraft: Identifiable {
     }
 
     override func invalidatePlan() {
-        super.invalidatePlan()
         cancelIngestDestinationCheck()
+        invalidateMetadataPlan()
+    }
+
+    func invalidateMetadataPlan() {
+        super.invalidatePlan()
         review = nil
         ingestSample = nil
         ingestNotice = nil

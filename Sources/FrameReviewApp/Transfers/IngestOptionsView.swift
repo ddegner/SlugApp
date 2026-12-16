@@ -11,7 +11,7 @@ struct IngestSourceRow: Identifiable {
 
 /// Fields the form can focus directly, including validation targets.
 enum IngestFocus: Hashable {
-    case sources, slug, sequence, folderName, fileNames, city, state, country
+    case sources, destinations, slug, sequence, folderName, fileNames
 }
 
 /// The route and naming share a row above the full-width metadata editor.
@@ -19,7 +19,7 @@ struct IngestOptionsView: View {
     private struct SampleRequest: Equatable {
         let options: IngestOptions
         let defaults: CaptionTemplate
-        let locations: IngestLocationOverrides
+        let locations: TemplateLocations
         let gps: ContinuousClock.Instant?
         let capture: PhotoCapture?
         let primary: URL?
@@ -46,12 +46,14 @@ struct IngestOptionsView: View {
                         IngestSourcesSection(workspace: workspace, draft: draft, focus: $focus, highlightedField: highlightedField) {
                             proxy.scrollTo(IngestStartField.source($0))
                         }
-                        IngestDestinationSection(workspace: workspace, draft: draft, highlightedField: highlightedField)
+                        IngestDestinationSection(workspace: workspace, draft: draft, focus: $focus, highlightedField: highlightedField) {
+                            proxy.scrollTo(IngestStartField.destination($0))
+                        }
                         IngestNamingSection(workspace: workspace, draft: draft, focus: $focus, isExpanded: $namingExpanded,
                                             highlightedField: highlightedField)
                     }
                     Divider()
-                    IngestMetadataSection(workspace: workspace, draft: draft, focus: $focus, highlightedField: highlightedField)
+                    IngestMetadataSection(workspace: workspace, draft: draft, highlightedField: highlightedField)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
@@ -76,10 +78,10 @@ struct IngestOptionsView: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
-        .defaultFocus($focus, .sources)
         .task {
+            // Set this once. A persistent defaultFocus pulls focus back from Destinations.
             await Task.yield()
-            if focus == nil { focus = .sources }
+            if draft.ingestStartFeedback == nil { focus = .sources }
         }
         .task(id: sampleRequest) {
             draft.ingestSample = nil
@@ -109,6 +111,7 @@ struct IngestOptionsView: View {
         }
         let target: IngestFocus? = switch feedback.field {
         case .sources, .source: .sources
+        case .primaryDestination, .backupDestination, .destination: .destinations
         case .slug: .slug
         case .sequence: .sequence
         case .folderName: .folderName
@@ -124,21 +127,26 @@ struct IngestOptionsView: View {
             namingExpanded = true
             await Task.yield()
         }
-        let scroll = { proxy.scrollTo(feedback.field) }
+        let field: IngestStartField = switch feedback.field {
+        case .primaryDestination: draft.ingestOptions.primaryPath.map(IngestStartField.destination) ?? .primaryDestination
+        case .backupDestination: draft.ingestOptions.backupPath.map(IngestStartField.destination) ?? .backupDestination
+        default: feedback.field
+        }
+        let scroll = { proxy.scrollTo(field) }
         if reduceMotion { scroll() }
         else { withAnimation(.easeInOut(duration: 0.18), scroll) }
         if let target { focus = target }
         AccessibilityNotification.Announcement(feedback.message).post()
 
         if reduceMotion {
-            highlightedField = feedback.field
+            highlightedField = field
             try? await Task.sleep(for: .milliseconds(900))
             return
         }
         do {
             for _ in 0..<2 {
                 try Task.checkCancellation()
-                withAnimation(.easeInOut(duration: 0.1)) { highlightedField = feedback.field }
+                withAnimation(.easeInOut(duration: 0.1)) { highlightedField = field }
                 try await Task.sleep(for: .milliseconds(260))
                 withAnimation(.easeInOut(duration: 0.1)) { highlightedField = nil }
                 try await Task.sleep(for: .milliseconds(140))
@@ -178,115 +186,6 @@ private struct IngestRouteLayout: Layout {
 
     private func spacing(for count: Int) -> CGFloat {
         gap * CGFloat(max(0, count - 1))
-    }
-}
-
-struct IngestDestinationSection: View {
-    let workspace: Workspace
-    let draft: IngestDraft
-    let highlightedField: IngestStartField?
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        let hasBackup = draft.backup != nil || draft.ingestOptions.backupPath != nil
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                IngestHeading(hasBackup ? "Destinations" : "Destination")
-                Spacer()
-                if !hasBackup {
-                    PaneIconButton(title: "Add Backup Destination", symbol: "plus") {
-                        workspace.chooseDestination(draft, backup: true)
-                    }
-                }
-            }
-            VStack(spacing: 6) {
-                destinationRow(path: draft.primary?.url.path, savedPath: draft.ingestOptions.primaryPath,
-                               backup: false, hasBackup: hasBackup)
-                    .ingestStartTarget(.primaryDestination, highlighted: highlightedField)
-                if hasBackup {
-                    destinationRow(path: draft.backup?.url.path, savedPath: draft.ingestOptions.backupPath,
-                                   backup: true, hasBackup: hasBackup)
-                        .ingestStartTarget(.backupDestination, highlighted: highlightedField)
-                }
-            }
-        }
-    }
-
-    private func destinationRow(path: String?, savedPath: String?, backup: Bool, hasBackup: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
-            destination(path: path, savedPath: savedPath, backup: backup, hasBackup: hasBackup)
-            if let warning = draft.ingestDestinationWarning,
-               warning.field == (backup ? .backupDestination : .primaryDestination) {
-                IngestWarningLabel(message: warning.message)
-            }
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(ReviewTheme.background(ReviewTheme.selectedTile, in: colorScheme, light: Color.primary.opacity(0.045)),
-                    in: .rect(cornerRadius: 6))
-    }
-
-    private func destination(path: String?, savedPath: String?, backup: Bool, hasBackup: Bool) -> some View {
-        let role = backup ? "Backup" : "Primary"
-        let displayedPath = path ?? savedPath
-        let needsReconnect = path == nil && savedPath != nil
-        let destination = backup ? "Backup Destination" : "Ingest Destination"
-        let chooseDestination = { workspace.chooseDestination(draft, backup: backup) }
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .top, spacing: 6) {
-                if hasBackup {
-                    Text(role)
-                        .font(.caption)
-                        .foregroundStyle(ReviewTheme.secondaryText(in: colorScheme))
-                        .fixedSize()
-                        .frame(minHeight: PaneIconButton.size)
-                    Spacer(minLength: 0)
-                } else if let displayedPath {
-                    folderSummary(displayedPath, needsReconnect: needsReconnect)
-                }
-                if hasBackup, displayedPath != nil {
-                    PaneIconButton(title: "Remove \(role) Destination", symbol: "minus.circle") {
-                        workspace.removeIngestDestination(backup: backup, from: draft)
-                    }
-                }
-                if path != nil {
-                    InspectorEditButton(title: "Change \(destination)", action: chooseDestination)
-                } else {
-                    let action = needsReconnect ? "Reconnect…" : "Choose Folder…"
-                    Button(action, action: chooseDestination)
-                        .fixedSize()
-                        .frame(minHeight: PaneIconButton.size)
-                        .accessibilityLabel("\(action) \(destination)")
-                }
-            }
-            if hasBackup, let displayedPath {
-                folderSummary(displayedPath, needsReconnect: needsReconnect)
-            }
-        }
-        .help(displayedPath ?? "")
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(displayedPath.map { "\(destination), \($0)" } ?? destination)
-    }
-
-    private func folderSummary(_ path: String, needsReconnect: Bool) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: "folder")
-                .foregroundStyle(ReviewTheme.secondaryText(in: colorScheme))
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: (path as NSString).lastPathComponent)
-                    .fontWeight(.medium)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Text(verbatim: (path as NSString).deletingLastPathComponent)
-                    .font(.caption)
-                    .foregroundStyle(needsReconnect ? .orange : ReviewTheme.secondaryText(in: colorScheme))
-                    .lineLimit(1)
-                    .truncationMode(.head)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
     }
 }
 

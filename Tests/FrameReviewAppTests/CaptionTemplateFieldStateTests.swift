@@ -5,6 +5,76 @@ import Testing
 
 struct CaptionTemplateFieldStateTests {
     @Test(arguments: [IPTCField.city, .stateOrProvince, .country])
+    func checkingAnEmptyLocationRequestsGPSAndNeverClears(_ location: IPTCField) {
+        var template = CaptionTemplate()
+        let field = MetadataTemplateField.iptc(location)
+        for _ in 0..<2 {
+            template.setTemplateFieldChecked(true, for: field)
+            let checked = MetadataTemplatePreparation(template)
+            #expect(checked.requestedGPSFields == [location])
+            #expect(checked.patch.iptc[location] == nil)
+            template.setTemplateFieldChecked(false, for: field)
+            #expect(!MetadataTemplatePreparation(template).hasWork)
+        }
+        template.editTemplateIPTC(.text("Manual"), for: location)
+        template.editTemplateIPTC(.text(""), for: location)
+        #expect(!MetadataTemplatePreparation(template).hasWork)
+    }
+
+    @Test(arguments: [IPTCField.city, .stateOrProvince, .country])
+    func uncheckedBatchLocationStaysOffWhenLoadedByIngest(_ location: IPTCField) throws {
+        var template = CaptionTemplate()
+        template.editTemplateIPTC(.text("Manual"), for: location)
+        template.setTemplateFieldChecked(false, for: .iptc(location))
+        var saved = try JSONDecoder().decode(CaptionTemplate.self, from: JSONEncoder().encode(template))
+        let locations = TemplateLocations.extract(from: &saved)
+        let rules = IngestMetadataRules(assignment: saved, defaults: .init(), locations: locations)
+        #expect(!rules.gpsFields.contains(location))
+        #expect(rules.gpsFields.count == 2)
+        #expect(rules.preparation.patch.iptc[location] == nil)
+        #expect(locations[location].inputText == "Manual")
+        var reloaded = locations.storing(in: saved)
+        #expect(!TemplateLocations.extract(from: &reloaded).gpsFields.contains(location))
+    }
+
+    @Test(arguments: [IPTCField.city, .stateOrProvince, .country])
+    func legacyExcludedValueOverridesGPSAndCreatorDefaults(_ location: IPTCField) throws {
+        var legacy = CaptionTemplate(iptc: [location: .set(.text("Unchecked"))])
+        legacy.setApplied(false, for: .iptc(location))
+        #expect(legacy.ingestDisabledGPSFields == nil)
+        var loaded = try JSONDecoder().decode(CaptionTemplate.self, from: JSONEncoder().encode(legacy))
+        let defaults = CaptionTemplate(iptc: [location: .set(.text("From defaults"))])
+        let locations = TemplateLocations.extract(from: &loaded)
+        #expect(locations[location] == .unchanged("Unchecked"))
+        let rules = IngestMetadataRules(assignment: loaded, defaults: defaults, locations: locations)
+        #expect(!rules.gpsFields.contains(location))
+        #expect(rules.preparation.patch.iptc[location] == nil)
+        let untouched = IngestMetadataRules(assignment: .init(), defaults: defaults, locations: .init())
+        #expect(untouched.preparation.patch.iptc[location] == .set(.text("From defaults")))
+    }
+
+    @Test(arguments: [IPTCField.city, .stateOrProvince, .country])
+    func switchingSourcesPreservesTheInactiveDraftAndOnlyWritesTheActiveRule(_ location: IPTCField) throws {
+        var batch = CaptionTemplate()
+        var ingest = TemplateLocations()
+        let actions: [LocationFieldState.Edit] = [
+            .text("  Manual  "), .automatic(true), .text(""), .automatic(false),
+            .include(false), .include(true), .text(""), .clear, .include(false), .include(true)
+        ]
+        for action in actions {
+            batch.editLocation(location, action)
+            ingest.update(location, action)
+            batch = try JSONDecoder().decode(CaptionTemplate.self, from: JSONEncoder().encode(batch))
+            #expect(batch.locationState(for: location) == ingest[location])
+            let prepared = MetadataTemplatePreparation(batch)
+            #expect(prepared.requestedGPSFields == ingest.requestedGPS)
+            #expect(prepared.patch.iptc[location] == ingest.templatePatch(style: nil).iptc[location])
+        }
+        #expect(batch.requestedGPSFields == [location])
+        #expect(batch.xmpPatch.iptc[location] == nil)
+    }
+
+    @Test(arguments: [IPTCField.city, .stateOrProvince, .country])
     func uncheckingBatchClearDoesNotRestoreGPS(_ location: IPTCField) throws {
         var template = CaptionTemplate()
         let field = MetadataTemplateField.iptc(location)
@@ -51,7 +121,7 @@ struct CaptionTemplateFieldStateTests {
     @Test func removingBatchFieldsExcludesValuesClearsAndGPSFromTheWrite() {
         var template = CaptionTemplate(caption: "Keep this caption", headline: "Remove")
         template.setTemplateFieldChecked(true, for: .common(.credit))
-        template.setTemplateGPS(true, for: .city)
+        template.editLocation(.city, .automatic(true))
         template.keepIncomingInIngest(true, for: .iptc(.country))
         #expect(template.interchangePatch.credit == .clear)
         #expect(template.xmpPatch.credit == .set(""))

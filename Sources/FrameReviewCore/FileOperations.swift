@@ -912,7 +912,7 @@ public enum FileOperationError: LocalizedError, Sendable {
         case let .companionDestinationConflict(destination, existing): "\(destination.lastPathComponent) would share a capture name with \(existing.lastPathComponent). Choose a different name or destination, or move the conflicting file before continuing."
         case let .unplannedSourceCompanion(source, existing): "\(existing.lastPathComponent) is outside the rename plan for \(source.deletingPathExtension().lastPathComponent). Move it to a safe location before continuing."
         case let .duplicateSource(url): "The selection contains \(url.lastPathComponent) more than once."
-        case .overlappingDestinations: "Choose a backup on a different volume from the primary destination."
+        case .overlappingDestinations: "Can’t copy to two destinations on the same volume."
         case let .ingestDestinationWithinSource(destination, source):
             "The destination “\(destination.lastPathComponent)” is inside the ingest source “\(source.lastPathComponent)”. Choose a different destination."
         case let .unfinishedIngestFolder(folder):
@@ -1529,12 +1529,12 @@ public actor FileOperations {
         }
     }
 
-    /// Checks names and capacity without opening source image contents or preparing bytes to write.
+    /// Checks names and reports the first estimated space shortfall without opening source image contents.
     /// Incremental conflicts with files on disk are decided during verified planning.
     public static func inspectIngestDestinations(
         groups: [IngestGroup], sources: [URL], primary: URL, backup: URL?, incremental: Bool, incomingBytes: Int64?,
         renamesNewConflicts: Bool = false
-    ) throws -> URL? {
+    ) throws -> (role: FileJobRole, missingBytes: Int64)? {
         var targets = try ingestTargets(primary: primary, backup: backup)
         let sourceRoots = try ingestSourceRoots(Set(sources))
         for target in targets { try checkIngestSourceOverlap(target.root, sources: sourceRoots) }
@@ -1557,13 +1557,14 @@ public actor FileOperations {
         }
         if !renamesNewConflicts { try checkIngestDestinations(names, targets: targets, checkExisting: !incremental) }
         guard !incremental, let incomingBytes, incomingBytes > 0 else { return nil }
-        return targets.lazy.map(\.root).first { url in
-            guard let values = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey,
-                                                                 .volumeAvailableCapacityKey]),
+        for target in targets {
+            guard let values = try? target.root.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey,
+                                                                         .volumeAvailableCapacityKey]),
                   let capacity = values.volumeAvailableCapacityForImportantUsage ?? values.volumeAvailableCapacity.map(Int64.init),
-                  capacity >= 0 else { return false }
-            return capacity < incomingBytes
+                  capacity >= 0, capacity < incomingBytes else { continue }
+            return (target.role, incomingBytes - capacity)
         }
+        return nil
     }
 
     private static func checkIngestDestinations(

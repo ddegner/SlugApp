@@ -204,8 +204,6 @@ struct JobLogView: View {
                     catch { openError = error.localizedDescription }
                 }
             }
-        } message: {
-            Text("This removes the saved diagnostic entries.")
         }
         .searchable(text: $query.search, placement: .toolbar, prompt: "Search Log")
         .onChange(of: workspace.jobLogRequest, initial: true) { _, request in
@@ -445,7 +443,7 @@ struct JobLogView: View {
                         LabeledContent("Source", value: source)
                     }
                     if let path = event.affectedPath {
-                        LabeledContent(event.context?.role?.rawValue.capitalized ?? "Path", value: path)
+                        LabeledContent(event.context?.role == nil ? "Path" : "Destination", value: path)
                     }
                     if let failure = event.context?.failure, event.step != failure.stage.logTitle {
                         LabeledContent("Stage", value: failure.stage.logTitle)

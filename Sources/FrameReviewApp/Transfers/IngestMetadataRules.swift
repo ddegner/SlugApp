@@ -6,45 +6,30 @@ struct IngestMetadataRules {
     private let assignmentFields: Set<MetadataTemplateField>
     private let inheritedFields: [MetadataTemplateField]
     let patch: XMPPatch?
-    let locations: IngestLocationOverrides
-    let gpsFields: Set<IPTCField>
+    var gpsFields: Set<IPTCField> { preparation.gpsFields }
     let preparation: MetadataTemplatePreparation
 
-    init(assignment: CaptionTemplate, defaults: CaptionTemplate, locations: IngestLocationOverrides) {
+    init(assignment: CaptionTemplate, defaults: CaptionTemplate, locations: TemplateLocations) {
         let preserved = assignment.ingestPreservedFields ?? []
-        let owned = Set(assignment.appliedFields).union(preserved).union(locations.authoredFields.map(MetadataTemplateField.iptc))
-        assignmentFields = owned
+        let authored = Set(assignment.appliedFields).union(preserved)
+        assignmentFields = authored.union(locations.authoredFields.map(MetadataTemplateField.iptc))
+        // A disabled location suppresses defaults without forcing a removed row back into the grid.
+        let owned = authored.union(locations.explicitFields.map(MetadataTemplateField.iptc))
         inheritedFields = defaults.appliedFields.filter { !owned.contains($0) }
 
         let changes = assignment.excludingFields(preserved).xmpPatch
             .fillingTemplateFields(from: defaults.excludingFields(owned).xmpPatch)
         patch = changes == XMPPatch() ? nil : changes
 
-        var effectiveLocations = locations
-        var gpsFields = locations.gpsFields
-        for (field, _) in IngestLocationOverrides.fields {
-            if preserved.contains(.iptc(field)) {
-                effectiveLocations.remove(field)
-                gpsFields.remove(field)
-                continue
-            }
-            switch changes.iptc[field] {
-            case .set(.text(let text)):
-                effectiveLocations.edit(text, for: field)
-                effectiveLocations.setApplied(true, for: field)
-            case .clear:
-                effectiveLocations.edit("", for: field)
-                effectiveLocations.setApplied(true, for: field)
-            default: break
-            }
-            if effectiveLocations.isApplied(field) { gpsFields.remove(field) }
+        // MetadataTemplatePreparation already removes preserved and authored fields from GPS.
+        var effective = locations
+        for field in LocationFieldState.fields where preserved.contains(.iptc(field)) {
+            effective[field] = .unchanged()
         }
-        self.locations = effectiveLocations
-        preparation = MetadataTemplatePreparation(patch: patch, locationOverrides: effectiveLocations, gpsFields: gpsFields,
-                                                  requestedGPSFields: effectiveLocations.requestedGPS, preserved: preserved,
+        preparation = MetadataTemplatePreparation(patch: patch, locationOverrides: effective, gpsFields: effective.gpsFields,
+                                                  requestedGPSFields: effective.requestedGPS, preserved: preserved,
                                                   legacyGPSProjection: assignment.geocodesPhotoMechanicLocations == true,
                                                   locationStyle: assignment.templateVariableStyle)
-        self.gpsFields = preparation.gpsFields
     }
 
     func assignmentRows(in layout: MetadataTemplateLayout) -> [MetadataTemplateField] {
@@ -66,13 +51,9 @@ extension Workspace {
         var state = draft.ingestTemplateState
         state.layout.setSection(.assignment, for: field)
         state.metadata.keepIncomingInIngest(false, for: field)
-        if case .iptc(let iptc) = field, iptc.capturePlaceMember != nil, iptc != .countryCode {
-            state.locations.enableAutomatic(for: iptc)
-            if ingestCreatorDefaults.isApplied(field) {
-                let value: String = if case .text(let text) = ingestCreatorDefaults.iptcValue(for: iptc) { text } else { "" }
-                state.locations.edit(value, for: iptc)
-                state.locations.setApplied(true, for: iptc)
-            }
+        if let location = field.gpsField {
+            state.locations[location] = ingestCreatorDefaults.isApplied(field)
+                ? ingestCreatorDefaults.locationState(for: location) : .followDefault
         } else if ingestCreatorDefaults.isApplied(field) {
             state.metadata.copyIngestField(field, from: ingestCreatorDefaults)
         }
@@ -83,7 +64,9 @@ extension Workspace {
         var state = draft.ingestTemplateState
         state.layout.setSection(nil, for: field)
         state.metadata.removeIngestField(field)
-        if case .iptc(let iptc) = field { state.locations.remove(iptc) }
+        if let location = field.gpsField {
+            state.locations[location] = ingestCreatorDefaults.isApplied(field) ? .followDefault : .unchanged()
+        }
         _ = setIngestTemplateState(state, in: draft)
     }
 }

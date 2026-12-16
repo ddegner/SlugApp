@@ -36,7 +36,7 @@ struct ReviewedIngest {
     let backup: FolderLease?
     let options: IngestOptions
     let writePolicy: MetadataWritePolicy
-    let overrides: IngestLocationOverrides
+    let overrides: TemplateLocations
     let template: ReviewedTemplate
     let metadataVariables: Set<String>
     let locations: IngestLocationSummary

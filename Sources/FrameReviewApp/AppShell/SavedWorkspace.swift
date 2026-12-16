@@ -19,6 +19,8 @@ struct SavedWorkspace: Codable {
     var ingestOptions: IngestOptions?
     var creatorDefaults: CaptionTemplate?
     var creatorDefaultsOrder: [MetadataTemplateField]?
+    var ingestDestinations: [IngestDestination] = []
+    // Older workspaces kept bookmarks only for the last ingest.
     var lastIngestDestinations: [FolderReference]?
     var defaultIngestDestination: FolderReference?
     var externalEditorPath: String?
@@ -65,6 +67,7 @@ extension SavedWorkspace {
         ingestOptions = try? container.decodeIfPresent(IngestOptions.self, forKey: .ingestOptions)
         creatorDefaults = try container.decodeIfPresent(CaptionTemplate.self, forKey: .creatorDefaults)
         creatorDefaultsOrder = try? container.decodeIfPresent([MetadataTemplateField].self, forKey: .creatorDefaultsOrder)
+        ingestDestinations = (try? container.decodeIfPresent([IngestDestination].self, forKey: .ingestDestinations)) ?? []
         lastIngestDestinations = try container.decodeIfPresent([FolderReference].self, forKey: .lastIngestDestinations)
         defaultIngestDestination = try container.decodeIfPresent(FolderReference.self, forKey: .defaultIngestDestination)
         externalEditorPath = try container.decodeIfPresent(String.self, forKey: .externalEditorPath)

@@ -10,6 +10,13 @@ enum IngestTemplateChoice: Codable, Hashable {
 struct IngestOptions: Codable, Equatable {
     var primaryPath: String?
     var backupPath: String?
+    var destinationPaths: [String] {
+        get { [primaryPath, backupPath].compactMap { $0 } }
+        set {
+            primaryPath = newValue.first
+            backupPath = newValue.dropFirst().first
+        }
+    }
     var folderPattern = ""
     var slug = ""
     var ingestNumber = 1
@@ -25,6 +32,16 @@ struct IngestOptions: Codable, Equatable {
     var template: IngestTemplateChoice?
     var metadata = CaptionTemplate()
     var metadataLayout = MetadataTemplateLayout.standard
+
+    /// Destination checks depend on routing and rendered names. A metadata edit must
+    /// neither cancel an outstanding capacity check nor discard its result.
+    var destinationOptions: Self {
+        var options = self
+        options.template = nil
+        options.metadata = CaptionTemplate()
+        options.metadataLayout = .standard
+        return options
+    }
 
     static var initialDefaults: Self {
         var options = Self(

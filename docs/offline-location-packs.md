@@ -1,14 +1,21 @@
 # Offline location data
 
-Frame Review includes a coarse worldwide country and region dataset built from Natural Earth 5.1.1. Its published boundary archives are checked by SHA-256 during the build. The database is about 13 MB. The map scale and the source's geographic coverage determine accuracy.
+Slug: includes a coarse worldwide country and region dataset built from Natural Earth 5.1.1. Its published boundary archives are checked by SHA-256 during the build. The database is about 13 MB. The map scale and the source's geographic coverage determine accuracy.
 
-Choosing or switching an Ingest source starts a spot check of up to five randomly selected photos. The globe beside City in Metadata defaults on when GPS is found and off when the check finds none. Gray examples show places found across the shoot. Typing into a location field sets it for the current ingest. Blank fields use each photo's lookup when available.
+In **Ingest** and **Batch Template**, **City**, **State/Province**, and **Country** each have a checkbox and a globe. Turn on **Settings → Location Data → Look Up Missing Location Data** to use GPS.
+
+Ingest previews missing values automatically when it finds coordinates. Batch Template checks the selected photos when you apply a GPS rule. A saved template keeps each explicit choice in both windows.
+
+* Uncheck a field to leave it unchanged.
+* Click the globe or check an empty field to fill missing values from each photo’s GPS. A green globe means GPS is on. Ingest previews matches in gray and shows a count such as **2 of 3 photos** for partial coverage.
+* Type to apply one value to every photo. Switching the globe on and back off restores your typed value in the current draft.
+* Deleting your text leaves the existing location alone. To erase a location on every photo, right-click the field and choose **Clear**.
 
 Optional city packs use named land polygons from Overture Maps' divisions theme. An exact city match requires one saved locality containing the coordinate. Ingest uses exact offline city matches and high-confidence online matches to populate city examples. The offline lookup runs locally.
 
 ## Optional online city suggestions
 
-In **Settings → Location Data**, save a Geoapify API key and enable online lookup. With the globe on in Ingest, Frame Review can send coordinates to Geoapify for photos that still need a city. A high-confidence city can fill a missing city during ingest, with its attribution saved alongside it in XMP. Only coordinates and API request information go to Geoapify.
+In **Settings → Location Data**, save a Geoapify API key and enable online lookup. With the **City** globe on, Slug: can send coordinates to Geoapify for photos that still need a city. A high-confidence match can fill a missing city, with its attribution saved alongside it in XMP. Only coordinates and API request information go to Geoapify.
 
 Ingest keeps high-confidence city matches in memory for 30 minutes. It can reuse a match for another GPS point within a quarter mile of the original query in the same country and region. An uncertain or empty result leaves the nearby photo eligible for its own lookup. Exact offline matches take priority. [Geoapify reverse geocoding](https://apidocs.geoapify.com/docs/geocoding/reverse-geocoding/) · [Geoapify privacy policy](https://www.geoapify.com/privacy-policy/)
 

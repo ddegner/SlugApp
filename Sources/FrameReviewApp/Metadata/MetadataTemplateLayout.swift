@@ -23,7 +23,7 @@ enum MetadataTemplateField: Hashable, Codable, Identifiable, CaseIterable {
     var id: Self { self }
 
     var gpsField: IPTCField? {
-        guard case .iptc(let field) = self, IngestLocationOverrides.fields.contains(where: { $0.0 == field }) else { return nil }
+        guard case .iptc(let field) = self, LocationFieldState.fields.contains(field) else { return nil }
         return field
     }
 
@@ -118,6 +118,7 @@ struct MetadataTemplateLayout: Codable, Equatable {
 struct BatchTemplateFields {
     let layout: MetadataTemplateLayout
     let required: Set<MetadataTemplateField>
+    let checked: Set<MetadataTemplateField>
     let applied: Set<MetadataTemplateField>
     let gps: Set<MetadataTemplateField>
     let derived: Set<MetadataTemplateField>
@@ -129,10 +130,10 @@ struct BatchTemplateFields {
         let requestedGPS = lookupAllowed ? preparation.requestedGPSFields : []
         gps = Set(requestedGPS.map(MetadataTemplateField.iptc))
         let location = preparation.patch.projectedCapturePlaceFields(preserving: preparation.preservedFields)
-        let gpsOutput = IngestLocationMetadata.projectedFields(for: requestedGPS, legacy: preparation.legacyGPSProjection)
-            .subtracting(preparation.preservedFields)
-        derived = Set(location.union(gpsOutput).map(MetadataTemplateField.iptc)).subtracting(authored).subtracting(gps)
-        applied = authored.union(gps).union(derived)
+        let gpsOutput = lookupAllowed ? preparation.locationFill.projectedFields.subtracting(preparation.preservedFields) : []
+        checked = authored.union(gps)
+        derived = Set(location.union(gpsOutput).map(MetadataTemplateField.iptc)).subtracting(checked)
+        applied = checked.union(derived)
         required = applied.union(template.requestedGPSFields.map(MetadataTemplateField.iptc))
         self.layout = layout.including(required)
     }

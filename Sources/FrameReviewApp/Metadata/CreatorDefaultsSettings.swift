@@ -66,8 +66,6 @@ struct CreatorDefaultsSettings: View {
             .padding([.horizontal, .top], 16)
             Form {
                 Section {
-                    Text("These values apply when the assignment leaves the field to Creator Defaults.")
-                        .foregroundStyle(.secondary)
                     MetadataEditableFieldsGrid(
                         fields: fields,
                         isEditing: editingFields,
@@ -118,13 +116,12 @@ extension Workspace {
     }
 
     func saveIngestCreatorDefaults(_ template: CaptionTemplate, fields: [MetadataTemplateField]) {
-        saved.creatorDefaults = template
+        if let draft = ingestDraft, canEditTransferDraft(draft) {
+            editIngestDraft(draft) { saved.creatorDefaults = template }
+        } else {
+            saved.creatorDefaults = template
+        }
         saved.creatorDefaultsOrder = fields
         saveWorkspace()
-        if let draft = ingestDraft, canEditTransferDraft(draft) {
-            draft.invalidatePlan()
-            prepareIngestSources(draft)
-            refreshIngestGPSLocations(draft)
-        }
     }
 }

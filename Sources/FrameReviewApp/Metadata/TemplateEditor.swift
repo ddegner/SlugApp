@@ -261,7 +261,7 @@ struct TemplateEditor: View {
                     }
                     .keyboardShortcut(appliedScope == nil ? .defaultAction : nil)
                     .buttonStyle(.borderedProminent)
-                    .disabled(!ready || isApplying || validationError != nil || !preparation.hasWork || selected == 0
+                    .disabled(!ready || isApplying || validationError != nil || fields.checked.isEmpty || selected == 0
                               || preparation.inputIssue(slug: slug) != nil || (usesSequence && sequenceStart == nil))
                 }
             }

@@ -53,7 +53,7 @@ struct MetadataTemplateForm: View {
                     } label: {
                         HStack(spacing: 8) {
                             ReviewSubsectionHeading("Additional Fields")
-                            let count = fields.layout.savedDefaults.count(where: fields.applied.contains)
+                            let count = fields.layout.savedDefaults.count(where: fields.checked.contains)
                             if !additionalExpanded && count > 0 {
                                 Text("\(count) to apply").font(.caption).foregroundStyle(.secondary)
                             }
@@ -90,27 +90,44 @@ struct MetadataTemplateForm: View {
                 LabeledContent(field.title) { Text("From location rules").foregroundStyle(.secondary) }
                     .font(.caption)
                     .padding(.vertical, 3)
+            } else if let location = field.gpsField {
+                let row = MetadataLocationField(
+                    field: location, state: template.locationState(for: location), lookupEnabled: fields.lookupAllowed,
+                    allowsGPS: template.allowsBatchGPS, keepsIncoming: template.ingestPreservedFields?.contains(field) == true
+                ) { template.editLocation(location, $0) }
+                row.contextMenu {
+                    row.actions
+                    moveAction(field, in: section)
+                }
             } else {
                 MetadataAssignmentField(field: field, template: template) {
                     MetadataTemplateFieldRow(template: $template, field: field, checkboxTint: .init(nsColor: .systemGray),
-                                             showsKeywordAppend: false, offersGPS: true,
-                                             lookupAllowed: fields.lookupAllowed, derived: fields.derived.contains(field))
+                                             showsKeywordAppend: false, derived: fields.derived.contains(field))
                 }
-                .contextMenu { fieldActions(field, in: section) }
+                .contextMenu {
+                    let kept = template.ingestPreservedFields?.contains(field) == true
+                    Button(kept ? "Use Assignment Value" : "Keep Incoming") {
+                        template.setBatchRule(kept ? .useAssignmentValue : .keepIncoming, for: field)
+                        ruleRevision += 1
+                    }
+                    Button("Clear") {
+                        template.setBatchRule(.clear, for: field)
+                        ruleRevision += 1
+                    }
+                    if !kept && (field == .common(.keywords) || field == .iptc(.hierarchicalKeywords)) {
+                        Toggle("Append", isOn: Binding(
+                            get: { template.templateKeywordAppends(field) },
+                            set: { template.setTemplateKeywordAppend($0, for: field) }
+                        ))
+                    }
+                    moveAction(field, in: section)
+                }
             }
         }
     }
 
     @ViewBuilder
-    private func fieldActions(_ field: MetadataTemplateField, in section: MetadataTemplateSection) -> some View {
-        let kept = template.ingestPreservedFields?.contains(field) == true
-        BatchFieldRuleActions(template: $template, field: field) { ruleRevision += 1 }
-        if !kept && (field == .common(.keywords) || field == .iptc(.hierarchicalKeywords)) {
-            Toggle("Append", isOn: Binding(
-                get: { template.templateKeywordAppends(field) },
-                set: { template.setTemplateKeywordAppend($0, for: field) }
-            ))
-        }
+    private func moveAction(_ field: MetadataTemplateField, in section: MetadataTemplateSection) -> some View {
         if isEditing && !fields.derived.contains(field) {
             Divider()
             let other: MetadataTemplateSection = section == .assignment ? .savedDefaults : .assignment
@@ -119,35 +136,6 @@ struct MetadataTemplateForm: View {
                 if other == .savedDefaults { additionalExpanded = true }
             }
         }
-    }
-}
-
-private struct BatchFieldRuleActions: View {
-    @Binding var template: CaptionTemplate
-    let field: MetadataTemplateField
-    var gpsFirst = false
-    var onChange: () -> Void = {}
-
-    var body: some View {
-        let kept = template.ingestPreservedFields?.contains(field) == true
-        if gpsFirst { gpsAction }
-        Button(kept ? "Use Assignment Value" : "Keep Incoming") {
-            apply(kept ? .useAssignmentValue : .keepIncoming)
-        }
-        Button("Clear") { apply(.clear) }
-        if !gpsFirst { gpsAction }
-    }
-
-    @ViewBuilder private var gpsAction: some View {
-        if field.gpsField != nil {
-            Button("Use GPS") { apply(.useGPS) }
-                .disabled(!template.allowsBatchGPS)
-        }
-    }
-
-    private func apply(_ rule: CaptionTemplate.BatchFieldRule) {
-        template.setBatchRule(rule, for: field)
-        onChange()
     }
 }
 
@@ -261,8 +249,6 @@ struct MetadataTemplateFieldRow: View {
     var placeholder: String? = nil
     var checkboxTint: Color? = nil
     var showsKeywordAppend = true
-    var offersGPS = false
-    var lookupAllowed = true
     var derived = false
     @State private var textInput: String?
 
@@ -270,20 +256,14 @@ struct MetadataTemplateFieldRow: View {
         field == .iptc(.supplementalCategories) && template.supplementalCategorySlotMode
     }
 
-    private var gpsField: IPTCField? { offersGPS ? field.gpsField : nil }
-
-    private var usesGPS: Bool { gpsField.map { template.requestedGPSFields.contains($0) } == true }
-
     var body: some View {
+        let isLocation = field.gpsField != nil
         MetadataApplyField(
             title: field.title, applies: Binding(
-                get: { usesGPS || template.isApplied(field) },
-                set: { checked in
-                    if !checked, let gpsField, usesGPS { template.setTemplateGPS(false, for: gpsField) }
-                    else { template.setTemplateFieldChecked(checked, for: field) }
-                }
-            ), checkboxTint: checkboxTint, checkboxEnabled: !editsSupplementalSlots || template.canApply(field),
-            applyHelp: usesGPS ? "Apply location from this photo's GPS when available."
+                get: { template.isApplied(field) },
+                set: { template.setTemplateFieldChecked($0, for: field) }
+            ), checkboxTint: checkboxTint, checkboxEnabled: !(editsSupplementalSlots || isLocation) || template.canApply(field),
+            applyHelp: isLocation ? "Enter a value to apply \(field.title)."
                 : editsSupplementalSlots ? "Apply the checked categories by position."
                 : "Apply \(field.title). Check an empty field to clear it."
         ) {
@@ -297,23 +277,7 @@ struct MetadataTemplateFieldRow: View {
         HStack {
             Text(field.title).font(.caption.weight(.semibold))
             if derived { Text("From location rules").font(.caption).foregroundStyle(.secondary) }
-            if gpsField != nil {
-                if usesGPS {
-                    Text(template.allowsBatchGPS ? (lookupAllowed ? "Use GPS" : "GPS off in Settings") : "GPS paused")
-                        .font(.caption).foregroundStyle(.secondary)
-                } else if template.ingestPreservedFields?.contains(field) == true {
-                    Text("Keep Incoming").font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 4)
-                Menu {
-                    BatchFieldRuleActions(template: $template, field: field, gpsFirst: true)
-                } label: {
-                    Image(systemName: "ellipsis.circle")
-                }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-                .accessibilityLabel("\(field.title) rule")
-            } else if showsKeywordAppend && (field == .common(.keywords) || field == .iptc(.hierarchicalKeywords)) {
+            if showsKeywordAppend && (field == .common(.keywords) || field == .iptc(.hierarchicalKeywords)) {
                 Spacer(minLength: 4)
                 Toggle("Append", isOn: Binding(
                     get: { template.templateKeywordAppends(field) },
@@ -380,7 +344,7 @@ struct MetadataTemplateFieldRow: View {
             IPTCFieldsEditor(value: { template.iptcValue(for: $0) },
                              edit: { template.editTemplateIPTC($1, for: $0) },
                              templateOperation: template.iptcAction(for: iptc),
-                             visibleField: iptc, showsFieldTitle: false, placeholder: usesGPS ? "From GPS" : placeholder)
+                             visibleField: iptc, showsFieldTitle: false, placeholder: placeholder)
         case .rating:
             let choices: [(Int?, String)] = [(nil, "Choose Rating"), (0, "Unrated")]
                 + (1...5).map { (rating: Int) in
@@ -468,8 +432,8 @@ struct MetadataTemplateApplySummary: View {
             let clears = CaptionTemplateSummary(template.xmpPatch).clearedTemplateFields.count
             HStack(spacing: 4) {
                 Image(systemName: "checklist")
-                if !applied.isEmpty {
-                    Text("\(applied.count) \(applied.count == 1 ? "field" : "fields")")
+                if !fields.checked.isEmpty {
+                    Text("\(fields.checked.count) \(fields.checked.count == 1 ? "field" : "fields")")
                     if clears > 0 {
                         Text("· \(clears) to clear").foregroundStyle(.orange)
                     }
@@ -480,7 +444,7 @@ struct MetadataTemplateApplySummary: View {
         }
         .buttonStyle(.borderless)
         .accessibilityLabel("Fields to Apply")
-        .help("Fields to Apply")
+        .help("Review the checked fields and any related location metadata.")
         .popover(isPresented: $showingSummary, arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Fields to Apply").font(.headline)

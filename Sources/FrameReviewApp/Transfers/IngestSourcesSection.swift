@@ -36,48 +36,35 @@ struct IngestSourcesSection: View {
     var body: some View {
         let choices = choices
         let selected = Dictionary(draft.ingestSources.map { ($0.lease.url.path, $0.row) }, uniquingKeysWith: { first, _ in first })
-        let cursor = choices.firstIndex { $0.id == cursorID } ?? choices.startIndex
-        let listFocused = focus.wrappedValue == .sources
         VStack(alignment: .leading, spacing: 6) {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) {
-                    IngestHeading("Source")
-                    Spacer()
-                    PaneIconButton(title: "Add Folder…", symbol: "plus") { workspace.chooseIngestFolders(draft) }
-                        .focusable(false)
+            IngestChoiceList(section: .sources, focus: focus, choices: choices, cursorID: $cursorID,
+                             highlightedField: highlightedField, revealChoice: revealChoice,
+                             add: { workspace.chooseIngestFolders(draft) }, toggle: toggle) { choice, isCursor, toggle in
+                let source = selected[choice.id]
+                IngestChoiceRow(path: choice.id, name: choice.name, symbol: choice.symbol, detail: choice.kind,
+                                checked: source != nil, isCursor: isCursor, toggle: toggle) {
+                    if let source, source.scanning {
+                        ProgressView()
+                            .controlSize(.small)
+                            .accessibilityLabel("Reading \(choice.name)")
+                    } else if let source, source.problem != nil {
+                        Button("Retry", systemImage: "arrow.clockwise") { workspace.rescanIngestSource(source.id, in: draft) }
+                            .labelStyle(.iconOnly)
+                            .focusable(false)
+                            .help("Read \(choice.name) again")
+                    }
+                } feedback: {
+                    if let problem = source?.problem {
+                        Text(verbatim: problem).font(.caption).foregroundStyle(.orange)
+                    }
                 }
-                .ingestStartTarget(.sources, highlighted: highlightedField)
-                if choices.isEmpty {
-                    Text("Connect a card or add a folder.")
-                        .foregroundStyle(ReviewTheme.secondaryText(in: colorScheme))
-                } else {
-                    VStack(alignment: .leading, spacing: 2) {
-                        ForEach(Array(choices.enumerated()), id: \.element.id) { index, choice in
-                            sourceRow(choice, source: selected[choice.id], isCursor: listFocused && index == cursor)
-                                .ingestStartTarget(.source(choice.id), highlighted: highlightedField)
-                        }
+                .contextMenu {
+                    if let source {
+                        Button("Read Folder Again") { workspace.rescanIngestSource(source.id, in: draft) }
+                            .disabled(source.scanning)
                     }
                 }
             }
-            .focusable(interactions: .edit)
-            .focusEffectDisabled(!choices.isEmpty)
-            .focused(focus, equals: .sources)
-            .onKeyPress(keys: [.upArrow, .downArrow]) { press in
-                guard press.modifiers.intersection([.shift, .command, .control, .option]).isEmpty else { return .ignored }
-                return move(by: press.key == .upArrow ? -1 : 1, from: cursor, in: choices)
-            }
-            .onKeyPress(.space, phases: .down) { press in
-                guard press.modifiers.intersection([.shift, .command, .control, .option]).isEmpty else { return .ignored }
-                if choices.isEmpty {
-                    workspace.chooseIngestFolders(draft)
-                } else {
-                    toggle(choices[cursor])
-                }
-                return .handled
-            }
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("Ingest sources")
-            .accessibilityHint(choices.isEmpty ? "Press Space to add a folder." : "Use the arrow keys to move and Space to check or uncheck a source.")
             if draft.ingestCardsNeedAccess {
                 HStack(spacing: 8) {
                     Text("Allow access once to read every card you connect.")
@@ -94,14 +81,6 @@ struct IngestSourcesSection: View {
         }
     }
 
-    private func move(by offset: Int, from index: Int, in choices: [Choice]) -> KeyPress.Result {
-        guard !choices.isEmpty else { return .ignored }
-        let next = choices[(index + offset + choices.count) % choices.count].id
-        cursorID = next
-        revealChoice(next)
-        return .handled
-    }
-
     private func toggle(_ choice: Choice) {
         if let source = draft.ingestSources.first(where: { $0.lease.url.path == choice.id }) {
             workspace.removeIngestSource(source.id, in: draft)
@@ -109,77 +88,6 @@ struct IngestSourcesSection: View {
             workspace.chooseIngestFolders(draft, startingAt: choice.url)
         } else {
             workspace.selectIngestFolder(choice.url, in: draft)
-        }
-    }
-
-    private func sourceRow(_ choice: Choice, source: IngestSourceRow?, isCursor: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 8) {
-                Toggle(isOn: Binding(get: { source != nil }, set: { checked in
-                    cursorID = choice.id
-                    if checked != (source != nil) { toggle(choice) }
-                })) {
-                    HStack(spacing: 6) {
-                        Image(systemName: choice.symbol)
-                            .frame(width: 17)
-                            .foregroundStyle(ReviewTheme.secondaryText(in: colorScheme))
-                            .accessibilityHidden(true)
-                        Text(verbatim: choice.name)
-                            .fontWeight(source != nil ? .semibold : .regular)
-                            .foregroundStyle(ReviewTheme.text(in: colorScheme, selected: source != nil))
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        Spacer(minLength: 6)
-                        Text(choice.kind)
-                            .font(.caption)
-                            .foregroundStyle(ReviewTheme.secondaryText(in: colorScheme))
-                            .fixedSize()
-                    }
-                }
-                .toggleStyle(.checkbox)
-                .tint(Color(nsColor: .systemGray))
-                .focusable(false)
-                .accessibilityLabel("\(choice.name), \(choice.kind)")
-                .help(choice.url.path)
-                if let source, source.scanning {
-                    ProgressView()
-                        .controlSize(.small)
-                        .accessibilityLabel("Reading \(choice.name)")
-                } else if let source, source.problem != nil {
-                    Button("Retry", systemImage: "arrow.clockwise") { workspace.rescanIngestSource(source.id, in: draft) }
-                        .labelStyle(.iconOnly)
-                        .focusable(false)
-                        .help("Read \(choice.name) again")
-                }
-            }
-            .buttonStyle(.borderless)
-            if let problem = source?.problem {
-                Text(verbatim: problem).font(.caption).foregroundStyle(.orange)
-            }
-        }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 4)
-        .background {
-            if source != nil {
-                RoundedRectangle(cornerRadius: 6).fill(
-                    ReviewTheme.background(ReviewTheme.selectedTile, in: colorScheme, light: Color.primary.opacity(0.045))
-                )
-            }
-        }
-        .overlay {
-            if isCursor {
-                RoundedRectangle(cornerRadius: 5)
-                    .strokeBorder(Color.accentColor, lineWidth: 2)
-                    .padding(1)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
-        }
-        .contextMenu {
-            if let source {
-                Button("Read Folder Again") { workspace.rescanIngestSource(source.id, in: draft) }
-                    .disabled(source.scanning)
-            }
         }
     }
 }

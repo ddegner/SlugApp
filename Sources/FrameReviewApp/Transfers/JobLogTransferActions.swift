@@ -231,14 +231,13 @@ struct JobLogTransferActions: View {
             ?? details.map { JobStatus.Count(completed: $0.backup.verified, total: $0.backup.total) }
             ?? result?.backup
         if let primary = summary.primaryDirectory {
-            destination(primary, role: summary.backupDirectory == nil ? "Destination" : "Primary",
-                        spansFolders: details?.primary.spansFolders == true,
+            destination(primary, spansFolders: details?.primary.spansFolders == true,
                         count: summary.backupDirectory == nil
                             ? JobStatus.Count(completed: progress?.completedCount ?? summary.completedCount, total: summary.totalCount)
                             : primaryCount)
         }
         if let backup = summary.backupDirectory {
-            destination(backup, role: "Backup", spansFolders: details?.backup.spansFolders == true, count: backupCount)
+            destination(backup, spansFolders: details?.backup.spansFolders == true, count: backupCount)
             if primaryCount == nil || backupCount == nil {
                 Text("\(summary.completedCount) / \(summary.totalCount) verified across both destinations")
                     .font(.caption).monospacedDigit().foregroundStyle(.secondary)
@@ -250,11 +249,9 @@ struct JobLogTransferActions: View {
         }
     }
 
-    private func destination(_ folder: URL, role: String, spansFolders: Bool, count: JobStatus.Count?) -> some View {
+    private func destination(_ folder: URL, spansFolders: Bool, count: JobStatus.Count?) -> some View {
         HStack(spacing: 8) {
-            Text(role).fontWeight(.medium)
-            Text(verbatim: folderLabel(folder)).lineLimit(1).truncationMode(.head)
-                .foregroundStyle(.secondary).help(folder.path)
+            Text(verbatim: folderLabel(folder)).lineLimit(1).truncationMode(.middle).help(folder.path)
             if spansFolders { Text("and other folders").foregroundStyle(.secondary).fixedSize() }
             Spacer(minLength: 4)
             if let count {
@@ -289,6 +286,7 @@ struct JobLogTransferActions: View {
     private func fileRow(_ item: FileJobItem, recovery: TransferRecoverySnapshot, running: Bool) -> some View {
         let folder = item.destination.deletingLastPathComponent()
         let source = item.source.deletingLastPathComponent()
+        let destination = recovery.summary.backupDirectory == nil ? folderName(folder) : folderLabel(folder)
         let status = switch item.status {
         case .pending: "Pending"
         case .failed: "Failed"
@@ -298,9 +296,8 @@ struct JobLogTransferActions: View {
         return VStack(alignment: .leading, spacing: 3) {
             Text(verbatim: item.destination.lastPathComponent).fontWeight(.medium)
                 .lineLimit(1).truncationMode(.middle)
-            Text(item.role == .rename ? status : "\(item.role.rawValue.capitalized) · \(status)")
-                .foregroundStyle(.secondary)
-            Text(verbatim: folderName(source) + " → " + folderName(folder))
+            Text(status).foregroundStyle(.secondary)
+            Text(verbatim: folderName(source) + " → " + destination)
                 .foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
             if let error = item.error {
                 Text([item.failure?.stage.logTitle, error].compactMap { $0 }.joined(separator: " · "))
