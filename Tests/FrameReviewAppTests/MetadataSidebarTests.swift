@@ -130,7 +130,7 @@ struct MetadataSidebarTests {
         cityEditor.insertText("Kyoto", replacementRange: cityEditor.selectedRange())
         await settle(host)
         if batch {
-            #expect(workspace.selectionMetadataSession?.edits[.iptc(.city)] != nil)
+            #expect(workspace.selectionMetadataSession?.draft.checked == [.iptc(.city)])
             workspace.saveSelectionMetadata()
             for _ in 0..<150 where workspace.selectionMetadataSession?.isSaving == true {
                 try await Task.sleep(for: .milliseconds(20))

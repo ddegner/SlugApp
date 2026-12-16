@@ -132,7 +132,6 @@ struct InspectorSwatch: View {
 
 struct InspectorLabelPicker: View {
     let current: String
-    var status: String? = nil
     let choose: (LocalLabel) -> Void
     @State private var isShowing = false
 
@@ -141,12 +140,7 @@ struct InspectorLabelPicker: View {
             isShowing.toggle()
         } label: {
             HStack(spacing: 4) {
-                if let status {
-                    Image(systemName: "circle.lefthalf.filled")
-                        .help(status)
-                } else {
-                    InspectorSwatch(color: LocalLabel.swatchColor(for: current))
-                }
+                InspectorSwatch(color: LocalLabel.swatchColor(for: current))
                 Image(systemName: "chevron.down")
                     .font(.system(size: 8, weight: .semibold))
                     .foregroundStyle(.secondary)
@@ -158,12 +152,12 @@ struct InspectorLabelPicker: View {
         .buttonStyle(.borderless)
         .controlSize(.small)
         .accessibilityLabel("Color label")
-        .accessibilityValue(status ?? (current.isEmpty ? "No color label" : current))
+        .accessibilityValue(current.isEmpty ? "No color label" : current)
         .help("Choose a color label")
         .popover(isPresented: $isShowing, arrowEdge: .bottom) {
             LazyVGrid(columns: Array(repeating: GridItem(.fixed(28), spacing: 3), count: 4), spacing: 3) {
                 ForEach(LocalLabel.allCases) { label in
-                    let selected = status == nil && label.matches(current)
+                    let selected = label.matches(current)
                     Button {
                         isShowing = false
                         choose(label)
@@ -189,23 +183,18 @@ struct InspectorLabelPicker: View {
 
 struct ReviewMarkTagButton: View {
     let picked: Bool
-    var isSelection = false
-    var isMixed = false
     let toggle: () -> Void
 
     var body: some View {
-        let target = isSelection ? "Selection" : "Frame"
-        PaneIconButton(title: picked ? "Untag \(target)" : "Tag \(target)",
+        PaneIconButton(title: picked ? "Untag Frame" : "Tag Frame",
                        symbol: picked ? "tag.fill" : "tag", action: toggle)
-            .accessibilityValue(isMixed ? "Mixed tags" : (picked ? "Tagged" : "Untagged"))
+            .accessibilityValue(picked ? "Tagged" : "Untagged")
     }
 }
 
 struct ReviewMarkRatingButtons: View {
     let workspace: Workspace
     let rating: Int
-    var status: String? = nil
-    var isSelection = false
     let choose: (Int) -> Void
 
     var body: some View {
@@ -225,13 +214,13 @@ struct ReviewMarkRatingButtons: View {
                 .accessibilityAddTraits(number == rating ? .isSelected : [])
                 .help(number == rating
                       ? workspace.shortcutHelp("Remove this rating", for: .rate0)
-                      : workspace.shortcutHelp(isSelection ? "Set the selected photos’ rating" : "Set the focused frame’s rating",
+                      : workspace.shortcutHelp("Set the focused frame’s rating",
                                                for: ShortcutCommand.ratingCommands[number]))
             }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Star rating")
-        .accessibilityValue(status ?? (rating == 0 ? "Unrated" : rating == -1 ? "Rejected" : "\(rating) stars"))
+        .accessibilityValue(rating == 0 ? "Unrated" : rating == -1 ? "Rejected" : "\(rating) stars")
     }
 }
 
@@ -283,6 +272,7 @@ struct InspectorLongText: View {
 struct InspectorFieldChooser: View {
     let section: InspectorSection
     @Binding var layout: InspectorLayout
+    var editorialOnly = false
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @State private var availableHeight: CGFloat = 720
@@ -309,7 +299,7 @@ struct InspectorFieldChooser: View {
                             .listRowBackground(Color.clear)
                     }
                     .onMove { offsets, destination in
-                        layout.moveFields(fromOffsets: offsets, toOffset: destination, in: section)
+                        layout.moveFields(fromOffsets: offsets, toOffset: destination, in: section, editorialOnly: editorialOnly)
                     }
                 }
                 .listStyle(.plain)
@@ -338,7 +328,7 @@ struct InspectorFieldChooser: View {
         .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { availableHeight = $0 }
     }
 
-    private var shown: [InspectorField] { layout.fields(in: section) }
+    private var shown: [InspectorField] { layout.fields(in: section, editorialOnly: editorialOnly) }
 
     private var shownHeight: CGFloat {
         let rowHeight: CGFloat = 27
@@ -395,7 +385,9 @@ struct InspectorFieldChooser: View {
 
     @ViewBuilder
     private func availableGroup(_ title: String, fields: [InspectorField]) -> some View {
-        let matches = fields.filter { query.isEmpty || $0.title.localizedStandardContains(query) }
+        let matches = fields.filter {
+            (!editorialOnly || $0.isEditorialSnapshotField) && (query.isEmpty || $0.title.localizedStandardContains(query))
+        }
         if !matches.isEmpty {
             Text(title)
                 .font(.subheadline.weight(.semibold))

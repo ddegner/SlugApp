@@ -158,10 +158,10 @@ struct InspectorLayout: Codable, Equatable {
         }
     }
 
-    func fields(in section: InspectorSection) -> [InspectorField] {
+    func fields(in section: InspectorSection, editorialOnly: Bool = false) -> [InspectorField] {
         switch section {
         case .photoInfo: photoInfoFields
-        case .metadata: metadataFields
+        case .metadata: editorialOnly ? metadataFields.filter(\.isEditorialSnapshotField) : metadataFields
         default: []
         }
     }
@@ -194,10 +194,17 @@ struct InspectorLayout: Codable, Equatable {
         }
     }
 
-    mutating func moveFields(fromOffsets source: IndexSet, toOffset destination: Int, in section: InspectorSection) {
+    mutating func moveFields(fromOffsets source: IndexSet, toOffset destination: Int, in section: InspectorSection,
+                             editorialOnly: Bool = false) {
         switch section {
         case .photoInfo:
             Self.moveFields(fromOffsets: source, toOffset: destination, in: &photoInfoFields)
+        case .metadata where editorialOnly:
+            // Offsets refer to the visible rows. Leave single-photo fields in their saved positions.
+            var visible = fields(in: .metadata, editorialOnly: true)
+            Self.moveFields(fromOffsets: source, toOffset: destination, in: &visible)
+            let indices = metadataFields.indices.filter { metadataFields[$0].isEditorialSnapshotField }
+            for (index, field) in zip(indices, visible) { metadataFields[index] = field }
         case .metadata:
             Self.moveFields(fromOffsets: source, toOffset: destination, in: &metadataFields)
         default:

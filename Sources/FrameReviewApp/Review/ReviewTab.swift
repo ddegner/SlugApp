@@ -241,6 +241,17 @@ final class ReviewTab: Identifiable {
     var isRestoringReviewPosition: Bool { pendingReviewPosition != nil }
     var hasRatingFilter: Bool { enabledRatings != Self.allRatings }
     var hasColorFilter: Bool { enabledColors != Self.allColors }
+
+    func isFilterEnabled(_ command: ReviewFilterCommand) -> Bool {
+        switch command {
+        case .scope(let value): scope == value
+        case .rating(let rating): enabledRatings.contains(rating)
+        case .label(let label): enabledColors.contains(label)
+        case .allRatings: !hasRatingFilter
+        case .allColors: !hasColorFilter
+        }
+    }
+
     var usesFolderReviewMarks: Bool {
         !enabledRatings.isEmpty && !enabledColors.isEmpty
             && (hasRatingFilter || hasColorFilter || sort == .rating || sort == .colorClass)

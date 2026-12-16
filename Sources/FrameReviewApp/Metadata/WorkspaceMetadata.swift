@@ -607,7 +607,7 @@ extension Workspace {
     ) {
         let paste = editorialPastes[capture.id]
         guard canWriteMetadata(for: capture, in: tab), let draft = draftStore.session(for: capture.id).draft,
-              draft.invalidKeywordInput == nil else { return }
+              draft.invalidKeywordInput == nil, paste?.draft.canApply != false else { return }
         guard draft.source == capture.primary else {
             marksStore.setError(XMPStoreError.sourceChanged.localizedDescription, for: capture.id)
             return
@@ -631,8 +631,9 @@ extension Workspace {
         let id = capture.id
         let lease = tab.lease
         let sourceMode = surfaceMode ?? tab.mode
-        let patch = changedFields(draft)
-        let savedValue = paste?.preview(on: draft.baseline) ?? draft.value
+        let patch = paste?.draft.patch ?? changedFields(draft)
+        let savedValue = paste?.draft.preview(on: draft.baseline) ?? draft.value
+        if let paste { rememberMetadataPasteFields(paste.draft.checked) }
         let historyName = patch.caption == .unchanged || paste != nil ? "metadata edit" : "caption edit"
         let scheduled = takeMetadataAutosaveHistory(for: capture, in: tab)
         let history = scheduled ?? beginReviewAction(historyName, leases: [lease], targets: [id])
@@ -684,7 +685,7 @@ extension Workspace {
                     let plan: CaptureMetadataWritePlan
                     if let paste {
                         plan = try await metadata.planCaptureEditorialPaste(
-                            paste.clipboard.snapshot, to: capture, policy: policy,
+                            paste.clipboard.snapshot, fields: patch, to: capture, policy: policy,
                             expectedSidecarVersion: paste.expectedSidecarVersion
                         )
                     } else {

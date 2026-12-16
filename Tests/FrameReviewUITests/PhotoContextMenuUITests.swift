@@ -3,6 +3,32 @@ import XCTest
 
 @MainActor
 final class PhotoContextMenuUITests: XCTestCase {
+    func testFilterMenusUseTheClickedStarAndSwatch() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        try await fixture.start(openPreview: false)
+        let app = fixture.app
+        let buttons = app.windows["review"].toolbars.buttons
+        let two = buttons["2 Stars"].firstMatch
+        let blue = buttons["Blue"].firstMatch
+        try await fixture.wait { two.isHittable && blue.isHittable }
+
+        XCUIElement.perform(withKeyModifiers: .control) { two.click() }
+        let onlyTwo = app.menuItems["Turn Off all but 2"]
+        try await fixture.wait { onlyTwo.exists && onlyTwo.isEnabled }
+        onlyTwo.click()
+        let unrated = buttons["Unrated"].firstMatch
+        try await fixture.wait { two.isSelected && !unrated.isSelected }
+
+        blue.rightClick()
+        let exceptBlue = app.menuItems["Turn On all but Blue"]
+        try await fixture.wait { exceptBlue.exists && exceptBlue.isEnabled }
+        exceptBlue.click()
+        try await fixture.wait { !blue.isSelected && !unrated.isSelected }
+        XCUIElement.perform(withKeyModifiers: .option) { two.click() }
+        try await fixture.wait { unrated.isSelected && !blue.isSelected }
+    }
+
     func testBatchTrashConfirmationFromTheContactSheetAndPreview() async throws {
         let fixture = try ReviewUIFixture()
         defer { fixture.stop() }

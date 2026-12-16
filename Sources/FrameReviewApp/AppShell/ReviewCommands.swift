@@ -242,16 +242,7 @@ struct ReviewCommands: Commands {
     }
 
     private func filterItem(_ command: ShortcutCommand) -> some View {
-        let tab = workspace.activeTab
-        let included: Bool
-        switch command.filter {
-        case .scope(let scope): included = tab?.scope == scope
-        case .rating(let rating): included = tab?.enabledRatings.contains(rating) == true
-        case .label(let label): included = tab?.enabledColors.contains(label) == true
-        case .allRatings: included = tab?.hasRatingFilter == false
-        case .allColors: included = tab?.hasColorFilter == false
-        case nil: included = false
-        }
+        let included = command.filter.map { workspace.activeTab?.isFilterEnabled($0) == true } ?? false
         return checked(command, selected: included)
     }
 

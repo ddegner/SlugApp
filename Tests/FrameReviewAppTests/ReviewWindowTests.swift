@@ -31,7 +31,10 @@ struct ReviewWindowTests {
                 (AnyView(WorkspaceView(workspace: workspace)), ReviewWindow.contactSheet, "contact-sheet.preview"),
                 (AnyView(PreviewWindowView(workspace: workspace)), ReviewWindow.preview, "preview.external-editor")
             ]
-            for (content, role, expectedCommand) in toolbars {
+            for (view, role, expectedCommand) in toolbars {
+                let content = view.background {
+                    ReviewWindowRegistration(workspace: workspace, role: role, toolbarLayout: .standard)
+                }
                 let host = NSHostingController(rootView: content)
                 host.sceneBridgingOptions = [.toolbars]
                 host.sizingOptions = []
@@ -48,7 +51,8 @@ struct ReviewWindowTests {
                 }
                 let toolbar = try #require(window.toolbar)
                 #expect(toolbar.allowsUserCustomization)
-                for _ in 0..<20 where toolbar.items.first(where: { $0.itemIdentifier == role.toolbarTitleIdentifier }) == nil {
+                for _ in 0..<20 where !toolbar.itemIdentifiers.contains(role.toolbarTitleIdentifier)
+                    || (role == .contactSheet && !(toolbar.delegate is ReviewToolbarPalette)) {
                     try await Task.sleep(for: .milliseconds(25))
                 }
                 let delegate = try #require(toolbar.delegate)
@@ -67,7 +71,7 @@ struct ReviewWindowTests {
                 if role == .contactSheet {
                     #expect(!defaults.contains(.init(expectedCommand)))
                     #expect(defaults.filter { $0 == .flexibleSpace }.count == 2)
-                    #expect(defaults.filter { filters.contains($0) } == filters)
+                    #expect(defaults.contains([filters[0], .space, filters[1], .space, filters[2]]))
                     let title = try #require(toolbar.items.first?.view)
                     let find = try #require(toolbar.items.first { $0.itemIdentifier.rawValue == "contact-sheet.find-filename" }?.view)
                     #expect(title.window === window)
@@ -87,7 +91,8 @@ struct ReviewWindowTests {
                 let title = try #require(toolbar.items.first { $0.itemIdentifier == role.toolbarTitleIdentifier })
                 #expect(title.view?.window === window)
                 let allowed = try #require(delegate.toolbarAllowedItemIdentifiers?(toolbar))
-                #expect(Set(allowed.filter { $0 == .space || $0 == .flexibleSpace }) == [.space, .flexibleSpace])
+                #expect(allowed.filter { $0 == .space }.count == 1)
+                #expect(allowed.filter { $0 == .flexibleSpace }.count == 1)
                 let commands = allowed.filter { $0 != .space && $0 != .flexibleSpace }
                 #expect(commands.contains(.init(expectedCommand)))
                 #expect(commands.contains(role.toolbarTitleIdentifier))
@@ -103,17 +108,187 @@ struct ReviewWindowTests {
                 let minimal: [NSToolbarItem.Identifier] = [role.toolbarTitleIdentifier, .flexibleSpace, .init(expectedCommand)]
                 let reordered = [filters[2], role.toolbarTitleIdentifier, filters[1], .flexibleSpace, filters[0]]
                 let withoutStars = reordered.filter { $0 != filters[1] }
-                for customized in [reordered, withoutStars, minimal] {
+                let repeatedSpaces = [filters[0], .space, .space, filters[1], .flexibleSpace, .flexibleSpace, filters[2]]
+                for customized in [reordered, withoutStars, repeatedSpaces, minimal] {
                     toolbar.itemIdentifiers = customized
                     host.rootView = content
                     try await Task.sleep(for: .milliseconds(50))
                     #expect(window.toolbar === toolbar)
                     #expect(toolbar.itemIdentifiers == customized)
+                    #expect(toolbar.delegate?.toolbarAllowedItemIdentifiers?(toolbar) == allowed)
                     for filter in filters where customized.contains(filter) {
                         #expect(toolbar.items.first { $0.itemIdentifier == filter }?.view?.window === window)
                     }
                 }
             }
+        }
+    }
+
+    @Test(arguments: [ReviewWindow.contactSheet, .preview])
+    func toolbarFilterClicksDragsAndMenusOperateOnOneGroupAtATime(in role: ReviewWindow) async throws {
+        // The test host runs in the background. Keep focus in the user's application.
+        final class FilterWindow: NSWindow {
+            override var isKeyWindow: Bool { true }
+        }
+        try await withReview { workspace, tab, _ in
+            let toolbarID = "test-filters-\(UUID())"
+            let key = "NSToolbar Configuration \(toolbarID)"
+            defer { UserDefaults.standard.removeObject(forKey: key) }
+            if role == .preview {
+                // Load an already customized Preview so the strips aren't moving during clicks.
+                let title = role.toolbarTitleIdentifier.rawValue
+                let items = [title, "preview.filter-colors", NSToolbarItem.Identifier.space.rawValue, "preview.filter-stars"]
+                UserDefaults.standard.set(["TB Default Item Identifiers": [title], "TB Item Identifiers": items], forKey: key)
+            }
+            let content = Color.clear.toolbar(id: toolbarID) {
+                ToolbarItem(id: role.toolbarTitleIdentifier.rawValue) { Text("Photos") }
+                reviewToolbarFilterItems(in: role, workspace: workspace, colorScheme: .light)
+            }
+            let host = NSHostingController(rootView: content)
+            host.sceneBridgingOptions = [.toolbars]
+            let window = FilterWindow(contentViewController: host)
+            window.isReleasedWhenClosed = false
+            (role == .preview ? ReviewToolbarLayout.compact : .standard).apply(to: window)
+            window.setFrame(NSRect(x: -2000, y: -2000, width: 900, height: 400), display: true)
+            window.orderBack(nil)
+            defer { window.close() }
+            for _ in 0..<20 where window.toolbar?.items.isEmpty != false {
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            let toolbar = try #require(window.toolbar)
+            toolbar.isVisible = true
+            window.contentView?.superview?.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+
+            @MainActor
+            func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+            @MainActor
+            func event(_ filter: ReviewToolbarFilter, cell: Int, type: NSEvent.EventType,
+                       flags: NSEvent.ModifierFlags = []) throws -> (NSView, NSEvent) {
+                let id = filter.identifier(in: role)
+                let item = toolbar.items.first { $0.itemIdentifier.rawValue == id }?.view
+                let target = item.flatMap { descendants($0).first { $0 is ReviewFilterCommandClickArea.EventView } }
+                let area = try #require(target, "Missing click area for \(id)")
+                let count = filter == .stars ? 6 : 9
+                let x = area.bounds.width * (CGFloat(cell) + 0.5) / CGFloat(count)
+                let point = area.convert(NSPoint(x: x, y: area.bounds.midY), to: nil)
+                let mouse = try #require(NSEvent.mouseEvent(
+                    with: type, location: point, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+                ))
+                return (area, mouse)
+            }
+
+            @MainActor
+            func click(_ filter: ReviewToolbarFilter, cell: Int, flags: NSEvent.ModifierFlags = []) throws {
+                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    let (_, mouse) = try event(filter, cell: cell, type: type, flags: flags)
+                    NSApplication.shared.sendEvent(mouse)
+                }
+            }
+
+            for flags in [NSEvent.ModifierFlags.option, .command] {
+                try click(.stars, cell: 4, flags: flags)
+                #expect(tab.enabledRatings == [4])
+                try click(.colors, cell: 0, flags: flags)
+                #expect(tab.enabledColors == [.red])
+                #expect(tab.enabledRatings == [4])
+                try click(.stars, cell: 4, flags: flags)
+                #expect(tab.enabledRatings == ReviewTab.allRatings)
+                #expect(tab.enabledColors == [.red])
+                try click(.colors, cell: 8, flags: flags)
+                #expect(tab.enabledColors == [.none])
+                try click(.colors, cell: 8, flags: flags)
+                #expect(tab.enabledColors == ReviewTab.allColors)
+            }
+            try click(.stars, cell: 5)
+            #expect(tab.enabledRatings == ReviewTab.allRatings.subtracting([5]))
+            try click(.colors, cell: 4)
+            #expect(tab.enabledColors == ReviewTab.allColors.subtracting([.blue]))
+
+            let (stars, controlClick) = try event(.stars, cell: 2, type: .leftMouseDown, flags: .control)
+            let ratings = try #require(stars.menu(for: controlClick))
+            try #require(ratings.items.map(\.title) == [
+                "Turn all On", "Turn all Off", "Turn On all but 2", "Turn Off all but 2"
+            ])
+            #expect(tab.enabledRatings == ReviewTab.allRatings.subtracting([5]))
+            ratings.performActionForItem(at: 2)
+            #expect(tab.enabledRatings == ReviewTab.allRatings.subtracting([2]))
+            ratings.performActionForItem(at: 1)
+            #expect(tab.enabledRatings.isEmpty)
+            ratings.performActionForItem(at: 0)
+            #expect(tab.enabledRatings == ReviewTab.allRatings)
+            ratings.performActionForItem(at: 3)
+            ratings.performActionForItem(at: 3)
+            #expect(tab.enabledRatings == [2])
+            #expect(tab.enabledColors == ReviewTab.allColors.subtracting([.blue]))
+
+            let (swatches, rightClick) = try event(.colors, cell: 4, type: .rightMouseDown)
+            let colors = try #require(swatches.menu(for: rightClick))
+            try #require(colors.items.map(\.title) == [
+                "Turn all On", "Turn all Off", "Turn On all but Blue", "Turn Off all but Blue"
+            ])
+            #expect(tab.enabledColors == ReviewTab.allColors.subtracting([.blue]))
+            colors.performActionForItem(at: 3)
+            #expect(tab.enabledColors == [.blue])
+            colors.performActionForItem(at: 2)
+            #expect(tab.enabledColors == ReviewTab.allColors.subtracting([.blue]))
+            colors.performActionForItem(at: 1)
+            #expect(tab.enabledColors.isEmpty)
+            colors.performActionForItem(at: 0)
+            #expect(tab.enabledColors == ReviewTab.allColors)
+            #expect(tab.enabledRatings == [2])
+
+            let (last, noColorClick) = try event(.colors, cell: 8, type: .leftMouseDown, flags: .control)
+            let noColor = try #require(last.menu(for: noColorClick))
+            try #require(noColor.items.map(\.title) == [
+                "Turn all On", "Turn all Off", "Turn On all but No Color", "Turn Off all but No Color"
+            ])
+            noColor.performActionForItem(at: 3)
+            #expect(tab.enabledColors == [.none])
+            try click(.colors, cell: 8)
+            #expect(tab.enabledColors.isEmpty)
+            try click(.colors, cell: 8)
+            #expect(tab.enabledColors == [.none])
+
+            @MainActor
+            func send(_ type: NSEvent.EventType, _ filter: ReviewToolbarFilter, _ cell: Int) throws {
+                NSApplication.shared.sendEvent(try event(filter, cell: cell, type: type).1)
+            }
+
+            // Start on an off cell, skip over an on cell, and backtrack before release.
+            try send(.leftMouseDown, .stars, 1)
+            try send(.leftMouseDragged, .stars, 4)
+            #expect(tab.enabledRatings == [1, 2, 3, 4])
+            try send(.leftMouseDragged, .stars, 2)
+            try send(.leftMouseUp, .stars, 2)
+            #expect(tab.enabledRatings == [1, 2, 3, 4])
+            #expect(tab.enabledColors == [.none])
+            try send(.leftMouseDown, .stars, 3)
+            try send(.leftMouseDragged, .stars, 0)
+            try send(.leftMouseUp, .stars, 0)
+            #expect(tab.enabledRatings == [4])
+
+            // The final two swatches are black and No Color. Overshooting still reaches the edge.
+            try send(.leftMouseDown, .colors, 6)
+            try send(.leftMouseDragged, .colors, 9)
+            try send(.leftMouseUp, .colors, 9)
+            #expect(tab.enabledColors == [.violet, .trash, .none])
+            try send(.leftMouseDown, .colors, 8)
+            try send(.leftMouseDragged, .colors, 7)
+            try send(.leftMouseUp, .colors, 7)
+            #expect(tab.enabledColors == [.violet])
+
+            // Continue the same drag after the toolbar has redrawn the filter changes.
+            try send(.leftMouseDown, .colors, 8)
+            try send(.leftMouseDragged, .colors, 7)
+            #expect(tab.enabledColors == [.violet, .trash, .none])
+            await tab.allRatingsTask?.value
+            window.displayIfNeeded()
+            try send(.leftMouseDragged, .colors, 5)
+            try send(.leftMouseUp, .colors, 4)
+            #expect(tab.enabledColors == [.blue, .pink, .violet, .trash, .none])
+            #expect(tab.enabledRatings == [4])
         }
     }
 
@@ -129,6 +304,8 @@ struct ReviewWindowTests {
             let title = role.toolbarTitleIdentifier.rawValue
             let combined = "\(prefix).filter"
             let separate = ["filter-tag", "filter-stars", "filter-colors"].map { "\(prefix).\($0)" }
+            let space = NSToolbarItem.Identifier.space.rawValue
+            let spaced = [separate[0], space, separate[1], space, separate[2]]
             let sort = "\(prefix).sort"
             let oldDefault = role == .contactSheet ? [title, combined, sort] : [title]
             let oldLayout = [sort] + (containsFilter ? [combined] : []) + [title]
@@ -139,9 +316,32 @@ struct ReviewWindowTests {
                 ReviewToolbarFilter.migrateSavedLayouts(in: defaults)
                 let saved = try #require(defaults.dictionary(forKey: key))
                 #expect(saved["TB Item Identifiers"] as? [String] == [sort] + (containsFilter ? separate : []) + [title])
-                #expect(saved["TB Default Item Identifiers"] as? [String] == (role == .contactSheet ? [title] + separate + [sort] : [title]))
+                #expect(saved["TB Default Item Identifiers"] as? [String] == (role == .contactSheet ? [title] + spaced + [sort] : [title]))
                 #expect(saved["TB Is Shown"] as? Bool == false)
                 #expect(saved["TB Display Mode"] as? Int == 2)
+            }
+        }
+    }
+
+    @Test func filterSpacingUpdatesOnlyTheDefaultContactSheetLayout() throws {
+        let suite = "FrameReview.ToolbarSpacing.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let key = "NSToolbar Configuration \(ReviewWindow.contactSheet.toolbarIdentifier)"
+        let title = "contact-sheet.folder-name"
+        let tag = "contact-sheet.filter-tag"
+        let stars = "contact-sheet.filter-stars"
+        let colors = "contact-sheet.filter-colors"
+        let space = NSToolbarItem.Identifier.space.rawValue
+        let old = [title, tag, stars, colors, space, "contact-sheet.sort"]
+        let updated = [title, tag, space, stars, space, colors, space, "contact-sheet.sort"]
+        for current in [old, [title, tag, stars, colors], [colors, space, space, stars, tag], [title]] {
+            defaults.set(["TB Default Item Identifiers": old, "TB Item Identifiers": current], forKey: key)
+            for _ in 0..<2 {
+                ReviewToolbarFilter.migrateSavedLayouts(in: defaults)
+                let saved = try #require(defaults.dictionary(forKey: key))
+                #expect(saved["TB Default Item Identifiers"] as? [String] == updated)
+                #expect(saved["TB Item Identifiers"] as? [String] == (current == old ? updated : current))
             }
         }
     }

@@ -18,6 +18,7 @@ struct ReviewKeyContext: Sendable {
     var activityIsOpen = false
     var findIsOpen = false
     var singleSelection = false
+    var hasPendingMetadataApplication = false
     /// Signed native collection geometry, supplied for this particular up/down event.
     var verticalGridStep: Int?
     var alternateExportShortcut: ShortcutChord?
@@ -27,7 +28,7 @@ struct ReviewKeyContext: Sendable {
 enum ReviewKeyIntent: Equatable, Sendable {
     case command(ShortcutCommand)
     case move(delta: Int, extend: Bool, choosesSingle: Bool)
-    case selectAll, openPreview, closePreview, closeFind, dismissActivity, focusPhoto
+    case selectAll, openPreview, closePreview, closeFind, dismissActivity, focusPhoto, applyCheckedMetadata
 }
 
 enum ReviewKeyResult: Equatable, Sendable {
@@ -58,6 +59,9 @@ enum ReviewKeyRouter {
             return .intent(.closePreview)
         }
         guard context.canReview else { return .ignored }
+        if context.hasPendingMetadataApplication, chord == ShortcutChord(key: "return") {
+            return event.repeating ? .consumed : .intent(.applyCheckedMetadata)
+        }
         if chord == context.alternateExportShortcut {
             return event.repeating ? .consumed : .intent(.command(.exportPhotos))
         }

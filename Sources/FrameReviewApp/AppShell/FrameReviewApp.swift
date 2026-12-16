@@ -691,7 +691,7 @@ struct ReviewWindowRegistration: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ view: RegistrationView, coordinator: ()) {
-        view.removeCloseGate()
+        view.removeWindowDelegates()
     }
 
     final class RegistrationView: NSView {
@@ -699,13 +699,21 @@ struct ReviewWindowRegistration: NSViewRepresentable {
         var role: ReviewWindow = .contactSheet
         var toolbarLayout = ReviewToolbarLayout.standard
         private var closeGate: CloseGate?
+        private let toolbarPalette = ReviewToolbarPalette()
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            removeCloseGate()
+            removeWindowDelegates()
             guard let window else { return }
             applyWindowLayout()
             register(window)
+            // SwiftUI can attach the toolbar after the window's content view.
+            if role == .contactSheet, window.toolbar?.delegate == nil {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    toolbarPalette.attach(to: self.window?.toolbar)
+                }
+            }
         }
 
         fileprivate func register(_ window: NSWindow) {
@@ -713,6 +721,7 @@ struct ReviewWindowRegistration: NSViewRepresentable {
                 closeGate = CloseGate(window: window, workspace: workspace, role: role)
                 window.delegate = closeGate
             }
+            if role == .contactSheet { toolbarPalette.attach(to: window.toolbar) }
             if let toolbar = window.toolbar, workspace?.toolbarVisibility[role] != toolbar.isVisible {
                 workspace?.toolbarVisibility[role] = toolbar.isVisible
             }
@@ -729,7 +738,8 @@ struct ReviewWindowRegistration: NSViewRepresentable {
             }
         }
 
-        fileprivate func removeCloseGate() {
+        fileprivate func removeWindowDelegates() {
+            toolbarPalette.attach(to: nil)
             if let closeGate, let window = closeGate.window, window.delegate === closeGate {
                 window.delegate = closeGate.original
             }

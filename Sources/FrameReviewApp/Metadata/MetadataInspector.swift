@@ -4,42 +4,6 @@ import FrameReviewCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-enum InspectorSelectionMark<Value: Equatable>: Equatable {
-    case shared(Value)
-    case mixed
-    case loading
-
-    init(_ values: some Sequence<Value?>) {
-        var first: Value?
-        var hasUnreadValue = false
-        for value in values {
-            guard let value else {
-                hasUnreadValue = true
-                continue
-            }
-            if let first, first != value {
-                self = .mixed
-                return
-            }
-            first = value
-        }
-        self = hasUnreadValue ? .loading : first.map(Self.shared) ?? .loading
-    }
-
-    var value: Value? {
-        if case .shared(let value) = self { return value }
-        return nil
-    }
-
-    func status(_ name: String) -> String? {
-        switch self {
-        case .shared: nil
-        case .mixed: "Mixed \(name)"
-        case .loading: "Reading \(name)"
-        }
-    }
-}
-
 private extension ReviewFieldIdentity {
     var inspectorField: InspectorField {
         switch self {
@@ -126,49 +90,15 @@ struct MetadataInspector: View {
         let scope = workspace.selectionMetadataScope
         let editingSelection = scope != nil
         let session = workspace.selectionMetadataSession(for: scope)
-        let infoRequest = editingSelection ? nil : captureInfoRequest
-        let currentPhotoInfo = editingSelection ? nil : readyPhotoInfo(snapshot, request: infoRequest)
-        VStack(spacing: 0) {
-            if let scope {
-                if let session, session.scope == scope {
-                    SelectionMetadataInspector(workspace: workspace, session: session, layout: layoutBinding,
-                                               extendedMetadataExpanded: extendedMetadataExpanded,
-                                               revealsCaption: revealsCaption,
-                                               fieldFocus: $focusedGroupField, iptcFocus: $focusedGroupIPTC,
-                                               marks: selectionMarks(scope)) {
-                        configuredSection = .metadata
-                    }
-                }
-            } else if let capture = snapshot.capture {
-                content(capture, snapshot: snapshot, displayedInfo: currentPhotoInfo ?? previousPhotoInfo)
-            }
-        }
-        .background {
-            let acceptsShortcuts = isPaneVisible && (editingSelection
-                ? focusedGroupField != nil || focusedGroupIPTC != nil
-                : currentEditingField != nil)
-            InspectorShortcuts {
-                ReviewShortcutRegistration(
-                    workspace: workspace, window: reviewWindow,
-                    actions: metadataShortcutActions(snapshot, editingSelection: editingSelection, session: session),
-                    acceptsTextEditingShortcuts: acceptsShortcuts
-                )
-            }
-        }
-        .sheet(item: $configuredSection) { section in
-            InspectorFieldChooser(section: section, layout: layoutBinding)
-                .modifier(ReviewWindowSurface())
-        }
-        .environment(\.reviewFocusCoordinator, workspace.focusCoordinator(for: reviewWindow))
+        let editor = editingSelection ? session?.draft : snapshot.capture.flatMap { workspace.editorialPastes[$0.id]?.draft }
+        let showsPhotoInfo = !editingSelection && editor == nil
+        let infoRequest = showsPhotoInfo ? captureInfoRequest : nil
+        let currentPhotoInfo = showsPhotoInfo ? readyPhotoInfo(snapshot, request: infoRequest) : nil
+        let inspector = inspectorContent(snapshot, scope: scope, session: session, editor: editor, currentPhotoInfo: currentPhotoInfo)
+        trackingFieldFocus(in: inspector, snapshot: snapshot)
         .onAppear(perform: synchronizePresentation)
         .task(id: isPaneVisible && editingSelection ? scope : nil) {
             if isPaneVisible { workspace.refreshSelectionMetadata() }
-        }
-        .task(id: isPaneVisible ? scope : nil, priority: .utility) {
-            guard isPaneVisible, let scope, scope.tabID == tab.id,
-                  scope.leaseID == ObjectIdentifier(tab.lease) else { return }
-            let photos = scope.captureIDs.compactMap { tab.byID[$0] }
-            await workspace.loadViewportReviewMarks(photos, in: tab)
         }
         .onChange(of: snapshot.availableDraft, initial: true) { _, draft in
             if let draft { previousDraft = draft }
@@ -177,6 +107,7 @@ struct MetadataInspector: View {
             if let info { previousPhotoInfo = info }
         }
         .onChange(of: scope) { resetFieldFocus() }
+        .onChange(of: editor?.isPaste) { resetFieldFocus() }
         .onChange(of: workspace.captionFocusRequest?.token, initial: true) { _, _ in
             guard workspace.captionFocusRequest?.window == reviewWindow else { return }
             revealsCaption = true
@@ -220,6 +151,10 @@ struct MetadataInspector: View {
             guard !Task.isCancelled, workspace.selectionMetadataScope == nil, captureInfoRequest == request else { return }
             captureInfo = (request, info)
         }
+    }
+
+    private func trackingFieldFocus(in inspector: some View, snapshot: InspectorPresentationSnapshot) -> some View {
+        inspector
         .onChange(of: focusedField) { _, field in
             if field != keywordEdit?.field { keywordEdit = nil }
             guard let field else { return }
@@ -278,6 +213,87 @@ struct MetadataInspector: View {
         }
     }
 
+    private func inspectorContent(
+        _ snapshot: InspectorPresentationSnapshot, scope: SelectionMetadataScope?, session: SelectionMetadataSession?,
+        editor: EditorialMetadataDraft?, currentPhotoInfo: PhotoInfoValues?
+    ) -> some View {
+        let editingSelection = scope != nil
+        return VStack(spacing: 0) {
+            if let editor {
+                editorialInspector(editor, session: session, snapshot: snapshot)
+            } else if !editingSelection, let capture = snapshot.capture {
+                content(capture, snapshot: snapshot, displayedInfo: currentPhotoInfo ?? previousPhotoInfo)
+            }
+        }
+        .background {
+            let acceptsShortcuts = isPaneVisible && (editor != nil
+                ? focusedGroupField != nil || focusedGroupIPTC != nil
+                : currentEditingField != nil)
+            InspectorShortcuts {
+                ReviewShortcutRegistration(
+                    workspace: workspace, window: reviewWindow,
+                    actions: metadataShortcutActions(snapshot, editingSelection: editingSelection, session: session),
+                    acceptsTextEditingShortcuts: acceptsShortcuts
+                )
+            }
+        }
+        .sheet(item: $configuredSection) { section in
+            InspectorFieldChooser(section: section, layout: layoutBinding, editorialOnly: editingSelection)
+                .modifier(ReviewWindowSurface())
+        }
+        .environment(\.reviewFocusCoordinator, workspace.focusCoordinator(for: reviewWindow))
+    }
+
+    private func editorialInspector(
+        _ draft: EditorialMetadataDraft, session: SelectionMetadataSession?, snapshot: InspectorPresentationSnapshot
+    ) -> some View {
+        let canEdit: Bool
+        if let session {
+            canEdit = session.canEdit && tab.canWrite
+        } else if let capture = snapshot.capture {
+            canEdit = permitsEditing(capture) && !snapshot.pending && workspace.canWriteMetadata(for: capture, in: tab)
+        } else {
+            canEdit = false
+        }
+        return EditorialMetadataInspector(
+            workspace: workspace, session: session, draft: draft, layout: layout,
+            extendedMetadataExpanded: extendedMetadataExpanded,
+            fieldFocus: $focusedGroupField, iptcFocus: $focusedGroupIPTC,
+            canEdit: canEdit, isSaving: session?.isSaving ?? snapshot.pending,
+            apply: {
+                if let session { workspace.saveSelectionMetadata(in: session.scope) }
+                else if let capture = snapshot.capture { saveCurrentMetadata(capture) }
+            }, discard: {
+                if let session { workspace.discardSelectionMetadataEdits(in: session.scope) }
+                else if let capture = snapshot.capture { workspace.discardEditorialPaste(for: capture) }
+            }, configure: { configuredSection = .metadata }, move: moveFields
+        ) {
+            if let session {
+                selectionStatus(session)
+            } else if let capture = snapshot.capture {
+                frameWarnings(capture, transferBlock: snapshot.transferBlock)
+                metadataErrors(capture, draft: snapshot.draft, pending: snapshot.pending,
+                               error: snapshot.metadataError, writeProblem: snapshot.sidecarWriteProblem)
+            }
+        }
+        .id(draft.isPaste ? ObjectIdentifier(draft) : nil)
+    }
+
+    @ViewBuilder private func selectionStatus(_ session: SelectionMetadataSession) -> some View {
+        if let message = session.message {
+            Text(message).font(.callout).foregroundStyle(.secondary)
+                .accessibilityIdentifier("selection-metadata-message")
+        }
+        if let execution = session.execution, let result = execution.result, !result.isSuccessful {
+            BatchTemplateIssuesView(result: result)
+        }
+        if session.canRetry {
+            Button("Retry") { workspace.retrySelectionMetadata(in: session.scope) }
+        } else if session.message != nil, !session.isSaving {
+            Button("Reload") { workspace.reloadSelectionMetadata(in: session.scope) }
+        }
+    }
+
     private var reviewWindow: ReviewWindow { surfaceMode == .grid ? .contactSheet : .preview }
 
     private func resetFieldFocus() {
@@ -292,8 +308,7 @@ struct MetadataInspector: View {
         guard isPaneVisible, revealsCaption, let request = workspace.captionFocusRequest,
               request.window == reviewWindow else { return nil }
         if workspace.selectionMetadataScope != nil {
-            guard let session = workspace.selectionMetadataSession, !session.isLoading,
-                  session.canEdit, tab.canWrite else { return nil }
+            guard let session = workspace.selectionMetadataSession, session.canEdit, tab.canWrite else { return nil }
         } else {
             guard let capture = displayedCapture, permitsEditing(capture),
                   workspace.inspectorDraft(for: capture) != nil,
@@ -336,11 +351,8 @@ struct MetadataInspector: View {
 
     private func displayedDraft(for capture: PhotoCapture) -> MetadataDraft? {
         if let snapshot = deferredSnapshot { return snapshot.capture == capture ? snapshot.availableDraft : nil }
-        guard var draft = workspace.inspectorDraft(for: capture) else {
+        guard let draft = workspace.inspectorDraft(for: capture) else {
             return workspace.focusedMetadataRequest?.captureID == capture.id ? previousDraft : nil
-        }
-        if let paste = workspace.editorialPastes[capture.id] {
-            draft.value = paste.preview(on: draft.value)
         }
         return draft
     }
@@ -409,7 +421,6 @@ struct MetadataInspector: View {
         let autosaving = deferredSnapshot == nil && workspace.hasScheduledMetadataAutosave(for: capture)
         let draft = snapshot.draft
         let availableDraft = snapshot.availableDraft
-        let paste = workspace.editorialPastes[capture.id]
         let transferBlock = snapshot.transferBlock
         let writeProblem = snapshot.sidecarWriteProblem
         let writable = tab.canWrite && !capture.hasAmbiguousCompanions && transferBlock == nil
@@ -424,13 +435,6 @@ struct MetadataInspector: View {
                     frameWarnings(capture, transferBlock: transferBlock)
                     metadataErrors(capture, draft: draft, pending: pending,
                                    error: snapshot.metadataError, writeProblem: writeProblem)
-                    if let paste {
-                        EditorialPasteBanner(source: paste.clipboard.sourceName) {
-                            workspace.discardEditorialPaste(for: capture)
-                        }
-                        .padding(Self.chromeInset)
-                        .disabled(pending)
-                    }
                     InspectorHistogramProvider(
                         capture: capture, media: workspace.media, lease: tab.lease,
                         preferPairedJPEG: workspace.preferences.preferPairedJPEG
@@ -455,8 +459,7 @@ struct MetadataInspector: View {
                                                         reviewMarkWritePending: snapshot.reviewMarkWritePending)
                                     case .metadata:
                                         metadataFields(capture, camera: camera,
-                                                       editable: writable && paste == nil
-                                                           && snapshot.hasEditableDraft(autosaving: autosaving),
+                                                       editable: writable && snapshot.hasEditableDraft(autosaving: autosaving),
                                                        readOnlyValue: writeProblem == nil ? nil : availableDraft?.value)
                                     case .histogram:
                                         InspectorHistogramGraph(state: histogram, compact: false)
@@ -582,26 +585,21 @@ struct MetadataInspector: View {
         }
     }
 
-    private func marksSummary(rating: Int?, label: String?, tagged: Bool, statuses: [String] = []) -> some View {
+    private func marksSummary(rating: Int, label: String, tagged: Bool) -> some View {
         HStack(spacing: 5) {
-            if let rating, rating > 0 {
+            if rating > 0 {
                 HStack(spacing: 1) {
                     ForEach(0..<min(rating, 5), id: \.self) { _ in Image(systemName: "star.fill") }
                 }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("\(rating) stars")
             }
-            if let rating, rating < 0 { Text("Rejected") }
-            if let label, let color = LocalLabel.swatchColor(for: label) {
+            if rating < 0 { Text("Rejected") }
+            if let color = LocalLabel.swatchColor(for: label) {
                 InspectorSwatch(color: color, size: 8)
                     .accessibilityLabel("\(label) color label")
             }
             if tagged { Image(systemName: "tag.fill").accessibilityLabel("Tagged") }
-            if !statuses.isEmpty {
-                Text(statuses.contains(where: { $0.hasPrefix("Mixed") }) ? "Mixed" : "Reading")
-                    .help(statuses.joined(separator: " · "))
-                    .accessibilityLabel(statuses.joined(separator: ", "))
-            }
         }
     }
 
@@ -613,62 +611,6 @@ struct MetadataInspector: View {
             picked: mark.picked, label: label, rating: rating, writable: writable,
             pending: pending, reviewMarkWritePending: reviewMarkWritePending,
             permitsEditing: { permitsEditing(capture) })
-    }
-
-    private func selectionMarks(_ scope: SelectionMetadataScope) -> some View {
-        let ids = scope.captureIDs
-        let rating = InspectorSelectionMark(ids.lazy.map { workspace.requestedRating(for: $0) ?? workspace.marksStore.entry(for: $0).rating })
-        let label = InspectorSelectionMark(ids.lazy.map { id -> String? in
-            if let portable = workspace.marksStore.entry(for: id).portableLabel {
-                guard let color = LocalLabel.matchingPortableLabel(portable) else { return portable }
-                return color == .none ? "" : color.title
-            }
-            let local = workspace.marksStore.entry(for: id).localMark?.label ?? .none
-            if local != .none { return local.title }
-            return workspace.knownLabelIDs.contains(id) ? "" : nil
-        })
-        let tags = InspectorSelectionMark(ids.lazy.map { Optional(workspace.marksStore.entry(for: $0).localMark?.picked == true) })
-        let statuses = [rating.status("ratings"), label.status("colors"), tags.status("tags")].compactMap { $0 }
-        let tagged = tags.value == true
-        let isExpanded = expanded(.marks)
-        return DisclosureGroup(isExpanded: isExpanded) {
-            HStack(spacing: 6) {
-                ReviewMarkTagButton(picked: tagged, isSelection: true, isMixed: tags == .mixed) {
-                    guard workspace.selectionMetadataScope == scope else { return }
-                    workspace.setPickedForSelection(!tagged, surfaceMode: surfaceMode)
-                }
-                InspectorLabelPicker(current: label.value ?? "", status: label.status("color labels")) {
-                    guard workspace.selectionMetadataScope == scope else { return }
-                    workspace.setLabel($0, surfaceMode: surfaceMode)
-                }
-                .disabled(!tab.canWrite)
-                ReviewMarkRatingButtons(workspace: workspace, rating: rating.value ?? 0,
-                                        status: rating.status("ratings"), isSelection: true) {
-                    guard workspace.selectionMetadataScope == scope else { return }
-                    workspace.toggleRating($0, surfaceMode: surfaceMode)
-                }
-                .disabled(!tab.canWrite)
-            }
-            .controlSize(.small)
-            if !statuses.isEmpty {
-                Text(statuses.joined(separator: " · "))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        } label: {
-            HStack(spacing: 4) {
-                Text("Marks").font(SidebarTypography.sectionHeading)
-                Spacer(minLength: 0)
-                if !isExpanded.wrappedValue {
-                    marksSummary(rating: rating.value, label: label.value, tagged: tagged, statuses: statuses)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-        }
-        .disclosureGroupStyle(InspectorDisclosureStyle(labelInset: 0, skipsHeaderFocus: true))
-        .accessibilityIdentifier("inspector-selection-marks")
     }
 
     private func photoInfo(_ camera: CaptureInfo, metadata: XMPMetadata?) -> some View {
@@ -793,13 +735,11 @@ struct MetadataInspector: View {
     ) -> some View {
         let draft = snapshot.availableDraft
         let invalidKeywords = hasInvalidKeywords(capture, draft: draft)
-        let paste = workspace.editorialPastes[capture.id]
-        let canApply = writable && !snapshot.pending && !invalidKeywords && !autosaving
-            && (draft?.isDirty == true || paste != nil)
+        let canApply = writable && !snapshot.pending && !invalidKeywords && !autosaving && draft?.isDirty == true
         if canApply || invalidKeywords || (!autosaving && draft?.isDirty == true) {
             HStack(spacing: 6) {
                 if canApply {
-                    Button(paste != nil ? "Apply Paste" : (snapshot.metadataError == nil ? "Apply Draft" : "Retry Save")) {
+                    Button(snapshot.metadataError == nil ? "Apply Draft" : "Retry Save") {
                         saveCurrentMetadata(capture)
                     }
                     .help(workspace.shortcutHelp("Save metadata", for: .saveMetadata))
@@ -945,8 +885,9 @@ struct MetadataInspector: View {
         let canEdit = permitsEditing(capture) && tab.canWrite && !capture.hasAmbiguousCompanions
             && snapshot.transferBlock == nil && snapshot.sidecarWriteProblem == nil
             && (!snapshot.pending || autosaving) && !hasInvalidKeywords(capture, draft: draft)
-        let canSave = canEdit && !snapshot.pending && (draft?.isDirty == true || workspace.editorialPastes[capture.id] != nil)
-        let canNavigate = canEdit && draft != nil && snapshot.metadataError == nil
+        let paste = workspace.editorialPastes[capture.id]
+        let canSave = canEdit && !snapshot.pending && (paste?.draft.canApply ?? (draft?.isDirty == true))
+        let canNavigate = canEdit && paste == nil && draft != nil && snapshot.metadataError == nil
         actions[.saveMetadata] = .init(isEnabled: canSave) { saveCurrentMetadata(capture) }
         for (command, direction) in [(ShortcutCommand.saveAndNext, 1), (.saveAndPrevious, -1)] {
             actions[command] = .init(isEnabled: canSave || canNavigate) {

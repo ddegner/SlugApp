@@ -146,6 +146,14 @@ struct CaptionAdvanceTests {
             #expect(workspace.editorialPastes[target.id]?.clipboard.snapshot.values.caption == "Copied before saving")
             #expect(!FileManager.default.fileExists(atPath: target.sidecar.path))
 
+            let paste = try #require(workspace.editorialPastes[target.id]?.draft)
+            #expect(paste.checked.isEmpty && !paste.canApply)
+            #expect(paste.value(for: .metadata(.caption)) == .shared(.text("Copied before saving")))
+            workspace.saveMetadata(target, advance: true)
+            #expect(workspace.metadataPending.isEmpty && tab.focus == target.id)
+            #expect(!FileManager.default.fileExists(atPath: target.sidecar.path))
+            paste.setChecked(true, for: .metadata(.caption))
+            #expect(paste.canApply)
             workspace.saveMetadata(target)
             try await waitUntil { workspace.metadataPending.isEmpty }
             #expect(workspace.metadataErrors[target.id] == nil)
@@ -171,7 +179,8 @@ struct CaptionAdvanceTests {
             await workspace.focusedMetadataTask?.value
             try #require(workspace.canPasteEditorialMetadata)
             workspace.pasteEditorialMetadata()
-            try #require(workspace.editorialPastes[target.id] != nil)
+            let paste = try #require(workspace.editorialPastes[target.id]?.draft)
+            paste.setChecked(true, for: .metadata(.caption))
             let writer = XMPStore()
             let version = try await writer.read(target.sidecar).version
             let external = try await writer.apply(

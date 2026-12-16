@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import FrameReviewCore
 
 struct EditorialClipboard {
@@ -6,25 +6,21 @@ struct EditorialClipboard {
     let snapshot: EditorialMetadataSnapshot
 }
 
+@MainActor
 struct SingleEditorialPaste {
     let tabID: UUID
     let capture: PhotoCapture
     let expectedSidecarVersion: XMPVersion
     let clipboard: EditorialClipboard
+    let draft: EditorialMetadataDraft
 
-    func preview(on destination: XMPMetadata) -> XMPMetadata {
-        let source = clipboard.snapshot.values
-        var values = destination
-        values.caption = source.caption
-        values.headline = source.headline
-        values.keywords = source.keywords
-        values.creator = source.creator
-        values.credit = source.credit
-        values.copyright = source.copyright
-        for field in IPTCField.allCases where field.group != .review {
-            values.iptc[field] = source.iptc[field]
-        }
-        return values
+    init(tabID: UUID, capture: PhotoCapture, expectedSidecarVersion: XMPVersion,
+         clipboard: EditorialClipboard, fields: Set<InspectorField> = []) {
+        self.tabID = tabID
+        self.capture = capture
+        self.expectedSidecarVersion = expectedSidecarVersion
+        self.clipboard = clipboard
+        draft = EditorialMetadataDraft(clipboard: clipboard, fields: fields)
     }
 }
 
@@ -56,7 +52,7 @@ extension Workspace {
         if editingSelection {
             guard tab.canWrite else { return false }
             guard let session else { return true }
-            return session.isLoading || session.canStagePaste
+            return session.canStagePaste
         }
         guard let capture = focusedCapture, canWriteMetadata(for: capture, in: tab),
               !marksStore.entry(for: capture.id).isPending, editorialPastes[capture.id] == nil,
@@ -100,20 +96,24 @@ extension Workspace {
         guard canPasteEditorialMetadata, let clipboard = editorialClipboard, let tab = activeTab else { return }
         if let scope = selectionMetadataScope {
             refreshSelectionMetadata()
-            if let load = selectionMetadataLoadTask {
-                Task { [weak self] in
-                    await load.value
-                    guard let self, !isQuitting, !hasReviewModal else { return }
-                    _ = stageSelectionMetadataPaste(clipboard.snapshot, sourceName: clipboard.sourceName, in: scope)
-                }
-            } else {
-                _ = stageSelectionMetadataPaste(clipboard.snapshot, sourceName: clipboard.sourceName, in: scope)
-            }
+            guard stageSelectionMetadataPaste(clipboard.snapshot, sourceName: clipboard.sourceName, in: scope) else { return }
         } else if let capture = focusedCapture, let draft = inspectorDraft(for: capture) {
             editorialPastes[capture.id] = SingleEditorialPaste(
-                tabID: tab.id, capture: capture, expectedSidecarVersion: draft.snapshot.version, clipboard: clipboard
+                tabID: tab.id, capture: capture, expectedSidecarVersion: draft.snapshot.version,
+                clipboard: clipboard, fields: preferences.metadataPasteFields ?? []
             )
         }
+        captionFocusRequest = nil
+        let role = keyReviewWindow
+        if let window = windowRouter.window(for: role), window === NSApp?.keyWindow {
+            focusCoordinator(for: role).returnToPhoto(in: window)
+        }
+    }
+
+    func rememberMetadataPasteFields(_ fields: Set<InspectorField>) {
+        guard fields != preferences.metadataPasteFields else { return }
+        preferences.metadataPasteFields = fields
+        savePreferences()
     }
 
     func discardEditorialPaste(for capture: PhotoCapture) {

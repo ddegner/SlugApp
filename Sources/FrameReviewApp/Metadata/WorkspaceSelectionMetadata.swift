@@ -35,9 +35,6 @@ struct SelectionMetadataBaseline: Sendable {
     var targets: [String: Target]
     let writeProblem: String?
 
-    private static let fieldsToLoad = (InspectorMetadataField.allCases.map(InspectorField.metadata)
-        + IPTCField.allCases.map(InspectorField.iptc)).filter(\.isEditorialSnapshotField)
-
     static func read(_ captures: [PhotoCapture]) async throws -> Self {
         let reader = XMPStore(qos: .utility)
         var fields: [InspectorField: SelectionMetadataFieldState] = [:]
@@ -61,7 +58,7 @@ struct SelectionMetadataBaseline: Sendable {
                     writeProblem = "\(capture.filename) has ambiguous companions."
                 }
             }
-            for field in fieldsToLoad where fields[field] != .mixed {
+            for field in InspectorField.editorialFields where fields[field] != .mixed {
                 let state = field.selectionValue(in: review.values).map(SelectionMetadataFieldState.shared) ?? .empty
                 if let previous = fields[field] {
                     if previous != state { fields[field] = .mixed }
@@ -78,9 +75,7 @@ struct SelectionMetadataBaseline: Sendable {
 final class SelectionMetadataSession {
     let scope: SelectionMetadataScope
     fileprivate var baseline: SelectionMetadataBaseline?
-    fileprivate(set) var edits: [InspectorField: SelectionMetadataFieldEdit] = [:]
-    fileprivate(set) var keywordInput: String?
-    fileprivate var paste: (snapshot: EditorialMetadataSnapshot, sourceName: String)?
+    fileprivate(set) var draft = EditorialMetadataDraft()
     fileprivate(set) var execution: BatchTemplateExecution?
     fileprivate(set) var isSaving = false
     fileprivate var canWrite = false
@@ -92,43 +87,36 @@ final class SelectionMetadataSession {
         self.scope = scope
     }
 
-    var pasteSourceName: String? { paste?.sourceName }
     var isLoading: Bool { baseline == nil && readError == nil }
-    var hasInvalidKeywords: Bool {
-        if let keywordInput { return FlatKeywordInput.parseEditorText(keywordInput) == nil }
-        return false
-    }
-    var isDirty: Bool { !edits.isEmpty || paste != nil || hasInvalidKeywords }
+    var hasInvalidKeywords: Bool { draft.hasInvalidKeywords }
+    var isDirty: Bool { draft.isPaste || !draft.checked.isEmpty }
     var message: String? {
         saveError ?? readError ?? baseline?.writeProblem
             ?? (!isLoading && !canWrite ? "Metadata edits need a writable APFS volume." : nil)
     }
-    var canEdit: Bool { isReady && paste == nil && execution == nil }
-    var canSave: Bool { isReady && isDirty && !hasInvalidKeywords && execution == nil }
+    var canEdit: Bool { acceptsEdits && (draft.isPaste || baseline != nil) }
+    var canSave: Bool { canEdit && draft.canApply }
     var canRetry: Bool { isReady && saveError == nil && execution?.result?.retryableIDs.isEmpty == false }
-    var canStagePaste: Bool { canEdit && !isDirty }
+    var canStagePaste: Bool { acceptsEdits && !isDirty }
+    private var acceptsEdits: Bool {
+        canWrite && !isSaving && execution == nil && readError == nil && baseline?.writeProblem == nil
+    }
     private var isReady: Bool {
         baseline != nil && baseline?.writeProblem == nil && canWrite && !isSaving
     }
 
-    func value(for field: InspectorField) -> SelectionMetadataFieldState {
-        if let paste, field.isEditorialSnapshotField {
-            return field.selectionValue(in: paste.snapshot.values).map(SelectionMetadataFieldState.shared) ?? .empty
-        }
-        switch edits[field] {
-        case .set(let value): return .shared(value)
-        case .clear: return .empty
-        case nil: break
-        }
+    fileprivate func original(for field: InspectorField) -> SelectionMetadataFieldState {
         if let baseline { return baseline.fields[field] ?? .empty }
         return readError == nil ? .loading : .failed
     }
 
+    func value(for field: InspectorField) -> SelectionMetadataFieldState {
+        draft.value(for: field, original: original(for: field))
+    }
+
     fileprivate var batchEdit: BatchMetadataEdit {
-        if let paste { return .editorialPaste(paste.snapshot) }
-        var patch = XMPPatch()
-        for (field, edit) in edits { field.applySelectionEdit(edit, to: &patch) }
-        return .fields(patch)
+        if let clipboard = draft.clipboard { return .editorialPaste(clipboard.snapshot, fields: draft.patch) }
+        return .fields(draft.patch)
     }
 }
 
@@ -279,20 +267,8 @@ extension Workspace {
         _ field: InspectorField, value: SelectionMetadataValue?, in expectedScope: SelectionMetadataScope? = nil
     ) {
         guard let session = activeSelectionMetadataSession(in: expectedScope), session.canEdit,
-              activeTab?.canWrite == true, field.isEditorialSnapshotField, field.acceptsSelectionValue(value),
-              let baseline = session.baseline?.fields[field] else { return }
-        if baseline == .mixed, value == .text("") {
-            resetSelectionMetadataField(field, in: session.scope)
-            return
-        }
-        let value = value.flatMap { value in
-            if field == .metadata(.caption), case .text(let text) = value {
-                return field.normalizedSelectionValue(.text(normalizeCaptionLineEndings(text)))
-            }
-            return field.normalizedSelectionValue(value)
-        }
-        let updated = value.map(SelectionMetadataFieldState.shared) ?? .empty
-        session.edits[field] = updated == baseline ? nil : value.map(SelectionMetadataFieldEdit.set) ?? .clear
+              activeTab?.canWrite == true else { return }
+        session.draft.edit(field, value: value, original: session.original(for: field))
         session.saveError = nil
     }
 
@@ -376,30 +352,21 @@ extension Workspace {
 
     func resetSelectionMetadataField(_ field: InspectorField, in expectedScope: SelectionMetadataScope? = nil) {
         guard let session = activeSelectionMetadataSession(in: expectedScope), session.canEdit else { return }
-        session.edits.removeValue(forKey: field)
-        if field == .metadata(.keywords) { session.keywordInput = nil }
+        session.draft.reset(field)
         session.saveError = nil
     }
 
     func editSelectionKeywords(_ input: String, in scope: SelectionMetadataScope) {
         guard let session = activeSelectionMetadataSession(in: scope), session.canEdit,
               activeTab?.canWrite == true else { return }
-        if input.isEmpty, session.baseline?.fields[.metadata(.keywords)] == .mixed {
-            resetSelectionMetadataField(.metadata(.keywords), in: scope)
-            return
-        }
-        if let values = FlatKeywordInput.parseEditorText(input) {
-            editSelectionMetadata(.metadata(.keywords), value: .list(values), in: scope)
-        }
-        session.keywordInput = input
+        session.draft.editKeywords(input, original: session.original(for: .metadata(.keywords)))
+        session.saveError = nil
     }
 
     func discardSelectionMetadataEdits(in expectedScope: SelectionMetadataScope? = nil) {
         guard let session = activeSelectionMetadataSession(in: expectedScope), !session.isSaving else { return }
         let hasResults = session.execution != nil
-        session.edits.removeAll()
-        session.keywordInput = nil
-        session.paste = nil
+        session.draft = EditorialMetadataDraft()
         session.execution = nil
         session.saveError = nil
         if hasResults { reloadSelectionMetadata(in: session.scope) }
@@ -410,7 +377,10 @@ extension Workspace {
         _ snapshot: EditorialMetadataSnapshot, sourceName: String, in expectedScope: SelectionMetadataScope? = nil
     ) -> Bool {
         guard canStageSelectionMetadataPaste, let session = activeSelectionMetadataSession(in: expectedScope) else { return false }
-        session.paste = (snapshot, sourceName)
+        session.draft = EditorialMetadataDraft(
+            clipboard: EditorialClipboard(sourceName: sourceName, snapshot: snapshot),
+            fields: preferences.metadataPasteFields ?? []
+        )
         session.saveError = nil
         return true
     }
@@ -492,11 +462,12 @@ extension Workspace {
     }
 
     private func performSelectionMetadataSave(_ session: SelectionMetadataSession, retrying prior: BatchTemplateResult?) {
-        guard activeTab?.canWrite == true, let baseline = session.baseline else { return }
+        guard activeTab?.canWrite == true else { return }
+        // Paste can be confirmed immediately while the exact target versions are still being read.
+        let load = session.isLoading ? selectionMetadataLoadTask : nil
+        guard session.baseline != nil || load != nil else { return }
         let edit = session.batchEdit
-        let markWrites = baseline.targets.keys.compactMap { id in
-            requestedMarks[id] == nil ? nil : focusedMetadataWrites[id]
-        }
+        if session.draft.isPaste, prior == nil { rememberMetadataPasteFields(session.draft.checked) }
         session.isSaving = true
         session.saveError = nil
         session.saveTask = Task { [weak self] in
@@ -508,6 +479,12 @@ extension Workspace {
                 }
             }
             guard let self else { return }
+            await load?.value
+            guard selectionMetadataSession === session, !isQuitting, session.baseline?.writeProblem == nil,
+                  session.baseline != nil else { return }
+            let markWrites = session.scope.captureIDs.compactMap { id in
+                requestedMarks[id] == nil ? nil : focusedMetadataWrites[id]
+            }
             for write in markWrites { await write.value }
             guard let baseline = session.baseline else { return }
             do {
@@ -517,9 +494,7 @@ extension Workspace {
                 session.execution = execution
                 await focusedMetadataWrites[execution.jobID.uuidString]?.value
                 guard execution.result?.isSuccessful == true else { return }
-                session.edits.removeAll()
-                session.keywordInput = nil
-                session.paste = nil
+                session.draft = EditorialMetadataDraft()
                 session.execution = nil
                 session.baseline = nil
                 if selectionMetadataScope == session.scope {
@@ -534,7 +509,10 @@ extension Workspace {
     }
 }
 
-private extension InspectorField {
+extension InspectorField {
+    static let editorialFields = (InspectorMetadataField.allCases.map(InspectorField.metadata)
+        + IPTCField.allCases.map(InspectorField.iptc)).filter(\.isEditorialSnapshotField)
+
     var isEditorialSnapshotField: Bool {
         switch self {
         case .capture, .metadata(.label): false

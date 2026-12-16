@@ -1275,29 +1275,38 @@ final class Workspace {
     }
 
     func applyReviewFilter(_ command: ReviewFilterCommand, isolate: Bool = false) {
+        applyReviewFilters([command], operation: isolate ? .toggleIsolation : .toggle)
+    }
+
+    // A single pointer update can cross several cells. Recompute the photo list only once.
+    func applyReviewFilters(_ commands: [ReviewFilterCommand], operation: ReviewFilterCommand.Operation) {
         guard let tab = activeTab, tab.canReviewPhotos, !isQuitting, !hasReviewModal else { return }
         var scope = tab.scope
         var ratings = tab.enabledRatings
         var colors = tab.enabledColors
-        switch command {
-        case .scope(let next):
-            scope = next
-        case .rating(let rating):
-            guard ReviewTab.allRatings.contains(rating) else { return }
-            if isolate { ratings = ratings == [rating] ? ReviewTab.allRatings : [rating] }
-            else { ratings.formSymmetricDifference([rating]) }
-        case .label(let label):
-            if isolate { colors = colors == [label] ? ReviewTab.allColors : [label] }
-            else { colors.formSymmetricDifference([label]) }
-        case .allRatings:
-            ratings = ReviewTab.allRatings
-        case .allColors:
-            colors = ReviewTab.allColors
+        for command in commands {
+            switch command {
+            case .scope(let next):
+                scope = next
+            case .rating(let rating):
+                guard ReviewTab.allRatings.contains(rating) else { return }
+                ratings = operation.selection(for: rating, current: ratings, all: ReviewTab.allRatings)
+            case .label(let label):
+                colors = operation.selection(for: label, current: colors, all: ReviewTab.allColors)
+            case .allRatings:
+                ratings = ReviewTab.allRatings
+            case .allColors:
+                colors = ReviewTab.allColors
+            }
         }
         guard scope != tab.scope || ratings != tab.enabledRatings || colors != tab.enabledColors else { return }
-        if deferSelectionMetadataDeparture(when: selectionMetadataScopeChanges(in: tab, scope: scope,
-                                                                                ratings: ratings, colors: colors),
-                                           resume: { [weak self] in self?.applyReviewFilter(command, isolate: isolate) }) { return }
+        if deferSelectionMetadataDeparture(
+            when: selectionMetadataScopeChanges(in: tab, scope: scope, ratings: ratings, colors: colors),
+            resume: { [weak self, weak tab] in
+                guard let self, let tab, self.activeTab === tab else { return }
+                self.applyReviewFilters(commands, operation: operation)
+            }
+        ) { return }
         tab.scope = scope
         tab.enabledRatings = ratings
         tab.enabledColors = colors

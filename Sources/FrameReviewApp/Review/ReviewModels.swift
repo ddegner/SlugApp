@@ -132,6 +132,22 @@ enum ReviewFilterCommand: Equatable {
     case allRatings
     case allColors
 
+    enum Operation {
+        case toggle, toggleIsolation, setIncluded(Bool), allOn, allOff, allExcept, only
+
+        func selection<Value: Hashable>(for value: Value, current: Set<Value>, all: Set<Value>) -> Set<Value> {
+            switch self {
+            case .toggle: current.symmetricDifference([value])
+            case .toggleIsolation: current == [value] ? all : [value]
+            case .setIncluded(let included): included ? current.union([value]) : current.subtracting([value])
+            case .allOn: all
+            case .allOff: []
+            case .allExcept: all.subtracting([value])
+            case .only: [value]
+            }
+        }
+    }
+
     private static let scopes: [ReviewScope] = [.all, .selected, .picks, .untagged]
     private static let firstFunctionKey = Int(NSF1FunctionKey)
 
