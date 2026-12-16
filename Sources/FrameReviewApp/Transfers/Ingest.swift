@@ -100,11 +100,6 @@ extension IngestDraft {
         return IngestHistoryRoute(primary: primary?.url, backup: backup?.url)
     }
 
-    var incomingIngestSources: [IngestSourceEntry] {
-        let route = ingestHistoryRoute
-        return ingestSources.compactMap { $0.incoming(for: route) }
-    }
-
     var checkingIngestHistory: Bool {
         guard let route = ingestHistoryRoute else { return false }
         return ingestSources.contains { !$0.captures.isEmpty && $0.problem == nil && $0.history?.route != route }
@@ -127,7 +122,7 @@ struct IngestEjectVolume: Hashable, Sendable {
 }
 
 enum IngestStartField: Hashable {
-    case sources, source(String), primaryDestination, backupDestination
+    case sources, source(String), primaryDestination, backupDestination, destination(String)
     case slug, sequence, folderName, fileNames, metadata
 }
 
@@ -145,10 +140,7 @@ extension Workspace {
     /// Keep a window setting for the next ingest even if this one is cancelled.
     func rememberIngestSetting(_ setting: WritableKeyPath<IngestOptions, Bool>, _ value: Bool, in draft: IngestDraft) {
         guard canEditTransferDraft(draft), draft.ingestOptions[keyPath: setting] != value else { return }
-        draft.ingestOptions[keyPath: setting] = value
-        draft.invalidatePlan()
-        prepareIngestSources(draft)
-        if setting == \IngestOptions.incremental { refreshIngestGPSLocations(draft) }
+        editIngestDraft(draft) { draft.ingestOptions[keyPath: setting] = value }
         var remembered = saved.ingestOptions ?? .initialDefaults
         remembered[keyPath: setting] = value
         saved.ingestOptions = remembered
@@ -248,7 +240,6 @@ extension Workspace {
                 overlapping.append(lease.url.lastPathComponent)
                 continue
             }
-            draft.ingestGPSOverride = nil
             let source = IngestSourceEntry(lease: lease)
             if let choice = draft.ingestFolderChoices.firstIndex(where: { $0.url.path == lease.url.path }) {
                 draft.ingestFolderChoices[choice] = lease
@@ -289,6 +280,7 @@ extension Workspace {
             switch scanned {
             case let .success(inventory):
                 draft.ingestSources[index] = inventory
+                checkIngestDestinations(draft)
                 prepareIngestSources(draft)
                 await draft.ingestHistoryWork[id]?.task.value
                 await draft.ingestSourceWork[id]?.task.value
@@ -322,6 +314,7 @@ extension Workspace {
                   let index = draft.ingestSources.firstIndex(where: { $0.id == source.id }) else { return }
             draft.ingestHistoryWork.removeValue(forKey: source.id)
             draft.ingestSources[index].history = history
+            checkIngestDestinations(draft)
             prepareIngestSources(draft)
             refreshIngestGPSLocations(draft)
         }
@@ -333,9 +326,9 @@ extension Workspace {
                               refreshFailedHistory: Bool = false) {
         guard dialog === draft, !draft.committing,
               !draft.preparing || duringPreview else { return }
-        if locationNeeded == nil { checkIngestDestinations(draft) }
-        let needsLocation = (locationNeeded ?? true) && wantsIngestLocationLookup(draft)
-        let needsCaptureDate = draft.ingestOptions.needsCaptureDate(for: ingestMetadataVariables(for: draft))
+        let requirements = ingestSourceReads(for: draft)
+        let needsLocation = (locationNeeded ?? true) && requirements.contains(.location)
+        let needsCaptureDate = requirements.contains(.dates)
         let route = draft.ingestHistoryRoute
         if route == nil {
             for work in draft.ingestHistoryWork.values { work.task.cancel() }
@@ -394,7 +387,7 @@ extension Workspace {
                 }
                 draft.ingestSourceWork.removeValue(forKey: source.id)
                 if reads.contains(.location) { refreshIngestGPSLocations(draft) }
-                if reads.contains(.dates) { checkIngestDestinations(draft) }
+                if reads.contains(.dates), draft.ingestOptions.usesCaptureDate { checkIngestDestinations(draft) }
             }
             draft.ingestSourceWork[source.id] = (reads, candidates, task)
         }
@@ -489,12 +482,22 @@ extension Workspace {
                 || (source.identity?.directory.url.pathComponents.starts(with: resolved) ?? false)
         }
         invalidateIngestSources(affected, in: draft, problem: "Source disconnected. Read it again.")
-        if affected.isEmpty, [draft.primary, draft.backup].compactMap({ $0 }).contains(where: {
-            $0.url.standardizedFileURL.pathComponents.starts(with: path)
-                || $0.url.resolvingSymlinksInPath().pathComponents.starts(with: resolved)
-        }) {
-            checkIngestDestinations(draft)
+        guard !draft.committing, !draft.isStartingIngest else { return }
+        func disconnected(_ lease: FolderLease?) -> Bool {
+            guard let url = lease?.url else { return false }
+            return url.standardizedFileURL.pathComponents.starts(with: path)
+                || url.resolvingSymlinksInPath().pathComponents.starts(with: resolved)
         }
+        let lostPrimary = disconnected(draft.primary)
+        let lostBackup = disconnected(draft.backup)
+        guard lostPrimary || lostBackup else { return }
+        // Keep the folders checked, but require fresh access before starting a copy.
+        if lostPrimary { draft.primary = nil }
+        if lostBackup { draft.backup = nil }
+        draft.invalidatePlan()
+        checkIngestDestinations(draft)
+        prepareIngestSources(draft)
+        refreshIngestGPSLocations(draft)
     }
 
     private func invalidateIngestSources(_ indices: [Int], in draft: IngestDraft, problem: String) {
@@ -520,8 +523,8 @@ extension Workspace {
         guard canEditTransferDraft(draft) else { return }
         draft.cancelIngestSourceWork(id)
         draft.ingestSources.removeAll { $0.id == id }
-        draft.ingestGPSOverride = nil
         draft.invalidatePlan()
+        checkIngestDestinations(draft)
         prepareIngestSources(draft)
         refreshIngestGPSLocations(draft)
     }
@@ -533,39 +536,32 @@ extension Workspace {
     }
 
     func setIngestOptions(_ options: IngestOptions, in draft: IngestDraft) {
-        let changedIncremental = options.incremental != draft.ingestOptions.incremental
-        draft.ingestOptions = options
-        draft.invalidatePlan()
-        prepareIngestSources(draft)
-        if changedIncremental { refreshIngestGPSLocations(draft) }
+        guard options != draft.ingestOptions else { return }
+        editIngestDraft(draft) { draft.ingestOptions = options }
     }
 
-    func restoreIngestDestinations(in draft: IngestDraft) {
-        func authorized(_ path: String?) -> FolderLease? {
-            guard let path else { return nil }
-            if let grant = saved.lastIngestDestinations?.first(where: { $0.path == path })
-                ?? saved.defaultIngestDestination.flatMap({ $0.path == path ? $0 : nil }),
-               let restored = try? access.restoredPinnedDestination(grant) {
-                return restored.lease
-            }
-            return try? access.restoredDestination(at: path)
-        }
-        draft.primary = authorized(draft.ingestOptions.primaryPath)
-        draft.backup = authorized(draft.ingestOptions.backupPath)
+    private func ingestSourceReads(for draft: IngestDraft) -> IngestSourceReads {
+        let preparation = ingestMetadataRules(for: draft).preparation
+        var reads: IngestSourceReads = []
+        if preferences.automaticLocationLookupEnabled && !preparation.gpsFields.isEmpty { reads.insert(.location) }
+        if draft.ingestOptions.needsCaptureDate(for: preparation.referencedVariables) { reads.insert(.dates) }
+        return reads
     }
 
-    func removeIngestDestination(backup: Bool, from draft: IngestDraft) {
-        guard canEditTransferDraft(draft),
-              draft.backup != nil || draft.ingestOptions.backupPath != nil else { return }
-        if !backup {
-            draft.primary = draft.backup
-            draft.ingestOptions.primaryPath = draft.backup?.url.path ?? draft.ingestOptions.backupPath
-        }
-        draft.backup = nil
-        draft.ingestOptions.backupPath = nil
-        draft.invalidatePlan()
-        prepareIngestSources(draft)
-        refreshIngestGPSLocations(draft)
+    /// Only a different history route changes which photos will be included. Otherwise
+    /// keep in-flight work unless the inputs to that particular operation changed.
+    func editIngestDraft(_ draft: IngestDraft, _ edit: () -> Void) {
+        let destinations = draft.ingestOptions.destinationOptions
+        let route = draft.ingestHistoryRoute
+        let reads = ingestSourceReads(for: draft)
+        let previous = ingestMetadataRules(for: draft).preparation.locationFill
+        edit()
+        draft.invalidateMetadataPlan()
+        let routeChanged = route != draft.ingestHistoryRoute
+        if routeChanged || destinations != draft.ingestOptions.destinationOptions { checkIngestDestinations(draft) }
+        if routeChanged || reads != ingestSourceReads(for: draft) { prepareIngestSources(draft) }
+        if routeChanged { refreshIngestGPSLocations(draft) }
+        else { updateIngestGPSLocations(draft, previous: previous) }
     }
 
     /// While the form is editable, project names and capacity without rendering metadata or hashing files.
@@ -576,7 +572,7 @@ extension Workspace {
         let backup = draft.backup
         let inventory = draft.ingestSources
         let sources = draft.incomingIngestSources
-        let options = draft.ingestOptions
+        let options = draft.ingestOptions.destinationOptions
         let historyIsReady = !draft.checkingIngestHistory
         draft.ingestDestinationCheck = Task { [weak self, weak draft] in
             let warning: IngestStartFeedback?
@@ -600,15 +596,18 @@ extension Workspace {
                         incremental: false, incomingBytes: bytes, renamesNewConflicts: options.incremental
                     )
                 }
-                let tight = try await withTaskCancellationHandler {
+                let shortfall = try await withTaskCancellationHandler {
                     try await worker.value
                 } onCancel: { worker.cancel() }
-                warning = tight.map {
-                    IngestStartFeedback(field: $0 == backup?.url.resolvingSymlinksInPath() ? .backupDestination : .primaryDestination,
-                                        message: "This destination may need more free space for the selected photos.")
+                warning = shortfall.map {
+                    IngestStartFeedback(field: $0.role == .backup ? .backupDestination : .primaryDestination,
+                                        message: "Needs \($0.missingBytes.formatted(.byteCount(style: .file))) more space.")
                 }
             } catch is CancellationError {
                 return
+            } catch FileOperationError.overlappingDestinations {
+                // Report a rejected primary/backup pair only when the user tries to start.
+                warning = nil
             } catch let error as FileOperationError {
                 let field = self?.ingestFieldForPlanningError(error, primary: primary, backup: backup) ?? .fileNames
                 warning = IngestStartFeedback(field: field, message: error.localizedDescription)
@@ -616,7 +615,7 @@ extension Workspace {
                 warning = nil
             }
             guard !Task.isCancelled, let self, let draft, self.dialog === draft, !draft.isStartingIngest,
-                  draft.primary === primary, draft.backup === backup, draft.ingestOptions == options else { return }
+                  draft.primary === primary, draft.backup === backup, draft.ingestOptions.destinationOptions == options else { return }
             draft.ingestDestinationWarning = warning
             draft.ingestDestinationCheck = nil
         }
@@ -676,12 +675,16 @@ extension Workspace {
         guard draft.ingestSources.contains(where: { !$0.captures.isEmpty }) else {
             return .init(field: .sources, message: "Choose an ingest source that contains photos.")
         }
-        guard draft.primary != nil else {
-            return .init(field: .primaryDestination,
-                         message: options.primaryPath == nil ? "Choose the ingest destination." : "Reconnect the ingest destination.")
+        func reconnect(_ path: String, field: IngestStartField) -> IngestStartFeedback {
+            let name = saved.ingestDestinations.first { $0.id == path }?.name ?? URL(filePath: path).lastPathComponent
+            return .init(field: field, message: "Reconnect \(name).")
         }
-        if options.backupPath != nil, draft.backup == nil {
-            return .init(field: .backupDestination, message: "Reconnect the ingest backup destination.")
+        guard draft.primary != nil else {
+            if let path = options.primaryPath { return reconnect(path, field: .primaryDestination) }
+            return .init(field: .primaryDestination, message: "Choose the ingest destination.")
+        }
+        if let path = options.backupPath, draft.backup == nil {
+            return reconnect(path, field: .backupDestination)
         }
         if ingestHistoryNeedsReview(draft) { return nil }
         guard let firstCapture = draft.incomingIngestSources.lazy.compactMap({ $0.captures.first }).first else { return nil }
@@ -736,7 +739,8 @@ extension Workspace {
             } else {
                 // A delayed close callback from the original window belongs to its old presentation.
                 draft.windowPresentationID = UUID()
-                self.checkIngestDestinations(draft)
+                // A failed Start already displays its error. Editing the form restarts the live checks.
+                if draft.error == nil { self.checkIngestDestinations(draft) }
                 self.presentTransferWindow?(.ingest)
             }
         }) { [self, draft] request in
@@ -777,10 +781,10 @@ extension Workspace {
                     if let resolved = draft.ingestGPSResult, resolved.isCurrent {
                         locations = resolved
                     } else {
-                        locations = await self.resolveIngestLocations(incoming)
+                        locations = await self.resolveIngestLocations(incoming, onlineCity: rules.gpsFields.contains(.city))
                         try Task.checkCancellation()
                         draft.ingestGPSResult = locations
-                        draft.ingestLocationExamples = locations?.examples(from: incoming) ?? IngestLocationExamples()
+                        draft.ingestLocationExamples = locations?.examples(from: incoming, metadata: rules.preparation) ?? IngestLocationExamples()
                     }
                 } else {
                     locations = nil
@@ -872,8 +876,7 @@ extension Workspace {
     var ingestCreatorDefaults: CaptionTemplate { saved.creatorDefaults ?? CaptionTemplate() }
 
     func ingestMetadataRules(for draft: IngestDraft) -> IngestMetadataRules {
-        IngestMetadataRules(assignment: draft.ingestOptions.metadata, defaults: ingestCreatorDefaults,
-                            locations: draft.ingestLocationOverrides.trimmed)
+        draft.metadataRules(defaults: ingestCreatorDefaults)
     }
 
     func ingestMetadataVariables(for draft: IngestDraft) -> Set<String> {
@@ -928,7 +931,7 @@ extension Workspace {
         guard let preset = ingestTemplate(choice) else { return false }
         var options = draft.ingestOptions
         options.load(preset, choice: choice, defaultLayout: defaultLayout)
-        let locations = IngestLocationOverrides.extract(from: &options.metadata)
+        let locations = TemplateLocations.extract(from: &options.metadata)
         return setIngestTemplateState(
             .init(choice: choice, metadata: options.metadata, layout: options.metadataLayout, locations: locations), in: draft
         )
@@ -937,15 +940,15 @@ extension Workspace {
     @discardableResult
     func setIngestTemplateState(_ state: IngestTemplateState, in draft: IngestDraft) -> Bool {
         guard canEditTransferDraft(draft) else { return false }
-        var options = draft.ingestOptions
-        options.template = state.choice
-        options.metadata = state.metadata
-        options.metadataLayout = state.layout
-        draft.ingestOptions = options
-        draft.ingestLocationOverrides = state.locations
-        draft.ingestTemplateRevision += 1
-        draft.invalidatePlan()
-        prepareIngestSources(draft)
+        editIngestDraft(draft) {
+            var options = draft.ingestOptions
+            options.template = state.choice
+            options.metadata = state.metadata
+            options.metadataLayout = state.layout
+            draft.ingestOptions = options
+            draft.ingestLocationOverrides = state.locations
+            draft.ingestTemplateRevision += 1
+        }
         return true
     }
 
@@ -1138,9 +1141,8 @@ extension Workspace {
                     next.ingestNumber += 1
                 }
                 saved.ingestOptions = next
-                saved.lastIngestDestinations = [primary, backup].compactMap { lease in
-                    guard let lease, let bookmark = try? lease.bookmarkData() else { return nil }
-                    return FolderReference(path: lease.url.path, bookmark: bookmark)
+                for lease in [primary, backup].compactMap({ $0 }) {
+                    rememberIngestDestination(lease)
                 }
                 saveWorkspace()
                 finishTransferDraft(draft)

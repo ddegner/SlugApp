@@ -28,10 +28,11 @@ struct MetadataTemplateRun: Sendable {
 
 struct MetadataTemplatePreparation: Sendable {
     let patch: XMPPatch
-    let gpsFields: Set<IPTCField>
+    let allowsGPS: Bool
+    let locationFill: LocationFillRules
+    var gpsFields: Set<IPTCField> { locationFill.fields }
     let requestedGPSFields: Set<IPTCField>
     let preservedFields: Set<IPTCField>
-    let legacyGPSProjection: Bool
     let requiredVariables: Set<String>
     let referencedVariables: Set<String>
     let needsCaptureDate: Bool
@@ -40,13 +41,18 @@ struct MetadataTemplatePreparation: Sendable {
 
     init(_ template: CaptionTemplate) {
         let preserved = template.ingestPreservedFields ?? []
-        self.init(patch: template.excludingFields(preserved).xmpPatch,
-                  gpsFields: template.requestedGPSFields, requestedGPSFields: template.requestedGPSFields,
-                  preserved: preserved, legacyGPSProjection: template.geocodesPhotoMechanicLocations == true)
+        var assignment = template
+        let locations = TemplateLocations.extract(from: &assignment)
+        // Batch and Copy require an explicit GPS request. Ingest also supplies untouched fields.
+        let requested = locations.requestedGPS
+        self.init(patch: assignment.excludingFields(preserved).xmpPatch, locationOverrides: locations,
+                  gpsFields: requested, requestedGPSFields: requested, preserved: preserved,
+                  legacyGPSProjection: template.geocodesPhotoMechanicLocations == true,
+                  locationStyle: template.templateVariableStyle)
     }
 
     init(
-        patch: XMPPatch?, locationOverrides: IngestLocationOverrides = .init(), gpsFields: Set<IPTCField> = [],
+        patch: XMPPatch?, locationOverrides: TemplateLocations = .init(), gpsFields: Set<IPTCField> = [],
         requestedGPSFields: Set<IPTCField> = [], preserved: Set<MetadataTemplateField> = [], legacyGPSProjection: Bool = false,
         locationStyle: XMPTemplateVariableStyle? = nil
     ) {
@@ -57,11 +63,10 @@ struct MetadataTemplatePreparation: Sendable {
         })
         let editsLocation = authored.iptc[.locationCreated] != nil || authored.iptcAppends[.locationCreated] != nil
         self.patch = authored
-        self.gpsFields = editsLocation || kept.contains(.locationCreated) ? [] : gpsFields
-            .subtracting(kept).subtracting(authored.iptc.keys)
-        self.requestedGPSFields = requestedGPSFields.intersection(self.gpsFields)
+        allowsGPS = !editsLocation && !kept.contains(.locationCreated)
+        locationFill = LocationFillRules(fields: allowsGPS ? gpsFields : [], patch: authored, preserved: kept, legacy: legacyGPSProjection)
+        self.requestedGPSFields = requestedGPSFields.intersection(locationFill.fields)
         preservedFields = kept
-        self.legacyGPSProjection = legacyGPSProjection
         requiredVariables = authored.requiredTemplateVariables
         referencedVariables = authored.referencedTemplateVariables
         needsCaptureDate = authored.needsTemplateCaptureDate
@@ -114,12 +119,11 @@ struct MetadataTemplatePreparation: Sendable {
         let readsPlace = needsPlace || (locations != nil && !gpsFields.isEmpty)
         let place = readsPlace ? try report ?? CaptureGPSReport.read(for: capture, includesGPS: false) : nil
         var gps: [IPTCField: XMPChange<IPTCValue>] = [:]
-        if let locations, !gpsFields.isEmpty {
+        if let locations, let place, !gpsFields.isEmpty {
             let resolution = locations.resolution(for: place)
-            let enriched = legacyGPSProjection ? IngestLocationMetadata.photoMechanicPatch : IngestLocationMetadata.patch
-            let result = enriched(authored, place, resolution.place, resolution.attribution, capture.primary.url,
-                                  gpsFields, preservedFields, &summary)
-            gps = result?.iptc.filter { field, _ in authored.iptc[field] == nil && !preservedFields.contains(field) } ?? [:]
+            gps = locationFill.changes(for: place, place: resolution.place, attribution: resolution.attribution,
+                                       capture: capture.primary.url, summary: &summary)
+                .filter { authored.iptc[$0.key] == nil && !preservedFields.contains($0.key) }
         }
         let unresolved = requestedGPSFields.filter { field in
             if let saved = place?.savedPlaceValue(for: field), !saved.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -180,7 +184,7 @@ struct TemplateLocationWarnings: Sendable {
 
     func message(lookupAllowed: Bool, results: IngestPlaceResults?) -> String? {
         guard !missing.isEmpty else { return nil }
-        let fields = IngestLocationOverrides.fields.compactMap { field, _ in missing[field].map { "\(field.title) (\($0))" } }
+        let fields = LocationFieldState.fields.compactMap { field in missing[field].map { "\(field.title) (\($0))" } }
         let summary = "GPS location unresolved for \(fields.joined(separator: ", ")). Existing location metadata was kept where available."
         if !lookupAllowed { return "Location lookup is off in Settings. " + summary }
         return [results?.error, results?.onlineLookupError, summary].compactMap { $0 }.joined(separator: " ")

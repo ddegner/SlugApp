@@ -18,12 +18,9 @@ struct PhotoTrashRequest: Identifiable {
         return "Move \(captures.count) photos to the Trash?"
     }
 
-    var details: String {
+    var details: String? {
         let companions = fileCount - captures.count
-        guard companions > 0 else {
-            return fileCount == 1 ? "The original file will be moved to the Trash."
-                : "All \(fileCount) original files will be moved to the Trash."
-        }
+        guard companions > 0 else { return nil }
         if captures.count == 1, let photo = captures.first, fileCount <= 5 {
             return "Files to move to the Trash\n" +
                 photo.files.map { $0.url.lastPathComponent }.joined(separator: "\n")

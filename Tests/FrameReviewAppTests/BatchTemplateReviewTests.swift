@@ -13,12 +13,13 @@ struct BatchTemplateReviewTests {
         template.setApplied(false, for: .common(.headline))
         template.clearIngestField(.iptc(.rightsUsageTerms))
         template.editTemplateIPTC(.text("Canada"), for: .country)
-        template.setTemplateGPS(true, for: .city)
+        template.editLocation(.city, .automatic(true))
         let layout = MetadataTemplateLayout(assignment: [.common(.caption)], savedDefaults: [])
         let preparation = MetadataTemplatePreparation(template)
         let fields = BatchTemplateFields(layout: layout, template: template, preparation: preparation, lookupAllowed: true)
 
         #expect(fields.layout.fields(in: .assignment) == [.common(.caption)])
+        #expect(fields.checked == [.common(.caption), .common(.keywords), .iptc(.rightsUsageTerms), .iptc(.city), .iptc(.country)])
         #expect(fields.applied == [.common(.caption), .common(.keywords), .iptc(.rightsUsageTerms), .iptc(.city),
                                    .iptc(.country), .iptc(.countryCode), .iptc(.locationCreated), .iptc(.locationAttribution)])
         #expect(fields.derived == [.iptc(.countryCode), .iptc(.locationCreated), .iptc(.locationAttribution)])
@@ -32,6 +33,7 @@ struct BatchTemplateReviewTests {
         let lookupOff = BatchTemplateFields(layout: layout, template: template, preparation: preparation, lookupAllowed: false)
         #expect(lookupOff.layout.section(for: .iptc(.city)) == .savedDefaults)
         #expect(!lookupOff.applied.contains(.iptc(.city)) && !lookupOff.applied.contains(.iptc(.locationAttribution)))
+        #expect(!lookupOff.checked.contains(.iptc(.city)))
     }
 
     @Test func incompleteSelectionKeywordsBlockEverySaveEntryPoint() async throws {

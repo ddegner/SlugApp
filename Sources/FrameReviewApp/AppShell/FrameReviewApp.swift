@@ -268,7 +268,6 @@ private final class ReviewApplicationDelegate: NSObject, NSApplicationDelegate {
     private static func confirmDiscardingEditorialEdits() -> Bool {
         let alert = NSAlert()
         alert.messageText = "Discard unsaved metadata edits?"
-        alert.informativeText = "Selections and pasted metadata can be saved from Details."
         alert.addButton(withTitle: "Keep Editing").keyEquivalent = "\u{1b}"
         alert.addButton(withTitle: "Discard").hasDestructiveAction = true
         return alert.runModal() == .alertSecondButtonReturn
@@ -347,7 +346,7 @@ private struct PhotoReviewDialogs: ViewModifier {
                 Button("Move to Trash", role: .destructive) { workspace.confirmPhotoTrash(request) }
                 Button("Cancel", role: .cancel) {}
             } message: { request in
-                Text(request.details)
+                if let details = request.details { Text(verbatim: details) }
             }
             .modifier(FolderActionDialogs(workspace: workspace, window: role))
     }
@@ -541,8 +540,6 @@ private struct ReviewScene: ViewModifier {
                 Button("Discard", role: .destructive) {
                     workspace.resolveEditorialDiscard(request, discard: true)
                 }
-            } message: { _ in
-                Text("Selections and pasted metadata can be saved from Details.")
             }
     }
 

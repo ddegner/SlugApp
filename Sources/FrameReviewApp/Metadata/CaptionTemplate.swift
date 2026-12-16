@@ -53,8 +53,8 @@ struct CaptionTemplate: Codable, Equatable {
     private(set) var templateVariableStyle: XMPTemplateVariableStyle?
     var geocodesPhotoMechanicLocations: Bool?
     private(set) var ingestPreservedFields: Set<MetadataTemplateField>?
-    var ingestDisabledGPSFields: Set<IPTCField>?
-    var ingestRequestedGPSFields: Set<IPTCField>?
+    private(set) var ingestDisabledGPSFields: Set<IPTCField>?
+    private(set) var ingestRequestedGPSFields: Set<IPTCField>?
     private var storedFieldApplication: [MetadataTemplateField: FieldApplication]?
 
     var iptc: [IPTCField: XMPChange<IPTCValue>] {
@@ -205,51 +205,91 @@ struct CaptionTemplate: Codable, Equatable {
     var hasStoredValues: Bool { !requestedGPSFields.isEmpty || MetadataTemplateField.allCases.contains(where: canApply) }
 
     var requestedGPSFields: Set<IPTCField> {
-        let supported = Set(IngestLocationOverrides.fields.map(\.0))
-        return (ingestRequestedGPSFields ?? []).intersection(supported).subtracting(ingestDisabledGPSFields ?? []).filter {
-            !isApplied(.iptc($0)) && ingestPreservedFields?.contains(.iptc($0)) != true
-        }
-    }
-
-    enum BatchFieldRule {
-        case useGPS, keepIncoming, useAssignmentValue, clear
+        Set((ingestRequestedGPSFields ?? []).filter { locationState(for: $0).requestsGPS })
     }
 
     var allowsBatchGPS: Bool {
         !isApplied(.iptc(.locationCreated)) && ingestPreservedFields?.contains(.iptc(.locationCreated)) != true
     }
 
-    mutating func setBatchRule(_ rule: BatchFieldRule, for field: MetadataTemplateField) {
-        // A replacement rule must retire the request, even after the field is unchecked.
-        if rule != .useGPS, let gps = field.gpsField { setTemplateGPS(false, for: gps) }
-        switch rule {
-        case .useGPS:
-            guard allowsBatchGPS, let gps = field.gpsField else { return }
-            setTemplateGPS(true, for: gps)
-        case .keepIncoming:
-            keepIncomingInIngest(true, for: field)
-        case .useAssignmentValue:
-            keepIncomingInIngest(false, for: field)
-            setApplied(true, for: field)
+    // Keep the existing Codable representation at the persistence boundary. An excluded
+    // legacy draft is an opt-out even if it predates the per-field GPS switches.
+    func locationState(for field: IPTCField) -> LocationFieldState {
+        guard LocationFieldState.fields.contains(field) else { return .followDefault }
+        let id = MetadataTemplateField.iptc(field)
+        let text = if case .text(let value) = iptcValue(for: field) { value } else { "" }
+        if ingestPreservedFields?.contains(id) == true { return .unchanged(text) }
+        if isApplied(id) { return Self.hasIPTCText(text) ? .manual(text) : .clear }
+        if ingestDisabledGPSFields?.contains(field) == true { return .unchanged(text) }
+        if ingestRequestedGPSFields?.contains(field) == true { return .automatic(text) }
+        if storedFieldApplication?[id]?.isExcluded == true { return .unchanged(text) }
+        return .followDefault
+    }
+
+    mutating func removeLocationValue(for field: IPTCField) {
+        setIPTCAction(.leaveAsIs, for: field)
+        _ = takeIPTCValueBeforeClear(for: field)
+        setFieldApplication(FieldApplication(), for: .iptc(field))
+        ingestDisabledGPSFields?.remove(field)
+        ingestRequestedGPSFields?.remove(field)
+        if ingestDisabledGPSFields?.isEmpty == true { ingestDisabledGPSFields = nil }
+        if ingestRequestedGPSFields?.isEmpty == true { ingestRequestedGPSFields = nil }
+    }
+
+    mutating func storeLocation(_ state: LocationFieldState, for field: IPTCField, retainDraft: Bool) {
+        let id = MetadataTemplateField.iptc(field)
+        removeLocationValue(for: field)
+        switch state {
+        case .followDefault: return
+        case .manual(let text):
+            updateTemplateIPTC(.text(text), for: field, append: false)
         case .clear:
-            clearIngestField(field)
+            clearIngestField(id)
+        case .unchanged, .automatic:
+            if state.requestsGPS {
+                ingestRequestedGPSFields = (ingestRequestedGPSFields ?? []).union([field])
+            } else {
+                ingestDisabledGPSFields = (ingestDisabledGPSFields ?? []).union([field])
+            }
+            if retainDraft && !state.text.isEmpty {
+                iptc[field] = .set(.text(state.text))
+                setApplied(false, for: id)
+            }
         }
     }
 
-    mutating func setTemplateGPS(_ enabled: Bool, for field: IPTCField) {
-        var requested = ingestRequestedGPSFields ?? []
-        var disabled = ingestDisabledGPSFields ?? []
-        if enabled {
-            keepIncomingInIngest(false, for: .iptc(field))
-            setIPTCAction(.leaveAsIs, for: field)
-            requested.insert(field)
-            disabled.remove(field)
-        } else {
-            requested.remove(field)
-            disabled.insert(field)
+    mutating func editLocation(_ field: IPTCField, _ action: LocationFieldState.Edit) {
+        guard LocationFieldState.fields.contains(field) else { return }
+        let old = locationState(for: field)
+        let next = old.editing(action)
+        if case .text = action, old == next { return }
+        let keep = if case .keepIncoming = action { true } else { false }
+        keepIncomingInIngest(keep, for: .iptc(field))
+        storeLocation(next, for: field, retainDraft: true)
+    }
+
+    enum BatchFieldRule {
+        case useGPS, keepIncoming, useAssignmentValue, clear
+    }
+
+    mutating func setBatchRule(_ rule: BatchFieldRule, for field: MetadataTemplateField) {
+        if let gps = field.gpsField {
+            switch rule {
+            case .useGPS: if allowsBatchGPS { editLocation(gps, .automatic(true)) }
+            case .keepIncoming: editLocation(gps, .keepIncoming)
+            case .useAssignmentValue: editLocation(gps, .automatic(false))
+            case .clear: editLocation(gps, .clear)
+            }
+            return
         }
-        ingestRequestedGPSFields = requested.isEmpty ? nil : requested
-        ingestDisabledGPSFields = disabled.isEmpty ? nil : disabled
+        switch rule {
+        case .useGPS: break
+        case .keepIncoming: keepIncomingInIngest(true, for: field)
+        case .useAssignmentValue:
+            keepIncomingInIngest(false, for: field)
+            setApplied(true, for: field)
+        case .clear: clearIngestField(field)
+        }
     }
 
     func excludingFields(_ fields: Set<MetadataTemplateField>) -> Self {
@@ -326,11 +366,10 @@ struct CaptionTemplate: Codable, Equatable {
     }
 
     mutating func removeBatchField(_ field: MetadataTemplateField) {
-        // Ingest stores GPS in separate overrides. Batch stores it on the template itself.
-        if case .iptc(let iptc) = field, ingestRequestedGPSFields?.contains(iptc) == true {
-            setTemplateGPS(false, for: iptc)
-        }
-        if canApply(field) || ingestPreservedFields?.contains(field) == true {
+        if let gps = field.gpsField {
+            keepIncomingInIngest(false, for: field)
+            storeLocation(.unchanged(), for: gps, retainDraft: false)
+        } else if canApply(field) || ingestPreservedFields?.contains(field) == true {
             removeIngestField(field)
         }
     }
@@ -364,6 +403,10 @@ struct CaptionTemplate: Codable, Equatable {
     }
 
     mutating func setTemplateFieldChecked(_ checked: Bool, for field: MetadataTemplateField) {
+        if let location = field.gpsField {
+            editLocation(location, .include(checked))
+            return
+        }
         if checked && !canApply(field) {
             switch field {
             case .common(.keywords):
@@ -405,9 +448,9 @@ struct CaptionTemplate: Codable, Equatable {
     }
 
     mutating func editTemplateIPTC(_ value: IPTCValue, for field: IPTCField) {
-        if requestedGPSFields.contains(field) {
-            setTemplateGPS(false, for: field)
-            setFieldApplication(FieldApplication(), for: .iptc(field))
+        if LocationFieldState.fields.contains(field), case .text(let text) = value {
+            editLocation(field, .text(text))
+            return
         }
         updateTemplateIPTC(value, for: field, append: templateKeywordAppends(.iptc(field)))
     }

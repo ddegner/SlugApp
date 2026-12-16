@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 enum IngestTabSection: Int {
-    case source, name, template, metadata
+    case source, destination, name, template, metadata
 }
 
 /// Ingest has a short Tab path. Other controls retain their native click and shortcut behavior.
@@ -23,25 +23,29 @@ final class IngestTabNavigation {
 
     func advance(in window: NSWindow, backwards: Bool, focus: FocusState<IngestFocus?>.Binding?) -> Bool {
         var seen = Set<ObjectIdentifier>()
-        // SwiftUI owns focus for the source list. Its AppKit key view can change as rows load.
-        let source: (order: [Int], control: NSView?) = ([IngestTabSection.source.rawValue], nil)
-        let ordered = (focus == nil ? [] : [source]) + stops.values.sorted {
+        // SwiftUI owns both lists. Their key views can change or be proxies as rows load.
+        typealias Target = (order: [Int], control: NSView?, list: IngestFocus?)
+        let lists: [Target] = focus == nil ? [] : [
+            ([IngestTabSection.source.rawValue], nil, .sources),
+            ([IngestTabSection.destination.rawValue], nil, .destinations)
+        ]
+        let ordered = lists + stops.values.sorted {
             $0.order.lexicographicallyPrecedes($1.order)
         }.compactMap { stop in
             guard let control = stop.control, control.window === window, !control.isHiddenOrHasHiddenAncestor,
                   control.acceptsFirstResponder, (control as? NSControl)?.isEnabled != false,
                   seen.insert(ObjectIdentifier(control)).inserted else { return nil }
-            return (stop.order, control)
+            return (stop.order, control, nil)
         }
 
         guard !ordered.isEmpty else { return false }
         let index = (window.firstResponder as? NSView).flatMap { current in
-            ordered.firstIndex { _, control in
+            ordered.firstIndex { _, control, _ in
                 guard let control else { return false }
                 return current === control || (control as? NSTextField)?.currentEditor() === current
                     || current.isDescendant(of: control)
-            } ?? (focus?.wrappedValue == .sources ? 0 : nil)
-        }
+            }
+        } ?? lists.firstIndex { $0.list == focus?.wrappedValue }
         let next: Int
         if let index {
             next = (index + (backwards ? -1 : 1) + ordered.count) % ordered.count
@@ -56,7 +60,7 @@ final class IngestTabNavigation {
         if let control = ordered[next].control {
             if window.makeFirstResponder(control) { control.scrollToVisible(control.bounds) }
         } else {
-            focus?.wrappedValue = .sources
+            focus?.wrappedValue = ordered[next].list
         }
         return true
     }
@@ -64,7 +68,7 @@ final class IngestTabNavigation {
 
 struct IngestTabKeyMonitor: NSViewRepresentable {
     let navigation: IngestTabNavigation
-    // Batch Template uses the same field loop without an Ingest source list.
+    // Batch Template uses the same field loop without the Ingest lists.
     var focus: FocusState<IngestFocus?>.Binding? = nil
     @Environment(\.isEnabled) private var enabled
 

@@ -169,13 +169,11 @@ struct InlineNameEditorTests {
     private struct IngestFormHost: View {
         let workspace: Workspace
         let draft: IngestDraft
-        @FocusState private var focus: IngestFocus?
 
         var body: some View {
             IngestMetadataSection(
                 workspace: workspace,
                 draft: draft,
-                focus: $focus,
                 highlightedField: nil
             )
         }

@@ -289,6 +289,120 @@ final class ReviewInteractionUITests: XCTestCase {
         }
     }
 
+    private func chooseIngestFolder(_ url: URL, in fixture: ReviewUIFixture, destinationName: String? = nil) async throws {
+        let app = fixture.app
+        let ingest = app.windows["ingest"]
+        ingest.buttons[destinationName == nil ? "Add Folder…" : "Add Destination…"].click()
+        let choose = ingest.sheets.buttons[destinationName == nil ? "Add" : "Choose Folder"].firstMatch
+        try await fixture.wait { choose.exists }
+        app.typeKey("g", modifierFlags: [.command, .shift])
+        app.typeKey("a", modifierFlags: .command)
+        app.typeText(url.path)
+        app.typeKey(.return, modifierFlags: [])
+        try await fixture.wait { choose.isEnabled }
+        choose.click()
+        try await fixture.wait { !choose.exists }
+        if let destinationName {
+            let field = ingest.sheets.textFields.firstMatch
+            try await fixture.wait { field.exists }
+            let volume = try XCTUnwrap(url.resourceValues(forKeys: [.volumeNameKey]).volumeName)
+            XCTAssertEqual(field.value as? String, "\(volume) — \(url.lastPathComponent)")
+            field.click()
+            app.typeKey("a", modifierFlags: .command)
+            field.typeText(destinationName)
+            try await fixture.wait { field.value as? String == destinationName }
+            app.typeKey(.return, modifierFlags: [])
+            try await fixture.wait { !field.exists }
+        }
+    }
+
+    private func hasCheckState(_ checkbox: XCUIElement, checked: Bool) -> Bool {
+        checkbox.exists && String(describing: checkbox.value ?? "") == (checked ? "1" : "0")
+    }
+
+    func testIngestLocationGlobesKeepManualValuesAndOnlyToggleTheirOwnField() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        try await fixture.start(openPreview: false)
+        let app = fixture.app
+        app.typeKey("g", modifierFlags: .command)
+        let ingest = app.windows["ingest"]
+        try await fixture.wait { ingest.exists }
+        let city = ingest.textFields["City"]
+        let globe = ingest.checkBoxes["City from GPS"]
+        let checkbox = ingest.checkBoxes["Apply City"]
+        for title in ["City", "State/Province", "Country"] {
+            XCTAssertTrue(ingest.checkBoxes["\(title) from GPS"].exists)
+        }
+        city.click()
+        city.typeText("Boston")
+        try await fixture.wait { self.hasCheckState(checkbox, checked: true) }
+        XCTAssertTrue(hasCheckState(globe, checked: false))
+        globe.click()
+        try await fixture.wait { city.value as? String == "" }
+        XCTAssertTrue(hasCheckState(globe, checked: true))
+        XCTAssertTrue(hasCheckState(checkbox, checked: true))
+        globe.click()
+        try await fixture.wait { city.value as? String == "Boston" }
+        XCTAssertTrue(hasCheckState(globe, checked: false))
+        checkbox.click()
+        try await fixture.wait { self.hasCheckState(checkbox, checked: false) }
+        XCTAssertEqual(city.value as? String, "Boston")
+        XCTAssertTrue(hasCheckState(ingest.checkBoxes["Apply State/Province"], checked: false))
+        XCTAssertTrue(hasCheckState(ingest.checkBoxes["Apply Country"], checked: false))
+    }
+
+    func testIngestDestinationDragKeepsChecksAndMinusOnlyRemovesTheEntry() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        let app = fixture.app
+        let ingest = app.windows["ingest"]
+        let first = fixture.root.appending(path: "Working", directoryHint: .isDirectory)
+        let second = fixture.root.appending(path: "Second", directoryHint: .isDirectory)
+        for folder in [first, second] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        try await fixture.start(openPreview: false)
+        app.typeKey("g", modifierFlags: .command)
+        try await fixture.wait { ingest.exists }
+        try await chooseIngestFolder(first, in: fixture, destinationName: "Studio")
+        try await chooseIngestFolder(second, in: fixture, destinationName: "Archive")
+        let studio = ingest.checkBoxes["Studio"]
+        let archive = ingest.checkBoxes["Archive"]
+        try await fixture.wait { self.hasCheckState(studio, checked: true) && self.hasCheckState(archive, checked: true) }
+        XCTAssertLessThan(studio.frame.minY, archive.frame.minY)
+        let checked = XCTAttachment(screenshot: ingest.screenshot())
+        checked.name = "Checked destinations"
+        checked.lifetime = .keepAlways
+        add(checked)
+        let from = archive.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.5))
+        let to = studio.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.1))
+        from.click(forDuration: 0.25, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.35)
+        try await fixture.wait { archive.frame.minY < studio.frame.minY }
+        XCTAssertTrue(hasCheckState(archive, checked: true))
+        XCTAssertTrue(hasCheckState(studio, checked: true))
+        ingest.buttons["Cancel"].click()
+        try await fixture.wait { !ingest.exists }
+        app.typeKey("g", modifierFlags: .command)
+        try await fixture.wait { self.hasCheckState(archive, checked: false) && self.hasCheckState(studio, checked: false) }
+        XCTAssertLessThan(archive.frame.minY, studio.frame.minY)
+        app.typeKey(.tab, modifierFlags: [])
+        app.typeKey(.downArrow, modifierFlags: [])
+        app.typeKey(" ", modifierFlags: [])
+        try await fixture.wait { self.hasCheckState(studio, checked: true) }
+        XCTAssertTrue(hasCheckState(archive, checked: false))
+        app.typeKey(.tab, modifierFlags: [])
+        app.typeText("Assignment")
+        try await fixture.wait { (ingest.textFields.firstMatch.value as? String) == "Assignment" }
+        app.typeKey(.tab, modifierFlags: .shift)
+        app.typeKey(.upArrow, modifierFlags: [])
+        let snapshot = XCTAttachment(screenshot: ingest.screenshot())
+        snapshot.name = "Ingest destination order"
+        snapshot.lifetime = .keepAlways
+        add(snapshot)
+        ingest.buttons["Remove Archive from Destinations"].click()
+        try await fixture.wait { self.hasCheckState(studio, checked: true) && !archive.exists }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: second.path))
+    }
+
     func testIncrementalIngestSkipsACompletedCaptureAtANewDestination() async throws {
         let fixture = try ReviewUIFixture()
         defer { fixture.stop() }
@@ -308,26 +422,14 @@ final class ReviewInteractionUITests: XCTestCase {
             app.typeKey("g", modifierFlags: .command)
             try await fixture.wait { ingest.exists }
         }
-        func chooseFolder(_ folder: URL, button: XCUIElement, prompt: String) async throws {
-            button.click()
-            let choose = ingest.sheets.buttons[prompt].firstMatch
-            try await fixture.wait { choose.exists }
-            app.typeKey("g", modifierFlags: [.command, .shift])
-            app.typeKey("a", modifierFlags: .command)
-            app.typeText(folder.path)
-            app.typeKey(.return, modifierFlags: [])
-            try await fixture.wait { choose.isEnabled }
-            choose.click()
-            try await fixture.wait { !choose.exists }
-        }
         func copies(in folder: URL) throws -> [URL] {
             let enumerator = try XCTUnwrap(FileManager.default.enumerator(at: folder, includingPropertiesForKeys: nil))
             return enumerator.compactMap { $0 as? URL }.filter { $0.pathExtension.lowercased() == "jpg" }
         }
 
         try await openIngest()
-        try await chooseFolder(source, button: ingest.buttons["Add Folder…"], prompt: "Add")
-        try await chooseFolder(first, button: ingest.buttons["Choose Folder… Ingest Destination"], prompt: "Choose Folder")
+        try await chooseIngestFolder(source, in: fixture)
+        try await chooseIngestFolder(first, in: fixture, destinationName: "Working")
         ingest.textFields.firstMatch.click()
         ingest.textFields.firstMatch.typeText("Workflow")
         ingest.buttons["Start"].click()
@@ -339,8 +441,19 @@ final class ReviewInteractionUITests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: published), try Data(contentsOf: image))
 
         try await openIngest()
-        try await chooseFolder(source, button: ingest.buttons["Add Folder…"], prompt: "Add")
-        try await chooseFolder(second, button: ingest.buttons["Change Ingest Destination"], prompt: "Choose Folder")
+        try await chooseIngestFolder(source, in: fixture)
+        let working = ingest.checkBoxes["Working"]
+        try await fixture.wait { self.hasCheckState(working, checked: true) }
+        working.click()
+        try await fixture.wait { self.hasCheckState(working, checked: false) }
+        let check = working.coordinate(withNormalizedOffset: CGVector(dx: 0.03, dy: 0.5))
+        check.click()
+        try await fixture.wait { self.hasCheckState(working, checked: true) }
+        let title = working.coordinate(withNormalizedOffset: CGVector(dx: 0.32, dy: 0.5))
+        title.click()
+        try await fixture.wait { self.hasCheckState(working, checked: false) }
+        try await chooseIngestFolder(second, in: fixture, destinationName: "Other")
+        try await fixture.wait { self.hasCheckState(ingest.checkBoxes["Other"], checked: true) }
         XCTAssertEqual(String(describing: ingest.checkBoxes["Incremental Ingest"].value ?? ""), "1")
         ingest.buttons["Start"].click()
         try await fixture.wait(timeout: .seconds(15)) {

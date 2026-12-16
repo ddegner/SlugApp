@@ -7,6 +7,68 @@ final class BatchTemplateWindowUITests: XCTestCase {
         app.menuItems["Batch Template…"].click()
     }
 
+    func testLocationGlobeAndCheckboxInBatchTemplate() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        try await fixture.start(openPreview: false)
+        let app = fixture.app
+        let window = app.windows["batch-template"]
+        openTemplate(in: app)
+        let edit = window.buttons["Edit Metadata Fields"]
+        try await fixture.wait { edit.isHittable }
+        edit.click()
+        window.buttons["Add Field"].firstMatch.click()
+        let search = app.textFields["Search metadata fields"]
+        try await fixture.wait { search.isHittable }
+        search.click()
+        search.typeText("City")
+        app.buttons["City"].click()
+        let city = window.textFields["City"]
+        try await fixture.wait { city.isHittable }
+        window.buttons["Finish Editing Fields"].click()
+        let globe = window.checkBoxes["City from GPS"]
+        let checkbox = window.checkBoxes["Apply City"]
+        let apply = window.buttons["Apply to 1 Frame"]
+        func checked(_ element: XCUIElement) -> Bool { String(describing: element.value ?? "") == "1" }
+        try await fixture.wait { globe.isHittable && checkbox.isHittable }
+        XCTAssertFalse(checked(checkbox))
+        XCTAssertFalse(checked(globe))
+        checkbox.click()
+        try await fixture.wait { checked(globe) && checked(checkbox) && apply.isEnabled }
+        checkbox.click()
+        try await fixture.wait { !checked(globe) && !apply.isEnabled }
+        checkbox.click()
+        try await fixture.wait { checked(globe) }
+        city.click()
+        city.typeText("Cambridge")
+        try await fixture.wait { !checked(globe) && checked(checkbox) }
+        globe.click()
+        try await fixture.wait { checked(globe) && city.value as? String == "" }
+        capture(window, "City from GPS")
+        globe.click()
+        try await fixture.wait { city.value as? String == "Cambridge" && checked(checkbox) }
+        city.click()
+        app.typeKey("a", modifierFlags: .command)
+        app.typeKey(.delete, modifierFlags: [])
+        try await fixture.wait { !checked(checkbox) && !checked(globe) && !apply.isEnabled }
+        window.staticTexts["City"].rightClick()
+        app.menuItems["Clear"].click()
+        try await fixture.wait { checked(checkbox) && !checked(globe) && apply.isEnabled }
+        checkbox.click()
+        try await fixture.wait { !apply.isEnabled }
+        checkbox.click()
+        try await fixture.wait { checked(globe) && apply.isEnabled }
+        city.click()
+        city.typeText("Boston")
+        apply.click()
+        try await fixture.wait { window.staticTexts["Applied"].exists }
+        let sidecar = fixture.root.appending(path: "Frame_000001.xmp")
+        let xml = try XMLDocument(contentsOf: sidecar)
+        let cities = try xml.nodes(forXPath: "//*[local-name()='City'] | //@*[local-name()='City']")
+        XCTAssertTrue(cities.contains { $0.stringValue == "Boston" })
+        XCTAssertFalse(cities.contains { $0.stringValue == "Cambridge" })
+    }
+
     func testSelectionFollowsContactSheetAndKeepsDraftAfterApply() async throws {
         let fixture = try ReviewUIFixture(folderName: "Boston 10K")
         defer { fixture.stop() }

@@ -6,6 +6,26 @@ import Testing
 
 @MainActor
 struct PhotoTrashSerializationTests {
+    @Test func trashConfirmationOnlyAddsDetailsWhenThereAreCompanions() async throws {
+        let fixture = try TrashFixture(names: ["A.JPG", "B.JPG", "Pair.NEF", "Pair.JPG"])
+        defer { fixture.remove() }
+        let (workspace, tab) = await fixture.open()
+        defer { workspace.close(tab) }
+        let singles = tab.captures.filter { $0.files.count == 1 }
+        let pair = try #require(tab.captures.first { $0.isPair })
+        try #require(singles.count == 2)
+        func details(_ selection: [PhotoCapture]) throws -> String? {
+            workspace.requestPhotoTrash(selection, in: tab, window: .contactSheet)
+            defer { workspace.photoTrashRequest = nil }
+            return try #require(workspace.photoTrashRequest).details
+        }
+        #expect(try details([singles[0]]) == nil)
+        #expect(try details(singles) == nil)
+        let files = try #require(try details([pair]))
+        #expect(files.contains("Pair.NEF") && files.contains("Pair.JPG"))
+        #expect(try details(singles + [pair])?.contains("1 companion file") == true)
+    }
+
     @Test func trashCannotStartWhileSamePhotoMetadataReplayIsRunning() async throws {
         let gate = PublishGate()
         let fixture = try TrashFixture(names: ["A.JPG", "B.JPG"], metadataWriter: XMPStore(beforePublish: gate.pause))
