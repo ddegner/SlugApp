@@ -54,12 +54,16 @@ public final class MetadataChangeRecorder: Sendable {
 
     private let storage = OSAllocatedUnfairLock(initialState: Storage())
     private let budget: MetadataHistoryBudget
+    public let batch: MetadataBatchJournal?
 
     public convenience init(limit: Int = MetadataChangeRecorder.byteLimit) {
         self.init(budget: MetadataHistoryBudget(limit: limit))
     }
 
-    public init(budget: MetadataHistoryBudget) { self.budget = budget }
+    public init(budget: MetadataHistoryBudget, batch: MetadataBatchJournal? = nil) {
+        self.budget = budget
+        self.batch = batch
+    }
 
     public var changes: [MetadataFileChange] { storage.withLock { $0.changes } }
     public var capacityExceeded: Bool { storage.withLock { $0.capacityExceeded } }
@@ -91,7 +95,7 @@ public final class MetadataChangeRecorder: Sendable {
 
 /// An exact, bounded delta. Equal blocks of the image (including compressed pixels) are not retained.
 struct MetadataByteChanges: Sendable {
-    private struct Block: Sendable {
+    private struct Block: Codable, Sendable {
         let offset: Int
         let before: Data
         let after: Data
@@ -155,11 +159,25 @@ struct MetadataByteChanges: Sendable {
         reservation = MetadataHistoryBudget.Reservation(budget: budget, count: byteCount)
     }
 
+    func archive() throws -> Data { try PropertyListEncoder().encode(blocks) }
+
+    init(archive: Data) throws {
+        let values = try PropertyListDecoder().decode([Block].self, from: archive)
+        let count = values.reduce(512) { $0 + $1.before.count + $1.after.count + 64 }
+        guard let receipt = MetadataHistoryBudget(limit: MetadataChangeRecorder.byteLimit).reserve(count) else {
+            throw XMPStoreError.tooLarge
+        }
+        blocks = values
+        reservation = receipt
+        byteCount = count
+    }
+
     func applying(_ direction: ReviewHistoryDirection, to original: Data) throws -> Data {
         var result = original
         for block in blocks.reversed() {
             let expected = direction == .undo ? block.after : block.before
             let replacement = direction == .undo ? block.before : block.after
+            guard block.offset >= 0, block.offset <= result.count - expected.count else { throw XMPStoreError.conflict }
             let range = block.offset..<(block.offset + expected.count)
             guard range.upperBound <= result.count, result[range].elementsEqual(expected) else {
                 throw XMPStoreError.conflict

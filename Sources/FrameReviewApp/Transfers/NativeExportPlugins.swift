@@ -73,7 +73,7 @@ extension ExportDestination {
 }
 
 extension Workspace {
-    typealias ExportApplicationLauncher = @MainActor ([URL], URL, FolderLease) -> Void
+    typealias ExportApplicationLauncher = @MainActor ([URL], URL, FolderLease) async throws -> Void
 
     /// Freeze the preset while metadata saves complete. A closed picker or
     /// a different selection must never cause a delayed launch.
@@ -117,14 +117,17 @@ extension Workspace {
             if let changed = originals.first(where: { !$0.isCurrent() }) {
                 throw HandoffAdmissionError(reason: "\(changed.url.lastPathComponent) changed. Refresh the folder.")
             }
+            let paths: [URL]
+            let folder: FolderLease
             if item.movesOriginals {
-                let (paths, folder) = try await moveForApplication(draft, item: item, originals: originals)
-                guard !isQuitting else { return }
-                if let launch { launch(paths, url, folder) }
-                else { launchExternalEditor(paths, url, folder, afterMove: true) }
+                (paths, folder) = try await moveForApplication(draft, item: item, originals: originals)
+                guard !isQuitting else { throw CancellationError() }
             } else {
-                (launch ?? launchExternalEditor)(originals.map(\.url), url, draft.source)
+                paths = originals.map(\.url)
+                folder = draft.source
             }
+            if let launch { try await launch(paths, url, folder) }
+            else { try await openExternalFiles(paths, url, folder, afterMove: item.movesOriginals) }
         case .captureOneCatalog:
             guard let tab = activeTab, tab.lease === draft.source, tab.canReviewPhotos,
                   tab.canWrite, !tab.isLoading, !transferReconnectIsKey, transferCommitTask == nil else {

@@ -10,75 +10,50 @@ struct CopyPhotoOptionsView: View {
         Binding(get: { draft.copyOptions }, set: { workspace.setCopyPhotoOptions($0, for: draft) })
     }
 
-    private var patterns: [String] {
-        var choices = ["Edit", "Selects", "{slug}", "{date}_{slug}"]
-        for preset in workspace.saved.copyPhotoPresets ?? [] {
-            let pattern = preset.options.copyOnly.subfolderPattern
-            if !choices.contains(pattern) { choices.append(pattern) }
-        }
-        return choices
-    }
-
     var body: some View {
-        let parentPath = draft.copyParentPath
         VStack(alignment: .leading, spacing: 11) {
-            TransferTemplatePicker(
-                action: "copy", symbol: "folder.fill", detail: parentPath.isEmpty ? "Choose Folder…" : parentPath,
-                result: folderName(draft.copyOptions), expanded: $draft.optionsExpanded,
-                templates: templates, title: title
-            ) { template in
-                draft.enteredCopyPath = nil
-                workspace.setCopyPhotoOptions(template, for: draft, retryDestination: true)
-                if draft.copyDestinationRoot == nil || draft.copyIssue != nil { draft.optionsExpanded = true }
-            }
-            .contextMenu {
-                if let saved = workspace.saved.copyPhotoPresets?.first(where: { draft.copyTemplate($0.options) == draft.copyOptions }) {
-                    Button("Delete Template", role: .destructive) { workspace.deleteCopyPhotoPreset(saved) }
-                }
-            }
-            if draft.optionsExpanded {
-                pathRow
-                HStack(spacing: 9) {
-                    Image(systemName: "arrow.turn.down.right")
-                        .foregroundStyle(.secondary).frame(width: 25, alignment: .trailing)
-                        .accessibilityHidden(true)
-                    TransferNameField(title: "Folder Name", pattern: options.subfolderPattern, choices: patterns)
-                }
-                if draft.copyOptions.subfolderPattern.contains("{slug}") {
-                    LabeledContent("Slug") {
-                        TextField("Slug", text: options.slug).labelsHidden().autocorrectionDisabled()
+            pathRow
+            HStack(spacing: 9) {
+                Image(systemName: "arrow.turn.down.right").foregroundStyle(.secondary).frame(width: 25)
+                TransferNameField(title: "Folder Name", pattern: options.subfolderPattern, templates: templates,
+                                  templateName: title, choose: { template in
+                    draft.enteredCopyPath = nil
+                    workspace.setCopyPhotoOptions(template, for: draft, retryDestination: true)
+                })
+                .contextMenu {
+                    if let saved = workspace.saved.copyPhotoPresets?.first(where: { draft.copyTemplate($0.options) == draft.copyOptions }) {
+                        Button("Delete Template", role: .destructive) { workspace.deleteCopyPhotoPreset(saved) }
                     }
                 }
-                Picker("Files to copy", selection: options.components) {
-                    Text("All").tag(CopyPhotoComponents.both)
-                    Text("JPG").tag(CopyPhotoComponents.jpegOnly)
-                    Text("RAW").tag(CopyPhotoComponents.rawOnly)
-                }
-                .labelsHidden().pickerStyle(.segmented)
-                .accessibilityLabel("Files to copy")
-                Toggle("Open in new Contact Sheet", isOn: Binding(
-                    get: { draft.copyOptions.completion == .open },
-                    set: { options.completion.wrappedValue = $0 ? .open : .none }
-                ))
-                .toggleStyle(.checkbox)
             }
-        }
-        .onChange(of: draft.optionsExpanded) { _, expanded in
-            if !expanded { submitPath() }
+            if draft.copyOptions.subfolderPattern.contains("{slug}") {
+                LabeledContent("Slug") {
+                    TextField("Slug", text: options.slug).labelsHidden().autocorrectionDisabled()
+                }
+            }
+            Picker("Files to copy", selection: options.components) {
+                Text("All").tag(CopyPhotoComponents.both)
+                Text("JPG").tag(CopyPhotoComponents.jpegOnly)
+                Text("RAW").tag(CopyPhotoComponents.rawOnly)
+            }
+            .labelsHidden().pickerStyle(.segmented)
+            .accessibilityLabel("Files to copy")
+            Toggle("Open in new Contact Sheet", isOn: Binding(
+                get: { draft.copyOptions.completion == .open },
+                set: { options.completion.wrappedValue = $0 ? .open : .none }
+            ))
+            .toggleStyle(.checkbox)
         }
         .onChange(of: enteringPath) { _, focused in
             if !focused { submitPath() }
         }
     }
 
-    private func folderName(_ template: CopyPhotoOptions) -> String {
-        (try? draft.folderName(for: template)) ?? template.subfolderPattern
-    }
-
     private func title(_ template: CopyPhotoOptions) -> String {
-        let parent = template.destination.usesFolderPicker
-            ? template.chosenFolderPath ?? "Choose Folder…" : draft.source?.url.path ?? "Current Folder"
-        return (parent == "/" ? "/" : parent + "/") + folderName(template)
+        if let preset = workspace.saved.copyPhotoPresets?.first(where: { draft.copyTemplate($0.options) == template }) {
+            return preset.name
+        }
+        return template.subfolderPattern
     }
 
     private var pathRow: some View {

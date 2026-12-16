@@ -21,9 +21,9 @@ Apple recommends placing frequently used controls above disclosures and keeping 
 
 ### 1. Copy Photos and Rename Selection
 
-Copy Photos shows just the parent path and resolved folder name. Expand the row to change the destination, folder pattern, file type or completion action. The menu selects a template without opening the form. One press starts a clean copy. Conflicts pause the job for a decision. [Copy setup](../Sources/FrameReviewApp/Transfers/CopyPhotoOptionsView.swift) · [Checks and copy](../Sources/FrameReviewApp/Transfers/CopyPhotos.swift)
+Copy Photos puts the parent folder above an indented subfolder pattern. Keep the file choice and Open in new Contact Sheet visible. A single action checks all files and starts the transfer. A collision fails the job. [Copy setup](../Sources/FrameReviewApp/Transfers/CopyPhotoOptionsView.swift) · [Checks and copy](../Sources/FrameReviewApp/Transfers/CopyPhotos.swift)
 
-Rename uses the same row to show the selection count, original name and first result. Edit the prefix and padded first number together. Keep an explicit **Review Plan** step for in-place changes and preserve the single-photo inline editor. [Rename setup](../Sources/FrameReviewApp/Transfers/RenameOptionsView.swift) · [Plan and commit](../Sources/FrameReviewApp/Transfers/TransferViews.swift)
+Rename uses one editable filename pattern. Insert variables at the caret. Show the slug or sequence input only when the pattern uses it. Preserve the single-photo inline editor. [Rename setup](../Sources/FrameReviewApp/Transfers/RenameOptionsView.swift) · [Plan and commit](../Sources/FrameReviewApp/Transfers/TransferViews.swift)
 
 ### 2. Protect the culling loop in Contact Sheet and Preview
 
@@ -34,7 +34,8 @@ On a narrow Contact Sheet, give active filters and Sort priority when toolbar it
 | Window | Proposed change |
 | --- | --- |
 | **Batch Template** | Keep one resizable window beside the photos. Choose a template above the assignment fields. Use Ingest’s pencil, drag handles, and field search. Show checked fields and explicit clears together. Put the folder beside **Apply to N Frames** and exclude hidden selections from that count. Keep the draft open for the next group. [Batch editor](../Sources/FrameReviewApp/Metadata/TemplateEditor.swift) |
-| **Export and Capture One** | Lead with the exporter or catalog, destination, required inputs, and any excluded files. Fold optional exporter settings. Keep **Check Result** visible for an uncertain export. The catalog sheet already shows Catalog Name only when creating a catalog. [Export](../Sources/FrameReviewApp/Transfers/ExportWindow.swift) · [Catalog sheet](../Sources/FrameReviewApp/AppShell/FrameReviewApp.swift) |
+| **Export and Capture One** | Select a saved destination and press Return. Save different presets for the same application. Keep setup in the destination editor. A destination can request a missing value or open its own chooser. [Export](../Sources/FrameReviewApp/Transfers/ExportWindow.swift) · [Catalog sheet](../Sources/FrameReviewApp/AppShell/FrameReviewApp.swift) |
+| **Print** | Keep the editable paper and settings together. Fit All shows the layout. Return opens the macOS print panel. |
 | **Activity, Log, and Settings** | Use the existing footer for progress and issues while the photographer keeps culling. Open the affected job in Log for file details and recovery. Keep creator identity, editor preferences, and keyboard mapping in Settings. Offer an assignment override where it affects the job. [Progress and Log](implementation-plan.md#3-one-place-to-check-progress) · [Settings](../Sources/FrameReviewApp/AppShell/WorkspaceView.swift) |
 
 ## How to decide whether a change earns its place

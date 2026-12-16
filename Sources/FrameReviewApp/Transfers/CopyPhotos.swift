@@ -24,7 +24,6 @@ extension Workspace {
         draft.source = tab.lease
         let initial = CopyPhotoOptions(destination: .sourceSubfolder, subfolderPattern: "Edit", completion: .open)
         setCopyPhotoOptions(draft.copyTemplate(saved.copyPhotoOptions ?? initial), for: draft)
-        draft.optionsExpanded = draft.copyDestinationRoot == nil || draft.copyIssue != nil
         transferWorkflow.draft = draft
     }
 
@@ -134,15 +133,9 @@ extension Workspace {
         }
     }
 
-    func previewCopyPhotos(
-        _ draft: CopyDraft, operations: FileOperations, collisionOverride: CopyPhotoCollision? = nil,
-        copyWhenReady: Bool = false
-    ) -> Task<Void, Never>? {
+    func previewCopyPhotos(_ draft: CopyDraft, operations: FileOperations) -> Task<Void, Never>? {
         guard dialog === draft, let root = draft.copyDestinationRoot, let source = draft.source else { return nil }
         let options = draft.copyOptions
-        if copyWhenReady {
-            guard options == options.copyOnly, collisionOverride == nil, draft.copyIssue == nil else { return nil }
-        }
         let writePolicy = preferences.metadataWriteMode
         let embedsSavedXMP = options.embedSavedXMP ?? writePolicy.embedsJPEG
         let run = MetadataTemplateRun(date: draft.namingDate, timeZone: draft.namingTimeZone, slug: options.slug)
@@ -163,7 +156,7 @@ extension Workspace {
             draft.error = error.localizedDescription
             return nil
         }
-        let policy: PhotoCopyCollisionPolicy = switch collisionOverride ?? options.collision {
+        let policy: PhotoCopyCollisionPolicy = switch options.collision {
         case .review: .review
         case .skip: .skip
         case .unique: .unique
@@ -204,12 +197,6 @@ extension Workspace {
                 template: .init(name: templateName, hasChanges: groups.contains { $0.metadata != nil }),
                 gpsFields: metadata?.requestedGPSFields ?? [], locationWarning: locationWarning
             )
-            // The initial Copy action authorizes a clean plan only. Conflict resolution always
-            // returns to review, and the normal admission checks still run just before writing.
-            if copyWhenReady, preview.nameConflicts.isEmpty, preview.skippedGroups.isEmpty,
-               !preview.items.isEmpty, preview.items.allSatisfy({ $0.metadataIssue == nil }) {
-                _ = commitTransfer(draft)
-            }
         }
     }
 
@@ -241,8 +228,8 @@ extension Workspace {
         return wait
     }
 
-    private static let copyOptionsChanged = "Copy settings changed. Review the copy plan again."
-    private static let copyMetadataChanged = "Metadata changed. Review the copy plan again."
+    private static let copyOptionsChanged = "Copy settings changed."
+    private static let copyMetadataChanged = "Metadata changed."
 
     private func confirmCopyPhotos(_ draft: CopyDraft, operations: FileOperations) -> Task<Void, Never>? {
         guard dialog === draft, let review = draft.review, review.canCommit else { return nil }
@@ -254,7 +241,7 @@ extension Workspace {
         let preview = review.preview
         if review.writePolicy != preferences.metadataWriteMode {
             draft.invalidatePlan()
-            draft.error = "Metadata settings changed. Review the copy plan again."
+            draft.error = "Metadata settings changed."
             return nil
         }
         let captures = draft.matchingCopyCaptures
@@ -298,7 +285,7 @@ extension Workspace {
                     }
                     if review.writePolicy != self.preferences.metadataWriteMode {
                         draft.invalidatePlan()
-                        throw HandoffAdmissionError(reason: "Metadata settings changed. Review the copy plan again.")
+                        throw HandoffAdmissionError(reason: "Metadata settings changed.")
                     }
                     guard draft.matchingCopyCaptures == captures else {
                         draft.invalidatePlan()

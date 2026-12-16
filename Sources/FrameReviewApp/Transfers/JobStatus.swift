@@ -10,6 +10,13 @@ extension JobLogWorkflow {
         else { self = .ingest }
     }
 
+    var usesWorkflowFeedback: Bool {
+        switch self {
+        case .copyPhotos, .rename, .export, .captureOneCatalog, .batchMetadata, .printPhotos: true
+        default: false
+        }
+    }
+
     var runningTitle: String {
         switch self {
         case .ingest, .autoIngest: "Ingesting"
@@ -61,7 +68,7 @@ struct JobStatus: Equatable, Identifiable {
 
     let id: UUID
     let workflow: JobLogWorkflow
-    let phase: Phase
+    var phase: Phase
     var progress: Count?
     var primary: Count?
     var backup: Count?
@@ -71,6 +78,15 @@ struct JobStatus: Equatable, Identifiable {
     var failedCount: Int?
     var canStop = false
     var titleOverride: String?
+    // The provider receipt stays available for duplicate prevention and read-only verification.
+    var terminalOutcome: JobStatus {
+        guard workflow == .export || workflow == .captureOneCatalog,
+              [.awaitingResult, .awaitingVerification, .needsAttention].contains(phase) else { return self }
+        var result = self
+        result.phase = .failed
+        return result
+    }
+
     var showsProgressImmediately: Bool {
         [.ingest, .saveMetadata, .batchMetadata, .embedMetadata].contains(workflow)
     }
@@ -121,11 +137,9 @@ struct JobStatus: Equatable, Identifiable {
     }
 
     static func exportOutcome(_ record: ExportJobRecord) -> Self {
-        let phase: Phase
-        if record.accepted == record.manifest.captures.count, record.runnerReturned, record.message != nil {
-            phase = .needsAttention
-        } else if record.accepted == record.manifest.captures.count, record.runnerReturned, record.message == nil {
-            phase = .done
+        var phase: Phase
+        if record.accepted == record.manifest.captures.count, record.runnerReturned {
+            phase = record.message == nil ? .done : .failed
         } else if record.refusedBeforeLaunch == true {
             phase = .failed
         } else if record.stoppedBeforeLaunch || record.interruptedOnQuit == true {
@@ -135,11 +149,11 @@ struct JobStatus: Equatable, Identifiable {
         } else if record.cooperativeStopRequested == true, record.runnerReturned {
             phase = .stopped
         } else {
-            phase = record.runnerReturned ? .needsAttention : .awaitingResult
+            phase = record.runnerReturned ? .failed : .awaitingResult
         }
         let count = "\(record.accepted) exported · \(record.failed) failed · \(record.pending) pending"
         let message = record.deliveryUnknown
-            ? ["Delivery unknown. The exporter did not confirm all photos.", count, record.message].compactMap { $0 }.joined(separator: " ")
+            ? ["The exporter did not confirm the complete job.", record.message].compactMap { $0 }.joined(separator: " ")
             : record.message ?? count
         return JobStatus(id: record.id, workflow: .export, phase: phase,
                          destination: record.manifest.destination, message: message)
@@ -302,6 +316,7 @@ extension Workspace {
     }
 
     func showJobOutcome(_ status: JobStatus, context: JobLogEvent.Context = .init(), logStep: String? = nil) {
+        let status = status.terminalOutcome
         let severity: JobLogSeverity = switch status.phase {
         case .failed, .needsAttention: .error
         case .stopped, .awaitingResult, .awaitingVerification: .warning

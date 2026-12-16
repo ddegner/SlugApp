@@ -249,6 +249,7 @@ final class ExportWorkflow {
         runPlugin: @escaping PluginLauncher = ExportPluginRunner.launch,
         prepareMetadata: @escaping @MainActor () async throws -> Void = {},
         admitRegistration: @escaping @MainActor () throws -> (@MainActor () -> Void) = { {} },
+        onFailure: @escaping @MainActor (UUID, String) -> Void = { _, _ in },
         onAccepted: @escaping @MainActor (ExportJobRecord) -> Void = { _ in },
         onOutcome: @escaping @MainActor (ExportJobRecord) -> Void = { _ in },
         onLinksCopied: @escaping @MainActor (UUID, Int) -> Void = { _, _ in }
@@ -371,7 +372,7 @@ final class ExportWorkflow {
                         upsert(try await store.finishBeforeLaunch(id, message: error.localizedDescription, refused: true))
                         break
                     }
-                    guard let outcome = self.record(for: id), !outcome.deliveryUnknown,
+                    guard let outcome = self.record(for: id), JobStatus.exportOutcome(outcome).phase == .done,
                           outcome.cooperativeStopRequested != true, outcome.interruptedOnQuit != true else { break }
                     if outcome.expectsShareURL == true && outcome.finishedLinks.isEmpty { break }
                 }
@@ -395,13 +396,18 @@ final class ExportWorkflow {
             } catch is CancellationError {
                 self.draft?.error = "Export preparation stopped."
             } catch {
-                if let draft = self.draft { draft.error = error.localizedDescription }
-                else { jobIssues[jobID]?.message = logFailure(error, step: "Finish Export", jobID: jobID) }
+                onFailure(jobID, error.localizedDescription)
+                if let draft = self.draft {
+                    draft.error = error.localizedDescription
+                    pickerWindow?.close()
+                } else {
+                    jobIssues[jobID]?.message = error.localizedDescription
+                }
             }
             if registered < prepared.count {
                 let unused = prepared.dropFirst(registered).map(\.job)
                 if registered > 0 {
-                    jobLog.record(.init(jobID: jobID, workflow: .export, severity: .error, step: "Remaining destinations",
+                    jobLog.record(.init(jobID: jobID, workflow: .export, step: "Remaining destinations",
                                         message: "\(unused.count) destinations were not sent."))
                 }
                 await Task.detached(priority: .utility) { unused.forEach { $0.discardBeforeLaunch() } }.value
@@ -566,6 +572,8 @@ extension Workspace {
             try validate()
             try admitHandoff(draft.captures)
             return { [weak self] in self?.releaseHandoffAdmission() }
+        }, onFailure: { [weak self] id, reason in
+            self?.showJobOutcome(JobStatus(id: id, workflow: .export, phase: .failed, message: reason))
         }, onAccepted: { [weak self] record in
             guard let self else { return }
             recordJobLog(jobID: record.id, workflow: .export, step: "Start",

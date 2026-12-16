@@ -79,7 +79,7 @@ Provide a persistent, readable log file and a single **Window → Log** window. 
 
 Write timestamped events under Frame Review's existing application-support directory. Include job ID, workflow, severity, step, and message. Record job starts, meaningful changes, per-file failures, and outcomes. Use one background writer with bounded retention so logging stays responsive. Use the transfer journal and export receipts to verify what was delivered. Use the Log to explain failures. [App support paths](../Sources/FrameReviewApp/AppShell/Workspace.swift#L321) · [Apple's logging guidance](https://developer.apple.com/documentation/os/generating-log-messages-from-your-code)
 
-Use the Log for job details. Populate its Job menu from the transfer journal and recent export records as well as diagnostic events, so a saved job remains available after its events have aged out. Load a selected job's file details on demand. Show primary and backup counts and file errors. Copy Photos, Ingest, and Export start a fresh job from the originals after failure. **Finish Rename** handles interrupted in-place name changes. **Check Result** reads an export's saved receipt. [Transfer recovery](../Sources/FrameReviewApp/Transfers/JobLogTransferActions.swift) · [Export receipt checks](../Sources/FrameReviewApp/Transfers/ExportWorkflow.swift)
+Use the Log for job details. Populate its Job menu from the transfer journal and recent export records as well as diagnostic events, so a saved job remains available after its events have aged out. Load a selected job's file details on demand. Show primary and backup counts and file errors. A failed Copy, Rename, Export, Print or Batch Template sounds once and shows the yellow warning at the right edge of the footer. A complete external handoff ends the job. Preserve receipts for verification and never replay an unconfirmed send. [Transfer recovery](../Sources/FrameReviewApp/Transfers/JobLogTransferActions.swift) · [Export receipt checks](../Sources/FrameReviewApp/Transfers/ExportWorkflow.swift)
 
 ### Verify the whole workflow
 
@@ -91,19 +91,19 @@ Use the Log for job details. Populate its Job menu from the transfer journal and
 
 ## Copy Photos
 
-Freeze the visible selection and source when the window opens. Put the parent path above the resolved folder name. The left part of the row expands the options. The arrows choose a saved destination. **Copy** checks the frozen files and starts a clean transfer. If names conflict, stop for a different destination or an explicit decision to skip conflicting captures. Verify existing matches and publish missing files exclusively. A canceled setup produces no output. Report progress and outcomes in the [shared footer](#3-one-place-to-check-progress).
+Freeze the visible selection and source when the window opens. Keep the parent folder, subfolder pattern, file types and completion setting together. Copy checks the entire request and verifies each staged file before publication. A collision fails the job.
 
 | Choice | Behavior |
 | --- | --- |
 | Parent | **Current Folder** follows the source Contact Sheet. Also accept a recent folder, an authorized path or a folder chosen with the system picker. Reconnect an unavailable location before copying. |
-| Folder name | Choose a pattern, type a new name, or insert `{slug}` and `{date}`. The preview and transfer use the same local day. |
+| Folder name | Choose a pattern, type a new name, or insert `{slug}` and `{date}`. Use the local day when the window opened. |
 | Files | **All**, **JPG** and **RAW** apply to pairs and standalone images. Preserve original filenames and the existing files and companions byte for byte. Ignore old filename and metadata actions when loading a preset. |
 | Completion | Open the destination in a new Contact Sheet by default after the job verifies. Activate the existing tab if that folder is already open. |
 | Reuse | Remember the last copy settings and save templates by parent and folder pattern. |
 
 ## Rename Selection
 
-Use the same disclosure and template picker for a batch. Display the selection count, first original filename and proposed name. Expand to edit the prefix and first number, including leading zeros. Show companion names and the next example as the text changes. **Review Plan** checks every affected file. Only **Rename Files** commits the in-place changes. Preserve the exact-stem editor for a single inline rename.
+Edit the entire filename stem in one field. The Variables menu inserts date, original name, slug or sequence at the caret. Support existing prefix templates by appending the sequence variable when loading them. Advance once per photo and preserve extension spelling for every companion. Validate the complete plan internally before the first rename.
 
 ## Open in Editor
 
@@ -241,7 +241,7 @@ For photo arrival, use the FSEvents file names to reread affected top-level capt
 
 ### Transfer failures
 
-Use the resizable [Log](#4-one-log-for-finding-out-what-happened) to inspect a selected transfer's recorded destinations, verified counts, and file issues. Keep Contact Sheet and Preview available during transfers. Start a fresh Copy Photos or Ingest job after failure. Export records the result of its single attempt. Copy Photos checks whether existing destination files match the new plan. Choose a fresh Ingest job folder if the original destination has conflicting files. For interrupted in-place renames, Reconnect grants access to the original folder and Finish Rename rechecks its recorded identity.
+Use the resizable [Log](#4-one-log-for-finding-out-what-happened) to inspect a selected transfer's recorded destinations, verified counts, and file issues. Keep Contact Sheet and Preview available during transfers. Start a fresh Copy Photos or Ingest job after failure. Export records the result of its single attempt. Copy Photos checks whether existing destination files match the new plan. Choose a fresh Ingest job folder if the original destination has conflicting files. When an interrupted batch becomes accessible, check the recorded directory and file identities before reversing any outstanding changes.
 
 Read lightweight job summaries and load file details for the selected job on a separate read-only SQLite connection. Startup loads unfinished renames for companion protection. Stopped and failed copies remain in history. SQLite records durable progress. The worker verifies the photo files and preserves completed copies when a transfer stops or a volume becomes unavailable.
 
@@ -297,11 +297,11 @@ Ingest and Batch Template share an adaptive field grid. The pencil reveals drag 
 
 ### Apply a batch template
 
-Open one resizable Batch Template window from Contact Sheet or Preview. Follow the visible selection until the photographer chooses **Apply to N Frames**. Freeze the visible selection, folder access, resolved calendar context, source and companion revisions, and sidecar versions for every target. Validate the full batch before the first write. Check each capture and its companions again at publication and use the frozen sidecar version in the guarded writer. Keep progress and problems in the editor. After success, keep the draft ready to use on another selection. Applying and saving a reusable template are separate actions.
+Open one resizable Batch Template window from Contact Sheet or Preview. Follow the visible selection until the photographer chooses **Apply to N Frames**. Freeze the visible selection, folder access, resolved calendar context, source and companion revisions, and sidecar versions for every target. Validate the full batch before the first write. Check each capture and its companions again at publication and use the frozen sidecar version in the guarded writer. Show progress during the write and log failures. After success, keep the draft ready to use on another selection. Applying and saving a reusable template are separate actions.
 
-Keep outcomes per capture, including success, unchanged, conflicting, failed, and uncertain publication. Retry only a target whose prior write did not publish, using its current versions. Test an unchanged visible selection whose file is replaced, a sidecar edited during file checks, an interrupted write after publication, and a mixed result with an append. Verify the sidecar values and the original image bytes.
+Record inverse changes before each sidecar or embedded write. Fail the whole job if any write fails. Reverse only verified changes, preserve outside edits and retain the journal when a drive disappears.
 
-Keep the batch in its editor until the writes finish. Show the filename and cause when a write fails. Allow an in-session retry only after the writer can establish that the earlier attempt did not publish. After an interruption, use the actual sidecars and current selection to decide which metadata still needs to be applied.
+Test changed inputs, interruption after publication, and a failed append. Verify original image and sidecar bytes, the editor state, a single failure signal and recovery from a fresh process.
 
 ### Export extension design
 

@@ -183,7 +183,7 @@ struct JobStatusTests {
         let (workspace, root) = makeWorkspace()
         defer { try? FileManager.default.removeItem(at: root) }
         let ingest = JobStatus(id: UUID(), workflow: .ingest, phase: .needsAttention, message: "Reconnect the backup.")
-        let export = JobStatus(id: UUID(), workflow: .export, phase: .awaitingResult)
+        let export = JobStatus(id: UUID(), workflow: .export, phase: .failed)
         let embed = JobStatus(id: UUID(), workflow: .embedMetadata, phase: .done)
         workspace.showJobOutcome(ingest)
         workspace.showJobOutcome(export)
@@ -195,7 +195,7 @@ struct JobStatusTests {
         workspace.showJobOutcome(JobStatus(id: export.id, workflow: .export, phase: .done))
         #expect(workspace.displayedJobStatuses.map(\.id) == [export.id, ingest.id])
         let supersededExpiry = workspace.reviewActivity.expirations[export.id]
-        let updatedExport = JobStatus(id: export.id, workflow: .export, phase: .needsAttention, message: "Receipt changed.")
+        let updatedExport = JobStatus(id: export.id, workflow: .export, phase: .failed, message: "Receipt changed.")
         workspace.showJobOutcome(updatedExport)
         await supersededExpiry?.value
         #expect(workspace.displayedJobStatuses == [updatedExport, ingest])

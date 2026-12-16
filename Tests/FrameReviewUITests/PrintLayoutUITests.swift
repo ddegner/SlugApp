@@ -10,7 +10,7 @@ final class PrintLayoutUITests: XCTestCase {
         let app = fixture.app
         app.typeKey("a", modifierFlags: .command)
         let window = try await openPrint(in: fixture)
-        try await fixture.wait { window.staticTexts["32 photos"].exists }
+        try await fixture.wait { window.buttons["Print…"].isEnabled }
         chooseType("Contact Sheet", in: window)
         let grid = control("Print Grid", in: window)
         try await fixture.wait { grid.isHittable }
@@ -40,7 +40,7 @@ final class PrintLayoutUITests: XCTestCase {
         try await fixture.wait { cancel.isHittable }
         cancel.click()
         try await fixture.wait { printButton.isEnabled && border.value as? String == "6" }
-        XCTAssertTrue(window.staticTexts["32 photos"].exists)
+        XCTAssertFalse(window.staticTexts["32 photos"].exists)
     }
 
     func testNativePDFMenuSavesTheApprovedContinuousRoll() async throws {
@@ -90,8 +90,8 @@ final class PrintLayoutUITests: XCTestCase {
         XCTAssertEqual(saveName.value as? String, filename)
         app.sheets["save-panel"].buttons["OKButton"].click()
 
-        let status = window.staticTexts["Print Status"]
-        try await fixture.wait(timeout: .seconds(15)) { status.exists }
+        try await fixture.wait(timeout: .seconds(15)) { FileManager.default.fileExists(atPath: file.path) }
+        XCTAssertFalse(window.staticTexts["PDF saved"].exists)
         let pdf = try XCTUnwrap(CGPDFDocument(file as CFURL), "The native Save action didn’t create the requested PDF.")
         let box = try XCTUnwrap(pdf.page(at: 1)).getBoxRect(.mediaBox)
         XCTAssertEqual(box.width, 110 * 72 / 25.4, accuracy: 0.2)

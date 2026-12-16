@@ -252,6 +252,34 @@ struct ExternalEditorPreferencesTests {
         await workspace.writeTask?.value
     }
 
+    @Test func applicationRejectionFailsTheWholeHandoffWithoutSendingAgain() async throws {
+        let fixture = try Fixture(["First.JPG", "Second.JPG"])
+        defer { fixture.remove() }
+        let app = try fixture.makeEditor()
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        workspace.selectAll()
+        workspace.beginExport()
+        let draft = try #require(workspace.exports.draft)
+        let destination = try ExportDestination.application(app)
+        try draft.destinations.put(destination)
+        draft.chooseDestination(destination.id)
+        var calls = 0
+        do {
+            try await workspace.sendToApplication(draft) { files, _, _ in
+                calls += 1
+                #expect(files.map(\.lastPathComponent) == ["First.JPG", "Second.JPG"])
+                await Task.yield()
+                throw CocoaError(.fileReadNoPermission)
+            }
+            Issue.record("The receiver rejected this handoff.")
+        } catch let reason as CocoaError {
+            #expect(reason.code == .fileReadNoPermission)
+        }
+        #expect(calls == 1)
+        #expect(tab.captures.allSatisfy { $0.primary.isCurrent() })
+    }
+
     @Test func captureOneCommandUsesItsOwnFileChoice() async throws {
         let fixture = try Fixture(["A.ARW", "A.JPG", "B.NEF", "C.JPG", "D.JPG"])
         defer { fixture.remove() }
@@ -517,7 +545,7 @@ struct ExternalEditorPreferencesTests {
         if problem == "conflict" || problem == "companion" {
             #expect(try Data(contentsOf: collision) == Data("Existing".utf8))
         }
-        #expect(manager.fileExists(atPath: output.appending(path: names[0]).path) == (problem == "writeFailure"))
+        #expect(!manager.fileExists(atPath: output.appending(path: names[0]).path))
         #expect(workspace.handoffAdmissionCaptureIDs.isEmpty && !workspace.runningTransfer && workspace.dropJobStatus == nil)
         await workspace.writeTask?.value
     }

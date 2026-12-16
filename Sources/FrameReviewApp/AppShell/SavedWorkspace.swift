@@ -9,6 +9,7 @@ struct SavedWorkspace: Codable {
     var marks: [String: LocalMark] = [:]
     var foldersIncludingSubfolders: Set<String>?
     var renamePrefix = ""
+    var renamePattern: String?
     var renameNumber: String?
     var renameTemplates: [RenameTemplate]?
     var template: CaptionTemplate = CaptionTemplate()
@@ -56,6 +57,7 @@ extension SavedWorkspace {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         marks = try container.decode([String: LocalMark].self, forKey: .marks)
         foldersIncludingSubfolders = try container.decodeIfPresent(Set<String>.self, forKey: .foldersIncludingSubfolders)
+        renamePattern = try container.decodeIfPresent(String.self, forKey: .renamePattern)
         renamePrefix = try container.decode(String.self, forKey: .renamePrefix)
         renameNumber = try? container.decodeIfPresent(String.self, forKey: .renameNumber)
         renameTemplates = try? container.decodeIfPresent([RenameTemplate].self, forKey: .renameTemplates)

@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Observation
 
 /// Both review windows share one session's outcomes and acknowledgments.
@@ -8,6 +8,8 @@ final class ReviewActivityState {
     private(set) var issues: [JobLogIssueGroup] = []
     private(set) var issueCount = 0
 
+    @ObservationIgnored var failureSound: () -> Void = { NSSound.beep() }
+    @ObservationIgnored private var announcedFailures = Set<UUID>()
     private let openedAt = Date()
     @ObservationIgnored private(set) var expirations: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var monitoring: Task<Void, Never>?
@@ -19,11 +21,11 @@ final class ReviewActivityState {
     @ObservationIgnored private var acknowledged = Set<UUID>()
 
     init(restored: [JobStatus] = []) {
-        outcomes = restored
+        outcomes = restored.map(\.terminalOutcome)
         // A pending result restored from a receipt may predate this review session.
-        for status in restored where status.phase == .awaitingVerification || status.phase == .awaitingResult {
+        for status in outcomes where status.phase == .failed || status.phase == .awaitingVerification || status.phase == .awaitingResult {
             outcomeIssues[status.id] = JobLogEvent(
-                jobID: status.id, workflow: status.workflow, severity: .warning, step: status.phase.title,
+                jobID: status.id, workflow: status.workflow, severity: status.phase == .failed ? .error : .warning, step: status.phase.title,
                 message: status.message ?? status.headline, affectedPath: status.destination,
                 timestamp: openedAt, id: status.id
             )
@@ -58,6 +60,9 @@ final class ReviewActivityState {
 
     func show(_ status: JobStatus, event: JobLogEvent) {
         let id = status.id
+        if event.severity == .error, status.workflow.usesWorkflowFeedback, announcedFailures.insert(id).inserted {
+            failureSound()
+        }
         expirations.removeValue(forKey: id)?.cancel()
         outcomes = [status] + outcomes.filter { $0.id != id }
         let issue = event.footerAttention == nil ? nil : event

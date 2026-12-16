@@ -12,22 +12,15 @@ final class TransferTemplateUITests: XCTestCase {
         let bytes = try Data(contentsOf: original)
         app.typeKey("y", modifierFlags: .command)
         let window = app.windows["Copy Photos"]
-        let disclosure = window.buttons["Show copy options"]
+        let pattern = window.textFields["Folder Name"]
         let open = window.checkBoxes["Open in new Contact Sheet"]
-        try await fixture.wait { disclosure.exists }
-        XCTAssertFalse(open.exists)
+        try await fixture.wait { pattern.isHittable && open.isHittable }
+        XCTAssertEqual(open.value as? Int, 1)
         XCTAssertTrue(window.buttons["Copy"].isEnabled)
         XCTAssertFalse(window.buttons["Review Plan"].exists)
         capture(window, "Copy")
-        disclosure.click()
-        try await fixture.wait { open.isHittable }
-        XCTAssertEqual(open.value as? Int, 1)
-        XCTAssertFalse(window.textFields["Prefix"].exists)
-        capture(window, "Copy options")
-        app.typeKey("d", modifierFlags: [.command, .shift])
-        try await fixture.wait { disclosure.exists && !open.exists }
         app.typeKey("2", modifierFlags: .command)
-        try await fixture.wait { (disclosure.value as? String)?.contains("Selects") == true }
+        try await fixture.wait { pattern.value as? String == "Selects" }
         app.typeKey(.return, modifierFlags: [])
         let folder = fixture.root.appending(path: "Selects")
         let copy = folder.appending(path: name)
@@ -45,9 +38,6 @@ final class TransferTemplateUITests: XCTestCase {
         let app = fixture.app
         app.typeKey("y", modifierFlags: .command)
         let window = app.windows["Copy Photos"]
-        let disclosure = window.buttons["Show copy options"]
-        try await fixture.wait { disclosure.exists }
-        disclosure.click()
         let current = window.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Current Folder")).firstMatch
         try await fixture.wait { current.exists }
         current.click()
@@ -74,60 +64,56 @@ final class TransferTemplateUITests: XCTestCase {
         capture(window, "Copy template")
         save.click()
         try await fixture.wait { !save.exists }
-        app.typeKey("d", modifierFlags: [.command, .shift])
-        try await fixture.wait { disclosure.exists }
-        let value = try XCTUnwrap(disclosure.value as? String)
-        XCTAssertTrue(value.contains("Child"))
-        XCTAssertTrue(value.hasSuffix("_Story"))
         app.typeKey(.escape, modifierFlags: [])
         try await fixture.wait { !window.exists }
         app.typeKey("y", modifierFlags: .command)
-        try await fixture.wait { disclosure.exists }
+        try await fixture.wait { folder.exists }
         app.typeKey("1", modifierFlags: .command)
-        try await fixture.wait { (disclosure.value as? String) == value }
-        let result = try XCTUnwrap(value.components(separatedBy: ", ").last)
+        try await fixture.wait { folder.value as? String == "{date}_{slug}" && slug.value as? String == "Story" }
+        XCTAssertEqual(path.value as? String, expectedParent)
         app.typeKey(.return, modifierFlags: [])
         let file = ReviewUIFixture.filename(1)
-        let output = fixture.root.appending(path: "Child/\(result)/\(file)")
-        try await fixture.wait { FileManager.default.fileExists(atPath: output.path) }
+        let parent = fixture.root.appending(path: "Child")
+        func copiedItem() -> URL? {
+            let contents = try? FileManager.default.contentsOfDirectory(at: parent, includingPropertiesForKeys: nil)
+            return contents?.first { $0.lastPathComponent.hasSuffix("_Story") }?.appending(path: file)
+        }
+        try await fixture.wait { copiedItem().map { FileManager.default.fileExists(atPath: $0.path) } == true }
+        let output = try XCTUnwrap(copiedItem())
         XCTAssertEqual(try Data(contentsOf: output), try Data(contentsOf: fixture.root.appending(path: file)))
     }
 
-    func testRenameChangesNumberInPreviewAndRequiresReview() async throws {
+    func testRenameInsertsSequenceAnywhereAndCommitsWithReturn() async throws {
         let fixture = try ReviewUIFixture()
         defer { fixture.stop() }
         try await fixture.start(openPreview: false)
         let app = fixture.app
         app.typeKey("a", modifierFlags: .command)
         app.typeKey("m", modifierFlags: .command)
-        let disclosure = app.buttons["Show rename options"]
-        try await fixture.wait { disclosure.exists }
-        XCTAssertFalse(app.textFields["Start"].exists)
-        capture(app.sheets.firstMatch, "Rename")
-        disclosure.click()
-        let prefix = app.textFields["Prefix"]
-        let number = app.textFields["Start"]
-        try await fixture.wait { prefix.isHittable && number.isHittable }
-        prefix.click()
-        prefix.typeText("Story_")
+        let pattern = app.textFields["Filename"]
+        let number = app.textFields["Sequence"]
+        try await fixture.wait { pattern.isHittable && number.isHittable }
+        pattern.click()
+        pattern.typeKey("a", modifierFlags: .command)
+        pattern.typeText("Story_")
+        try await fixture.wait { !number.exists }
+        app.menuButtons["Insert variable"].click()
+        app.menuItems["Sequence"].click()
+        try await fixture.wait { number.isHittable }
+        pattern.click()
+        pattern.typeKey(.rightArrow, modifierFlags: .command)
+        pattern.typeText("_Edit")
+        XCTAssertEqual(pattern.value as? String, "Story_{sequence}_Edit")
         number.click()
         number.typeKey("a", modifierFlags: .command)
         number.typeText("007")
-        try await fixture.wait { (app.buttons["Hide rename options"].value as? String)?.contains("Story_007.jpg") == true }
-        capture(app.sheets.firstMatch, "Rename options")
-        app.buttons["Review Plan"].click()
-        try await fixture.wait { app.buttons["Rename Files"].isHittable }
-        let original = fixture.root.appending(path: ReviewUIFixture.filename(1))
-        let renamed = fixture.root.appending(path: "Story_007.jpg")
-        let bytes = try Data(contentsOf: original)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: renamed.path))
-        capture(app.sheets.firstMatch, "Rename review")
+        XCTAssertFalse(app.buttons["Review Plan"].exists)
+        capture(app.sheets.firstMatch, "Rename")
         let originals = try (1...32).map { try Data(contentsOf: fixture.root.appending(path: ReviewUIFixture.filename($0))) }
-        app.buttons["Rename Files"].click()
-        try await fixture.wait { FileManager.default.fileExists(atPath: fixture.root.appending(path: "Story_038.jpg").path) }
-        XCTAssertEqual(try Data(contentsOf: renamed), bytes)
+        app.typeKey(.return, modifierFlags: [])
+        try await fixture.wait { FileManager.default.fileExists(atPath: fixture.root.appending(path: "Story_038_Edit.jpg").path) }
         for (index, originalBytes) in originals.enumerated() {
-            let target = fixture.root.appending(path: String(format: "Story_%03d.jpg", index + 7))
+            let target = fixture.root.appending(path: String(format: "Story_%03d_Edit.jpg", index + 7))
             XCTAssertEqual(try Data(contentsOf: target), originalBytes)
             XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.root.appending(path: ReviewUIFixture.filename(index + 1)).path))
         }

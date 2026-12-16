@@ -135,6 +135,7 @@ extension Workspace {
         guard renameProblem(for: selection, in: tab) == nil else { return }
         let draft = RenameDraft(prefix: saved.renamePrefix, renameCaptures: selection)
         draft.source = tab.lease
+        if let pattern = saved.renamePattern { draft.renamePattern = pattern }
         draft.renameNumber = saved.renameNumber ?? "0001"
         draft.renameSlug = draft.folderSlug
         draft.renameWindow = window ?? keyReviewWindow
@@ -208,10 +209,40 @@ extension Workspace {
         }
     }
 
+    /// One user action. Keep the verified plan private and recheck it before writing.
     @discardableResult
-    func previewTransfer(
-        _ draft: TransferDraft, copyCollisionOverride: CopyPhotoCollision? = nil, copyWhenReady: Bool = false
-    ) -> Task<Void, Never>? {
+    func submitPhotoTransfer(_ draft: TransferDraft) -> Task<Void, Never>? {
+        guard canEditTransferDraft(draft), draft.qualifies, draft.setupIssue == nil,
+              draft is CopyDraft || draft is RenameDraft else { return nil }
+        let check = previewTransfer(draft)
+        return Task {
+            await check?.value
+            guard dialog === draft, !isQuitting, !draft.preparing else { return }
+            var issue = draft.error
+            var destination = ((draft as? CopyDraft)?.copyDestinationRoot ?? draft.source)?.url
+            if let preview = (draft as? CopyDraft)?.copyPreview {
+                if let conflict = preview.nameConflicts.first {
+                    issue = conflict.reason.localizedDescription
+                    destination = conflict.proposedDestinations.first ?? preview.destination
+                } else if !preview.skippedGroups.isEmpty { issue = "A filename conflicts with an existing file." }
+                else if let item = preview.items.first(where: { $0.metadataIssue != nil }), let failure = item.metadataIssue {
+                    issue = "\(item.source.lastPathComponent) · \(failure.reason)"
+                } else if preview.items.isEmpty { issue = "No files to copy." }
+            }
+            if issue == nil {
+                guard draft.hasReview else { return } // Editing or cancellation invalidated the check.
+                await commitTransfer(draft)?.value
+                guard dialog === draft, !isQuitting else { return }
+                issue = draft.error ?? "The files changed before the operation could start."
+            }
+            cancelTransferDraft(draft)
+            showJobOutcome(JobStatus(id: draft.id, workflow: draft.rename ? .rename : .copyPhotos,
+                                     phase: .failed, destination: destination?.path, message: issue))
+        }
+    }
+
+    @discardableResult
+    func previewTransfer(_ draft: TransferDraft) -> Task<Void, Never>? {
         guard !hasTransferPicker(for: draft) else { return nil }
         guard let operations else {
             draft.error = operationsError ?? "The transfer journal is unavailable."
@@ -220,8 +251,7 @@ extension Workspace {
         guard draft.qualifies else { return nil }
         switch draft {
         case let draft as CopyDraft:
-            return previewCopyPhotos(draft, operations: operations, collisionOverride: copyCollisionOverride,
-                                     copyWhenReady: copyWhenReady)
+            return previewCopyPhotos(draft, operations: operations)
         case let draft as IngestDraft: return previewIngest(draft, operations: operations)
         case let draft as RenameDraft: return previewRename(draft, operations: operations)
         default: return nil
@@ -330,6 +360,7 @@ extension Workspace {
         let leases = [draft.source, draft.primary, draft.backup].compactMap { $0 } + ((draft as? IngestDraft)?.ingestSources.map(\.lease) ?? [])
         if draft.rename { jobLeases[job.id] = leases }
         if let draft = draft as? RenameDraft, draft.inlineRenameStem == nil {
+            saved.renamePattern = draft.renamePattern
             saved.renameNumber = draft.renameNumber
             saved.renamePrefix = draft.prefix
             saveWorkspace()
@@ -449,7 +480,8 @@ extension Workspace {
         }
     }
 
-    func refreshHistory() {
+    func refreshHistory(recoveringBatches: Bool = false) {
+        if recoveringBatches { needsBatchRecovery = true }
         // Keep the checked reservations in place while an accepted plan is being written.
         guard !runningTransfer,
               dialog?.purpose != .copyPhotos || handoffAdmissionCaptureIDs.isEmpty else { return }
@@ -465,6 +497,20 @@ extension Workspace {
                 }
             }
             do {
+                if needsBatchRecovery {
+                    for job in try await operations.recoverPhotoBatches() {
+                        let reason = job.items.compactMap(\.stageCleanupIssue).first
+                            ?? job.items.compactMap(\.error).first ?? "The operation was interrupted."
+                        if !jobOutcomes.contains(where: { $0.id == job.id }) {
+                            showJobOutcome(JobStatus(id: job.id, workflow: JobLogWorkflow(job.summary), phase: .failed,
+                                                     destination: job.items.first?.destination.path, message: reason))
+                        } else if job.wasReversed {
+                            recordJobLog(jobID: job.id, workflow: JobLogWorkflow(job.summary), step: "Undo",
+                                         message: "Reversed changes from the failed operation.")
+                        }
+                    }
+                    if !Task.isCancelled { needsBatchRecovery = false }
+                }
                 let jobs = try await operations.unfinishedJobs(kind: .rename)
                 let reservations = await Task.detached(priority: .utility) {
                     var reservations: [UUID: TransferReservation] = [:]
@@ -615,6 +661,7 @@ extension Workspace {
         operationMessage = nil
         transferWorkflow.isRunning = true
         let isIngest = job.isIngest
+        let batch = (job.isPhotoCopy || job.kind == .rename) && job.items.allSatisfy { $0.status == .pending }
         let history = job.kind == .rename && job.items.allSatisfy { $0.status == .pending }
             ? beginReviewAction(job.items.map(\.group).max() == 0 ? "rename" : "photo renames", leases: leases,
                                 targets: reviewFileTargets(job.items))
@@ -655,7 +702,7 @@ extension Workspace {
                             captureIDs: initial, kind: .copy, holdsIngestReview: isIngest
                         )
                     }
-                    if !batch.releasedCaptureIDs.isEmpty {
+                    if isIngest, !batch.releasedCaptureIDs.isEmpty {
                         self.transferWorkflow.reservations?[job.id]?.captureIDs.subtract(batch.releasedCaptureIDs)
                         if self.transferWorkflow.reservations?[job.id]?.captureIDs.isEmpty == true {
                             self.transferWorkflow.reservations?[job.id] = nil
@@ -674,7 +721,7 @@ extension Workspace {
                                                   affectedPath: (item.residualStage ?? item.destination).path,
                                                   attention: .untilAcknowledged)
                             }
-                            guard let error = item.error else { continue }
+                            guard isIngest, let error = item.error else { continue }
                             let reason = item.failure == nil || item.failure?.code == "unavailable" ? error : nil
                             guard reportedErrors.insert(Issue(role: item.role, failure: item.failure, reason: reason)).inserted else {
                                 continue
@@ -714,7 +761,8 @@ extension Workspace {
                                      step: "Undo history unavailable", message: error.localizedDescription)
                     }
                 }
-                let (latest, destinations) = try await operations.runReportingProgress(jobID: job.id, stopOnCopyFailure: true) { update in
+                let (latest, destinations) = try await operations.runReportingProgress(jobID: job.id, stopOnCopyFailure: true,
+                                                                                       reverseOnFailure: batch) { update in
                     mailbox.append(update)
                     continuation.yield(())
                 }
@@ -724,7 +772,9 @@ extension Workspace {
                 ingestSucceeded = isIngest && latest.isComplete
                 reconcileTransferReservation(for: latest)
                 if job.kind == .rename {
-                    updateMarksAfterRename(latest, tabs: renameTabs, selectionTab: renameSelectionTab)
+                    if !latest.isManagedBatch || latest.isComplete {
+                        updateMarksAfterRename(latest, tabs: renameTabs, selectionTab: renameSelectionTab)
+                    }
                     if let history, latest.isComplete {
                         if let originalFiles {
                             do {
@@ -742,7 +792,8 @@ extension Workspace {
                     let path = (item.destination.path as NSString).abbreviatingWithTildeInPath
                     return item.error.map { "\(path) · \($0)" }
                 }
-                let failure = [issue ?? "Some files could not be verified.", latest.resultCounts, latest.freshStartMessage]
+                let failure = [issue ?? "The operation failed.", latest.items.compactMap(\.stageCleanupIssue).first,
+                               batch ? nil : latest.resultCounts, batch ? nil : latest.freshStartMessage]
                     .compactMap { $0 }.joined(separator: " ")
                 operationMessage = latest.isComplete ? "Operation verified." : failure
                 let skippedEmbeddings = latest.items.filter { $0.status == .complete && $0.metadataIssue?.isSkipped == true }
@@ -765,21 +816,26 @@ extension Workspace {
                 let latestJob = try? await operations.job(id: job.id)
                 if let latest = latestJob {
                     transferWorkflow.currentJob = latest
-                    if job.kind == .rename {
+                    if job.kind == .rename, !latest.isManagedBatch || latest.isComplete {
                         updateMarksAfterRename(latest, tabs: renameTabs, selectionTab: renameSelectionTab)
                     }
                 }
                 reconcileTransferReservation(for: latestJob ?? job,
                                               keepRenameReservation: latestJob != nil || !firstRun || currentJob?.id == job.id)
                 let stopped = error is CancellationError
-                let reason = stopped ? "Stopped. Verified files have been kept." : error.localizedDescription
-                operationMessage = [reason, (latestJob ?? job).resultCounts, job.freshStartMessage].compactMap { $0 }.joined(separator: " ")
+                if batch {
+                    operationMessage = stopped ? "Operation interrupted." : error.localizedDescription
+                    needsBatchRecovery = true
+                } else {
+                    let reason = stopped ? "Stopped. Verified files have been kept." : error.localizedDescription
+                    operationMessage = [reason, (latestJob ?? job).resultCounts, job.freshStartMessage].compactMap { $0 }.joined(separator: " ")
+                }
                 let latest = currentJobSummary.flatMap { $0.id == job.id ? $0 : nil } ?? jobSummary
                 let failure: FileOperationFailure?
                 if case .journal = error as? FileOperationError { failure = .init(stage: .journal, error: error) }
                 else { failure = nil }
                 showJobOutcome(.transfer(latest, progress: liveTransferProgress,
-                                         phase: stopped ? .stopped : .failed, message: operationMessage),
+                                         phase: stopped && !batch ? .stopped : .failed, message: operationMessage),
                                context: .init(failure: failure))
             }
         }

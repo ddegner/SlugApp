@@ -330,7 +330,7 @@ extension Workspace {
         try await reloadHistoryMetadata(action.targets)
     }
 
-    private func reloadHistoryMetadata(_ targets: Set<String>) async throws {
+    func reloadHistoryMetadata(_ targets: Set<String>) async throws {
         for id in targets {
             guard let capture = tabs.lazy.compactMap({ $0.byID[id] }).first else { continue }
             let review = try await metadata.readReviewMetadata(for: capture)
@@ -338,7 +338,7 @@ extension Workspace {
         }
     }
 
-    private func publishUndoMetadata(_ updated: PhotoFile?, replacing original: PhotoFile?, at url: URL, targets: Set<String>) {
+    func publishUndoMetadata(_ updated: PhotoFile?, replacing original: PhotoFile?, at url: URL, targets: Set<String>) {
         for id in targets {
             if let updated, let original, updated.kind.isImage {
                 for tab in tabs where tab.byID[id]?.files.contains(original) == true {

@@ -57,7 +57,6 @@ struct TemplateEditor: View {
     @State private var editingFields = false
     @State private var tabNavigation = IngestTabNavigation()
     @State private var applyingTo: BatchTemplateSelection?
-    @State private var appliedScope: SelectionMetadataScope?
     @State private var locationWarning: String?
     @State private var editing: CaptionTemplateEditSession
     @State private var draftOrigin = DraftOrigin.current
@@ -66,7 +65,6 @@ struct TemplateEditor: View {
     @State private var sequence = "00001"
     @State private var preparation: Task<Void, Never>?
     @State private var execution: BatchTemplateExecution?
-    @State private var applyError: String?
     @State private var prompt: Prompt?
     @State private var fileDialogs = TemplateEditorFileDialogs()
     @State private var fileReadTask: Task<Void, Never>?
@@ -123,10 +121,9 @@ struct TemplateEditor: View {
                 fileReadTask = nil
             }
             .onChange(of: result?.isSuccessful) { _, successful in
-                guard successful == true, let result else { return }
-                if applyingTo?.scope == BatchTemplateSelection(tab: workspace.activeTab)?.scope {
+                guard let successful, let result else { return }
+                if successful, applyingTo?.scope == BatchTemplateSelection(tab: workspace.activeTab)?.scope {
                     locationWarning = result.review.locationWarning
-                    appliedScope = applyingTo?.scope
                 }
                 applyingTo = nil
                 execution = nil
@@ -183,8 +180,6 @@ struct TemplateEditor: View {
                     .frame(maxWidth: 285, alignment: .leading)
                     .disabled(!canEdit)
                 Spacer(minLength: 0)
-                MetadataTemplateApplySummary(template: editing.draft, fields: fields)
-                    .disabled(isApplying)
                 MetadataFieldEditButton(isEditing: $editingFields, title: "Edit Metadata Fields",
                                         showsEditingTint: true, reportsEditingStatus: true)
                     .disabled(!canEdit)
@@ -218,16 +213,13 @@ struct TemplateEditor: View {
             MetadataTemplateForm(template: $editing.draft, layout: fieldLayout, fields: fields, isEditing: editingFields)
                 .id(templateFieldsID)
                 .disabled(!canEdit)
-            if let message = validationError?.localizedDescription ?? preparation.compatibilityIssue ?? applyError {
+            if let message = validationError?.localizedDescription ?? preparation.compatibilityIssue {
                 Text(message)
                     .font(.caption)
                     .foregroundStyle(.red)
             }
             if let warning = result?.review.locationWarning ?? locationWarning {
                 Text(warning).font(.caption).foregroundStyle(.orange)
-            }
-            if let result, !isApplying, !result.isSuccessful {
-                BatchTemplateIssuesView(result: result)
             }
             Divider()
             HStack(spacing: 8) {
@@ -237,33 +229,17 @@ struct TemplateEditor: View {
                     ProgressView().controlSize(.small)
                         .accessibilityLabel(isApplying ? "Applying template" : "Template file operation")
                 }
-                if let result {
-                    Button("Done") {
-                        execution = nil
-                        applyingTo = nil
-                        applyError = nil
-                    }
+                Button("Close") { dismiss() }
                     .keyboardShortcut(.cancelAction)
                     .disabled(isApplying)
-                    let count = result.retryableIDs.count
-                    if count > 0 {
-                        Button(frameAction("Retry", count: count)) { startApply(to: selection, retrying: result) }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(!ready || isApplying)
-                    }
-                } else {
-                    Button("Close") { dismiss() }
-                        .keyboardShortcut(.cancelAction)
-                        .disabled(isApplying)
-                    let count = applyingTo?.scope.count ?? selected
-                    Button(count == 0 ? "Apply" : frameAction("Apply to", count: count)) {
-                        startApply(to: selection)
-                    }
-                    .keyboardShortcut(appliedScope == nil ? .defaultAction : nil)
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!ready || isApplying || validationError != nil || fields.checked.isEmpty || selected == 0
-                              || preparation.inputIssue(slug: slug) != nil || (usesSequence && sequenceStart == nil))
+                let count = applyingTo?.scope.count ?? selected
+                Button(count == 0 ? "Apply" : frameAction("Apply to", count: count)) {
+                    startApply(to: selection)
                 }
+                .keyboardShortcut(.defaultAction)
+                .buttonStyle(.borderedProminent)
+                .disabled(!ready || isApplying || validationError != nil || fields.checked.isEmpty || selected == 0
+                          || preparation.inputIssue(slug: slug) != nil || (usesSequence && sequenceStart == nil))
             }
             .onChange(of: selection?.scope) { resetFeedback() }
         }
@@ -272,9 +248,7 @@ struct TemplateEditor: View {
     @ViewBuilder private func targetLabel(_ selection: BatchTemplateSelection?) -> some View {
         HStack(spacing: 5) {
             if let selection {
-                if selection.scope == appliedScope {
-                    Label("Applied", systemImage: "checkmark.circle")
-                } else if let fileStatus {
+                if let fileStatus {
                     Text(verbatim: fileStatus).help(fileStatus)
                 }
                 Image(systemName: "folder").accessibilityHidden(true)
@@ -292,10 +266,8 @@ struct TemplateEditor: View {
     }
 
     private func resetFeedback() {
-        appliedScope = nil
         locationWarning = nil
         fileStatus = nil
-        if result == nil { applyError = nil }
     }
 
     private func frameAction(_ action: String, count: Int) -> String {
@@ -448,22 +420,23 @@ struct TemplateEditor: View {
         Task { @MainActor in prompt = .error(title: title, message: message) }
     }
 
-    private func startApply(to selection: BatchTemplateSelection?, retrying prior: BatchTemplateResult? = nil) {
+    private func startApply(to selection: BatchTemplateSelection?) {
         guard !isApplying, let selection else { return }
         resetFeedback()
-        if prior == nil { applyingTo = selection }
-        let template = prior?.review.template ?? editing.draft
+        applyingTo = selection
+        let template = editing.draft
         let start = sequenceStart ?? 1
         preparation = Task {
             defer { preparation = nil }
             do {
                 execution = try await workspace.startBatchTemplate(template, slug: slug, sequenceStart: start,
-                                                                   retrying: prior, matching: selection)
+                                                                   matching: selection)
             } catch is CancellationError {
                 // Dismissing the editor cancels checks before any write is accepted.
             } catch {
-                if prior == nil { applyingTo = nil }
-                applyError = error.localizedDescription
+                applyingTo = nil
+                workspace.showJobOutcome(JobStatus(id: UUID(), workflow: .batchMetadata, phase: .failed,
+                                                   destination: selection.folder.path, message: error.localizedDescription))
             }
         }
     }

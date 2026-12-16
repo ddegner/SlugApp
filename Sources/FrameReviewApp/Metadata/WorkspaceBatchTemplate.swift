@@ -103,7 +103,8 @@ struct BatchTemplateResult {
     var isSuccessful: Bool { !outcomes.contains { $0.status.needsAttention } }
 
     var retryableIDs: Set<String> {
-        Set(outcomes.lazy.filter { $0.status.mayReviewAgain }.map(\.id))
+        guard review.template == nil else { return [] }
+        return Set(outcomes.lazy.filter { $0.status.mayReviewAgain }.map(\.id))
     }
 }
 
@@ -162,7 +163,7 @@ struct BatchTemplateSelection: Equatable {
 
 extension Workspace {
     func startBatchTemplate(
-        _ template: CaptionTemplate, slug: String = "", sequenceStart: Int = 1, retrying prior: BatchTemplateResult? = nil,
+        _ template: CaptionTemplate, slug: String = "", sequenceStart: Int = 1,
         matching selection: BatchTemplateSelection? = nil
     ) async throws -> BatchTemplateExecution {
         func checkWindowSelection() throws {
@@ -172,16 +173,15 @@ extension Workspace {
             }
         }
         try checkWindowSelection()
-        let review = try await prepareBatchTemplate(template, slug: slug, sequenceStart: sequenceStart, retrying: prior)
+        let review = try await prepareBatchTemplate(template, slug: slug, sequenceStart: sequenceStart)
         try Task.checkCancellation()
         try checkWindowSelection()
-        return try applyBatchTemplate(review, merging: prior)
+        return try applyBatchTemplate(review)
     }
 
     func prepareBatchTemplate(
-        _ template: CaptionTemplate, slug: String = "", sequenceStart: Int = 1, retrying prior: BatchTemplateResult? = nil
+        _ template: CaptionTemplate, slug: String = "", sequenceStart: Int = 1
     ) async throws -> BatchTemplateReview {
-        if let prior { return try await prepareBatchMetadata(prior.review.edit, in: prior.review.timeZone, retrying: prior) }
         if let error = template.validationError { throw error }
         let preparation = MetadataTemplatePreparation(template)
         if let issue = preparation.inputIssue(slug: slug) { throw BatchTemplateReviewError(issue) }
@@ -349,7 +349,14 @@ extension Workspace {
             history.previousLabels.merge(original.previousLabels) { _, before in before }
         } else {
             let name = captures.count == 1 ? "metadata edit" : "metadata edits on \(captures.count) photos"
-            history = beginMetadataReviewAction(name, captures: captures, lease: review.lease)
+            if review.template != nil {
+                let batch = MetadataBatchJournal(root: batchUndoRoot, folder: review.lease.url, id: execution.jobID)
+                let recorder = MetadataChangeRecorder(budget: reviewUndoHistory.budget, batch: batch)
+                history = beginReviewAction(name, leases: [review.lease], targets: ids, recorder: recorder)
+                prepareMetadataReviewAction(history, captures: captures)
+            } else {
+                history = beginMetadataReviewAction(name, captures: captures, lease: review.lease)
+            }
         }
         let taskID = execution.jobID.uuidString
         batchTemplateExecutions.append(execution)
@@ -420,7 +427,7 @@ extension Workspace {
         }
         if !preflight.isEmpty {
             for target in review.targets {
-                if let issue = preflight[target.capture.id] {
+                if recordingChanges.batch == nil, let issue = preflight[target.capture.id] {
                     logBatchTemplateIssue(issue, target: target, jobID: execution.jobID)
                 }
             }
@@ -443,7 +450,7 @@ extension Workspace {
                 marksStore.removeError(for: capture.id)
                 await recordBatchTemplateMetadata(result, applying: target.authoredPatch ?? review.edit.patch,
                                                   to: write.imageOnlyCapture ?? capture, effects: &effects)
-                if focusedCapture?.id == capture.id { loadFocusedMetadata() }
+                if recordingChanges.batch == nil, focusedCapture?.id == capture.id { loadFocusedMetadata() }
                 logUnsupportedMetadataTargets(for: capture, policy: review.policy, jobID: execution.jobID, workflow: .batchMetadata)
                 let embedded: MetadataProjectionOutcome?
                 if let pending {
@@ -456,37 +463,94 @@ extension Workspace {
                     embedded = nil
                 }
                 if let issue = embedded?.problem {
-                    if let pending { reportMetadataSaveIssue(issue, at: capture.sidecar, jobID: pending.id) }
+                    if recordingChanges.batch == nil, let pending { reportMetadataSaveIssue(issue, at: capture.sidecar, jobID: pending.id) }
                     outcome = .init(capture, .partial, issue)
                 } else {
                     outcome = .init(capture, result.version == target.write.expectedVersion && !write.imageFilesChanged ? .unchanged : .saved)
                 }
             } catch let failure as XMPSidecarWriteFailure {
-                marksStore.setError(failure.localizedDescription, for: capture.id)
+                if recordingChanges.batch == nil { marksStore.setError(failure.localizedDescription, for: capture.id) }
                 outcome = batchFailure(for: capture, error: failure.underlyingError,
                                        publicationPossible: failure.publication != .notPublished)
             } catch let failure as ImageOnlyMetadataWriteFailure {
-                marksStore.setError(failure.localizedDescription, for: capture.id)
+                if recordingChanges.batch == nil { marksStore.setError(failure.localizedDescription, for: capture.id) }
                 outcome = batchFailure(for: capture, error: failure, publicationPossible: failure.publicationPossible)
             } catch {
-                marksStore.setError(error.localizedDescription, for: capture.id)
+                if recordingChanges.batch == nil { marksStore.setError(error.localizedDescription, for: capture.id) }
                 outcome = batchFailure(for: capture, error: error, publicationPossible: true)
             }
             outcomes.append(outcome)
             execution.processed = outcomes.count
             if outcome.status.needsAttention {
-                logBatchTemplateIssue(outcome, target: target, jobID: execution.jobID)
+                if recordingChanges.batch == nil { logBatchTemplateIssue(outcome, target: target, jobID: execution.jobID) }
                 break
             }
             execution.verified += 1
-            if (index + 1).isMultiple(of: 16) {
+            if recordingChanges.batch == nil, (index + 1).isMultiple(of: 16) {
                 finishBatchTemplateMetadata(effects, in: tab)
                 effects = BatchTemplateMetadataEffects()
             }
         }
-        finishBatchTemplateMetadata(effects, in: tab)
         outcomes.append(contentsOf: captures.dropFirst(outcomes.count).map { .init($0, .unwritten) })
+        if let batch = recordingChanges.batch {
+            var failure = outcomes.firstIndex { $0.status.needsAttention }
+            var reason = failure.flatMap { outcomes[$0].detail } ?? "Metadata application was interrupted."
+            if failure == nil {
+                do { try await metadata.finishBatch(batch) }
+                catch {
+                    failure = 0
+                    reason = error.localizedDescription
+                }
+            }
+            if let failure {
+                // Run compensation even if the submitting task was cancelled.
+                let rollback = Task {
+                    try await reverseTemplate(batch, captures: captures, original: recordingChanges.changes)
+                }
+                do { try await rollback.value }
+                catch { reason += " Undo failed. \(error.localizedDescription)" }
+                execution.verified = 0
+                return captures.enumerated().map { index, capture in
+                    index == failure ? .init(capture, .failed, reason) : .init(capture, .unwritten)
+                }
+            }
+        }
+        finishBatchTemplateMetadata(effects, in: tab)
         return outcomes
+    }
+
+    private func reverseTemplate(
+        _ batch: MetadataBatchJournal, captures: [PhotoCapture], original: [MetadataFileChange] = []
+    ) async throws {
+        let restored = try await metadata.reverseBatch(batch)
+        let previous = Dictionary(original.map { ($0.url, $0.before) }, uniquingKeysWith: { first, _ in first })
+        var affected = [URL: Set<String>]()
+        for capture in captures {
+            affected[capture.sidecar, default: []].insert(capture.id)
+            for file in capture.files { affected[file.url, default: []].insert(capture.id) }
+        }
+        var targets = Set<String>()
+        for change in restored {
+            if let old = previous[change.url] {
+                reviewUndoHistory.rebind(old, to: change.before, at: change.url)
+            }
+            let ids = affected[change.url, default: []]
+            publishUndoMetadata(change.before.file, replacing: change.after.file, at: change.url, targets: ids)
+            targets.formUnion(ids)
+        }
+        try await reloadHistoryMetadata(targets)
+    }
+
+    func recoverInterruptedTemplates(in tab: ReviewTab, lease: FolderLease) async throws {
+        for batch in try await metadata.pendingBatches(root: batchUndoRoot, folder: lease.url) {
+            guard tab.lease === lease, !isQuitting else { return }
+            guard !batchTemplateExecutions.contains(where: { $0.jobID == batch.id }) else { continue }
+            try await reverseTemplate(batch, captures: tab.captures)
+            if !jobOutcomes.contains(where: { $0.id == batch.id }) {
+                showJobOutcome(JobStatus(id: batch.id, workflow: .batchMetadata, phase: .failed,
+                                         destination: lease.url.path, message: "The interrupted template was undone."))
+            }
+        }
     }
 
     private func logBatchTemplateIssue(
@@ -504,6 +568,14 @@ extension Workspace {
         let issue = result.outcomes.first { $0.status.needsAttention && $0.status != .unwritten }
         let reason = issue.map(batchTemplateIssueMessage)
             ?? result.outcomes.first(where: { $0.status == .unwritten && $0.detail != nil })?.detail
+        if attention > 0, result.review.template != nil {
+            let problem = issue ?? result.outcomes.first { $0.detail != nil }
+            let path = result.review.targets.first { $0.capture.id == problem?.id }?.write.sidecar.path
+            showJobOutcome(JobStatus(id: result.jobID, workflow: .batchMetadata, phase: .failed,
+                                     progress: .init(completed: 0, total: result.outcomes.count),
+                                     destination: path ?? destination, message: reason ?? "Metadata application failed."))
+            return
+        }
         let message = reason.map { "\($0)\n\(summary)" } ?? summary
         showMetadataJobOutcome(JobStatus(id: result.jobID, workflow: .batchMetadata,
                                  phase: attention == 0 ? .done : .needsAttention,

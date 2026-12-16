@@ -38,6 +38,7 @@ final class Workspace {
     @ObservationIgnored let ratingReader: XMPStore
     @ObservationIgnored let readReviewMarkBatch: ReviewMarkBatchReader
     @ObservationIgnored let embeddingMetadataWriter: XMPStore
+    @ObservationIgnored let batchUndoRoot: URL
     @ObservationIgnored let metadataEmbeddingJournal: MetadataEmbeddingJournal
     @ObservationIgnored let metadataImageWriteQueue = MetadataImageWriteQueue()
     let reviewUndoHistory = ReviewUndoHistory()
@@ -194,6 +195,7 @@ final class Workspace {
     var transferTask: Task<Void, Never>? { transferWorkflow.task }
     var transferCommitTask: Task<Void, Never>? { transferWorkflow.commitTask }
     @ObservationIgnored var historyTask: Task<Void, Never>?
+    @ObservationIgnored var needsBatchRecovery = false
     @ObservationIgnored var sidebarFolderTask: Task<Void, Never>?
     @ObservationIgnored var jobLeases: [UUID: [FolderLease]] = [:]
     @ObservationIgnored var ratingVersions: [String: String] = [:]
@@ -340,6 +342,7 @@ final class Workspace {
             url: support.appendingPathComponent("ReviewSessions.json"), name: "folder review sessions"
         )
         let draftsURL = support.appendingPathComponent("MetadataDrafts.json")
+        batchUndoRoot = support.appending(path: "BatchUndo", directoryHint: .isDirectory)
         metadataEmbeddingJournal = MetadataEmbeddingJournal(folder: support.appending(
             path: "MetadataWrites", directoryHint: .isDirectory
         ))
@@ -1027,6 +1030,7 @@ final class Workspace {
     }
 
     func reviewVolumeDidMount(at volume: URL) {
+        refreshHistory(recoveringBatches: true)
         transferWorkflow.ingestVolumes.mounted(volume, in: self)
         invalidateBrowseFolders(on: volume)
         for tab in reviewTabs(on: volume) where tab.isDriveDisconnected && tab.canScanCurrentLease() && !browser.isSuspended(tab) {
@@ -1103,7 +1107,7 @@ final class Workspace {
         reviewActivity.monitor(jobLog)
         folderMonitor.start(for: self)
         windowRouter.startMonitoring()
-        refreshHistory()
+        refreshHistory(recoveringBatches: true)
     }
 
     func scheduleRefresh(_ tab: ReviewTab, change: FolderEvents.Change = .fullScan, immediately: Bool = false) {
