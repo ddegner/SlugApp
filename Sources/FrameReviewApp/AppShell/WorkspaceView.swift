@@ -650,17 +650,15 @@ struct ReviewToolbarFilterControl: View {
 
     private var colorStrip: some View {
         let enabled = tab?.enabledColors ?? ReviewTab.allColors
-        let swatches = LocalLabel.allCases.compactMap { label in
-            label.swatchColor.map { (label: label, color: $0) }
-        }
+        let swatches = LocalLabel.allCases.filter { $0 != .none } + [.none]
         return HStack(spacing: 0) {
-            ForEach(swatches, id: \.label) { swatch in
-                colorButton(swatch.label, color: swatch.color, enabled: enabled)
+            ForEach(swatches) { label in
+                colorButton(label, enabled: enabled)
             }
         }
         .background {
             ReviewFilterCommandClickArea(
-                workspace: workspace, tabID: tab?.id, commands: swatches.map { .label($0.label) }
+                workspace: workspace, tabID: tab?.id, commands: swatches.map(ReviewFilterCommand.label)
             )
             .accessibilityHidden(true)
         }
@@ -670,35 +668,57 @@ struct ReviewToolbarFilterControl: View {
         .accessibilityValue(tab?.colorFilterSummary ?? ReviewFilterCommand.allColors.title)
     }
 
-    private func colorButton(_ option: LocalLabel, color: NSColor, enabled: Set<LocalLabel>) -> some View {
+    private func colorButton(_ option: LocalLabel, enabled: Set<LocalLabel>) -> some View {
         let included = enabled.contains(option)
-        let title = ReviewFilterCommand.label(option).title
-        let photos = "\(title.lowercased())-labeled photos"
-        let isolation = included && enabled.count == 1 ? "all colors" : "only this color"
+        let command = ReviewFilterCommand.label(option)
+        let photos = option == .none ? "photos without a color label" : "\(command.title.lowercased())-labeled photos"
+        let only = option == .none ? "only unlabeled photos" : "only this color"
+        let isolation = included && enabled.count == 1 ? "all colors" : only
         let diameter = size.symbolSize - 2
-        let swatch = Color(nsColor: color)
+        let swatch = option.swatchColor.map { Color(nsColor: $0) } ?? .secondary
         let unfilledRing = option == .trash && colorScheme == .dark ? Color(nsColor: ReviewTheme.zoom) : swatch
         return Button {
-            apply(.label(option))
+            apply(command)
         } label: {
             Circle()
                 .fill(included ? swatch : .clear)
+                .overlay {
+                    if option == .none {
+                        noColorPattern.clipShape(Circle()).opacity(included ? 1 : 0.18)
+                    }
+                }
                 .overlay { Circle().strokeBorder(included ? .white : unfilledRing, lineWidth: 1) }
                 .frame(width: diameter, height: diameter)
                 .frame(width: size.symbolSize + 1, height: controlHeight)
                 .contentShape(Rectangle())
         }
-        .accessibilityLabel(title)
+        .accessibilityLabel(command.title)
         .accessibilityValue(included ? "On" : "Off")
         .accessibilityAddTraits(included ? .isSelected : [])
-        .help(filterHelp("\(included ? "Hide" : "Show") \(photos)", command: .label(option), isolation: isolation))
+        .help(filterHelp("\(included ? "Hide" : "Show") \(photos)", command: command, isolation: isolation))
+    }
+
+    private var noColorPattern: some View {
+        Canvas { context, size in
+            let side = (size.width / 5).rounded()
+            let inset = (size.width - 5 * side) / 2
+            var checks = Path()
+            for row in 0..<5 {
+                for column in 0..<5 where (row + column).isMultiple(of: 2) {
+                    checks.addRect(CGRect(x: inset + CGFloat(column) * side, y: inset + CGFloat(row) * side,
+                                          width: side, height: side))
+                }
+            }
+            context.fill(checks, with: .color(Color(white: 0.18)))
+        }
+        .background(Color.white)
     }
 
     private func filterHelp(_ title: String, command: ReviewFilterCommand, isolation: String) -> String {
         let bindings = ShortcutCommand.filterScopeCommands + ShortcutCommand.filterRatingCommands
             + ShortcutCommand.filterColorCommands
         let help = bindings.first { $0.filter == command }.map { workspace.shortcutHelp(title, for: $0) } ?? title
-        return "\(help). ⌥-click or ⌘-click for \(isolation)."
+        return "\(help). Drag across to toggle a range. ⌥-click or ⌘-click for \(isolation)."
     }
 
     private func apply(_ command: ReviewFilterCommand) {

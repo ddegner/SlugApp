@@ -133,12 +133,13 @@ enum ReviewFilterCommand: Equatable {
     case allColors
 
     enum Operation {
-        case toggle, toggleIsolation, allOn, allOff, allExcept, only
+        case toggle, toggleIsolation, setIncluded(Bool), allOn, allOff, allExcept, only
 
         func selection<Value: Hashable>(for value: Value, current: Set<Value>, all: Set<Value>) -> Set<Value> {
             switch self {
             case .toggle: current.symmetricDifference([value])
             case .toggleIsolation: current == [value] ? all : [value]
+            case .setIncluded(let included): included ? current.union([value]) : current.subtracting([value])
             case .allOn: all
             case .allOff: []
             case .allExcept: all.subtracting([value])

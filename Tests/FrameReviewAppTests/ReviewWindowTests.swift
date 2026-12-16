@@ -125,7 +125,7 @@ struct ReviewWindowTests {
     }
 
     @Test(arguments: [ReviewWindow.contactSheet, .preview])
-    func toolbarFilterClicksAndContextMenusOperateOnOneGroupAtATime(in role: ReviewWindow) async throws {
+    func toolbarFilterClicksDragsAndMenusOperateOnOneGroupAtATime(in role: ReviewWindow) async throws {
         // The test host runs in the background. Keep focus in the user's application.
         final class FilterWindow: NSWindow {
             override var isKeyWindow: Bool { true }
@@ -163,12 +163,13 @@ struct ReviewWindowTests {
             @MainActor
             func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
             @MainActor
-            func event(_ filter: ReviewToolbarFilter, cell: Int, count: Int, type: NSEvent.EventType,
-                       flags: NSEvent.ModifierFlags) throws -> (NSView, NSEvent) {
+            func event(_ filter: ReviewToolbarFilter, cell: Int, type: NSEvent.EventType,
+                       flags: NSEvent.ModifierFlags = []) throws -> (NSView, NSEvent) {
                 let id = filter.identifier(in: role)
                 let item = toolbar.items.first { $0.itemIdentifier.rawValue == id }?.view
                 let target = item.flatMap { descendants($0).first { $0 is ReviewFilterCommandClickArea.EventView } }
                 let area = try #require(target, "Missing click area for \(id)")
+                let count = filter == .stars ? 6 : 9
                 let x = area.bounds.width * (CGFloat(cell) + 0.5) / CGFloat(count)
                 let point = area.convert(NSPoint(x: x, y: area.bounds.midY), to: nil)
                 let mouse = try #require(NSEvent.mouseEvent(
@@ -179,31 +180,33 @@ struct ReviewWindowTests {
             }
 
             @MainActor
-            func click(_ filter: ReviewToolbarFilter, cell: Int, count: Int, flags: NSEvent.ModifierFlags) throws {
+            func click(_ filter: ReviewToolbarFilter, cell: Int, flags: NSEvent.ModifierFlags = []) throws {
                 for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                    let (_, mouse) = try event(filter, cell: cell, count: count, type: type, flags: flags)
+                    let (_, mouse) = try event(filter, cell: cell, type: type, flags: flags)
                     NSApplication.shared.sendEvent(mouse)
                 }
             }
 
             for flags in [NSEvent.ModifierFlags.option, .command] {
-                try click(.stars, cell: 4, count: 6, flags: flags)
+                try click(.stars, cell: 4, flags: flags)
                 #expect(tab.enabledRatings == [4])
-                try click(.colors, cell: 0, count: 8, flags: flags)
+                try click(.colors, cell: 0, flags: flags)
                 #expect(tab.enabledColors == [.red])
                 #expect(tab.enabledRatings == [4])
-                try click(.stars, cell: 4, count: 6, flags: flags)
+                try click(.stars, cell: 4, flags: flags)
                 #expect(tab.enabledRatings == ReviewTab.allRatings)
                 #expect(tab.enabledColors == [.red])
-                try click(.colors, cell: 0, count: 8, flags: flags)
+                try click(.colors, cell: 8, flags: flags)
+                #expect(tab.enabledColors == [.none])
+                try click(.colors, cell: 8, flags: flags)
                 #expect(tab.enabledColors == ReviewTab.allColors)
             }
-            try click(.stars, cell: 5, count: 6, flags: [])
+            try click(.stars, cell: 5)
             #expect(tab.enabledRatings == ReviewTab.allRatings.subtracting([5]))
-            try click(.colors, cell: 4, count: 8, flags: [])
+            try click(.colors, cell: 4)
             #expect(tab.enabledColors == ReviewTab.allColors.subtracting([.blue]))
 
-            let (stars, controlClick) = try event(.stars, cell: 2, count: 6, type: .leftMouseDown, flags: .control)
+            let (stars, controlClick) = try event(.stars, cell: 2, type: .leftMouseDown, flags: .control)
             let ratings = try #require(stars.menu(for: controlClick))
             try #require(ratings.items.map(\.title) == [
                 "Turn all On", "Turn all Off", "Turn On all but 2", "Turn Off all but 2"
@@ -220,7 +223,7 @@ struct ReviewWindowTests {
             #expect(tab.enabledRatings == [2])
             #expect(tab.enabledColors == ReviewTab.allColors.subtracting([.blue]))
 
-            let (swatches, rightClick) = try event(.colors, cell: 4, count: 8, type: .rightMouseDown, flags: [])
+            let (swatches, rightClick) = try event(.colors, cell: 4, type: .rightMouseDown)
             let colors = try #require(swatches.menu(for: rightClick))
             try #require(colors.items.map(\.title) == [
                 "Turn all On", "Turn all Off", "Turn On all but Blue", "Turn Off all but Blue"
@@ -235,6 +238,57 @@ struct ReviewWindowTests {
             colors.performActionForItem(at: 0)
             #expect(tab.enabledColors == ReviewTab.allColors)
             #expect(tab.enabledRatings == [2])
+
+            let (last, noColorClick) = try event(.colors, cell: 8, type: .leftMouseDown, flags: .control)
+            let noColor = try #require(last.menu(for: noColorClick))
+            try #require(noColor.items.map(\.title) == [
+                "Turn all On", "Turn all Off", "Turn On all but No Color", "Turn Off all but No Color"
+            ])
+            noColor.performActionForItem(at: 3)
+            #expect(tab.enabledColors == [.none])
+            try click(.colors, cell: 8)
+            #expect(tab.enabledColors.isEmpty)
+            try click(.colors, cell: 8)
+            #expect(tab.enabledColors == [.none])
+
+            @MainActor
+            func send(_ type: NSEvent.EventType, _ filter: ReviewToolbarFilter, _ cell: Int) throws {
+                NSApplication.shared.sendEvent(try event(filter, cell: cell, type: type).1)
+            }
+
+            // Start on an off cell, skip over an on cell, and backtrack before release.
+            try send(.leftMouseDown, .stars, 1)
+            try send(.leftMouseDragged, .stars, 4)
+            #expect(tab.enabledRatings == [1, 2, 3, 4])
+            try send(.leftMouseDragged, .stars, 2)
+            try send(.leftMouseUp, .stars, 2)
+            #expect(tab.enabledRatings == [1, 2, 3, 4])
+            #expect(tab.enabledColors == [.none])
+            try send(.leftMouseDown, .stars, 3)
+            try send(.leftMouseDragged, .stars, 0)
+            try send(.leftMouseUp, .stars, 0)
+            #expect(tab.enabledRatings == [4])
+
+            // The final two swatches are black and No Color. Overshooting still reaches the edge.
+            try send(.leftMouseDown, .colors, 6)
+            try send(.leftMouseDragged, .colors, 9)
+            try send(.leftMouseUp, .colors, 9)
+            #expect(tab.enabledColors == [.violet, .trash, .none])
+            try send(.leftMouseDown, .colors, 8)
+            try send(.leftMouseDragged, .colors, 7)
+            try send(.leftMouseUp, .colors, 7)
+            #expect(tab.enabledColors == [.violet])
+
+            // Continue the same drag after the toolbar has redrawn the filter changes.
+            try send(.leftMouseDown, .colors, 8)
+            try send(.leftMouseDragged, .colors, 7)
+            #expect(tab.enabledColors == [.violet, .trash, .none])
+            await tab.allRatingsTask?.value
+            window.displayIfNeeded()
+            try send(.leftMouseDragged, .colors, 5)
+            try send(.leftMouseUp, .colors, 4)
+            #expect(tab.enabledColors == [.blue, .pink, .violet, .trash, .none])
+            #expect(tab.enabledRatings == [4])
         }
     }
 
