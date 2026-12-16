@@ -75,10 +75,11 @@ final class ContactSheetZoomOverlay: NSView {
             // The collection is flipped. This view and its layers place the origin at the bottom.
             let rect = CGRect(x: item.frame.minX - viewport.minX, y: viewport.maxY - item.frame.maxY,
                               width: item.frame.width, height: item.frame.height)
+            let imageArea = PhotoTileGeometry(rect).imageArea
             if item.indexPath == anchor {
-                photoFrame = rect
+                photoFrame = imageArea
             } else {
-                path.addRoundedRect(in: rect, cornerWidth: 4, cornerHeight: 4)
+                path.addRoundedRect(in: imageArea, cornerWidth: 4, cornerHeight: 4)
             }
         }
 

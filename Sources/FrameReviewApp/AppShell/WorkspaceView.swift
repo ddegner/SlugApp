@@ -387,8 +387,7 @@ private struct ContactSheetGridHost: View {
             ReviewGrid(
                 workspace: workspace, tab: tab, lease: tab.lease, surfaceMode: .grid, layout: tab.layoutGeneration,
                 selected: tab.selection, focus: tab.focus, revealRequest: tab.contactSheetReveal,
-                marks: workspace.marksStore.localSnapshot, ratings: workspace.ratings,
-                labels: workspace.portableLabels,
+                marks: workspace.marksStore.tileRevision,
                 thumbnailSize: workspace.preferences.thumbnailSize, preferPairedJPEG: workspace.preferences.preferPairedJPEG,
                 ingestPresentation: tab.ingestGridPresentation
             )

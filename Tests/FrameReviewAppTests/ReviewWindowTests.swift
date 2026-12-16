@@ -447,17 +447,23 @@ struct ReviewWindowTests {
         #expect(window.toolbar === toolbar)
     }
 
-    @Test func existingPhotoTileRefreshesLayerColorWhenWindowAppearanceChanges() throws {
+    @Test func existingPhotoMountAndLabelsRefreshWhenWindowAppearanceChanges() throws {
         let window = NSWindow()
         window.appearance = NSAppearance(named: .aqua)
         let tile = PhotoTile(nibName: nil, bundle: nil)
+        let mounts = ContactSheetMounts()
+        window.contentView?.addSubview(mounts)
         window.contentView?.addSubview(tile.view)
-
-        let layer = try #require(tile.view.layer)
+        let fill = try #require(mounts.layer?.sublayers?.compactMap { $0 as? CAShapeLayer }.first)
+        let light = try #require(fill.fillColor)
+        let overlay = try #require(tile.view.subviews.compactMap { $0 as? PhotoTileOverlay }.first)
         window.appearance = NSAppearance(named: .darkAqua)
-        #expect(layer.backgroundColor == nil)
+        #expect(overlay.usesDarkTheme)
+        #expect(fill.fillColor != light)
         window.appearance = NSAppearance(named: .aqua)
-        #expect(layer.backgroundColor != nil)
+        #expect(!overlay.usesDarkTheme)
+        #expect(fill.fillColor == light)
+        #expect(tile.view.layer?.backgroundColor == nil)
     }
 
     @Test func narrowPhotoTileLabelsRetainFrameNumbers() {
@@ -1687,43 +1693,45 @@ struct ReviewWindowTests {
     }
 
     @Test func thumbnailSelectionStylingFollowsSelectionRatherThanFocus() async throws {
-        try await withReview { workspace, tab, captures in
-            let capture = captures[0]
-            let request = ReviewImageRequest(
-                url: capture.primary.url, revision: "selection-test", isRAW: false,
-                representation: .thumbnail, maximumPixelSize: 176
-            )
-            let tile = PhotoTile(nibName: nil, bundle: nil)
-            tile.view.appearance = NSAppearance(named: .aqua)
-            defer { tile.cancelVisible() }
-            let layer = try #require(tile.view.layer)
-
-            @MainActor func show(selected: Bool, focused: Bool) {
-                tile.show(capture: capture, request: request, mark: LocalMark(), rating: 3,
-                          selected: selected, focused: focused, workspace: workspace, lease: tab.lease)
+        let bitmap = try #require(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 64, pixelsHigh: 32, bitsPerSample: 8, samplesPerPixel: 4,
+            hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        let jpeg = try #require(bitmap.representation(using: .jpeg, properties: [:]))
+        try await withReview(photoData: jpeg) { workspace, tab, captures in
+            tab.mode = .grid
+            tab.choose(captures[0].id, extending: false, toggling: false)
+            try await withPinchGrid(workspace, tab) { controller, _, grid, layout in
+                let mounts = try #require(grid.backgroundView as? ContactSheetMounts)
+                let fill = try #require(mounts.layer?.sublayers?.compactMap { $0 as? CAShapeLayer }.first)
+                let tile = try #require(grid.item(at: IndexPath(item: 0, section: 0)) as? PhotoTile)
+                let overlay = try #require(tile.view.subviews.compactMap { $0 as? PhotoTileOverlay }.first)
+                let first = try #require(layout.thumbnailGrid?.frame(at: 0))
+                let second = try #require(layout.thumbnailGrid?.frame(at: 1))
+                for _ in 0..<100 where tile.thumbnailImage == nil { try await Task.sleep(for: .milliseconds(10)) }
+                let image = try #require(tile.thumbnailImage)
+                #expect(fill.path?.boundingBoxOfPath.contains(first) == true)
+                #expect(overlay.outlinedImageSize == nil)
+                tab.selection.insert(captures[1].id)
+                controller.update(generation: tab.layoutGeneration)
+                #expect(fill.path?.boundingBoxOfPath.contains(second) == true)
+                #expect(overlay.outlinedImageSize == CGSize(width: image.width, height: image.height))
+                tab.focus = captures[1].id
+                controller.update(generation: tab.layoutGeneration)
+                #expect(overlay.outlinedImageSize == nil)
+                #expect(tile.view.accessibilityHelp() == nil)
+                tab.focus = captures[0].id
+                tab.selection = [captures[0].id, "outside-the-sheet"]
+                controller.update(generation: tab.layoutGeneration)
+                #expect(overlay.outlinedImageSize == nil)
+                #expect(fill.path?.boundingBoxOfPath.intersects(second) == false)
+                tab.selection.removeAll()
+                controller.update(generation: tab.layoutGeneration)
+                #expect(fill.path == nil)
+                #expect(tile.view.accessibilityHelp() == "Current frame")
+                #expect(tile.thumbnailImage === image)
+                #expect(tile.view.layer?.shadowOpacity == 0)
+                #expect(tile.view.layer?.backgroundColor == nil)
             }
-
-            show(selected: true, focused: true)
-            #expect(layer.borderWidth == 2)
-            show(selected: false, focused: true)
-            #expect(layer.borderWidth == 0)
-            #expect(tile.view.accessibilityHelp() == "Current frame")
-            show(selected: false, focused: false)
-            #expect(layer.borderWidth == 0)
-            #expect(tile.view.accessibilityHelp() == nil)
-            show(selected: true, focused: false)
-            #expect(layer.borderWidth == 1.5)
-
-            tile.view.appearance = NSAppearance(named: .darkAqua)
-            #expect(layer.borderWidth == 0)
-            let selectedColor = try #require(layer.backgroundColor)
-            #expect(selectedColor != ReviewTheme.selectedTile.cgColor)
-            #expect(selectedColor.alpha == 1)
-            #expect(layer.shadowOpacity > 0)
-            show(selected: false, focused: true)
-            #expect(layer.backgroundColor == nil)
-            #expect(layer.shadowOpacity == 0)
-            #expect(tile.view.accessibilityHelp() == "Current frame")
         }
     }
 
@@ -2682,6 +2690,17 @@ struct ReviewWindowTests {
             #expect(label.contains("4 stars"))
             #expect(label.contains("Tagged"))
             #expect(label.contains("Red label"))
+            #expect((second.view.accessibilityValue() as? String)?.hasPrefix("Selected,") == true)
+
+            // Changing a mark alone must wake the grid, even with the same selection.
+            workspace.marksStore.setRating(2, for: captures[0].id)
+            let ratingDeadline = ContinuousClock.now + .seconds(2)
+            while ContinuousClock.now < ratingDeadline,
+                  (first.view.accessibilityValue() as? String)?.contains("2 stars") != true {
+                window.contentView?.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            #expect((first.view.accessibilityValue() as? String)?.contains("2 stars") == true)
             #expect((second.view.accessibilityValue() as? String)?.hasPrefix("Selected,") == true)
         }
     }
