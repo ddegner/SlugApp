@@ -61,8 +61,9 @@ final class BatchTemplateWindowUITests: XCTestCase {
         city.click()
         city.typeText("Boston")
         apply.click()
-        try await fixture.wait { window.staticTexts["Applied"].exists }
         let sidecar = fixture.root.appending(path: "Frame_000001.xmp")
+        try await fixture.wait { FileManager.default.fileExists(atPath: sidecar.path) && window.buttons["Apply to 1 Frame"].isEnabled }
+        XCTAssertFalse(window.staticTexts["Applied"].exists)
         let xml = try XMLDocument(contentsOf: sidecar)
         let cities = try xml.nodes(forXPath: "//*[local-name()='City'] | //@*[local-name()='City']")
         XCTAssertTrue(cities.contains { $0.stringValue == "Boston" })
@@ -100,7 +101,11 @@ final class BatchTemplateWindowUITests: XCTestCase {
         XCTAssertEqual(caption.value as? String, value)
         capture(window, "Batch Template")
         applyAll.click()
-        try await fixture.wait(timeout: .seconds(20)) { window.staticTexts["Applied"].exists }
+        let sidecars = images.map { $0.deletingPathExtension().appendingPathExtension("xmp") }
+        try await fixture.wait(timeout: .seconds(20)) {
+            applyAll.isEnabled && sidecars.allSatisfy { FileManager.default.fileExists(atPath: $0.path) }
+        }
+        XCTAssertFalse(window.staticTexts["Applied"].exists)
         for (image, original) in zip(images, originals) {
             let sidecar = image.deletingPathExtension().appendingPathExtension("xmp")
             let document = try XMLDocument(contentsOf: sidecar)
@@ -214,8 +219,9 @@ final class BatchTemplateWindowUITests: XCTestCase {
         XCTAssertEqual(credit.value as? String, "David Degner")
         capture(window, "Batch fields")
         window.buttons["Apply to 1 Frame"].click()
-        try await fixture.wait { window.staticTexts["Applied"].exists }
         let sidecar = fixture.root.appending(path: "Frame_000001.xmp")
+        try await fixture.wait { FileManager.default.fileExists(atPath: sidecar.path) && window.buttons["Apply to 1 Frame"].isEnabled }
+        XCTAssertFalse(window.staticTexts["Applied"].exists)
         let xml = try String(contentsOf: sidecar, encoding: .utf8)
         XCTAssertTrue(xml.contains("Runners cross the finish line in Boston."))
         XCTAssertTrue(xml.contains("Boston 10K"))

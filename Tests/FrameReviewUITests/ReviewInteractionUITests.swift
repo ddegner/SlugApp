@@ -47,7 +47,7 @@ final class ReviewInteractionUITests: XCTestCase {
 
         fixture.key(16, flags: .maskCommand) // Command-Y
         let copy = app.windows["Copy Photos"]
-        let options = copy.buttons["Show copy options"]
+        let options = copy.textFields["Folder Name"]
         try await fixture.wait { options.exists }
         fixture.key(19, flags: .maskCommand) // Command-2
         try await fixture.wait { (options.value as? String)?.contains("Selects") == true }

@@ -31,36 +31,55 @@ public struct FilenameSequence: Equatable, Sendable {
 }
 
 public struct RenameRecipe: Equatable, Sendable {
-    public let prefix: String
+    public enum Part: Equatable, Sendable {
+        case literal(String), original, sequence
+    }
+
+    public let parts: [Part]
     public let start: Int
     public let padding: Int
     public let exactStem: String?
 
+    public var prefix: String {
+        if case let .literal(value) = parts.first { return value }
+        return ""
+    }
+
     public init(prefix: String, start: Int = 1, padding: Int = 4, exactStem: String? = nil) {
-        self.prefix = prefix
+        self.parts = [.literal(prefix), .sequence]
         self.start = start
         self.padding = padding
         self.exactStem = exactStem
     }
 
-    public func filename(groupOffset: Int, extension fileExtension: String) throws -> String {
+    public init(parts: [Part], sequence: FilenameSequence) {
+        self.parts = parts
+        self.start = sequence.start
+        self.padding = sequence.digits
+        self.exactStem = nil
+    }
+
+    public func filename(groupOffset: Int, extension fileExtension: String, original: String = "") throws -> String {
+        var stem = ""
         if let exactStem {
-            guard groupOffset == 0, !exactStem.isEmpty, !exactStem.hasPrefix("."),
-                  !exactStem.contains("/"), !exactStem.contains(":"), !exactStem.utf8.contains(0) else {
-                throw FileOperationError.invalidRecipe
+            guard groupOffset == 0 else { throw FileOperationError.invalidRecipe }
+            stem = exactStem
+        } else {
+            for part in parts {
+                switch part {
+                case .literal(let text): stem += text
+                case .original:
+                    guard !original.isEmpty else { throw FileOperationError.invalidRecipe }
+                    stem += original
+                case .sequence: stem += try FilenameSequence(start: start, digits: padding).number(at: groupOffset)
+                }
             }
-            let name = exactStem + (fileExtension.isEmpty ? "" : ".\(fileExtension)")
-            guard name.utf8.count <= Int(NAME_MAX) else { throw FileOperationError.invalidRecipe }
-            return name
         }
-        let number = try FilenameSequence(start: start, digits: padding).number(at: groupOffset)
-        guard !prefix.hasPrefix("."), !prefix.contains("/"), !prefix.contains(":"), !prefix.utf8.contains(0),
-              !fileExtension.contains("/"), !fileExtension.contains(":"), !fileExtension.utf8.contains(0) else {
+        let name = stem + (fileExtension.isEmpty ? "" : ".\(fileExtension)")
+        guard !stem.isEmpty, !stem.hasPrefix("."), !name.contains("/"), !name.contains(":"),
+              name.rangeOfCharacter(from: .controlCharacters) == nil, name.utf8.count <= Int(NAME_MAX) else {
             throw FileOperationError.invalidRecipe
         }
-        let suffix = fileExtension.isEmpty ? "" : ".\(fileExtension)"
-        let name = prefix + number + suffix
-        guard name.utf8.count <= Int(NAME_MAX) else { throw FileOperationError.invalidRecipe }
         return name
     }
 }
@@ -76,6 +95,8 @@ public enum FileJobRole: String, Codable, Sendable {
 public enum FileJobStatus: String, Codable, Sendable {
     case pending, complete, failed
 }
+
+private enum BatchPublication: String, Codable { case applying, reversing, reversed }
 
 public struct FileJobItem: Identifiable, Codable, Sendable {
     public let id: UUID
@@ -103,6 +124,10 @@ public struct FileJobItem: Identifiable, Codable, Sendable {
     fileprivate var reviewedReplacement: FileVersion?
     fileprivate var expectedNoSidecar: URL?
     fileprivate var verifiedOutputByteCount: Int64?
+    // The first item carries the transaction marker in the existing durable journal.
+    fileprivate var batchPublication: BatchPublication?
+    fileprivate var batchStageVersion: FileVersion?
+    fileprivate var createdCopyFolder: Bool?
     fileprivate var manualPhotoCopy: Bool?
     fileprivate var reviewHistoryReplay: Bool?
     fileprivate var publishedRenameVersion: FileVersion?
@@ -555,8 +580,12 @@ public struct FileJob: Identifiable, Sendable {
                                 backup: TransferFileProgress(completed: completed[.backup, default: 0], total: total[.backup, default: 0]))
     }
 
+    public var isManagedBatch: Bool { items.first?.batchPublication != nil }
+    public var wasReversed: Bool { items.first?.batchPublication == .reversed }
+
     public var unfinishedRenameItems: [FileJobItem] {
-        guard kind == .rename else { return [] }
+        guard kind == .rename, !wasReversed else { return [] }
+        if isManagedBatch, !isComplete { return items }
         let incompleteGroups = Set(items.lazy.filter { $0.status != .complete }.map(\.group))
         return items.filter { incompleteGroups.contains($0.group) }
     }
@@ -1066,6 +1095,7 @@ public actor FileOperations {
                 output = opened
             } else {
                 output = try root.createSubfolder(subfolder)
+                job.items[0].createdCopyFolder = true
             }
         } else {
             output = root
@@ -1629,7 +1659,7 @@ public actor FileOperations {
             return urls
         }
         return try makePlan(groups: groups, kind: .rename, destinationFolders: [], recipe: recipe,
-                            reviewedFiles: reviewedFiles)
+                            reviewedFiles: reviewedFiles, originalStems: captures.map(\.storageStem))
     }
 
     public func confirmRename(_ plan: FileJob) throws {
@@ -2480,21 +2510,47 @@ public actor FileOperations {
     /// Delivers the starting summary, coalesced item changes, and a final summary on successful return.
     /// Reports updates without retaining the full job between callbacks.
     public func runReportingProgress(
-        jobID: UUID, stopOnCopyFailure: Bool = false,
+        jobID: UUID, stopOnCopyFailure: Bool = false, reverseOnFailure: Bool = false,
         progress: @escaping @Sendable (TransferProgressUpdate) -> Void
     ) throws -> (job: FileJob, destinations: CopyDestinations) {
-        try run(jobID: jobID, callback: .updates(progress), stopOnCopyFailure: stopOnCopyFailure)
+        try run(jobID: jobID, callback: .updates(progress), stopOnCopyFailure: stopOnCopyFailure, reverseOnFailure: reverseOnFailure)
     }
 
     private typealias VerifiedCopyCompletion = (index: Int, digest: String)
 
     private func run(
-        jobID: UUID, callback: ProgressReporter.Callback, stopOnCopyFailure: Bool = false, historyReplay: Bool = false
+        jobID: UUID, callback: ProgressReporter.Callback, stopOnCopyFailure: Bool = false, historyReplay: Bool = false,
+        reverseOnFailure: Bool = false
     ) throws -> (job: FileJob, destinations: CopyDestinations) {
         let lease = try journal.acquireExecutionLease()
         defer { withExtendedLifetime(lease) {} }
         guard var job = try journal.load(jobID) else { throw FileOperationError.unknownJob(jobID) }
-        guard job.isHistoryReplay == historyReplay else { throw FileOperationError.invalidRecipe }
+        guard job.isHistoryReplay == historyReplay, !job.isManagedBatch else { throw FileOperationError.invalidRecipe }
+        if reverseOnFailure {
+            guard !historyReplay, (job.isPhotoCopy || job.kind == .rename),
+                  job.items.allSatisfy({ $0.reviewedReplacement == nil && $0.status == .pending }) else {
+                throw FileOperationError.invalidRecipe
+            }
+            job.items[0].batchPublication = .applying
+            try journal.update(job.items[0], jobID: jobID)
+        }
+        do {
+            let result = try execute(&job, callback: callback, stopOnCopyFailure: stopOnCopyFailure || reverseOnFailure,
+                                     historyReplay: historyReplay)
+            guard reverseOnFailure, !job.isComplete else { return result }
+        } catch {
+            guard reverseOnFailure else { throw error }
+            if !job.items.contains(where: { $0.error != nil }) {
+                job.items[0].error = error is CancellationError ? "Operation interrupted." : error.localizedDescription
+            }
+        }
+        try reverseBatch(&job)
+        return (job, job.copyDestinations)
+    }
+
+    private func execute(
+        _ job: inout FileJob, callback: ProgressReporter.Callback, stopOnCopyFailure: Bool, historyReplay: Bool
+    ) throws -> (job: FileJob, destinations: CopyDestinations) {
         var reporter = ProgressReporter(job: job, callback: callback)
         reporter.report(job, force: true)
         var captures = DestinationCaptureIndex(items: job.items)
@@ -2540,7 +2596,7 @@ public actor FileOperations {
                     try finishReviewedCopies(&reviewedCompletions, in: &job, reporter: &reporter)
                     copyDirectories.removeAll(keepingCapacity: true)
                     // A generated sidecar can sit between successive reads from the card.
-                    let nextInput = job.isIngest ? inputs.dropFirst(position + 1).prefix(2).lazy
+                    let nextInput = job.isIngest ? inputs.dropFirst(position + 1).prefix(2)
                         .map { job.items[$0[0]] }.first { !$0.isIngestTemplateSidecar } : nil
                     try runCopies(indexes, in: &job, captures: &captures, reporter: &reporter,
                                   stopOnFailure: stopOnCopyFailure, publishedCompletions: &publishedCompletions,
@@ -2554,6 +2610,43 @@ public actor FileOperations {
                     }
                 }
                 try finishReviewedCopies(&reviewedCompletions, in: &job, reporter: &reporter)
+                // Manual Copy verifies every hidden stage before publishing the first new file.
+                if job.isManagedBatch && job.failedCount == 0 {
+                    for (index, item) in job.items.enumerated() {
+                        do {
+                            try Task.checkCancellation()
+                            try item.checkPhotoCopySourceVersion()
+                            let folder = try validatedCopyDirectory(for: item, using: &copyDirectories)
+                            if let reviewed = item.reviewedCopyOutput {
+                                guard try folder.version(item.destination.lastPathComponent) == reviewed.version else {
+                                    throw FileOperationError.changed(item.destination)
+                                }
+                            } else {
+                                guard let stage = item.batchStageVersion, try folder.version(item.stageName) == stage,
+                                      try !folder.contains(item.destination.lastPathComponent) else {
+                                    throw FileOperationError.changed(item.destination)
+                                }
+                            }
+                        } catch {
+                            try recordFailure(error, stage: .publishCopy, at: index, in: &job, reporter: &reporter)
+                            throw error
+                        }
+                    }
+                    for index in job.items.indices where job.items[index].reviewedCopyOutput == nil {
+                        do {
+                            try Task.checkCancellation()
+                            let item = job.items[index]
+                            guard let stage = item.batchStageVersion else { throw FileOperationError.unverified(item.destination) }
+                            let folder = try validatedCopyDirectory(for: item, using: &copyDirectories)
+                            try publishCopy(index, in: &job, folder: folder, verifiedVersion: stage, captures: &captures,
+                                            revalidateProjectedImage: true)
+                            try markComplete(index, in: &job, reporter: &reporter)
+                        } catch {
+                            try recordFailure(error, stage: .publishCopy, at: index, in: &job, reporter: &reporter)
+                            throw error
+                        }
+                    }
+                }
             } catch is CancellationError {
                 try finishCopyCompletions(&publishedCompletions, in: &job, reporter: &reporter)
                 throw CancellationError()
@@ -2567,15 +2660,102 @@ public actor FileOperations {
                 guard let indexes = groups[key] else { continue }
                 try runRenames(indexes, in: &job, captures: &captures, reporter: &reporter,
                                captureOneCatalogs: &captureOneCatalogs)
-                if historyReplay, indexes.contains(where: { job.items[$0].status == .failed }) { break }
+                if historyReplay || job.isManagedBatch, indexes.contains(where: { job.items[$0].status == .failed }) { break }
             }
         }
         return (job, reporter.finish(job))
     }
 
+    /// Never restart an interrupted batch. On a later mount reverse only journal-owned changes.
+    public func recoverPhotoBatches() throws -> [FileJob] {
+        let lease = try journal.acquireExecutionLease()
+        defer { withExtendedLifetime(lease) {} }
+        var recovered: [FileJob] = []
+        for var job in try journal.unfinished(kind: nil, batchesOnly: true) {
+            if job.items[0].batchPublication == .applying {
+                job.items[0].error = "The operation was interrupted."
+            }
+            try reverseBatch(&job)
+            recovered.append(job)
+        }
+        return recovered
+    }
+
+    private func reverseBatch(_ job: inout FileJob) throws {
+        guard job.isManagedBatch, !job.wasReversed else { return }
+        job.items[0].batchPublication = .reversing
+        try journal.update(job.items[0], jobID: job.id)
+        var blocked = false
+        for index in job.items.indices.reversed() {
+            let item = job.items[index]
+            job.items[index].status = .failed
+            do {
+                if job.kind == .rename { try reverseRename(item) }
+                else { try reverseCopy(item) }
+                job.items[index].unpublishedStageCleaned = true
+                job.items[index].stageCleanupIssue = nil
+            } catch {
+                blocked = true
+                job.items[index].stageCleanupIssue = "Could not undo \(item.destination.lastPathComponent). \(error.localizedDescription)"
+            }
+        }
+        if !blocked {
+            job.items[0].batchPublication = .reversed
+            let first = job.items[0]
+            if first.createdCopyFolder == true {
+                let url = first.destination.deletingLastPathComponent()
+                let root = try? JobDirectory(url: url.deletingLastPathComponent(), writable: true)
+                root?.removeEmptySubfolder(url.lastPathComponent, identity: first.folderIdentity)
+            }
+        }
+        try journal.updateBatch(job.items, jobID: job.id)
+    }
+
+    private func reverseRename(_ item: FileJobItem) throws {
+        let from = item.source.lastPathComponent
+        let to = item.destination.lastPathComponent
+        guard from != to else { return }
+        let folder = try validatedDirectory(for: item)
+        if let original = try folder.version(from, distinctFrom: to), original.matchesAfterRename(item.sourceVersion) { return }
+        guard let published = try folder.version(to, distinctFrom: from),
+              published.matchesAfterRename(item.sourceVersion),
+              item.publishedRenameVersion == nil || item.publishedRenameVersion == published else {
+            throw FileOperationError.changed(item.destination)
+        }
+        try folder.move(to, to: from, expectedSource: published.identity)
+        try folder.sync()
+        guard try folder.version(from, distinctFrom: to)?.matchesAfterRename(item.sourceVersion) == true else {
+            throw FileOperationError.unverified(item.source)
+        }
+    }
+
+    private func reverseCopy(_ item: FileJobItem) throws {
+        guard item.reviewedCopyOutput == nil, item.reviewedReplacement == nil, let identity = item.stageIdentity else { return }
+        let folder = try validatedDirectory(for: item)
+        let output = item.destination.lastPathComponent
+        if let version = try folder.version(output), version.identity == identity {
+            guard item.matchesPublishedCopy(version), let digest = item.verifiedSHA256,
+                  try ReadFile(folder: folder, name: output).consume(cancellable: false) == digest,
+                  try folder.version(output) == version else { throw FileOperationError.changed(item.destination) }
+            // Quarantine under our unique stage name before removing anything. Never unlink a user's output path.
+            try folder.move(output, to: item.stageName, expectedSource: identity)
+        }
+        if let state = try folder.state(item.stageName) {
+            guard state.st_nlink == 1, FileIdentity(state) == identity else { throw FileOperationError.changed(item.destination) }
+            if let digest = item.verifiedSHA256, item.stageVerified == true {
+                let file = try ReadFile(folder: folder, name: item.stageName)
+                guard try file.consume(cancellable: false) == digest, try folder.version(item.stageName) == file.version else {
+                    throw FileOperationError.changed(item.destination)
+                }
+            }
+            guard unlinkat(folder.descriptor, item.stageName, 0) == 0 else { throw ioError(item.destination) }
+            try folder.sync()
+        }
+    }
+
     private func makePlan(
         groups: [[URL]], kind: FileJobKind, destinationFolders: [(FileJobRole, JobDirectory)], recipe: RenameRecipe?,
-        reviewedFiles: [URL: PhotoFile] = [:], startingGroup: Int = 0
+        reviewedFiles: [URL: PhotoFile] = [:], originalStems: [String]? = nil, startingGroup: Int = 0
     ) throws -> FileJob {
         if kind == .rename { try checkCaptureOneProtectionAvailable() }
         var items: [FileJobItem] = []
@@ -2589,7 +2769,8 @@ public actor FileOperations {
                 try Task.checkCancellation()
                 let (source, version) = try readPlannedSource(original, seen: &sources, reviewed: reviewedFiles[original])
                 let parent = source.deletingLastPathComponent()
-                let name = try recipe?.filename(groupOffset: group, extension: source.pathExtension)
+                let name = try recipe?.filename(groupOffset: group, extension: source.pathExtension,
+                                                original: originalStems?[index] ?? files[0].deletingPathExtension().lastPathComponent)
                     ?? source.lastPathComponent
                 let folders: [(FileJobRole, JobDirectory)]
                 if kind == .rename {
@@ -3321,6 +3502,13 @@ public actor FileOperations {
                 job.items[index].metadataIssue = metadataIssue
                 if sourceItem.transformsCopy { job.items[index].verifiedOutputByteCount = synchronized.byteCount }
                 job.items[index].stageVerified = true
+                if job.isManagedBatch {
+                    if let metadataIssue { throw FileOperationError.unavailable(sourceItem.source, metadataIssue.reason) }
+                    job.items[index].batchStageVersion = staged.version
+                    try journal.update(job.items[index], jobID: job.id)
+                    writers[index] = nil
+                    continue
+                }
                 try journal.update(job.items[index], jobID: job.id)
                 stage = .publishCopy
                 try publishCopy(index, in: &job, folder: writer.folder, verifiedVersion: staged.version,
@@ -3575,7 +3763,7 @@ public actor FileOperations {
                 try captures.check(index, in: folder, job: job)
                 try folder.move(from, to: to, expectedSource: item.sourceVersion.identity)
                 try folder.sync()
-                if item.reviewHistoryReplay == true {
+                if item.reviewHistoryReplay == true || job.isManagedBatch {
                     guard let published = try folder.version(to, distinctFrom: from), published.matchesAfterRename(item.sourceVersion) else {
                         throw FileOperationError.unverified(item.destination)
                     }
@@ -3592,7 +3780,7 @@ public actor FileOperations {
                 try markComplete(index, in: &job, reporter: &reporter)
             } catch {
                 try recordFailure(error, stage: .rename, at: index, in: &job, reporter: &reporter, reportLegacy: false)
-                // The journal retains the split. Forward renames can still be resumed.
+                // Stop the group here. The enclosing batch reverses any published members.
                 break
             }
         }
@@ -4775,14 +4963,15 @@ private final class ReadFile {
         _ = fcntl(descriptor, F_RDADVISE, &advisory)
     }
 
-    func consume(overlapHashing: Bool = false) throws -> String {
+    func consume(overlapHashing: Bool = false, cancellable: Bool = true) throws -> String {
         var failures: [Int: FileOperationError] = [:]
-        return try consume(writers: [], failures: &failures, overlapHashing: overlapHashing)
+        return try consume(writers: [], failures: &failures, overlapHashing: overlapHashing, cancellable: cancellable)
     }
 
     func consume(
         writers: [(index: Int, writer: CopyWriter)], failures: inout [Int: FileOperationError],
-        stopOnFailure: Bool = false, overlapHashing: Bool = false, sonyEdit: SonyARWXMPLayout.Edit? = nil
+        stopOnFailure: Bool = false, overlapHashing: Bool = false, sonyEdit: SonyARWXMPLayout.Edit? = nil,
+        cancellable: Bool = true
     ) throws -> String {
         let bufferSize = Int(min(1_048_576, max(4_096, version.byteCount)))
         let hashWorker = overlapHashing && version.byteCount >= 8 * 1024 * 1024 ? CopyHashWorker() : nil
@@ -4821,7 +5010,7 @@ private final class ReadFile {
 
         var total: Int64 = 0
         while true {
-            try Task.checkCancellation()
+            if cancellable { try Task.checkCancellation() }
             let count = read(descriptor, buffer.baseAddress, buffer.count)
             if count < 0 {
                 if errno == EINTR { continue }
@@ -4839,7 +5028,7 @@ private final class ReadFile {
         if let sonyEdit {
             try sonyEdit.appendedBytes.withUnsafeBytes { packet in
                 for offset in stride(from: 0, to: packet.count, by: bufferSize) {
-                    try Task.checkCancellation()
+                    if cancellable { try Task.checkCancellation() }
                     let count = min(bufferSize, packet.count - offset)
                     buffer.copyBytes(from: packet[offset..<(offset + count)])
                     try emit(count)
@@ -4848,7 +5037,7 @@ private final class ReadFile {
         }
 
         let digest = hashWorker?.finish() ?? hash.finalize()
-        try Task.checkCancellation()
+        if cancellable { try Task.checkCancellation() }
         var state = stat()
         guard fstat(descriptor, &state) == 0 else { throw ioError(url) }
         guard try FileVersion(state: state, url: url) == version else {
@@ -5159,12 +5348,15 @@ private final class OperationJournal {
         return index
     }
 
-    func unfinished(kind: FileJobKind?) throws -> [FileJob] {
+    func unfinished(kind: FileJobKind?, batchesOnly: Bool = false) throws -> [FileJob] {
         try ensureSummaryProjection()
+        let publication = batchesOnly ? "IN ('applying','reversing')" : "!= 'reversed'"
         let kindFilter = kind.map { " AND j.kind = '\($0.rawValue)'" } ?? ""
         return try list("""
             SELECT j.id, j.kind, j.created, s.manual_ingest FROM file_job_summaries AS s JOIN file_jobs AS j ON j.id = s.job_id
             WHERE s.completed_count < s.total_count\(kindFilter)
+              AND COALESCE((SELECT json_extract(CAST(i.payload AS TEXT), '$.batchPublication')
+                    FROM file_job_items AS i WHERE i.job_id = j.id AND i.ordinal = 0), '') \(publication)
               AND COALESCE((SELECT json_extract(CAST(i.payload AS TEXT), '$.reviewHistoryReplay')
                     FROM file_job_items AS i WHERE i.job_id = j.id AND i.ordinal = 0), 0) = 0
             ORDER BY j.created DESC, j.rowid

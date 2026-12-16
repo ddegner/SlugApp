@@ -55,7 +55,7 @@ struct TransferReservationTests {
     enum RenameInterruption: CaseIterable { case cancel, journalFailure, quit }
 
     @Test(arguments: RenameInterruption.allCases)
-    func interruptedRenameKeepsTheVerifiedGroupSelectedAndPinned(interruption: RenameInterruption) async throws {
+    func interruptedRenameRestoresTheOriginalFilesSelectionAndPin(interruption: RenameInterruption) async throws {
         let manager = FileManager.default
         let root = manager.temporaryDirectory
             .appendingPathComponent("FrameReviewStoppedRename-\(UUID().uuidString)", isDirectory: true)
@@ -148,9 +148,7 @@ struct TransferReservationTests {
             #expect(workspace.writeTask == nil)
             let sessionsURL = support.appendingPathComponent("ReviewSessions.json")
             let sessions = try JSONDecoder().decode([SavedReviewSession].self, from: Data(contentsOf: sessionsURL))
-            let scannedTarget = first.primary.url.deletingLastPathComponent().appendingPathComponent(target.lastPathComponent)
-            let renamedID = PhotoLibrary.captureID(for: scannedTarget, caseSensitive: PhotoLibrary.caseSensitiveNames(at: source))
-            #expect(sessions.first?.position?.captureID == renamedID)
+            #expect(sessions.first?.position?.captureID == first.id)
             await observeTransfer.value
         }
         await transfer?.value
@@ -160,26 +158,26 @@ struct TransferReservationTests {
 
         let savedJob = try #require(try await workspace.operations?.job(id: plan.id))
         if let transfer { #expect(transfer.isCancelled == (interruption != .journalFailure)) }
-        let message = interruption == .journalFailure ? "Injected journal error" : "Stopped."
+        let message = interruption == .journalFailure ? "Injected journal error" : "Operation interrupted."
         #expect(workspace.operationMessage?.contains(message) == true)
-        #expect(savedJob.items.filter { $0.group == 0 }.map(\.status) == [.complete, .complete])
-        #expect(savedJob.items.filter { $0.group == 1 }.map(\.status) == [.pending])
-        #expect(!manager.fileExists(atPath: raw.path))
-        #expect(!manager.fileExists(atPath: jpeg.path))
-        #expect(try Data(contentsOf: target) == rawBytes)
-        #expect(try Data(contentsOf: source.appendingPathComponent("Select_0001.JPG")) == jpegBytes)
+        #expect(savedJob.wasReversed)
+        #expect(savedJob.items.allSatisfy { $0.status == .failed })
+        #expect(!savedJob.canResumeTransfer)
+        #expect(try Data(contentsOf: raw) == rawBytes)
+        #expect(try Data(contentsOf: jpeg) == jpegBytes)
+        #expect(!manager.fileExists(atPath: target.path))
+        #expect(!manager.fileExists(atPath: source.appendingPathComponent("Select_0001.JPG").path))
         #expect(try Data(contentsOf: secondJPEG) == secondBytes)
         #expect(!manager.fileExists(atPath: source.appendingPathComponent("Select_0002.JPG").path))
 
-        let renamed = try #require(tab.captures.first { $0.filename == "Select_0001.ARW" })
-        #expect(renamed.isPair)
-        #expect(tab.selection == [renamed.id, second.id])
-        #expect(tab.focused == renamed)
-        #expect(tab.pinned == renamed)
+        #expect(tab.selection == [first.id, second.id])
+        let refreshed = try #require(tab.byID[first.id])
+        #expect(refreshed.isPair)
+        #expect(tab.focused == refreshed)
+        #expect(tab.pinned == refreshed)
         let state = try JSONDecoder().decode(SavedWorkspace.self, from: Data(contentsOf: support.appendingPathComponent("Workspace.json")))
-        #expect(state.marks[first.id] == nil)
-        #expect(state.marks[renamed.id]?.picked == true)
-        #expect(state.marks[renamed.id]?.label == .amber)
+        #expect(state.marks[first.id]?.picked == true)
+        #expect(state.marks[first.id]?.label == .amber)
         #expect(state.marks[second.id]?.label == .blue)
         if interruption == .quit {
             let reopened = testWorkspace(supportDirectory: support)

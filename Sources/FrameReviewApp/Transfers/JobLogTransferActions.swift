@@ -3,7 +3,7 @@ import FrameReviewCore
 import SwiftUI
 
 extension FileJob {
-    var canResumeTransfer: Bool { kind == .rename && !isComplete }
+    var canResumeTransfer: Bool { kind == .rename && !isComplete && !isManagedBatch }
 
     var freshStartMessage: String? {
         guard kind == .copy else { return nil }

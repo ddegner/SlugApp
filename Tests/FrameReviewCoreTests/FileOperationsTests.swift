@@ -5,6 +5,45 @@ import Testing
 import os
 
 struct FileOperationsTests {
+    @Test func interruptedRenameOnlyUndoesItsOwnChangesWhenTheSourceReturns() async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let first = try fixture.makeFile("One.JPG", bytes: Data([1]))
+        let second = try fixture.makeFile("Two.JPG", bytes: Data([2]))
+        let away = fixture.root.appending(path: "Disconnected", directoryHint: .isDirectory)
+        let operations = try FileOperations(journalURL: fixture.journal) { item, checkpoint in
+            guard item.group == 1, case .beforePublish = checkpoint else { return }
+            try FileManager.default.moveItem(at: fixture.source, to: away)
+            throw CocoaError(.fileNoSuchFile)
+        }
+        let job = try await operations.planRename(groups: [[first], [second]], recipe: .init(prefix: "New"))
+        let failed = try await operations.runReportingProgress(jobID: job.id, reverseOnFailure: true) { _ in }.job
+        #expect(!failed.isComplete && !failed.wasReversed)
+        #expect(failed.items.contains { $0.stageCleanupIssue != nil })
+        #expect(try Data(contentsOf: away.appending(path: "New0001.JPG")) == Data([1]))
+        let reopened = try FileOperations(journalURL: fixture.journal)
+        do {
+            _ = try await reopened.run(jobID: job.id)
+            Issue.record("A failed batch must never be resumed.")
+        } catch FileOperationError.invalidRecipe {}
+        let manager = FileManager.default
+        try manager.createDirectory(at: fixture.source, withIntermediateDirectories: false)
+        let other = try fixture.makeFile("New0001.JPG", bytes: Data([9]))
+        let blocked = try await reopened.recoverPhotoBatches()
+        #expect(blocked.count == 1 && blocked.first?.wasReversed == false)
+        #expect(try Data(contentsOf: other) == Data([9]))
+        try manager.removeItem(at: other)
+        try manager.removeItem(at: fixture.source)
+        try manager.moveItem(at: away, to: fixture.source)
+        let restored = try await reopened.recoverPhotoBatches()
+        #expect(restored.count == 1 && restored.first?.wasReversed == true)
+        #expect(try Data(contentsOf: first) == Data([1]))
+        #expect(try Data(contentsOf: second) == Data([2]))
+        #expect(try manager.contentsOfDirectory(atPath: fixture.source.path).sorted() == ["One.JPG", "Two.JPG"])
+        #expect(try await reopened.recoverPhotoBatches().isEmpty)
+        #expect(try await reopened.unfinishedJobs(kind: .rename).isEmpty)
+    }
+
     @Test func moveToTrashRejectsACompanionAddedAfterReviewBeforeMovingAnyFiles() async throws {
         let fixture = try OperationFixture()
         defer { fixture.cleanUp() }

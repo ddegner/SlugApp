@@ -25,10 +25,12 @@ func testWorkspace(
 ) -> Workspace {
     let support = supportDirectory ?? FileManager.default.temporaryDirectory
         .appending(path: "FrameReview-Test-" + UUID().uuidString, directoryHint: .isDirectory)
-    return Workspace(
+    let workspace = Workspace(
         supportDirectory: support, defaults: defaults ?? testDefaults(for: support), metadataClock: metadataClock, folderScanner: folderScanner,
         transferFault: transferFault, folderAccess: folderAccess, metadataWriter: metadataWriter,
         embeddingMetadataWriter: embeddingMetadataWriter, readReviewMarkBatch: readReviewMarkBatch,
         metadataProgressDelay: metadataProgressDelay
     )
+    workspace.reviewActivity.failureSound = {}
+    return workspace
 }

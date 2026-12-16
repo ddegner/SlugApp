@@ -186,10 +186,9 @@ struct MetadataBackgroundWritesTests {
             #expect(batch.verified == 0)
             let saved = try await workspace.metadata.read(frames[0].sidecar)
             #expect(saved.metadata.caption == "Batch caption")
-            try await waitUntil {
-                let current = tab.byID[frames[0].id]
-                return current.flatMap { workspace.inspectorDraft(for: $0) }?.value.caption == "Batch caption"
-            }
+            // A provisional sidecar must not appear as a committed edit in the inspector.
+            let current = try #require(tab.byID[frames[0].id])
+            #expect(workspace.inspectorDraft(for: current)?.value.caption != "Batch caption")
 
             tab.choose(interactive.id, extending: false, toggling: false)
             workspace.rate(4, surfaceMode: .grid)
@@ -214,7 +213,7 @@ struct MetadataBackgroundWritesTests {
         }
     }
 
-    @Test func batchFailureLeavesTheTailUntouchedAndRetryOnlyProjectsTheSavedSidecar() async throws {
+    @Test func batchFailureRollsBackEmbeddedImagesAndNewSidecars() async throws {
         let gate = EmbeddingGate(pauses: 0, failingCall: 2)
         try await withFrames(count: 3, writer: XMPStore(beforePublish: gate.pause)) { workspace, tab, frames in
             let originalBytes = try frames.map { try Data(contentsOf: $0.primary.url) }
@@ -222,18 +221,13 @@ struct MetadataBackgroundWritesTests {
             let batch = try await workspace.startBatchTemplate(CaptionTemplate(caption: "Batch caption"))
             await workspace.focusedMetadataWrites[batch.jobID.uuidString]?.value
             let result = try #require(batch.result)
-            #expect(result.outcomes.map(\.status) == [.saved, .partial, .unwritten])
-            #expect(result.retryableIDs == [frames[2].id])
-            #expect(try await workspace.metadata.readEmbedded(frames[0].primary.url).caption == "Batch caption")
-            #expect(try Data(contentsOf: frames[1].primary.url) == originalBytes[1])
-            #expect(try Data(contentsOf: frames[2].primary.url) == originalBytes[2])
-            #expect(!FileManager.default.fileExists(atPath: frames[2].sidecar.path))
-            let checkpoint = try Data(contentsOf: frames[1].sidecar)
-            let record = try #require(try await workspace.metadataEmbeddingJournal.records(in: tab.lease.url).first)
-            try await #require(workspace.retryMetadataEmbedding(record.id)).value
-            #expect(try await workspace.metadata.readEmbedded(frames[1].primary.url).caption == "Batch caption")
-            #expect(try Data(contentsOf: frames[1].sidecar) == checkpoint)
-            #expect(!FileManager.default.fileExists(atPath: frames[2].sidecar.path))
+            #expect(result.outcomes.map(\.status) == [.unwritten, .failed, .unwritten])
+            #expect(result.retryableIDs.isEmpty)
+            for (index, frame) in frames.enumerated() {
+                #expect(try Data(contentsOf: frame.primary.url) == originalBytes[index])
+                #expect(!FileManager.default.fileExists(atPath: frame.sidecar.path))
+            }
+            #expect(try await workspace.metadataEmbeddingJournal.records(in: tab.lease.url).isEmpty)
         }
     }
 

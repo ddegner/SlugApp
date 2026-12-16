@@ -34,23 +34,27 @@ struct TransferNaming: Sendable {
     }
 
     static func expand(_ pattern: String, value: (String) throws -> String?) throws -> String {
-        var remainder = pattern[...]
         var result = ""
+        try parse(pattern, literal: { result += $0 }) { name in
+            guard let replacement = try value(name) else { throw TransferNamingError.unknownVariable(name) }
+            result += replacement
+        }
+        return result
+    }
+
+    static func parse(_ pattern: String, literal: (Substring) -> Void, variable: (String) throws -> Void) throws {
+        var remainder = pattern[...]
         while let opening = remainder.firstIndex(where: { $0 == "{" || $0 == "}" }) {
             guard remainder[opening] == "{",
                   let closing = remainder[opening...].firstIndex(of: "}") else {
                 throw TransferNamingError.unbalancedBraces
             }
-            result += remainder[..<opening]
+            literal(remainder[..<opening])
             let name = String(remainder[remainder.index(after: opening)..<closing])
-            guard let value = try value(name) else {
-                throw TransferNamingError.unknownVariable(name)
-            }
-            result += value
+            try variable(name)
             remainder = remainder[remainder.index(after: closing)...]
         }
-        result += remainder
-        return result
+        literal(remainder)
     }
 
     static func validateComponent(_ result: String) throws {
@@ -60,7 +64,7 @@ struct TransferNaming: Sendable {
         }
     }
 
-    private func namingValue(
+    func namingValue(
         _ name: String, on date: Date, target: Target, timeZone: TimeZone
     ) throws -> String? {
         switch name {

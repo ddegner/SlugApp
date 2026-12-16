@@ -60,17 +60,12 @@ extension CopyDraft {
 extension RenameDraft {
     func renameTemplates(_ saved: [RenameTemplate]) -> [RenameTemplate] {
         var choices = saved
-        for prefix in ["", "{slug}_", "{date}_{slug}_"] where !choices.contains(where: { $0.prefix == prefix }) {
+        for prefix in ["", "{slug}_", "{date}_{slug}_"] where !choices.contains(where: { $0.pattern == prefix + "{sequence}" }) {
             choices.append(RenameTemplate(prefix: prefix, number: "0001"))
         }
         return choices
     }
 
-    func example(for template: RenameTemplate) -> String? {
-        guard let file = renameCaptures.first?.primary.url,
-              let recipe = try? template.recipe(on: namingDate, in: namingTimeZone, slug: renameSlug) else { return nil }
-        return try? recipe.filename(groupOffset: 0, extension: file.pathExtension)
-    }
 }
 
 extension CopyPhotoOptions {
@@ -98,7 +93,7 @@ extension Workspace {
     func saveRenameTemplate(_ draft: RenameDraft) {
         guard canEditTransferDraft(draft), draft.renameIssue == nil else { return }
         var templates = saved.renameTemplates ?? []
-        if let index = templates.firstIndex(where: { $0.prefix == draft.prefix }) {
+        if let index = templates.firstIndex(where: { $0.pattern == draft.renamePattern }) {
             templates[index] = draft.renameTemplate
         } else {
             templates.append(draft.renameTemplate)

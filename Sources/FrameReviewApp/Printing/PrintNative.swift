@@ -42,7 +42,7 @@ enum PrintNative {
 
     static func deliver(
         _ url: URL, plan: PhotoPrintLayout.Plan, info: NSPrintInfo, roll: PrintRoll?, window: NSWindow
-    ) async throws -> String {
+    ) async throws {
         #if FRAME_REVIEW_UI_TEST_HOST
         guard info.jobDisposition != .spool else { throw PrintPhotoFailure.couldNotPrint }
         #endif
@@ -52,12 +52,13 @@ enum PrintNative {
         let range = pageRange(info, count: document.pageCount)
         if info.jobDisposition == .save, let target = info.dictionary()[NSPrintInfo.AttributeKey.jobSavingURL] as? URL {
             let output = range.count == document.pageCount ? document : try extract(range, from: document)
-            guard output.write(to: target) else { throw PrintPhotoFailure.couldNotCreatePDF }
-            return "PDF saved"
+            guard let data = output.dataRepresentation() else { throw PrintPhotoFailure.couldNotCreatePDF }
+            try data.write(to: target, options: .atomic)
+            return
         }
-        if let roll, plan.pages.count > 1, info.jobDisposition == .spool {
-            // A native print operation has one media size. Give each roll segment its own
-            // custom size and carry over the options chosen in the panel.
+        if let roll, info.jobDisposition == .spool, range.contains(where: { !sizesMatch(plan.pages[$0].size, info.paperSize) }) {
+            // One job handles every uniform roll. Distinct paper lengths require separate native jobs.
+            // Validate all sizes and prepare all PDFs before handing off the first one.
             var segments: [(PDFDocument, NSPrintInfo)] = []
             for index in range {
                 guard let segmentInfo = info.copy() as? NSPrintInfo else { throw PrintPhotoFailure.couldNotPrint }
@@ -71,15 +72,12 @@ enum PrintNative {
                 segmentInfo.updateFromPMPrintSettings()
                 segments.append((try extract(index..<(index + 1), from: document), segmentInfo))
             }
-            for (i, segment) in segments.enumerated() {
-                guard await run(segment.0, info: segment.1, window: window) else {
-                    return "Sent \(i) of \(segments.count) roll pages to macOS."
-                }
+            for segment in segments {
+                guard await run(segment.0, info: segment.1, window: window) else { throw PrintPhotoFailure.couldNotPrint }
             }
-            return "Sent to macOS"
+            return
         }
         guard await run(document, info: info, window: window) else { throw PrintPhotoFailure.couldNotPrint }
-        return info.jobDisposition == .save ? "PDF saved" : info.jobDisposition == .preview ? "Opened in Preview" : "Sent to macOS"
     }
 
     private static func pageRange(_ info: NSPrintInfo, count: Int) -> Range<Int> {

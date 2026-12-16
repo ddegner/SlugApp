@@ -127,7 +127,9 @@ struct ReviewFooter<Content: View>: View {
                     }
                 } else {
                     HStack(spacing: 8) {
-                        ForEach(layout.visibleItems) { item in
+                        let items = layout.visibleItems
+                        let warning = workspace.reviewActivity.issueCount > 0
+                        ForEach(warning ? items.filter { $0 != .log } + [.log] : items) { item in
                             itemView(item)
                         }
                     }

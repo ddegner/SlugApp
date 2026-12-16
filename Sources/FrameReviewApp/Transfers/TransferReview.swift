@@ -22,7 +22,10 @@ struct ReviewedCopy {
     let gpsFields: Set<IPTCField>
     let locationWarning: String?
 
-    var canCommit: Bool { !preview.items.isEmpty && preview.nameConflicts.isEmpty }
+    var canCommit: Bool {
+        !preview.items.isEmpty && preview.nameConflicts.isEmpty && preview.skippedGroups.isEmpty
+            && !preview.items.contains { $0.metadataIssue != nil }
+    }
 
     @MainActor func matches(_ draft: CopyDraft) -> Bool {
         draft.copyDestinationRoot === root && draft.copyOptions == options && draft.enteredCopyPath == nil

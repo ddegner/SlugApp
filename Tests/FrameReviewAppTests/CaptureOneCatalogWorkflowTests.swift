@@ -121,7 +121,7 @@ struct CaptureOneCatalogWorkflowTests {
         })
         await task.value
         let outcome = try #require(workspace.displayedJobStatus)
-        #expect(outcome.phase == .awaitingVerification)
+        #expect(outcome.phase == .failed)
         #expect(outcome.destination == chosen.path)
         #expect(workspace.captureOneCatalogReceipts[outcome.id]?.allowOtherImages == true)
         #expect(workspace.handoffAdmissionCaptureIDs.isEmpty)
@@ -302,7 +302,7 @@ struct CaptureOneCatalogWorkflowTests {
         })
         await first.value
         let failure = try #require(workspace.displayedJobStatus)
-        #expect(failure.phase == .needsAttention)
+        #expect(failure.phase == .failed)
         #expect(failure.message?.contains(detail) == true)
 
         let (reopened, reopenedTab) = try await fixture.open()
@@ -338,7 +338,7 @@ struct CaptureOneCatalogWorkflowTests {
 
         let outcome = try #require(workspace.displayedJobStatus)
         #expect(outcome.workflow == .captureOneCatalog)
-        #expect(outcome.phase == .needsAttention)
+        #expect(outcome.phase == .failed)
         #expect(outcome.message == VerificationFailure.message)
         #expect(workspace.captureOneCatalogStatus == nil)
         #expect(workspace.handoffAdmissionCaptureIDs.isEmpty)
@@ -405,7 +405,7 @@ struct CaptureOneCatalogWorkflowTests {
             return folder
         })
         await task.value
-        #expect(workspace.displayedJobStatus?.phase == .needsAttention)
+        #expect(workspace.displayedJobStatus?.phase == .failed)
         #expect(workspace.displayedJobStatus?.message?.contains("Skipped.JPG") == true)
         #expect(workspace.captureOneCatalogReceipts.isEmpty)
     }
@@ -424,13 +424,13 @@ struct CaptureOneCatalogWorkflowTests {
         })
         await task.value
         let pending = try #require(workspace.displayedJobStatus)
-        #expect(pending.phase == .awaitingVerification)
+        #expect(pending.phase == .failed)
         #expect(workspace.handoffAdmissionCaptureIDs.isEmpty)
 
         let (reopened, reopenedTab) = try await fixture.open()
         defer { reopened.close(reopenedTab) }
         #expect(reopened.displayedJobStatus?.id == pending.id)
-        #expect(reopened.displayedJobStatus?.phase == .awaitingVerification)
+        #expect(reopened.displayedJobStatus?.phase == .failed)
         let operations = try #require(reopened.operations)
         let original = try #require(reopenedTab.visible.first?.primary.url)
         do {
@@ -496,7 +496,7 @@ struct CaptureOneCatalogWorkflowTests {
         #expect(workspace.handoffAdmissionCaptureIDs.isEmpty)
         gate.release()
         await task.value
-        #expect(workspace.displayedJobStatus?.phase == .awaitingVerification)
+        #expect(workspace.displayedJobStatus?.phase == .failed)
     }
 
     @Test func duplicateCatalogCreateFailsPreflightWithoutStrandingOriginalsAndAllowsReopenAdd() async throws {
@@ -513,7 +513,7 @@ struct CaptureOneCatalogWorkflowTests {
         let task = try #require(workspace.createCaptureOneCatalog(request))
         await task.value
         let failure = try #require(workspace.displayedJobStatus)
-        #expect(failure.phase == .needsAttention)
+        #expect(failure.phase == .failed)
         #expect(failure.message?.contains("already exists") == true)
         #expect(workspace.captureOneCatalogReceipts.isEmpty)
         #expect(workspace.catalogDelivery.protectedSources == [])
@@ -554,7 +554,7 @@ struct CaptureOneCatalogWorkflowTests {
         let task = try #require(handoff)
         await task.value
         let outcome = try #require(workspace.displayedJobStatus)
-        #expect(outcome.phase == .needsAttention)
+        #expect(outcome.phase == .failed)
         #expect(outcome.message?.contains(detail) == true)
         let receipt = try #require(workspace.captureOneCatalogReceipts[outcome.id])
         #expect(receipt.canRetryImport)
@@ -629,7 +629,7 @@ struct CaptureOneCatalogWorkflowTests {
             #expect(workspace.captureOneCatalogReceipts.isEmpty)
             _ = try await operations.previewRename(groups: [[original]], recipe: RenameRecipe(prefix: "Renamed-"))
         case .creatingCatalog:
-            #expect(workspace.displayedJobStatus?.phase == .awaitingVerification)
+            #expect(workspace.displayedJobStatus?.phase == .failed)
             #expect(workspace.displayedJobStatus?.message?.contains("may have been creating") == true)
             #expect(workspace.displayedJobStatus?.message?.contains("may continue importing") != true)
             #expect(workspace.captureOneCatalogReceipts[active.id]?.phase == .awaitingVerification)
@@ -638,7 +638,7 @@ struct CaptureOneCatalogWorkflowTests {
                 Issue.record("Quit after creation dispatch must keep originals protected.")
             } catch FileOperationError.captureOneReferencedOriginal {}
         case .importSubmitted:
-            #expect(workspace.displayedJobStatus?.phase == .awaitingVerification)
+            #expect(workspace.displayedJobStatus?.phase == .failed)
             #expect(workspace.displayedJobStatus?.message?.contains("may continue importing") == true)
             #expect(workspace.captureOneCatalogReceipts[active.id]?.phase == .awaitingVerification)
             do {

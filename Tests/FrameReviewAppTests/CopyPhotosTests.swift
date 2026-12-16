@@ -66,7 +66,7 @@ struct CopyPhotosTests {
         try await #require(workspace.commitTransfer(draft)).value
         #expect(!FileManager.default.fileExists(atPath: oldPlan.destination.path))
         #expect(draft.copyPreview == nil)
-        #expect(draft.error?.contains("Review the copy plan again") == true)
+        #expect(draft.error == "Metadata changed.")
         #expect(try await workspace.metadata.read(frame.sidecar).metadata.caption == "New caption after review")
 
         try await #require(workspace.previewTransfer(draft)).value
@@ -368,7 +368,7 @@ struct CopyPhotosTests {
         let name = try draft.folderName(for: draft.copyOptions)
         #expect(name.count == 15 && name.hasSuffix("_Photos"))
         let target = fixture.photos.appending(path: name)
-        try await #require(workspace.previewTransfer(draft, copyWhenReady: true)).value
+        try await #require(workspace.submitPhotoTransfer(draft)).value
         await workspace.transferCommitTask?.value
         await workspace.transferTask?.value
 
@@ -384,7 +384,7 @@ struct CopyPhotosTests {
         for (file, bytes) in originals { #expect(try Data(contentsOf: fixture.photos.appending(path: file)) == bytes) }
     }
 
-    @Test func copyStopsOnConflictsAndUsesTheFilteredCaptureForReview() async throws {
+    @Test func oneCollisionFailsTheWholeFilteredCopyWithoutOfferingToSkip() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         try fixture.writeSources(["A.ARW": Data([1]), "B.JPG": Data([2]), "C.JPG": Data([3])])
@@ -397,17 +397,19 @@ struct CopyPhotosTests {
         workspace.beginCopyPhotos()
         let draft = try #require(workspace.copyDraft)
         draft.copyOptions.components = .jpegOnly
-        try await #require(workspace.previewTransfer(draft, copyWhenReady: true)).value
-        let conflict = try #require(draft.copyPreview?.nameConflicts.first)
-        #expect(draft.review?.captures[conflict.group].filename == "B.JPG")
+        var sounds = 0
+        workspace.reviewActivity.failureSound = { sounds += 1 }
+        try await #require(workspace.submitPhotoTransfer(draft)).value
+        #expect(workspace.copyDraft == nil)
         #expect(workspace.transferCommitTask == nil && workspace.transferTask == nil)
         #expect(try fixture.contents(of: target) == ["B.JPG": Data([0])])
-        try await #require(workspace.previewTransfer(draft, copyCollisionOverride: .skip)).value
-        #expect(draft.copyPreview?.skippedGroups == [0])
-        #expect(try fixture.contents(of: target) == ["B.JPG": Data([0])])
-        try await #require(workspace.commitTransfer(draft)).value
-        await workspace.transferTask?.value
-        #expect(try fixture.contents(of: target) == ["B.JPG": Data([0]), "C.JPG": Data([3])])
+        #expect(sounds == 1)
+        #expect(workspace.displayedJobStatus?.phase == .failed)
+        let failedPath = try #require(workspace.displayedJobStatus?.destination)
+        #expect(URL(filePath: failedPath).resolvingSymlinksInPath() == target.appending(path: "B.JPG").resolvingSymlinksInPath())
+        await workspace.jobLog.flush()
+        let log = await workspace.jobLog.snapshot(matching: .init(jobID: draft.id, errorsOnly: true))
+        #expect(log.entries.map(\.step) == ["Failed"])
     }
 
     @Test func destinationTemplatesRestoreAuthorizedParentsAndCanFollowTheCurrentFolder() async throws {
@@ -419,7 +421,7 @@ struct CopyPhotosTests {
         workspace.selectAll()
         workspace.beginCopyPhotos()
         let draft = try #require(workspace.copyDraft)
-        #expect(!draft.optionsExpanded && draft.copyOptions.completion == .open)
+        #expect(draft.copyOptions.completion == .open)
         let parent = fixture.root.appending(path: "Output")
         try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: false)
         _ = workspace.access.authorize(parent)
@@ -546,7 +548,10 @@ struct CopyPhotosTests {
         #expect(draft.copyPreview?.nameConflicts.count == 1)
         #expect(workspace.commitTransfer(draft) == nil)
 
-        try await #require(workspace.previewTransfer(draft, copyCollisionOverride: .unique)).value
+        var unique = options
+        unique.collision = .unique
+        workspace.setCopyPhotoOptions(unique, for: draft)
+        try await #require(workspace.previewTransfer(draft)).value
         let revised = try #require(draft.copyPreview)
         let copy = try #require(revised.items.first?.destination)
         #expect(revised.nameConflicts.isEmpty)
@@ -653,7 +658,7 @@ struct CopyPhotosTests {
         #expect(draft.copyPreview?.destination.path == folder.resolvingSymlinksInPath().appending(path: "Edit").path)
     }
 
-    @Test func repeatingTheWholeCopyAfterRelaunchUsesFilesDespiteTheIncompleteAttempt() async throws {
+    @Test func aFreshCopyAfterRelaunchStartsWithNoFilesFromTheFailedBatch() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let originals = ["First.JPG": try jpeg(.red), "Second.JPG": try jpeg(.green), "Third.JPG": try jpeg(.blue)]
@@ -661,12 +666,11 @@ struct CopyPhotosTests {
         let output = fixture.photos.appending(path: "Edit", directoryHint: .isDirectory)
         let firstOutput = output.appending(path: "First.JPG")
         let stoppedJob: UUID
-        let firstIdentity: NSNumber
 
         do {
             let (workspace, tab) = try await fixture.open { item, checkpoint in
-                if item.source.lastPathComponent == "Second.JPG", case .beforePublish = checkpoint {
-                    throw FileOperationError.journal("Injected interruption before the second photo")
+                if item.source.lastPathComponent == "Second.JPG", case .afterPublish = checkpoint {
+                    throw FileOperationError.journal("Injected failure after publishing the second photo")
                 }
             }
             defer { workspace.close(tab) }
@@ -683,11 +687,12 @@ struct CopyPhotosTests {
             let job = try #require(try await operations.jobs().first)
             stoppedJob = job.id
             #expect(!job.isComplete)
-            #expect(job.completedCount == 1)
-            #expect(try Data(contentsOf: firstOutput) == originals["First.JPG"])
+            #expect(job.wasReversed)
+            #expect(job.completedCount == 0)
+            #expect(!FileManager.default.fileExists(atPath: firstOutput.path))
             #expect(!FileManager.default.fileExists(atPath: output.appending(path: "Second.JPG").path))
             #expect(!FileManager.default.fileExists(atPath: output.appending(path: "Third.JPG").path))
-            firstIdentity = try fileIdentity(firstOutput)
+            #expect(!FileManager.default.fileExists(atPath: output.path))
         }
 
         let (reopened, tab) = try await fixture.open()
@@ -702,8 +707,7 @@ struct CopyPhotosTests {
         try await #require(reopened.previewTransfer(repeatCopy)).value
         let preview = try #require(repeatCopy.copyPreview)
         #expect(preview.nameConflicts.isEmpty)
-        #expect(preview.alreadyPresentFileCount == 1)
-        #expect(preview.items.filter(\.isAlreadyPresent).map(\.destination.lastPathComponent) == ["First.JPG"])
+        #expect(preview.alreadyPresentFileCount == 0)
 
         try await #require(reopened.commitTransfer(repeatCopy)).value
         await reopened.transferTask?.value
@@ -711,11 +715,43 @@ struct CopyPhotosTests {
         let latest = try #require(reopened.currentJob)
         #expect(latest.isComplete)
         #expect(latest.id != stoppedJob)
-        #expect(try fileIdentity(firstOutput) == firstIdentity)
         #expect(try visibleFiles(in: output) == originals)
         for (name, bytes) in originals {
             #expect(try Data(contentsOf: fixture.photos.appending(path: name)) == bytes)
         }
+    }
+
+    @Test func failedCopyKeepsExternalEditsAndAllOriginals() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let originals = ["First.JPG": try jpeg(.red), "Second.JPG": try jpeg(.green)]
+        try fixture.writeSources(originals)
+        let external = Data("later change".utf8)
+        let (workspace, tab) = try await fixture.open { item, checkpoint in
+            guard item.group == 1, case .afterPublish = checkpoint else { return }
+            try external.write(to: item.destination)
+            throw CocoaError(.fileWriteUnknown)
+        }
+        defer { workspace.close(tab) }
+        var sounds = 0
+        workspace.reviewActivity.failureSound = { sounds += 1 }
+        workspace.selectAll()
+        workspace.beginCopyPhotos()
+        let draft = try #require(workspace.copyDraft)
+        try await #require(workspace.submitPhotoTransfer(draft)).value
+        await workspace.transferTask?.value
+        let failed = try #require(workspace.currentJob)
+        let output = fixture.photos.appending(path: "Edit", directoryHint: .isDirectory)
+        #expect(!failed.isComplete)
+        #expect(!failed.canResumeTransfer)
+        #expect(sounds == 1)
+        #expect(try fixture.contents(of: output) == ["Second.JPG": external])
+        for (name, data) in originals {
+            #expect(try Data(contentsOf: fixture.photos.appending(path: name)) == data)
+        }
+        let operations = try #require(workspace.operations)
+        _ = try await operations.recoverPhotoBatches()
+        #expect(try fixture.contents(of: output) == ["Second.JPG": external])
     }
 
     @Test func matchingCopiesWithNoTransferHistoryLeaveAllExistingFilesInPlace() async throws {
@@ -1030,7 +1066,7 @@ struct CopyPhotosTests {
         #expect(try await holding.value.isComplete)
         #expect(workspace.transferCommitTask == nil)
         #expect(workspace.transferTask == nil)
-        #expect(workspace.operationMessage?.contains("Start a new Copy Photos job") == true)
+        #expect(workspace.displayedJobStatus?.phase == .failed)
         #expect(!FileManager.default.fileExists(atPath: published.path))
 
         let (reopened, reopenedTab) = try await fixture.open()

@@ -893,7 +893,7 @@ fileprivate struct XMPPacketReplacement: Sendable {
     let snapshot: XMPSnapshot
 }
 
-fileprivate struct MetadataDirectoryIdentity: Equatable, Sendable {
+fileprivate struct MetadataDirectoryIdentity: Codable, Equatable, Sendable {
     let device: dev_t
     let inode: ino_t
 }
@@ -939,7 +939,109 @@ public struct MetadataFileChange: Sendable {
     }
 }
 
+/// Inverse deltas are saved on the Mac before publication, independently of the photo volume.
+/// Only UUID directories represent open actions. A single directory rename commits the entire action.
+public struct MetadataBatchJournal: Sendable {
+    private struct Receipt: Codable {
+        let url: URL
+        let parent: MetadataDirectoryIdentity
+        let kind: MetadataFileDirectory.Kind
+        let before: XMPVersion
+        let intended: XMPVersion
+        let delta: Data
+    }
+
+    public let id: UUID
+    private let folder: URL
+    private let directory: URL
+
+    public init(root: URL, folder: URL, id: UUID) {
+        self.id = id
+        self.folder = folder.standardizedFileURL
+        directory = Self.jobs(root, folder).appending(path: id.uuidString, directoryHint: .isDirectory)
+    }
+
+    private static func jobs(_ root: URL, _ folder: URL) -> URL {
+        let key = SHA256.hash(data: Data(folder.standardizedFileURL.path.utf8)).map { String(format: "%02x", $0) }.joined()
+        return root.appending(path: key, directoryHint: .isDirectory)
+    }
+
+    fileprivate static func pending(root: URL, folder: URL) throws -> [Self] {
+        let location = jobs(root, folder)
+        guard FileManager.default.fileExists(atPath: location.path) else { return [] }
+        return try FileManager.default.contentsOfDirectory(at: location, includingPropertiesForKeys: nil).compactMap {
+            guard let id = UUID(uuidString: $0.lastPathComponent) else { return nil }
+            return Self(root: root, folder: folder, id: id)
+        }
+    }
+
+    fileprivate func checkpoint(_ url: URL, parent: MetadataDirectoryIdentity, kind: MetadataFileDirectory.Kind,
+                                before: XMPVersion, intended: XMPVersion, delta: MetadataByteChanges?) throws {
+        guard let delta else { throw XMPStoreError.tooLarge }
+        let manager = FileManager.default
+        try manager.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let receipt = try Receipt(url: url, parent: parent, kind: kind, before: before, intended: intended,
+                                  delta: delta.archive())
+        try PropertyListEncoder().encode(receipt).write(to: directory.appending(path: UUID().uuidString), options: .atomic)
+    }
+
+    fileprivate func finish() throws {
+        let manager = FileManager.default
+        guard manager.fileExists(atPath: directory.path) else { return }
+        let closed = directory.appendingPathExtension("closed")
+        try manager.moveItem(at: directory, to: closed)
+        try? manager.removeItem(at: closed)
+    }
+
+    fileprivate func reverse(in store: isolated XMPStore) throws -> [MetadataFileChange] {
+        let manager = FileManager.default
+        guard manager.fileExists(atPath: directory.path) else { return [] }
+        let entries = try manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        var restored: [MetadataFileChange] = []
+        var firstError: Error?
+        for entry in entries where UUID(uuidString: entry.lastPathComponent) != nil {
+            do {
+                let receipt = try PropertyListDecoder().decode(Receipt.self, from: Data(contentsOf: entry))
+                let url = receipt.url
+                guard url.isFileURL, url.standardizedFileURL.pathComponents.starts(with: folder.pathComponents) else {
+                    throw XMPStoreError.invalidLocation
+                }
+                let file = try MetadataFileDirectory(url, kind: receipt.kind)
+                guard try file.identity() == receipt.parent else { throw XMPStoreError.sourceChanged }
+                let current = try file.read(keepingData: false)
+                // A write may have stopped before exchange or already been reversed on an earlier mount.
+                if current.version.digest == receipt.before.digest { continue }
+                guard current.version == receipt.intended else { throw XMPStoreError.sourceChanged }
+                let change = try MetadataFileChange(
+                    url: url, before: .init(data: nil, version: receipt.before, state: nil), after: current,
+                    kind: receipt.kind, identity: receipt.parent, bytes: MetadataByteChanges(archive: receipt.delta)
+                )
+                let result = try store.restoreHistoryChange(change, direction: .undo)
+                guard result.version.digest == receipt.before.digest else { throw XMPStoreError.conflict }
+                let before = try file.checked(result.version, keepingData: false)
+                restored.append(MetadataFileChange(url: url, before: before, after: current, kind: receipt.kind,
+                                                   identity: receipt.parent, bytes: change.bytes))
+            } catch {
+                if firstError == nil { firstError = error }
+            }
+        }
+        if let firstError { throw firstError }
+        try finish()
+        return restored
+    }
+}
+
 public actor XMPStore {
+    public func finishBatch(_ batch: MetadataBatchJournal) throws { try batch.finish() }
+
+    public func reverseBatch(_ batch: MetadataBatchJournal) throws -> [MetadataFileChange] {
+        try batch.reverse(in: self)
+    }
+
+    public func pendingBatches(root: URL, folder: URL) throws -> [MetadataBatchJournal] {
+        try MetadataBatchJournal.pending(root: root, folder: folder)
+    }
+
     private let queue: DispatchSerialQueue
     private let beforePublish: (@Sendable () throws -> Void)?
     private let afterExchange: (@Sendable () -> Void)?
@@ -3183,6 +3285,8 @@ public actor XMPStore {
                 didRestoreDisplacedVersion: { publication = .notPublished }, afterExchange: afterExchange,
                 beforeExchange: { version in
                     intendedVersion = version
+                    try recordingChanges?.batch?.checkpoint(plan.sidecar, parent: plan.folderIdentity, kind: .sidecar,
+                                                             before: current.version, intended: version, delta: history)
                     if let projection = prepared.projection { try beforePublishProjection?(projection, version) }
                 }
             ) { [beforePublish] in
@@ -3899,7 +4003,11 @@ public actor XMPStore {
         let saved = try directory.publish(
             output, replacing: current, keepingData: verifiesOnDisk, willExchange: observeStagedFile, didPublish: didPublish,
             didRestoreDisplacedVersion: didRestoreDisplacedVersion, afterExchange: afterExchange,
-            beforeExchange: beforeExchange, verifyStaged: verifyStaged
+            beforeExchange: { version in
+                try recordingChanges?.batch?.checkpoint(image.url, parent: directory.identity(), kind: kind,
+                                                         before: current.version, intended: version, delta: history)
+                try beforeExchange?(version)
+            }, verifyStaged: verifyStaged
         ) { [beforePublish] in
             try beforePublish?()
             try validateSources()
@@ -5832,7 +5940,7 @@ private struct MetadataFileContents {
 }
 
 private final class MetadataFileDirectory: Sendable {
-    enum Kind: Equatable, Sendable {
+    enum Kind: Codable, Equatable, Sendable {
         case sidecar
         case jpeg
         case dng

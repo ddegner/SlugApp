@@ -31,6 +31,13 @@ struct PrintLayoutView: View {
             footer
         }
         .frame(minWidth: 800, minHeight: 515)
+        .background {
+            Button("Print…") { submit() }
+                .keyboardShortcut(workspace.shortcutLibrary.binding(for: .printPhotos)?.swiftUIShortcut)
+                .disabled(!model.canPrint)
+                .focusable(false).allowsHitTesting(false).accessibilityHidden(true)
+                .frame(width: 0, height: 0).clipped()
+        }
         .background { PrintLayoutRegistration(model: model).accessibilityHidden(true).allowsHitTesting(false) }
         .task(id: model.selection?.id) {
             if let selection = model.selection { await model.prepare(selection) }
@@ -48,27 +55,16 @@ struct PrintLayoutView: View {
                     .accessibilityIdentifier("Print Status")
             }
             HStack(spacing: 9) {
-                if let selection = model.selection {
-                    let count = selection.photos.count
-                    Text(count == 1 ? "1 photo" : "\(count) photos")
-                }
-                if !model.plan.pages.isEmpty {
-                    let count = model.plan.pages.count
-                    Text("· \(count) \(count == 1 ? "page" : "pages")")
-                    if let length = model.plan.rollLength {
-                        Text("· \(model.settings.units.lengthText(length)) of roll")
-                    }
-                }
                 Spacer()
                 if let activity = model.activity {
                     if activity != .panel { ProgressView().controlSize(.small) }
                     Text(activity.message)
                 }
                 Button("Print…") {
-                    Task { await model.printPhotos() }
+                    submit()
                 }
                 .buttonStyle(.borderedProminent)
-                .keyboardShortcut(workspace.shortcutLibrary.binding(for: .printPhotos)?.swiftUIShortcut)
+                .keyboardShortcut(.defaultAction)
                 .disabled(!model.canPrint)
             }
             .foregroundStyle(.secondary)
@@ -76,6 +72,15 @@ struct PrintLayoutView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
+    }
+
+    private func submit() {
+        Task {
+            await model.printPhotos { issue in
+                workspace.showJobOutcome(JobStatus(id: UUID(), workflow: .printPhotos,
+                                                   phase: .failed, message: issue))
+            }
+        }
     }
 
     private var blockingIssue: String? {

@@ -2,7 +2,7 @@ import Foundation
 
 /// Write profiles for native RAW layouts that can keep all existing image and maker-note offsets.
 struct QualifiedRAWXMPLayout {
-    enum Format: String, Sendable {
+    enum Format: String, Codable, Sendable {
         case cr2, orf, pef
 
         var name: String {

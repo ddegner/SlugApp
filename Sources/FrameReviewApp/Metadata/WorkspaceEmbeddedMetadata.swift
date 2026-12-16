@@ -90,7 +90,7 @@ private extension XMPStore {
         pending: @escaping @Sendable ([CaptureMetadataProjection]) -> PendingMetadataEmbedding
     ) throws -> CaptureMetadataSidecarResult {
         try applyCaptureSidecar(plan(self), recordingChanges: recorder) { projections in
-            try journal.save(pending(projections))
+            if recorder?.batch == nil { try journal.save(pending(projections)) }
         }
     }
 }
@@ -325,7 +325,7 @@ extension Workspace {
                                                   expectedImages: images, remaining: projections,
                                                   supersededReceipts: superseded, imageOnly: true,
                                                   editorialDraft: writtenDraftValue.map { .init(source: capture.primary, writtenValue: $0) })
-            try await metadataEmbeddingJournal.checkpoint(record)
+            if recordingChanges?.batch == nil { try await metadataEmbeddingJournal.checkpoint(record) }
             let outcome = await embedAcceptedMetadata(record, for: capture, in: tab, lease: lease,
                                                       jobID: id, workflow: .saveMetadata, recordingChanges: recordingChanges)
             if let problem = outcome.problem {
@@ -389,7 +389,7 @@ extension Workspace {
             let failure = error as? XMPSidecarWriteFailure
             if failure?.publication == .notPublished {
                 try? await journal.retire([id])
-            } else if let intended = failure?.intendedVersion {
+            } else if recordingChanges?.batch == nil, let intended = failure?.intendedVersion {
                 interruptedSidecarWrites[capture.id] = InterruptedSidecarWrite(id: id, folder: folder, capture: capture,
                                                                               intendedVersion: intended, writtenDraftValue: writtenDraftValue)
                 cancelMetadataAutosave(for: capture.id)
@@ -476,7 +476,7 @@ extension Workspace {
                     usedSidecarFallback = true
                 } else {
                     let beforeExchange: (@Sendable (XMPVersion) throws -> Void)?
-                    if imageOnly {
+                    if imageOnly, recordingChanges?.batch == nil {
                         let previousRecord = record
                         let journal = metadataEmbeddingJournal
                         beforeExchange = { version in
@@ -518,18 +518,20 @@ extension Workspace {
                     if failure?.publication == .uncertain { record.uncertain.insert(file.url) }
                     let uncertain = record.uncertain.contains(file.url)
                     let phase = uncertain ? "Verify manually" : "Embedding failed"
-                    let context = imageOnly ? "" : "XMP sidecar saved. "
+                    let context = imageOnly || recordingChanges?.batch != nil ? "" : "XMP sidecar saved. "
                     let detail = "\(context)\(reason.localizedDescription)"
                     let message = "\(file.url.lastPathComponent). \(detail)"
                     record.lastFailure = detail
-                    setMetadataEmbeddingIssue(.init(message: message, publicationUncertain: uncertain),
-                                              for: capture.id, file: file.url)
                     firstProblem = message
-                    logMetadataProjectionIssue(message, file: file.url, jobID: jobID, workflow: workflow, step: phase)
+                    if recordingChanges?.batch == nil {
+                        setMetadataEmbeddingIssue(.init(message: message, publicationUncertain: uncertain),
+                                                  for: capture.id, file: file.url)
+                        logMetadataProjectionIssue(message, file: file.url, jobID: jobID, workflow: workflow, step: phase)
+                    }
                 }
             }
             do {
-                if record.editorialDraft == nil || !record.remaining.isEmpty {
+                if recordingChanges?.batch == nil, record.editorialDraft == nil || !record.remaining.isEmpty {
                     try await metadataEmbeddingJournal.checkpoint(record)
                 }
             } catch {
@@ -541,10 +543,10 @@ extension Workspace {
             }
             if firstProblem != nil { break }
         }
-        if firstProblem != nil {
+        if firstProblem != nil, recordingChanges?.batch == nil {
             interruptedMetadataEmbeddings[record.id] = InterruptedMetadataEmbedding(record: record, canRetry: record.uncertain.isEmpty)
             for target in record.remaining where metadataEmbeddingIssues[capture.id]?[target.image.url] == nil {
-                let context = imageOnly ? "" : "XMP sidecar saved. "
+                let context = imageOnly || recordingChanges?.batch != nil ? "" : "XMP sidecar saved. "
                 let message = "\(target.image.url.lastPathComponent). \(context)Embedding was not attempted."
                 setMetadataEmbeddingIssue(.init(message: message, publicationUncertain: false),
                                           for: capture.id, file: target.image.url)
@@ -577,6 +579,7 @@ extension Workspace {
         let recovery = Task {
             defer { endMetadataRecovery(in: tab.id) }
             do {
+                try await recoverInterruptedTemplates(in: tab, lease: lease)
                 let inspection = try await metadataEmbeddingJournal.inspect(in: lease.url)
                 guard tabs.contains(where: { $0 === tab }), tab.lease === lease, !isQuitting else { return }
                 metadataRecoveryTabs.insert(tab.id)

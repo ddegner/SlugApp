@@ -419,7 +419,7 @@ struct JobLogView: View {
                 }
                 .padding(10)
             }
-        case .application, .batchMetadata, .embedMetadata:
+        case .application, .batchMetadata, .embedMetadata, .printPhotos:
             EmptyView()
         }
     }

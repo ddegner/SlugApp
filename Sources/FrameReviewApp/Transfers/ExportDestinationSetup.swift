@@ -79,8 +79,6 @@ struct ExportDestinationSetup: View {
             .frame(minHeight: formHeight)
             if let error = form.error {
                 Text(verbatim: error).foregroundStyle(.orange).font(.callout)
-            } else if item.nativePlugin != .openInApplication || (item.movesOriginals && folderEnabled), let capture = form.captures.first {
-                ExportNamingSample(naming: form.exportNaming(for: item), capture: capture)
             }
             HStack {
                 Spacer()

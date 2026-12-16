@@ -143,9 +143,6 @@ struct ExportWindowView: View {
                                 Text(verbatim: item.name).lineLimit(1).truncationMode(.middle)
                                     .layoutPriority(1)
                                 Spacer(minLength: 2)
-                                if let detail = item.previewTarget(in: draft) {
-                                    ExportTargetLabel(item: item, draft: draft, fallback: detail, selected: selected)
-                                }
                             }
                             .padding(.horizontal, 10).padding(.vertical, 7)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -178,9 +175,6 @@ struct ExportWindowView: View {
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Export destinations")
-        }
-        if !draft.filenamePattern.isEmpty, let capture = draft.captures.first {
-            ExportNamingSample(naming: draft.exportNaming(), capture: capture, filenameOnly: true)
         }
     }
 
@@ -252,7 +246,11 @@ struct ExportWindowView: View {
                     draft.valuePrompt = prompt
                 } catch is CancellationError {
                     return
-                } catch { draft.error = error.localizedDescription }
+                } catch {
+                    workspace.showJobOutcome(JobStatus(id: UUID(), workflow: .export, phase: .failed,
+                                                       destination: item.name, message: error.localizedDescription))
+                    close()
+                }
             }
         }
     }
@@ -366,7 +364,7 @@ struct JobLogExportDetails: View {
                 Text(verbatim: record.deliveryFolder)
                     .lineLimit(1).truncationMode(.middle).help(record.deliveryFolder)
                     .textSelection(.enabled)
-                Text("\(record.accepted) exported · \(record.failed) failed · \(record.pending) pending")
+                Text("\(record.accepted) of \(record.manifest.captures.count) accepted")
                     .monospacedDigit().foregroundStyle(.secondary)
                 stateNote(record)
                 if let values = record.values, !values.isEmpty {
@@ -409,7 +407,7 @@ struct JobLogExportDetails: View {
 
     @ViewBuilder private func stateNote(_ record: ExportJobRecord) -> some View {
         if record.deliveryUnknown, workflow.activity?.jobID != record.id {
-            Text("Delivery could not be confirmed.").foregroundStyle(.orange)
+            Text("Export failed.").foregroundStyle(.orange)
         } else if JobStatus.exportOutcome(record).phase == .stopped {
             Text(JobStatus.Phase.stopped.title).foregroundStyle(.secondary)
         }
@@ -450,7 +448,7 @@ struct JobLogExportDetails: View {
         switch result?.status {
         case .accepted: "Exported"
         case .failed: "Failed"
-        case .pending, nil: "Pending"
+        case .pending, nil: "No receipt"
         }
     }
 

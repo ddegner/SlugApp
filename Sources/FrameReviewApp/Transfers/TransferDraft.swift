@@ -3,25 +3,58 @@ import FrameReviewCore
 import Observation
 
 struct RenameTemplate: Codable, Equatable {
-    var prefix: String
+    var pattern: String
     var number: String
 
+    init(pattern: String, number: String) {
+        self.pattern = pattern
+        self.number = number
+    }
+
+    init(prefix: String, number: String) {
+        self.init(pattern: prefix + "{sequence}", number: number)
+    }
+
+    private enum LegacyKeys: CodingKey { case prefix }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        if let pattern = try values.decodeIfPresent(String.self, forKey: .pattern) {
+            self.pattern = pattern
+        } else {
+            let legacy = try decoder.container(keyedBy: LegacyKeys.self)
+            pattern = try legacy.decode(String.self, forKey: .prefix) + "{sequence}"
+        }
+        number = try values.decode(String.self, forKey: .number)
+    }
+
+    // Compile once per operation. Values inserted by the user are never parsed as variables.
     func recipe(on date: Date, in timeZone: TimeZone, slug: String) throws -> RenameRecipe {
-        guard let sequence = FilenameSequence(number) else {
+        let naming = TransferNaming(slug: slug)
+        var parts: [RenameRecipe.Part] = []
+        var literal = ""
+        func flush() {
+            if !literal.isEmpty { parts.append(.literal(literal)) }
+            literal = ""
+        }
+        try TransferNaming.parse(pattern, literal: { literal += $0 }) { variable in
+            switch variable {
+            case "sequence": flush(); parts.append(.sequence)
+            case "original": flush(); parts.append(.original)
+            default:
+                guard let value = try naming.namingValue(variable, on: date, target: .folderOrPrefix, timeZone: timeZone)
+                else { throw TransferNamingError.unknownVariable(variable) }
+                literal += value
+            }
+        }
+        flush()
+        guard let sequence = FilenameSequence(parts.contains(.sequence) ? number : "1") else {
             throw TransferNamingError.invalidSequence
         }
-        let expanded = prefix.isEmpty ? "" : try TransferNaming(slug: slug).render(
-            prefix, for: .folderOrPrefix, on: date, timeZone: timeZone
-        )
-        return RenameRecipe(prefix: expanded, start: sequence.start, padding: sequence.digits)
+        let recipe = RenameRecipe(parts: parts, sequence: sequence)
+        _ = try recipe.filename(groupOffset: 0, extension: "", original: "x")
+        return recipe
     }
-}
-
-struct RenameFilenameExample: Identifiable, Equatable {
-    let source: URL
-    let destination: String
-
-    var id: URL { source }
 }
 
 /// Coordinates presentation and cancellable planning. Each workflow owns its
@@ -35,10 +68,9 @@ class TransferDraft: Identifiable {
     var source: FolderLease?
     var primary: FolderLease?
     var backup: FolderLease?
-    // Capture one instant for Copy and Rename so examples and plans agree across midnight.
+    // Keep every file on the same date even when a job crosses midnight.
     let namingDate = Date()
     let namingTimeZone = TimeZone.current
-    var optionsExpanded = false
     var error: String?
     var committing = false
     private var previewRequest: UUID?
@@ -104,7 +136,11 @@ class TransferDraft: Identifiable {
     let renameCaptures: [PhotoCapture]
     var inlineRenameStem: String?
     var renameWindow = ReviewWindow.contactSheet
-    var prefix: String
+    var renamePattern: String
+    var prefix: String {
+        get { renamePattern.hasSuffix("{sequence}") ? String(renamePattern.dropLast("{sequence}".count)) : "" }
+        set { renamePattern = newValue + "{sequence}" }
+    }
     var renameNumber = "0001"
     var renameSlug = ""
     var review: ReviewedRename?
@@ -114,7 +150,7 @@ class TransferDraft: Identifiable {
     override var qualifies: Bool { super.qualifies && !renameCaptures.isEmpty }
 
     init(prefix: String = "", renameCaptures: [PhotoCapture] = []) {
-        self.prefix = prefix
+        self.renamePattern = prefix + "{sequence}"
         self.renameCaptures = renameCaptures
         super.init(purpose: .rename)
     }
@@ -125,9 +161,9 @@ class TransferDraft: Identifiable {
     }
 
     var renameTemplate: RenameTemplate {
-        get { RenameTemplate(prefix: prefix, number: renameNumber) }
+        get { RenameTemplate(pattern: renamePattern, number: renameNumber) }
         set {
-            prefix = newValue.prefix
+            renamePattern = newValue.pattern
             renameNumber = newValue.number
             invalidatePlan()
         }
@@ -142,26 +178,12 @@ class TransferDraft: Identifiable {
         do {
             let recipe = try renameRecipe()
             if let first = renameCaptures.first {
-                _ = try recipe.filename(groupOffset: 0, extension: first.primary.url.pathExtension)
+                _ = try recipe.filename(groupOffset: 0, extension: first.primary.url.pathExtension, original: first.storageStem)
             }
             return nil
         } catch { return error.localizedDescription }
     }
 
-    var renameExamples: [RenameFilenameExample] {
-        guard let recipe = try? renameRecipe() else { return [] }
-        return renameCaptures.prefix(2).enumerated().flatMap { offset, capture in
-            let primary = capture.primary
-            var files = [primary]
-            if primary.kind == .raw, let raster = capture.raster { files.append(raster) }
-            return files.compactMap { file -> RenameFilenameExample? in
-                guard let destination = try? recipe.filename(groupOffset: offset, extension: file.url.pathExtension) else {
-                    return nil
-                }
-                return RenameFilenameExample(source: file.url, destination: destination)
-            }
-        }
-    }
 }
 
 @Observable final class CopyDraft: TransferDraft {

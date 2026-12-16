@@ -8,6 +8,56 @@ import Testing
 
 @MainActor
 struct RenameWorkflowTests {
+    @Test func templateSubmissionUsesOneNumberPerCaptureAndPreservesCompanions() async throws {
+        let fixture = try RenameFixture()
+        defer { fixture.remove() }
+        for name in ["First.NEF", "First.jPeG", "Next.JPG"] { _ = try fixture.photo(name) }
+        let workspace = fixture.workspace
+        let sidecar = fixture.source.appending(path: "First.xmp")
+        let before = try await workspace.metadata.read(sidecar)
+        _ = try await workspace.metadata.apply(XMPPatch(caption: .set("One")), to: sidecar, expected: before.version)
+        let tab = await fixture.open()
+        tab.selection = Set(tab.captures.map(\.id))
+        #expect(workspace.renameSelectionProblem == nil)
+        workspace.beginRename()
+        let draft = try #require(workspace.renameDraft)
+        draft.renamePattern = "{original}_{sequence}_{slug}"
+        draft.renameSlug = "Desk"
+        draft.renameNumber = "07"
+        try await #require(workspace.submitPhotoTransfer(draft)).value
+        await workspace.transferTask?.value
+        #expect(workspace.dialog == nil)
+        #expect(workspace.currentJob?.isComplete == true)
+        for name in ["First_07_Desk.NEF", "First_07_Desk.jPeG", "First_07_Desk.xmp", "Next_08_Desk.JPG"] {
+            #expect(FileManager.default.fileExists(atPath: fixture.source.appending(path: name).path))
+        }
+        #expect(workspace.saved.renamePattern == draft.renamePattern)
+    }
+
+    @Test func batchFailureReversesPublishedRenamesAndSignalsOnce() async throws {
+        let fixture = try RenameFixture(transferFault: { item, checkpoint in
+            if case .afterPublish = checkpoint, item.group == 1 { throw CocoaError(.fileWriteUnknown) }
+        })
+        defer { fixture.remove() }
+        let files = try ["First.JPG", "Next.JPG", "Third.JPG"].map(fixture.photo)
+        let workspace = fixture.workspace
+        let tab = await fixture.open()
+        tab.selection = Set(tab.captures.map(\.id))
+        var sounds = 0
+        workspace.reviewActivity.failureSound = { sounds += 1 }
+        workspace.beginRename()
+        let draft = try #require(workspace.renameDraft)
+        draft.renamePattern = "{sequence}_Desk"
+        try await #require(workspace.submitPhotoTransfer(draft)).value
+        await workspace.transferTask?.value
+        let job = try #require(workspace.currentJob)
+        #expect(!job.isComplete && job.wasReversed && !job.canResumeTransfer)
+        #expect(files.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
+        #expect(job.items.allSatisfy { !FileManager.default.fileExists(atPath: $0.destination.path) })
+        #expect(sounds == 1 && workspace.reviewActivity.issueCount == 1)
+        #expect(try await workspace.operations?.unfinishedJobs(kind: .rename).isEmpty == true)
+    }
+
     @Test(arguments: [ReviewWindow.contactSheet, .preview])
     func toolbarDoubleClickFocusesImmediatelyAndReturnRenamesOnDisk(role: ReviewWindow) async throws {
         let fixture = try RenameFixture()
@@ -131,9 +181,6 @@ struct RenameWorkflowTests {
         #expect(draft.renameCaptures.map(\.filename) == [raw.lastPathComponent, next.lastPathComponent])
         draft.prefix = "Desk_"
         draft.renameNumber = "07"
-        #expect(draft.renameExamples.map(\.source.lastPathComponent) ==
-                [raw.lastPathComponent, raster.lastPathComponent, next.lastPathComponent])
-        #expect(draft.renameExamples.map(\.destination) == ["Desk_07.NEF", "Desk_07.jPeG", "Desk_08.HeIc"])
 
         let sidecar = try fixture.photo("Keep_01.xmp")
         let hiddenCapture = try #require(tab.captures.first { $0.filename == hidden.lastPathComponent })
@@ -150,7 +197,7 @@ struct RenameWorkflowTests {
         ])
     }
 
-    @Test func renameTemplateKeepsItsTokensAndPaddingAndReviewsTheDisplayedExample() async throws {
+    @Test func renameTemplateKeepsItsTokensAndPaddingAndRejectsStaleInput() async throws {
         let fixture = try RenameFixture()
         defer { fixture.remove() }
         let original = try fixture.photo("Frame.JPG")
@@ -159,12 +206,9 @@ struct RenameWorkflowTests {
         let workspace = fixture.workspace
         workspace.beginRename()
         let draft = try #require(workspace.renameDraft)
-        #expect(!draft.optionsExpanded)
         draft.renameTemplate = RenameTemplate(prefix: "{date}_{slug}_", number: "007")
         draft.renameSlug = "Story"
-        let name = try #require(draft.renameExamples.first?.destination)
-        #expect(name.hasSuffix("_Story_007.JPG"))
-        #expect(name == draft.example(for: draft.renameTemplate))
+        #expect(try draft.renameRecipe().filename(groupOffset: 0, extension: "JPG").hasSuffix("_Story_007.JPG"))
         workspace.saveRenameTemplate(draft)
         draft.renameNumber = "0007"
         workspace.saveRenameTemplate(draft)
@@ -174,20 +218,20 @@ struct RenameWorkflowTests {
 
         try await #require(workspace.previewTransfer(draft)).value
         let plan = try #require(draft.plan)
-        #expect(plan.items.first?.destination.lastPathComponent == draft.renameExamples.first?.destination)
+        #expect(plan.items.first?.destination.lastPathComponent.hasSuffix("_Story_0007.JPG") == true)
         #expect(FileManager.default.fileExists(atPath: original.path))
         draft.renameSlug = "Different"
         #expect(workspace.commitTransfer(draft) == nil)
         draft.invalidatePlan()
         for invalid in ["", "0000000000001", "0.2", "1A", "-1", "+1"] {
             draft.renameNumber = invalid
-            #expect(draft.renameExamples.isEmpty && draft.renameIssue != nil)
+            #expect(draft.renameIssue != nil)
             #expect(workspace.previewTransfer(draft) == nil)
         }
         draft.renameNumber = "000"
-        #expect(draft.renameExamples.first?.destination.hasSuffix("_Different_000.JPG") == true)
+        #expect(try draft.renameRecipe().filename(groupOffset: 0, extension: "JPG").hasSuffix("_Different_000.JPG"))
         draft.prefix = "{invalid}_"
-        #expect(draft.renameIssue != nil && draft.renameExamples.isEmpty)
+        #expect(draft.renameIssue != nil)
     }
 
     @Test func inlineRenameKeepsBothImagesAndTheSidecarUnderAnExactStem() async throws {

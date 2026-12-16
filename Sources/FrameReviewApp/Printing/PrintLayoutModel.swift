@@ -216,7 +216,7 @@ final class PrintLayoutModel {
         }
     }
 
-    func printPhotos() async {
+    func printPhotos(onFailure: (String) -> Void) async {
         guard canPrint, let selection, let window, let first = plan.pages.first else { return }
         let approved = plan
         let printRoll = roll
@@ -235,7 +235,13 @@ final class PrintLayoutModel {
         notice = nil
         defer { activity = nil }
         guard await PrintNative.chooseSettings(info, in: window, isRoll: printRoll != nil) else { return }
-        guard validateAcceptedSettings(info, approved: approved) else { return }
+        guard validateAcceptedSettings(info, approved: approved) else {
+            if let notice {
+                self.notice = nil
+                onFailure(notice)
+            }
+            return
+        }
         let deliveryRoll = roll
 
         activity = .rendering
@@ -243,7 +249,7 @@ final class PrintLayoutModel {
             let url = try await PrintPhotoPDF.render(plan: approved, photos: selection.photos, sources: sources, media: media)
             defer { try? FileManager.default.removeItem(at: url) }
             activity = .sending
-            notice = try await PrintNative.deliver(url, plan: approved, info: info, roll: deliveryRoll, window: window)
+            try await PrintNative.deliver(url, plan: approved, info: info, roll: deliveryRoll, window: window)
         } catch let failure as PrintPhotoFailure {
             if case .unavailable(let index, _) = failure, sources.indices.contains(index) {
                 sources[index] = .init(pixels: nil, filename: sources[index].filename)
@@ -252,11 +258,11 @@ final class PrintLayoutModel {
                     page = affected
                 }
             }
-            notice = failure.localizedDescription
+            onFailure(failure.localizedDescription)
         } catch is CancellationError {
             // The layout remains available after cancellation.
         } catch {
-            notice = error.localizedDescription
+            onFailure(error.localizedDescription)
         }
         withExtendedLifetime(selection.lease) {}
     }

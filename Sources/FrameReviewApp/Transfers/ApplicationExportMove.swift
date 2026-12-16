@@ -99,7 +99,7 @@ extension Workspace {
                                   progress: .init(completed: 0, total: plan.items.count),
                                   destination: folder.url.path, titleOverride: "Moving Photos")
         try await operations.persist(plan)
-        let (copy, _) = try await operations.runReportingProgress(jobID: id, stopOnCopyFailure: true) { [weak self] result in
+        let (copy, _) = try await operations.runReportingProgress(jobID: id, reverseOnFailure: true) { [weak self] result in
             Task { @MainActor [weak self] in
                 guard self?.dropJobStatus?.id == id else { return }
                 self?.dropJobStatus?.progress = .init(completed: result.completedCount, total: result.totalCount)

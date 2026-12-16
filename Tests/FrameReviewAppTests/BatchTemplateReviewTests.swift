@@ -645,69 +645,71 @@ struct BatchTemplateReviewTests {
             }
             #expect(try folderBytes(tab) == beforeApply)
             #expect(try await external.read(drifted.sidecar) == latest)
-            #expect(workspace.displayedJobStatus?.phase == .needsAttention)
+            #expect(workspace.displayedJobStatus?.phase == .failed)
             #expect(workspace.displayedJobStatus?.progressLabel == "0 of 5 frames verified")
             #expect(workspace.notice == nil)
             await workspace.jobLog.flush()
             let errors = await workspace.jobLog.snapshot(matching: .init(jobID: execution.jobID, errorsOnly: true, order: .oldestFirst))
-            #expect(errors.entries.map(\.step) == ["Conflict", "Needs attention"])
+            #expect(errors.entries.map(\.step) == ["Failed"])
             #expect(errors.entries.first?.affectedPath == drifted.sidecar.path)
         }
     }
 
-    @Test func retryWritesOnlyTheUnverifiedTailFromTheReviewedScope() async throws {
+    @Test func failedBatchRestoresAllPreviousSidecarsAndDoesNotRetry() async throws {
         try await withFrames(corruptSidecarAt: 1) { workspace, tab, frames in
-            let selected = Array(frames.prefix(5))
-            let failed = selected[1]
-            let outside = frames[5]
-            var template = try appendTemplate()
-            template.editTemplateIPTC(.text("{sequence}"), for: .objectTitle)
             let original = try folderBytes(tab)
+            var sounds = 0
+            workspace.reviewActivity.failureSound = { sounds += 1 }
+            let batch = try await workspace.startBatchTemplate(appendTemplate(), sequenceStart: 37)
+            let result = try await waitForResult(batch, in: workspace)
 
-            let firstApply = try await workspace.startBatchTemplate(template, sequenceStart: 37)
-            let mixed = try await waitForResult(firstApply, in: workspace)
-
-            #expect(mixed.outcomes.map(\.status) == [.saved, .failed, .unwritten, .unwritten, .unwritten])
-            let tail = selected.dropFirst()
-            #expect(mixed.retryableIDs == Set(tail.map(\.id)))
-            #expect(workspace.displayedJobStatus?.progressLabel == "1 of 5 frames verified")
-            for frame in tail {
-                #expect(try Data(contentsOf: frame.sidecar) == original[frame.sidecar.lastPathComponent])
-            }
-            let afterFirstApply = try folderBytes(tab)
-            let repair = selected[0].sidecar
-            let repairedSource = try #require(original[repair.lastPathComponent])
-            try repairedSource.write(to: failed.sidecar, options: .atomic)
-
-            tab.selection = [selected[0].id, outside.id]
-            await #expect(throws: BatchTemplateReviewError.self) {
-                try await workspace.startBatchTemplate(template, retrying: mixed)
-            }
-            tab.selection = Set(selected.map(\.id) + [outside.id])
-            let retry = try await workspace.startBatchTemplate(template, retrying: mixed)
-            let finished = try await waitForResult(retry, in: workspace)
-
-            #expect(retry.total == tail.count)
-            #expect(retry.jobID == firstApply.jobID && finished.jobID == firstApply.jobID)
-            #expect(workspace.displayedJobStatus == nil)
-            #expect(retry.verified == tail.count)
+            #expect(!result.isSuccessful)
+            #expect(result.retryableIDs.isEmpty)
+            #expect(result.outcomes.map(\.status) == [.unwritten, .failed, .unwritten, .unwritten, .unwritten])
+            #expect(try folderBytes(tab) == original)
+            #expect(sounds == 1)
+            #expect(workspace.displayedJobStatus?.phase == .failed)
             await workspace.jobLog.flush()
-            let log = await workspace.jobLog.snapshot(matching: .init(jobID: retry.jobID, order: .oldestFirst))
-            #expect(log.entries.map(\.step) == ["Started", "Writing metadata", "Failed", "Needs attention",
-                                                 "Retry started", "Writing metadata", "Done"])
-            #expect(log.entries.first { $0.step == "Failed" }?.affectedPath == failed.sidecar.path)
-            #expect(finished.outcomes.map(\.id) == selected.map(\.id))
-            #expect(finished.outcomes.map(\.status) == Array(repeating: .saved, count: selected.count))
-            #expect(finished.retryableIDs.isEmpty)
-            let saved = try await workspace.metadata.read(failed.sidecar)
-            #expect(saved.metadata.caption == caption(for: selected[0].primary.url) + suffix)
-            for (index, frame) in selected.enumerated() {
-                let readback = try await workspace.metadata.read(frame.sidecar)
-                #expect(readback.metadata.iptc[.objectTitle] == .text("000\(37 + index)"))
-            }
-            let afterRetry = try folderBytes(tab)
-            let touched = Set(tail.map { $0.sidecar.lastPathComponent })
-            #expect(afterRetry.filter { !touched.contains($0.key) } == afterFirstApply.filter { !touched.contains($0.key) })
+            let errors = await workspace.jobLog.snapshot(matching: .init(jobID: batch.jobID, errorsOnly: true))
+            #expect(errors.entries.map(\.step) == ["Failed"])
+            #expect(errors.entries.first?.affectedPath == frames[1].sidecar.path)
+        }
+    }
+
+    @Test func reopeningAnInterruptedTemplateUndoesOnlyItsOwnWrites() async throws {
+        try await withFrames { workspace, tab, frames in
+            let folder = tab.lease.url
+            let before = try folderBytes(tab)
+            let review = try await workspace.prepareBatchTemplate(appendTemplate())
+            let batch = MetadataBatchJournal(root: workspace.batchUndoRoot, folder: folder, id: UUID())
+            let changes = MetadataChangeRecorder(budget: .init(limit: MetadataChangeRecorder.byteLimit), batch: batch)
+            _ = try await workspace.metadata.applyCaptureSidecar(review.targets[0].write, recordingChanges: changes)
+            #expect(try Data(contentsOf: frames[0].sidecar) != before[frames[0].sidecar.lastPathComponent])
+
+            // A fresh store has no in-memory undo stack and must be able to use the durable receipt.
+            let relaunched = XMPStore()
+            let pending = try await relaunched.pendingBatches(root: workspace.batchUndoRoot, folder: folder)
+            #expect(pending.map(\.id) == [batch.id])
+            let recovered = try await relaunched.reverseBatch(#require(pending.first))
+            #expect(recovered.map(\.url) == [frames[0].sidecar])
+            #expect(try folderBytes(tab) == before)
+            #expect(try await relaunched.pendingBatches(root: workspace.batchUndoRoot, folder: folder).isEmpty)
+        }
+    }
+
+    @Test func interruptedTemplateNeverOverwritesAnExternalEdit() async throws {
+        try await withFrames { workspace, tab, frames in
+            let review = try await workspace.prepareBatchTemplate(appendTemplate())
+            let batch = MetadataBatchJournal(root: workspace.batchUndoRoot, folder: tab.lease.url, id: UUID())
+            let changes = MetadataChangeRecorder(budget: .init(limit: MetadataChangeRecorder.byteLimit), batch: batch)
+            _ = try await workspace.metadata.applyCaptureSidecar(review.targets[0].write, recordingChanges: changes)
+            let other = XMPStore()
+            let sidecar = frames[0].sidecar
+            let snapshot = try await other.read(sidecar)
+            let external = try await other.apply(XMPPatch(caption: .set("Later edit")), to: sidecar, expected: snapshot.version)
+            await #expect(throws: XMPStoreError.sourceChanged) { try await other.reverseBatch(batch) }
+            #expect(try await other.read(sidecar) == external)
+            #expect(try await other.pendingBatches(root: workspace.batchUndoRoot, folder: tab.lease.url).count == 1)
         }
     }
 

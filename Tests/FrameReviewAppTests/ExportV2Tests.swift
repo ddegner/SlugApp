@@ -609,7 +609,7 @@ struct ExportV2Tests {
             #expect(record.finishedLink == nil)
             if ["unverified", "invalid", "missing"].contains(mode) {
                 #expect(record.accepted == 1)
-                #expect(JobStatus.exportOutcome(record).phase == .needsAttention)
+                #expect(JobStatus.exportOutcome(record).phase == .failed)
                 #expect(record.message != nil)
             }
         }
@@ -662,7 +662,7 @@ struct ExportV2Tests {
     }
 
     @Test(arguments: ["success", "pending", "failed", "stop"])
-    func separateJobReceiptsAreIndependent(_ mode: String) async throws {
+    func separateDestinationsStopAtTheFirstUnconfirmedHandoff(_ mode: String) async throws {
         let shoot = try await Shoot()
         defer { shoot.remove() }
         let workspace = shoot.workspace
@@ -704,7 +704,7 @@ struct ExportV2Tests {
         }
         try await wait(workspace)
         let records = try await workspace.exports.store.recent()
-        #expect(records.count == (mode == "pending" || mode == "stop" ? 1 : 2))
+        #expect(records.count == (mode == "pending" || mode == "stop" || mode == "failed" ? 1 : 2))
         #expect(Set(records.compactMap(\.batchID)).count == 1)
         #expect(records.filter { $0.failed == 1 }.count == (mode == "failed" ? 1 : 0))
         for record in records {

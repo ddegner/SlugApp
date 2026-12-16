@@ -863,7 +863,7 @@ struct ExportWorkflowTests {
         #expect(try sources.map { try Data(contentsOf: $0.url) } == original)
     }
 
-    @Test func missingReceiptEndsWithUnconfirmedDeliveryAndNoRelaunchOrReplay() async throws {
+    @Test func missingReceiptFailsOnceWithNoRelaunchOrReplay() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let (workspace, tab, _) = try await openBatch(in: fixture)
@@ -875,19 +875,23 @@ struct ExportWorkflowTests {
         draft.select(draft.plugins.first?.id)
         draft.destinationText = "/chosen/output"
 
+        var sounds = 0
+        workspace.reviewActivity.failureSound = { sounds += 1 }
         workspace.startExport(draft, runPlugin: { _, _, _, verifyStage in try verifyStage() })
         try await waitForExport(workspace)
         let record = try #require(workspace.exports.records.first)
         #expect(record.runnerReturned)
         #expect(record.accepted == 0)
+        #expect(sounds == 1)
+        #expect(workspace.reviewActivity.issueCount == 1)
         #expect(workspace.displayedJobStatus?.id == record.id)
-        #expect(workspace.displayedJobStatus?.phase == .needsAttention)
-        #expect(workspace.displayedJobStatus?.message?.hasPrefix("Delivery unknown.") == true)
+        #expect(workspace.displayedJobStatus?.phase == .failed)
+        #expect(workspace.displayedJobStatus?.message?.hasPrefix("The exporter did not confirm the complete job.") == true)
         await workspace.jobLog.flush()
 
         let relaunched = testWorkspace(supportDirectory: fixture.root.appending(path: "Support", directoryHint: .isDirectory))
         let before = await relaunched.jobLog.snapshot(matching: .init(jobID: record.id))
-        #expect(Set(before.entries.map(\.step)) == ["Start", "Needs attention"])
+        #expect(Set(before.entries.map(\.step)) == ["Start", "Failed"])
         #expect(before.entries.allSatisfy { $0.workflow == .export })
 
         let manifest = record.manifest

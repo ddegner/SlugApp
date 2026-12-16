@@ -6,48 +6,32 @@ struct RenameOptionsView: View {
     let templates: TransferTemplateChoices<RenameTemplate>
 
     var body: some View {
-        let examples = draft.renameExamples
-        let name = draft.renameCaptures.first?.filename ?? ""
-        let count = draft.renameCaptures.count
         VStack(alignment: .leading, spacing: 11) {
-            TransferTemplatePicker(
-                action: "rename", symbol: "pencil.line", detail: "\(count) selected · \(name)",
-                result: examples.first?.destination ?? "", expanded: $draft.optionsExpanded,
-                templates: templates, title: { draft.example(for: $0) ?? $0.prefix + $0.number }
-            ) { template in
-                draft.renameTemplate = template
-            }
-            .contextMenu {
-                if workspace.saved.renameTemplates?.contains(draft.renameTemplate) == true {
-                    Button("Delete Template", role: .destructive) {
-                        workspace.saved.renameTemplates?.removeAll { $0 == draft.renameTemplate }
-                        workspace.saveWorkspace()
+            TransferNameField(title: "Filename", pattern: $draft.renamePattern, templates: templates,
+                              templateName: { $0.pattern }, choose: { draft.renameTemplate = $0 }, filename: true)
+                .contextMenu {
+                    if workspace.saved.renameTemplates?.contains(draft.renameTemplate) == true {
+                        Button("Delete Template", role: .destructive) {
+                            workspace.saved.renameTemplates?.removeAll { $0 == draft.renameTemplate }
+                            workspace.saveWorkspace()
+                        }
                     }
                 }
-            }
-            if draft.optionsExpanded {
-                HStack(spacing: 9) {
-                    TransferNameField(title: "Prefix", pattern: $draft.prefix, choices: templates.values.map(\.prefix).filter { !$0.isEmpty })
-                    TextField("Start", text: $draft.renameNumber)
-                        .textFieldStyle(.plain)
-                        .monospacedDigit()
-                        .frame(width: 76, height: 34)
-                        .padding(.horizontal, 10)
-                        .transferField()
-                        .help("Enter the first number with any leading zeros, such as 001.")
-                }
-                if draft.prefix.contains("{slug}") {
+            HStack(spacing: 12) {
+                if draft.renamePattern.contains("{slug}") {
                     LabeledContent("Slug") {
                         TextField("Slug", text: $draft.renameSlug).labelsHidden().autocorrectionDisabled()
                     }
                 }
-                ForEach(examples.dropFirst()) { example in
-                    let names = example.source.lastPathComponent + " → " + example.destination
-                    Text(verbatim: names)
-                        .font(.caption.monospaced()).foregroundStyle(.secondary)
-                        .lineLimit(1).truncationMode(.middle).help(names)
+                if draft.renamePattern.contains("{sequence}") {
+                    LabeledContent("Sequence") {
+                        TextField("Sequence", text: $draft.renameNumber)
+                            .labelsHidden().monospacedDigit().frame(width: 86)
+                    }
+                    .fixedSize()
                 }
             }
+            .textFieldStyle(.roundedBorder)
         }
         .onChange(of: draft.renameTemplate) { draft.error = nil }
         .onChange(of: draft.renameSlug) { draft.error = nil }
