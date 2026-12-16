@@ -3,6 +3,84 @@ import XCTest
 
 @MainActor
 final class SurveyUITests: XCTestCase {
+    func testSharedSelectionWithBothWindowsOpen() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        try await fixture.start(openPreview: false)
+        let app = fixture.app
+        let grid = app.scrollViews["contact-sheet-scroll"]
+        let table = app.windows["Light Table"]
+        func tile(_ i: Int) -> XCUIElement {
+            grid.descendants(matching: .any).matching(
+                NSPredicate(format: "label BEGINSWITH %@", ReviewUIFixture.filename(i))).firstMatch
+        }
+        func photo(_ i: Int) -> XCUIElement {
+            table.descendants(matching: .any).matching(
+                NSPredicate(format: "label == %@", ReviewUIFixture.filename(i))).firstMatch
+        }
+        func sheetShows(_ i: Int, _ state: String) -> Bool {
+            let cell = tile(i)
+            return cell.exists && (cell.value as? String)?.hasPrefix(state) == true
+        }
+        func record(_ element: XCUIElement, _ name: String) {
+            let attachment = XCTAttachment(screenshot: element.screenshot())
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+
+        app.typeKey(.rightArrow, modifierFlags: .shift)
+        app.typeKey(.rightArrow, modifierFlags: .shift)
+        app.typeKey("t", modifierFlags: [])
+        try await fixture.wait { sheetShows(1, "Selected, Tagged") && sheetShows(3, "Selected, Tagged") }
+        app.typeKey("n", modifierFlags: [])
+        try await fixture.wait { table.exists && grid.exists && photo(2).exists && photo(2).isSelected }
+        XCUIElement.perform(withKeyModifiers: .command) { photo(2).click() }
+        try await fixture.wait {
+            sheetShows(2, "Unselected, Tagged") && !photo(2).isSelected && photo(1).isSelected && photo(3).isSelected
+        }
+        record(table, "Light Table after deselecting the middle photo")
+
+        app.typeKey("1", modifierFlags: [.option, .command])
+        try await fixture.wait { tile(3).isHittable }
+        record(grid, "Contact Sheet with the same two photos selected")
+        XCUIElement.perform(withKeyModifiers: .command) { tile(3).click() }
+        try await fixture.wait { !photo(3).isSelected && photo(1).isSelected && sheetShows(3, "Unselected, Tagged") }
+        XCUIElement.perform(withKeyModifiers: .command) { tile(2).click() }
+        try await fixture.wait { photo(2).isSelected }
+        app.typeKey("f", modifierFlags: .command)
+        let find = app.searchFields["filenameFilter"]
+        try await fixture.wait { find.exists }
+        find.typeText(ReviewUIFixture.filename(1))
+        try await fixture.wait { !tile(2).exists && !photo(2).isSelected && photo(1).isSelected }
+        app.typeKey(.escape, modifierFlags: [])
+        try await fixture.wait { sheetShows(2, "Unselected, Tagged") && sheetShows(1, "Selected, Tagged") }
+
+        XCUIElement.perform(withKeyModifiers: .command) { tile(4).click() }
+        try await fixture.wait { sheetShows(4, "Selected, Untagged") }
+        app.typeKey("n", modifierFlags: [])
+        try await fixture.wait { photo(1).isHittable && photo(1).isSelected }
+        app.typeKey("5", modifierFlags: [])
+        try await fixture.wait { sheetShows(1, "Selected, Tagged, 5 stars") }
+        XCTAssertTrue(sheetShows(4, "Selected, Untagged, Unrated"))
+        let sidecar = fixture.root.appending(path: ReviewUIFixture.filename(1)).deletingPathExtension()
+            .appendingPathExtension("xmp")
+        let saved = try XMLDocument(contentsOf: sidecar)
+        let rating = try saved.nodes(forXPath: "//*[local-name()='Rating'] | //@*[local-name()='Rating']")
+        XCTAssertEqual(rating.first?.stringValue, "5")
+        let edits = try FileManager.default.contentsOfDirectory(atPath: fixture.root.path).filter { $0.hasSuffix(".xmp") }
+        XCTAssertEqual(edits, [sidecar.lastPathComponent])
+        photo(1).click()
+        try await fixture.wait { sheetShows(4, "Unselected, Untagged") && sheetShows(1, "Selected, Tagged") }
+        app.typeKey("/", modifierFlags: [])
+        try await fixture.wait { !photo(1).exists && photo(2).exists }
+        record(table, "Light Table after removing the last selected photo")
+        XCTAssertFalse(photo(2).isSelected)
+        XCTAssertFalse(photo(3).isSelected)
+        XCTAssertTrue(sheetShows(1, "Unselected, Untagged"), String(describing: tile(1).value))
+        XCTAssertTrue(sheetShows(4, "Unselected, Untagged"), String(describing: tile(4).value))
+    }
+
     func testCompareTaggedPhotosInspectAndUndoUntagAll() async throws {
         let fixture = try ReviewUIFixture(portraitFirst: true)
         defer { fixture.stop() }

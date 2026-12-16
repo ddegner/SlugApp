@@ -8,7 +8,7 @@ import os
 
 @MainActor
 struct ReviewTabTests {
-    @Test func explicitPreviewNavigationFollowsOneVisiblePickAndRetainsHiddenPicks() async throws {
+    @Test func previewNavigationDoesNotBringBackFilteredPicks() async throws {
         try await withFolder { root in
             let captures = try await scan(root)
             try #require(captures.count == 3)
@@ -26,13 +26,13 @@ struct ReviewTabTests {
             tab.advance(by: 1, surfaceMode: .preview)
             #expect(tab.focus == last.id)
             #expect(tab.visibleSelectionIDs == [last.id])
-            #expect(tab.selection == [last.id, hidden.id])
+            #expect(tab.selection == [last.id])
 
             tab.scope = .all
             tab.updateVisible(marks: marks, ratings: [:])
             tab.advance(by: -2, surfaceMode: .preview)
             #expect(tab.focus == first.id)
-            #expect(tab.selection == [last.id, hidden.id])
+            #expect(tab.selection == [first.id])
         }
     }
 
@@ -118,13 +118,14 @@ struct ReviewTabTests {
             tab.updateVisible(marks: [captures[1].id: LocalMark(picked: true)], ratings: [:])
             #expect(changes.withLock { $0 } == 2)
             #expect(workspace.selectionMetadataScope == nil)
-            #expect(tab.selection.count == 2)
+            #expect(tab.selection == [captures[1].id])
 
             observeScope()
             tab.scope = .all
             tab.updateVisible(marks: [:], ratings: [:])
-            #expect(changes.withLock { $0 } == 3)
-            #expect(workspace.selectionMetadataScope?.captureIDs == tab.selection)
+            #expect(changes.withLock { $0 } == 2)
+            #expect(workspace.selectionMetadataScope == nil)
+            #expect(tab.selection == [captures[1].id])
         }
     }
 
@@ -293,7 +294,7 @@ struct ReviewTabTests {
             tab.updateVisible(marks: marks, ratings: ratings, knownLabelIDs: knownLabelIDs)
             expectVisible(tab, [first, middle])
             #expect(tab.focus == first.id)
-            #expect(tab.selection == [last.id])
+            #expect(tab.selection.isEmpty)
 
             tab.enabledColors = ReviewTab.allColors
             tab.sort = .rating
@@ -410,7 +411,7 @@ struct ReviewTabTests {
         }
     }
 
-    @Test func liveFindFiltersMatchesAndKeepsTheSelectionOnClear() async throws {
+    @Test func liveFindDropsHiddenSelectionsEvenAfterClearing() async throws {
         try await withFolder { root in
             for name in [
                 "Café Waterfront 0056.ARW", "Café Waterfront 0056.JPG", "DSC_0007.JPG",
@@ -435,14 +436,14 @@ struct ReviewTabTests {
             let expected = captures.filter { matches.contains($0.filename) }
             try #require(expected.count == 4)
             expectVisible(tab, expected)
-            #expect(tab.selection == [unrelated.id])
+            #expect(tab.selection.isEmpty)
             #expect(workspace.currentSelection.isEmpty)
             #expect(tab.focused == expected.first)
             #expect(tab.filenameFindStatus == "4 photos · 1 not found · 1 ambiguous")
 
             workspace.setFilenameQuery("074", in: tab)
             expectVisible(tab, [])
-            #expect(tab.selection == [unrelated.id])
+            #expect(tab.selection.isEmpty)
             #expect(workspace.currentSelection.isEmpty)
             #expect(tab.filenameFindStatus == "0 photos found")
 
@@ -454,16 +455,16 @@ struct ReviewTabTests {
             tab.showsFilenameFind = false
             workspace.setFilenameQuery("", in: tab)
             expectVisible(tab, captures)
-            #expect(workspace.currentSelection == [unrelated])
+            #expect(workspace.currentSelection.isEmpty)
 
             workspace.setPickedForSelection(true)
             await workspace.writeTask?.value
             await workspace.focusedMetadataTask?.value
-            #expect(Set(workspace.marksStore.localSnapshot.filter { $0.value.picked }.keys) == [unrelated.id])
+            #expect(!workspace.marksStore.localSnapshot.values.contains { $0.picked })
         }
     }
 
-    @Test func liveFindCanBroadenWithinTheStartingSelectedScope() async throws {
+    @Test func selectedScopeShrinksWithLiveFindAndCanBeCleared() async throws {
         try await withFolder { root in
             let captures = try await scan(root)
             let firstResult = captures.first { $0.filename == "Frame_2.JPG" }
@@ -484,26 +485,22 @@ struct ReviewTabTests {
 
             workspace.setFilenameQuery("002,", in: tab)
             expectVisible(tab, [first])
-            #expect(tab.selection == [first.id, second.id])
+            #expect(tab.selection == [first.id])
+            workspace.setFilenameQuery("", in: tab)
+            expectVisible(tab, [first])
+            #expect(tab.selection == [first.id])
 
             workspace.setFilenameQuery("074", in: tab)
             expectVisible(tab, [])
-            #expect(tab.selection == [first.id, second.id])
+            #expect(tab.selection.isEmpty)
             workspace.closeFilenameFind(in: tab)
-            expectVisible(tab, [first, second])
-            #expect(tab.selection == [first.id, second.id])
-            #expect(tab.contactSheetReveal?.captureID == tab.focused?.id)
-
-            tab.showsFilenameFind = true
-            workspace.setFilenameQuery("010, 020", in: tab)
-            expectVisible(tab, [second])
-            #expect(workspace.currentSelection == [second])
-            #expect(tab.filenameFindStatus == "1 photo · 1 filtered out")
-
-            workspace.setFilenameQuery("", in: tab)
-            expectVisible(tab, [first, second])
+            expectVisible(tab, [])
             #expect(tab.scope == .selected)
-            #expect(tab.selection == [first.id, second.id])
+            #expect(tab.selection.isEmpty)
+
+            workspace.clearReviewFilters(in: tab)
+            expectVisible(tab, captures)
+            #expect(tab.selection.isEmpty)
             await workspace.focusedMetadataTask?.value
         }
     }
@@ -581,7 +578,7 @@ struct ReviewTabTests {
         }
     }
 
-    @Test func findsImageFilenamesAndPreservesHiddenSelection() async throws {
+    @Test func filenameFilterDropsHiddenSelectionAndRetainsThePinnedPhoto() async throws {
         try await withFolder { root in
             for name in ["Café Take.ARW", "Café Take.JpG", "Café Take.xmp"] {
                 try Data([0]).write(to: root.appendingPathComponent(name))
@@ -601,7 +598,7 @@ struct ReviewTabTests {
             tab.filenameQuery = "  CAFE\u{301} TAKE.JPG  "
             tab.updateVisible(marks: marks, ratings: ratings)
             expectVisible(tab, [pair])
-            #expect(tab.selection == [selected.id])
+            #expect(tab.selection.isEmpty)
             #expect(tab.focus == pair.id)
             #expect(tab.pinned == selected)
 
@@ -614,8 +611,8 @@ struct ReviewTabTests {
             tab.filenameQuery = "  "
             tab.updateVisible(marks: marks, ratings: ratings)
             expectVisible(tab, captures)
-            #expect(tab.focus == selected.id)
-            #expect(tab.selection == [selected.id])
+            #expect(tab.focus == captures.first?.id)
+            #expect(tab.selection.isEmpty)
 
             tab.scope = .picks
             tab.enabledColors = [.red]
@@ -623,7 +620,7 @@ struct ReviewTabTests {
             tab.filenameQuery = "jpg"
             tab.updateVisible(marks: marks, ratings: ratings, knownLabelIDs: [pair.id, selected.id])
             expectVisible(tab, [pair])
-            #expect(tab.selection == [selected.id])
+            #expect(tab.selection.isEmpty)
         }
     }
 
@@ -647,7 +644,7 @@ struct ReviewTabTests {
             let match = try #require(refreshed.first { $0.id == pair.id })
             expectVisible(tab, [match])
             #expect(match.raster?.url == renamed)
-            #expect(tab.selection == [pair.id])
+            #expect(tab.selection.isEmpty)
             #expect(tab.focused == match)
 
             let otherTab = ReviewTab(lease: FolderLease(root))
@@ -787,7 +784,7 @@ struct ReviewTabTests {
             expectVisible(tab, [remaining])
             #expect(tab.layoutGeneration == generation + 1)
             #expect(tab.focused == remaining)
-            #expect(tab.selection == [first.id, second.id])
+            #expect(tab.selection.isEmpty)
             #expect(workspace.currentSelection.isEmpty)
             #expect(!workspace.canSetPickedForSelection(false))
         }

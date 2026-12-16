@@ -29,6 +29,16 @@ final class ReviewMarksStore {
     private var errorRevision: UInt64 = 0
     private var pendingRevision: UInt64 = 0
 
+    // The Contact Sheet reads individual entries as tiles appear. Observing these
+    // counters avoids copying all three dictionaries on every selection change.
+    struct TileRevision: Equatable {
+        let marks, ratings, labels: UInt64
+    }
+
+    var tileRevision: TileRevision {
+        TileRevision(marks: localRevision, ratings: ratingRevision, labels: labelRevision)
+    }
+
     func hasTags(in photos: [PhotoCapture]) -> Bool {
         _ = localRevision
         return photos.contains { entries[$0.id]?.localMark?.picked == true }

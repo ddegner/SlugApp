@@ -57,10 +57,10 @@ extension Workspace {
         saved.externalEditorPreferences?.files(for: target, customPath: saved.externalEditorPath) ?? .primaryOriginal
     }
 
-    var canOpenInEditor: Bool {
-        if externalEditorTarget == .captureOne { return canBeginCaptureOneCatalog }
+    func canOpenInEditor(in mode: ReviewMode) -> Bool {
+        if externalEditorTarget == .captureOne { return canBeginCaptureOneCatalog(in: mode) }
         guard !hasReviewModal, !isQuitting, captureOneCatalogStatus == nil else { return false }
-        return !currentSelection.isEmpty
+        return activeTab?.hasSelection(in: mode) == true
     }
     var canChooseExternalEditor: Bool { folderPicker == nil && !hasReviewModal && !isQuitting }
 
@@ -82,8 +82,8 @@ extension Workspace {
         return url.map(ExternalEditorSelection.init)
     }
 
-    func openInEditor() {
-        openInEditor(launch: launchExternalEditor)
+    func openInEditor(in mode: ReviewMode) {
+        openInEditor(in: mode, launch: launchExternalEditor)
     }
 
     func launchExternalEditor(_ sources: [URL], _ application: URL, _ lease: FolderLease) {
@@ -118,15 +118,16 @@ extension Workspace {
         }
     }
 
-    func openInEditor(launch: @escaping @MainActor ([URL], URL, FolderLease) -> Void) {
-        guard canOpenInEditor, let lease = activeTab?.lease else { return }
+    func openInEditor(in mode: ReviewMode? = nil, launch: @escaping @MainActor ([URL], URL, FolderLease) -> Void) {
+        let mode = mode ?? activeReviewMode
+        guard canOpenInEditor(in: mode), let lease = activeTab?.lease else { return }
         let target = externalEditorTarget
         if target == .captureOne {
-            beginCaptureOneCatalog()
+            beginCaptureOneCatalog(in: mode)
             return
         }
 
-        let selected = currentSelection
+        let selected = selection(in: mode)
         let open: @MainActor (URL) -> Void = { [weak self] application in
             guard let self, !self.isQuitting else { return }
             let files = self.externalEditorFiles(for: target)

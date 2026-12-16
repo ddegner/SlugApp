@@ -6,7 +6,6 @@ struct PrintSelection: Sendable {
     let id = UUID()
     let lease: FolderLease
     let photos: [PrintPhoto]
-    let hiddenCount: Int
 
     @MainActor
     init(tab: ReviewTab, captures: [PhotoCapture], prefersPairedJPEG: Bool) {
@@ -14,7 +13,6 @@ struct PrintSelection: Sendable {
         photos = captures.map {
             PrintPhoto(file: prefersPairedJPEG ? $0.raster ?? $0.primary : $0.primary, filename: $0.filename)
         }
-        hiddenCount = tab.mode == .survey ? max(0, captures.count - tab.visibleSelectionIDs.count) : 0
     }
 }
 
@@ -327,18 +325,16 @@ final class PrintLayoutModel {
 }
 
 extension Workspace {
-    var canBeginPrintLayout: Bool {
+    func canBeginPrintLayout(in mode: ReviewMode) -> Bool {
         guard let tab = activeTab, tab.canReviewPhotos, printLayout.activity == nil, presentPrintLayout != nil else {
             return false
         }
-        _ = tab.layoutGeneration
-        let positions = tab.mode == .survey ? tab.survey.folderPosition : tab.position
-        return tab.selection.contains { positions[$0] != nil }
+        return tab.hasSelection(in: mode)
     }
 
-    func beginPrintLayout() {
-        guard canBeginPrintLayout, let tab = activeTab else { return }
-        let selection = tab.reviewSelection
+    func beginPrintLayout(in mode: ReviewMode) {
+        guard canBeginPrintLayout(in: mode), let tab = activeTab else { return }
+        let selection = tab.selectedCaptures(in: mode)
         guard !selection.isEmpty else { return }
         printLayout.begin(PrintSelection(tab: tab, captures: selection, prefersPairedJPEG: preferences.preferPairedJPEG))
         presentPrintLayout?()

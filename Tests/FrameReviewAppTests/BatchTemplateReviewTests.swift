@@ -560,7 +560,6 @@ struct BatchTemplateReviewTests {
             tab.selection = [frames[0].id, frames[1].id]
             let displayed = try #require(BatchTemplateSelection(tab: tab))
             #expect(displayed.scope.captureIDs == [frames[0].id])
-            #expect(displayed.hiddenCount == 1)
             let original = try folderBytes(tab)
 
             let template = CaptionTemplate(caption: "Selected frame")

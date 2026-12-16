@@ -79,6 +79,7 @@ struct PhotoContextActions {
     let captures: [PhotoCapture]
     private let frozen: FrozenMenuTarget
     private let tagPhotos: Bool
+    private let mode: ReviewMode
 
     init(workspace: Workspace, tab: ReviewTab, capture: PhotoCapture, window: ReviewWindow = .preview) {
         self.workspace = workspace
@@ -86,8 +87,9 @@ struct PhotoContextActions {
         self.capture = capture
         self.window = window
         frozen = FrozenMenuTarget(workspace: workspace, tab: tab, capture: capture)
+        mode = window == .preview ? tab.previewMode : .grid
         let positions = window == .preview ? tab.previewPosition : tab.position
-        captures = positions[capture.id] == nil ? [capture] : workspace.capturesForDragging(capture)
+        captures = positions[capture.id] == nil ? [capture] : workspace.capturesForDragging(capture, in: mode)
         tagPhotos = captures.contains { workspace.marksStore.entry(for: $0.id).localMark?.picked != true }
     }
 
@@ -160,7 +162,6 @@ struct PhotoContextActions {
         case .trash: workspace.requestPhotoTrash(captures, in: tab, window: window)
         default:
             withSelection {
-                let mode: ReviewMode = window == .contactSheet ? .grid : tab.mode
                 switch action {
                 case .preview:
                     if mode == .survey { workspace.inspectSurvey() } else { workspace.openPreview() }
@@ -172,7 +173,7 @@ struct PhotoContextActions {
                 case .pasteMetadata: pasteMetadata()
                 case .batchTemplate:
                     if tab.canWrite { workspace.presentBatchTemplateWindow?() }
-                case .editor: workspace.openInEditor()
+                case .editor: workspace.openInEditor(in: mode)
                 case .rename: workspace.beginRename(in: window)
                 case .survey, .copyMetadata, .reveal, .systemPreview, .trash, .resetSurveyRows: break
                 }
@@ -181,19 +182,19 @@ struct PhotoContextActions {
     }
 
     private var surveyAction: ReviewCommandAction {
-        workspace.reviewCommandAction(.survey, surfaceMode: window == .contactSheet ? .grid : tab.previewMode)
+        workspace.reviewCommandAction(.survey, surfaceMode: mode)
     }
 
     private var targetsAreCurrent: Bool {
         guard !workspace.hasReviewModal, !workspace.isQuitting, workspace.activeTab === tab,
               tab.lease === frozen.lease, tab.canReviewPhotos, !captures.isEmpty else { return false }
+        guard window != .preview || tab.previewMode == mode else { return false }
+        let positions = mode == .survey ? tab.survey.position : tab.position
         let visibleTargets = captures.allSatisfy {
-            tab.byID[$0.id] == $0 && (tab.position[$0.id] != nil
-                || tab.mode == .survey && (tab.survey.position[$0.id] != nil || tab.selection.contains($0.id))
-                || window == .preview && tab.mode == .compare && tab.reference == $0.id)
+            tab.byID[$0.id] == $0 && (positions[$0.id] != nil || mode == .compare && tab.reference == $0.id)
         }
         let ids = Set(captures.map(\.id))
-        guard visibleTargets, captures.count == 1 || tab.reviewSelectionIDs == ids else {
+        guard visibleTargets, captures.count == 1 || tab.selectedIDs(in: mode) == ids else {
             workspace.notice = "The photos changed. Open their menu and try again."
             return false
         }
@@ -206,11 +207,11 @@ struct PhotoContextActions {
         let opensPin = window == .preview && tab.mode == .compare && tab.reference == capture.id
         let complete: @MainActor () -> Void = {
             guard self.targetsAreCurrent, self.frozen.isStillFocused(self.capture, in: self.window),
-                  self.tab.reviewSelectionIDs == Set(self.captures.map(\.id)) else { return }
+                  self.tab.selectedIDs(in: self.mode) == Set(self.captures.map(\.id)) else { return }
             if opensPin { self.workspace.setPreviewLayout(.single) }
             perform()
         }
-        if tab.reviewSelectionIDs == Set(captures.map(\.id)) {
+        if tab.selectedIDs(in: mode) == Set(captures.map(\.id)) {
             tab.cancelPendingReviewPosition()
             if inSurvey { tab.survey.focus = capture.id }
             if tab.position[capture.id] != nil { tab.focus = capture.id }
@@ -226,7 +227,7 @@ struct PhotoContextActions {
         Task { @MainActor in
             if captures.count == 1 { await workspace.focusedMetadataTask?.value }
             guard targetsAreCurrent, frozen.isStillFocused(capture, in: window),
-                  tab.reviewSelectionIDs == Set(captures.map(\.id)) else { return }
+                  tab.selectedIDs(in: mode) == Set(captures.map(\.id)) else { return }
             if workspace.canPasteEditorialMetadata {
                 workspace.pasteEditorialMetadata()
             } else {

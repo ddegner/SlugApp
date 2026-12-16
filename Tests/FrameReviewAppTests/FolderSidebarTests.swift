@@ -309,7 +309,7 @@ struct FolderSidebarTests {
         #expect(FolderSidebarView.moveTarget(from: IndexSet(), to: 0, in: initial) == nil)
     }
 
-    @Test func clearingFiltersKeepsSortSelectionAndPinnedFrame() async throws {
+    @Test func clearingFiltersKeepsSortRemainingSelectionAndPinnedFrame() async throws {
         let fixture = try FolderFixture()
         defer { fixture.remove() }
         let workspace = fixture.workspace
@@ -344,7 +344,7 @@ struct FolderSidebarTests {
         #expect(!tab.showsFilenameFind)
         #expect(tab.layoutGeneration == generation + 1)
         #expect(tab.visible.map(\.id) == [second.id, first.id])
-        #expect(tab.selection == [first.id, second.id])
+        #expect(tab.selection == [first.id])
         #expect(tab.focused?.id == first.id)
         #expect(tab.pinned?.id == second.id)
     }

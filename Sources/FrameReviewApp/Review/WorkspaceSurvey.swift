@@ -2,11 +2,15 @@ import AppKit
 import FrameReviewCore
 
 extension Workspace {
-    /// Window focus controls navigation and inspection, independently of the shared edit targets.
+    func reviewMode(for window: ReviewWindow) -> ReviewMode {
+        window == .contactSheet ? .grid : activeTab?.previewMode ?? .preview
+    }
+
+    /// The key review window determines which part of the shared selection is actionable.
     var activeReviewMode: ReviewMode {
         guard let tab = activeTab else { return .grid }
         if let key = windowRouter.keyWindow, let role = windowRouter.role(of: key) {
-            return role == .preview ? tab.previewMode : .grid
+            return reviewMode(for: role)
         }
         return tab.mode == .survey && surveyHasFocus ? .survey : .grid
     }
@@ -50,7 +54,6 @@ extension Workspace {
             lastPresentedPreviewTarget = nil
             tab.mode = .survey
             refreshSurvey(in: tab)
-            if tab.selection.isEmpty, let id = tab.survey.focus { tab.chooseSurvey(id) }
         }
         let primary = contactSheetWindow?.screen ?? NSScreen.main
         let other = onSecondDisplay ? PreviewWindowFramePlacement.surveyFrame(

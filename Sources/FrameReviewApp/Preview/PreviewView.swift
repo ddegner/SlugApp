@@ -700,7 +700,7 @@ private struct PreviewMarkOverlay: View {
 
     private var canMark: Bool {
         !workspace.hasReviewModal && !workspace.isQuitting && workspace.activeTab === tab
-            && tab.previewFocused?.id == capture.id
+            && tab.previewFocused?.id == capture.id && tab.hasSelection(in: mode)
     }
 
     private func tagAndColor(canLabel: Bool) -> some View {

@@ -131,7 +131,8 @@ extension Workspace {
 
     func beginRename(in window: ReviewWindow? = nil) {
         guard !hasReviewModal, let tab = activeTab else { return }
-        let selection = tab.reviewSelection
+        let mode = window.map(reviewMode(for:)) ?? activeReviewMode
+        let selection = tab.selectedCaptures(in: mode)
         guard renameProblem(for: selection, in: tab) == nil else { return }
         let draft = RenameDraft(prefix: saved.renamePrefix, renameCaptures: selection)
         draft.source = tab.lease

@@ -88,15 +88,20 @@ final class CaptureOneCatalogRequest {
 }
 
 extension Workspace {
-    var canBeginCaptureOneCatalog: Bool {
+    var canBeginCaptureOneCatalog: Bool { canBeginCaptureOneCatalog(in: activeReviewMode) }
+
+    func canBeginCaptureOneCatalog(in mode: ReviewMode) -> Bool {
         !isQuitting && !hasReviewModal && !transferReconnectIsKey && transferCommitTask == nil
-            && activeTab?.canWrite == true && canHandoff
+            && activeTab?.canWrite == true && canHandoff(in: mode)
     }
 
-    func beginCaptureOneCatalog() {
-        guard canBeginCaptureOneCatalog, let tab = activeTab else { return }
+    func beginCaptureOneCatalog() { beginCaptureOneCatalog(in: activeReviewMode) }
+
+    func beginCaptureOneCatalog(in mode: ReviewMode) {
+        guard canBeginCaptureOneCatalog(in: mode), let tab = activeTab else { return }
         do {
-            try presentCaptureOneCatalog(tab: tab, window: keyReviewWindow, captures: currentSelection,
+            try presentCaptureOneCatalog(tab: tab, window: mode == .grid ? .contactSheet : .preview,
+                                         captures: tab.selectedCaptures(in: mode),
                                          files: externalEditorFiles(for: .captureOne))
         } catch { notice = error.localizedDescription }
     }

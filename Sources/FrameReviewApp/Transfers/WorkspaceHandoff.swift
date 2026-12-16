@@ -9,22 +9,22 @@ struct HandoffAdmissionError: LocalizedError {
 extension Workspace {
     var handoffAdmissionCaptureIDs: Set<String> { transferWorkflow.admittedCaptureIDs }
 
-    var canHandoff: Bool {
+    var canHandoff: Bool { canHandoff(in: activeReviewMode) }
+
+    func canHandoff(in mode: ReviewMode) -> Bool {
         guard canOpenHandoff else { return false }
-        let selection = currentSelection
+        let selection = selection(in: mode)
         return !selection.isEmpty && selection.allSatisfy { deliveryHandoffBlock(for: $0) == nil }
     }
 
-    var deliverySelection: [PhotoCapture]? {
+    func deliverySelection(in mode: ReviewMode) -> [PhotoCapture]? {
         guard canOpenHandoff else { return nil }
-        let selection = currentSelection
+        let selection = selection(in: mode)
         guard !selection.isEmpty, selection.allSatisfy({
             !$0.hasAmbiguousCompanions && transferBlock(for: $0) == nil
         }) else { return nil }
         return selection
     }
-
-    var canBeginDelivery: Bool { deliverySelection != nil }
 
     private var canOpenHandoff: Bool {
         dialog == nil && activeTab?.isLoading == false && !runningTransfer && !exports.isWorking
@@ -99,9 +99,11 @@ extension Workspace {
 
     var canRename: Bool { renameSelectionProblem == nil }
 
-    var renameSelectionProblem: String? {
+    var renameSelectionProblem: String? { renameSelectionProblem(in: activeReviewMode) }
+
+    func renameSelectionProblem(in mode: ReviewMode) -> String? {
         guard let tab = activeTab else { return "Select photos to rename." }
-        return renameProblem(for: currentSelection, in: tab)
+        return renameProblem(for: tab.selectedCaptures(in: mode), in: tab)
     }
 
     func renameProblem(for captures: [PhotoCapture], in tab: ReviewTab) -> String? {

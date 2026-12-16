@@ -40,9 +40,7 @@ struct ReviewGrid: NSViewControllerRepresentable {
     let selected: Set<String>
     let focus: String?
     let revealRequest: ContactSheetRevealRequest?
-    let marks: [String: LocalMark]
-    let ratings: [String: Int]
-    let labels: [String: String]
+    let marks: ReviewMarksStore.TileRevision
     let thumbnailSize: Double
     let preferPairedJPEG: Bool
     var ingestPresentation: IngestGridPresentation? = nil
@@ -143,6 +141,8 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     var lease: FolderLease
 
     private let sheet = GridSurface()
+    private let mounts = ContactSheetMounts()
+    private var gridIDs: [String] = []
     private let photoFocusOwner = UUID()
     private let scroll = GridScrollView()
     private let layout: OriginalAspectLayout
@@ -154,6 +154,8 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     private var lastScrollSample: (y: CGFloat, time: TimeInterval)?
     private var lastSweepTime: TimeInterval?
     private var visibleThumbnailRendition: ThumbnailRendition?
+    private var visibleMarks: ReviewMarksStore.TileRevision?
+    private var visibleCaptureGeneration: Int?
     private var viewportRatingBatch: Task<Void, Never>?
     private var layoutGeneration = -1
     private var ingestPresentation: IngestGridPresentation?
@@ -229,6 +231,8 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         sheet.isSelectable = true
         sheet.allowsMultipleSelection = true
         sheet.backgroundColors = [.clear]
+        sheet.backgroundViewScrollsWithContent = true
+        sheet.backgroundView = mounts
         sheet.delegate = self
 
         sheet.collectionViewLayout = layout
@@ -274,7 +278,8 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         super.viewDidLayout()
         layout.updateViewportSize(scroll.contentView.bounds.size)
 
-            refreshContactSheetRenditionIfNeeded()
+        refreshContactSheetRenditionIfNeeded()
+        refreshMounts()
         revealPendingFocus()
     }
 
@@ -363,6 +368,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
                    revealRequest: tab.contactSheetReveal, ingestPresentation: tab.ingestGridPresentation)
             scheduleViewportRatings()
         } else {
+            visibleThumbnailRendition = nil
             scroll.closeFolderShelf()
             sheet.cancelArrangementPointer()
             pendingSelectionZoom = nil
@@ -476,12 +482,14 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
                     Dictionary(uniqueKeysWithValues: tab.plannedIngestSlots.map { ($0.id, $0) })
             }
             let ids = gridItemIDs()
-            var snapshot = data.snapshot()
-            let previous = snapshot.itemIdentifiers
-            if previous != ids {
+            if gridIDs != ids {
+                let previous = gridIDs
+                gridIDs = ids
                 let snapshotID = UUID()
                 pendingLayoutSnapshot = snapshotID
+                var snapshot: NSDiffableDataSourceSnapshot<Int, String>
                 if let removed = Self.singleDeletion(from: previous, to: ids) {
+                    snapshot = data.snapshot()
                     snapshot.deleteItems([removed])
                 } else {
                     snapshot = NSDiffableDataSourceSnapshot<Int, String>()
@@ -495,6 +503,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
                     restoreContactSheetViewport()
                     restoreSelectionAfterZoom()
                     revealPendingFocus()
+                    refreshMounts(force: true)
                     scheduleViewportPrefetch()
                 }
                 #if FRAME_REVIEW_PROFILE_PREVIEW
@@ -507,7 +516,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         #if FRAME_REVIEW_PROFILE_PREVIEW
         let visibleStarted = DispatchTime.now().uptimeNanoseconds
         #endif
-        let visibleCount = configureVisibleTiles()
+        let visibleCount = configureVisibleTiles(itemsChanged: changedItems)
         #if FRAME_REVIEW_PROFILE_PREVIEW
         ReviewLatencyProfile.record(
             "\(profileSurface)_visible", index: profileIndex,
@@ -1003,10 +1012,12 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         configureAccessibilitySelection(item, id: id)
         let previewImage = thumbnailZoomPreview?.anchor?.id == id ? thumbnailZoomPreview?.thumbnail : nil
         let entry = workspace.marksStore.entry(for: id)
+        let selected = tab.selection.contains(id)
+        let focused = tab.focus == id
         item.show(
             capture: capture, request: request, mark: entry.localMark ?? LocalMark(),
-            rating: entry.rating, selected: tab.selection.contains(id),
-            focused: tab.focus == id, workspace: workspace, lease: lease,
+            rating: entry.rating, selected: selected, focused: focused, workspace: workspace, lease: lease,
+            outlinesImage: selected && focused && hasOtherSelectedPhoto(than: id),
             retainedThumbnail: previewImage?.request == request ? previewImage?.image : nil,
             deferThumbnailUpgrade: { [weak self] in
                 guard let time = self?.lastSweepTime else { return false }
@@ -1018,14 +1029,37 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         #endif
     }
 
+    private func hasOtherSelectedPhoto(than id: String) -> Bool {
+        tab.selection.count > 1 && tab.selection.contains { $0 != id && tab.position[$0] != nil }
+    }
+
+    private func refreshMounts(force: Bool = false) {
+        guard allowsThumbnailWork, thumbnailZoomPreview == nil else { return }
+        mounts.update(grid: layout.thumbnailGrid, viewport: scroll.documentVisibleRect, ids: gridIDs,
+                      selection: tab.selection, force: force)
+    }
+
     @discardableResult
-    private func configureVisibleTiles() -> Int {
+    private func configureVisibleTiles(itemsChanged: Bool = false) -> Int {
         guard allowsThumbnailWork, thumbnailZoomPreview == nil else { return 0 }
         let rendition = thumbnailRendition()
+        let marks = workspace.marksStore.tileRevision
+        let selectionOnly = !itemsChanged && visibleThumbnailRendition == rendition &&
+            visibleMarks == marks && visibleCaptureGeneration == tab.captureGeneration
+        visibleMarks = marks
+        visibleCaptureGeneration = tab.captureGeneration
         visibleThumbnailRendition = rendition
         reconcileImagePrefetch(for: rendition)
+        refreshMounts(force: true)
+        let selected = tab.selection
+        let focus = tab.focus
         let visibleItems = sheet.visibleItems()
         for case let item as PhotoTile in visibleItems {
+            if selectionOnly, let id = item.captureID,
+               item.matchesSelection(selected: selected.contains(id), focused: focus == id,
+                                     outlinesImage: focus == id && selected.contains(id) && hasOtherSelectedPhoto(than: id)) {
+                continue
+            }
             if let id = item.captureID, tab.position[id] != nil, let capture = tab.byID[id] {
                 configure(item, with: capture, rendition: rendition)
             } else if let index = sheet.indexPath(for: item), let id = data.itemIdentifier(for: index) {
@@ -1243,6 +1277,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
             restoreViewportAfterReflow(from: previous, to: viewport, previousThumbnailSize: previousThumbnailSize)
         }
         guard thumbnailZoomPreview == nil else { return }
+        refreshMounts()
         if contactSheetViewportIsReady, pendingLayoutSnapshot == nil {
             let viewport = scroll.documentVisibleRect
             let y = max(0, viewport.minY)

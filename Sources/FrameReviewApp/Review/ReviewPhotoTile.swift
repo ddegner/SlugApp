@@ -4,33 +4,11 @@ import FrameReviewCore
 final class AccessiblePhotoTile: NSView {
     var onSelect: (() -> Void)?
     var onAppearanceChange: (() -> Void)?
+    let pixelsView = NSView()
 
-    func setSelectionShadowVisible(_ visible: Bool) {
-        guard let layer, (layer.shadowOpacity > 0) != visible else { return }
-        // The image layer keeps its corner clip while this layer casts into the gutter.
-        layer.masksToBounds = !visible
-        if visible {
-            layer.shadowColor = NSColor.black.cgColor
-            layer.shadowOpacity = 0.76
-            layer.shadowOffset = CGSize(width: 0, height: -4)
-            layer.shadowRadius = 4.5
-            updateSelectionShadowPath()
-        } else {
-            layer.shadowOpacity = 0
-            layer.shadowPath = nil
-        }
-    }
-
-    override func setFrameSize(_ newSize: NSSize) {
-        let changed = frame.size != newSize
-        super.setFrameSize(newSize)
-        if changed { updateSelectionShadowPath() }
-    }
-
-    private func updateSelectionShadowPath() {
-        guard let layer, layer.shadowOpacity > 0 else { return }
-        layer.shadowPath = CGPath(roundedRect: bounds, cornerWidth: layer.cornerRadius,
-                                  cornerHeight: layer.cornerRadius, transform: nil)
+    override func layout() {
+        super.layout()
+        pixelsView.frame = PhotoTileGeometry(bounds).imageArea
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -61,14 +39,12 @@ final class PhotoTile: NSCollectionViewItem {
         let rating: Int?
         let selected: Bool
         let focused: Bool
-        let appearance: NSAppearance.Name
-        let accent: CGColor?
+        let outlinesImage: Bool
     }
 
     private let surface = AccessiblePhotoTile(frame: NSRect(x: 0, y: 0, width: 174, height: 181))
-    private let pixelsView = NSView()
+    private var pixelsView: NSView { surface.pixelsView }
     private let overlay = PhotoTileOverlay()
-    private static let imageBackground = NSColor.black.withAlphaComponent(0.22).cgColor
     private var lastPresentation: Presentation?
     private var zoomHighlightDismissal: Task<Void, Never>?
     private(set) var request: ReviewImageRequest?
@@ -135,23 +111,22 @@ final class PhotoTile: NSCollectionViewItem {
     override func loadView() {
         surface.identifier = NSUserInterfaceItemIdentifier("FrameReviewPhotoTile")
         for element in [surface, pixelsView] { element.wantsLayer = true }
-        surface.layer?.cornerRadius = 4
-        surface.layer?.masksToBounds = true
-        pixelsView.layer?.cornerRadius = 4
         pixelsView.layer?.contentsGravity = .resizeAspect
-        pixelsView.layer?.backgroundColor = Self.imageBackground
         surface.setAccessibilityElement(true)
         surface.setAccessibilityRole(.button)
+        pixelsView.frame = PhotoTileGeometry(surface.bounds).imageArea
+        overlay.frame = surface.bounds
+        overlay.autoresizingMask = [.width, .height]
         for element in [pixelsView, overlay] {
-            element.frame = surface.bounds
-            element.autoresizingMask = [.width, .height]
             element.setAccessibilityElement(false)
             surface.addSubview(element)
         }
         overlay.layerContentsRedrawPolicy = .duringViewResize
+        overlay.usesDarkTheme = ReviewTheme.isDark(surface.effectiveAppearance)
         surface.onAppearanceChange = { [weak self] in
-            self?.updateTileAppearance()
-            self?.overlay.needsDisplay = true
+            guard let self else { return }
+            overlay.usesDarkTheme = ReviewTheme.isDark(surface.effectiveAppearance)
+            updateThumbnailPresentation()
         }
         view = surface
     }
@@ -166,12 +141,18 @@ final class PhotoTile: NSCollectionViewItem {
         surface.toolTip = filename
         surface.setAccessibilityRole(.staticText)
         surface.setAccessibilityLabel(filename)
-        updateTileAppearance()
+        updateThumbnailPresentation()
+    }
+
+    func matchesSelection(selected: Bool, focused: Bool, outlinesImage: Bool) -> Bool {
+        guard let lastPresentation, imageState != .needsLoad || load != nil else { return false }
+        return lastPresentation.selected == selected && lastPresentation.focused == focused &&
+            lastPresentation.outlinesImage == outlinesImage
     }
 
     func show(
         capture: PhotoCapture, request: ReviewImageRequest?, mark: LocalMark, rating: Int?, selected: Bool, focused: Bool,
-        workspace: Workspace, lease: FolderLease, retainedThumbnail: CGImage? = nil,
+        workspace: Workspace, lease: FolderLease, outlinesImage: Bool = false, retainedThumbnail: CGImage? = nil,
         deferThumbnailUpgrade: @escaping () -> Bool = { false }
     ) {
         _ = view
@@ -181,7 +162,8 @@ final class PhotoTile: NSCollectionViewItem {
         }
         captureID = capture.id
         let label = workspace.marksStore.entry(for: capture.id).portableLabel ?? (mark.label == .none ? "" : mark.label.title)
-        updatePresentation(for: capture, mark: mark, label: label, rating: rating, selected: selected, focused: focused)
+        updatePresentation(for: capture, mark: mark, label: label, rating: rating, selected: selected,
+                           focused: focused, outlinesImage: outlinesImage)
         guard let request else { return }
         let renewedAccess = imageLease !== lease
         imageLease = lease
@@ -258,50 +240,32 @@ final class PhotoTile: NSCollectionViewItem {
     }
 
     private func updatePresentation(
-        for capture: PhotoCapture, mark: LocalMark, label: String, rating: Int?, selected: Bool, focused: Bool
+        for capture: PhotoCapture, mark: LocalMark, label: String, rating: Int?, selected: Bool, focused: Bool,
+        outlinesImage: Bool
     ) {
         let primary = capture.primary
-        let accent = selected || focused ? NSColor.controlAccentColor.cgColor : nil
         let presentation = Presentation(
             primaryURL: primary.url, pairedRasterURL: primary.kind == .raw ? capture.raster?.url : nil,
             picked: mark.picked, label: label, rating: rating, selected: selected, focused: focused,
-            appearance: surface.effectiveAppearance.name, accent: accent
+            outlinesImage: outlinesImage
         )
         guard presentation != lastPresentation else { return }
+        let samePhoto = lastPresentation?.primaryURL == primary.url &&
+            lastPresentation?.pairedRasterURL == presentation.pairedRasterURL
         lastPresentation = presentation
 
+        let filename = capture.filename
+        let format = capture.formatLabel
         overlay.metadata = PhotoTileOverlay.Metadata(
-            filename: capture.filename, rating: rating ?? 0, tagged: mark.picked,
+            filename: filename, rating: rating ?? 0, tagged: mark.picked,
             label: LocalLabel.swatchColor(for: label), focused: focused, selected: selected
         )
         let description = PhotoAccessibilityDescription(
-            filename: capture.filename, format: capture.formatLabel, selected: selected,
+            filename: filename, format: format, selected: selected,
             tagged: mark.picked, rating: rating, label: label)
         surface.toolTip = description.summary
-        surface.setAccessibilityLabel([capture.filename, capture.formatLabel].joined(separator: ", "))
+        if !samePhoto { surface.setAccessibilityLabel([filename, format].joined(separator: ", ")) }
         surface.setAccessibilityValue(description.value)
-        updateTileAppearance()
-    }
-
-    private func updateTileAppearance() {
-        let selected = lastPresentation?.selected == true
-        let focused = lastPresentation?.focused == true
-        let usesDarkTheme = ReviewTheme.isDark(surface.effectiveAppearance)
-        overlay.usesDarkTheme = usesDarkTheme
-        surface.effectiveAppearance.performAsCurrentDrawingAppearance {
-            if usesDarkTheme {
-                surface.layer?.backgroundColor = selected ? ReviewTheme.selectedTile.cgColor : nil
-                surface.layer?.borderColor = nil
-                surface.layer?.borderWidth = 0
-            } else {
-                surface.layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
-                surface.layer?.borderColor = selected ? NSColor.controlAccentColor.cgColor : nil
-                surface.layer?.borderWidth = selected ? (focused ? 2 : 1.5) : 0
-            }
-        }
-        let showsShadow = usesDarkTheme && selected
-        pixelsView.layer?.masksToBounds = showsShadow
-        surface.setSelectionShadowVisible(showsShadow)
         updateThumbnailPresentation()
     }
 
@@ -311,7 +275,12 @@ final class PhotoTile: NSCollectionViewItem {
         let placeholder = waitingForIngest || (showsThumbnailPlaceholder && lastPresentation != nil && layer.contents == nil)
         let unavailable = placeholder && imageState == .failed
         overlay.thumbnailUnavailable = unavailable
-        var background = overlay.usesDarkTheme ? nil : Self.imageBackground
+        if lastPresentation?.outlinesImage == true, let image = thumbnailImage {
+            overlay.outlinedImageSize = CGSize(width: image.width, height: image.height)
+        } else {
+            overlay.outlinedImageSize = nil
+        }
+        var background: CGColor?
         if placeholder {
             surface.effectiveAppearance.performAsCurrentDrawingAppearance {
                 background = NSColor.labelColor.withAlphaComponent(0.075).cgColor
@@ -347,7 +316,7 @@ final class PhotoTile: NSCollectionViewItem {
     override func prepareForReuse() {
         super.prepareForReuse()
         clearPresentation()
-        updateTileAppearance()
+        updateThumbnailPresentation()
     }
 
     private func clearPresentation() {

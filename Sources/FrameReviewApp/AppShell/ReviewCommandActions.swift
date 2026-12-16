@@ -253,10 +253,7 @@ extension Workspace {
         var canReview: Bool { tab?.canReviewPhotos == true }
         var capture: PhotoCapture? { tab?.focused(in: surfaceMode) }
         var canMark: Bool {
-            if tab?.mode == .survey {
-                return canReview && tab?.reviewSelection.isEmpty == false && (surfaceMode == .grid || capture != nil)
-            }
-            return canReview && capture != nil
+            canReview && tab?.hasSelection(in: surfaceMode) == true && (surfaceMode == .grid || capture != nil)
         }
         if let filter = command.filter {
             return action(canReview) { self.applyReviewFilter(filter) }
@@ -301,11 +298,16 @@ extension Workspace {
             return action { self.setFolderIncludesSubfolders(!self.folderIncludesSubfolders(at: url), at: url) }
         case .favoriteFolder: return action(tab != nil) { self.toggleFavorite() }
         case .ingest: return action(canBeginIngest) { self.beginIngest() }
-        case .rename: return action(canRename) { self.beginRename(in: window) }
-        case .copyPhotos: return action(canBeginCopyPhotos) { self.beginCopyPhotos() }
-        case .exportPhotos: return action(canBeginExport) { self.beginExport() }
-        case .printPhotos: return action(canBeginPrintLayout) { self.beginPrintLayout() }
-        case .openInEditor: return action(canOpenInEditor) { self.openInEditor() }
+        case .rename:
+            return action(renameSelectionProblem(in: surfaceMode) == nil) { self.beginRename(in: window) }
+        case .copyPhotos:
+            return action(canBeginCopyPhotos(in: surfaceMode)) { self.beginCopyPhotos(in: surfaceMode) }
+        case .exportPhotos:
+            return action(canBeginExport(in: surfaceMode)) { self.beginExport(in: surfaceMode) }
+        case .printPhotos:
+            return action(canBeginPrintLayout(in: surfaceMode)) { self.beginPrintLayout(in: surfaceMode) }
+        case .openInEditor:
+            return action(canOpenInEditor(in: surfaceMode)) { self.openInEditor(in: surfaceMode) }
         case .revealInFinder:
             guard let capture, canReview else { return .unavailable }
             return action { NSWorkspace.shared.activateFileViewerSelecting([capture.primary.url]) }
@@ -323,7 +325,8 @@ extension Workspace {
         case .untagAll:
             return action(canUntagAll) { self.untagAll() }
         case .removeFromSurvey:
-            guard let tab, tab.mode == .survey, let capture, tab.survey.position[capture.id] != nil else { return .unavailable }
+            guard let tab, tab.mode == .survey, let capture, tab.selection.contains(capture.id),
+                  tab.survey.position[capture.id] != nil else { return .unavailable }
             return markAction(canReview && tagSaveIssue == nil, in: surfaceMode, for: capture) {
                 self.removeSurveyPhoto(capture)
             }
@@ -370,7 +373,7 @@ extension Workspace {
                 self.setReviewTag(tagged, surfaceMode: surfaceMode)
             }
         case .focusCaption:
-            guard canReview, capture != nil || currentSelection.count > 1,
+            guard canReview, capture != nil || (tab?.selectedCaptures(in: surfaceMode).count ?? 0) > 1,
                   let revealDetails = windowCommands(for: window)?.revealDetails
             else { return .unavailable }
             return action {

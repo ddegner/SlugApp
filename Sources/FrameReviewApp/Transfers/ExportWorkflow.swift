@@ -512,22 +512,25 @@ final class ExportWorkflow {
 }
 
 extension Workspace {
-    var canBeginExport: Bool {
+    var canBeginExport: Bool { canBeginExport(in: activeReviewMode) }
+
+    func canBeginExport(in mode: ReviewMode) -> Bool {
         !isQuitting && !hasReviewModal && captureOneCatalogStatus == nil
-            && (exports.draft != nil || exports.isWorking || canBeginDelivery)
+            && (exports.draft != nil || exports.isWorking || deliverySelection(in: mode) != nil)
     }
 
-    func beginExport() {
-        guard canBeginExport else { return }
+    func beginExport(in mode: ReviewMode? = nil) {
+        let mode = mode ?? activeReviewMode
+        guard canBeginExport(in: mode) else { return }
         if let activity = exports.activity {
             if case .preparing = activity { presentExportWindow?() }
             else { openJobLog(jobID: activity.jobID) }
             return
         }
         if exports.draft == nil, let tab = activeTab {
-            let draft = ExportDraft(source: tab.lease, captures: currentSelection,
+            let draft = ExportDraft(source: tab.lease, captures: tab.selectedCaptures(in: mode),
                                     embedSavedXMP: preferences.metadataWriteMode.embedsJPEG)
-            draft.reviewWindow = keyReviewWindow
+            draft.reviewWindow = mode == .grid ? .contactSheet : .preview
             draft.destinations = .load(from: saved)
             exports.draft = draft
         }

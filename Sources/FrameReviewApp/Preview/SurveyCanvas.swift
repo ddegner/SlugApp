@@ -202,10 +202,12 @@ private struct SurveyPhoto: View {
         }
         .clipped()
         .overlay {
-            if (selected || active) && !isLifted {
-                Rectangle().strokeBorder(active && isKey ? .white : selected ? Color(nsColor: ReviewTheme.brackets)
-                    : .white.opacity(0.45), lineWidth: selected ? 2 : 1)
-                    .padding(-3)
+            if selected && !isLifted {
+                Rectangle().strokeBorder(Color.accentColor.opacity(0.32), lineWidth: 3).padding(-4)
+                Rectangle().strokeBorder(active && isKey ? .white : Color(nsColor: ReviewTheme.brackets),
+                                         lineWidth: 1.5).padding(-3)
+            } else if active && !isLifted {
+                Rectangle().strokeBorder(.white.opacity(isKey ? 0.45 : 0.25), lineWidth: 1).padding(-3)
             }
         }
         .accessibilityElement(children: .ignore)
@@ -332,7 +334,7 @@ struct SurveyPointerSurface: NSViewRepresentable {
                 let image = thumbnail(press.photo, in: input)
                 finishDrag()
                 fileDrag.begin(from: self, event: event, grabbed: press.photo,
-                               captures: input.workspace.capturesForDragging(press.photo),
+                               captures: input.workspace.capturesForDragging(press.photo, in: .survey),
                                lease: input.tab.lease, image: image)
                 return
             }

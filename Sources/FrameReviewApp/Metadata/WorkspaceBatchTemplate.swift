@@ -149,14 +149,12 @@ struct BatchTemplateReviewError: LocalizedError {
 struct BatchTemplateSelection: Equatable {
     let scope: SelectionMetadataScope
     let folder: URL
-    let hiddenCount: Int
 
-    @MainActor init?(tab: ReviewTab?) {
+    @MainActor init?(tab: ReviewTab?, mode: ReviewMode = .grid) {
         guard let tab, tab.canReviewPhotos else { return nil }
-        let visible = tab.reviewSelectionIDs
+        let visible = tab.selectedIDs(in: mode)
         scope = SelectionMetadataScope(tabID: tab.id, leaseID: ObjectIdentifier(tab.lease), captureIDs: visible)
         folder = tab.lease.url
-        hiddenCount = tab.selection.count - visible.count
     }
 }
 
@@ -167,7 +165,7 @@ extension Workspace {
     ) async throws -> BatchTemplateExecution {
         func checkWindowSelection() throws {
             guard let selection else { return }
-            guard !hasReviewModal, selection.scope == BatchTemplateSelection(tab: activeTab)?.scope else {
+            guard !hasReviewModal, selection.scope == BatchTemplateSelection(tab: activeTab, mode: activeReviewMode)?.scope else {
                 throw BatchTemplateReviewError("Check the visible selection and apply the template again.")
             }
         }
@@ -518,7 +516,7 @@ extension Workspace {
     private func batchScopeIssue(
         _ tab: ReviewTab, lease: FolderLease, selection: [String], captures: [PhotoCapture]
     ) -> BatchTemplateReviewError? {
-        guard activeTab === tab, tab.lease === lease, tab.canReviewPhotos, tab.reviewSelectionIDs == Set(selection) else {
+        guard activeTab === tab, tab.lease === lease, tab.canReviewPhotos, currentSelectionIDs == Set(selection) else {
             return BatchTemplateReviewError("The folder or selection changed. Check the selection and try again.")
         }
         if metadataRecoveryTabIDs.contains(tab.id) { return BatchTemplateReviewError(Self.metadataInspectionMessage) }

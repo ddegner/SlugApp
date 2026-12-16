@@ -108,7 +108,10 @@ final class ReviewTab: Identifiable {
     private var filenameFindCounts = ReviewProjection.FindCounts()
     var mode: ReviewMode = .grid {
         didSet {
-            if oldValue == .survey, mode != .survey { survey.endSession() }
+            if oldValue == .survey, mode != .survey {
+                survey.endSession()
+                selection = visibleSelectionIDs
+            }
         }
     }
     let survey = SurveyState()
@@ -119,20 +122,23 @@ final class ReviewTab: Identifiable {
     var previewPosition: [String: Int] { mode == .survey ? survey.position : position }
     var previewFocus: String? { mode == .survey ? survey.focus : focus }
 
-    /// Survey and Contact Sheet edit the entire shared selection, including filtered photos.
-    /// Outside Survey, preserve the usual visible-only behavior.
-    var reviewSelection: [PhotoCapture] {
-        guard mode == .survey else { return selectedVisibleCaptures }
-        guard canReviewPhotos, !selection.isEmpty else { return [] }
-        if selection.count == 1, let id = selection.first { return byID[id].map { [$0] } ?? [] }
-        return selection.compactMap { survey.folderPosition[$0] }.sorted().map { survey.folderOrder[$0] }
+    /// Both windows share IDs. Each command uses the results in its own window.
+    private func positions(in surface: ReviewMode) -> [String: Int] {
+        if surface == .survey { return mode == .survey ? survey.position : [:] }
+        _ = layoutGeneration // The sheet rebuilds its unobserved index with the layout.
+        return position
     }
 
-    var reviewSelectionIDs: Set<String> {
-        mode == .survey ? selection.filter { byID[$0] != nil } : visibleSelectionIDs
+    func selectedIDs(in surface: ReviewMode) -> Set<String> {
+        let positions = positions(in: surface)
+        return selection.filter { positions[$0] != nil }
     }
 
-    var selectedSurveyFrames: [PhotoCapture] { survey.frames.filter { selection.contains($0.id) } }
+    func hasSelection(in surface: ReviewMode) -> Bool {
+        guard canReviewPhotos, !selection.isEmpty else { return false }
+        let positions = positions(in: surface)
+        return selection.contains { positions[$0] != nil }
+    }
 
     func followSurveySelection() {
         guard mode == .survey else { return }
@@ -153,7 +159,7 @@ final class ReviewTab: Identifiable {
             anchor = id
             selection = modifiers.contains(.command) ? selection.symmetricDifference([id]) : [id]
         }
-        survey.focus = selection.contains(id) ? id : selectedSurveyFrames.first?.id ?? id
+        survey.focus = selection.contains(id) ? id : survey.frames.first { selection.contains($0.id) }?.id ?? id
         if let active = survey.focus, position[active] != nil { focus = active }
     }
 
@@ -529,8 +535,15 @@ final class ReviewTab: Identifiable {
                 let previous = positions.updateValue(index, forKey: capture.id)
                 precondition(previous == nil, "Duplicate visible capture ID")
             }
+            // Drop photos that just left the sheet. A separate pick made on the
+            // Light Table outside this filter survives unrelated refreshes.
+            let removed = selection.filter { position[$0] != nil && positions[$0] == nil && byID[$0] != nil }
             position = positions
             layoutGeneration += 1
+            if !removed.isEmpty {
+                selection.subtract(removed)
+                if let anchor, removed.contains(anchor) { self.anchor = nil }
+            }
         }
         if let afterMark, let previousIndex {
             advanceAfterMark(afterMark, from: previousIndex, in: previousOrder, mode: focusMode)
@@ -581,8 +594,7 @@ final class ReviewTab: Identifiable {
         guard advance == .focusedFrame || !remainsVisible else { return }
         let eligible: (PhotoCapture) -> Bool = { self.position[$0.id] != nil && self.isCandidate($0, in: mode) }
         if let next = previousOrder.dropFirst(index + 1).first(where: eligible) {
-            let followsSelection = advance == .removedFocusedFrame && selection.count == 1 && selection.contains(previousID)
-            if advance == .focusedFrame || followsSelection { focusKeepingMultipleSelection(on: next.id) }
+            if advance == .focusedFrame { focusKeepingMultipleSelection(on: next.id) }
             else { focus = next.id }
         } else if !remainsVisible {
             focus = previousOrder.prefix(index).last(where: eligible)?.id
@@ -602,7 +614,12 @@ final class ReviewTab: Identifiable {
         selection = choice.ids
         selectionBeforeRange = choice.rangeBase
         if focusTarget {
-            focus = id
+            if toggling, !selection.contains(id), selection.count == 1,
+               let remaining = selection.first, position[remaining] != nil {
+                focus = remaining
+            } else {
+                focus = id
+            }
             if mode == .survey, selection.contains(id), survey.position[id] != nil { survey.focus = id }
         }
     }
@@ -651,7 +668,7 @@ final class ReviewTab: Identifiable {
         if mode == .grid {
             choose(target.id, extending: extend, toggling: false)
         } else {
-            focusKeepingMultipleSelection(on: target.id, preserveHiddenSelection: true)
+            focusKeepingMultipleSelection(on: target.id)
         }
     }
 
@@ -661,14 +678,15 @@ final class ReviewTab: Identifiable {
         guard let next = captionDestination(from: id, surfaceMode: surfaceMode, direction: direction, canEdit: canEdit)
         else { return nil }
         if surfaceMode == .survey { chooseSurvey(next.id) }
-        else { focusKeepingMultipleSelection(on: next.id, preserveHiddenSelection: true) }
+        else { focusKeepingMultipleSelection(on: next.id) }
         return next.id
     }
 
     /// Freeze the visible order used by Copy, Rename, export, and metadata handoffs.
-    var selectedVisibleCaptures: [PhotoCapture] {
-        guard canReviewPhotos, !selection.isEmpty else { return [] }
-        let visible = self.visible
+    func selectedCaptures(in surface: ReviewMode) -> [PhotoCapture] {
+        guard canReviewPhotos, !selection.isEmpty, surface != .survey || mode == .survey else { return [] }
+        let visible = surface == .survey ? survey.frames : self.visible
+        let position = positions(in: surface)
         let selected = selection
         // Select All can share the projection, even if the selection also includes hidden captures.
         if selected.count >= visible.count, visible.allSatisfy({ selected.contains($0.id) }) { return visible }
@@ -676,11 +694,7 @@ final class ReviewTab: Identifiable {
         return selected.compactMap { position[$0] }.sorted().map { visible[$0] }
     }
 
-    var visibleSelectionIDs: Set<String> {
-        // Position is an index rebuilt alongside the observed visible layout.
-        _ = layoutGeneration
-        return selection.filter { position[$0] != nil }
-    }
+    var visibleSelectionIDs: Set<String> { selectedIDs(in: .grid) }
 
     func captionDestination(
         from id: String, surfaceMode: ReviewMode, direction: Int = 1, canEdit: (PhotoCapture) -> Bool
@@ -697,11 +711,10 @@ final class ReviewTab: Identifiable {
             : visible.dropFirst(index + 1).first(where: isEligible)
     }
 
-    func focusKeepingMultipleSelection(on id: String, preserveHiddenSelection: Bool = false) {
+    func focusKeepingMultipleSelection(on id: String) {
         focus = id
-        let visiblePicks = preserveHiddenSelection ? visibleSelectionIDs : selection
-        if visiblePicks.count <= 1 {
-            selection = selection.subtracting(visiblePicks).union([id])
+        if selection.count <= 1 {
+            selection = [id]
             anchor = id
         }
     }

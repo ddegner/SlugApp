@@ -29,6 +29,7 @@ struct InspectorDraftReadinessTests {
         try #require(workspace.inspectorDraft(for: before) != nil)
         try #require(workspace.canWriteMetadata(for: before, in: tab))
 
+        workspace.select(before.id)
         switch action {
         case .save, .saveAndNextOnLastFrame:
             workspace.updateMetadata(before) { $0.keywords = ["Cambridge", "MA"] }

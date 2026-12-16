@@ -970,7 +970,7 @@ struct JPEGEmbeddingTests {
         try #require(request.selectionIDs.count == 2)
 
         workspace.setFilenameQuery("A.jpg", in: tab)
-        #expect(tab.selection == Set(tab.captures.map(\.id)))
+        #expect(tab.selection == Set(tab.visible.map(\.id)))
         #expect(workspace.currentSelection.map(\.filename) == ["A.jpg"])
         #expect(workspace.canEmbedMetadata(in: .jpeg))
         #expect(workspace.embedMetadata(request) == nil)
