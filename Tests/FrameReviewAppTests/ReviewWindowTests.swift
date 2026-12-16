@@ -63,12 +63,15 @@ struct ReviewWindowTests {
                     NSToolbarItem.Identifier("\(prefix).\($0)")
                 }
                 #expect(defaults.first == role.toolbarTitleIdentifier)
+                let commandSearch = NSToolbarItem.Identifier("\(prefix).find-commands")
+                #expect(defaults.filter { $0 == commandSearch }.count == 1)
                 toolbar.itemIdentifiers = defaults
                 // The initial toolbar attachment can resize the test window.
                 window.setContentSize(NSSize(width: 1380, height: 600))
                 window.contentView?.superview?.layoutSubtreeIfNeeded()
                 window.displayIfNeeded()
                 if role == .contactSheet {
+                    #expect(defaults.contains([.init("contact-sheet.find-filename"), commandSearch]))
                     #expect(!defaults.contains(.init(expectedCommand)))
                     #expect(defaults.filter { $0 == .flexibleSpace }.count == 2)
                     #expect(defaults.contains([filters[0], .space, filters[1], .space, filters[2]]))
@@ -86,7 +89,7 @@ struct ReviewWindowTests {
                     let wideSpan = find.convert(find.bounds, to: nil).midX - title.convert(title.bounds, to: nil).midX
                     #expect(wideSpan - (right.midX - left.midX) > 200)
                 } else {
-                    #expect(defaults.filter { $0 != .space && $0 != .flexibleSpace } == [role.toolbarTitleIdentifier])
+                    #expect(defaults.filter { $0 != .space && $0 != .flexibleSpace } == [role.toolbarTitleIdentifier, commandSearch])
                 }
                 let title = try #require(toolbar.items.first { $0.itemIdentifier == role.toolbarTitleIdentifier })
                 #expect(title.view?.window === window)
@@ -99,7 +102,7 @@ struct ReviewWindowTests {
                 #expect(Set(filters).isSubset(of: Set(commands)))
                 #expect(!commands.contains(.init("\(prefix).filter")))
                 let sharedCommands = ["folders", "open-folder", "ingest", "sort", "compare", "tag",
-                                      "rename", "copy-photos", "export-photos", "external-editor", "find-filename", "details"]
+                                      "rename", "copy-photos", "export-photos", "external-editor", "find-filename", "find-commands", "details"]
                 #expect(Set(sharedCommands.map { NSToolbarItem.Identifier("\(prefix).\($0)") }).isSubset(of: Set(commands)))
                 // AppKit aborts palette presentation when a command identifier appears twice.
                 #expect(Set(commands).count == commands.count)
@@ -313,10 +316,11 @@ struct ReviewWindowTests {
                           "TB Is Shown": false, "TB Display Mode": 2], forKey: key)
 
             for _ in 0..<2 {
-                ReviewToolbarFilter.migrateSavedLayouts(in: defaults)
+                ReviewWindow.migrateSavedToolbarLayouts(in: defaults)
                 let saved = try #require(defaults.dictionary(forKey: key))
                 #expect(saved["TB Item Identifiers"] as? [String] == [sort] + (containsFilter ? separate : []) + [title])
-                #expect(saved["TB Default Item Identifiers"] as? [String] == (role == .contactSheet ? [title] + spaced + [sort] : [title]))
+                let updated = (role == .contactSheet ? [title] + spaced + [sort] : [title]) + ["\(prefix).find-commands"]
+                #expect(saved["TB Default Item Identifiers"] as? [String] == updated)
                 #expect(saved["TB Is Shown"] as? Bool == false)
                 #expect(saved["TB Display Mode"] as? Int == 2)
             }
@@ -334,15 +338,34 @@ struct ReviewWindowTests {
         let colors = "contact-sheet.filter-colors"
         let space = NSToolbarItem.Identifier.space.rawValue
         let old = [title, tag, stars, colors, space, "contact-sheet.sort"]
-        let updated = [title, tag, space, stars, space, colors, space, "contact-sheet.sort"]
+        let updated = [title, tag, space, stars, space, colors, space, "contact-sheet.sort", "contact-sheet.find-commands"]
         for current in [old, [title, tag, stars, colors], [colors, space, space, stars, tag], [title]] {
             defaults.set(["TB Default Item Identifiers": old, "TB Item Identifiers": current], forKey: key)
             for _ in 0..<2 {
-                ReviewToolbarFilter.migrateSavedLayouts(in: defaults)
+                ReviewWindow.migrateSavedToolbarLayouts(in: defaults)
                 let saved = try #require(defaults.dictionary(forKey: key))
                 #expect(saved["TB Default Item Identifiers"] as? [String] == updated)
                 #expect(saved["TB Item Identifiers"] as? [String] == (current == old ? updated : current))
             }
+        }
+    }
+
+    @Test(arguments: [ReviewWindow.contactSheet, .preview])
+    func findCommandsPreservesCustomLayoutsAndStaysRemovedAfterRelaunch(in role: ReviewWindow) throws {
+        let suite = "FrameReview.CommandToolbar.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let key = "NSToolbar Configuration \(role.toolbarIdentifier)"
+        let old = [role.toolbarTitleIdentifier.rawValue, NSToolbarItem.Identifier.flexibleSpace.rawValue]
+            + (role == .contactSheet ? ["contact-sheet.find-filename"] : [])
+        let updated = old + ["\(role.toolbarItemPrefix).find-commands"]
+        let customized = [role.toolbarTitleIdentifier.rawValue, "\(role.toolbarItemPrefix).tag"]
+        for (previous, current, expected) in [(old, old, updated), (old, customized, customized), (updated, old, old)] {
+            defaults.set(["TB Default Item Identifiers": previous, "TB Item Identifiers": current], forKey: key)
+            ReviewWindow.migrateSavedToolbarLayouts(in: defaults)
+            let saved = try #require(defaults.dictionary(forKey: key))
+            #expect(saved["TB Default Item Identifiers"] as? [String] == updated)
+            #expect(saved["TB Item Identifiers"] as? [String] == expected)
         }
     }
 
@@ -2527,6 +2550,31 @@ struct ReviewWindowTests {
             let down = try keyEvent(125, characters: "\u{F701}", modifiers: [])
             #expect(workspace.handleReviewShortcut(down, surfaceMode: .preview))
             #expect(tab.focused == tab.visible[1])
+        }
+    }
+
+    @Test func commandSuggestionsUseTheCurrentViewAndTheVisibleSelection() async throws {
+        try await withReview { workspace, tab, captures in
+            tab.mode = .grid
+            workspace.presentBatchTemplateWindow = {}
+            tab.focus = captures[0].id
+            tab.selection = [captures[0].id, captures[1].id]
+            #expect(workspace.commandSuggestions(in: .grid).first == .batchTemplate)
+            tab.filenameQuery = captures[0].filename
+            tab.updateVisible(marks: [:], ratings: [:])
+            #expect(workspace.commandSuggestions(in: .grid).first == .showPreview)
+            workspace.marksStore.setLocalMark(LocalMark(picked: true), for: captures[0].id)
+            #expect(workspace.commandSuggestions(in: .grid).prefix(2) == [.survey, .showTagged])
+            tab.filenameQuery = "no-matching-file"
+            tab.updateVisible(marks: workspace.marksStore.localSnapshot, ratings: [:])
+            for mode in [ReviewMode.grid, .preview] {
+                let results = workspace.commandSuggestions(in: mode)
+                #expect(results.prefix(2) == [.clearFilters, .findByFilename])
+                #expect(results.allSatisfy { workspace.reviewCommandAction($0, surfaceMode: mode).isEnabled })
+            }
+            workspace.folderRenameInProgress = true
+            #expect(workspace.commandSuggestions(in: .grid).isEmpty)
+            workspace.folderRenameInProgress = false
         }
     }
 

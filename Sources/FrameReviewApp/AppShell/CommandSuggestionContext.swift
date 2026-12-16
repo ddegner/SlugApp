@@ -1,0 +1,59 @@
+struct CommandSuggestionContext {
+    let mode: ReviewMode?
+    var hasMultipleSelected = false
+    var hasTags = false
+    var showingTagged = false
+    var filtersHideAll = false
+
+    func suggestions(isEnabled: (ShortcutCommand) -> Bool) -> [ShortcutCommand] {
+        guard let mode else { return [.openFolder, .ingest].filter(isEnabled) }
+
+        var candidates: [ShortcutCommand] = []
+        // Light Table already shows the tagged photos, independently of the grid's filters.
+        if mode != .survey {
+            if filtersHideAll { candidates += [.clearFilters, .findByFilename] }
+            if hasTags {
+                candidates.append(.survey)
+                if !showingTagged { candidates.append(.showTagged) }
+            }
+        }
+
+        switch mode {
+        case .grid where hasMultipleSelected:
+            candidates += [.batchTemplate, .exportPhotos, .copyPhotos, .showPreview]
+        case .grid:
+            candidates += [.showPreview, .survey, .focusCaption, .exportPhotos]
+        case .preview:
+            candidates += [.zoomToEye, .toggleFit, .compareHorizontally, .focusCaption]
+        case .compare:
+            candidates += [.linkZoom, .pinReference, .singlePhoto, .showContactSheet]
+        case .survey:
+            candidates += [.singlePhoto, .focusCaption, .exportPhotos, .showContactSheet]
+        }
+        if mode != .grid { candidates.append(.showContactSheet) }
+        candidates += [.findByFilename, .batchTemplate, .openFolder, .ingest]
+
+        var results: [ShortcutCommand] = []
+        for command in candidates where !results.contains(command) && isEnabled(command) {
+            results.append(command)
+            if results.count == 4 { break }
+        }
+        return results
+    }
+}
+
+extension Workspace {
+    /// Capture the working context once per presentation so typing never scans a folder.
+    func commandSuggestions(in mode: ReviewMode) -> [ShortcutCommand] {
+        var context = CommandSuggestionContext(mode: activeTab == nil ? nil : mode)
+        if let tab = activeTab, mode != .survey {
+            context.filtersHideAll = !tab.captures.isEmpty && tab.visible.isEmpty && tab.filterSummary != nil
+            context.showingTagged = tab.scope == .picks
+            context.hasTags = marksStore.hasTags(in: tab.captures)
+            if mode == .grid {
+                context.hasMultipleSelected = tab.visibleSelectionIDs.count > 1
+            }
+        }
+        return context.suggestions { reviewCommandAction($0, surfaceMode: mode).isEnabled }
+    }
+}

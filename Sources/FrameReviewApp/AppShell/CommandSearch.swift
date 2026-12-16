@@ -21,39 +21,78 @@ enum CommandSearch {
         var id: ShortcutCommand { command }
 
         var synonyms: [String] {
-            let names = CommandSearch.aliases[command, default: []].map(\.title)
+            let names = command.searchVocabulary.aliases.map(\.title)
             guard let alias else { return names }
             return [alias.title] + names.filter { $0 != alias.title }
         }
     }
 
+    // Normalize the static catalog once. Scope and key still depend on the active shortcut set.
+    struct Entry: Sendable {
+        let vocabulary: Vocabulary
+        let title: String
+        let menuTitle: String
+        let path: String
+        let phrases: [String]
+        let equivalents: [(alias: Alias, terms: [String])]
+
+        init(_ command: ShortcutCommand) {
+            let details = CommandSearch.vocabulary(for: command)
+            vocabulary = details
+            title = normalizedWords(details.title)
+            menuTitle = normalizedWords(command.title)
+            path = normalizedWords(command.menuPath)
+            phrases = details.phrases.map(normalizedWords)
+            equivalents = details.aliases.map { alias in
+                let terms = [alias.title, "\(alias.app) \(alias.title)"] + alias.phrases
+                return (alias, terms.map(normalizedWords))
+            }
+        }
+    }
+
+    fileprivate static let catalog = Dictionary(uniqueKeysWithValues: ShortcutCommand.allCases.map { ($0, Entry($0)) })
+
     static func results(for input: String, among commands: [ShortcutCommand],
-                        bindings: [ShortcutCommand: ShortcutChord]) -> [Result] {
+                        bindings: [ShortcutCommand: ShortcutChord], preferred: [ShortcutCommand] = []) -> [Result] {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return commands.map { Result(command: $0, alias: aliases[$0]?.first) } }
+        guard !text.isEmpty else { return commands.map { Result(command: $0, alias: nil) } }
 
         let words = normalizedWords(text)
         let shortcut = ShortcutQuery(text)
-        return commands.enumerated().compactMap { offset, command -> (Result, Int, Int)? in
+        typealias Match = (result: Result, score: Int, preference: Int, offset: Int)
+        return commands.enumerated().compactMap { offset, command -> Match? in
+            guard let entry = catalog[command] else { return nil }
             let chord = bindings[command]
-            let titleScore = score(words, in: command.title, exact: 100)
-            let pathScore = score(words, in: command.menuPath, exact: 60)
-            let scopeScore = score(words, in: command.shortcutScopeTitle(for: chord), exact: 34)
-            let keyScore = chord.map { shortcut.score(for: $0) } ?? 0
-            let nativeScore = max(titleScore, pathScore, scopeScore, keyScore)
-
-            let aliasMatch = aliases[command, default: []].map { alias in
-                let terms = [alias.title, "\(alias.app) \(alias.title)"] + alias.phrases
-                return (alias, terms.map { score(words, in: $0, exact: 96) }.max() ?? 0)
-            }.max { $0.1 < $1.1 }
-            let aliasScore = aliasMatch?.1 ?? 0
-            let rank = max(nativeScore, aliasScore)
+            // A bare rating or color also names a filter. List the setter first and show both verbs.
+            let menuWeight = command.rating != nil || command.color != nil ? 101 : 100
+            let titleScore = max(score(words, in: entry.title, exact: 100),
+                                 score(words, in: entry.menuTitle, exact: menuWeight))
+            var rank = max(titleScore, chord.map { shortcut.score(for: $0) } ?? 0,
+                           score(words, in: entry.path, exact: 60),
+                           score(words, in: normalizedWords(command.shortcutScopeTitle(for: chord)), exact: 34))
+            for phrase in entry.phrases {
+                rank = max(rank, score(words, in: phrase, exact: 96))
+            }
+            var alias: Alias?
+            for equivalent in entry.equivalents {
+                for term in equivalent.terms {
+                    let value = score(words, in: term, exact: 96)
+                    if value > rank {
+                        rank = value
+                        alias = equivalent.alias
+                    }
+                }
+            }
+            if words.count >= 3, entry.vocabulary.workflow.rawValue.hasPrefix(words) {
+                rank = max(rank, 20)
+            }
             guard rank > 0 else { return nil }
-            let alias = aliasScore > titleScore ? aliasMatch?.0 : nil
-            return (Result(command: command, alias: alias), rank, offset)
+            return (Result(command: command, alias: alias), rank, preferred.firstIndex(of: command) ?? preferred.count, offset)
         }.sorted { lhs, rhs in
-            lhs.1 == rhs.1 ? lhs.2 < rhs.2 : lhs.1 > rhs.1
-        }.map(\.0)
+            if lhs.score != rhs.score { return lhs.score > rhs.score }
+            if lhs.preference != rhs.preference { return lhs.preference < rhs.preference }
+            return lhs.offset < rhs.offset
+        }.map(\.result)
     }
 
     private static func normalizedWords(_ text: String) -> String {
@@ -62,15 +101,14 @@ enum CommandSearch {
             .joined(separator: " ")
     }
 
-    private static func score(_ query: String, in text: String, exact: Int) -> Int {
+    private static func score(_ query: String, in value: String, exact: Int) -> Int {
         guard !query.isEmpty else { return 0 }
-        let value = normalizedWords(text)
         if value == query { return exact }
         if value.hasPrefix(query) { return exact - 16 }
         if value.contains(query) { return exact - 30 }
+        guard query.contains(" ") else { return 0 }
         let words = value.split(separator: " ")
-        let terms = query.split(separator: " ")
-        if terms.count > 1, terms.allSatisfy({ term in words.contains { $0.hasPrefix(term) } }) {
+        if query.split(separator: " ").allSatisfy({ term in words.contains { $0.hasPrefix(term) } }) {
             return max(1, exact - 48)
         }
         return 0
@@ -125,39 +163,11 @@ enum CommandSearch {
         }
         return result.filter { $0 != "+" && $0 != "-" }
     }
+}
 
-    // Source wording and differences in selection, file effects and metadata are documented in docs/command-search.md.
-    private static let aliases: [ShortcutCommand: [Alias]] = {
-        let lightroom = "Lightroom Classic"
-        let photoMechanic = "Photo Mechanic"
-        let captureOne = "Capture One"
-        let bridge = "Adobe Bridge"
-        let photoshop = "Photoshop"
-        let ingest = "Ingest"
-        return [
-            .showPreview: [Alias(lightroom, "Loupe View", "Loupe"), Alias(captureOne, "Viewer")],
-            .showContactSheet: [Alias(lightroom, "Grid View", "Grid"), Alias(captureOne, "Image Browser", "Browser")],
-            .survey: [Alias(lightroom, "Survey View", "Survey", "Compare Picks", "Light Table"),
-                      Alias("Frame Review", "Compare Tagged Photos")],
-            .surveyOnSecondDisplay: [Alias(lightroom, "Survey on Second Monitor", "Second Monitor Survey")],
-            .compareHorizontally: [Alias(lightroom, "Compare View", "Compare Side by Side", "Side by Side")],
-            .linkZoom: [Alias(lightroom, "Link Focus", "Sync Zoom")],
-            .pinReference: [Alias(captureOne, "Set as Compare Variant", "Compare Variant", "Pin Compare Variant")],
-            .tag: [Alias(lightroom, "Flag as Pick", "Pick", "Flag Photo as a Pick")],
-            .untag: [Alias(lightroom, "Unflag", "Remove Pick Flag")],
-            .showTagged: [Alias(lightroom, "Pick Flag Filter", "Show Picks", "Show Picked", "Show Flagged", "Filter Picks", "Picked Only", "Flagged Only")],
-            .showUntagged: [Alias(lightroom, "Unflagged Filter", "Show Unflagged", "Unflagged Only")],
-            .batchTemplate: [Alias(photoMechanic, "IPTC Stationery Pad", "Stationery Pad", "Stationery"),
-                             Alias(photoMechanic, "Metadata (IPTC) Template", "IPTC Template", "Metadata Template")],
-            .toggleDetails: [Alias(photoMechanic, "IPTC Info", "Metadata IPTC Info")],
-            .recheckFolder: [Alias(photoMechanic, "Rescan", "Rescan Folder")],
-            .ingest: [Alias(bridge, "Get Photos From Camera", "Import From Camera", "Import From Card", "Card Import", "Download From Camera")],
-            .rename: [Alias(bridge, "Batch Rename", "Rename Batch")],
-            .openInEditor: [Alias(captureOne, "Open With"), Alias(photoMechanic, "Edit in Default Editor")],
-            .fit: [Alias(photoshop, "Fit on Screen", "Fit to Screen"), Alias(captureOne, "Zoom to Fit")],
-            .actualSize: [Alias(photoshop, "Actual Pixels", "Actual Size"), Alias(lightroom, "1:1", "One to One")],
-            .togglePanels: [Alias(ingest, "Focus Mode", "Hide Panels", "Hide Sidebars")],
-            .includeSubfolders: [Alias(ingest, "Show Photos in Subfolders", "Recursive", "Nested Folders")],
-        ]
-    }()
+extension ShortcutCommand {
+    var searchVocabulary: CommandSearch.Vocabulary {
+        // The index is constructed from allCases, including unassigned commands.
+        CommandSearch.catalog[self]!.vocabulary
+    }
 }

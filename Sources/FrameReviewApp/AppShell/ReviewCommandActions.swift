@@ -240,8 +240,8 @@ extension Workspace {
         guard !hasReviewModal, !transferReconnectIsKey else { return .unavailable }
         let window: ReviewWindow = surfaceMode == .grid ? .contactSheet : .preview
         if command == .findCommands {
-            guard commandPaletteWindow == nil, let owner = windowRouter.window(for: window),
-                  NSApp?.keyWindow === owner, permitsReviewCommands(in: owner) else { return .unavailable }
+            guard commandPaletteWindow == nil, let owner = windowRouter.keyWindow,
+                  windowRouter.window(for: window) === owner, permitsReviewCommands(in: owner) else { return .unavailable }
             return action { self.commandPaletteWindow = window }
         }
         if command.scope == .preview, window != .preview { return .unavailable }

@@ -87,33 +87,38 @@ enum ReviewToolbarFilter: String, CaseIterable {
     func identifier(in window: ReviewWindow) -> String {
         "\(window.toolbarItemPrefix).filter-\(rawValue)"
     }
+}
 
+extension ReviewWindow {
     // Migrate before AppKit reconciles the saved toolbar against the new defaults.
-    static func migrateSavedLayouts(in defaults: UserDefaults) {
+    static func migrateSavedToolbarLayouts(in defaults: UserDefaults) {
         for window in [ReviewWindow.contactSheet, .preview] {
             let key = "NSToolbar Configuration \(window.toolbarIdentifier)"
             guard var configuration = defaults.dictionary(forKey: key) else { continue }
             let oldItem = "\(window.toolbarItemPrefix).filter"
-            let newItems = allCases.map { $0.identifier(in: window) }
+            let newItems = ReviewToolbarFilter.allCases.map { $0.identifier(in: window) }
             var changed = false
             for field in ["TB Item Identifiers", "TB Default Item Identifiers"] {
                 guard let items = configuration[field] as? [String], items.contains(oldItem) else { continue }
                 configuration[field] = items.flatMap { $0 == oldItem ? newItems : [$0] }
                 changed = true
             }
-            // Otherwise AppKit inserts the two new spaces into customized layouts too,
-            // even when the photographer removed the filters.
-            if window == .contactSheet,
-               let previous = configuration["TB Default Item Identifiers"] as? [String],
-               previous.contains(newItems) {
-                let space = NSToolbarItem.Identifier.space.rawValue
-                let spaced = [tag.identifier(in: window), space, stars.identifier(in: window), space, colors.identifier(in: window)]
-                let updated = previous.replacing(newItems, with: spaced)
-                if configuration["TB Item Identifiers"] as? [String] == previous {
-                    configuration["TB Item Identifiers"] = updated
+            // Teach AppKit the new defaults without inserting items into custom layouts.
+            if let previous = configuration["TB Default Item Identifiers"] as? [String] {
+                var updated = previous
+                if window == .contactSheet, previous.contains(newItems) {
+                    let space = NSToolbarItem.Identifier.space.rawValue
+                    updated = previous.replacing(newItems, with: [newItems[0], space, newItems[1], space, newItems[2]])
                 }
-                configuration["TB Default Item Identifiers"] = updated
-                changed = true
+                let commands = ReviewToolbarAction.findCommands.identifier(in: window)
+                if !updated.contains(commands) { updated.append(commands) }
+                if updated != previous {
+                    if configuration["TB Item Identifiers"] as? [String] == previous {
+                        configuration["TB Item Identifiers"] = updated
+                    }
+                    configuration["TB Default Item Identifiers"] = updated
+                    changed = true
+                }
             }
             if changed { defaults.set(configuration, forKey: key) }
         }
@@ -475,6 +480,11 @@ enum ReviewToolbarAction: CaseIterable {
     case exportPhotos
     case externalEditor
     case findFilename
+    case findCommands
+
+    func identifier(in window: ReviewWindow) -> String {
+        "\(window.toolbarItemPrefix).\(itemSuffix)"
+    }
 
     var itemSuffix: String {
         switch self {
@@ -485,6 +495,7 @@ enum ReviewToolbarAction: CaseIterable {
         case .exportPhotos: "export-photos"
         case .externalEditor: "external-editor"
         case .findFilename: "find-filename"
+        case .findCommands: "find-commands"
         }
     }
 
@@ -497,6 +508,7 @@ enum ReviewToolbarAction: CaseIterable {
         case .exportPhotos: .exportPhotos
         case .externalEditor: .openInEditor
         case .findFilename: .findByFilename
+        case .findCommands: .findCommands
         }
     }
 
@@ -554,6 +566,10 @@ struct ReviewToolbarActionButton: View {
                                 help: workspace.shortcutHelp(query.map { "Find filter (\($0))" } ?? "Find by Filename",
                                                              for: .findByFilename),
                                 value: query, action: commandAction.perform)
+        case .findCommands:
+            ReviewToolbarButton("Find Commands", systemImage: "command",
+                                help: workspace.shortcutHelp("Find Commands", for: .findCommands),
+                                action: commandAction.perform)
         }
     }
 }
@@ -563,7 +579,7 @@ func reviewToolbarActionItem(
     _ action: ReviewToolbarAction, in window: ReviewWindow,
     workspace: Workspace, colorScheme: ColorScheme
 ) -> some CustomizableToolbarContent {
-    reviewToolbarItem("\(window.toolbarItemPrefix).\(action.itemSuffix)", in: colorScheme) {
+    reviewToolbarItem(action.identifier(in: window), in: colorScheme) {
         ReviewToolbarActionButton(workspace: workspace, action: action, window: window)
     }
 }

@@ -1,23 +1,34 @@
 # Command search
 
-Open **Edit → Find Commands…** from Contact Sheet or Preview. **⌘K** opens it in Frame Review’s built-in shortcut sets and in existing sets where the key is free. Search for a command, its shortcut, or a name you remember from another photo app. The top line shows the Frame Review command. The line below shows its menu location and any synonyms. The shortcut comes from your active set. **Unassigned** means that set has no key for the action.
+Click **⌘** in the Contact Sheet or Preview toolbar, choose **Edit → Find Commands…**, or press **⌘K** in a built-in shortcut set. The magnifying glass still finds photos by filename. If you customized your toolbar, you can add **Find Commands** from Customize Toolbar.
+
+Slug: suggests up to four available commands based on your current view, selection, tags and filters. It keeps no search history. Type a task, a shortcut, or a name from another app to search the full command list. The key beside a result comes from your active set. A blank space means no key is assigned. Hover over a result for its menu path and familiar names.
+
+| Try typing | Result | Effect |
+| --- | --- | --- |
+| *show picks* | Show Tagged | Filter the view to tagged photos. |
+| *compare picks* | Light Table | Bring the folder’s tagged photos together. |
+| *check focus* | Zoom to Eye | Inspect an eye in Preview. |
+| *rate five* | Set 5 Stars | Change the rating. |
+| *show five stars* | Toggle 5-Star Filter | Turn the five-star category on or off alongside the other active ratings. |
+| *sort by stars* | Sort by Rating | Change the order of photos. |
 
 Use ↑ and ↓ to choose a result and Return to run it. Escape closes the search. You can look up a command while it is unavailable, such as **Pin Reference** before opening Compare. Running a command uses the same selection, availability, confirmation, and undo behavior as the menu action.
 
-Right-click a result with an editable shortcut and choose **Change Keyboard Shortcut…**. Saving a shortcut while using a built-in set creates and activates an editable copy. A key already assigned in the same context requires an explicit **Reassign Shortcut**. Settings → Keyboard Shortcuts remains the place to clear a binding, manage sets, or move them between Macs.
+Right-click a result with an editable shortcut and choose **Change Keyboard Shortcut…**. Saving a shortcut while using a built-in set creates and activates an editable copy. A key already assigned in the same context requires an explicit **Replace Shortcut**. Use Settings → Keyboard Shortcuts to clear a binding, manage sets, or move them between Macs.
 
 ## Terms verified against the other apps
 
-| Words someone might remember | Result in Frame Review | How it works here |
+| Words someone might remember | Result in Slug: | How it works here |
 | --- | --- | --- |
 | **Loupe View**, **Grid View** in [Lightroom Classic](https://helpx.adobe.com/lightroom-classic/desktop/viewing-photos/view-photos.html), **Viewer** and **Image Browser** in [Capture One’s Viewer guide](https://support.captureone.com/hc/en-us/articles/360002468897-The-Viewer-overview) and [Browser guide](https://support.captureone.com/hc/en-us/articles/360002469797-The-Browser-modes) | **Preview**, **Contact Sheet** | Preview is the large-photo window. Contact Sheet is the thumbnail grid. |
 | **Compare View**, **Link Focus**, **Survey View** in [Lightroom Classic](https://helpx.adobe.com/lightroom-classic/desktop/viewing-photos/browse-compare-photos.html) | **Compare Horizontally**, **Link Zoom and Pan**, **Light Table** | Compare shows two photos in Preview. Light Table gathers the folder’s tagged photos. Lightroom Survey gathers the selected photos. |
 | **Set as Compare Variant** in [Capture One](https://support.captureone.com/hc/en-us/articles/360002481017-Compare-Variant-Pro-Studio) | **Pin Reference** | In Compare, keep one photo in place while you step through candidates. |
-| **Flag as Pick**, **Unflag**, **Show Picks** in [Lightroom Classic](https://helpx.adobe.com/lightroom-classic/desktop/organize-photos-in-lightroom-classic/flag-label-rate-photos.html) | **Tag Selected in View**, **Untag Selected in View**, **Tagged** | The first two change a tag. **Tagged** is the display filter. The Lightroom shortcut set assigns the explicit tag and untag actions **P** and **U**. |
+| **Flag as Pick**, **Unflag**, **Show Picks** in [Lightroom Classic](https://helpx.adobe.com/lightroom-classic/desktop/organize-photos-in-lightroom-classic/flag-label-rate-photos.html) | **Tag Selected in View**, **Untag Selected in View**, **Show Tagged** | The first two change a tag. **Show Tagged** filters the view. The Lightroom shortcut set assigns the explicit tag and untag actions **P** and **U**. |
 | **IPTC Stationery Pad**, **Metadata (IPTC) Template**, **IPTC Info** in [Photo Mechanic’s template guide](https://docs.camerabits.com/support/solutions/articles/48001252566-using-the-metadata-iptc-template) and [legacy dialog guide](https://docs.camerabits.com/support/solutions/articles/48000341506-the-classic-metadata-info-and-template-dialogs) | **Batch Template…**, **Show/Hide Details** | Use Batch Template to apply selected IPTC fields to a set. Details shows the photo’s editable metadata. |
 | **Rescan** in [Photo Mechanic](https://docs.camerabits.com/support/solutions/articles/48001282952-view-menu) | **Recheck Folder** | Look for files or metadata that changed on disk. |
 | **Get Photos From Camera**, **Batch Rename** in [Bridge’s import guide](https://helpx.adobe.com/bridge/desktop/organize-and-find-files/organize-files-and-folders/import-photos.html) and [rename guide](https://helpx.adobe.com/bridge/desktop/organize-and-find-files/tag-and-find-files/batch-rename-files.html) | **Ingest…**, **Rename Selection…** | Ingest opens card-copy setup. Rename opens naming and review for the current selection. |
-| **Open With** in [Capture One](https://support.captureone.com/hc/en-us/articles/36474788637725-How-Open-With-and-Edit-With-work-in-Capture-One), **Edit in Default Editor** in [Photo Mechanic](https://docs.camerabits.com/support/solutions/articles/48001252603-keyboard-shortcuts-macos) | **Open in Editor** | Send the selection to your configured editor using Frame Review’s handoff settings. |
+| **Open With** in [Capture One](https://support.captureone.com/hc/en-us/articles/36474788637725-How-Open-With-and-Edit-With-work-in-Capture-One), **Edit in Default Editor** in [Photo Mechanic](https://docs.camerabits.com/support/solutions/articles/48001252603-keyboard-shortcuts-macos) | **Open in Editor** | Send the selection to your configured editor. |
 | **Fit on Screen**, **Actual Pixels** in [Photoshop](https://helpx.adobe.com/photoshop/desktop/get-started/learn-the-basics/zoom-images.html) | **Fit**, **100%** | Choose the requested zoom in Preview. The Photoshop shortcut set assigns **⌘0** and **⌘1** to these actions. |
 | **Focus Mode**, **Show photos in subfolders** in [Ingest](https://ingestphotoapp.com/guide/browsing/) | **Show/Hide Preview Panels**, **Include Subfolders** | Hide the panes around the photo or include nested photos in the current folder view. |
 
@@ -25,4 +36,6 @@ Some familiar names carry different effects. Lightroom’s **Reject** is a flag,
 
 ## Maintaining the vocabulary
 
-Add a term to [the command search catalog](../Sources/FrameReviewApp/AppShell/CommandSearch.swift) after checking what the source action does and which photos it acts on. Use the documented names for visible synonyms. Add common search phrases to the same entry and keep the native command title and key in their existing catalogs. Settings and Keyboard Shortcuts Help use the same search terms. Cases where the source app uses the current selection and Frame Review uses tags should keep that distinction in this guide.
+Add phrases and named equivalents to [the shared vocabulary](../Sources/FrameReviewApp/AppShell/CommandVocabulary.swift) after checking what the action does and which photos it affects. Keep native menu titles and key assignments in their existing catalogs. Settings and Keyboard Shortcuts Help use the same search terms.
+
+To test discovery, ask photographers to bring in pictures from a card, see their keepers together, check sharpness, caption a group, find five-star photos and deliver a selection. Avoid naming commands. Record their first phrases and which row they expected. Add supported phrases to [the ranking tests](../Tests/FrameReviewAppTests/CommandSearchTests.swift). Aim for at least 90% first and all within the first three results. Track unsupported operations separately.
