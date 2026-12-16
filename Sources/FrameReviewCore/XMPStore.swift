@@ -2748,13 +2748,25 @@ public actor XMPStore {
         )
     }
 
+    /// A selective paste supplies the checked fields as literal replacements, including any edits.
+    /// An unchecked creator leaves the destination's entire byline alone.
     public func planCaptureEditorialPaste(
-        _ snapshot: EditorialMetadataSnapshot, to capture: PhotoCapture, policy: MetadataWritePolicy,
+        _ snapshot: EditorialMetadataSnapshot, fields: XMPPatch? = nil, to capture: PhotoCapture, policy: MetadataWritePolicy,
         expectedSidecarVersion: XMPVersion? = nil
     ) throws -> CaptureMetadataWritePlan {
-        try planCaptureWrite(
-            snapshot.replacement, to: capture, policy: policy, fixedDateTimeZone: .current, locale: .current,
-            calendar: .current, creatorSequence: snapshot.creators, expectedSidecarVersion: expectedSidecarVersion
+        var patch = fields ?? snapshot.replacement
+        let creators: [String]?
+        switch fields?.creator {
+        case nil: creators = snapshot.creators
+        case .unchanged: creators = nil
+        case .set(let first) where !first.isEmpty: creators = [first] + snapshot.creators.dropFirst()
+        case .set, .clear: creators = []
+        }
+        patch.creator = .unchanged
+        return try planCaptureWrite(
+            patch, to: capture, policy: policy, fixedDateTimeZone: .current, locale: .current,
+            calendar: .current, creatorSequence: creators, expectedSidecarVersion: expectedSidecarVersion,
+            literalPaste: true
         )
     }
 
@@ -2953,7 +2965,7 @@ public actor XMPStore {
     private func planCaptureWrite(
         _ patch: XMPPatch, to capture: PhotoCapture, policy: MetadataWritePolicy,
         fixedDateTimeZone: TimeZone, locale: Locale, calendar: Calendar, creatorSequence: [String]?,
-        expectedSidecarVersion: XMPVersion?
+        expectedSidecarVersion: XMPVersion?, literalPaste: Bool = false
     ) throws -> CaptureMetadataWritePlan {
         ReviewTrace.record("metadata_plan_begin")
         defer { ReviewTrace.record("metadata_plan_end") }
@@ -2962,10 +2974,10 @@ public actor XMPStore {
             Self.captureClears(in: patch), to: capture.sidecar, sourceFiles: capture.files.filter { $0.kind.isImage },
             inheritingKeywordsFrom: capture.primary, fixedDateTimeZone: fixedDateTimeZone, locale: locale, calendar: calendar,
             requiresExistingSidecar: capture.files.contains { $0.kind == .xmp }, validatingCapture: capture,
-            includePreview: false, prepareReplacement: creatorSequence != nil || !policy.writesSidecar,
+            includePreview: false, prepareReplacement: literalPaste || !policy.writesSidecar,
             creatorSequence: creatorSequence,
             expectedSidecarVersion: expectedSidecarVersion, preparesProjection: !targets.isEmpty || !policy.writesSidecar,
-            preservesInheritedCreators: creatorSequence == nil
+            preservesInheritedCreators: !literalPaste, preservesKeywordEntries: literalPaste
         )
         return try captureWritePlan(plan, targets: targets, capture: capture, policy: policy)
     }

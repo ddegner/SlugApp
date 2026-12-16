@@ -5,7 +5,7 @@ import Observation
 enum BatchMetadataEdit {
     case template(CaptionTemplate, MetadataTemplatePreparation, MetadataTemplateRun, sequenceStart: Int)
     case fields(XMPPatch)
-    case editorialPaste(EditorialMetadataSnapshot)
+    case editorialPaste(EditorialMetadataSnapshot, fields: XMPPatch)
     case pairedJPEGImport(PairedJPEGMetadataImportMode)
 
     var template: CaptionTemplate? {
@@ -16,16 +16,16 @@ enum BatchMetadataEdit {
     var patch: XMPPatch {
         switch self {
         case .template(_, let preparation, _, _): preparation.patch
-        case .fields(let patch): patch
-        case .editorialPaste, .pairedJPEGImport: XMPPatch()
+        case .fields(let patch), .editorialPaste(_, let patch): patch
+        case .pairedJPEGImport: XMPPatch()
         }
     }
 
     var hasChanges: Bool {
         switch self {
-        case .editorialPaste, .pairedJPEGImport: true
+        case .pairedJPEGImport: true
         case .template(_, let preparation, _, _): preparation.hasWork
-        case .fields: patch != XMPPatch()
+        case .fields, .editorialPaste: patch != XMPPatch()
         }
     }
 }
@@ -286,9 +286,9 @@ extension Workspace {
                 let expected = baseline?[capture.id]
                 if baseline != nil, expected?.capture != capture { throw XMPStoreError.sourceChanged }
                 switch edit {
-                case .editorialPaste(let snapshot):
+                case .editorialPaste(let snapshot, let fields):
                     let write = try await planner.planCaptureEditorialPaste(
-                        snapshot, to: capture, policy: policy, expectedSidecarVersion: expected?.version
+                        snapshot, fields: fields, to: capture, policy: policy, expectedSidecarVersion: expected?.version
                     )
                     targets.append(.init(capture: capture, write: write))
                 case .pairedJPEGImport(let mode):

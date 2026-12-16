@@ -55,6 +55,53 @@ struct EditorialMetadataSnapshotTests {
         }
     }
 
+    @Test func selectivePastePreservesUncheckedBylinesAndLiteralKeywordsAcrossEmbedding() async throws {
+        let source = """
+          <dc:subject><rdf:Bag><rdf:li>Washington, D.C.</rdf:li><rdf:li>press</rdf:li><rdf:li>press</rdf:li></rdf:Bag></dc:subject>
+          <dc:creator><rdf:Seq><rdf:li>Reporter</rdf:li><rdf:li>Contributor</rdf:li></rdf:Seq></dc:creator>
+          <photoshop:City>Boston</photoshop:City>
+        """
+        let destination = """
+          <dc:creator><rdf:Seq><rdf:li>Original</rdf:li><rdf:li>Partner</rdf:li></rdf:Seq></dc:creator>
+          <photoshop:Headline>Keep this headline</photoshop:Headline>
+          <photoshop:City>Cambridge</photoshop:City>
+          <xmp:Rating>4</xmp:Rating>
+        """
+        try await withFrames(source: source, destination: destination, embedDestination: true) { source, destination in
+            let store = XMPStore()
+            let snapshot = try await store.readEditorialMetadataSnapshot(for: source)
+            let patch = XMPPatch(caption: .set("Literal {filename}"), keywords: .replace(snapshot.values.keywords))
+            let plan = try await store.planCaptureEditorialPaste(snapshot, fields: patch, to: destination, policy: .sidecarAndJPEG)
+            let saved = try await store.applyCaptureSidecar(plan)
+            #expect(saved.snapshot.metadata.keywords == snapshot.values.keywords)
+            #expect(saved.snapshot.metadata.creator == nil && saved.snapshot.metadata.iptc.isEmpty)
+            let projection = try #require(saved.projections.first)
+            let updated = try await store.applyCaptureProjection(projection, capture: destination)
+            let result = try await store.readJPEG(updated)
+            #expect(result.metadata.keywords == snapshot.values.keywords)
+            #expect(result.metadata.caption == "Literal {filename}")
+            #expect(result.metadata.headline == "Keep this headline")
+            #expect(result.metadata.iptc[.city] == .text("Cambridge") && result.metadata.rating == 4)
+            let image = try Data(contentsOf: updated.url)
+            let packet = try XMPPacket(JPEGXMPLayout(image).packet(in: image))
+            #expect(try packet.document.nodes(forXPath: "//*[local-name()='creator']/*/*").map(\.stringValue) ==
+                    ["Original", "Partner"])
+        }
+        try await withFrames(source: source, destination: destination) { source, destination in
+            let store = XMPStore()
+            let snapshot = try await store.readEditorialMetadataSnapshot(for: source)
+            let patch = XMPPatch(creator: .set("Edited reporter"), iptc: [.city: .clear])
+            let plan = try await store.planCaptureEditorialPaste(snapshot, fields: patch, to: destination, policy: .sidecar)
+            let saved = try await store.applyCaptureSidecar(plan)
+            #expect(saved.snapshot.metadata.headline == "Keep this headline")
+            #expect(saved.snapshot.metadata.iptc[.city] == .text(""))
+            #expect(try await store.readReviewMetadata(for: destination).values.iptc[.city] == nil)
+            let packet = try XMPPacket(Data(contentsOf: destination.sidecar))
+            #expect(try packet.document.nodes(forXPath: "//*[local-name()='creator']/*/*").map(\.stringValue) ==
+                    ["Edited reporter", "Contributor"])
+        }
+    }
+
     @Test func blankSourceClearsEmbeddedValuesAndDoesNotCopyReviewMarks() async throws {
         let destination = """
           <dc:description><rdf:Alt><rdf:li xml:lang="x-default">Embedded caption</rdf:li></rdf:Alt></dc:description>

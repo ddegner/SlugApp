@@ -24,6 +24,24 @@ struct ReviewKeyRouterTests {
         ReviewKeyContext(surface: surface, bindings: ShortcutPreset.builtIns[0].bindings)
     }
 
+    @Test func returnAppliesPasteOnPhotoSurfacesAndStaysWithTextEditors() {
+        let enter = ReviewKeyEvent(chord: .init(key: "return"))
+        for surface in [ReviewKeySurface.grid, .canvas, .filmstrip, .metadata, .find] {
+            var keys = context(surface)
+            keys.singleSelection = true
+            if surface == .grid { #expect(ReviewKeyRouter.route(enter, in: keys) == .intent(.openPreview)) }
+            keys.hasPendingMetadataApplication = true
+            if surface == .metadata || surface == .find {
+                #expect(ReviewKeyRouter.route(enter, in: keys) == .ignored)
+            } else {
+                #expect(ReviewKeyRouter.route(enter, in: keys) == .intent(.applyCheckedMetadata))
+                #expect(ReviewKeyRouter.route(.init(chord: enter.chord, repeating: true), in: keys) == .consumed)
+            }
+            keys.blocked = true
+            #expect(ReviewKeyRouter.route(enter, in: keys) == .ignored)
+        }
+    }
+
     @Test func folderAndTextOwnersKeepNavigationKeys() {
         for surface in [ReviewKeySurface.folders, .find, .toolbar, .metadata] {
             for key in ["leftArrow", "rightArrow", "upArrow", "downArrow", "h", "1"] {

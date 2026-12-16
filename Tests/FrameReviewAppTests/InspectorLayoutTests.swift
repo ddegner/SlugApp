@@ -7,13 +7,19 @@ import Testing
 
 struct InspectorLayoutTests {
     @Test
-    func sharedAndMixedMarksKeepUnratedAndUnreadDistinct() {
-        #expect(InspectorSelectionMark([0, 0]) == .shared(0))
-        #expect(InspectorSelectionMark([0, 2]) == .mixed)
-        #expect(InspectorSelectionMark([0, nil]) == .loading)
-        #expect(InspectorSelectionMark([nil, 1, 5]) == .mixed)
-        #expect(InspectorSelectionMark(["", "Red"]).status("colors") == "Mixed colors")
-        #expect(InspectorSelectionMark([true, false]).status("tags") == "Mixed tags")
+    func sharedEditorExcludesMarksAndReordersOnlyEditorialFields() {
+        var layout = InspectorLayout()
+        let marks: [InspectorField] = [.metadata(.label), .iptc(.photoMechanicTag), .iptc(.photoMechanicColorClass)]
+        for field in marks {
+            layout.setShown(true, field: field, section: .metadata)
+            layout.moveField(field, before: .metadata(.headline), in: .metadata)
+        }
+        let editorial = layout.fields(in: .metadata, editorialOnly: true)
+        #expect(editorial == [.metadata(.caption), .metadata(.headline), .metadata(.keywords)])
+        #expect(Set(InspectorField.editorialFields).isDisjoint(with: marks))
+        layout.moveFields(fromOffsets: [1], toOffset: 0, in: .metadata, editorialOnly: true)
+        #expect(layout.fields(in: .metadata, editorialOnly: true) == [editorial[1], editorial[0], editorial[2]])
+        #expect(layout.metadataFields == [editorial[1]] + marks + [editorial[0], editorial[2]])
     }
 
     @MainActor

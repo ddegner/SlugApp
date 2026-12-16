@@ -485,8 +485,33 @@ final class ReviewInteractionUITests: XCTestCase {
         try await fixture.wait { fixture.app.menuItems["Paste Metadata"].isEnabled }
         fixture.app.typeKey(.escape, modifierFlags: [])
         fixture.app.typeKey("v", modifierFlags: [.command, .shift])
-        try await fixture.wait { fixture.preview.buttons["Apply Paste"].exists }
-        fixture.app.typeKey("s", modifierFlags: .command)
+        let apply = fixture.preview.buttons["Apply"]
+        let includeCaption = fixture.preview.checkBoxes["include-metadata-Caption"]
+        try await fixture.wait { apply.exists && includeCaption.exists }
+        XCTAssertFalse(apply.isEnabled)
+        assertNoMarksInMetadataEditor(fixture.preview)
+        XCTAssertFalse(fixture.preview.staticTexts["Replace Metadata"].exists)
+        let staged = fixture.preview.textViews["selection-caption"]
+        XCTAssertEqual(staged.value as? String, "Copied photo caption")
+        includeCaption.click()
+        try await fixture.wait { apply.isEnabled }
+        let panel = fixture.preview.descendants(matching: .any).matching(identifier: "editorial-metadata-editor").firstMatch
+        let screenshot = XCTAttachment(screenshot: panel.exists ? panel.screenshot() : fixture.preview.screenshot())
+        screenshot.name = "Paste with only Caption checked"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        staged.click()
+        fixture.app.typeKey("a", modifierFlags: .command)
+        staged.typeText("Temporary change")
+        XCTAssertEqual(staged.value as? String, "Temporary change")
+        fixture.preview.buttons["Discard"].click()
+        try await fixture.wait { !apply.exists && caption.exists }
+        XCTAssertEqual(caption.value as? String, "")
+        fixture.app.typeKey("v", modifierFlags: [.command, .shift])
+        try await fixture.wait { includeCaption.exists && !apply.isEnabled }
+        includeCaption.click()
+        try await fixture.wait { apply.isEnabled && staged.value as? String == "Copied photo caption" }
+        fixture.app.typeKey(.return, modifierFlags: [])
         try await fixture.wait { (try? self.savedMetadata("description", for: 2, in: fixture)) == "Copied photo caption" }
 
         fixture.app.typeKey("1", modifierFlags: [.command, .option])
@@ -497,14 +522,72 @@ final class ReviewInteractionUITests: XCTestCase {
         second.click()
         fixture.app.typeKey(.rightArrow, modifierFlags: .shift)
         fixture.app.typeKey("v", modifierFlags: [.command, .shift])
-        try await fixture.wait { fixture.app.staticTexts.matching(identifier: "2 Photos Selected").firstMatch.exists }
-        let save = fixture.app.windows["review"].buttons.matching(identifier: "save-selection-metadata").firstMatch
-        try await fixture.wait { save.exists && save.isEnabled }
-        fixture.app.typeKey("s", modifierFlags: .command)
+        let review = fixture.app.windows["review"]
+        try await fixture.wait { review.buttons["Apply"].isEnabled && review.checkBoxes["include-metadata-Caption"].exists }
+        XCTAssertFalse(review.staticTexts["2 Photos Selected"].exists)
+        assertNoMarksInMetadataEditor(review)
+        fixture.app.typeKey(.return, modifierFlags: [])
         try await fixture.wait {
             (try? self.savedMetadata("description", for: 2, in: fixture)) == "Copied photo caption"
                 && (try? self.savedMetadata("description", for: 3, in: fixture)) == "Copied photo caption"
         }
+        // The same editor stays open on the selection with the photos' own values.
+        let headline = review.textViews["selection-headline"]
+        let batchApply = review.buttons["Apply"]
+        let checkHeadline = review.checkBoxes["include-metadata-Headline"]
+        try await fixture.wait {
+            headline.exists && batchApply.exists && !batchApply.isEnabled
+                && review.textViews["selection-caption"].value as? String == "Copied photo caption"
+        }
+        assertNoMarksInMetadataEditor(review)
+        headline.click()
+        headline.typeText("For both photos")
+        try await fixture.wait { batchApply.isEnabled && checkHeadline.exists && checkHeadline.isEnabled }
+        let selectionPanel = review.descendants(matching: .any).matching(identifier: "editorial-metadata-editor").firstMatch
+        let batchScreenshot = XCTAttachment(screenshot: selectionPanel.screenshot())
+        batchScreenshot.name = "Batch with Headline checked automatically"
+        batchScreenshot.lifetime = .keepAlways
+        add(batchScreenshot)
+        checkHeadline.click()
+        try await fixture.wait { !batchApply.isEnabled && headline.value as? String == "For both photos" }
+        checkHeadline.click()
+        try await fixture.wait { batchApply.isEnabled }
+        batchApply.click()
+        try await fixture.wait {
+            (try? self.savedMetadata("headline", for: 2, in: fixture)) == "For both photos"
+                && (try? self.savedMetadata("headline", for: 3, in: fixture)) == "For both photos"
+        }
+        try await fixture.wait { !batchApply.isEnabled && headline.value as? String == "For both photos" }
+        let fourth = grid.descendants(matching: .any).matching(
+            NSPredicate(format: "label BEGINSWITH %@", ReviewUIFixture.filename(4))).firstMatch
+        fourth.click()
+        try await fixture.wait { review.textViews["Caption"].exists }
+        fixture.app.typeKey("v", modifierFlags: [.command, .shift])
+        fixture.app.typeKey(.return, modifierFlags: [])
+        try await fixture.wait { (try? self.savedMetadata("description", for: 4, in: fixture)) == "Copied photo caption" }
+        XCTAssertNil(try savedMetadata("headline", for: 4, in: fixture))
+
+        try await fixture.wait { !review.buttons["Apply"].exists && review.textViews["Caption"].exists }
+        fixture.app.typeKey("v", modifierFlags: [.command, .shift])
+        try await fixture.wait { review.buttons["Check All"].exists }
+        review.buttons["Check All"].click()
+        try await fixture.wait { review.buttons["Uncheck All"].exists && review.staticTexts["Will clear"].firstMatch.exists }
+        review.buttons["Uncheck All"].click()
+        try await fixture.wait { !review.buttons["Apply"].isEnabled }
+        let edited = review.textViews["selection-caption"]
+        edited.click()
+        fixture.app.typeKey("a", modifierFlags: .command)
+        edited.typeText("Edited for this photo")
+        try await fixture.wait { review.buttons["Apply"].isEnabled }
+        review.buttons["Apply"].click()
+        try await fixture.wait { (try? self.savedMetadata("description", for: 4, in: fixture)) == "Edited for this photo" }
+    }
+
+    private func assertNoMarksInMetadataEditor(_ window: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertFalse(window.staticTexts["Marks"].exists, file: file, line: line)
+        XCTAssertFalse(window.disclosureTriangles["Marks"].exists, file: file, line: line)
+        XCTAssertFalse(window.descendants(matching: .any).matching(identifier: "inspector-selection-marks").firstMatch.exists,
+                       file: file, line: line)
     }
 
     private func savedMetadata(_ field: String, for index: Int, in fixture: ReviewUIFixture) throws -> String? {

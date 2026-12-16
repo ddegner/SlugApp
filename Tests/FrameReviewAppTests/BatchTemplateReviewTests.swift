@@ -42,13 +42,73 @@ struct BatchTemplateReviewTests {
             workspace.editSelectionKeywords("first keyword", in: session.scope)
             #expect(session.canSave)
             workspace.editSelectionKeywords("\"unfinished", in: session.scope)
-            #expect(session.keywordInput == "\"unfinished")
+            #expect(session.draft.keywordInput == "\"unfinished")
             #expect(session.hasInvalidKeywords && !session.canSave && !session.canStagePaste)
             workspace.saveSelectionMetadata(in: session.scope)
             #expect(session.saveTask == nil)
             #expect(try folderBytes(tab) == folderBefore)
+            session.draft.setChecked(false, for: .metadata(.keywords))
+            #expect(!session.hasInvalidKeywords && !session.canSave)
+            session.draft.setAll(true)
+            #expect(session.hasInvalidKeywords && !session.canSave)
             workspace.resetSelectionMetadataField(.metadata(.keywords), in: session.scope)
-            #expect(session.keywordInput == nil && !session.isDirty)
+            #expect(session.draft.keywordInput == nil && !session.isDirty)
+        }
+    }
+
+    @Test func selectionChecksFollowEditsWithoutChangingTheNextPaste() async throws {
+        try await withFrames { workspace, tab, frames in
+            let selected = Array(frames.prefix(2))
+            let caption = InspectorField.metadata(.caption)
+            let headline = InspectorField.metadata(.headline)
+            let city = InspectorField.iptc(.city)
+            tab.selection = Set(selected.map(\.id))
+            workspace.preferences.showInspector = true
+            workspace.preferences.metadataPasteFields = [caption]
+            let session = try await readySelection(in: workspace)
+            let draft = session.draft
+            let original = try folderBytes(tab)
+            #expect(!draft.isPaste && draft.checked.isEmpty && !draft.canDiscard)
+            #expect(session.value(for: caption) == .mixed)
+            draft.setAll(true)
+            draft.setChecked(true, for: caption)
+            #expect(draft.checked.isEmpty && !session.canSave)
+
+            workspace.editSelectionMetadata(caption, value: .text("Proposed caption"))
+            workspace.editSelectionMetadata(headline, value: .text("For the desk"))
+            workspace.editSelectionMetadata(city, value: .text("Boston"))
+            #expect(draft.checked == [caption, headline, city])
+            draft.setAll(false)
+            #expect(draft.canDiscard && !session.canSave && !session.isDirty)
+            #expect(session.value(for: caption) == .shared(.text("Proposed caption")))
+            workspace.saveSelectionMetadata()
+            #expect(session.saveTask == nil)
+            workspace.editSelectionMetadata(headline, value: .text("Revised headline"))
+            #expect(draft.checked == [headline])
+            draft.setAll(true)
+            #expect(draft.checked == [caption, headline, city])
+            draft.setChecked(false, for: caption)
+            workspace.resetSelectionMetadataField(city)
+            #expect(draft.checked == [headline] && session.canSave)
+            #expect(try folderBytes(tab) == original)
+            #expect(workspace.routeReviewKey(.init(chord: .init(key: "return")), surface: .grid, mode: .grid))
+            try await #require(session.saveTask).value
+            await workspace.selectionMetadataLoadTask?.value
+            #expect(!session.isDirty && session.draft.checked.isEmpty)
+            #expect(session.value(for: caption) == .mixed)
+            for capture in selected {
+                let saved = try await workspace.metadata.read(capture.sidecar).metadata
+                #expect(saved.caption == self.caption(for: capture.primary.url))
+                #expect(saved.headline == "Revised headline" && saved.iptc[.city] == nil)
+            }
+            let snapshot = try await workspace.metadata.readEditorialMetadataSnapshot(for: frames[2])
+            #expect(workspace.stageSelectionMetadataPaste(snapshot, sourceName: frames[2].filename))
+            #expect(session.draft.checked == [caption])
+            workspace.editSelectionMetadata(city, value: .text("Cambridge"))
+            #expect(session.draft.checked == [caption, city])
+            workspace.discardSelectionMetadataEdits()
+            #expect(workspace.preferences.metadataPasteFields == [caption])
+            #expect(session.value(for: caption) == .mixed && !session.canSave)
         }
     }
 
@@ -87,7 +147,7 @@ struct BatchTemplateReviewTests {
             workspace.editSelectionMetadata(headline, value: .text("Shared headline"), in: session.scope)
             #expect(!session.isDirty)
             workspace.editSelectionMetadata(caption, value: nil, in: session.scope)
-            #expect(session.edits[caption] == .clear)
+            #expect(session.draft.edits[caption] == .clear)
             workspace.saveSelectionMetadata(in: session.scope)
             try await #require(session.saveTask).value
             #expect(session.message == nil && !session.isDirty)
@@ -308,6 +368,7 @@ struct BatchTemplateReviewTests {
             var rows = sharedRows
             rows[0].fields[.locationCity] = .text("Cambridge")
             workspace.editSelectionMetadata(field, value: .records(rows), in: session.scope)
+            #expect(session.draft.checked == [field])
             workspace.saveSelectionMetadata(in: session.scope)
             try await #require(session.saveTask).value
             for frame in selected {
@@ -326,9 +387,15 @@ struct BatchTemplateReviewTests {
             let original = try folderBytes(tab)
             let clipboard = try await workspace.metadata.readEditorialMetadataSnapshot(for: source)
             #expect(workspace.stageSelectionMetadataPaste(clipboard, sourceName: source.filename, in: session.scope))
-            #expect(!session.canEdit && session.canSave)
-            #expect(session.pasteSourceName == source.filename)
+            let paste = session.draft
+            try #require(paste.isPaste)
+            #expect(session.canEdit && !session.canSave)
+            #expect(paste.checked.isEmpty && paste.clipboard?.sourceName == source.filename)
             #expect(session.value(for: .metadata(.caption)) == .shared(.text(caption(for: source.primary.url))))
+            workspace.saveSelectionMetadata(in: session.scope)
+            #expect(session.saveTask == nil)
+            paste.setChecked(true, for: .metadata(.caption))
+            #expect(session.canSave)
             #expect(try folderBytes(tab) == original)
 
             workspace.saveSelectionMetadata(in: session.scope)
@@ -340,6 +407,92 @@ struct BatchTemplateReviewTests {
                 #expect(try Data(contentsOf: frame.primary.url) == original[frame.filename])
             }
             #expect(try Data(contentsOf: source.sidecar) == original[source.sidecar.lastPathComponent])
+        }
+    }
+
+    @Test func checkedFieldsApplyWhileLoadingAndOnlyChoicesSurviveTheNextPaste() async throws {
+        try await withFrames { workspace, tab, frames in
+            let source = frames[0], selected = Array(frames[1...2])
+            tab.selection = Set(selected.map(\.id))
+            let before = try folderBytes(tab)
+            let snapshot = try await workspace.metadata.readEditorialMetadataSnapshot(
+                for: source, applying: XMPPatch(headline: .set("Copied headline"), iptc: [.city: .set(.text("Boston"))])
+            )
+            workspace.editorialClipboard = EditorialClipboard(sourceName: source.filename, snapshot: snapshot)
+            workspace.preferences.showInspector = true
+            workspace.pasteEditorialMetadata()
+            let session = try #require(workspace.selectionMetadataSession)
+            let paste = session.draft
+            try #require(paste.isPaste)
+            #expect(session.isLoading && !workspace.canPasteEditorialMetadata)
+            paste.setAll(true)
+            #expect(paste.checked == Set(InspectorField.editorialFields))
+            #expect(!paste.checked.contains(.metadata(.label)))
+            #expect(!paste.checked.contains(.iptc(.photoMechanicTag)))
+            paste.setAll(false)
+            #expect(!session.canSave)
+            workspace.editSelectionMetadata(.metadata(.headline), value: .text("Edited headline"))
+            workspace.editSelectionMetadata(.iptc(.city), value: .text("Cambridge"))
+            workspace.editSelectionKeywords("\"incomplete", in: session.scope)
+            #expect(paste.checked == [.metadata(.headline), .iptc(.city), .metadata(.keywords)])
+            #expect(!session.canSave && session.hasInvalidKeywords)
+            workspace.saveSelectionMetadata()
+            #expect(session.saveTask == nil)
+            paste.setChecked(false, for: .metadata(.keywords))
+            #expect(session.canSave && !session.hasInvalidKeywords)
+            #expect(try folderBytes(tab) == before)
+            #expect(workspace.routeReviewKey(.init(chord: .init(key: "return")), surface: .grid, mode: .grid))
+            try await #require(session.saveTask).value
+            #expect(!session.isDirty && session.message == nil)
+            for frame in selected {
+                let values = try await workspace.metadata.read(frame.sidecar).metadata
+                #expect(values.caption == caption(for: frame.primary.url))
+                #expect(values.headline == "Edited headline" && values.iptc[.city] == .text("Cambridge"))
+                #expect(try Data(contentsOf: frame.primary.url) == before[frame.filename])
+            }
+            let checked: Set<InspectorField> = [.metadata(.headline), .iptc(.city)]
+            let settings = try #require(workspace.defaults.data(forKey: "reviewPreferences"))
+            #expect(try JSONDecoder().decode(ReviewPreferences.self, from: settings).metadataPasteFields == checked)
+            await workspace.selectionMetadataLoadTask?.value
+            workspace.pasteEditorialMetadata()
+            let next = session.draft
+            try #require(next.isPaste)
+            #expect(next.checked == checked && session.canSave)
+            #expect(next.clipboard?.snapshot.values == snapshot.values && next.edits.isEmpty && next.keywordInput == nil)
+            let saved = try folderBytes(tab)
+            next.setAll(true)
+            workspace.discardSelectionMetadataEdits()
+            #expect(!session.draft.isPaste && workspace.preferences.metadataPasteFields == checked)
+            #expect(try folderBytes(tab) == saved)
+        }
+    }
+
+    @Test func singlePasteClearsOnlyCheckedBlanksAndRetainsTheOtherInspectorValues() async throws {
+        try await withFrames { workspace, tab, frames in
+            let source = frames[0], target = frames[1]
+            tab.selection = [target.id]
+            tab.focus = target.id
+            workspace.loadFocusedMetadata()
+            await workspace.focusedMetadataTask?.value
+            try await #require(workspace.copyEditorialMetadata(from: source)).value
+            workspace.pasteEditorialMetadata()
+            let paste = try #require(workspace.editorialPastes[target.id]?.draft)
+            paste.setChecked(true, for: .metadata(.caption))
+            paste.edit(.metadata(.caption), value: .text(""))
+            paste.setChecked(true, for: .metadata(.keywords))
+            paste.editKeywords(#"Portrait, "Boston, MA""#)
+            paste.setChecked(true, for: .metadata(.headline))
+            paste.edit(.metadata(.headline), value: .text("Ignore"))
+            paste.setChecked(false, for: .metadata(.headline))
+            #expect(workspace.inspectorDraft(for: target)?.isDirty == false)
+            #expect(!workspace.hasScheduledMetadataAutosave(for: target))
+            workspace.saveMetadata(target)
+            try await #require(workspace.focusedMetadataWrites[target.id]).value
+            let values = try await workspace.metadata.read(target.sidecar).metadata
+            #expect(values.caption == "" && values.headline == nil)
+            #expect(values.keywords == ["Portrait", "Boston, MA"])
+            #expect(workspace.editorialClipboard?.snapshot.values.caption == caption(for: source.primary.url))
+            #expect(workspace.editorialPastes[target.id] == nil && workspace.metadataErrors[target.id] == nil)
         }
     }
 

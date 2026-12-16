@@ -62,7 +62,9 @@ extension Workspace {
             blocked: isQuitting || hasReviewModal, composing: composing, completing: completing,
             activityIsOpen: activityPresentation?.window == role,
             findIsOpen: activeTab?.showsFilenameFind == true,
-            singleSelection: activeTab?.reviewSelection.count == 1, verticalGridStep: verticalGridStep,
+            singleSelection: activeTab?.reviewSelection.count == 1,
+            hasPendingMetadataApplication: event.chord.key == "return" && hasPendingMetadataEditor(in: mode),
+            verticalGridStep: verticalGridStep,
             alternateExportShortcut: preset.alternateExportShortcut, bindings: preset.bindings)
         switch ReviewKeyRouter.route(event, in: context) {
         case .ignored:
@@ -97,6 +99,12 @@ extension Workspace {
                     moveFocus(by: delta, extend: extend, surfaceMode: mode)
                 }
             case .selectAll: selectAll(surfaceMode: mode)
+            case .applyCheckedMetadata:
+                if let scope = selectionMetadataScope {
+                    saveSelectionMetadata(in: scope)
+                } else if let capture = activeTab?.focused(in: mode) {
+                    saveMetadata(capture, surfaceMode: mode)
+                }
             case .openPreview: openPreviewFromContactSheet()
             case .closePreview:
                 if mode == .survey, activeTab?.survey.isInspecting == true { restoreSurvey(); return true }
@@ -112,5 +120,14 @@ extension Workspace {
             }
             return true
         }
+    }
+
+    // Return may arrive before SwiftUI installs the new default button in the inspector.
+    private func hasPendingMetadataEditor(in mode: ReviewMode) -> Bool {
+        guard mode == .grid ? preferences.showInspector : previewSession?.panes.visible.contains(.details) == true
+        else { return false }
+        if let scope = selectionMetadataScope { return selectionMetadataSession(for: scope)?.isDirty == true }
+        guard let capture = activeTab?.focused(in: mode) else { return false }
+        return editorialPastes[capture.id] != nil
     }
 }
