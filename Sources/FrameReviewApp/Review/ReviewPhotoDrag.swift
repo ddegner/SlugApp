@@ -244,9 +244,9 @@ extension Workspace {
         !isQuitting && !hasReviewModal && !runningTransfer && dropTransferTask == nil && reviewFileReplayID == nil
     }
 
-    func capturesForDragging(_ capture: PhotoCapture) -> [PhotoCapture] {
-        guard activeTab?.selection.contains(capture.id) == true else { return [capture] }
-        return currentSelection
+    func capturesForDragging(_ capture: PhotoCapture, in mode: ReviewMode? = nil) -> [PhotoCapture] {
+        guard let tab = activeTab, tab.selection.contains(capture.id) else { return [capture] }
+        return tab.selectedCaptures(in: mode ?? activeReviewMode)
     }
 
     func receiveNativePhotoDrop(_ sender: any NSDraggingInfo, into destination: PhotoDropDestination, opensFolders: Bool, move: Bool) -> Bool {

@@ -983,7 +983,7 @@ struct ReviewWindowTests {
                 let lastPosition = try #require(tab.position[last.id])
                 let frame = try #require(layout.layoutAttributesForItem(at: IndexPath(item: lastPosition, section: 0))?.frame)
                 try #require(!scroll.documentVisibleRect.intersects(frame))
-                try #require(tab.selection.contains(excluded.id))
+                try #require(!tab.selection.contains(excluded.id))
                 #expect(workspace.handleReviewShortcut(tag, surfaceMode: .grid))
                 #expect(workspace.marksStore.localSnapshot[first.id]?.picked == true)
                 #expect(workspace.marksStore.localSnapshot[last.id]?.picked == true)
@@ -1002,8 +1002,9 @@ struct ReviewWindowTests {
                 #expect(workspace.marksStore.localSnapshot[last.id]?.picked == false)
 
                 tab.selection.removeAll()
-                #expect(workspace.handleReviewShortcut(tag, surfaceMode: .grid))
-                #expect(workspace.marksStore.localSnapshot[first.id]?.picked == false)
+                #expect(!workspace.reviewCommandAction(.toggleTag, surfaceMode: .grid).isEnabled)
+                _ = workspace.handleReviewShortcut(tag, surfaceMode: .grid)
+                #expect(workspace.marksStore.localSnapshot[first.id]?.picked == true)
             }
         }
     }
@@ -1308,7 +1309,6 @@ struct ReviewWindowTests {
             workspace.select(captures[4].id, surfaceMode: .grid)
             workspace.select(captures[3].id, modifiers: .command, surfaceMode: .grid)
             workspace.openPreviewFromContactSheet()
-            let batch: Set<String> = [captures[3].id, captures[4].id]
             let blue = try #require(ReviewFilterCommand.label(.blue).functionKey)
             let red = try #require(ReviewFilterCommand.label(.red).functionKey)
             let four = try #require(ReviewFilterCommand.rating(4).functionKey)
@@ -1329,7 +1329,7 @@ struct ReviewWindowTests {
                             #expect(tab.visible.map(\.id) == ids)
                         }
                         #expect(tab.focus == captures[focus].id)
-                        #expect(tab.selection == batch)
+                        #expect(tab.selection == Set(visibleBatch.map { captures[$0].id }))
                         #expect(workspace.currentSelection.map(\.id) == visibleBatch.map { captures[$0].id })
                         #expect(tab.sort == sort)
                         #expect(tab.reverse)
@@ -1343,8 +1343,10 @@ struct ReviewWindowTests {
                     #expect(workspace.handleReviewShortcut(blueKey, surfaceMode: .preview))
                     try verify([0, 1, 2, 5], focus: 0, visibleBatch: [])
                     #expect(workspace.handleReviewShortcut(fourKey, surfaceMode: .grid))
-                    try verify([0, 1, 2, 4, 3, 5], focus: 0, visibleBatch: [4, 3])
+                    try verify([0, 1, 2, 4, 3, 5], focus: 0, visibleBatch: [])
 
+                    tab.choose(captures[4].id, extending: false, toggling: false, focusTarget: false)
+                    tab.choose(captures[3].id, extending: false, toggling: true, focusTarget: false)
                     workspace.marksStore.setLocalMark(LocalMark(picked: true), for: captures[0].id)
                     workspace.marksStore.setLocalMark(LocalMark(picked: true), for: captures[4].id)
                     workspace.selectCustomSort(ReviewCustomSortPreset.defaults[2], in: tab)
@@ -1364,7 +1366,7 @@ struct ReviewWindowTests {
                     #expect(workspace.handleReviewShortcut(redKey, surfaceMode: .preview))
                     try verify([0, 2, 1, 5], focus: 5, visibleBatch: [], sort: .custom)
                     #expect(workspace.handleReviewShortcut(fourKey, surfaceMode: .grid))
-                    try verify([4, 0, 2, 1, 5, 3], focus: 5, visibleBatch: [4, 3], sort: .custom)
+                    try verify([4, 0, 2, 1, 5, 3], focus: 5, visibleBatch: [], sort: .custom)
                 }
             }
             #expect(workspace.focusedMetadataWrites.isEmpty)
@@ -1714,7 +1716,9 @@ struct ReviewWindowTests {
 
             tile.view.appearance = NSAppearance(named: .darkAqua)
             #expect(layer.borderWidth == 0)
-            #expect(layer.backgroundColor == ReviewTheme.selectedTile.cgColor)
+            let selectedColor = try #require(layer.backgroundColor)
+            #expect(selectedColor != ReviewTheme.selectedTile.cgColor)
+            #expect(selectedColor.alpha == 1)
             #expect(layer.shadowOpacity > 0)
             show(selected: false, focused: true)
             #expect(layer.backgroundColor == nil)
@@ -1919,7 +1923,7 @@ struct ReviewWindowTests {
                 refresh()
                 #expect(tab.showsPlannedIngestSlots)
                 #expect(displayedFilenames() == reversed)
-                #expect(tab.selection == [selected.id])
+                #expect(tab.selection.isEmpty)
             }
         }
     }

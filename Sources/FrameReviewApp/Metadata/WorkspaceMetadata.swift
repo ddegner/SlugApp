@@ -338,7 +338,7 @@ extension Workspace {
 
     private func displaySavedLabel(
         _ value: String, snapshot: XMPSnapshot, for capture: PhotoCapture, in tab: ReviewTab,
-        surfaceMode: ReviewMode, followsRemovedFocus: Bool
+        surfaceMode: ReviewMode
     ) {
         let id = capture.id
         if marksStore.entry(for: id).portableLabel != value { marksStore.setPortableLabel(value, for: id) }
@@ -352,9 +352,7 @@ extension Workspace {
             draftStore.setVerifiedDraft(draft, for: id)
         }
         if tab.hasColorFilter || tab.sort == .colorClass {
-            let followsFocus = followsRemovedFocus && tab.id == activeID && tab.focus == id
-            let advance: MarkAdvance = followsFocus ? .removedFocusedFrame : .removedSelection
-            updateAfterMark(in: tab, refresh: true, advance: advance, surfaceMode: surfaceMode)
+            updateAfterMark(in: tab, refresh: true, advance: .removedSelection, surfaceMode: surfaceMode)
         }
     }
 
@@ -757,9 +755,7 @@ extension Workspace {
     }
 
     func toggleRating(_ number: Int, surfaceMode: ReviewMode? = nil) {
-        let selection = activeTab?.reviewSelection ?? []
-        let targets = selection.isEmpty && activeTab?.mode != .survey && activeTab?.selection.isEmpty == true
-            ? activeTab?.focused.map { [$0] } ?? [] : selection
+        let targets = activeTab?.selectedCaptures(in: surfaceMode ?? activeReviewMode) ?? []
         guard !targets.isEmpty else { return }
         let alreadyRated = targets.allSatisfy { (requestedRating(for: $0.id) ?? marksStore.entry(for: $0.id).rating ?? 0) == number }
         rate(alreadyRated ? 0 : number, surfaceMode: surfaceMode)
@@ -779,13 +775,14 @@ extension Workspace {
     @discardableResult
     private func submitReviewMark(_ value: ReviewMarkValue, surfaceMode: ReviewMode?) -> Task<Void, Never>? {
         guard let tab = activeTab else { return nil }
-        let selection = tab.reviewSelection
+        let mode = surfaceMode ?? (tab.mode == .survey ? activeReviewMode : tab.mode)
+        let selection = tab.selectedCaptures(in: mode)
         if selection.count > 1 {
             let hidesSelection = switch value {
             case .rating(let rating): !tab.includesRating(rating)
             case .label(let label): !tab.includesColor(label == .none ? "" : label.title, local: .none, isKnown: true)
             }
-            if tab.mode != .survey, hidesSelection, deferSelectionMetadataDeparture(resume: { [weak self] in
+            if hidesSelection, deferSelectionMetadataDeparture(resume: { [weak self] in
                 _ = self?.submitReviewMark(value, surfaceMode: surfaceMode)
             }) { return nil }
             let blocked = selection.first { capture in
@@ -812,19 +809,19 @@ extension Workspace {
                             return
                         }
                     }
-                    guard activeTab === tab, tab.lease === lease, tab.reviewSelection == selection,
+                    guard activeTab === tab, tab.lease === lease, tab.selectedCaptures(in: mode) == selection,
                           preferences.metadataWriteMode == policy,
                           selection.allSatisfy({ canWriteMetadata(for: $0, in: tab) && !marksStore.entry(for: $0.id).isPending }) else {
                         reportMetadataSaveIssue("The selection changed while checking the metadata edit.", at: lease.url)
                         return
                     }
-                    await submitSelectedReviewMarks(value, selection: selection, in: tab, surfaceMode: surfaceMode).value
+                    await submitSelectedReviewMarks(value, selection: selection, in: tab, surfaceMode: mode).value
                 }
             }
-            return submitSelectedReviewMarks(value, selection: selection, in: tab, surfaceMode: surfaceMode)
+            return submitSelectedReviewMarks(value, selection: selection, in: tab, surfaceMode: mode)
         }
-        guard let capture = selection.first ?? (tab.mode != .survey && tab.selection.isEmpty ? tab.focused : nil) else { return nil }
-        return submitReviewMark(value, for: capture, in: tab, surfaceMode: surfaceMode)
+        guard let capture = selection.first else { return nil }
+        return submitReviewMark(value, for: capture, in: tab, surfaceMode: mode)
     }
 
     private func submitSelectedReviewMarks(
@@ -1119,7 +1116,7 @@ extension Workspace {
             displaySavedRating(snapshot, for: capture, in: tab, surfaceMode: request.surfaceMode)
         case .label:
             displaySavedLabel(snapshot.metadata.label ?? "", snapshot: snapshot, for: capture, in: tab,
-                              surfaceMode: request.surfaceMode, followsRemovedFocus: !request.isSelection)
+                              surfaceMode: request.surfaceMode)
         }
     }
 

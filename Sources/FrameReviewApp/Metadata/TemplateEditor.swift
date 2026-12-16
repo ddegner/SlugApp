@@ -124,7 +124,7 @@ struct TemplateEditor: View {
             }
             .onChange(of: result?.isSuccessful) { _, successful in
                 guard successful == true, let result else { return }
-                if applyingTo?.scope == BatchTemplateSelection(tab: workspace.activeTab)?.scope {
+                if applyingTo?.scope == BatchTemplateSelection(tab: workspace.activeTab, mode: workspace.activeReviewMode)?.scope {
                     locationWarning = result.review.locationWarning
                     appliedScope = applyingTo?.scope
                 }
@@ -167,7 +167,7 @@ struct TemplateEditor: View {
     private var canEdit: Bool { !isApplying && result == nil }
 
     private var editor: some View {
-        let selection = BatchTemplateSelection(tab: workspace.activeTab)
+        let selection = BatchTemplateSelection(tab: workspace.activeTab, mode: workspace.activeReviewMode)
         let selected = selection?.scope.count ?? 0
         let tab = workspace.activeTab
         let ready = tab?.canWrite == true && tab?.isLoading == false && !workspace.hasReviewModal && !workspace.isQuitting
@@ -279,9 +279,6 @@ struct TemplateEditor: View {
                 }
                 Image(systemName: "folder").accessibilityHidden(true)
                 Text(verbatim: selection.folder.lastPathComponent).help(selection.folder.path)
-                if selection.hiddenCount > 0 {
-                    Text("· \(selection.hiddenCount) hidden").fixedSize()
-                }
                 if applyingTo == nil && workspace.activeTab?.canWrite == false { Text("· Read-only") }
             } else {
                 Text("No selection")

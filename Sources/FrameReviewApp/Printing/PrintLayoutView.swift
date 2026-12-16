@@ -51,9 +51,6 @@ struct PrintLayoutView: View {
                 if let selection = model.selection {
                     let count = selection.photos.count
                     Text(count == 1 ? "1 photo" : "\(count) photos")
-                    if selection.hiddenCount > 0 {
-                        Text("· \(selection.hiddenCount) hidden by filter")
-                    }
                 }
                 if !model.plan.pages.isEmpty {
                     let count = model.plan.pages.count

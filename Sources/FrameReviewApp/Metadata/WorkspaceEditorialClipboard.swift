@@ -54,7 +54,7 @@ extension Workspace {
             guard let session else { return true }
             return session.canStagePaste
         }
-        guard let capture = focusedCapture, canWriteMetadata(for: capture, in: tab),
+        guard let capture = focusedCapture, tab.selection.contains(capture.id), canWriteMetadata(for: capture, in: tab),
               !marksStore.entry(for: capture.id).isPending, editorialPastes[capture.id] == nil,
               let draft = inspectorDraft(for: capture) else { return false }
         return !draft.isDirty

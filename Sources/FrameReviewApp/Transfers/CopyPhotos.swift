@@ -10,15 +10,19 @@ extension CopyDraft {
 
 extension Workspace {
     private var canOpenCopyWindow: Bool { !hasReviewModal && !isQuitting }
-    var canBeginCopyPhotos: Bool { canOpenCopyWindow && (copyDraft != nil || canBeginDelivery) }
+    var canBeginCopyPhotos: Bool { canBeginCopyPhotos(in: activeReviewMode) }
 
-    func beginCopyPhotos() {
+    func canBeginCopyPhotos(in mode: ReviewMode) -> Bool {
+        canOpenCopyWindow && (copyDraft != nil || deliverySelection(in: mode) != nil)
+    }
+
+    func beginCopyPhotos(in mode: ReviewMode? = nil) {
         guard canOpenCopyWindow else { return }
         if copyDraft != nil {
             presentTransferWindow?(.copyPhotos)
             return
         }
-        guard let tab = activeTab, let selection = deliverySelection else { return }
+        guard let tab = activeTab, let selection = deliverySelection(in: mode ?? activeReviewMode) else { return }
         let canCopyToSource = tab.canWrite && FileManager.default.isWritableFile(atPath: tab.lease.url.path)
         let draft = CopyDraft(copyCaptures: selection, canCopyToSource: canCopyToSource)
         draft.source = tab.lease

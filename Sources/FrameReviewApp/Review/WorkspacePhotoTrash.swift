@@ -31,9 +31,7 @@ struct PhotoTrashRequest: Identifiable {
 
 extension Workspace {
     func photoTrashTargets(in mode: ReviewMode) -> [PhotoCapture] {
-        if mode == .survey { return activeTab?.reviewSelection ?? [] }
-        if mode != .grid, let photo = focusedCapture { return capturesForDragging(photo) }
-        return currentSelection
+        activeTab?.selectedCaptures(in: mode) ?? []
     }
 
     func canMovePhotosToTrash(_ captures: [PhotoCapture], in tab: ReviewTab) -> Bool {

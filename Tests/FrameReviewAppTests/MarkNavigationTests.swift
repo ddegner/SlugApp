@@ -238,7 +238,7 @@ struct MarkNavigationTests {
         }
     }
 
-    @Test func photoMechanicFilterKeysUpdateBothReviewSurfacesAndPreserveSelection() async throws {
+    @Test func photoMechanicFilterKeysDropHiddenSelectionsOnEverySurface() async throws {
         try await withReview { workspace, tab, captures in
             let chosen = captures[1]
             let tagged = captures[0]
@@ -250,7 +250,6 @@ struct MarkNavigationTests {
             workspace.knownLabelIDs = Set(captures.map(\.id))
             tab.replaceCaptures(captures, complete: true, marks: workspace.marksStore.localSnapshot, ratings: workspace.ratings,
                                 labels: workspace.portableLabels, knownLabelIDs: workspace.knownLabelIDs)
-            tab.choose(chosen.id, extending: false, toggling: false)
             let all = try functionKey(1)
             let selected = try functionKey(2)
             let taggedOnly = try functionKey(3)
@@ -261,6 +260,7 @@ struct MarkNavigationTests {
             let unmatched = try functionKey(1, modifiers: [.command, .option])
 
             for mode in [ReviewMode.grid, .preview, .compare] {
+                tab.choose(chosen.id, extending: false, toggling: false)
                 #expect(workspace.handleReviewShortcut(selected, surfaceMode: mode))
                 #expect(tab.scope == .selected)
                 #expect(tab.visible == [chosen])
@@ -288,7 +288,7 @@ struct MarkNavigationTests {
                 #expect(workspace.handleReviewShortcut(noColor, surfaceMode: mode))
                 #expect(tab.enabledColors == ReviewTab.allColors.subtracting([.trash]))
                 #expect(tab.visible == [chosen, other, unrated])
-                #expect(tab.selection == [chosen.id])
+                #expect(tab.selection.isEmpty)
                 #expect(!workspace.handleReviewShortcut(unmatched, surfaceMode: mode))
                 workspace.clearReviewFilters(in: tab)
             }
@@ -347,7 +347,7 @@ struct MarkNavigationTests {
         }
     }
 
-    @Test func batchUnpickMovesToTheNextVisibleKeeperAndPreservesSelection() async throws {
+    @Test func batchUnpickMovesFocusAndDropsTheFilteredPhotos() async throws {
         try await withReview { workspace, tab, captures in
             let first = captures[0]
             let focused = captures[1]
@@ -362,7 +362,7 @@ struct MarkNavigationTests {
 
             #expect(tab.visible == [first, next])
             #expect(tab.focused == next)
-            #expect(tab.selection == [focused.id, alsoSelected.id])
+            #expect(tab.selection.isEmpty)
             #expect(workspace.currentSelection.isEmpty)
         }
     }
@@ -385,7 +385,7 @@ struct MarkNavigationTests {
             #expect(tab.visible == [captures[0], preceding, reference])
             #expect(tab.focused == preceding)
             #expect(tab.pinned == reference)
-            #expect(tab.selection == [focused.id])
+            #expect(tab.selection.isEmpty)
         }
     }
 
@@ -571,7 +571,7 @@ struct MarkNavigationTests {
             #expect(workspace.ratings[focused.id] == expectedRating)
             #expect(tab.visible == (scenario == .latestCorrection ? captures : captures.filter { $0.id != focused.id }))
             #expect(tab.focused == expected)
-            #expect(tab.selection == [scenario == .lastDowngrade ? focused.id : expected.id])
+            #expect(tab.selection == (scenario == .lastDowngrade ? [] : [expected.id]))
         }
     }
 

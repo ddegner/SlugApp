@@ -514,7 +514,7 @@ enum ReviewToolbarAction: CaseIterable {
 
     @MainActor
     func isEnabled(in workspace: Workspace, window: ReviewWindow = .contactSheet) -> Bool {
-        workspace.reviewCommandAction(command, surfaceMode: window == .contactSheet ? .grid : .preview).isEnabled
+        workspace.reviewCommandAction(command, surfaceMode: workspace.reviewMode(for: window)).isEnabled
     }
 }
 
@@ -529,7 +529,7 @@ struct ReviewToolbarActionButton: View {
     }
 
     private var commandAction: ReviewCommandAction {
-        workspace.reviewCommandAction(action.command, surfaceMode: window == .contactSheet ? .grid : .preview)
+        workspace.reviewCommandAction(action.command, surfaceMode: workspace.reviewMode(for: window))
     }
 
     @ViewBuilder
@@ -545,7 +545,7 @@ struct ReviewToolbarActionButton: View {
                                 action: commandAction.perform)
         case .rename:
             ReviewToolbarButton("Rename", systemImage: "pencil.and.outline",
-                                help: workspace.renameSelectionProblem
+                                help: workspace.renameSelectionProblem(in: workspace.reviewMode(for: window))
                                     ?? workspace.shortcutHelp("Rename Selection", for: .rename),
                                 action: commandAction.perform)
         case .copyPhotos:

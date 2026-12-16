@@ -102,7 +102,7 @@ extension Workspace {
         guard let tab = activeTab, !tab.isLoading, tab.canWrite, !runningTransfer,
               metadataEmbeddingProgress == nil else { return false }
         var found = false
-        for id in tab.selection where tab.position[id] != nil {
+        for id in currentSelectionIDs {
             guard let capture = tab.byID[id], format.member(of: capture) != nil else { continue }
             guard canEmbedMetadata(for: capture, in: tab) else { return false }
             found = true

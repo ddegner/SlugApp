@@ -246,6 +246,7 @@ struct MetadataDraftRecoveryTests {
         #expect(workspace.sidecarWriteProblem(for: focused) == strictError.localizedDescription)
         #expect(!workspace.canWriteMetadata(for: focused, in: tab))
 
+        workspace.select(focused.id)
         let generation = workspace.metadataWriteGeneration[focused.id]
         workspace.notice = nil
         workspace.rate(4)

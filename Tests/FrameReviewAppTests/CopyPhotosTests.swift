@@ -812,7 +812,7 @@ struct CopyPhotosTests {
         workspace.selectAll()
         tab.filenameQuery = "Pair"
         workspace.changeFilters()
-        #expect(tab.selection.count == 2)
+        #expect(tab.selection.count == 1)
         #expect(workspace.currentSelection.map(\.filename) == ["Pair.ARW"])
 
         workspace.beginCopyPhotos()
@@ -842,7 +842,7 @@ struct CopyPhotosTests {
         #expect(outputTab.id != tab.id)
         #expect(outputTab.lease.url.path == destination.path)
         #expect(outputTab.captures.map(\.filename) == ["Pair_007.JPG"])
-        #expect(tab.selection.count == 2)
+        #expect(tab.selection.count == 1)
 
         let jobID = try #require(workspace.currentJob?.id)
         let operations = try #require(workspace.operations)

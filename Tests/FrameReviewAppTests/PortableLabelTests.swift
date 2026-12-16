@@ -163,6 +163,10 @@ struct PortableLabelTests {
         workspace.changeFilters()
         await tab.allRatingsTask?.value
         try #require(tab.visible.count == 4)
+        if mode == .survey {
+            workspace.setPicked(true, for: tab.visible, in: tab, surfaceMode: .grid)
+            workspace.showSurvey()
+        }
         let first = tab.visible[0].id
         let current = tab.visible[1].id
         if mode == .compare { tab.reference = tab.visible[2].id }
@@ -177,8 +181,6 @@ struct PortableLabelTests {
             tab.choose(first, extending: false, toggling: false)
             tab.choose(current, extending: false, toggling: true)
         }
-        let originalSelection = tab.selection
-        let originalAnchor = tab.anchor
 
         let clear = try #require(workspace.setLabel(.none, surfaceMode: mode))
         await clear.value
@@ -186,13 +188,10 @@ struct PortableLabelTests {
         #expect(tab.visible.count == (selection == .multipleFrames ? 2 : 3))
         #expect((tab.position[current] == nil) == (selection != .anotherFrame))
         #expect((tab.position[first] == nil) == (selection != .focused))
-        #expect(tab.selection == (selection == .focused ? [next] : originalSelection))
-        #expect(tab.anchor == (selection == .focused ? next : originalAnchor))
-        let expectedSelection: [String] = switch selection {
-        case .focused: [next]
-        case .anotherFrame, .multipleFrames: []
-        }
-        #expect(workspace.currentSelection.map(\.id) == expectedSelection)
+        #expect(tab.selection.isEmpty)
+        #expect(tab.anchor == nil)
+        #expect(workspace.currentSelection.isEmpty)
+        if mode == .survey { #expect(tab.survey.frames.count == 4) }
         await workspace.focusedMetadataTask?.value
     }
 

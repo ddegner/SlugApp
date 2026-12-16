@@ -233,6 +233,5 @@ struct ContactSheetRevealRequest: Equatable {
 
 enum MarkAdvance {
     case focusedFrame
-    case removedFocusedFrame
     case removedSelection
 }

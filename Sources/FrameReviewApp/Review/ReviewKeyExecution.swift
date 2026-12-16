@@ -62,7 +62,7 @@ extension Workspace {
             blocked: isQuitting || hasReviewModal, composing: composing, completing: completing,
             activityIsOpen: activityPresentation?.window == role,
             findIsOpen: activeTab?.showsFilenameFind == true,
-            singleSelection: activeTab?.reviewSelection.count == 1,
+            singleSelection: activeTab?.selectedCaptures(in: mode).count == 1,
             hasPendingMetadataApplication: event.chord.key == "return" && hasPendingMetadataEditor(in: mode),
             verticalGridStep: verticalGridStep,
             alternateExportShortcut: preset.alternateExportShortcut, bindings: preset.bindings)

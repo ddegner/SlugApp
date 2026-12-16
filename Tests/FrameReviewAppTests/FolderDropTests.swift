@@ -480,6 +480,8 @@ struct FolderDropTests {
             #expect(heic.detail == "ARW + HEIC · XMP")
 
             workspace.setFilenameQuery("", in: tab)
+            #expect(tab.selection.isEmpty)
+            workspace.selectAll()
             let batch = workspace.capturesForDragging(capture)
             let batchFiles = ReviewPhotoDrag.outboundFiles(for: batch)
             let multiple = ReviewPhotoDrag.previewLabels(filename: capture.filename, photoCount: batch.count, files: batchFiles)

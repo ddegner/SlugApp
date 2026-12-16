@@ -95,8 +95,9 @@ struct MetadataSidebarTests {
             try #require(workspace.editorialClipboard?.snapshot.values.iptc[.city] == .text("Osaka"))
             workspace.rememberMetadataPasteFields([.iptc(.city)])
         }
+        if paste { #expect(!workspace.canPasteEditorialMetadata) }
+        workspace.selectAll(surfaceMode: .grid)
         if batch {
-            tab.selection = Set(tab.captures.map(\.id))
             workspace.refreshSelectionMetadata()
             await workspace.selectionMetadataLoadTask?.value
             try #require(workspace.selectionMetadataSession?.canEdit == true)

@@ -44,7 +44,7 @@ struct InspectorMarksSection: View {
         HStack(spacing: 6) {
             ReviewMarkTagButton(picked: picked) {
                 guard canMark else { return }
-                workspace.togglePick(surfaceMode: surfaceMode)
+                workspace.toggleReviewTag(surfaceMode: surfaceMode ?? workspace.activeReviewMode)
             }
             InspectorLabelPicker(current: label) {
                 guard canMark else { return }
@@ -57,6 +57,7 @@ struct InspectorMarksSection: View {
             }
             .disabled(!writable || (pending && !reviewMarkWritePending))
         }
+        .disabled(workspace.activeTab?.selection.contains(capture.id) != true)
         .controlSize(.small).padding(.horizontal, 8)
     }
 }

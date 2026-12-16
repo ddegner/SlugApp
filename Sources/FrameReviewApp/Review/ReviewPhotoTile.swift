@@ -289,12 +289,13 @@ final class PhotoTile: NSCollectionViewItem {
         let usesDarkTheme = ReviewTheme.isDark(surface.effectiveAppearance)
         overlay.usesDarkTheme = usesDarkTheme
         surface.effectiveAppearance.performAsCurrentDrawingAppearance {
+            let base = usesDarkTheme ? ReviewTheme.selectedTile : NSColor.controlBackgroundColor
+            let tint = selected ? base.blended(withFraction: 0.12, of: .controlAccentColor) : nil
+            surface.layer?.backgroundColor = usesDarkTheme && !selected ? nil : (tint ?? base).cgColor
             if usesDarkTheme {
-                surface.layer?.backgroundColor = selected ? ReviewTheme.selectedTile.cgColor : nil
                 surface.layer?.borderColor = nil
                 surface.layer?.borderWidth = 0
             } else {
-                surface.layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
                 surface.layer?.borderColor = selected ? NSColor.controlAccentColor.cgColor : nil
                 surface.layer?.borderWidth = selected ? (focused ? 2 : 1.5) : 0
             }

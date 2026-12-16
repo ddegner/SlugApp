@@ -71,7 +71,7 @@ struct SurveyTests {
         #expect(tab.selection == selection)
     }
 
-    @Test func sharedRatingIncludesTheHiddenThirdPortraitWithSheetFocused() async throws {
+    @Test func filteringTheSheetShrinksBothSelectionsAndOnlyRatesTheRemainingPhotos() async throws {
         let fixture = try await Fixture()
         defer { fixture.close() }
         let (workspace, tab) = (fixture.workspace, fixture.tab)
@@ -82,32 +82,92 @@ struct SurveyTests {
         workspace.chooseSurvey(frames[0].id)
         workspace.chooseSurvey(frames[1].id, modifiers: .command)
         workspace.chooseSurvey(frames[2].id, modifiers: .command)
-        let ids = Set(frames.prefix(3).map(\.id))
-        #expect(tab.selection == ids)
+        #expect(tab.selection == Set(frames.prefix(3).map(\.id)))
         workspace.setFilenameQuery("portrait", in: tab)
         workspace.surveyHasFocus = false
-        #expect(tab.visible.count == 2)
-        #expect(tab.visibleSelectionIDs.count == 2)
+        let portraits = Array(frames.prefix(2))
+        let ids = Set(portraits.map(\.id))
+        #expect(tab.visible == portraits)
+        #expect(tab.selection == ids)
         #expect(tab.survey.frames.count == 4)
         #expect(workspace.selectionMetadataScope?.captureIDs == ids)
-        #expect(workspace.currentSelection.map(\.id) == frames.prefix(3).map(\.id))
-        #expect(tab.survey.focus == frames[2].id)
+        #expect(workspace.currentSelection == portraits)
+        #expect(tab.selectedCaptures(in: .survey) == portraits)
         #expect(fixture.key("5", mode: .grid))
-        #expect(workspace.focusedMetadataWrites.count == 3)
+        #expect(workspace.focusedMetadataWrites.count == 2)
         for write in workspace.focusedMetadataWrites.values { await write.value }
         for (i, photo) in frames.enumerated() {
             let snapshot = try await workspace.metadata.read(photo.sidecar)
-            #expect((snapshot.metadata.rating ?? 0) == (i < 3 ? 5 : 0))
+            #expect((snapshot.metadata.rating ?? 0) == (i < 2 ? 5 : 0))
         }
+        workspace.clearReviewFilters(in: tab)
         #expect(tab.selection == ids)
+        workspace.chooseSurvey(frames[1].id, modifiers: .command)
+        #expect(workspace.currentSelectionIDs == [frames[0].id])
         #expect(tab.survey.frames.count == 4)
-        #expect(fixture.key("rightArrow", mode: .survey))
-        #expect(tab.selection == [frames[3].id])
-        #expect(tab.survey.focus == frames[3].id)
+        workspace.select(frames[0].id, modifiers: .command, surfaceMode: .grid)
+        #expect(tab.selectedCaptures(in: .survey).isEmpty)
+        #expect(tab.selection.isEmpty)
+        #expect(!workspace.canToggleReviewTag(surfaceMode: .grid))
+        #expect(workspace.rate(1, surfaceMode: .grid) == nil)
+        #expect(workspace.rate(1, surfaceMode: .survey) == nil)
+        #expect(tab.survey.frames.count == 4)
+    }
+
+    @Test func commandsUseTheSelectionInTheirOwnWindow() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (workspace, tab, frames) = (fixture.workspace, fixture.tab, fixture.photos)
+        let sheet = [frames[0], frames[1]]
+        let table = [frames[0], frames[2]]
+        workspace.setPicked(true, for: table, in: tab, surfaceMode: .grid)
+        workspace.clearSelection(surfaceMode: .grid)
+        // The real window presenter raises the sheet for Rename without closing Light Table.
+        var presented: [ReviewWindow] = []
+        workspace.presentReviewWindow = { presented.append($0) }
+        workspace.showSurvey()
+        #expect(tab.survey.focused == frames[0])
+        #expect(tab.selection.isEmpty)
+        workspace.setFilenameQuery("portrait", in: tab)
+        workspace.select(frames[1].id, surfaceMode: .grid)
+        #expect(!workspace.canToggleReviewTag(surfaceMode: .survey))
+        #expect(workspace.photoTrashTargets(in: .survey).isEmpty)
+        #expect(!workspace.reviewCommandAction(.exportPhotos, surfaceMode: .survey).isEnabled)
+        workspace.selectAll(surfaceMode: .grid)
+        workspace.chooseSurvey(frames[2].id, modifiers: .command)
+        #expect(tab.selection == Set(frames.prefix(3).map(\.id)))
+        for (mode, expected) in [(ReviewMode.grid, sheet), (.survey, table)] {
+            workspace.surveyHasFocus = mode == .survey
+            let window: ReviewWindow = mode == .grid ? .contactSheet : .preview
+            let menu = PhotoContextActions(workspace: workspace, tab: tab, capture: frames[0], window: window)
+            #expect(menu.captures == expected)
+            #expect(workspace.photoTrashTargets(in: mode) == expected)
+            #expect(workspace.capturesForDragging(frames[0], in: mode) == expected)
+            #expect(workspace.selectionMetadataScope?.captureIDs == Set(expected.map(\.id)))
+            // Both toolbars are live even when the other window has keyboard focus.
+            workspace.surveyHasFocus.toggle()
+            workspace.reviewCommandAction(.exportPhotos, surfaceMode: mode).perform()
+            #expect(workspace.exports.draft?.captures == expected)
+            workspace.exports.draft = nil
+            workspace.reviewCommandAction(.copyPhotos, surfaceMode: mode).perform()
+            #expect(workspace.copyDraft?.copyCaptures == expected)
+            workspace.transferWorkflow.draft = nil
+            workspace.presentPrintLayout = {}
+            workspace.reviewCommandAction(.printPhotos, surfaceMode: mode).perform()
+            #expect(workspace.printLayout.selection?.photos.map(\.file) == expected.map(\.primary))
+            workspace.printLayout.close()
+            workspace.reviewCommandAction(.rename, surfaceMode: mode).perform()
+            #expect(workspace.renameDraft?.renameCaptures == expected)
+            workspace.transferWorkflow.draft = nil
+        }
+        #expect(presented.first == .preview)
+        #expect(presented.last == .contactSheet)
+        #expect(tab.mode == .survey)
         workspace.closePreview()
         #expect(tab.mode == .grid)
-        #expect(tab.selection == [frames[3].id])
-        #expect(workspace.currentSelection.isEmpty)
+        #expect(tab.selection == Set(sheet.map(\.id)))
+        workspace.clearReviewFilters(in: tab)
+        #expect(workspace.currentSelection == sheet)
     }
 
     @Test func emptySurveyFollowsTagsAndUntagAllIsOneUndoableFolderEdit() async throws {
@@ -146,7 +206,7 @@ struct SurveyTests {
         for frame in frames { #expect(!FileManager.default.fileExists(atPath: frame.sidecar.path)) }
     }
 
-    @Test func arrowsAndInspectionFollowTaggedOrderAndRemovalAdvances() async throws {
+    @Test func removingTheLastSelectionMovesOnlyTheLightTableFocus() async throws {
         let fixture = try await Fixture()
         defer { fixture.close() }
         let (workspace, tab) = (fixture.workspace, fixture.tab)
@@ -171,16 +231,19 @@ struct SurveyTests {
         defer { window.contentView = nil }
         #expect(fixture.key("/", mode: .survey))
         #expect(tab.survey.focus == frames[3].id)
-        #expect(tab.selection == [frames[3].id])
+        #expect(tab.selection.isEmpty)
+        #expect(!workspace.reviewCommandAction(.removeFromSurvey, surfaceMode: .survey).isEnabled)
         workspace.chooseSurvey(frames[0].id)
         workspace.removeSurveyPhoto(frames[0])
         #expect(tab.survey.focus == frames[2].id)
-        #expect(tab.selection == [frames[2].id])
+        #expect(tab.selection.isEmpty)
         #expect(fixture.key("a", .command, mode: .survey))
         #expect(tab.selection == [frames[2].id, frames[3].id])
+        workspace.select(frames[2].id, surfaceMode: .grid)
         #expect(fixture.key("/", mode: .grid))
         #expect(tab.survey.frames == [frames[3]])
-        #expect(tab.selection == [frames[3].id])
+        #expect(tab.selection.isEmpty)
+        workspace.chooseSurvey(frames[3].id)
         #expect(fixture.key("d", .command, mode: .survey))
         #expect(tab.selection.isEmpty)
         #expect(tab.survey.frames.count == 1)

@@ -622,7 +622,7 @@ struct CaptionAdvanceTests {
             #expect(tab.focus == next.id)
             #expect(tab.position[first.id] == nil)
             #expect(tab.position[unselected.id] != nil)
-            #expect(tab.selection == selection)
+            #expect(tab.selection == selection.subtracting([first.id]))
             #expect(workspace.portableLabels[first.id] == "Night desk")
         }
     }
