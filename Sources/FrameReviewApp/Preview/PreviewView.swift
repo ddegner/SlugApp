@@ -124,6 +124,8 @@ struct PreviewWindowView: View {
                     .visibilityPriority(.high)
                 }
                 .defaultCustomization(.hidden)
+                reviewToolbarActionItem(.findCommands, in: .preview, workspace: workspace, colorScheme: colorScheme)
+                    .visibilityPriority(.high)
             }
             .modifier(ReviewToolbarTheme(hideBackground: isSurvey))
             .toolbarVisibility(isSurvey ? .hidden : .automatic, for: .windowToolbar)

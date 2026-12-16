@@ -199,6 +199,8 @@ struct WorkspaceView: View {
             .defaultCustomization(.hidden)
         ToolbarSpacer(.fixed, placement: .automatic)
         reviewToolbarActionItem(.findFilename, in: .contactSheet, workspace: workspace, colorScheme: colorScheme)
+        reviewToolbarActionItem(.findCommands, in: .contactSheet, workspace: workspace, colorScheme: colorScheme)
+            .visibilityPriority(.high)
     }
 
     private func restoreContactSheetFocus(afterClosingFindIn tab: ReviewTab) {

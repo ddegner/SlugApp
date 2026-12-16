@@ -163,11 +163,12 @@ struct ShortcutSettingsView: View {
 
     private func shortcutRow(_ command: ShortcutCommand, in preset: ShortcutPreset) -> some View {
         let chord = preset.bindings[command]
+        let title = command.searchVocabulary.title
         let isRecording = recording?.command == command && recording?.presetID == preset.id
 
         return HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(command.title)
+                Text(title)
                 Text(command.shortcutScopeTitle(for: preset.bindings[command]))
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -194,11 +195,11 @@ struct ShortcutSettingsView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                .accessibilityLabel(isRecording ? "Recording \(command.title)" : "Record Shortcut for \(command.title)")
+                .accessibilityLabel(isRecording ? "Recording \(title)" : "Record Shortcut for \(title)")
                 .accessibilityValue(chord?.displayLabel ?? "Unassigned")
-                .help(isRecording ? "Press Escape to cancel." : "Record a shortcut for \(command.title).")
+                .help(isRecording ? "Press Escape to cancel." : "Record a shortcut for \(title).")
 
-                Menu("Manage Shortcut for \(command.title)", systemImage: "ellipsis.circle") {
+                Menu("Manage Shortcut for \(title)", systemImage: "ellipsis.circle") {
                     Button("Clear Shortcut") {
                         recording = nil
                         updateLibrary { try library.setBinding(nil, for: command, in: preset.id) }
@@ -402,7 +403,7 @@ struct ShortcutSettingsView: View {
         var message: String {
             switch self {
             case .replace(let assignment, let conflict):
-                return "\(conflict.message) Move the shortcut to “\(assignment.target.command.title)”?"
+                return "\(conflict.message) Move the shortcut to “\(assignment.target.command.searchVocabulary.title)”?"
             case .reset(_, let name, let baseName):
                 return "Replace the shortcuts in \(name) with the \(baseName) defaults?"
             case .delete(_, let name):
@@ -448,7 +449,7 @@ struct ShortcutHelpView: View {
                         ForEach(group.commands, id: \.self) { command in
                             HStack(alignment: .firstTextBaseline) {
                                 VStack(alignment: .leading, spacing: 3) {
-                                    Text(command.title)
+                                    Text(command.searchVocabulary.title)
                                     Text(command.shortcutScopeTitle(for: preset.bindings[command]))
                                         .font(.caption)
                                         .foregroundStyle(.secondary)

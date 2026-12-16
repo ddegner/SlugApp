@@ -55,8 +55,7 @@ struct ReviewCommandPalettePresentation: ViewModifier {
 }
 
 private struct ReviewCommandPalette: View {
-    private static let rowHeight: CGFloat = 47
-    private static let starters: [ShortcutCommand] = [.showPreview, .survey, .batchTemplate]
+    private static let rowHeight: CGFloat = 34
     private static let commands = ShortcutCommand.allCases.filter { $0 != .findCommands }
 
     let workspace: Workspace
@@ -65,6 +64,7 @@ private struct ReviewCommandPalette: View {
     @Environment(\.dismiss) private var dismiss
     @FocusState private var searchFocused: Bool
     @State private var query = ""
+    @State private var suggestions: [ShortcutCommand] = []
     @State private var selection: ShortcutCommand?
     @State private var editing: ShortcutCommand?
 
@@ -86,12 +86,22 @@ private struct ReviewCommandPalette: View {
         }
         .frame(width: 552)
         .fixedSize(horizontal: false, vertical: true)
+        .onAppear { suggestions = workspace.commandSuggestions(in: surfaceMode) }
+    }
+
+    private var hasQuery: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    private var currentMatches: [CommandSearch.Result] {
+        let commands = hasQuery ? Self.commands : suggestions.filter {
+            workspace.reviewCommandAction($0, surfaceMode: surfaceMode).isEnabled
+        }
+        return CommandSearch.results(for: query, among: commands, bindings: workspace.shortcutLibrary.activePreset.bindings,
+                                     preferred: suggestions)
     }
 
     private var search: some View {
         let bindings = workspace.shortcutLibrary.activePreset.bindings
-        let commands = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? Self.starters : Self.commands
-        let matches = CommandSearch.results(for: query, among: commands, bindings: bindings)
+        let matches = currentMatches
         let selected = matches.first { $0.command == selection } ?? matches.first
 
         return VStack(spacing: 0) {
@@ -100,15 +110,13 @@ private struct ReviewCommandPalette: View {
                     .font(.title3)
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
-                TextField("Find a command or shortcut", text: $query)
+                TextField("Find a command", text: $query)
                     .textFieldStyle(.plain)
                     .font(.title2)
                     .focused($searchFocused)
                     .accessibilityIdentifier("commandPaletteSearch")
-                    .onSubmit {
-                        let command = matches.first { $0.command == selection }?.command ?? matches.first?.command
-                        if !isComposing, let command { invoke(command) }
-                    }
+                    .accessibilityLabel("Find a command or shortcut")
+                    .onSubmit(submitSelection)
                 if !query.isEmpty {
                     Button("Clear Search", systemImage: "xmark.circle.fill") {
                         query = ""
@@ -127,12 +135,12 @@ private struct ReviewCommandPalette: View {
             .padding(.vertical, 13)
             Divider()
 
-            if matches.isEmpty {
+            if matches.isEmpty && hasQuery {
                 Text("No matching commands")
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(16)
-            } else {
+            } else if !matches.isEmpty {
                 ScrollViewReader { scroll in
                     ScrollView {
                         LazyVStack(spacing: 0) {
@@ -176,51 +184,62 @@ private struct ReviewCommandPalette: View {
 
     private func row(_ result: CommandSearch.Result, selected: Bool, chord: ShortcutChord?) -> some View {
         let command = result.command
+        let details = command.searchVocabulary
         let enabled = workspace.reviewCommandAction(command, surfaceMode: surfaceMode).isEnabled
-        let location = command.menuPath
-        let synonyms = result.synonyms.joined(separator: ", ")
-        let pathText = Text(verbatim: location).foregroundStyle(.secondary)
-        let synonymText = Text(verbatim: synonyms.isEmpty ? "" : " · \(synonyms)")
-            .foregroundStyle(Color.secondary.opacity(0.78))
-        let help = result.alias.map { "\(location)\n\($0.app) · \($0.title)" } ?? location
+        let help = ([command.menuPath] + result.synonyms + (enabled ? [] : ["Unavailable in the current view"]))
+            .joined(separator: " · ")
+        let highlighted = selected && enabled
+        let foreground = highlighted ? Color(nsColor: .alternateSelectedControlTextColor) : Color.primary
         return Button {
             selection = command
             invoke(command)
         } label: {
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(command.title)
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(enabled ? Color.primary : Color.secondary)
-                    Text("\(pathText)\(synonymText)")
-                        .font(.caption)
-                        .lineLimit(1)
-                }
+            HStack(spacing: 10) {
+                Image(systemName: details.symbol)
+                    .frame(width: 18)
+                    .foregroundStyle(command.color?.swatchColor.map { Color(nsColor: $0) } ?? foreground)
+                    .accessibilityHidden(true)
+                Text(details.title).lineLimit(1)
                 Spacer(minLength: 8)
-                ShortcutBindingLabel(chord: chord)
-                    .font(.callout)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(.quaternary, in: .rect(cornerRadius: 5))
+                if let chord {
+                    Text(chord.displayLabel)
+                        .foregroundStyle(highlighted ? foreground : .secondary)
+                }
             }
+            .foregroundStyle(foreground)
+            .opacity(enabled ? 1 : 0.5)
             .padding(.horizontal, 11)
             .frame(height: Self.rowHeight)
             .contentShape(.rect)
             .background {
                 if selected {
-                    RoundedRectangle(cornerRadius: 7).fill(Color.accentColor.opacity(0.18))
+                    RoundedRectangle(cornerRadius: 7)
+                        .fill(enabled ? Color(nsColor: .selectedContentBackgroundColor) : Color.secondary.opacity(0.14))
                 }
             }
         }
         .buttonStyle(.plain)
-        .help(enabled ? help : "\(help)\nUnavailable in the current view")
+        .help(help)
         .accessibilityIdentifier("commandPaletteResult.\(command.rawValue)")
+        .accessibilityLabel(Text(verbatim: "\(details.title), \(chord?.displayLabel ?? "Unassigned")"))
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .accessibilityHint(enabled ? "" : "Unavailable in the current view")
+        .accessibilityHint(Text(verbatim: help))
         .contextMenu {
             if workspace.shortcutLibrary.loadError == nil, ShortcutCommand.configurableCommands.contains(command) {
                 Button("Change Keyboard Shortcut…") { editing = command }
             }
+        }
+    }
+
+    private func submitSelection() {
+        // The field's submit closure can outlive the row highlight from its last text edit.
+        guard !isComposing else { return }
+        let matches = currentMatches
+        if let selection {
+            guard matches.contains(where: { $0.command == selection }) else { return }
+            invoke(selection)
+        } else if let first = matches.first {
+            invoke(first.command)
         }
     }
 
@@ -252,7 +271,7 @@ private struct PaletteShortcutEditor: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Change Keyboard Shortcut")
                 .font(.headline)
-            LabeledContent(command.title) {
+            LabeledContent(command.searchVocabulary.title) {
                 Button(recording ? "Press a shortcut" : candidate?.displayLabel ?? "Record Shortcut") {
                     candidate = nil
                     conflict = nil

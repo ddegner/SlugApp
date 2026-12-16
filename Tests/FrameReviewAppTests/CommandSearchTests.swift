@@ -1,7 +1,107 @@
+import AppKit
 import Testing
 @testable import FrameReviewApp
 
 struct CommandSearchTests {
+    @Test(arguments: [
+        ("download card", ShortcutCommand.ingest), ("import from card", .ingest),
+        ("offload card", .ingest), ("download memory card", .ingest),
+        ("loupe", .showPreview), ("rescan", .recheckFolder), ("hide sidebars", .togglePanels),
+        ("check focus", .zoomToEye), ("check sharpness", .zoomToEye),
+        ("pick", .tag), ("show picks", .showTagged), ("only picks", .showTagged),
+        ("show my picks", .showTagged), ("show keepers", .showTagged),
+        ("compare picks", .survey), ("compare keepers", .survey), ("compare tagged", .survey),
+        ("compare two photos", .compareHorizontally), ("sync pan", .linkZoom),
+        ("rate five", .rate5), ("show five stars", .filterRating5), ("sort by stars", .sortRating),
+        ("find 5 stars", .filterRating5), ("clear stars", .rate0), ("show unrated", .filterUnrated),
+        ("set red", .colorRed), ("show red", .filterRed), ("sort by color", .sortColor),
+        ("stationery pad", .batchTemplate), ("caption a batch", .batchTemplate),
+        ("caption multiple photos", .batchTemplate), ("add caption", .focusCaption),
+        ("paste IPTC", .pasteMetadata), ("export selection", .exportPhotos),
+        ("export selected photos", .exportPhotos), ("copy originals", .copyPhotos),
+        ("reset filters", .clearFilters), ("show all photos", .clearFilters),
+    ]) func taskPhrasesFindTheIntendedCommand(query: String, command: ShortcutCommand) {
+        #expect(search(query).first?.command == command)
+    }
+
+    @Test func ratingAndColorFamiliesKeepChangesSeparateFromFilters() {
+        for index in 1...5 {
+            let setter = ShortcutCommand.ratingCommands[index]
+            let filter = ShortcutCommand.filterRatingCommands[index + 1]
+            let stars = index == 1 ? "1 Star" : "\(index) Stars"
+            #expect(search(stars).prefix(2).map(\.command) == [setter, filter])
+            #expect(search("rate \(index)").first?.command == setter)
+            #expect(search("show \(stars)").first?.command == filter)
+            #expect(setter.searchVocabulary.title == "Set \(stars)")
+            #expect(filter.searchVocabulary.title == "Toggle \(index)-Star Filter")
+        }
+        for (setter, filter) in zip(ShortcutCommand.colorCommands.dropFirst(), ShortcutCommand.filterColorCommands.dropFirst(2)) {
+            let color = setter.title
+            #expect(search("set \(color)").first?.command == setter)
+            #expect(search("filter \(color)").first?.command == filter)
+            #expect(setter.searchVocabulary.title == "Set \(color) Label")
+            #expect(filter.searchVocabulary.title == "Toggle \(color) Filter")
+        }
+        #expect(search("set amber").first?.command == .colorYellow)
+        #expect(search("show violet").first?.command == .filterPurple)
+        #expect(search("5").first?.command == .rate5)
+        #expect(search("⇧⌘F5").first?.command == .filterRating5)
+        #expect(search("red").prefix(2).map(\.command) == [.colorRed, .filterRed])
+    }
+
+    @Test func contextOnlyBreaksTiesAndSearchStillFindsUnavailableCommands() {
+        func matches(_ text: String) -> [ShortcutCommand] {
+            CommandSearch.results(for: text, among: ShortcutCommand.allCases, bindings: ShortcutPreset.builtIns[0].bindings,
+                                  preferred: [.zoomToEye, .showTagged, .survey, .toggleFit]).map(\.command)
+        }
+        #expect(matches("zoom").first == .zoomToEye)
+        #expect(matches("zoom in").first == .zoomIn)
+        #expect(matches("pick").prefix(2) == [.tag, .showTagged])
+        #expect(matches("pin reference").first == .pinReference)
+        #expect(matches("cmd+r").first == .showPreview)
+        #expect(matches("  StÁrs  5  ").prefix(2).contains(.rate5))
+        #expect(matches("culling").contains(.tag))
+        #expect(matches("importing").contains(.ingest))
+        #expect(matches("focus mask").isEmpty)
+        #expect(matches("zzzzz").isEmpty)
+    }
+
+    @MainActor @Test func allPaletteCommandsHaveDistinctNamesAndAvailableSymbols() {
+        var titles: Set<String> = []
+        for command in ShortcutCommand.allCases {
+            let entry = command.searchVocabulary
+            #expect(titles.insert(entry.title).inserted, "\(command)")
+            #expect(NSImage(systemSymbolName: entry.symbol, accessibilityDescription: nil) != nil, "\(entry.symbol)")
+        }
+    }
+
+    @Test func suggestionsFollowTheCurrentTask() {
+        func suggestions(_ mode: ReviewMode?, multiple: Bool = false) -> [ShortcutCommand] {
+            CommandSuggestionContext(mode: mode, hasMultipleSelected: multiple).suggestions { _ in true }
+        }
+        #expect(suggestions(nil) == [.openFolder, .ingest])
+        #expect(suggestions(.grid) == [.showPreview, .survey, .focusCaption, .exportPhotos])
+        #expect(suggestions(.grid, multiple: true) == [.batchTemplate, .exportPhotos, .copyPhotos, .showPreview])
+        #expect(suggestions(.preview) == [.zoomToEye, .toggleFit, .compareHorizontally, .focusCaption])
+        #expect(suggestions(.compare) == [.linkZoom, .pinReference, .singlePhoto, .showContactSheet])
+        #expect(suggestions(.survey) == [.singlePhoto, .focusCaption, .exportPhotos, .showContactSheet])
+    }
+
+    @Test func suggestionsPrioritizeRecoveryAndTagsWithoutDuplicatesOrUnavailableActions() {
+        var context = CommandSuggestionContext(mode: .grid, hasTags: true, filtersHideAll: true)
+        #expect(context.suggestions { _ in true } == [.clearFilters, .findByFilename, .survey, .showTagged])
+        context.filtersHideAll = false
+        #expect(context.suggestions { _ in true } == [.survey, .showTagged, .showPreview, .focusCaption])
+        context.showingTagged = true
+        #expect(context.suggestions { $0 != .showPreview } == [.survey, .focusCaption, .exportPhotos, .findByFilename])
+        #expect(context.suggestions { _ in false }.isEmpty)
+        let survey = CommandSuggestionContext(mode: .survey, hasTags: true, filtersHideAll: true)
+        #expect(survey.suggestions { _ in true } == [.singlePhoto, .focusCaption, .exportPhotos, .showContactSheet])
+        for mode in ReviewMode.allCases {
+            #expect(CommandSuggestionContext(mode: mode).suggestions { [.moveToTrash, .untagAll, .rate5, .tag].contains($0) }.isEmpty)
+        }
+    }
+
     @Test(arguments: [
         ("loupe", ShortcutCommand.showPreview),
         ("lightroom loupe view", .showPreview),
