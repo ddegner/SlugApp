@@ -392,19 +392,33 @@ private struct ContactSheetGridHost: View {
             )
             .id(tab.id)
             if tab.visible.isEmpty && !tab.showsPlannedIngestSlots {
-                Group {
-                    if tab.isLoading || tab.metadataLoading {
-                        Text(tab.isLoading ? "Reading folder…" : "Reading ratings and labels…")
-                    } else {
-                        ContentUnavailableView(
-                            tab.captures.isEmpty ? "No supported photos" : "No frames match",
-                            systemImage: "photo.on.rectangle.angled"
-                        )
-                    }
-                }
-                .allowsHitTesting(false)
+                ReviewEmptyState(workspace: workspace, tab: tab, window: .contactSheet)
             }
         }
+        }
+    }
+}
+
+struct ReviewEmptyState: View {
+    let workspace: Workspace
+    let tab: ReviewTab
+    let window: ReviewWindow
+
+    var body: some View {
+        if tab.isLoading || tab.metadataLoading {
+            Text(tab.isLoading ? "Reading folder…" : "Reading ratings and labels…")
+                .allowsHitTesting(false)
+        } else if tab.captures.isEmpty {
+            if window == .contactSheet {
+                ContentUnavailableView("No supported photos", systemImage: "photo.on.rectangle.angled")
+                    .allowsHitTesting(false)
+            } else {
+                Text("No supported photos")
+            }
+        } else if tab.filterSummary != nil {
+            Button("Clear filter") { workspace.clearReviewFilters(in: tab) }
+                .buttonStyle(.link)
+                .disabled(workspace.hasReviewModal || workspace.isQuitting)
         }
     }
 }

@@ -470,7 +470,7 @@ private struct PreviewContent {
                 title: mode == .compare ? (focusIsReference ? "Reference" : "Candidate") : nil,
                 magnification: $session.magnification,
                 acceptsKeys: true, session: session, focus: focus,
-                onFitPercentageChange: { session.fitPercentage = $0 }, emptyMessage: emptyMessage,
+                onFitPercentageChange: { session.fitPercentage = $0 },
                 eyeZoom: session.eyeZoomRequest, onEyeZoomComplete: completeEyeZoom,
                 navigation: (tab, mode), marks: marks
             )
@@ -563,13 +563,6 @@ private struct PreviewContent {
                 ? "Frame \(frameNumber) of \(tab.visible.count) in view"
                 : "No current frame, \(tab.visible.count) in view"
         )
-    }
-
-    private var emptyMessage: String? {
-        guard tab.visible.isEmpty else { return nil }
-        if tab.isLoading { return "Reading folder…" }
-        if tab.metadataLoading { return "Reading ratings and labels…" }
-        return tab.captures.isEmpty ? "No supported photos" : "No frames match the current filters"
     }
 
     private var zoomProgress: Binding<Double> {
@@ -829,7 +822,6 @@ private struct PreviewPane: View {
     let session: PreviewSession
     let focus: FocusState<PreviewFocus?>.Binding
     var onFitPercentageChange: ((CGFloat?) -> Void)? = nil
-    var emptyMessage: String? = nil
     var eyeZoom: EyeZoomRequest? = nil
     var onEyeZoomComplete: ((EyeZoomRequest, EyeZoomResult) -> Void)? = nil
     var navigation: (tab: ReviewTab, mode: ReviewMode)? = nil
@@ -1087,8 +1079,8 @@ private struct PreviewPane: View {
                     }
                 )
                 if display == nil {
-                    if request == nil, let emptyMessage {
-                        Text(emptyMessage)
+                    if request == nil, let navigation, navigation.mode != .survey, navigation.tab.visible.isEmpty {
+                        ReviewEmptyState(workspace: workspace, tab: navigation.tab, window: .preview)
                             .foregroundStyle(.white.opacity(0.55))
                     } else if request != nil, let error {
                         Text(error).font(.callout).foregroundStyle(.white.opacity(0.7))
