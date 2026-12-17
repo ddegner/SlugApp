@@ -282,6 +282,46 @@ struct SurveyTests {
         #expect(workspace.currentSelection == sheet)
     }
 
+    @Test(arguments: [false, true])
+    func lightTableMarksTheVisibleGroupOrJustTheInspectedPhoto(inspecting: Bool) async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (workspace, tab, frames) = (fixture.workspace, fixture.tab, fixture.photos)
+        let (a, b, c) = (frames[0], frames[1], frames[2])
+        workspace.setPicked(true, for: [a, c], in: tab, surfaceMode: .grid)
+        workspace.showSurvey()
+        workspace.setFilenameQuery("portrait", in: tab)
+        workspace.selectAll(surfaceMode: .grid)
+        workspace.chooseSurvey(c.id, modifiers: .command)
+        tab.survey.isInspecting = inspecting
+        let sheet = NSWindow(contentRect: .zero, styleMask: .titled, backing: .buffered, defer: false)
+        workspace.windowRouter.register(sheet, as: .contactSheet)
+        let preview = try makePresentedPreviewWindow(workspace, tab: tab, capture: c)
+        defer { preview.contentView = nil }
+        try #require(tab.markingTargets(in: .grid) == [a, b])
+        try #require(tab.selectedCaptures(in: .survey) == [a, c])
+        let expected = inspecting ? [c] : [a, c]
+        #expect(tab.markingTargets(in: .survey) == expected)
+        #expect(fixture.key("4", mode: .survey))
+        for task in workspace.metadataSaves.writes.values { await task.value }
+        workspace.reviewCommandAction(.colorRed, surfaceMode: .survey).perform()
+        for task in workspace.metadataSaves.writes.values { await task.value }
+        for frame in frames {
+            if expected.contains(frame) {
+                let saved = try await workspace.metadata.read(frame.sidecar)
+                #expect(saved.metadata.rating == 4)
+                #expect(saved.metadata.label == LocalLabel.red.title)
+            } else {
+                #expect(!FileManager.default.fileExists(atPath: frame.sidecar.path))
+            }
+        }
+        #expect(tab.selection == [a.id, b.id, c.id])
+        #expect(fixture.key("t", mode: .survey))
+        #expect(tab.survey.frames == (inspecting ? [a] : []))
+        #expect(tab.selection == (inspecting ? [a.id, b.id] : [b.id]))
+        await workspace.writeTask?.value
+    }
+
     @Test func emptySurveyFollowsTagsAndUntagAllIsOneUndoableFolderEdit() async throws {
         let fixture = try await Fixture()
         defer { fixture.close() }
@@ -648,6 +688,73 @@ struct SurveyTests {
                 }
             }
         }
+    }
+
+    @Test func surveyInspectorEditsAndKeywordsAcceptSurveySurfaceEvenWhenContactSheetIsKey() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (workspace, tab, photos) = (fixture.workspace, fixture.tab, fixture.photos)
+        workspace.setPicked(true, for: [photos[3], photos[4]], in: tab, surfaceMode: .grid)
+        workspace.showSurvey()
+        workspace.chooseSurvey(photos[3].id)
+        await workspace.focusedMetadataTask?.value
+
+        workspace.setFilenameQuery("portrait", in: tab)
+        #expect(!tab.visible.contains(photos[3]))
+        #expect(tab.focused == photos[0])
+        workspace.surveyHasFocus = false
+        #expect(workspace.activeReviewMode == .grid)
+        #expect(workspace.focusedCapture == photos[0])
+
+        #expect(workspace.editableInspectorCapture(photos[3], in: tab, surfaceMode: .survey) == photos[3])
+        workspace.updateInspectorMetadata(photos[3], in: tab, surfaceMode: .survey) { $0.caption = "Table edit" }
+        #expect(workspace.inspectorDraft(for: photos[3])?.value.caption == "Table edit")
+        let keywords = workspace.updateInspectorKeywords("light, table", in: photos[3], tab: tab, surfaceMode: .survey)
+        #expect(keywords == ["light", "table"])
+    }
+
+    @Test func surveyResetLayoutDefersDirtySelectionMetadataDepartureBeforeHidingPanels() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (workspace, tab, photos) = (fixture.workspace, fixture.tab, fixture.photos)
+        workspace.setPicked(true, for: [photos[0], photos[1]], in: tab, surfaceMode: .grid)
+        workspace.showSurvey()
+        tab.selection = [photos[0].id, photos[1].id]
+
+        let frame = NSRect(x: 0, y: 0, width: 1200, height: 800)
+        let host = NSHostingView(rootView: PreviewWindowView(workspace: workspace))
+        host.frame = frame
+        let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: true)
+        window.contentView = host
+        workspace.windowRouter.register(window, as: .preview)
+        defer { window.orderOut(nil); window.contentView = nil; workspace.windowRouter.register(nil, as: .preview) }
+
+        func waitFor(_ test: () -> Bool) async throws -> Bool {
+            let deadline = ContinuousClock.now + .seconds(5)
+            repeat {
+                host.layoutSubtreeIfNeeded()
+                if test() { return true }
+                try await Task.sleep(for: .milliseconds(10))
+            } while ContinuousClock.now < deadline
+            return false
+        }
+
+        try #require(await waitFor { workspace.windowCommands(for: .preview) != nil })
+        let commands = try #require(workspace.windowCommands(for: .preview))
+        workspace.reviewCommandAction(.togglePanels, surfaceMode: .survey).perform()
+        try #require(await waitFor { commands.presentation[.toggleDetails]?.isChecked == true })
+
+        workspace.refreshSelectionMetadata()
+        await workspace.selectionMetadataLoadTask?.value
+        workspace.editSelectionMetadata(.metadata(.caption), value: .text("Unsaved batch"))
+        try #require(workspace.selectionMetadataSession(for: .init(tabID: tab.id, leaseID: ObjectIdentifier(tab.lease), captureIDs: [photos[0].id, photos[1].id]))?.isDirty == true)
+
+        workspace.reviewCommandAction(.resetLayout, surfaceMode: .survey).perform()
+        let departure = try #require(workspace.selectionMetadataState.departure)
+        #expect(commands.presentation[.toggleDetails]?.isChecked == true)
+
+        workspace.resolveSelectionMetadataDeparture(departure, decision: .discard)
+        try #require(await waitFor { commands.presentation[.toggleDetails]?.isChecked == false })
     }
 
     @MainActor private struct Fixture {

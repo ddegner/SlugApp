@@ -259,8 +259,20 @@ struct PreviewWindowView: View {
     }
 
     private func resetLayout() {
+        if isSurvey {
+            let apply: @MainActor () -> Void = {
+                workspace.prepareFocusForHiding([.folders, .details, .filmstripBottom, .filmstripLeft], in: .preview)
+                surveyPanelsHidden = true
+            }
+            if !surveyPanelsHidden, surveyShowsDetails, let tab = workspace.activeTab,
+                workspace.deferSelectionMetadataDeparture(in: tab.id, window: .preview, resume: apply)
+            {
+                return
+            }
+            apply()
+            return
+        }
         workspace.prepareFocusForHiding([.folders, .filmstripLeft], in: .preview)
-        if isSurvey { surveyPanelsHidden = true; return }
         panelsAreHidden = false
         showsFolders = false
         showsDetails = true
@@ -719,7 +731,7 @@ private struct PreviewMarkOverlay: View {
 
     private var canMark: Bool {
         !workspace.hasReviewModal && !workspace.isQuitting && workspace.activeTab === tab
-            && tab.previewFocused?.id == capture.id && tab.hasSelection(in: mode)
+            && !tab.marksSelection(in: mode) && tab.markingTargets(in: mode).first?.id == capture.id
     }
 
     private func tagAndColor(canLabel: Bool) -> some View {

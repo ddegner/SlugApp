@@ -28,8 +28,12 @@ struct WorkspaceView: View {
     private func setDetailsVisible(_ visible: Bool) {
         guard visible != workspace.preferences.showInspector else { return }
         if !visible, workspace.deferSelectionMetadataDeparture(window: .contactSheet, resume: {
-            setDetailsVisible(false)
+            applyDetailsVisible(false)
         }) { return }
+        applyDetailsVisible(visible)
+    }
+
+    private func applyDetailsVisible(_ visible: Bool) {
         if !visible { workspace.prepareFocusForHiding([.details], in: .contactSheet) }
         workspace.preferences.showInspector = visible
         workspace.savePreferences()
@@ -77,8 +81,12 @@ struct WorkspaceView: View {
             commandContext.update(actions: canvasActions, revealDetails: { details.wrappedValue = true })
             workspace.setWindowCommands(commandContext, for: .contactSheet)
         }
+        .onAppear {
+            workspace.contactSheetPanes = splitPresentation
+        }
         .onDisappear {
             workspace.clearWindowCommands(commandContext, for: .contactSheet)
+            if workspace.contactSheetPanes === splitPresentation { workspace.contactSheetPanes = nil }
         }
         .onChange(of: workspace.filenameFindRequest) { _, request in
             guard let tabID = workspace.activeID else { return }
@@ -132,11 +140,16 @@ struct WorkspaceView: View {
     }
 
     private func resetLayout() {
-        if details.wrappedValue, workspace.deferSelectionMetadataDeparture(window: .contactSheet, resume: resetLayout) { return }
-        showsSources = true
-        details.wrappedValue = false
-        paneSizes[.folders] = ReviewResizablePane.folders.defaultSize
-        paneSizes[.details] = ReviewResizablePane.details.defaultSize
+        let apply: @MainActor () -> Void = {
+            showsSources = true
+            applyDetailsVisible(false)
+            paneSizes[.folders] = ReviewResizablePane.folders.defaultSize
+            paneSizes[.details] = ReviewResizablePane.details.defaultSize
+        }
+        if details.wrappedValue, workspace.deferSelectionMetadataDeparture(window: .contactSheet, resume: apply) {
+            return
+        }
+        apply()
     }
 
     #if FRAME_REVIEW_PROFILE_PREVIEW
@@ -303,7 +316,7 @@ private struct ContactSheetPaneContents: View {
 
     private var detailsPane: some View {
         ReviewDetailsPane {
-            if input.configuration.details != nil, workspace.windowRouter.isPresented(.contactSheet),
+            if input.presentation.visible.contains(.details), workspace.windowRouter.isPresented(.contactSheet),
                let tab = workspace.activeTab, tab.canReviewPhotos {
                 MetadataInspector(workspace: workspace, tab: tab, surfaceMode: .grid,
                                   coalescesBackgroundPresentation: input.fastContactInspector)

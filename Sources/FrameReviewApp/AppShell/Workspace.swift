@@ -195,6 +195,7 @@ final class Workspace {
     var previewWindow: NSWindow? { windowRouter.window(for: .preview) }
     let previewPresentation = PreviewPresentation()
     @ObservationIgnored weak var previewSession: PreviewSession?
+    @ObservationIgnored weak var contactSheetPanes: ReviewSplitPresentation?
     @ObservationIgnored private weak var contactSheetCommands: ReviewWindowCommandContext?
     @ObservationIgnored private weak var previewCommands: ReviewWindowCommandContext?
 
@@ -1630,35 +1631,35 @@ final class Workspace {
 
     func canToggleReviewTag(surfaceMode: ReviewMode) -> Bool {
         guard tagSaveIssue == nil, let tab = activeTab, tab.canReviewPhotos else { return false }
-        if surfaceMode == .survey || surfaceMode == .grid { return tab.hasSelection(in: surfaceMode) }
-        guard let focus = tab.focused else { return false }
-        return tab.selection.contains(focus.id)
+        if tab.marksSelection(in: surfaceMode) { return tab.hasSelection(in: surfaceMode) }
+        return !tab.markingTargets(in: surfaceMode).isEmpty
     }
 
     func canSetReviewTag(_ picked: Bool, surfaceMode: ReviewMode) -> Bool {
         guard tagSaveIssue == nil, let tab = activeTab, tab.canReviewPhotos else { return false }
-        if surfaceMode == .survey { return !picked && tab.hasSelection(in: .survey) }
+        if surfaceMode == .survey { return !picked && canToggleReviewTag(surfaceMode: surfaceMode) }
         if surfaceMode == .grid { return canSetPickedForSelection(picked, surfaceMode: .grid) }
-        guard let focus = tab.focus, tab.selection.contains(focus), tab.position[focus] != nil else { return false }
-        return (marksStore.entry(for: focus).localMark?.picked == true) != picked
+        guard let photo = tab.markingTargets(in: surfaceMode).first else { return false }
+        return (marksStore.entry(for: photo.id).localMark?.picked == true) != picked
     }
 
     func setReviewTag(_ picked: Bool, surfaceMode: ReviewMode) {
-        if surfaceMode == .grid || surfaceMode == .survey {
-            setPickedForSelection(picked, surfaceMode: surfaceMode)
-        } else {
-            setFocusedPicked(picked, surfaceMode: surfaceMode)
-        }
+        applyReviewTag(picked, surfaceMode: surfaceMode)
     }
 
     func toggleReviewTag(surfaceMode: ReviewMode) {
-        guard let tab = activeTab, canToggleReviewTag(surfaceMode: surfaceMode) else { return }
+        applyReviewTag(nil, surfaceMode: surfaceMode)
+    }
+
+    private func applyReviewTag(_ requested: Bool?, surfaceMode: ReviewMode) {
+        guard tagSaveIssue == nil, let tab = activeTab else { return }
+        let targets = tab.markingTargets(in: surfaceMode)
+        guard !targets.isEmpty else { return }
+        let picked = requested ?? targets.contains { marksStore.entry(for: $0.id).localMark?.picked != true }
         if surfaceMode == .grid || surfaceMode == .survey {
-            let selection = tab.selectedCaptures(in: surfaceMode)
-            let allTagged = selection.allSatisfy { marksStore.entry(for: $0.id).localMark?.picked == true }
-            setPicked(!allTagged, for: selection, in: tab, surfaceMode: surfaceMode)
+            setPicked(picked, for: targets, in: tab, surfaceMode: surfaceMode)
         } else {
-            togglePick(surfaceMode: surfaceMode)
+            setFocusedPicked(picked, surfaceMode: surfaceMode)
         }
     }
 
@@ -1695,7 +1696,10 @@ final class Workspace {
             var marks = marksStore.localSnapshot
             marks[capture.id, default: LocalMark()].picked = picked
             if deferSelectionMetadataDeparture(when: selectionMetadataScopeChanges(in: tab, marks: marks),
-                                               resume: { [weak self] in self?.setFocusedPicked(picked, surfaceMode: surfaceMode) }) { return }
+                                               resume: { [weak self, weak tab] in
+                guard let tab, self?.activeTab === tab, tab.focused == capture else { return }
+                self?.setFocusedPicked(picked, surfaceMode: surfaceMode)
+            }) { return }
         }
         let change = ReviewTagChange(capture: capture, before: !picked, after: picked)
         updateMark(for: capture) { $0.picked = picked }

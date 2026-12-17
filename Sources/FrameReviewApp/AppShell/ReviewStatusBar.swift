@@ -96,6 +96,7 @@ struct ReviewFooter<Content: View>: View {
     @ViewBuilder let content: (ReviewStatusBarItem) -> Content
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage private var layoutData: Data
+    @State private var cached: (data: Data, layout: ReviewStatusBarLayout)
     @State private var isCustomizing = false
     @State private var emailRecord: ExportJobRecord?
 
@@ -106,13 +107,20 @@ struct ReviewFooter<Content: View>: View {
         self.height = height
         self.content = content
         _layoutData = AppStorage(wrappedValue: Data(), window.statusBarLayoutKey, store: workspace.defaults)
+        let initialData = workspace.defaults.data(forKey: window.statusBarLayoutKey) ?? Data()
+        _cached = State(initialValue: (initialData, ReviewStatusBarLayout(window: window, data: initialData)))
     }
 
-    private var layout: ReviewStatusBarLayout {
-        get { ReviewStatusBarLayout(window: window, data: layoutData) }
-        nonmutating set {
-            if newValue != layout { layoutData = newValue.data }
-        }
+    private var layoutBinding: Binding<ReviewStatusBarLayout> {
+        Binding(
+            get: { cached.layout },
+            set: { next in
+                guard next != cached.layout else { return }
+                let encoded = next.data
+                cached = (encoded, next)
+                if layoutData != encoded { layoutData = encoded }
+            }
+        )
     }
 
     private var canCustomize: Bool { !workspace.hasReviewModal && !workspace.isQuitting }
@@ -122,12 +130,12 @@ struct ReviewFooter<Content: View>: View {
             Divider()
             Group {
                 if isCustomizing {
-                    ReviewStatusBarEditor(layout: Binding(get: { layout }, set: { layout = $0 }), window: window) {
+                    ReviewStatusBarEditor(layout: layoutBinding, window: window) {
                         isCustomizing = false
                     }
                 } else {
                     HStack(spacing: 8) {
-                        let items = layout.visibleItems
+                        let items = cached.layout.visibleItems
                         let warning = workspace.reviewActivity.issueCount > 0
                         ForEach(warning ? items.filter { $0 != .log } + [.log] : items) { item in
                             itemView(item)
@@ -155,6 +163,10 @@ struct ReviewFooter<Content: View>: View {
                     Button("Customize Status Bar…", action: customize)
                         .disabled(!canCustomize)
                 }
+            }
+            .onChange(of: layoutData, initial: true) { _, data in
+                guard data != cached.data else { return }
+                cached = (data, ReviewStatusBarLayout(window: window, data: data))
             }
             .onChange(of: canCustomize) { _, allowed in
                 if !allowed { isCustomizing = false }

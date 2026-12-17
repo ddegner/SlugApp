@@ -150,6 +150,46 @@ struct FolderRefreshTests {
         #expect(tab.watcher == nil)
     }
 
+    @Test func surveyFolderMonitorChecksFilteredSurveyCapturesWithoutFilmstrip() async throws {
+        let root = try makeFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let photos = root.appending(path: "Photos", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: false)
+        for name in ["A.JPG", "B.JPG", "C.JPG"] {
+            try Data([1, 2, 3]).write(to: photos.appending(path: name))
+        }
+
+        let workspace = testWorkspace(supportDirectory: root.appending(path: "Support"))
+        let tab = addUnwatchedTab(for: photos, to: workspace)
+        defer { workspace.close(tab) }
+        workspace.scan(tab)
+        await tab.scanTask?.value
+
+        let captureA = try #require(tab.captures.first { $0.filename == "A.JPG" })
+        let captureC = try #require(tab.captures.first { $0.filename == "C.JPG" })
+        workspace.setPicked(true, for: [captureC], in: tab, surfaceMode: .grid)
+        workspace.setFilenameQuery("A", in: tab)
+        #expect(tab.visible.map(\.id) == [captureA.id])
+        #expect(tab.focused?.id == captureA.id)
+
+        tab.mode = .survey
+        workspace.refreshSurvey(in: tab)
+        tab.chooseSurvey(captureC.id)
+        #expect(tab.previewFocused?.id == captureC.id)
+
+        let previewCaptures = workspace.folderMonitor.visiblePreviewCaptures(in: tab, session: nil)
+        #expect(previewCaptures.map(\.id).contains(captureC.id))
+
+        let handle = try FileHandle(forWritingTo: captureC.primary.url)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data([9]))
+        try handle.close()
+
+        await workspace.folderMonitor.check(tab, in: workspace, visible: [])
+        await (try #require(tab.scanTask)).value
+        #expect(tab.byID[captureC.id]?.primary.revision != captureC.primary.revision)
+    }
+
     @Test func driveEjectionRejectsAnOldScanAndWaitsForTheFreshCompleteListing() async throws {
         let root = try makeFolder()
         defer { try? FileManager.default.removeItem(at: root) }

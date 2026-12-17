@@ -376,7 +376,8 @@ struct MetadataInspector: View {
     }
 
     private func editableMetadataDraft(for capture: PhotoCapture) -> MetadataDraft? {
-        guard deferredSnapshot == nil, let current = workspace.editableInspectorCapture(capture, in: tab) else { return nil }
+        guard deferredSnapshot == nil,
+              let current = workspace.editableInspectorCapture(capture, in: tab, surfaceMode: surfaceMode) else { return nil }
         return workspace.inspectorDraft(for: current)
     }
 

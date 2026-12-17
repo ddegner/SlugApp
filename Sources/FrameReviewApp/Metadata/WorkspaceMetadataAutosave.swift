@@ -47,14 +47,15 @@ extension Workspace {
     func updateInspectorMetadata(
         _ capture: PhotoCapture, in tab: ReviewTab, surfaceMode: ReviewMode?, edit: (inout XMPMetadata) -> Void
     ) {
-        guard let capture = editableInspectorCapture(capture, in: tab) else { return }
+        guard let capture = editableInspectorCapture(capture, in: tab, surfaceMode: surfaceMode) else { return }
         updateMetadata(capture, edit: edit)
         scheduleMetadataAutosave(capture, in: tab, surfaceMode: surfaceMode)
     }
 
     @discardableResult
     func updateInspectorKeywords(_ input: String, in capture: PhotoCapture, tab: ReviewTab, surfaceMode: ReviewMode?) -> [String]? {
-        guard let capture = editableInspectorCapture(capture, in: tab), var draft = inspectorDraft(for: capture) else { return nil }
+        guard let capture = editableInspectorCapture(capture, in: tab, surfaceMode: surfaceMode),
+              var draft = inspectorDraft(for: capture) else { return nil }
         let values = FlatKeywordInput.parseEditorText(input)
         if let values {
             draft.value.keywords = values
@@ -67,8 +68,9 @@ extension Workspace {
         return values
     }
 
-    func editableInspectorCapture(_ capture: PhotoCapture, in tab: ReviewTab) -> PhotoCapture? {
-        guard !isQuitting, activeTab === tab, let current = focusedCapture, MetadataAutosave.matches(capture, current),
+    func editableInspectorCapture(_ capture: PhotoCapture, in tab: ReviewTab, surfaceMode: ReviewMode? = nil) -> PhotoCapture? {
+        guard !isQuitting, activeTab === tab, let current = tab.focused(in: surfaceMode ?? activeReviewMode),
+              MetadataAutosave.matches(capture, current),
               editorialPastes[capture.id] == nil,
               !pendingTrashCaptureIDs.contains(current.id), !trashingPhotoIDs.contains(current.id),
               canWriteMetadata(for: current, in: tab) else { return nil }

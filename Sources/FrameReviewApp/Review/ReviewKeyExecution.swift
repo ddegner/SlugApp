@@ -62,7 +62,8 @@ extension Workspace {
             blocked: isQuitting || hasReviewModal, composing: composing, completing: completing,
             activityIsOpen: activityPresentation?.window == role,
             findIsOpen: activeTab?.showsFilenameFind == true,
-            singleSelection: activeTab?.selectedCaptures(in: mode).count == 1,
+            singleSelection: surface == .grid && event.chord.key == "return"
+                && activeTab?.selectedCaptures(in: mode).count == 1,
             hasPendingMetadataApplication: event.chord.key == "return" && hasPendingMetadataEditor(in: mode),
             verticalGridStep: verticalGridStep,
             alternateExportShortcut: preset.alternateExportShortcut, bindings: preset.bindings)
@@ -120,8 +121,10 @@ extension Workspace {
 
     // Return may arrive before SwiftUI installs the new default button in the inspector.
     private func hasPendingMetadataEditor(in mode: ReviewMode) -> Bool {
-        guard mode == .grid ? preferences.showInspector : previewSession?.panes.visible.contains(.details) == true
-        else { return false }
+        let detailsVisible = mode == .grid
+            ? (contactSheetPanes?.visible.contains(.details) ?? preferences.showInspector)
+            : previewSession?.panes.visible.contains(.details) == true
+        guard detailsVisible else { return false }
         if let scope = selectionMetadataScope(in: mode) { return selectionMetadataSession(for: scope)?.isDirty == true }
         guard let capture = activeTab?.focused(in: mode) else { return false }
         return editorialPastes[capture.id] != nil

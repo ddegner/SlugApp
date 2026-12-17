@@ -7,7 +7,7 @@ import Testing
 import os
 @testable import FrameReviewApp
 
-@MainActor
+@MainActor @Suite(.serialized)
 struct ReviewWindowTests {
     @Test func reviewSplitDividersPreserveDefaultsAcrossBothOrientations() {
         let size = CGSize(width: 1120, height: 720)
@@ -1054,7 +1054,7 @@ struct ReviewWindowTests {
         }
     }
 
-    @Test func previewFilmstripClickChoosesOnePhotoAndTheMenuAppliesToTheInheritedBatch() async throws {
+    @Test func previewFilmstripClickChoosesOnePhotoAndMenuMarksOnlyTheClickedPhoto() async throws {
         try await withReview { workspace, tab, captures in
             let batch: Set<String> = [captures[0].id, captures[1].id]
             tab.mode = .preview; tab.focus = captures[0].id; tab.selection = batch
@@ -1072,12 +1072,13 @@ struct ReviewWindowTests {
             #expect(context.handle(ShortcutChord(key: "rightArrow", modifiers: .shift), workspace: workspace, filmstrip: true))
             #expect(tab.focus == captures[1].id && tab.selection == [captures[1].id])
             tab.focus = captures[0].id; tab.selection = batch
-            // Constructing a menu target leaves the inherited batch alone until the action runs.
+            // File operations retain the group. A mark belongs to the clicked frame.
             let menu = PhotoContextActions(workspace: workspace, tab: tab, capture: captures[1])
+            #expect(menu.captures == Array(captures.prefix(2)))
             #expect(tab.selection == batch)
             menu.perform(.tag)
             #expect(tab.focus == captures[1].id && tab.selection == batch)
-            #expect(workspace.marksStore.localSnapshot[captures[0].id]?.picked == true)
+            #expect(workspace.marksStore.localSnapshot[captures[0].id]?.picked != true)
             #expect(workspace.marksStore.localSnapshot[captures[1].id]?.picked == true)
             let third = FrozenMenuTarget(workspace: workspace, tab: tab, capture: captures[2])
             third.choosePreviewFrame(modifiers: .command)
@@ -3182,6 +3183,73 @@ struct ReviewWindowTests {
             #expect(workspace.windowCommands(for: .contactSheet) === activeContext)
             workspace.clearWindowCommands(activeContext, for: .contactSheet)
             #expect(workspace.windowCommands(for: .contactSheet) == nil)
+        }
+    }
+
+    @Test func narrowContactSheetUnmountsCollapsedDetailsAndSuppressesReturnApply() async throws {
+        let bitmap = try #require(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 8, pixelsHigh: 8,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ))
+        let jpeg = try #require(bitmap.representation(using: .jpeg, properties: [:]))
+        try await withReview(photoData: jpeg) { workspace, tab, captures in
+            workspace.preferences.metadataWriteMode = .sidecar
+            workspace.preferences.showInspector = true
+            workspace.transferWorkflow.reservations = [:]
+            tab.mode = .grid
+            tab.selection = Set(captures.prefix(2).map(\.id))
+
+            let host = NSHostingController(rootView: WorkspaceView(workspace: workspace))
+            let window = NSWindow(contentViewController: host)
+            window.isReleasedWhenClosed = false
+            window.setContentSize(NSSize(width: 1120, height: 720))
+            window.setFrameOrigin(NSPoint(x: -2000, y: -2000))
+            window.makeKeyAndOrderFront(nil)
+            workspace.windowRouter.register(window, as: .contactSheet)
+            defer {
+                workspace.windowRouter.register(nil, as: .contactSheet)
+                window.close()
+            }
+
+            @MainActor func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+            @MainActor func settle() async {
+                for _ in 0..<10 {
+                    window.contentView?.layoutSubtreeIfNeeded()
+                    await Task.yield()
+                }
+            }
+            @MainActor func hasEditableInspectorText() -> Bool {
+                descendants(host.view).contains {
+                    guard let textView = $0 as? NSTextView else { return false }
+                    return textView.isEditable && !textView.isFieldEditor
+                }
+            }
+
+            await settle()
+            workspace.refreshSelectionMetadata()
+            await workspace.selectionMetadataLoadTask?.value
+            let scope = try #require(workspace.selectionMetadataScope(in: .grid))
+            workspace.editSelectionMetadata(.metadata(.caption), value: .text("Batch edit"), in: scope)
+            let session = try #require(workspace.selectionMetadataSession(for: scope))
+            await settle()
+            #expect(workspace.contactSheetPanes?.visible.contains(.details) == true)
+            #expect(hasEditableInspectorText())
+
+            // Narrow the window enough for ReviewSplitConfiguration to collapse Details.
+            window.setContentSize(NSSize(width: 620, height: 720))
+            await settle()
+            #expect(workspace.contactSheetPanes?.visible.contains(.details) == false)
+            #expect(!hasEditableInspectorText())
+            #expect(!workspace.routeReviewKey(.init(chord: .init(key: "return")), surface: .grid, mode: .grid))
+            #expect(session.saveTask == nil)
+
+            window.setContentSize(NSSize(width: 1120, height: 720))
+            await settle()
+            #expect(workspace.contactSheetPanes?.visible.contains(.details) == true)
+            #expect(hasEditableInspectorText())
+            #expect(workspace.routeReviewKey(.init(chord: .init(key: "return")), surface: .grid, mode: .grid))
+            try await #require(session.saveTask).value
         }
     }
 }

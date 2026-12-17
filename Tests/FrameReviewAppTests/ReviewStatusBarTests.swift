@@ -1,4 +1,6 @@
+import AppKit
 import Foundation
+import SwiftUI
 import Testing
 @testable import FrameReviewApp
 
@@ -99,5 +101,49 @@ struct ReviewStatusBarTests {
         ])
         #expect(!layout.visibleItems.contains(.thumbnailSize))
         #expect(ReviewStatusBarLayout(window: .preview, data: Data([0])) == ReviewStatusBarLayout(window: .preview))
+    }
+
+    @MainActor @Test func reviewFooterCachesInitialLayoutAndUpdatesWhenDefaultsChange() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReview-StatusBar-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let suite = "FrameReview.StatusBar.Host.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        var initial = ReviewStatusBarLayout(window: .contactSheet)
+        initial.setVisible(true, for: .thumbnailSize)
+        defaults.set(initial.data, forKey: ReviewWindow.contactSheet.statusBarLayoutKey)
+
+        let workspace = testWorkspace(supportDirectory: root, defaults: defaults)
+        var rendered: [ReviewStatusBarItem] = []
+        let footer = ReviewFooter(workspace: workspace, window: .contactSheet, height: 34) { item in
+            Color.clear.frame(width: 1, height: 1).onAppear { rendered.append(item) }
+        }
+        let host = NSHostingView(rootView: footer)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 600, height: 40),
+            styleMask: [.titled], backing: .buffered, defer: true
+        )
+        window.contentView = host
+        defer { window.orderOut(nil); window.contentView = nil }
+
+        func waitFor(_ predicate: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(2)
+            while !predicate(), ContinuousClock.now < deadline {
+                host.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(predicate())
+        }
+
+        try await waitFor { rendered.contains(.thumbnailSize) }
+        #expect(!rendered.contains(.photoCount))
+
+        var updated = initial
+        updated.setVisible(true, for: .photoCount)
+        defaults.set(updated.data, forKey: ReviewWindow.contactSheet.statusBarLayoutKey)
+        try await waitFor { rendered.contains(.photoCount) }
     }
 }

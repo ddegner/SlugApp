@@ -70,12 +70,17 @@ final class ReviewFolderMonitor {
         guard !windows.isEmpty else { return }
         let captures = windows.flatMap { window, isPreview -> [PhotoCapture] in
             if isPreview {
-                return ((workspace.previewSession?.filmstripVisibleIDs ?? []).compactMap { tab.byID[$0] }
-                    + [tab.focused, tab.pinned].compactMap { $0 })
+                return visiblePreviewCaptures(in: tab, session: workspace.previewSession)
             }
             return GridSurface.find(in: window?.contentView, for: tab)?.owner?.capturesInViewport() ?? []
         }
         await check(tab, in: workspace, visible: captures)
+    }
+
+    func visiblePreviewCaptures(in tab: ReviewTab, session: PreviewSession?) -> [PhotoCapture] {
+        let survey = tab.mode == .survey ? tab.survey.frames : []
+        let filmstrip = (session?.filmstripVisibleIDs ?? []).compactMap { tab.byID[$0] }
+        return [tab.previewFocused, tab.focused, tab.pinned].compactMap { $0 } + survey + filmstrip
     }
 
     private func canCheck(_ tab: ReviewTab, in workspace: Workspace) -> Bool {
@@ -89,7 +94,7 @@ final class ReviewFolderMonitor {
         defer { checking = false }
         let lease = tab.lease
         var seen: Set<String> = []
-        let priority = [tab.focused, tab.pinned].compactMap { $0 }.filter { seen.insert($0.id).inserted }
+        let priority = [tab.previewFocused, tab.focused, tab.pinned].compactMap { $0 }.filter { seen.insert($0.id).inserted }
         let viewport = visible.filter { seen.insert($0.id).inserted }
         // A large display may expose more tiles. Rotate through them over successive checks.
         let count = min(viewport.count, 64 - priority.count)
