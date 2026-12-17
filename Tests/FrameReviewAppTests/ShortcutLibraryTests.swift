@@ -15,7 +15,19 @@ struct ShortcutLibraryTests {
             let standard = presets[0].bindings
             #expect(standard[.ingest] == chord("g", .command))
             #expect(standard[.copyPhotos] == chord("y", .command))
-            #expect(standard[.exportPhotos] == chord("e", .command))
+            for preset in presets {
+                let primary = chord("e", .command)
+                let secondary = chord("e", [.command, .shift])
+                try library.selectPreset(preset.id)
+                #expect(preset.bindings[.exportPhotos] == primary)
+                #expect(preset.bindings[.exportSecondaryDestination] == secondary)
+                for scope in [ShortcutScope.contactSheet, .preview] {
+                    #expect(library.command(for: primary, scope: scope) == .exportPhotos)
+                    #expect(library.command(for: secondary, scope: scope) == .exportSecondaryDestination)
+                }
+            }
+            try library.selectPreset(ShortcutPreset.defaultID)
+            #expect(standard[.zoomToEye] == chord("e", [.command, .option]))
             #expect(standard[.openInEditor] == nil)
             #expect(standard[.showPreview] == chord("r"))
             #expect(standard[.showContactSheet] == chord("g"))
@@ -62,7 +74,6 @@ struct ShortcutLibraryTests {
             #expect(lightroom[.showContactSheet] == chord("g"))
             #expect(lightroom[.showPreview] == chord("e"))
             #expect(lightroom[.colorRed] == chord("6"))
-            #expect(lightroom[.exportPhotos] == chord("e", [.command, .shift]))
             #expect(lightroom[.ingest] == chord("i", [.command, .shift]))
             #expect(lightroom[.toggleFolders] == chord("m", [.command, .shift]))
             #expect(lightroom[.rename] == chord("f2"))
@@ -74,7 +85,6 @@ struct ShortcutLibraryTests {
             #expect(captureOne[.showContactSheet] == chord("1", [.option, .command]))
             #expect(captureOne[.actualSize] == chord("."))
             #expect(captureOne[.deselectPhotos] == chord("a", [.command, .shift]))
-            #expect(captureOne[.exportPhotos] == chord("d", [.command, .shift]))
 
             let photoshop = presets[4].bindings
             #expect(photoshop[.fit] == chord("0", .command))
@@ -199,6 +209,33 @@ struct ShortcutLibraryTests {
             try library.setBinding(nil, for: .findCommands, in: inherited.id)
             try library.selectPreset(inherited.id)
             #expect(ShortcutLibrary(fileURL: url).binding(for: .findCommands) == nil)
+        }
+    }
+
+    @Test func existingShortcutSetsInheritSecondaryExportOnlyWhenItsChordIsFree() throws {
+        try withLibrary { library, url in
+            let data = try library.exportPreset(ShortcutPreset.defaultID)
+            var document = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let entries = try #require(document["commands"] as? [[String: Any]])
+            let secondary = ShortcutCommand.exportSecondaryDestination
+            let oldEntries = entries.filter { $0["command"] as? String != secondary.rawValue }
+            let shortcut = chord("e", [.command, .shift])
+
+            document["commands"] = oldEntries
+            let inherited = try library.importPreset(JSONSerialization.data(withJSONObject: document))
+            #expect(inherited.bindings[secondary] == shortcut)
+
+            document["commands"] = replacing(.zoomToEye, in: oldEntries, key: "e", modifiers: ["command", "shift"])
+            let occupied = try library.importPreset(JSONSerialization.data(withJSONObject: document))
+            try library.selectPreset(occupied.id)
+            let reopened = ShortcutLibrary(fileURL: url)
+            #expect(reopened.loadError == nil)
+            #expect(reopened.binding(for: .zoomToEye) == shortcut)
+            #expect(reopened.binding(for: secondary) == nil)
+
+            try library.setBinding(nil, for: secondary, in: inherited.id)
+            try library.selectPreset(inherited.id)
+            #expect(ShortcutLibrary(fileURL: url).binding(for: secondary) == nil)
         }
     }
 

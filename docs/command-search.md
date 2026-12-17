@@ -9,6 +9,7 @@ Slug: suggests up to four available commands based on your current view, selecti
 | *show picks* | Show Tagged | Filter the view to tagged photos. |
 | *compare picks* | Light Table | Bring the folder’s tagged photos together. |
 | *check focus* | Zoom to Eye | Inspect an eye in Preview. |
+| *secondary export* | Export to Second Destination… | Open Export with the second saved preset selected. |
 | *rate five* | Set 5 Stars | Change the rating. |
 | *show five stars* | Toggle 5-Star Filter | Turn the five-star category on or off alongside the other active ratings. |
 | *sort by stars* | Sort by Rating | Change the order of photos. |

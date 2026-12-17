@@ -12,11 +12,10 @@ struct ShortcutPreset: Identifiable, Equatable, Sendable {
     static let defaultID = "frame-review-default"
     static let defaultName = "\(AppMetadata.displayName) Default"
 
-    /// Keep the alternate built-in export keys on the photo surface. Custom sets own their bindings.
+    /// Retain the older primary export bindings on photo surfaces where they remain available.
     var alternateExportShortcut: ShortcutChord? {
-        guard isBuiltIn else { return nil }
-        let quick = ShortcutChord(key: "e", modifiers: .command)
-        let alternate = bindings[.exportPhotos] == quick ? ShortcutChord(key: "x", modifiers: [.command, .control]) : quick
+        guard isBuiltIn, id != "lightroom-classic" else { return nil }
+        let alternate = id == "capture-one" ? Self.chord("d", [.command, .shift]) : Self.chord("x", [.command, .control])
         return bindings.values.contains(alternate) ? nil : alternate
     }
 
@@ -26,14 +25,14 @@ struct ShortcutPreset: Identifiable, Equatable, Sendable {
                 .openFolder: chord("o", .command), .recheckFolder: chord("/", .command),
                 .ingest: chord("g", .command), .rename: .windowMinimize, .moveToTrash: chord("delete", .command),
                 .copyPhotos: chord("y", .command), .exportPhotos: chord("e", .command),
-                .printPhotos: chord("p", .command),
+                .exportSecondaryDestination: chord("e", [.command, .shift]), .printPhotos: chord("p", .command),
                 .deselectPhotos: chord("d", .command),
                 .findByFilename: chord("f", .command), .findCommands: chord("k", .command), .singlePhoto: chord("o"),
                 .survey: chord("n"), .surveyOnSecondDisplay: chord("n", .shift),
                 .untagAll: chord("u", [.command, .shift]), .removeFromSurvey: chord("/"),
                 .compareHorizontally: chord("h"), .compareVertically: chord("v"),
                 .zoomIn: chord("+", .command), .zoomOut: chord("-", .command), .toggleFit: chord("z"),
-                .zoomToEye: chord("e", [.command, .shift]), .linkZoom: chord("l"),
+                .zoomToEye: chord("e", [.command, .option]), .linkZoom: chord("l"),
                 .toggleFolders: chord("i", [.command, .shift]), .toggleDetails: chord("i", .command),
                 .togglePanels: chord("p", [.control, .command]), .previousFrame: chord("leftArrow"),
                 .nextFrame: chord("rightArrow"), .toggleTag: chord("t"),
@@ -72,14 +71,14 @@ struct ShortcutPreset: Identifiable, Equatable, Sendable {
             .tag: chord("p"), .untag: chord("u"), .colorRed: chord("6"), .colorYellow: chord("7"),
             .colorGreen: chord("8"), .colorBlue: chord("9"), .ingest: chord("i", [.command, .shift]),
             .toggleFolders: chord("m", [.command, .shift]),
-            .exportPhotos: chord("e", [.command, .shift]), .rename: chord("f2"),
+            .rename: chord("f2"),
             .previousFrame: chord("leftArrow", .command), .nextFrame: chord("rightArrow", .command),
             .zoomIn: chord("=", .command), .showSelected: nil, .zoomToEye: nil,
         ]
         let captureOne: [ShortcutCommand: ShortcutChord?] = [
             .showPreview: chord("g"), .fit: chord(","), .actualSize: chord("."),
             .previousFrame: chord("leftArrow", .command), .nextFrame: chord("rightArrow", .command),
-            .deselectPhotos: chord("a", [.command, .shift]), .exportPhotos: chord("d", [.command, .shift]),
+            .deselectPhotos: chord("a", [.command, .shift]),
         ]
         var photoshop: [ShortcutCommand: ShortcutChord?] = [
             .fit: chord("0", .command), .actualSize: chord("1", .command),
@@ -456,7 +455,7 @@ private struct ShortcutSetDocument: Codable {
         guard missingSurvey.isEmpty || missingSurvey.count == surveyCommands.count else {
             throw ShortcutLibraryError.incompleteSet
         }
-        let individualAdditions: [ShortcutCommand] = [.moveToTrash, .findCommands, .printPhotos]
+        let individualAdditions: [ShortcutCommand] = [.moveToTrash, .findCommands, .printPhotos, .exportSecondaryDestination]
         let legacyMissing = missing.subtracting(individualAdditions).subtracting(surveyCommands)
         let addedMetadata = Set(Self.addedMetadataCommands)
         let addedHistory = Set(Self.addedFolderHistoryCommands)

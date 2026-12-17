@@ -136,6 +136,64 @@ struct ExportWorkflowTests {
         await workspace.writeTask?.value
     }
 
+    @Test func exportCommandsFollowSavedOrderAndRestoreOnlyTheSelectedPreset() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let (workspace, tab, _) = try await openBatch(in: fixture)
+        defer { workspace.close(tab) }
+        workspace.select(tab.captures[0].id, surfaceMode: .grid)
+        let plugin = try makeSetupPlugin(in: fixture, folderDestination: false, options: [
+            .init(key: "profile", label: "Account", kind: .text, required: true)
+        ])
+        let editor = NativeExportPlugin.openInApplication.preset(preferences: nil)
+        let outlet = ExportDestination(name: "Outlet", target: .plugin(.init(
+            descriptor: plugin.descriptor, destination: "Finals", options: ["profile": .text("Desk")],
+            filenamePattern: "Final_{sequence}"
+        )))
+        let third = NativeExportPlugin.captureOneCatalog.preset(preferences: nil)
+        workspace.saved.exportDestinations = .init(items: [editor, outlet, third], selection: third.id)
+
+        func show(_ command: ShortcutCommand) throws -> ExportDraft {
+            let action = workspace.reviewCommandAction(command, surfaceMode: .grid)
+            try #require(action.isEnabled)
+            action.perform()
+            return try #require(workspace.exports.draft)
+        }
+
+        let draft = try show(.exportPhotos)
+        #expect(draft.destinations.selected == editor)
+        #expect(draft.captures.map(\.id) == [tab.captures[0].id])
+        workspace.select(tab.captures[1].id, surfaceMode: .grid)
+        draft.plugins = [plugin]
+        #expect(try show(.exportSecondaryDestination) === draft)
+        #expect(draft.destinations.selected == outlet)
+        #expect(draft.destination == "Finals")
+        #expect(draft.options == ["profile": .text("Desk")])
+        #expect(draft.filenamePattern == "Final_{sequence}")
+        #expect(draft.captures.map(\.id) == [tab.captures[0].id])
+        #expect(workspace.exports.activity == nil && workspace.exports.records.isEmpty)
+
+        workspace.exports.openingApplication = true
+        _ = try show(.exportPhotos)
+        #expect(draft.destinations.selected == outlet)
+        workspace.exports.openingApplication = false
+
+        draft.destinations.reorderSelection(by: -1)
+        workspace.saveDestinations(draft)
+        #expect(workspace.saved.exportDestinations?.items == [outlet, editor, third])
+        workspace.exports.draft = nil
+        #expect(try show(.exportPhotos).destinations.selected == outlet)
+        workspace.exports.draft = nil
+        #expect(try show(.exportSecondaryDestination).destinations.selected == editor)
+
+        workspace.exports.draft = nil
+        workspace.saved.exportDestinations = .init(items: [editor], selection: editor.id)
+        let missing = try show(.exportSecondaryDestination)
+        #expect(missing.destinations.selection == nil && !missing.canStart)
+        #expect(try show(.exportPhotos).destinations.selected == editor)
+        await workspace.writeTask?.value
+    }
+
     @Test func savedFolderPresetReopensOnlyTheFolderItWasGiven() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
