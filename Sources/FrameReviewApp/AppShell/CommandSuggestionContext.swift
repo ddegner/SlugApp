@@ -8,9 +8,11 @@ struct CommandSuggestionContext {
 
     func suggestions(atLaunch: Bool = false, isEnabled: (ShortcutCommand) -> Bool) -> [ShortcutCommand] {
         let folderActions: [ShortcutCommand] = [.openFolder, .ingest]
-        var candidates: [ShortcutCommand] = atLaunch && needsCreatorDetails ? [.setCreatorDetails] : []
+        var candidates: [ShortcutCommand] = atLaunch && needsCreatorDetails ? [.setCreatorDetails, .printKeyboardShortcuts] : []
         guard let mode else {
-            candidates += folderActions + [.batchTemplate, .showShortcutHelp]
+            candidates += folderActions
+            if atLaunch && !needsCreatorDetails { candidates.append(.printKeyboardShortcuts) }
+            candidates += [.batchTemplate, .showShortcutHelp]
             return Array(candidates.filter(isEnabled).prefix(4))
         }
         if atLaunch { candidates += folderActions }

@@ -314,7 +314,8 @@ struct ShortcutLibraryTests {
             var set = try #require(sets.first?["set"] as? [String: Any])
             let commands = try #require(set["commands"] as? [[String: Any]])
             let additions: Set<ShortcutCommand> = [
-                .systemPreview, .openCaptureOne, .importPairedJPEG, .lightTableRows, .lightTableColumns, .resetLightTable
+                .systemPreview, .openCaptureOne, .importPairedJPEG, .lightTableRows, .lightTableColumns, .resetLightTable,
+                .setCreatorDetails, .printKeyboardShortcuts, .customizeExportPlugins
             ]
             let names = Set(additions.map(\.rawValue))
             set["commands"] = commands.filter { !names.contains($0["command"] as? String ?? "") }
@@ -564,7 +565,7 @@ struct ShortcutLibraryTests {
             }
 
             var incomplete = document
-            incomplete["commands"] = Array(records.dropLast())
+            incomplete["commands"] = records.filter { $0["command"] as? String != "showShortcutHelp" }
             #expect(throws: ShortcutLibraryError.incompleteSet) {
                 try library.importPreset(JSONSerialization.data(withJSONObject: incomplete))
             }

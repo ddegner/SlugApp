@@ -191,6 +191,8 @@ struct ReviewCommands: Commands {
         CommandGroup(replacing: .help) {
             Button(AppMetadata.helpTitle) { openWindow(id: "frame-review-help") }
             item(.showShortcutHelp)
+            item(.printKeyboardShortcuts)
+            item(.customizeExportPlugins)
         }
     }
 

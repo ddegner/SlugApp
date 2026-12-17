@@ -23,7 +23,16 @@ struct CommandSearchTests {
         ("paste IPTC", .pasteMetadata), ("export selection", .exportPhotos),
         ("export selected photos", .exportPhotos), ("copy originals", .copyPhotos),
         ("primary export", .exportPhotos), ("secondary export", .exportSecondaryDestination),
-        ("reset filters", .clearFilters), ("show all photos", .clearFilters),
+        ("plugins", .customizeExportPlugins), ("export plugins", .customizeExportPlugins),
+        ("plugin source", .customizeExportPlugins), ("ai", .customizeExportPlugins),
+        ("open photos", .openFolder), ("incremental ingest", .ingest), ("byline", .setCreatorDetails),
+        ("include subfolders", .includeSubfolders), ("hide panels", .togglePanels), ("filmstrip left", .filmstripLeft),
+        ("compare stacked", .compareVertically), ("single photo", .singlePhoto), ("light table columns", .lightTableColumns),
+        ("print keyboard shortcuts", .printKeyboardShortcuts), ("print shortcuts", .printKeyboardShortcuts),
+        ("print cheat sheet", .printKeyboardShortcuts), ("shortcut pdf", .printKeyboardShortcuts),
+        ("keyboard shortcuts", .showShortcutHelp), ("print", .printPhotos), ("⌘P", .printPhotos),
+        ("enter creator details", .setCreatorDetails), ("set creator details", .setCreatorDetails),
+        ("clear filters", .clearFilters), ("reset filters", .clearFilters), ("show all photos", .clearFilters),
     ]) func taskPhrasesFindTheIntendedCommand(query: String, command: ShortcutCommand) {
         #expect(search(query).first?.command == command)
     }
@@ -96,7 +105,7 @@ struct CommandSearchTests {
         var presented = false
         workspace.presentSettings = { presented = true }
         func startup() -> [ShortcutCommand] { workspace.commandSuggestions(in: .grid, atLaunch: true) }
-        #expect(startup().prefix(3) == [.setCreatorDetails, .openFolder, .ingest])
+        #expect(startup() == [.setCreatorDetails, .printKeyboardShortcuts, .openFolder, .ingest])
         #expect(!workspace.commandSuggestions(in: .grid).contains(.setCreatorDetails))
         let action = workspace.reviewCommandAction(.setCreatorDetails, surfaceMode: .grid)
         try #require(action.isEnabled)
@@ -106,7 +115,7 @@ struct CommandSearchTests {
         #expect(startup().first == .setCreatorDetails)
 
         workspace.saveIngestCreatorDefaults(CaptionTemplate(credit: "J. Smith"), fields: [.common(.credit)])
-        #expect(startup().prefix(2) == [.openFolder, .ingest])
+        #expect(startup().prefix(3) == [.openFolder, .ingest, .printKeyboardShortcuts])
         #expect(!startup().contains(.setCreatorDetails))
         #expect(search("creator details").first?.command == .setCreatorDetails)
         workspace.saveIngestCreatorDefaults(CaptionTemplate(), fields: [.common(.credit)])
@@ -114,8 +123,12 @@ struct CommandSearchTests {
     }
 
     @Test func launchSuggestionsLeadWithFolderAndIngestAboveReviewActions() {
-        let context = CommandSuggestionContext(mode: .grid, hasMultipleSelected: true)
+        var context = CommandSuggestionContext(mode: .grid, hasMultipleSelected: true)
         #expect(context.suggestions(atLaunch: true) { _ in true } == [.openFolder, .ingest, .batchTemplate, .exportPhotos])
+        context.needsCreatorDetails = true
+        #expect(context.suggestions(atLaunch: true) { _ in true } == [.setCreatorDetails, .printKeyboardShortcuts, .openFolder, .ingest])
+        #expect(context.suggestions(atLaunch: true) { $0 != .printKeyboardShortcuts } == [.setCreatorDetails, .openFolder, .ingest, .batchTemplate])
+        #expect(context.suggestions { _ in true } == [.batchTemplate, .exportPhotos, .copyPhotos, .showPreview])
     }
 
     @Test func suggestionsPrioritizeRecoveryAndTagsWithoutDuplicatesOrUnavailableActions() {
