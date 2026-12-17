@@ -161,7 +161,7 @@ struct BatchTemplateReviewTests {
         }
     }
 
-    @Test func reviewMarksWriteAllVisibleSelectedFramesWithoutAdvancing() async throws {
+    @Test func previewRatingAdvancesWhileSheetLabelsAndBatchEditsKeepTheirVisibleSelection() async throws {
         try await withFrames { workspace, tab, frames in
             let selected = Array(frames.prefix(2))
             tab.selection = Set(selected.map(\.id) + ["outside-view"])
@@ -173,22 +173,48 @@ struct BatchTemplateReviewTests {
             workspace.editSelectionMetadata(.metadata(.headline), value: .text("Shared headline"), in: session.scope)
 
             try await #require(workspace.rate(4, surfaceMode: .preview)).value
+            #expect(tab.focus == frames[2].id)
             let labels = try #require(workspace.setLabel(.blue, surfaceMode: .grid))
             workspace.saveSelectionMetadata(in: session.scope)
             let editorialSave = try #require(session.saveTask)
             await labels.value
             await editorialSave.value
             #expect(!session.isDirty && session.message == nil)
-            #expect(tab.focus == selected[1].id)
+            #expect(tab.focus == frames[2].id)
             #expect(workspace.currentSelection.map(\.id) == selected.map(\.id))
             for capture in selected {
                 let saved = try await workspace.metadata.read(capture.sidecar)
-                #expect(saved.metadata.rating == 4)
+                #expect(saved.metadata.rating == (capture == selected[1] ? 4 : nil))
                 #expect(saved.metadata.label == LocalLabel.blue.title)
                 #expect(saved.metadata.headline == "Shared headline")
                 #expect(saved.metadata.caption == self.caption(for: capture.primary.url))
             }
             #expect(try Data(contentsOf: frames[2].sidecar) == unrelated)
+        }
+    }
+
+    @Test func filteringPreviewMarkProtectsTheBatchDraftAndCannotFollowALaterFocus() async throws {
+        try await withFrames { workspace, tab, frames in
+            tab.mode = .preview
+            tab.enabledRatings = [0]
+            tab.selection = [frames[0].id, frames[1].id]
+            tab.focus = frames[0].id
+            let session = try await readySelection(in: workspace)
+            workspace.editSelectionMetadata(.metadata(.headline), value: .text("In progress"), in: session.scope)
+            let before = try folderBytes(tab)
+
+            #expect(workspace.rate(4, surfaceMode: .preview) == nil)
+            let cancelled = try #require(workspace.selectionMetadataState.departure)
+            workspace.resolveSelectionMetadataDeparture(cancelled, decision: .cancel)
+            #expect(session.isDirty)
+            #expect(try folderBytes(tab) == before)
+
+            #expect(workspace.rate(4, surfaceMode: .preview) == nil)
+            let deferred = try #require(workspace.selectionMetadataState.departure)
+            tab.focus = frames[1].id
+            workspace.resolveSelectionMetadataDeparture(deferred, decision: .discard)
+            #expect(workspace.metadataSaves.writes.isEmpty)
+            #expect(try folderBytes(tab) == before)
         }
     }
 

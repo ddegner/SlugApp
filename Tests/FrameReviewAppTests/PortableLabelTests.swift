@@ -184,13 +184,17 @@ struct PortableLabelTests {
 
         let clear = try #require(workspace.setLabel(.none, surfaceMode: mode))
         await clear.value
-        #expect(tab.focus == (selection == .anotherFrame ? current : next))
-        #expect(tab.visible.count == (selection == .multipleFrames ? 2 : 3))
-        #expect((tab.position[current] == nil) == (selection != .anotherFrame))
-        #expect((tab.position[first] == nil) == (selection != .focused))
-        #expect(tab.selection.isEmpty)
-        #expect(tab.anchor == nil)
-        #expect(workspace.currentSelection.isEmpty)
+        let individual = mode == .preview || mode == .compare
+        let hidesCurrent = individual || selection != .anotherFrame
+        let hidesFirst = !individual && selection != .focused
+        let retained: Set<String> = individual && selection != .focused ? [first] : []
+        #expect(tab.focus == (hidesCurrent ? next : current))
+        #expect(tab.visible.count == (hidesCurrent && hidesFirst ? 2 : 3))
+        #expect((tab.position[current] == nil) == hidesCurrent)
+        #expect((tab.position[first] == nil) == hidesFirst)
+        #expect(tab.selection == retained)
+        #expect(tab.anchor == (individual && selection == .anotherFrame ? first : nil))
+        #expect(Set(workspace.currentSelection.map(\.id)) == retained)
         if mode == .survey { #expect(tab.survey.frames.count == 4) }
         await workspace.focusedMetadataTask?.value
     }

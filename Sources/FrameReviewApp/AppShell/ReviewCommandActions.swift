@@ -315,18 +315,20 @@ extension Workspace {
         let tab = activeTab
         var canReview: Bool { tab?.canReviewPhotos == true }
         var capture: PhotoCapture? { tab?.focused(in: surfaceMode) }
-        var canMark: Bool {
-            canReview && tab?.hasSelection(in: surfaceMode) == true && (surfaceMode == .grid || capture != nil)
-        }
         if let filter = command.filter {
             return filterAction(filter, in: tab)
         }
         if command.rating != nil || command.color != nil {
-            guard canMark, let tab else { return .unavailable }
-            return markCommand(command, targets: tab.selectedCaptures(in: surfaceMode), tab: tab) {
-                guard self.permitsPreviewMark(in: surfaceMode, for: capture) else { return }
-                if let rating = command.rating { self.rate(rating, surfaceMode: surfaceMode) }
-                if let color = command.color { self.setLabel(color, surfaceMode: surfaceMode) }
+            guard let tab else { return .unavailable }
+            let targets = tab.markingTargets(in: surfaceMode)
+            let displayed = surfaceMode == .grid ? nil : capture
+            return markCommand(command, targets: targets, tab: tab) {
+                guard self.activeTab === tab, self.permitsPreviewMark(in: surfaceMode, for: displayed) else { return }
+                if let rating = command.rating {
+                    self.submitReviewMark(.rating(rating), surfaceMode: surfaceMode, expecting: targets)
+                } else if let color = command.color {
+                    self.submitReviewMark(.label(color), surfaceMode: surfaceMode, expecting: targets)
+                }
             }
         }
         if let sort = command.sort, let tab, canReview {
@@ -570,8 +572,11 @@ extension Workspace {
 
     private func markAction(_ enabled: Bool, in surfaceMode: ReviewMode, for capture: PhotoCapture?,
                             _ perform: @escaping () -> Void) -> ReviewCommandAction {
-        action(enabled) {
-            guard self.permitsPreviewMark(in: surfaceMode, for: capture) else { return }
+        let tab = activeTab
+        let usesSelection = tab?.marksSelection(in: surfaceMode)
+        return action(enabled) {
+            guard self.activeTab === tab, tab?.marksSelection(in: surfaceMode) == usesSelection,
+                  self.permitsPreviewMark(in: surfaceMode, for: capture) else { return }
             perform()
         }
     }

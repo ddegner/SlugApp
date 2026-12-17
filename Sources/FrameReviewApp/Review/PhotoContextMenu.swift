@@ -84,8 +84,10 @@ struct PhotoContextActions {
     let window: ReviewWindow
     let captures: [PhotoCapture]
     private let frozen: FrozenMenuTarget
+    private let marksSelection: Bool
     private let tagPhotos: Bool
     private let mode: ReviewMode
+    private var markingTargets: [PhotoCapture] { marksSelection ? captures : [capture] }
 
     init(workspace: Workspace, tab: ReviewTab, capture: PhotoCapture, window: ReviewWindow = .preview) {
         self.workspace = workspace
@@ -96,7 +98,8 @@ struct PhotoContextActions {
         mode = window == .preview ? tab.previewMode : .grid
         let positions = window == .preview ? tab.previewPosition : tab.position
         captures = positions[capture.id] == nil ? [capture] : workspace.capturesForDragging(capture, in: mode)
-        tagPhotos = captures.contains { workspace.marksStore.entry(for: $0.id).localMark?.picked != true }
+        marksSelection = tab.marksSelection(in: mode)
+        tagPhotos = (marksSelection ? captures : [capture]).contains { workspace.marksStore.entry(for: $0.id).localMark?.picked != true }
     }
 
     var entries: [Entry] {
@@ -124,7 +127,7 @@ struct PhotoContextActions {
             .item(item(count == 1 ? "Paste Metadata" : "Paste Metadata to \(subject)", .pasteMetadata)),
             .item(item("Batch Template…", .batchTemplate)),
             .separator,
-            .item(item("\(tagPhotos ? "Tag" : "Untag") \(count == 1 ? "Frame" : subject)", .tag)),
+            .item(item("\(tagPhotos ? "Tag" : "Untag") \(markingTargets.count == 1 ? "Frame" : subject)", .tag)),
             .submenu("Set Rating", ShortcutCommand.ratingCommands.compactMap { command in
                 command.rating.map { item(command.title, .rate($0)) }
             }),
@@ -158,7 +161,7 @@ struct PhotoContextActions {
             else if case .color(let label) = action { command = ShortcutCommand.colorCommands.first { $0.color == label } }
             else { command = nil }
             guard canSelect, let command else { return .unavailable }
-            return workspace.markCommand(command, targets: captures, tab: tab) { execute(action) }
+            return workspace.markCommand(command, targets: markingTargets, tab: tab) { execute(action) }
         }
         let reason: String?
         if enabled { reason = nil }
@@ -193,15 +196,13 @@ struct PhotoContextActions {
         case .systemPreview: workspace.openPhotosInPreview(captures, lease: frozen.lease)
         case .trash: workspace.requestPhotoTrash(captures, in: tab, window: window)
         default:
-            withSelection {
+            withSelection(for: action) {
                 switch action {
                 case .preview:
                     if mode == .survey { workspace.inspectSurvey() } else { workspace.openPreview() }
-                case .tag:
-                    if captures.count == 1 { workspace.setReviewTag(tagPhotos, surfaceMode: mode) }
-                    else { workspace.setPickedForSelection(tagPhotos, surfaceMode: mode) }
-                case .rate(let rating): workspace.rate(rating, surfaceMode: mode)
-                case .color(let label): workspace.setLabel(label, surfaceMode: mode)
+                case .tag: workspace.setReviewTag(tagPhotos, surfaceMode: workspace.reviewMode(for: window))
+                case .rate(let rating): workspace.rate(rating, surfaceMode: workspace.reviewMode(for: window))
+                case .color(let label): workspace.setLabel(label, surfaceMode: workspace.reviewMode(for: window))
                 case .pasteMetadata: pasteMetadata()
                 case .batchTemplate:
                     if tab.canWrite { workspace.presentBatchTemplateWindow?() }
@@ -233,12 +234,23 @@ struct PhotoContextActions {
         return true
     }
 
-    private func withSelection(_ perform: @escaping @MainActor () -> Void) {
+    private func withSelection(for action: Action, _ perform: @escaping @MainActor () -> Void) {
         let inSurvey = window == .preview && tab.mode == .survey
         guard (inSurvey ? tab.survey.position : tab.position)[capture.id] != nil else { return }
         let opensPin = window == .preview && tab.mode == .compare && tab.reference == capture.id
+        switch action {
+        case .tag, .rate, .color:
+            guard marksSelection == tab.marksSelection(in: mode) else { return }
+            // The current Preview photo can be outside a batch retained for delivery.
+            if !marksSelection, !opensPin, frozen.isStillFocused(capture, in: window) {
+                perform()
+                return
+            }
+        default: break
+        }
         let complete: @MainActor () -> Void = {
-            guard self.targetsAreCurrent, self.frozen.isStillFocused(self.capture, in: self.window),
+            guard self.targetsAreCurrent, self.marksSelection == self.tab.marksSelection(in: self.mode),
+                  self.frozen.isStillFocused(self.capture, in: self.window),
                   self.tab.selectedIDs(in: self.mode) == Set(self.captures.map(\.id)) else { return }
             if opensPin { self.workspace.setPreviewLayout(.single) }
             perform()

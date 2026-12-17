@@ -820,10 +820,11 @@ extension Workspace {
     }
 
     func toggleRating(_ number: Int, surfaceMode: ReviewMode? = nil) {
-        let targets = activeTab?.selectedCaptures(in: surfaceMode ?? activeReviewMode) ?? []
+        let mode = surfaceMode ?? activeReviewMode
+        let targets = activeTab?.markingTargets(in: mode) ?? []
         guard !targets.isEmpty else { return }
         let alreadyRated = targets.allSatisfy { (requestedRating(for: $0.id) ?? marksStore.entry(for: $0.id).rating ?? 0) == number }
-        rate(alreadyRated ? 0 : number, surfaceMode: surfaceMode)
+        rate(alreadyRated ? 0 : number, surfaceMode: mode)
     }
 
     @discardableResult
@@ -838,18 +839,24 @@ extension Workspace {
     func isRatingWritePending(_ captureID: String) -> Bool { requestedRating(for: captureID) != nil }
 
     @discardableResult
-    private func submitReviewMark(_ value: ReviewMarkValue, surfaceMode: ReviewMode?) -> Task<Void, Never>? {
+    func submitReviewMark(_ value: ReviewMarkValue, surfaceMode: ReviewMode?,
+                          expecting expected: [PhotoCapture]? = nil) -> Task<Void, Never>? {
         guard let tab = activeTab else { return nil }
         let mode = surfaceMode ?? (tab.mode == .survey ? activeReviewMode : tab.mode)
-        let selection = tab.selectedCaptures(in: mode)
+        let selection = tab.markingTargets(in: mode)
+        guard !selection.isEmpty, expected == nil || expected == selection else { return nil }
+        let hidesPhoto = switch value {
+        case .rating(let rating): !tab.includesRating(rating)
+        case .label(let label): !tab.includesColor(label == .none ? "" : label.title, local: .none, isKnown: true)
+        }
+        // A single Preview mark can filter one member out of a batch being edited.
+        if hidesPhoto, deferSelectionMetadataDeparture(in: tab.id, when: selection.contains {
+            tab.position[$0.id] != nil && tab.selection.contains($0.id)
+        }, resume: { [weak self, weak tab] in
+            guard let tab, self?.activeTab === tab else { return }
+            self?.submitReviewMark(value, surfaceMode: mode, expecting: selection)
+        }) { return nil }
         if selection.count > 1 {
-            let hidesSelection = switch value {
-            case .rating(let rating): !tab.includesRating(rating)
-            case .label(let label): !tab.includesColor(label == .none ? "" : label.title, local: .none, isKnown: true)
-            }
-            if hidesSelection, deferSelectionMetadataDeparture(resume: { [weak self] in
-                _ = self?.submitReviewMark(value, surfaceMode: surfaceMode)
-            }) { return nil }
             let blocked = selection.first { capture in
                 !canWriteMetadata(for: capture, in: tab)
                     || selectionMetadataWriteInProgress(for: capture)
@@ -874,7 +881,7 @@ extension Workspace {
                             return
                         }
                     }
-                    guard activeTab === tab, tab.lease === lease, tab.selectedCaptures(in: mode) == selection,
+                    guard activeTab === tab, tab.lease === lease, tab.markingTargets(in: mode) == selection,
                           preferences.metadataWriteMode == policy,
                           selection.allSatisfy({ canWriteMetadata(for: $0, in: tab) && !marksStore.entry(for: $0.id).isPending }) else {
                         reportMetadataSaveIssue("The selection changed while checking the metadata edit.", at: lease.url)

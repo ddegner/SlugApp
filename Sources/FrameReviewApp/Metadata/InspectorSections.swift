@@ -57,7 +57,14 @@ struct InspectorMarksSection: View {
             }
             .disabled(!writable || (pending && !reviewMarkWritePending))
         }
-        .disabled(workspace.activeTab?.selection.contains(capture.id) != true)
+        .disabled(!canMarkDisplayedPhoto)
         .controlSize(.small).padding(.horizontal, 8)
+    }
+
+    private var canMarkDisplayedPhoto: Bool {
+        guard let tab = workspace.activeTab else { return false }
+        let mode = surfaceMode ?? workspace.activeReviewMode
+        if tab.marksSelection(in: mode) { return tab.selection.contains(capture.id) }
+        return tab.markingTargets(in: mode).first?.id == capture.id
     }
 }

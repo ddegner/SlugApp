@@ -389,8 +389,12 @@ extension Workspace {
             tab.updateVisible(marks: marksStore.localSnapshot, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs)
             if tab.sort == .custom { synchronizeCustomSort(in: tab, forceRefresh: true) }
             if tab === activeTab, let id = reveal, tab.position[id] != nil {
-                tab.focus = id
-                tab.selection = [id]
+                if tab.marksSelection(in: tab.mode) {
+                    tab.focus = id
+                    tab.selection = [id]
+                } else {
+                    tab.focusKeepingMultipleSelection(on: id)
+                }
                 if keyReviewWindow == .contactSheet { tab.contactSheetReveal = ContactSheetRevealRequest(captureID: id) }
             }
         }

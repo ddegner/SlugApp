@@ -389,12 +389,89 @@ struct MarkNavigationTests {
         }
     }
 
-    @Test func consecutivePreviewRatingsAdvanceBeforeTheSaveTasksStart() async throws {
+    @Test(arguments: [ReviewMode.preview, .compare])
+    func markingTheDisplayedPhotoOutsideTheBatchKeepsTheBatch(_ mode: ReviewMode) async throws {
+        try await withReview { workspace, tab, photos in
+            workspace.preferences.autoAdvance = false
+            workspace.preferences.metadataWriteMode = .sidecar
+            tab.replaceCaptures(photos, complete: true, marks: [:], ratings: [:])
+            tab.mode = mode
+            let current = photos[1]
+            let batch: Set<String> = [photos[0].id, photos[2].id]
+            tab.selection = batch
+            tab.focus = current.id
+            if mode == .compare { tab.reference = photos[0].id }
+            let preview = try makePresentedPreviewWindow(workspace, tab: tab, capture: current)
+            defer { preview.contentView = nil }
+
+            let tag = try keyEvent(17, characters: "t")
+            let rate = try keyEvent(21, characters: "4")
+            #expect(workspace.handleReviewShortcut(tag, surfaceMode: mode))
+            #expect(workspace.reviewCommandAction(.toggleTag, surfaceMode: mode).isChecked)
+            #expect(!workspace.reviewCommandAction(.toggleTag, surfaceMode: .grid).isChecked)
+            #expect(workspace.handleReviewShortcut(rate, surfaceMode: mode))
+            await workspace.metadataSaves.writes[current.id]?.value
+            #expect(workspace.reviewCommandAction(.rate4, surfaceMode: mode).isChecked)
+            #expect(!workspace.reviewCommandAction(.rate4, surfaceMode: .grid).isChecked)
+            // Publishing the rating added a sidecar to the displayed capture.
+            let refreshed = try #require(tab.focused(in: mode))
+            let menu = PhotoContextActions(workspace: workspace, tab: tab, capture: refreshed)
+            menu.perform(.color(.blue))
+            await workspace.metadataSaves.writes[current.id]?.value
+            #expect(workspace.reviewCommandAction(.colorBlue, surfaceMode: mode).isChecked)
+            let saved = try await workspace.metadata.read(current.sidecar)
+            #expect(saved.metadata.rating == 4)
+            #expect(saved.metadata.label == LocalLabel.blue.title)
+            #expect(tab.selection == batch)
+
+            workspace.runReviewHistory(.undo)
+            await workspace.reviewUndoTask?.value
+            let undone = try await workspace.metadata.read(current.sidecar)
+            #expect(undone.metadata.label != LocalLabel.blue.title)
+            #expect(undone.metadata.rating == 4)
+            #expect(tab.selection == batch)
+            workspace.toggleRating(4, surfaceMode: mode)
+            await workspace.metadataSaves.writes[current.id]?.value
+            #expect(try await workspace.metadata.read(current.sidecar).metadata.rating == 0)
+            for other in photos where other != current {
+                #expect(!FileManager.default.fileExists(atPath: other.sidecar.path))
+                #expect(workspace.marksStore.entry(for: other.id).localMark?.picked != true)
+            }
+        }
+    }
+
+    @Test func previewMarksWithoutASelectionAndIgnoresAnObsoleteCommand() async throws {
+        try await withReview { workspace, tab, photos in
+            workspace.preferences.autoAdvance = false
+            tab.replaceCaptures(photos, complete: true, marks: [:], ratings: [:])
+            tab.selection = []
+            tab.focus = photos[0].id
+            let preview = try makePresentedPreviewWindow(workspace, tab: tab, capture: photos[0])
+            defer { preview.contentView = nil }
+            let old = workspace.reviewCommandAction(.rate5, surfaceMode: .preview)
+            #expect(old.isEnabled)
+            #expect(!workspace.reviewCommandAction(.rate5, surfaceMode: .grid).isEnabled)
+            workspace.reviewCommandAction(.toggleTag, surfaceMode: .preview).perform()
+            #expect(workspace.marksStore.entry(for: photos[0].id).localMark?.picked == true)
+            #expect(tab.selection.isEmpty)
+            tab.focus = photos[1].id
+            let presentation = PreviewPresentationDriver(workspace: workspace, window: preview)
+            presentation.stage(PreviewMarkTarget(tab: tab, capture: photos[1]))
+            presentation.acknowledge(at: CACurrentMediaTime())
+            old.perform()
+            #expect(workspace.metadataSaves.writes.isEmpty)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func consecutivePreviewRatingsAdvanceBeforeTheSaveTasksStart(keepingBatch: Bool) async throws {
         try await withReview { workspace, tab, captures in
             workspace.preferences.autoAdvance = true
             workspace.preferences.metadataWriteMode = .sidecar
             tab.replaceCaptures(captures, complete: true, marks: workspace.marksStore.localSnapshot, ratings: workspace.ratings)
             tab.choose(captures[0].id, extending: false, toggling: false)
+            let batch: Set<String> = [captures[0].id, captures[3].id]
+            if keepingBatch { tab.selection = batch }
 
             workspace.rate(2, surfaceMode: .preview)
             #expect(tab.focused?.id == captures[1].id)
@@ -407,6 +484,8 @@ struct MarkNavigationTests {
             #expect(await flushed.value)
             #expect(try await workspace.metadata.read(captures[0].sidecar).metadata.rating == 2)
             #expect(try await workspace.metadata.read(captures[1].sidecar).metadata.rating == 4)
+            #expect(!FileManager.default.fileExists(atPath: captures[3].sidecar.path))
+            if keepingBatch { #expect(tab.selection == batch) }
         }
     }
 
