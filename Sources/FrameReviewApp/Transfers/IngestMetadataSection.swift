@@ -228,7 +228,7 @@ struct IngestMetadataSection: View {
                     MetadataAssignmentField(field: field, template: workspace.ingestCreatorDefaults,
                                             sample: draft.ingestSample?.value(for: field)) {
                         MetadataTemplateFieldRow(template: .constant(workspace.ingestCreatorDefaults), field: field,
-                                                 checkboxTint: checkboxTint, showsKeywordAppend: false)
+                                                 checkboxTint: checkboxTint, showsKeywordAppend: false, showsCaptureTimeHelp: false)
                             .disabled(true)
                     }
                     .contextMenu {
@@ -268,7 +268,8 @@ struct IngestMetadataSection: View {
             let keepsIncoming = draft.ingestOptions.metadata.ingestPreservedFields?.contains(field) == true
             MetadataAssignmentField(field: field, template: draft.ingestOptions.metadata,
                                     sample: draft.ingestSample?.value(for: field)) {
-                MetadataTemplateFieldRow(template: metadata, field: field, checkboxTint: checkboxTint, showsKeywordAppend: false)
+                MetadataTemplateFieldRow(template: metadata, field: field, checkboxTint: checkboxTint,
+                                         showsKeywordAppend: false, showsCaptureTimeHelp: false)
             }
             .contextMenu {
                 if keepsIncoming {
