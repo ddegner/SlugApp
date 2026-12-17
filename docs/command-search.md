@@ -2,11 +2,19 @@
 
 Click **⌘** in the Contact Sheet or Preview toolbar, choose **Edit → Find Commands…**, or press **⌘K** in a built-in shortcut set. Press **⌘F** to find photos by filename. If you customized your toolbar, you can add **Find Commands** from Customize Toolbar.
 
-At launch, **Set Creator Details** opens **Settings → Creator Details**. Ingest and Batch Template start with those values. Expand **Creator Details** to change fields for one operation. Fields specified in the template take precedence. The setup command appears first until you save a value. After that, **Open Folder** and **Ingest** lead the list. You can still search for **Creator Details** at any time.
+Start typing as soon as the palette opens. The gray text in the search field welcomes you on your first visit. Later it offers a question or tip for the current view. It disappears on the first keystroke and returns unchanged when you clear the field. Only the welcome flag and the position in each tip list are saved on this Mac.
+
+Command tips use the name shown in the results and your current shortcut. With the default keys, one reads “Two landscapes? Compare Vertically (V)”. If you clear the shortcut, the tip keeps the name. Gesture tips cover actions such as pinching to zoom, dragging field names to reorder them and double-clicking the toolbar title to rename a file or folder.
+
+At launch, **Enter Creator Details** opens **Settings → Creator Details**. Ingest and Batch Template start with those values. Expand **Creator Details** to change fields for one operation. Fields specified in the template take precedence. The setup command appears first until you save a value. After that, **Open Folder** and **Ingest** lead the list. You can still search for **Creator Details** at any time.
+
+Right below **Enter Creator Details**, choose **Print keyboard shortcuts** to open the [one-page US Letter card](../Sources/FrameReviewCore/Resources/Slug-Photo-Review-Shortcuts.pdf) in macOS Preview. Press **⌘P** in Preview to print. Later, type *print shortcuts* or choose **Help → Print keyboard shortcuts**. The card uses the [Photo Review set](../output/shortcuts/Slug-Shortcut-Proposal.md). It leaves your active shortcuts alone. To see your current keys, choose **Help → Keyboard Shortcuts**.
+
+Search for **plugins** and choose **Customize or create export plugins with AI** to open the [plugin source and examples on GitHub](https://github.com/ddegner/SlugApp/tree/main/Examples/ExportExtensions). The same command is in **Help** and **Export Options**. In Export Options, **Copy Plugin Instructions for an Agent** copies the guide if you want to share it with an AI assistant.
 
 Slug: suggests up to four available commands based on your current view, selection, tags and filters. It keeps no search history. Type a task, a shortcut, or a name from another app to search the full command list. The key beside a result comes from your active set. A blank space means no key is assigned. Hover over a result for its menu path and familiar names.
 
-When a search has no matches, use the arrow keys and Return or click **Contact Support** to open a new GitHub Q&A discussion or **Suggest a Feature** to open an Ideas discussion. Slug: leaves the search text on your Mac.
+When a search has no matches, **Suggest Feature** opens a new Ideas discussion on GitHub and **Report Bug** opens a new GitHub issue. Click either row or use the arrow keys and Return. The search text stays on your Mac. You decide what to submit on GitHub.
 
 | Try typing | Result | Effect |
 | --- | --- | --- |
@@ -40,6 +48,8 @@ Right-click a result with an editable shortcut and choose **Change Keyboard Shor
 Some familiar names carry different effects. Lightroom’s **Reject** is a flag, while **Move to Trash** is a file operation. Capture One’s **Edit With** can create a rendered variant, and its **Focus Mask** marks sharp areas across the image. The catalog leaves those terms without an equivalent. [Lightroom flags](https://helpx.adobe.com/lightroom-classic/desktop/organize-photos-in-lightroom-classic/flag-label-rate-photos.html) · [Capture One editor handoff](https://support.captureone.com/hc/en-us/articles/36474788637725-How-Open-With-and-Edit-With-work-in-Capture-One) · [Capture One Focus Mask](https://support.captureone.com/hc/en-us/articles/360002473597-The-Focus-Mask)
 
 ## Maintaining the vocabulary
+
+See [ideas for teaching through the palette](command-palette-ideas.md) and the [current questions and tips](../Sources/FrameReviewApp/AppShell/CommandPalettePrompt.swift).
 
 Add phrases and named equivalents to [the shared vocabulary](../Sources/FrameReviewApp/AppShell/CommandVocabulary.swift) after checking what the action does and which photos it affects. Keep native menu titles and key assignments in their existing catalogs. Settings and Keyboard Shortcuts Help use the same search terms.
 

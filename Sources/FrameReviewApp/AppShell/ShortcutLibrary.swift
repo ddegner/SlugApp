@@ -455,7 +455,10 @@ private struct ShortcutSetDocument: Codable {
         guard missingSurvey.isEmpty || missingSurvey.count == surveyCommands.count else {
             throw ShortcutLibraryError.incompleteSet
         }
-        let individualAdditions: [ShortcutCommand] = [.moveToTrash, .findCommands, .printPhotos, .exportSecondaryDestination]
+        let individualAdditions: [ShortcutCommand] = [
+            .moveToTrash, .findCommands, .printPhotos, .exportSecondaryDestination, .setCreatorDetails,
+            .printKeyboardShortcuts, .customizeExportPlugins
+        ]
         let legacyMissing = missing.subtracting(individualAdditions).subtracting(surveyCommands)
         let addedMetadata = Set(Self.addedMetadataCommands)
         let addedHistory = Set(Self.addedFolderHistoryCommands)

@@ -205,7 +205,7 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
     case colorNone, colorRed, colorOrange, colorYellow, colorGreen, colorBlue, colorPink, colorPurple, colorTrash
     case focusCaption, saveMetadata, saveAndNext, saveAndPrevious, copyMetadata, pasteMetadata
     case batchTemplate, setCreatorDetails, embedJPEG, embedDNG, embedARW, embedCR3, embedNEF
-    case showContactSheet, showPreview, showLog, showShortcutHelp
+    case showContactSheet, showPreview, showLog, showShortcutHelp, printKeyboardShortcuts, customizeExportPlugins
 
     var id: String { rawValue }
 
@@ -262,7 +262,8 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
 
     var scope: ShortcutScope {
         switch self {
-        case .openFolder, .ingest, .setCreatorDetails, .showContactSheet, .showPreview, .showLog, .showShortcutHelp: .application
+        case .openFolder, .ingest, .setCreatorDetails, .showContactSheet, .showPreview, .showLog,
+             .showShortcutHelp, .printKeyboardShortcuts, .customizeExportPlugins: .application
         case .editCustomSorts: .contactSheet
         case .singlePhoto, .toggleFit, .zoomToEye, .fit, .actualSize,
              .linkZoom, .pinReference, .toggleFilmstrip, .filmstripBottom, .filmstripLeft, .togglePanels: .preview
@@ -298,7 +299,7 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
         case .focusCaption, .saveMetadata, .saveAndNext, .saveAndPrevious, .copyMetadata, .pasteMetadata,
              .batchTemplate, .setCreatorDetails, .importPairedJPEG, .embedJPEG, .embedDNG, .embedARW, .embedCR3, .embedNEF: "Metadata"
         case .showContactSheet, .showPreview, .showLog: "Window"
-        case .showShortcutHelp: "Help"
+        case .showShortcutHelp, .printKeyboardShortcuts, .customizeExportPlugins: "Help"
         default: "View"
         }
     }
@@ -402,6 +403,8 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
         case .showPreview: "Preview"
         case .showLog: "Log"
         case .showShortcutHelp: "Keyboard Shortcuts"
+        case .printKeyboardShortcuts: "Print keyboard shortcuts"
+        case .customizeExportPlugins: "Customize or create export plugins with AI"
         default: preconditionFailure("Handled in the menu command groups above.")
         }
     }

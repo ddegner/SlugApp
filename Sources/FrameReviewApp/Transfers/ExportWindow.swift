@@ -362,6 +362,7 @@ struct ExportWindowView: View {
                     ForEach(draft.pluginIssues, id: \.self) { Text(verbatim: $0) }
                 }
             }
+            Button(ShortcutCommand.customizeExportPlugins.title, action: workspace.openExportPluginSource)
             Button("Copy Plugin Instructions for an Agent") {
                 do {
                     guard let guide = ExportProtocol.pluginGuideURL else { throw CocoaError(.fileReadNoSuchFile) }

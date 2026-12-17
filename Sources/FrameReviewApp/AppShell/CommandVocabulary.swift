@@ -68,7 +68,7 @@ extension CommandSearch {
         case .openFolder: return entry(.importing, "folder", "browse folder", "open photos")
         case .ingest:
             return entry(.importing, "sdcard", "download card", "download from card", "download memory card",
-                         "import photos", "import memory card", "copy from card", "offload card", "import sd card",
+                         "import photos", "import memory card", "copy from card", "offload card", "import sd card", "incremental ingest",
                          aliases: [Alias(bridge, "Get Photos From Camera", "Import From Camera", "Import From Card",
                                          "Card Import", "Download From Camera")])
         case .closeFolder: return entry(.browsing, "folder.badge.minus", "close tab")
@@ -111,7 +111,10 @@ extension CommandSearch {
                          aliases: [Alias("Ingest", "Focus Mode", "Hide Panels", "Hide Sidebars")])
         case .resetLayout: return entry(.browsing, "arrow.counterclockwise", "restore panels", "reset workspace")
         case .findCommands: return entry(.browsing, "command", "command palette", "command search")
-        case .showShortcutHelp: return entry(.browsing, "keyboard", "hotkeys", "key bindings", "cheat sheet")
+        case .showShortcutHelp: return entry(.browsing, "keyboard", "hotkeys", "key bindings", "cheat sheet", "shortcuts")
+        case .printKeyboardShortcuts:
+            return entry(.browsing, "doc.text", "print shortcuts", "print hotkeys", "print cheat sheet",
+                         "shortcut card", "shortcut pdf", "keyboard shortcuts pdf", "photo review shortcuts", "print key bindings")
         case .systemPreview: return entry(.browsing, "macwindow", "system preview")
         case .openCaptureOne: return entry(.browsing, "arrow.up.forward.app", "open selects")
         case .importPairedJPEG: return entry(.captioning, "photo.stack", "import paired metadata")
@@ -161,7 +164,8 @@ extension CommandSearch {
         case .saveAndPrevious: return entry(.captioning, "arrow.left", "save and previous", "save previous caption")
         case .setCreatorDetails:
             return entry(.captioning, "person.text.rectangle", "creator defaults", "photographer details",
-                         "photographer metadata", "set credit", "caption writer", "byline", "copyright")
+                         "photographer metadata", "set credit", "caption writer", "byline", "copyright",
+                         title: "Enter Creator Details")
         case .batchTemplate:
             return entry(.captioning, "text.badge.plus", "batch caption", "caption a batch", "apply metadata template",
                          "batch metadata", "bulk caption", "caption multiple photos",
@@ -184,6 +188,9 @@ extension CommandSearch {
                                         "export images", "deliver photos", "export jpeg", "primary export", "first export destination")
         case .exportSecondaryDestination:
             return entry(.delivering, "square.and.arrow.up", "secondary export", "second export destination")
+        case .customizeExportPlugins:
+            return entry(.delivering, "arrow.up.right.square", "export plugins", "create export plugin", "plugin source",
+                         "plugin examples", "export extensions", "plugins", "github", "ai")
         case .printPhotos: return entry(.delivering, "printer", "print photos")
         default: preconditionFailure("Command missing from search vocabulary: \(command)")
         }

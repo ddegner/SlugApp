@@ -70,17 +70,19 @@ private struct ReviewCommandPalette: View {
     private static let rowHeight: CGFloat = 34
     private static let commands = ShortcutCommand.allCases.filter { $0 != .findCommands }
     private enum HelpAction: String, CaseIterable {
-        case support = "Contact Support"
-        case feature = "Suggest a Feature"
+        case feature = "Suggest Feature"
+        case bug = "Report Bug"
 
         var destination: URL {
-            let category = self == .support ? "q-a" : "ideas"
-            return URL(string: "https://github.com/ddegner/SlugApp/discussions/new?category=\(category)")!
+            switch self {
+            case .feature: URL(string: "https://github.com/ddegner/SlugApp/discussions/new?category=ideas")!
+            case .bug: URL(string: "https://github.com/ddegner/SlugApp/issues/new?labels=bug")!
+            }
         }
     }
 
     @Environment(\.openURL) private var openURL
-    @State private var selectedHelp = HelpAction.support
+    @State private var selectedHelp = HelpAction.feature
 
     let workspace: Workspace
     let role: ReviewWindow
@@ -89,6 +91,7 @@ private struct ReviewCommandPalette: View {
     @Environment(\.dismiss) private var dismiss
     @FocusState private var searchFocused: Bool
     @State private var query = ""
+    @State private var prompt: CommandPalettePrompt?
     @State private var suggestions: [ShortcutCommand] = []
     @State private var selection: ShortcutCommand?
     @State private var editing: ShortcutCommand?
@@ -111,7 +114,11 @@ private struct ReviewCommandPalette: View {
         }
         .frame(width: 552)
         .fixedSize(horizontal: false, vertical: true)
-        .onAppear { suggestions = workspace.commandSuggestions(in: surfaceMode, atLaunch: atLaunch) }
+        .onAppear {
+            guard prompt == nil else { return }
+            suggestions = workspace.commandSuggestions(in: surfaceMode, atLaunch: atLaunch)
+            prompt = CommandPalettePrompt.next(in: workspace.activeTab == nil ? nil : surfaceMode, defaults: workspace.defaults)
+        }
     }
 
     private var hasQuery: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -137,7 +144,7 @@ private struct ReviewCommandPalette: View {
                     .font(.title3)
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
-                TextField("Find a command", text: $query)
+                TextField("Find a command", text: $query, prompt: Text(verbatim: prompt?.text(in: workspace) ?? "Find a command"))
                     .textFieldStyle(.plain)
                     .font(.title2)
                     .focused($searchFocused)
@@ -217,7 +224,7 @@ private struct ReviewCommandPalette: View {
                 }
                 if matches.isEmpty {
                     guard hasQuery else { return false }
-                    selectedHelp = step < 0 ? .support : .feature
+                    selectedHelp = step < 0 ? .feature : .bug
                     return true
                 }
                 let index = matches.firstIndex { $0.command == selection } ?? 0
@@ -230,7 +237,7 @@ private struct ReviewCommandPalette: View {
         }
         .onChange(of: query) {
             selection = nil
-            selectedHelp = .support
+            selectedHelp = .feature
         }
         .defaultFocus($searchFocused, true)
         .task { searchFocused = true }
@@ -242,7 +249,12 @@ private struct ReviewCommandPalette: View {
         let details = command.searchVocabulary
         let action = workspace.reviewCommandAction(command, surfaceMode: surfaceMode)
         let enabled = action.isEnabled
-        let help = ([command.menuPath] + result.synonyms + [action.disabledReason].compactMap { $0 })
+        let guide: String? = switch command {
+        case .printKeyboardShortcuts: "Opens the Photo Review shortcut card in macOS Preview."
+        case .customizeExportPlugins: "Opens the export plugin source and examples on GitHub."
+        default: nil
+        }
+        let help = ([command.menuPath] + result.synonyms + [guide, action.disabledReason].compactMap { $0 })
             .joined(separator: " · ")
         let highlighted = selected && enabled
         let foreground = highlighted ? Color(nsColor: .alternateSelectedControlTextColor) : Color.primary
@@ -294,7 +306,7 @@ private struct ReviewCommandPalette: View {
         let selected = action == selectedHelp
         return Button { openHelp(action) } label: {
             HStack(spacing: 10) {
-                Image(systemName: action == .support ? "questionmark.circle" : "lightbulb")
+                Image(systemName: action == .feature ? "lightbulb" : "ant")
                     .frame(width: 18)
                     .accessibilityHidden(true)
                 Text(action.rawValue)
@@ -308,9 +320,9 @@ private struct ReviewCommandPalette: View {
             .background(selected ? Color(nsColor: .selectedContentBackgroundColor) : .clear, in: .rect(cornerRadius: 7))
         }
         .buttonStyle(.plain)
-        .accessibilityIdentifier(action == .support ? "commandPaletteSupport" : "commandPaletteFeature")
+        .accessibilityIdentifier(action == .feature ? "commandPaletteFeature" : "commandPaletteReportBug")
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .help("Open a new discussion on GitHub")
+        .help(action == .feature ? "Open a new idea in GitHub Discussions" : "Open a bug report in GitHub Issues")
     }
 
     private func openHelp(_ action: HelpAction) {

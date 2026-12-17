@@ -300,6 +300,10 @@ extension Workspace {
         case .showLog: return action { self.openJobLog() }
         case .showShortcutHelp:
             return action(presentShortcutHelp != nil) { self.presentShortcutHelp?() }
+        case .printKeyboardShortcuts:
+            return action { self.openShortcutGuide() }
+        case .customizeExportPlugins:
+            return action { self.openExportPluginSource() }
         default: break
         }
         guard !hasReviewModal, !transferReconnectIsKey else { return .unavailable }
@@ -572,6 +576,31 @@ extension Workspace {
             guard self.activeTab === tab, tab.focused(in: mode) == photo, self.selectionMetadataScope(in: mode) == nil else { return }
             if let advance { advance() }
             else { self.saveMetadata(photo, surfaceMode: mode) }
+        }
+    }
+
+    func openExportPluginSource() {
+        let url = URL(string: "https://github.com/ddegner/SlugApp/tree/main/Examples/ExportExtensions")!
+        if !NSWorkspace.shared.open(url) {
+            notice = "Couldn’t open the export plugin examples on GitHub."
+        }
+    }
+
+    private func openShortcutGuide() {
+        guard let url = AppMetadata.shortcutGuideURL else {
+            notice = "The shortcut PDF is missing. Open Help → Keyboard Shortcuts to see your current keys."
+            return
+        }
+        guard let preview = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Preview") else {
+            notice = "Preview is unavailable. Open Help → Keyboard Shortcuts to see your current keys."
+            return
+        }
+        NSWorkspace.shared.open([url], withApplicationAt: preview, configuration: .init()) { [weak self] _, error in
+            if let error {
+                Task { @MainActor in
+                    self?.notice = "Couldn’t open the shortcut PDF in Preview. \(error.localizedDescription)"
+                }
+            }
         }
     }
 
