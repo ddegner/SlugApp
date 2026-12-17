@@ -4,14 +4,14 @@ Use these instructions to create a local, user-installed destination plugin for 
 
 ## First decide what needs to travel
 
-1. Identify the service, its authentication method, which files it accepts, and the evidence of delivery. Use the built-in Open in Application plugin for original files and Capture One Catalog for referenced catalog imports. Both support independent presets. Use + → Duplicate Destination to adapt a preset for another client. Build an installed helper for deliveries that need prepared copies and a receipt.
+1. Identify the service, its authentication method, which files it accepts, and the evidence of delivery. Use the built-in Open in Application plugin for original files and Capture One Catalog for referenced catalog imports. Use Open Website for an upload page the photographer visits in their browser. Each supports independent presets. Use + → Duplicate Destination to adapt a preset for another client. Build an installed helper for deliveries that need prepared copies and a receipt.
 2. Use the provider’s supported API. Store secrets in Keychain or the provider’s own account store. Refer to a nonsecret profile by name. Destination text, option values, messages and receipts persist on disk. Never put credentials there.
 3. Decide whether the photographer requested a share link. Default to no new sharing. For an approved link, verify the exact job folder, effective audience and permissions before returning it. Never return an ancestor folder link, silently broaden access or send invitations.
 4. Build and test with temporary files and a fake service first. A request to create a plugin does not authorize a live upload or new share.
 
 ## Native action package
 
-Choose this for referenced originals. Create a folder with just extension.json. The host performs the named action. This example supplies both Capture One starters.
+Choose this for website links and referenced originals. Create a folder with just extension.json. The host performs the named action. This example supplies both Capture One starters.
 
 ```json
 {
@@ -40,6 +40,8 @@ Both actions accept primaryOriginal, rawOnly, jpegOnly and allImageOriginals. Us
 - In protocol 2, a remote destination supports patterns, a local folder can have a relative subfolder, and a text option can declare allowsVariables true. The plugin receives final values. Do not interpret them a second time.
 - Declare only the requestedFields you need. The photographer enables fields separately for each preset. Unavailable values can be omitted. Read optional context on the job as strings named presetName, folder, parentfolder, folderPath or client. Read optional metadata on each capture as arrays of strings named original, originalPaths, capturedate, jobid, city, state, country, event, creator, caption, headline, keywords, credit, copyright, rating, label or gps. GPS uses one latitude,longitude pair. Path fields and coordinates start disabled. Never require original paths for ordinary delivery.
 - A chosen pattern shares its resolved text. Files can contain additional embedded metadata. The field checklist controls the JSON only. Never request or transmit secrets in any of these fields.
+
+For openWebsite, set each preset's name and url. Use an HTTPS upload page. Slug: opens the URL in the default browser. The photographer completes the upload on the site.
 
 ## Executable package
 

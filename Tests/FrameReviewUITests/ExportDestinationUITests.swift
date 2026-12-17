@@ -2,6 +2,23 @@ import XCTest
 
 @MainActor
 final class ExportDestinationUITests: XCTestCase {
+    func testWebsiteDestinationsPresentBrowserAction() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        try await fixture.start(openPreview: false)
+        let app = fixture.app
+        let window = app.windows["Export"]
+        app.typeKey("e", modifierFlags: .command)
+        try await fixture.wait { window.exists }
+
+        for name in ["Visura", "PhotoShelter"] {
+            let destination = window.buttons.matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch
+            try await fixture.wait { destination.exists }
+            destination.click()
+            try await fixture.wait { destination.isSelected && window.buttons["Open Website"].isEnabled }
+        }
+    }
+
     func testKeyboardPickerAndCatalogHandoff() async throws {
         let fixture = try ReviewUIFixture()
         defer { fixture.stop() }

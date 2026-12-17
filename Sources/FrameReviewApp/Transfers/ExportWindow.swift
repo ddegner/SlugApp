@@ -226,7 +226,11 @@ struct ExportWindowView: View {
                 Spacer(minLength: 0)
                 Button("Cancel") { close() }.keyboardShortcut(.cancelAction).labelStyle(.titleOnly)
                     .buttonStyle(.bordered)
-                let title = item?.nativePlugin == nil ? "Export" : (item?.movesOriginals == true ? "Move and Open" : "Open")
+                let title = switch item?.nativePlugin {
+                case .openWebsite: "Open Website"
+                case nil: "Export"
+                default: item?.movesOriginals == true ? "Move and Open" : "Open"
+                }
                 Button(title) { send(draft) }
                     .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).labelStyle(.titleOnly)
                     .disabled(item == nil || !workflow.canPerformJobAction ||
@@ -261,6 +265,10 @@ struct ExportWindowView: View {
                 } catch is CancellationError {
                     return
                 } catch {
+                    if item.nativePlugin == .openWebsite {
+                        draft.error = error.localizedDescription
+                        return
+                    }
                     workspace.showJobOutcome(JobStatus(id: UUID(), workflow: .export, phase: .failed,
                                                        destination: item.name, message: error.localizedDescription))
                     close()
@@ -272,17 +280,25 @@ struct ExportWindowView: View {
     private func addMenu(_ draft: ExportDraft) -> some View {
         Menu("Add Destination", systemImage: "plus") {
             ForEach(NativeExportPlugin.allCases) { plugin in
-                Button("\(plugin.title)…") {
-                    switch plugin {
-                    case .openInApplication:
+                switch plugin {
+                case .openInApplication:
+                    Button("\(plugin.title)…") {
                         pendingAppPreset = nil
                         choosingApp = true
-                    case .captureOneCatalog:
+                    }
+                case .captureOneCatalog:
+                    Button("\(plugin.title)…") {
                         var item = plugin.preset(preferences: workspace.saved.externalEditorPreferences)
                         item.catalogName = "{folder}"
                         item.catalogBehavior = .addOrCreate
-                        item.name = draft.destinations.proposedName(item.name)
-                        editing = item
+                        editNewDestination(item, in: draft)
+                    }
+                case .openWebsite:
+                    Menu(plugin.title) {
+                        ForEach(ExportDestinations.bundledWebsites, id: \.name) { item in
+                            Button("\(item.name)…") { editNewDestination(item, in: draft) }
+                        }
+                        Button("Custom Website…") { editNewDestination(plugin.preset(preferences: nil), in: draft) }
                     }
                 }
             }
@@ -321,6 +337,12 @@ struct ExportWindowView: View {
         }
         .labelStyle(.iconOnly).menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
         .help("Add Destination")
+    }
+
+    private func editNewDestination(_ destination: ExportDestination, in draft: ExportDraft) {
+        var item = destination
+        item.name = draft.destinations.proposedName(item.name)
+        editing = item
     }
 
     private func exportOptions(_ draft: ExportDraft) -> some View {

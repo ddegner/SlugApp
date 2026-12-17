@@ -69,6 +69,11 @@ struct ExportDestinationSetup: View {
                         Text("Ask Every Time").tag(CatalogBehavior.ask)
                     }
                     groupingOptions
+                case .openWebsite:
+                    TextField("Upload URL", text: Binding(
+                        get: { item.websiteAddress ?? "" },
+                        set: { item.target = .website($0) }
+                    ))
                 case nil:
                     if let descriptor = form.plugin?.descriptor {
                         pluginOptions(descriptor)
@@ -103,6 +108,7 @@ struct ExportDestinationSetup: View {
     }
 
     private var formHeight: CGFloat {
+        if item.nativePlugin == .openWebsite { return 110 }
         let naming = form.exportNaming(for: item)
         let extras = (item.client != nil || naming.usesClient ? 40 : 0) + (naming.canGroup ? 40 : 0)
         if item.movesOriginals { return CGFloat(306 + extras + (folderEnabled ? 40 : 0)) }

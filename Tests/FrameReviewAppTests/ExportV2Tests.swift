@@ -281,7 +281,7 @@ struct ExportV2Tests {
         let folder = shoot.root.appending(path: "Installed")
         try FileManager.default.copyItem(at: source, to: folder)
         let discovery = try ExportPluginRunner.discover(in: folder)
-        #expect(discovery.issues.isEmpty && discovery.plugins.isEmpty && discovery.native.count == 2)
+        #expect(discovery.issues.isEmpty && discovery.plugins.isEmpty && discovery.native.count == 3)
         let catalog = try #require(discovery.native.first { $0.action == .captureOneCatalog })
         var saved = SavedWorkspace()
         saved.externalEditorPreferences = ExternalEditorPreferences()
@@ -311,7 +311,7 @@ struct ExportV2Tests {
         }
         try Data().write(to: folder.appending(path: "CaptureOne/export"))
         let conflict = try ExportPluginRunner.discover(in: folder)
-        #expect(conflict.native.count == 1 && conflict.issues.count == 1)
+        #expect(conflict.native.count == 2 && conflict.issues.count == 1)
         #expect(throws: (any Error).self) { try ExportNaming.validateCatalog("{folder}/../x") }
         #expect(throws: (any Error).self) { try ExportNaming.validateCatalog("{original}") }
     }

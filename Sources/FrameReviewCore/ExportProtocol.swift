@@ -12,6 +12,13 @@ public enum ExportProtocol {
     public static let maximumCaptureCount = 50_000
     public static let maximumFilesPerCapture = 16
 
+    public static func httpsURL(_ address: String) -> URL? {
+        guard validExportText(address), let url = URL(string: address, encodingInvalidCharacters: false),
+              url.scheme?.lowercased() == "https", url.host?.isEmpty == false,
+              url.user == nil, url.password == nil else { return nil }
+        return url
+    }
+
     fileprivate static let maximumTextBytes = 4_096
 }
 
@@ -474,10 +481,7 @@ public struct ExportJobResult: Codable, Equatable, Sendable {
     }
 
     private static func https(_ address: String?) -> String? {
-        guard let address, validExportText(address),
-              let url = URL(string: address, encodingInvalidCharacters: false),
-              url.scheme?.lowercased() == "https", url.host?.isEmpty == false,
-              url.user == nil, url.password == nil else { return nil }
+        guard let address, ExportProtocol.httpsURL(address) != nil else { return nil }
         return address
     }
 
