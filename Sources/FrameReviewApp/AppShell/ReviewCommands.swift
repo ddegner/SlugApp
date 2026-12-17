@@ -10,7 +10,7 @@ struct ReviewCommands: Commands {
     @FocusedValue(\.reviewWindowCommands) private var windowCommands
 
     private var activeReviewWindow: ReviewWindow? {
-        guard let key = NSApp?.keyWindow else { return nil }
+        guard let key = menuFocus.keyWindow else { return nil }
         if let focusedReviewWindow { return focusedReviewWindow }
         if key === workspace.previewWindow { return .preview }
         if key === workspace.contactSheetWindow { return .contactSheet }
@@ -238,7 +238,7 @@ struct ReviewCommands: Commands {
     }
 
     private var canUseReviewCommands: Bool {
-        guard let window = NSApp?.keyWindow else { return false }
+        guard let window = menuFocus.keyWindow else { return false }
         return workspace.permitsReviewCommands(in: window)
     }
 
