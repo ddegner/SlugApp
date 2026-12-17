@@ -143,6 +143,7 @@ struct CaptionAdvanceTests {
 
             workspace.pasteEditorialMetadata()
             #expect(workspace.editorialPastes[target.id]?.clipboard.sourceName == first.filename)
+            #expect(workspace.focusedMetadataActivity(in: .contactSheet) == target.filename + " · Pending metadata paste")
             #expect(workspace.editorialPastes[target.id]?.clipboard.snapshot.values.caption == "Copied before saving")
             #expect(!FileManager.default.fileExists(atPath: target.sidecar.path))
 
@@ -158,6 +159,7 @@ struct CaptionAdvanceTests {
             try await waitUntil { workspace.metadataPending.isEmpty }
             #expect(workspace.metadataErrors[target.id] == nil)
             #expect(workspace.editorialPastes[target.id] == nil)
+            #expect(workspace.focusedMetadataActivity(in: .contactSheet) == nil)
             #expect(try await workspace.metadata.read(target.sidecar).metadata.caption == "Copied before saving")
             #expect(workspace.drafts[first.id]?.value.caption == "Later edit on the source")
             #expect(!FileManager.default.fileExists(atPath: first.sidecar.path))
@@ -1105,6 +1107,8 @@ struct CaptionAdvanceTests {
             let inspector = InspectorPresentationSnapshot(workspace: workspace, tab: tab)
             let current = try #require(inspector.capture)
             #expect(inspector.pending)
+            #expect(inspector.save?.warning == nil)
+            #expect(workspace.focusedMetadataActivity(in: .contactSheet) == current.filename + " · Saving metadata…")
             #expect(!workspace.hasScheduledMetadataAutosave(for: current))
             #expect(inspector.hasEditableDraft(autosaving: false))
 

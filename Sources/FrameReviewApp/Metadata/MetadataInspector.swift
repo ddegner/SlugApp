@@ -280,8 +280,7 @@ struct MetadataInspector: View {
                 selectionStatus(session)
             } else if let capture = snapshot.capture {
                 frameWarnings(capture, transferBlock: snapshot.transferBlock)
-                metadataErrors(capture, draft: snapshot.draft, pending: snapshot.pending,
-                               error: snapshot.metadataError, writeProblem: snapshot.sidecarWriteProblem)
+                metadataErrors(capture, snapshot: snapshot)
             }
         }
         .id(draft.isPaste ? ObjectIdentifier(draft) : nil)
@@ -431,10 +430,9 @@ struct MetadataInspector: View {
         let rating = snapshot.rating
         let pending = snapshot.pending
         let autosaving = deferredSnapshot == nil && workspace.hasScheduledMetadataAutosave(for: capture)
-        let draft = snapshot.draft
         let availableDraft = snapshot.availableDraft
         let transferBlock = snapshot.transferBlock
-        let writeProblem = snapshot.sidecarWriteProblem
+        let writeProblem = snapshot.save?.sidecarWriteProblem
         let writable = tab.canWrite && !capture.hasAmbiguousCompanions && transferBlock == nil
             && writeProblem == nil
         let camera = displayedInfo.camera
@@ -445,8 +443,7 @@ struct MetadataInspector: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     frameWarnings(capture, transferBlock: transferBlock)
-                    metadataErrors(capture, draft: draft, pending: pending,
-                                   error: snapshot.metadataError, writeProblem: writeProblem)
+                    metadataErrors(capture, snapshot: snapshot)
                     InspectorHistogramProvider(
                         capture: capture, media: workspace.media, lease: tab.lease,
                         preferPairedJPEG: workspace.preferences.preferPairedJPEG
@@ -505,30 +502,34 @@ struct MetadataInspector: View {
     }
 
     @ViewBuilder
-    private func metadataErrors(
-        _ capture: PhotoCapture, draft: MetadataDraft?, pending: Bool, error: String?, writeProblem: String?
-    ) -> some View {
-        if let error = error ?? writeProblem {
+    private func metadataErrors(_ capture: PhotoCapture, snapshot: InspectorPresentationSnapshot) -> some View {
+        if let save = snapshot.save, let warning = save.warning {
             VStack(alignment: .leading, spacing: 4) {
-                Label(error, systemImage: "exclamationmark.circle").font(.caption).foregroundStyle(.orange)
-                HStack {
-                    if let interrupted = workspace.metadataSaves.interruptedSidecars[capture.id] {
-                        Button("Check Result") { workspace.checkInterruptedSidecar(interrupted) }
-                    }
-                    Button(draft?.isDirty == true ? "Discard Draft & Reload" : "Reload") {
-                        guard permitsEditing(capture) else { return }
-                        workspace.reloadMetadata(capture)
-                    }
-                    if writeProblem == nil, let draft, draft.isDirty, draft.source == capture.primary {
-                        Button("Keep Draft") {
-                            guard permitsEditing(capture), workspace.sidecarWriteProblem(for: capture) == nil else { return }
-                            workspace.recheckMetadataVersion(capture)
+                Label(warning, systemImage: "exclamationmark.circle")
+                    .font(.caption).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("metadata-save-warning")
+                // An embedding warning alone must never offer to discard or reload a draft.
+                if save.metadataError != nil || save.sidecarWriteProblem != nil {
+                    HStack {
+                        if let interrupted = workspace.metadataSaves.interruptedSidecars[capture.id] {
+                            Button("Check Result") { workspace.checkInterruptedSidecar(interrupted) }
                         }
-                            .help("Reload the sidecar and retain only your edits as a new draft")
+                        Button(snapshot.draft?.isDirty == true ? "Discard Draft & Reload" : "Reload") {
+                            guard permitsEditing(capture) else { return }
+                            workspace.reloadMetadata(capture)
+                        }
+                        if save.sidecarWriteProblem == nil, let draft = snapshot.draft, draft.isDirty, draft.source == capture.primary {
+                            Button("Keep Draft") {
+                                guard permitsEditing(capture), workspace.sidecarWriteProblem(for: capture) == nil else { return }
+                                workspace.recheckMetadataVersion(capture)
+                            }
+                                .help("Reload the sidecar and retain only your edits as a new draft")
+                        }
                     }
+                    .controlSize(.small)
+                    .disabled(snapshot.pending)
                 }
-                .controlSize(.small)
-                .disabled(pending)
             }
             .padding(Self.chromeInset)
         }
@@ -714,26 +715,22 @@ struct MetadataInspector: View {
     private func metadataActions(
         _ capture: PhotoCapture, snapshot: InspectorPresentationSnapshot, writable: Bool, autosaving: Bool
     ) -> some View {
-        let draft = snapshot.availableDraft
-        let invalidKeywords = hasInvalidKeywords(capture, draft: draft)
+        let keywordWarning = snapshot.save?.keywordWarning
         let canApply = writable && !autosaving && workspace.metadataSaveAction(
             in: surfaceMode ?? workspace.activeReviewMode, displayed: capture
         ).isEnabled
-        if canApply || invalidKeywords || (!autosaving && draft?.isDirty == true) {
+        if canApply || keywordWarning != nil {
             HStack(spacing: 6) {
                 if canApply {
-                    Button(snapshot.metadataError == nil ? "Apply Draft" : "Retry Save") {
+                    Button(snapshot.save?.metadataError == nil ? "Apply Draft" : "Retry Save") {
                         saveCurrentMetadata(capture)
                     }
                     .help(workspace.shortcutHelp("Save metadata", for: .saveMetadata))
                 }
-                if invalidKeywords {
-                    Label("Check keyword quotes", systemImage: "exclamationmark.circle")
+                if let keywordWarning {
+                    Label(keywordWarning, systemImage: "exclamationmark.circle")
                         .font(.caption).foregroundStyle(.orange)
                         .help("Put a comma-containing keyword in matching double quotes.")
-                } else if let error = snapshot.checkpointError {
-                    Label("Draft error", systemImage: "exclamationmark.circle")
-                        .font(.caption).foregroundStyle(.orange).help(error)
                 }
             }
             .controlSize(.small)

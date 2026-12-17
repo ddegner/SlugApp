@@ -66,17 +66,45 @@ struct MetadataDraftRecoveryTests {
         defer { fixture.remove() }
         let (workspace, capture) = try await fixture.open()
         let tab = try #require(workspace.activeTab)
+        #expect(workspace.focusedMetadataActivity(in: .contactSheet) == nil)
         workspace.updateInspectorMetadata(capture, in: tab, surfaceMode: .grid) { $0.caption = "Temporary" }
         let action = try #require(workspace.reviewUndoHistory.next(.undo))
         #expect(workspace.hasScheduledMetadataAutosave(for: capture))
+        #expect(workspace.focusedMetadataActivity(in: .contactSheet) == "A.jpg · Metadata save queued")
+        #expect(InspectorPresentationSnapshot(workspace: workspace, tab: tab).save?.warning == nil)
         workspace.updateInspectorMetadata(capture, in: tab, surfaceMode: .grid) { $0.caption = nil }
         #expect(!workspace.hasScheduledMetadataAutosave(for: capture))
+        #expect(workspace.focusedMetadataActivity(in: .contactSheet) == nil)
         #expect(workspace.draftStore.autosaves.isEmpty)
         #expect(action.settled)
         #expect(workspace.reviewUndoHistory.next(.undo) == nil)
         try await workspace.flushMetadataAutosaves(for: [capture])
         try await flush(workspace)
         #expect(!FileManager.default.fileExists(atPath: capture.sidecar.path))
+    }
+
+    @Test func imageWarningsNameEachDestinationWithoutAssumingASidecarWasSaved() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let (workspace, photo) = try await fixture.open()
+        let tab = try #require(workspace.activeTab)
+        defer { workspace.close(tab) }
+        let raw = fixture.photos.appending(path: "A.ARW")
+        let issues: [URL: MetadataEmbeddingIssue] = [
+            photo.primary.url: .init(message: "Embedding was not attempted.", publicationUncertain: false),
+            raw: .init(message: "Check the original before writing again.", publicationUncertain: true)
+        ]
+        workspace.metadataSaves.embeddingIssues[photo.id] = issues
+        let snapshot = InspectorPresentationSnapshot(workspace: workspace, tab: tab)
+        let warning = try #require(snapshot.save?.warning)
+        #expect(warning.contains("A.ARW") && warning.contains("unverified"))
+        #expect(warning.contains("A.jpg · Embedding was not attempted."))
+        #expect(!warning.contains("XMP"))
+        #expect(workspace.focusedMetadataActivity(in: .contactSheet) == warning)
+        #expect(snapshot.hasEditableDraft(autosaving: false))
+        #expect(workspace.metadataSaves.embeddingIssues[photo.id] == issues)
+        #expect(!workspace.metadataSaves.hasWork)
+        #expect(!FileManager.default.fileExists(atPath: photo.sidecar.path))
     }
 
     @Test func latestDraftSurvivesQuitAndIsWrittenToXMPOnlyOnSave() async throws {
@@ -512,6 +540,9 @@ struct MetadataDraftRecoveryTests {
         let interrupted = try #require(workspace.metadataSaves.interruptedSidecars[capture.id])
         #expect(workspace.drafts[capture.id]?.isDirty == true)
         #expect(workspace.sidecarWriteProblem(for: capture)?.contains("Check Result") == true)
+        let tab = try #require(workspace.activeTab)
+        #expect(InspectorPresentationSnapshot(workspace: workspace, tab: tab).save?.warning == InterruptedSidecarWrite.message)
+        #expect(workspace.focusedMetadataActivity(in: .contactSheet) == "A.jpg · " + InterruptedSidecarWrite.message)
         try FileManager.default.moveItem(at: movedFolder, to: originalFolder)
         let published = try Data(contentsOf: capture.sidecar)
         if replaceSidecar { try published.write(to: capture.sidecar, options: .atomic) }
@@ -703,6 +734,8 @@ struct MetadataDraftRecoveryTests {
         workspace.preferences.metadataWriteMode = .sidecar
 
         workspace.updateInspectorKeywords("\"Cambridge, MA", in: first, tab: tab, surfaceMode: .grid)
+        #expect(InspectorPresentationSnapshot(workspace: workspace, tab: tab).save?.keywordWarning == "Check keyword quotes")
+        #expect(workspace.focusedMetadataActivity(in: .contactSheet) == "A.jpg · Check keyword quotes")
         workspace.select(second.id)
         await workspace.focusedMetadataTask?.value
         workspace.updateInspectorMetadata(second, in: tab, surfaceMode: .grid) { $0.caption = "Caption before quit" }
@@ -923,15 +956,22 @@ struct MetadataDraftRecoveryTests {
         try FileManager.default.createDirectory(at: fixture.checkpoint, withIntermediateDirectories: false)
         try Data([1]).write(to: fixture.checkpoint.appending(path: "Obstacle"))
         workspace.updateMetadata(capture) { $0.caption = "Save this after the retry" }
+        #expect(workspace.focusedMetadataActivity(in: .contactSheet) == "A.jpg · Unsaved metadata edits")
 
         let failed = try #require(workspace.flushPendingSaves())
         #expect(await failed.value == false)
         #expect(workspace.drafts[capture.id]?.value.caption == "Save this after the retry")
         #expect(workspace.drafts[capture.id]?.isDirty == true)
+        let tab = try #require(workspace.activeTab)
+        let error = try #require(workspace.draftCheckpointError)
+        #expect(InspectorPresentationSnapshot(workspace: workspace, tab: tab).save?.warning == error)
+        #expect(workspace.focusedMetadataActivity(in: .contactSheet) == "A.jpg · " + error)
         #expect(!FileManager.default.fileExists(atPath: capture.sidecar.path))
 
         try FileManager.default.removeItem(at: fixture.checkpoint)
         try await flush(workspace)
+        #expect(InspectorPresentationSnapshot(workspace: workspace, tab: tab).save?.warning == nil)
+        #expect(workspace.focusedMetadataActivity(in: .contactSheet) == "A.jpg · Unsaved metadata edits")
         let (reopened, restoredCapture) = try await fixture.open()
         #expect(reopened.drafts[restoredCapture.id]?.value.caption == "Save this after the retry")
         #expect(reopened.drafts[restoredCapture.id]?.isDirty == true)

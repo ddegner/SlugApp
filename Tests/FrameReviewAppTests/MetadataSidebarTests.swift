@@ -124,6 +124,22 @@ struct MetadataSidebarTests {
         #expect(editor("Creator value", in: host) == nil)
         try #require(window.makeFirstResponder(caption))
         let responder = window.firstResponder
+        if !batch {
+            // A late image result must update the existing inspector without replacing its text editor.
+            let capture = try #require(tab.focused)
+            let originalY = caption.convert(caption.bounds, to: host).minY
+            workspace.metadataSaves.embeddingIssues[capture.id] = [
+                capture.primary.url: .init(message: "XMP sidecar saved. JPEG write failed.", publicationUncertain: false)
+            ]
+            await settle(host)
+            #expect(caption.convert(caption.bounds, to: host).minY != originalY)
+            #expect(editor("Caption value", in: host) === caption)
+            #expect(window.firstResponder === responder)
+            workspace.metadataSaves.embeddingIssues[capture.id] = nil
+            await settle(host)
+            #expect(caption.convert(caption.bounds, to: host).minY == originalY)
+            #expect(window.firstResponder === responder)
+        }
         window.setContentSize(NSSize(width: 760, height: 900))
         await settle(host)
         #expect(editor("Caption value", in: host) === caption)

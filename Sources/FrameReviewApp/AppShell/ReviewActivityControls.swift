@@ -116,24 +116,22 @@ private struct ReviewProgressPopover: View {
         let first = active.first { $0.workflow == .ingest } ?? active.first
         let stopped = statuses.first { $0.phase == .stopped && $0.id == workspace.currentJobSummary?.id }
         let additional = active.filter { $0.id != first?.id }
-        let focused = workspace.focusedCapture.flatMap { capture in
-            saveState(for: capture).map { (filename: capture.filename, state: $0) }
-        }
+        let focused = workspace.focusedMetadataActivity(in: window)
 
         ReviewPopoverSurface(owner: workspace.reviewWindow(for: window), width: 330) { cap in
             if let main = first ?? stopped {
                 jobRow(main)
-            } else {
+            } else if focused == nil {
                 Text("No activity").font(.callout).foregroundStyle(.secondary)
             }
             if !additional.isEmpty || (first != nil && stopped != nil) || focused != nil {
-                Divider()
+                if first != nil || stopped != nil { Divider() }
                 ReviewPopoverScroll(cap: cap, fitsContent: true) {
                     VStack(alignment: .leading, spacing: 9) {
                         if let stopped, first != nil { jobRow(stopped) }
                         ForEach(additional) { jobRow($0) }
                         if let focused {
-                            Text(focused.filename + " · " + focused.state)
+                            Text(focused)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -195,19 +193,6 @@ private struct ReviewProgressPopover: View {
         case .rename: "Stop renaming. Use Log to finish an interrupted rename."
         default: "Request a stop for " + status.workflow.rawValue
         }
-    }
-
-    private func saveState(for capture: PhotoCapture) -> String? {
-        let id = capture.id
-        if workspace.metadataSaves.interruptedSidecars[id] != nil { return InterruptedSidecarWrite.message }
-        if let issues = workspace.metadataSaves.embeddingIssues[id], !issues.isEmpty {
-            return issues.sorted { $0.key.path < $1.key.path }.map(\.value.message).joined(separator: " ")
-        }
-        if let error = workspace.marksStore.entry(for: id).error { return error }
-        if workspace.marksStore.entry(for: id).isPending { return "Saving metadata…" }
-        if workspace.hasScheduledMetadataAutosave(for: capture) { return "Metadata save queued" }
-        if let draft = workspace.inspectorDraft(for: capture), draft.isDirty { return "Unsaved metadata edits" }
-        return nil
     }
 }
 

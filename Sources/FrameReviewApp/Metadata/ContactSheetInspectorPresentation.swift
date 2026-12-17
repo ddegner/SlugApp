@@ -13,9 +13,7 @@ struct InspectorPresentationSnapshot: Equatable {
     let draft: MetadataDraft?
     let availableDraft: MetadataDraft?
     let isLoadingDraft: Bool
-    let metadataError: String?
-    let sidecarWriteProblem: String?
-    let checkpointError: String?
+    let save: MetadataSavePresentation?
     let transferBlock: String?
     #if FRAME_REVIEW_PROFILE_PREVIEW
     let profileIndex: Int
@@ -38,9 +36,7 @@ struct InspectorPresentationSnapshot: Equatable {
         let verifiedDraft = capture.flatMap { workspace.inspectorDraft(for: $0) }
         availableDraft = verifiedDraft
         isLoadingDraft = id.map { workspace.focusedMetadataRequest?.captureID == $0 && verifiedDraft == nil } ?? false
-        metadataError = id.flatMap { workspace.marksStore.entry(for: $0).error }
-        sidecarWriteProblem = capture.flatMap { workspace.sidecarWriteProblem(for: $0) }
-        checkpointError = draft?.isDirty == true ? workspace.draftCheckpointError : nil
+        save = capture.map { MetadataSavePresentation(workspace: workspace, capture: $0, draft: verifiedDraft) }
         transferBlock = capture.flatMap { workspace.transferBlock(for: $0) }
     }
 

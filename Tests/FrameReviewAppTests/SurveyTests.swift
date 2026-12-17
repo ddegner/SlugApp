@@ -115,6 +115,28 @@ struct SurveyTests {
         #expect(tab.survey.frames.count == 4)
     }
 
+    @Test func metadataActivityFollowsEachWindowsInspectorRegardlessOfKeyWindow() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (workspace, tab, frames) = (fixture.workspace, fixture.tab, fixture.photos)
+        workspace.presentReviewWindow = { _ in }
+        workspace.setPicked(true, for: [frames[0], frames[2]], in: tab, surfaceMode: .grid)
+        workspace.setFilenameQuery("portrait", in: tab)
+        workspace.select(frames[0].id, surfaceMode: .grid)
+        workspace.showSurvey()
+        workspace.chooseSurvey(frames[2].id)
+        workspace.marksStore.setError("Contact sheet issue", for: frames[0].id)
+        workspace.marksStore.setError("Light table issue", for: frames[2].id)
+
+        for (window, mode, frame) in [(ReviewWindow.contactSheet, ReviewMode.grid, frames[0]), (.preview, .survey, frames[2])] {
+            workspace.surveyHasFocus = window == .contactSheet
+            let inspector = InspectorPresentationSnapshot(workspace: workspace, tab: tab, mode: mode)
+            let warning = try #require(inspector.save?.warning)
+            #expect(inspector.capture == frame)
+            #expect(workspace.focusedMetadataActivity(in: window) == frame.filename + " · " + warning)
+        }
+    }
+
     @Test func lightTableInspectorAndEmbedUseTheOriginatingView() async throws {
         let fixture = try await Fixture()
         defer { fixture.close() }

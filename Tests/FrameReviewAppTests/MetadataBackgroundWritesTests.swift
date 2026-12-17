@@ -247,6 +247,10 @@ struct MetadataBackgroundWritesTests {
             #expect(saved.metadata.label == nil)
             #expect(workspace.ratings[frame.id] == 3)
             #expect(workspace.metadataErrors[frame.id]?.contains("queued mark was not saved") == true)
+            let warning = try #require(InspectorPresentationSnapshot(workspace: workspace, tab: tab).save?.warning)
+            #expect(warning.contains("queued mark was not saved"))
+            #expect(warning.components(separatedBy: "XMP sidecar saved.").count == 2)
+            #expect(workspace.focusedMetadataActivity(in: .contactSheet) == warning)
             #expect(gate.calls == 1)
         }
     }
@@ -378,12 +382,20 @@ struct MetadataBackgroundWritesTests {
             let record = try #require(try await workspace.metadataSaves.journal.records(in: tab.lease.url).first)
             let reason = CocoaError(.fileWriteOutOfSpace).localizedDescription
             #expect(record.lastFailure?.contains(reason) == true)
+            let inspector = try #require(InspectorPresentationSnapshot(workspace: workspace, tab: tab).save)
+            #expect(inspector.metadataError == nil && inspector.sidecarWriteProblem == nil)
+            let warning = try #require(inspector.warning)
+            #expect(warning.contains(capture.filename) && warning.contains("XMP sidecar saved."))
+            #expect(warning.contains(reason))
+            #expect(workspace.focusedMetadataActivity(in: .contactSheet) == warning)
             let xmp = try Data(contentsOf: capture.sidecar)
             workspace.recoverMetadataEmbeddings(in: tab)
             await workspace.metadataSaves.recoveryTasks[tab.id]?.value
             #expect(gate.calls == 1)
             #expect(workspace.canRetryMetadataEmbedding(record.id))
             #expect(workspace.metadataEmbeddingIssue(for: capture, format: .jpeg)?.message.contains(reason) == true)
+            #expect(InspectorPresentationSnapshot(workspace: workspace, tab: tab).save?.warning == warning)
+            #expect(workspace.focusedMetadataActivity(in: .contactSheet) == warning)
             #expect(try await workspace.metadata.readEmbedded(capture.primary.url).rating == nil)
 
             try await #require(workspace.retryMetadataEmbedding(record.id)).value
@@ -391,6 +403,8 @@ struct MetadataBackgroundWritesTests {
             #expect(try await workspace.metadata.readEmbedded(capture.primary.url).rating == 3)
             #expect(try Data(contentsOf: capture.sidecar) == xmp)
             #expect(try await workspace.metadataSaves.journal.records(in: tab.lease.url).isEmpty)
+            #expect(InspectorPresentationSnapshot(workspace: workspace, tab: tab).save?.warning == nil)
+            #expect(workspace.focusedMetadataActivity(in: .contactSheet) == nil)
         }
     }
 
@@ -437,6 +451,10 @@ struct MetadataBackgroundWritesTests {
             #expect(try await workspace.metadata.read(capture.sidecar).metadata.rating == 5)
             #expect(try await workspace.metadata.readEmbedded(capture.primary.url).rating == nil)
             #expect(workspace.metadataEmbeddingIssue(for: capture, format: .jpeg)?.publicationUncertain == true)
+            let warning = try #require(InspectorPresentationSnapshot(workspace: workspace, tab: tab).save?.warning)
+            #expect(warning.contains("unverified"))
+            #expect(workspace.focusedMetadataActivity(in: .contactSheet) == warning)
+            #expect(!workspace.canRetryMetadataEmbedding(uncertain.id))
             let receipts = try await workspace.metadataSaves.journal.records(in: tab.lease.url)
             #expect(receipts.contains { $0.id == uncertain.id })
             #expect(receipts.allSatisfy { $0.uncertain.contains(capture.primary.url) })
