@@ -103,3 +103,13 @@ Release builds strip unused code and symbols before signing. Keep `Slug:.app.dSY
 The Release app links the `FrameReviewCore` Swift package. The test suite exercises progressive folder scans, companion grouping, stale source protection, media decoding and caches, XMP round-trips, and interrupted APFS operations. Use disposable media and destination folders for additional tests.
 
 Format smoke tests covered Sony a7 III ARW, Canon EOS R CR3, Nikon Z 6 NEF, Fujifilm X-T4 RAF, and Ricoh GR III DNG. Other camera models depend on macOS decoder support.
+
+### Publish a GitHub release
+
+Use a Mac with Xcode and an authenticated GitHub CLI. Sign Slug: with Developer ID, notarize it with Apple, and staple the ticket to the app before creating the final ZIP. Run the publisher with the release tag and release notes.
+
+```sh
+python3 tools/publish-release.py v0.1.17 /path/to/signed-app.zip --notes-file release-notes.md
+```
+
+The command verifies the archived app’s Developer ID signature and stapled ticket, then runs Apple’s pre-distribution checks. It stages `Slug-v0.1.17-macOS-arm64.zip` and its matching `.zip.sha256` file, verifies both uploads in the GitHub draft, and publishes the release. Pass `--target <build-commit>` to create a missing tag from the build's source. Use `--prerelease` for a prerelease or `--draft` to leave the verified release in Drafts. If an upload is interrupted, rerun the same command to resume the draft. For a local check, `--prepare-only Build/ReleaseAssets` writes both files without contacting GitHub.
