@@ -77,7 +77,9 @@ final class CommandPaletteUITests: XCTestCase {
         let app = fixture.app
         let commands = app.toolbars.buttons["Find Commands"].firstMatch
         try await fixture.wait { commands.exists && commands.isHittable && commands.isEnabled }
-        XCTAssertTrue(app.toolbars.buttons["Find"].firstMatch.exists)
+        XCTAssertFalse(app.toolbars.buttons["Find"].firstMatch.exists)
+        XCTAssertFalse(app.toolbars.buttons["Ingest"].firstMatch.exists)
+        XCTAssertFalse(app.toolbars.buttons["Export"].firstMatch.exists)
         commands.click()
         let search = app.textFields["commandPaletteSearch"].firstMatch
         let preview = result("showPreview", in: app)
@@ -112,24 +114,31 @@ final class CommandPaletteUITests: XCTestCase {
         try await fixture.wait { !search.exists }
     }
 
-    func testCommandSearchOffersGitHubSupportWhenSearching() async throws {
+    func testCommandSearchOffersSupportAndFeatureActionsOnlyWithoutMatches() async throws {
         let fixture = try ReviewUIFixture()
         defer { fixture.stop() }
         try await fixture.start(openPreview: false)
         let app = fixture.app
 
         let search = try await openPalette(in: fixture)
-        let support = app.descendants(matching: .any)["commandPaletteSupport"].firstMatch
-        XCTAssertFalse(support.exists)
+        let support = app.buttons["commandPaletteSupport"]
+        let feature = app.buttons["commandPaletteFeature"]
+        XCTAssertFalse(support.exists || feature.exists)
 
         app.typeText("zzzzzzzzzz")
-        try await fixture.wait { app.staticTexts["No matching commands"].exists && support.isHittable }
-        XCTAssertEqual(support.label, "Get help or request a feature on GitHub")
+        try await fixture.wait { support.isHittable && feature.isHittable }
+        XCTAssertEqual(support.label, "Contact Support")
+        XCTAssertEqual(feature.label, "Suggest a Feature")
+        app.typeKey(.downArrow, modifierFlags: [])
+        try await fixture.wait { feature.isSelected }
+        app.typeKey(.upArrow, modifierFlags: [])
+        try await fixture.wait { support.isSelected }
 
         app.buttons["Clear Search"].click()
-        try await fixture.wait { search.exists && !support.exists }
+        try await fixture.wait { search.exists && !support.exists && !feature.exists }
         app.typeText("Loupe View")
-        try await fixture.wait { self.result("showPreview", in: app).isHittable && support.isHittable }
+        try await fixture.wait { self.result("showPreview", in: app).isHittable }
+        XCTAssertFalse(support.exists || feature.exists)
     }
 
     func testRightClickChangesTheShortcutAndRunsWithTheNewKey() async throws {

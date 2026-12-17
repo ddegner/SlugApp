@@ -912,7 +912,10 @@ extension Workspace {
 
     func ingestTemplate(_ choice: IngestTemplateChoice?) -> CaptionTemplatePreset? {
         switch choice {
-        case .current: CaptionTemplatePreset(id: UUID(), name: "Current Template", template: templateLibrary.current)
+        case .current:
+            CaptionTemplatePreset(id: UUID(), name: "Current Template", template: templateLibrary.current,
+                                  ingestLayout: templateLibrary.current == IngestMetadataPresets.freelance.template
+                                      ? IngestMetadataPresets.freelance.ingestLayout : nil)
         case .named(let id): ingestTemplateChoices.first { $0.id == id }
         case nil: nil
         }

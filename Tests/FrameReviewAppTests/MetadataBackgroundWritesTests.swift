@@ -255,20 +255,18 @@ struct MetadataBackgroundWritesTests {
         }
     }
 
-    @Test func failedTagCheckpointHoldsTheBatchUntilExplicitRetry() async throws {
+    @Test func failedLegacyTagCheckpointBlocksRenameUntilExplicitRetry() async throws {
         try await withFrames(count: 2, writer: XMPStore()) { workspace, tab, frames in
             let support = tab.lease.url.deletingLastPathComponent().appending(path: "Support")
             let checkpoint = support.appending(path: "Workspace.json")
             try FileManager.default.createDirectory(at: checkpoint, withIntermediateDirectories: false)
             tab.selection = Set(frames.map(\.id))
-            workspace.setReviewTag(true, surfaceMode: .grid)
+            for frame in frames { workspace.marksStore.setLocalMark(LocalMark(picked: true), for: frame.id) }
+            workspace.saveTagChanges()
             await workspace.writeTask?.value
             #expect(workspace.tagSaveIssue?.contains("Tags were not saved") == true)
             #expect(frames.allSatisfy { workspace.marksStore.localSnapshot[$0.id]?.picked == true })
-            #expect(!workspace.canToggleReviewTag(surfaceMode: .preview))
             #expect(!workspace.canRename)
-            workspace.setReviewTag(false, surfaceMode: .preview)
-            #expect(frames.allSatisfy { workspace.marksStore.localSnapshot[$0.id]?.picked == true })
 
             try FileManager.default.removeItem(at: checkpoint)
             workspace.saveWorkspace()

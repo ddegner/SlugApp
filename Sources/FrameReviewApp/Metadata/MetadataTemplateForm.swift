@@ -263,10 +263,11 @@ struct MetadataTemplateFieldRow: View {
         let isLocation = field.gpsField != nil
         MetadataApplyField(
             title: field.title, applies: Binding(
-                get: { template.isApplied(field) },
+                get: { template.isTemplateFieldChecked(field) },
                 set: { template.setTemplateFieldChecked($0, for: field) }
             ), checkboxTint: checkboxTint, checkboxEnabled: !(editsSupplementalSlots || isLocation) || template.canApply(field),
             applyHelp: isLocation ? "Enter a value to apply \(field.title)."
+                : template.checkedPlaceholders.contains(field) ? "Apply this field when filled. Leave it blank to keep the existing value."
                 : editsSupplementalSlots ? "Apply the checked categories by position."
                 : "Apply \(field.title). Check an empty field to clear it."
         ) {

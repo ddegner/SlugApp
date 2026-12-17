@@ -12,6 +12,9 @@ package struct XMPProperty {
     package static let rating = Self(prefix: "xmp", namespace: xmp, name: "Rating")
     package static let label = Self(prefix: "xmp", namespace: xmp, name: "Label")
     package static let photoMechanicColorClass = Self(IPTCField.photoMechanicColorClass.descriptor.property)
+    package static let photoMechanicTag = Self(IPTCField.photoMechanicTag.descriptor.property)
+    fileprivate static let photoMechanicPrefs = Self(prefix: photoMechanicTag.prefix,
+                                                    namespace: photoMechanicTag.namespace, name: "Prefs")
     package static let caption = Self(prefix: "dc", namespace: dc, name: "description")
     package static let headline = Self(prefix: "photoshop", namespace: photoshop, name: "Headline")
     package static let keywords = Self(prefix: "dc", namespace: dc, name: "subject")
@@ -236,6 +239,25 @@ package struct XMPPacket {
 
     package func photoMechanicReviewLabel() -> String? {
         PhotoMechanicReviewClass.label(try? literal(.photoMechanicColorClass))
+    }
+
+    package func photoMechanicReviewTag() -> Bool? {
+        if let value = try? literal(.photoMechanicTag) {
+            return switch value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "true", "1": true
+            case "false", "0": false
+            default: nil
+            }
+        }
+        guard !owns(.photoMechanicTag), let prefs = try? literal(.photoMechanicPrefs) else { return nil }
+        for entry in prefs.split(separator: ",") {
+            switch entry.trimmingCharacters(in: .whitespaces) {
+            case "Tagged:1": return true
+            case "Tagged:0": return false
+            default: continue
+            }
+        }
+        return nil
     }
 
     package func metadata(normalizesEmptyLabel: Bool = true, forEmbedding: Bool = false) throws -> XMPMetadata {

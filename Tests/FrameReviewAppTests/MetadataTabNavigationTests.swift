@@ -140,7 +140,7 @@ struct MetadataTabNavigationTests {
         let caption = try #require(views.first {
             ($0 as? NSTextView)?.string == "Test caption" || ($0 as? NSTextField)?.stringValue == "Test caption"
         })
-        #expect(picker.titleOfSelectedItem == (hasSelection ? "Freelance" : "Choose Template…"))
+        #expect(picker.titleOfSelectedItem == (hasSelection ? "Freelance Client" : "Choose Template…"))
         #expect(picker.acceptsFirstResponder)
         try #require(window.makeFirstResponder(slug))
 
@@ -189,6 +189,7 @@ struct MetadataTabNavigationTests {
         workspace.refreshHistory()
         await workspace.historyTask?.value
         var layout = InspectorLayout()
+        layout.setExpanded(true, section: .metadata)
         layout.setShown(true, field: .metadata(.creator), section: .metadata)
         layout.setShown(true, field: .iptc(.captionWriter), section: .metadata)
         if customOrder { layout.moveField(.metadata(.headline), before: .metadata(.caption), in: .metadata) }

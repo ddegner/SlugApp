@@ -153,20 +153,31 @@ final class FolderAccess {
     private(set) var favorites: [FolderReference] = []
     private(set) var browseFolders: [FolderReference] = []
 
-    init(defaults: UserDefaults = .standard) {
+    // The sandbox's Documents directory belongs to the app. Store only the user's
+    // paths here. Opening a shortcut is what asks for access to the actual folder.
+    static let starterFavorites: [FolderReference] = {
+        guard let home = getpwuid(getuid())?.pointee.pw_dir else { return [] }
+        let root = URL(filePath: String(cString: home), directoryHint: .isDirectory)
+        return ["Desktop", "Documents"].map {
+            FolderReference(path: root.appending(path: $0, directoryHint: .isDirectory).path, bookmark: nil)
+        }
+    }()
+
+    init(defaults: UserDefaults = .standard, initialFavorites: [FolderReference] = []) {
         self.defaults = defaults
-        migrateBrowseFoldersToFavorites()
+        initializeFavorites(initialFavorites)
         recent = load(.reviewFolders)
         favorites = load(.favoriteFolders)
         browseFolders = load(.browseFolders)
     }
 
-    private func migrateBrowseFoldersToFavorites() {
+    private func initializeFavorites(_ initial: [FolderReference]) {
         let migrationKey = "reviewBrowseFoldersMigratedToFavorites"
         guard !defaults.bool(forKey: migrationKey) else { return }
         // Leave unreadable data intact and retry after it is recovered.
         guard let favorites = decoded(.favoriteFolders), let browse = decoded(.browseFolders) else { return }
-        let merged = Self.normalized(favorites + browse)
+        let isNew = ListKey.allCases.allSatisfy { defaults.object(forKey: $0.rawValue) == nil }
+        let merged = Self.normalized(isNew ? initial : favorites + browse)
         if merged != favorites { save(merged, key: .favoriteFolders) }
         // Keep the legacy store as a backup. The marker prevents removed Favorites from returning.
         defaults.set(true, forKey: migrationKey)

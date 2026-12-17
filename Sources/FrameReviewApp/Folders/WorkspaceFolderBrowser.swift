@@ -85,6 +85,10 @@ extension Workspace {
         let root = root ?? reference
         guard favorites.contains(where: { $0.path == root.path }),
               reference.url.standardizedFileURL.pathComponents.starts(with: root.url.standardizedFileURL.pathComponents) else { return }
+        if reference == root, FolderAccess.starterFavorites.contains(reference) {
+            reconnectSidebarFavorite(reference)
+            return
+        }
         requestFolderNavigation(
             FolderBrowserLocation(reference: reference, authorization: root),
             origin: .favorite(rootPath: root.path, path: reference.url.standardizedFileURL.path),
@@ -172,7 +176,8 @@ extension Workspace {
 
     func reconnectSidebarFavorite(_ reference: FolderReference) {
         guard favorites.contains(where: { $0.path == reference.path }), !hasReviewModal, !isQuitting else { return }
-        pickFolders("Reconnect “\(reference.name)”", prompt: "Reconnect", startingAt: reference.url,
+        let action = FolderAccess.starterFavorites.contains(reference) ? "Open" : "Reconnect"
+        pickFolders("\(action) “\(reference.name)”", prompt: action, startingAt: reference.url,
                     allowingNewFolders: false) { [weak self] urls in
             guard let self, favorites.contains(where: { $0.path == reference.path }),
                   let selected = urls.first, let lease = FolderLease.droppedFolder(selected),

@@ -68,6 +68,7 @@ extension Workspace {
               let lease = activeTab?.lease else { return nil }
         let draft = draftStore.session(for: capture.id).draft.flatMap { $0.isDirty ? $0 : nil }
         let patch = draft.map(changedFields)
+        let order = preferences.metadataReadOrder
         editorialCopyTask?.cancel()
         let request = UUID()
         editorialCopyRequest = request
@@ -82,7 +83,7 @@ extension Workspace {
             }
             do {
                 let snapshot = try await metadata.readEditorialMetadataSnapshot(
-                    for: capture, applying: patch, expectedSidecarVersion: draft?.snapshot.version
+                    for: capture, applying: patch, expectedSidecarVersion: draft?.snapshot.version, readOrder: order
                 )
                 guard !Task.isCancelled, editorialCopyRequest == request else { return }
                 editorialClipboard = EditorialClipboard(sourceName: capture.filename, snapshot: snapshot)

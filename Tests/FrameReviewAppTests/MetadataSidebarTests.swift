@@ -82,6 +82,7 @@ struct MetadataSidebarTests {
         workspace.refreshHistory()
         await workspace.historyTask?.value
         var layout = InspectorLayout()
+        layout.setExpanded(true, section: .metadata)
         layout.moveFields([.iptc(.city)], before: .metadata(.creator), in: .extendedMetadata)
         layout.moveFields([.iptc(.altText)], before: .iptc(.city), in: .extendedMetadata)
         workspace.preferences.inspectorLayout = layout

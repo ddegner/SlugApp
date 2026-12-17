@@ -54,6 +54,7 @@ struct ExportNaming: Sendable, Equatable {
     var accepted = Set<ExportFileKind>()
     var mixed: ExportMixedValues = .ask
     var resolution = ExportResolution()
+    var readOrder: MetadataReadOrder = .default
 
     static func validateCatalog(_ pattern: String) throws {
         let name = try TransferNaming.expand(pattern) { common.contains($0) ? "x" : nil }
@@ -175,7 +176,7 @@ struct ExportNaming: Sendable, Equatable {
             try Task.checkCancellation()
             var photo = try await ExportMetadataField.photoValues(fields, for: capture, accepted: accepted,
                                                                    date: date, timeZone: timeZone, reader: reader,
-                                                                   fileTypes: fileTypes)
+                                                                   fileTypes: fileTypes, readOrder: readOrder)
             if let day = photo["capturedate"]?.first { photo["datesort"] = [day.replacingOccurrences(of: "-", with: "")] }
             for token in checked {
                 let raw = (base[token] ?? photo[token]?.first ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -255,6 +256,6 @@ extension ExportDraft {
                             subfolderKey: descriptor?.options.first(where: { $0.kind == .subfolder })?.key,
                             directDestination: descriptor?.directDestination, fileTypes: fileTypes,
                             enabled: enabledFields, accepted: Set(fileTypes.map(\.kind)),
-                            mixed: selected?.mixedValues ?? .ask, resolution: resolution)
+                            mixed: selected?.mixedValues ?? .ask, resolution: resolution, readOrder: metadataReadOrder)
     }
 }

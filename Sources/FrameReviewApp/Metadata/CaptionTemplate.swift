@@ -11,6 +11,8 @@ struct CaptionTemplate: Codable, Equatable {
         var isExcluded = false
         // Only new editing uses a blank value as leave-as-is. Older templates may have an explicit empty write.
         var requiresValue = false
+        // A starter field can be checked before it has a value, without requesting a clear.
+        var isPlaceholder: Bool?
     }
 
     private struct IPTCValueBeforeClear: Codable, Equatable {
@@ -52,6 +54,8 @@ struct CaptionTemplate: Codable, Equatable {
     }
     private(set) var templateVariableStyle: XMPTemplateVariableStyle?
     var geocodesPhotoMechanicLocations: Bool?
+    // Saved copies of the starter template follow Creator Defaults without storing a byline.
+    var inheritsCreatorAttribution: Bool?
     private(set) var ingestPreservedFields: Set<MetadataTemplateField>?
     private(set) var ingestDisabledGPSFields: Set<IPTCField>?
     private(set) var ingestRequestedGPSFields: Set<IPTCField>?
@@ -374,6 +378,20 @@ struct CaptionTemplate: Codable, Equatable {
         }
     }
 
+    var checkedPlaceholders: Set<MetadataTemplateField> {
+        Set(storedFieldApplication?.compactMap { field, state in
+            state.isPlaceholder == true && !state.isExcluded ? field : nil
+        } ?? [])
+    }
+
+    mutating func includeWhenFilled(_ field: MetadataTemplateField) {
+        setFieldApplication(FieldApplication(requiresValue: true, isPlaceholder: true), for: field)
+    }
+
+    func isTemplateFieldChecked(_ field: MetadataTemplateField) -> Bool {
+        isApplied(field) || (storedFieldApplication?[field]?.isPlaceholder == true && storedFieldApplication?[field]?.isExcluded != true)
+    }
+
     func isApplied(_ field: MetadataTemplateField) -> Bool {
         allowsOperation(field) && hasConfiguredOperation(field)
     }
@@ -405,6 +423,10 @@ struct CaptionTemplate: Codable, Equatable {
     mutating func setTemplateFieldChecked(_ checked: Bool, for field: MetadataTemplateField) {
         if let location = field.gpsField {
             editLocation(location, .include(checked))
+            return
+        }
+        if storedFieldApplication?[field]?.isPlaceholder == true {
+            if !checked { setFieldApplication(FieldApplication(isExcluded: true, requiresValue: true), for: field) }
             return
         }
         if checked && !canApply(field) {
@@ -649,6 +671,7 @@ struct CaptionTemplate: Codable, Equatable {
             state.isExcluded = true
         }
         state.requiresValue = true
+        state.isPlaceholder = nil
         setFieldApplication(state, for: field)
     }
 

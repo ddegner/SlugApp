@@ -73,7 +73,7 @@ struct TIFFRAWReviewMarksTests {
         #expect(embeddedRAW.metadata.caption == caption)
         try await checkReaders(store, capture: embedded, label: "", pairedLabel: "")
         if hasCameraImage {
-            let details = try await store.readReviewMetadata(for: embedded)
+            let details = try await store.readReviewMetadata(for: embedded, readOrder: .sidecarRAWJPEG)
             #expect(details.values.rating == 2)
             #expect(details.values.caption == caption)
         }
@@ -86,9 +86,11 @@ struct TIFFRAWReviewMarksTests {
         let jpeg = try #require(capture.raster)
         let unpaired = try await store.readEmbedded(capture.primary.url)
         let labelOnly = try await store.readEmbeddedLabel(capture.primary.url)
-        let details = try await store.readReviewMetadata(for: capture)
-        let direct = try await store.readReviewMarks(sidecar: capture.sidecar, embedded: capture.primary.url, pairedJPEG: jpeg.url)
-        let batch = try await store.readReviewMarks(for: [capture])
+        let first = try await store.readReviewMetadata(for: capture)
+        #expect(first.portableLabel == "Purple" && first.values.rating == 4, sourceLocation: sourceLocation)
+        let details = try await store.readReviewMetadata(for: capture, readOrder: .sidecarRAWJPEG)
+        let direct = try await store.readReviewMarks(sidecar: capture.sidecar, embedded: capture.primary.url, pairedJPEG: jpeg.url, readOrder: .sidecarRAWJPEG)
+        let batch = try await store.readReviewMarks(for: [capture], readOrder: .sidecarRAWJPEG)
         let batchMark = try #require(batch.first ?? nil, sourceLocation: sourceLocation)
         #expect(!details.snapshot.version.exists, sourceLocation: sourceLocation)
         #expect(unpaired.label == label, sourceLocation: sourceLocation)

@@ -27,8 +27,7 @@ struct TransferReservationTests {
         let original = try #require(tab.captures.first)
         tab.choose(original.id, extending: false, toggling: false)
         tab.reference = original.id
-        workspace.setPickedForSelection(true)
-        workspace.marksStore.updateLocalMark(for: original.id) { $0.label = .amber }
+        workspace.marksStore.setLocalMark(LocalMark(picked: true, label: .amber, usesStemID: true), for: original.id)
         workspace.saveWorkspace()
 
         workspace.beginRename()
@@ -103,8 +102,7 @@ struct TransferReservationTests {
         let second = try #require(tab.captures.first { $0.filename == secondJPEG.lastPathComponent })
         tab.choose(first.id, extending: false, toggling: false)
         tab.reference = first.id
-        workspace.setPickedForSelection(true)
-        workspace.marksStore.updateLocalMark(for: first.id) { $0.label = .amber }
+        workspace.marksStore.setLocalMark(LocalMark(picked: true, label: .amber, usesStemID: true), for: first.id)
         tab.choose(second.id, extending: true, toggling: false)
         workspace.marksStore.setLocalMark(LocalMark(label: .blue, usesStemID: true), for: second.id)
         workspace.saveWorkspace()
@@ -316,7 +314,7 @@ struct TransferReservationTests {
 
         tab.choose(oldJPEG.id, extending: false, toggling: false)
         tab.reference = oldJPEG.id
-        workspace.setPickedForSelection(true)
+        workspace.marksStore.setLocalMark(LocalMark(picked: true, usesStemID: true), for: oldJPEG.id)
         workspace.retry(persisted)
         let resume = try #require(workspace.transferTask)
         await resume.value

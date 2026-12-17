@@ -27,9 +27,12 @@ final class ExportDestinationUITests: XCTestCase {
         let window = app.windows["Export"]
         app.typeKey("e", modifierFlags: .command)
         try await fixture.wait { window.exists }
-        let photoshop = window.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Photoshop")).firstMatch
+        let application = window.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND (label CONTAINS %@ OR label CONTAINS %@)",
+            "export-destination-", "Photoshop", "Choose Application"
+        )).firstMatch
         let catalog = window.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Capture One")).firstMatch
-        try await fixture.wait { photoshop.isSelected && catalog.exists }
+        try await fixture.wait { application.isSelected && catalog.exists }
         let snapshot = XCTAttachment(screenshot: window.screenshot())
         snapshot.name = "Destinations"
         snapshot.lifetime = .keepAlways
@@ -37,26 +40,26 @@ final class ExportDestinationUITests: XCTestCase {
         app.typeKey(.downArrow, modifierFlags: [])
         try await fixture.wait { catalog.isSelected }
         app.typeKey(.upArrow, modifierFlags: [])
-        try await fixture.wait { photoshop.isSelected }
+        try await fixture.wait { application.isSelected }
         app.typeKey(.escape, modifierFlags: [])
         try await fixture.wait { !window.exists }
         app.typeKey("e", modifierFlags: [.command, .shift])
         try await fixture.wait { window.exists && catalog.isSelected }
         app.typeKey("e", modifierFlags: .command)
-        try await fixture.wait { photoshop.isSelected }
+        try await fixture.wait { application.isSelected }
         app.typeKey("e", modifierFlags: [.command, .shift])
         try await fixture.wait { catalog.isSelected }
 
         window.menuButtons["export-options"].click()
         app.menuItems["Move Destination Up"].click()
-        try await fixture.wait { catalog.frame.minY < photoshop.frame.minY && catalog.isSelected }
+        try await fixture.wait { catalog.frame.minY < application.frame.minY && catalog.isSelected }
         app.typeKey(.escape, modifierFlags: [])
         try await fixture.wait { !window.exists }
 
         app.typeKey("r", modifierFlags: [])
         try await fixture.wait { fixture.preview.exists }
         app.typeKey("e", modifierFlags: [.command, .shift])
-        try await fixture.wait { window.exists && photoshop.isSelected }
+        try await fixture.wait { window.exists && application.isSelected }
         app.typeKey(.escape, modifierFlags: [])
         try await fixture.wait { !window.exists }
         app.typeKey("e", modifierFlags: .command)

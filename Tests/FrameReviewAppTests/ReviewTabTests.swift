@@ -711,6 +711,12 @@ struct ReviewTabTests {
 
     @Test func picksOnlyVisibleSelectedFramesWithoutAdvancing() async throws {
         try await withFolder { root in
+            let originals = try await scan(root)
+            try #require(originals.count == 3)
+            let store = XMPStore()
+            for (index, original) in originals.prefix(2).enumerated() {
+                _ = try await store.apply(XMPPatch(rating: .set(index + 3)), to: original.sidecar, expected: .missing)
+            }
             let captures = try await scan(root)
             try #require(captures.count == 3)
             let first = captures[0]
@@ -718,6 +724,9 @@ struct ReviewTabTests {
             let hidden = captures[2]
             let support = root.appendingPathComponent("Support", isDirectory: true)
             let workspace = testWorkspace(supportDirectory: support)
+            workspace.transferWorkflow.reservations = [:]
+            workspace.preferences.metadataWriteMode = .sidecar
+            workspace.preferences.metadataReadOrder = .sidecarRAWJPEG
             let tab = ReviewTab(lease: FolderLease(root))
             workspace.folderTabs.append(tab)
             workspace.folderTabs.activate(tab.id)
@@ -736,24 +745,31 @@ struct ReviewTabTests {
             #expect(workspace.canSetPickedForSelection(true))
             #expect(!workspace.canSetPickedForSelection(false))
             workspace.setPickedForSelection(true)
-            #expect(workspace.marksStore.localSnapshot[first.id] == LocalMark(picked: true, label: .red, usesStemID: true))
-            #expect(workspace.marksStore.localSnapshot[middle.id]?.picked == true)
+            #expect(workspace.marksStore.entry(for: first.id).isTagged)
+            #expect(workspace.marksStore.entry(for: first.id).localMark?.label == .red)
+            #expect(workspace.marksStore.entry(for: middle.id).isTagged)
             #expect(workspace.marksStore.localSnapshot[hidden.id] == hiddenMark)
             #expect(tab.focus == first.id)
             #expect(!workspace.canSetPickedForSelection(true))
             #expect(workspace.canSetPickedForSelection(false))
 
-            await workspace.writeTask?.value
-            #expect(testWorkspace(supportDirectory: support).marksStore.localSnapshot == workspace.marksStore.localSnapshot)
+            await workspace.metadataSaves.drainWrites()
+            for capture in [first, middle] {
+                #expect(try await workspace.metadata.read(capture.sidecar).metadata.iptc[.photoMechanicTag] == .text("True"))
+            }
 
             workspace.setPickedForSelection(false)
-            await workspace.writeTask?.value
-            #expect(workspace.marksStore.localSnapshot[first.id] == LocalMark(label: .red, usesStemID: true))
-            #expect(workspace.marksStore.localSnapshot[middle.id]?.picked == false)
+            await workspace.metadataSaves.drainWrites()
+            #expect(!workspace.marksStore.entry(for: first.id).isTagged)
+            #expect(workspace.marksStore.entry(for: first.id).localMark?.label == .red)
+            #expect(!workspace.marksStore.entry(for: middle.id).isTagged)
             #expect(workspace.marksStore.localSnapshot[hidden.id] == hiddenMark)
             #expect(tab.selection == Set(captures.map(\.id)))
             #expect(tab.focus == first.id)
-            #expect(captures.allSatisfy { !FileManager.default.fileExists(atPath: $0.sidecar.path) })
+            for capture in [first, middle] {
+                #expect(try await workspace.metadata.read(capture.sidecar).metadata.iptc[.photoMechanicTag] == .text("False"))
+            }
+            #expect(!FileManager.default.fileExists(atPath: hidden.sidecar.path))
         }
     }
 
@@ -765,6 +781,9 @@ struct ReviewTabTests {
             let second = captures[1]
             let remaining = captures[2]
             let workspace = testWorkspace(supportDirectory: root.appendingPathComponent("Support", isDirectory: true))
+            workspace.transferWorkflow.reservations = [:]
+            workspace.preferences.metadataWriteMode = .sidecar
+            workspace.preferences.metadataReadOrder = .sidecarRAWJPEG
             let tab = ReviewTab(lease: FolderLease(root))
             workspace.folderTabs.append(tab)
             workspace.folderTabs.activate(tab.id)
@@ -778,7 +797,7 @@ struct ReviewTabTests {
             let generation = tab.layoutGeneration
 
             workspace.setPickedForSelection(false)
-            await workspace.writeTask?.value
+            await workspace.metadataSaves.drainWrites()
             await workspace.focusedMetadataTask?.value
 
             expectVisible(tab, [remaining])

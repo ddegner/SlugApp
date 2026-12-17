@@ -110,6 +110,14 @@ extension ReviewWindow {
                     let space = NSToolbarItem.Identifier.space.rawValue
                     updated = previous.replacing(newItems, with: [newItems[0], space, newItems[1], space, newItems[2]])
                 }
+                if window == .contactSheet {
+                    let hidden = [ReviewToolbarAction.ingest, .exportPhotos, .findFilename].map { $0.identifier(in: window) }
+                    let space = NSToolbarItem.Identifier.space.rawValue
+                    for item in hidden {
+                        updated = updated.replacing([item, space], with: [])
+                        updated.removeAll { $0 == item }
+                    }
+                }
                 let commands = ReviewToolbarAction.findCommands.identifier(in: window)
                 if !updated.contains(commands) { updated.append(commands) }
                 if updated != previous {
@@ -129,15 +137,12 @@ extension ReviewWindow {
 func reviewToolbarFilterItems(
     in window: ReviewWindow, workspace: Workspace, colorScheme: ColorScheme
 ) -> some CustomizableToolbarContent {
-    let tab = workspace.activeTab
-    let disabled = workspace.hasReviewModal || workspace.isQuitting || tab?.canReviewPhotos != true
-    return ForEach(ReviewToolbarFilter.allCases, id: \.self) { filter in
+    ForEach(ReviewToolbarFilter.allCases, id: \.self) { filter in
         if window == .contactSheet && filter != .tag {
             ToolbarSpacer(.fixed, placement: .automatic)
         }
         reviewToolbarItem(filter.identifier(in: window), in: colorScheme) {
-            ReviewToolbarFilterControl(filter: filter, workspace: workspace, tab: tab)
-                .disabled(disabled)
+            ReviewToolbarFilterControl(filter: filter, workspace: workspace)
         }
         .visibilityPriority(.high)
         .defaultCustomization(window == .contactSheet ? .automatic : .hidden)

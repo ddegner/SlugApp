@@ -132,6 +132,17 @@ struct ExportWorkflowTests {
         await workspace.writeTask?.value
     }
 
+    @Test func firstExportOffersAnAppChooserWithoutPhotoshop() throws {
+        let saved = SavedWorkspace()
+        let destinations = ExportDestinations.initial(for: saved, photoshopInstalled: false)
+        let first = try #require(destinations.selected)
+        #expect(first.id == destinations.id(at: .primary))
+        #expect(first.needsApplication)
+        #expect(first.files == .primaryOriginal)
+        #expect(!first.movesOriginals)
+        #expect(ExportDestinations.initial(for: saved, photoshopInstalled: true).selected?.target == .editor(.photoshop))
+    }
+
     @Test func savedDestinationsRestoreIndependentPresetsAndNeverFallBackToAnotherPlugin() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
@@ -144,7 +155,9 @@ struct ExportWorkflowTests {
         workspace.select(tab.captures[0].id, surfaceMode: .grid)
         workspace.beginExport()
         let draft = try #require(workspace.exports.draft)
-        #expect(draft.destinations.items.map(\.name) == ["Adobe Photoshop", "Capture One", "Visura", "PhotoShelter"])
+        #expect(draft.destinations.items.prefix(2).map(\.nativePlugin) == [.openInApplication, .captureOneCatalog])
+        #expect(draft.destinations.selected?.nativePlugin == .openInApplication)
+        #expect(draft.destinations.items.dropFirst(2).map(\.name) == ["Visura", "PhotoShelter"])
         #expect(draft.destinations.moving(by: -1) == draft.destinations.selection)
         draft.chooseDestination(draft.destinations.moving(by: 1))
         #expect(draft.destinations.selected?.target == .editor(.captureOne))
@@ -868,7 +881,7 @@ struct ExportWorkflowTests {
         workspace.togglePick(surfaceMode: .grid)
         #expect(workspace.drafts[frozen.id]?.isDirty == false)
         #expect(workspace.drafts[other.id]?.isDirty == true)
-        #expect(workspace.marksStore.localSnapshot[other.id]?.picked == true)
+        #expect(workspace.marksStore.entry(for: other.id).isTagged)
         workspace.releaseHandoffAdmission()
         workspace.updateMetadata(frozen) { $0.caption = "Edit after acceptance" }
         #expect(workspace.drafts[frozen.id]?.isDirty == true)

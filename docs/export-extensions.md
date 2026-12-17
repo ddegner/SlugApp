@@ -17,7 +17,7 @@ To reuse a destination, select its row and choose **+ → Duplicate Destination�
 | Capture One Catalog | Client A · Selects | Uses the matching catalog or creates it in the review folder when **Add or Create** is selected. |
 | Open Website | Visura, PhotoShelter | Opens the preset’s upload page in your default browser. |
 
-**Open in Application** lets you choose any installed app that accepts the selected format. Photoshop is preconfigured. To add an app, choose **+ → Open in Application…**, select the app, name the destination and choose the images to open. Each preset waits for pending metadata saves.
+**Open in Application** lets you choose any installed app that accepts the selected format. The first row offers **Choose Application…** if Photoshop is unavailable. Choose a compatible installed app from the menu, or use **Other Application…** to locate one. To add an app, choose **+ → Open in Application…**, select the app, name the destination and choose the images to open. Each preset waits for pending metadata saves.
 
 - **Open in Place** is the default for existing and new presets. It sends the original paths and leaves the files where they are. WP Media Uploader defaults to **JPEG Only**. Use JPEG embedding if the receiving app needs a caption inside the file.
 - **Move and Open** requires a writable APFS folder. Choose **Move to** and optionally set **Subfolder** to a pattern such as `{folder} Selects` or `{client}/{jobid}`. Slug: keeps filenames, paired originals, XMP, adjustments and audio together. For instance, **JPEG Only** moves a RAW and JPEG pair with its companions, opens only the JPEG and leaves RAW-only captures in place.

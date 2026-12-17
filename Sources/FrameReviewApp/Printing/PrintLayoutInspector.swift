@@ -95,7 +95,7 @@ struct PrintLayoutInspector: View {
 
     private static let grids = [Grid(columns: 1, rows: 1), Grid(columns: 1, rows: 2), Grid(columns: 2, rows: 1),
                                 Grid(columns: 2, rows: 2), Grid(columns: 2, rows: 3), Grid(columns: 3, rows: 2),
-                                Grid(columns: 3, rows: 3), Grid(columns: 4, rows: 5)]
+                                Grid(columns: 3, rows: 3), Grid(columns: 3, rows: 4), Grid(columns: 4, rows: 5)]
 
     private struct Grid: Hashable {
         let columns: Int

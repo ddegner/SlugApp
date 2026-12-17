@@ -384,9 +384,9 @@ private struct PreviewFilmstripTile: View, Equatable {
         .accessibilityLabel(capture.filename)
         .accessibilityValue(PhotoAccessibilityDescription(
             filename: capture.filename, format: capture.formatLabel, selected: selected,
-            tagged: entry.localMark?.picked == true,
+            tagged: entry.isTagged,
             rating: entry.rating,
-            label: entry.portableLabel ?? entry.localMark?.label.title ?? "").value)
+            label: entry.portableLabel ?? entry.displayMark?.label.title ?? "").value)
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { choose(false, []) }
         .onChange(of: image.map { CGSize(width: $0.pixelWidth, height: $0.pixelHeight) }, initial: true) { _, size in
@@ -410,7 +410,7 @@ private struct PreviewFilmstripTile: View, Equatable {
     }
 
     @ViewBuilder private func badges(for entry: ReviewMarksEntry) -> some View {
-        let mark = entry.localMark ?? LocalMark()
+        let mark = entry.displayMark ?? LocalMark()
         let rating = workspace.requestedRating(for: capture.id) ?? entry.rating ?? 0
         let color = LocalLabel.swatchColor(
             for: entry.portableLabel ?? (mark.label == .none ? "" : mark.label.title))

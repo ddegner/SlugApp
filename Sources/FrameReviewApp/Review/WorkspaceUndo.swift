@@ -249,8 +249,6 @@ extension Workspace {
             try validateHistoryLabels(labels, direction: direction)
             try await replayMetadataHistory(files, action: action, direction: direction, jobID: jobID)
             if !labels.isEmpty { try await replayHistoryLabels(labels, direction: direction, jobID: jobID) }
-        case .tags(let changes):
-            try await replayHistoryTags(changes, direction: direction, jobID: jobID)
         case .arrangement(let change):
             try await replayHistoryArrangement(change, direction: direction)
             change.surveyRows?.apply(direction)
@@ -340,7 +338,7 @@ extension Workspace {
     func reloadHistoryMetadata(_ targets: Set<String>) async throws {
         for id in targets {
             guard let capture = tabs.lazy.compactMap({ $0.byID[id] }).first else { continue }
-            let review = try await metadata.readReviewMetadata(for: capture)
+            let review = try await metadata.readReviewMetadata(for: capture, readOrder: preferences.metadataReadOrder)
             refreshMetadataAfterImageOnlyRecovery(capture, review: review)
         }
     }
@@ -386,7 +384,7 @@ extension Workspace {
 
     private func refreshReviewHistoryViews(_ targets: Set<String>, revealing reveal: String? = nil) {
         for tab in tabs where targets.contains(where: { tab.byID[$0] != nil }) {
-            tab.updateVisible(marks: marksStore.localSnapshot, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs)
+            tab.updateVisible(marks: marksStore.displaySnapshot, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs)
             if tab.sort == .custom { synchronizeCustomSort(in: tab, forceRefresh: true) }
             if tab === activeTab, let id = reveal, tab.position[id] != nil {
                 if tab.marksSelection(in: tab.mode) {
@@ -415,25 +413,6 @@ extension Workspace {
             var mark = marksStore.entry(for: item.id).localMark ?? LocalMark()
             mark.label = direction == .undo ? item.before : item.after
             updates[item.id] = mark
-        }
-        try await saveReversedMarks(updates, jobID: jobID)
-    }
-
-    private func replayHistoryTags(_ changes: [ReviewTagChange], direction: ReviewHistoryDirection,
-                                   jobID: UUID) async throws {
-        for change in changes {
-            let expected = direction == .undo ? change.after : change.before
-            guard change.capture.primary.isCurrent(),
-                  (marksStore.entry(for: change.capture.id).localMark?.picked == true) == expected else {
-                throw XMPStoreError.sourceChanged
-            }
-        }
-        var updates: [String: LocalMark] = [:]
-        for change in changes {
-            var mark = marksStore.entry(for: change.capture.id).localMark ?? LocalMark()
-            mark.picked = direction == .undo ? change.before : change.after
-            mark.usesStemID = !change.capture.hasAmbiguousCompanions
-            updates[change.capture.id] = mark
         }
         try await saveReversedMarks(updates, jobID: jobID)
     }

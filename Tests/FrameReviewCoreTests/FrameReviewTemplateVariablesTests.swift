@@ -4,6 +4,15 @@ import Testing
 @testable import FrameReviewMetadata
 
 struct FrameReviewTemplateVariablesTests {
+    @Test func nativeCaseModifiersDoNotChangeImportedTemplateGrammar() throws {
+        let format = "{city:UC} / {city:0:UC}"
+        let values = [PhotoMechanicTemplateVariables.Variable.city: "Boston"]
+        #expect(try PhotoMechanicTemplateVariables.expand(format, values: values, field: "Caption", style: .frameReview)
+                    == "BOSTON / BOSTON")
+        #expect(try PhotoMechanicTemplateVariables.expand(format, values: values, field: "Caption", style: .photoMechanic)
+                    == "Boston / BOSTON")
+    }
+
     @Test func fieldsExpandAfterReopeningAnAcceptedPatch() async throws {
         try await usingSidecar { sidecar in
             let store = XMPStore()
@@ -68,7 +77,7 @@ struct FrameReviewTemplateVariablesTests {
             #expect(metadata.caption == date)
             #expect(metadata.iptc[.objectTitle] == .text("Keep {date} literal"))
             #expect(patch.requiredTemplateVariables == ["slug"])
-            #expect(throws: PhotoMechanicTemplateError.unsupported(["Frame Review variable {slug}"])) {
+            #expect(throws: PhotoMechanicTemplateError.unsupported(["Slug: variable {slug}"])) {
                 try PhotoMechanicTemplate.encode(patch)
             }
         }

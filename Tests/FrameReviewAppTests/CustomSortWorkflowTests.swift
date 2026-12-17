@@ -49,6 +49,9 @@ struct CustomSortWorkflowTests {
         let (root, photos, support) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
         let workspace = testWorkspace(supportDirectory: support)
+        workspace.preferences.metadataWriteMode = .sidecar
+        workspace.preferences.metadataReadOrder = .sidecarRAWJPEG
+        workspace.transferWorkflow.reservations = [:]
         workspace.addTab(FolderLease(photos))
         let tab = try #require(workspace.activeTab)
         defer { workspace.close(tab) }
@@ -59,6 +62,7 @@ struct CustomSortWorkflowTests {
         await tab.customSortTask?.value
         #expect(tab.visible.map(\.filename) == ["take A.jpg", "take B.jpg", "take C.jpg"])
         workspace.togglePick(surfaceMode: .grid)
+        await workspace.metadataSaves.drainWrites()
         await tab.customSortTask?.value
         #expect(tab.visible.map(\.filename) == ["take B.jpg", "take C.jpg", "take A.jpg"])
         #expect(workspace.currentSelection.map(\.id) == [target.id])
@@ -66,6 +70,7 @@ struct CustomSortWorkflowTests {
         tab.sort = .filename
         workspace.changeFilters()
         workspace.togglePick(surfaceMode: .grid)
+        await workspace.metadataSaves.drainWrites()
         workspace.selectCustomSort(workspace.saved.reviewSortPresets[2], in: tab)
         await tab.customSortTask?.value
         #expect(tab.visible.map(\.filename) == ["take A.jpg", "take B.jpg", "take C.jpg"])

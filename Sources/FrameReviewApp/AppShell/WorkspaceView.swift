@@ -110,7 +110,6 @@ struct WorkspaceView: View {
             browsingActions
             ToolbarSpacer(.flexible, placement: .automatic)
             sourceActions
-            ToolbarSpacer(.fixed, placement: .automatic)
             fileActions
             reviewActions
             reviewToolbarItem("contact-sheet.details", in: colorScheme) {
@@ -170,17 +169,15 @@ struct WorkspaceView: View {
         reviewToolbarActionItem(.openFolder, in: .contactSheet, workspace: workspace, colorScheme: colorScheme)
             .defaultCustomization(.hidden)
         reviewToolbarActionItem(.ingest, in: .contactSheet, workspace: workspace, colorScheme: colorScheme)
+            .defaultCustomization(.hidden)
     }
 
     @ToolbarContentBuilder
     private var browsingActions: some CustomizableToolbarContent {
-        let tab = workspace.activeTab
-        let commandsBlocked = workspace.hasReviewModal || workspace.isQuitting || tab?.canReviewPhotos != true
         reviewToolbarFilterItems(in: .contactSheet, workspace: workspace, colorScheme: colorScheme)
         ToolbarSpacer(.fixed, placement: .automatic)
         reviewToolbarItem("contact-sheet.sort", in: colorScheme) {
-            ReviewToolbarSortMenu(workspace: workspace, tab: tab, surfaceMode: .grid)
-                .disabled(commandsBlocked)
+            ReviewToolbarSortMenu(workspace: workspace, window: .contactSheet)
         }
         .visibilityPriority(.high)
     }
@@ -208,10 +205,11 @@ struct WorkspaceView: View {
         reviewToolbarActionItem(.copyPhotos, in: .contactSheet, workspace: workspace, colorScheme: colorScheme)
             .defaultCustomization(.hidden)
         reviewToolbarActionItem(.exportPhotos, in: .contactSheet, workspace: workspace, colorScheme: colorScheme)
+            .defaultCustomization(.hidden)
         reviewToolbarActionItem(.externalEditor, in: .contactSheet, workspace: workspace, colorScheme: colorScheme)
             .defaultCustomization(.hidden)
-        ToolbarSpacer(.fixed, placement: .automatic)
         reviewToolbarActionItem(.findFilename, in: .contactSheet, workspace: workspace, colorScheme: colorScheme)
+            .defaultCustomization(.hidden)
         reviewToolbarActionItem(.findCommands, in: .contactSheet, workspace: workspace, colorScheme: colorScheme)
             .visibilityPriority(.high)
     }
@@ -420,7 +418,7 @@ struct ReviewEmptyState: View {
 
     var body: some View {
         if tab.isLoading || tab.metadataLoading {
-            Text(tab.isLoading ? "Reading folder…" : "Reading ratings and labels…")
+            Text(tab.isLoading ? "Reading folder…" : "Reading photo marks…")
                 .allowsHitTesting(false)
         } else if tab.captures.isEmpty {
             if window == .contactSheet {
@@ -598,9 +596,12 @@ struct ReviewFooterCount: View {
 struct ReviewToolbarFilterControl: View {
     let filter: ReviewToolbarFilter
     let workspace: Workspace
-    let tab: ReviewTab?
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.reviewToolbarSize) private var size
+
+    // SwiftUI can retain a toolbar item from before the first folder opened.
+    // Observe the active folder and availability in the mounted control.
+    private var tab: ReviewTab? { workspace.activeTab }
 
     var body: some View {
         Group {
@@ -615,6 +616,7 @@ struct ReviewToolbarFilterControl: View {
         .font(.caption)
         .modifier(ReviewToolbarCapsule())
         .fixedSize(horizontal: true, vertical: false)
+        .disabled(workspace.hasReviewModal || workspace.isQuitting || tab?.canReviewPhotos != true)
     }
 
     private var controlHeight: CGFloat { size.symbolSize + 9 }
@@ -765,11 +767,12 @@ extension Workspace {
 }
 
 enum WorkspaceSettingsPane {
-    case review, creatorDefaults, locationData, shortcuts
+    case review, metadata, creatorDefaults, locationData, shortcuts
 
     var height: CGFloat {
         switch self {
         case .review, .creatorDefaults: 530
+        case .metadata: 390
         case .locationData: 590
         case .shortcuts: 520
         }
@@ -784,6 +787,9 @@ struct SettingsView: View {
         TabView(selection: $workspace.settingsPane) {
             Tab("Review", systemImage: "photo.on.rectangle", value: WorkspaceSettingsPane.review) {
                 reviewSettings
+            }
+            Tab("Metadata", systemImage: "tag", value: .metadata) {
+                metadataSettings
             }
             Tab("Location Data", systemImage: "map", value: .locationData) {
                 LocationDataSettings(
@@ -813,7 +819,7 @@ struct SettingsView: View {
     private var reviewSettings: some View {
         Form {
             Section("Review") {
-                Toggle("Advance after rating or tagging in Preview", isOn: $workspace.preferences.autoAdvance)
+                Toggle("Auto-advance after rating or tagging", isOn: $workspace.preferences.autoAdvance)
                 Toggle("Use paired JPEG for fit previews and thumbnails", isOn: $workspace.preferences.preferPairedJPEG)
                 Toggle("Show Details in the Contact Sheet", isOn: $workspace.preferences.showInspector)
                 Picker("Light Table Layout", selection: Binding(
@@ -827,25 +833,48 @@ struct SettingsView: View {
                 .pickerStyle(.segmented)
                 .accessibilityIdentifier("lightTableLayout")
             }
-            Section("Metadata") {
-                Toggle("Write XMP Sidecars", isOn: $workspace.preferences.writeXMPSidecars)
-                    .disabled(!workspace.preferences.embedInJPEGs && !workspace.preferences.embedInRAWs)
-                    .accessibilityIdentifier("metadataWriteXMPSidecar")
-                    .help("Turn off to require verified embedding. Existing sidecars are preserved and may block edits.")
-                Toggle("Embed in JPEGs", isOn: $workspace.preferences.embedInJPEGs)
-                    .disabled(!workspace.preferences.writeXMPSidecars && !workspace.preferences.embedInRAWs)
-                    .accessibilityIdentifier("metadataEmbedJPEG")
-                    .help("Applies to paired and standalone JPEGs when saving edits or applying a transfer template.")
-                Toggle("Embed in supported RAWs", isOn: $workspace.preferences.embedInRAWs)
-                    .disabled(!workspace.preferences.writeXMPSidecars && !workspace.preferences.embedInJPEGs)
-                    .accessibilityIdentifier("metadataEmbedRAW")
-                    .help("Embedding changes RAW file checksums, including DNG. Support depends on the camera layout.")
-            }
             Section("Ingest") {
                 Toggle("Open Ingest when a memory card is connected", isOn: $workspace.preferences.opensIngestForMemoryCards)
             }
             externalEditorSetting
+        }
+        .formStyle(.grouped)
+        .scrollContentBackground(colorScheme == .dark ? .hidden : .automatic)
+        .onChange(of: workspace.preferences) { _, _ in workspace.savePreferences() }
+    }
 
+    private var metadataSettings: some View {
+        Form {
+            Section("Metadata Read Order") {
+                Picker("Priority", selection: Binding(
+                    get: { workspace.preferences.metadataReadOrder }, set: workspace.setMetadataReadOrder
+                )) {
+                    ForEach(MetadataReadOrder.allCases, id: \.self) { order in
+                        Text(order.title).tag(order)
+                    }
+                }
+                .accessibilityIdentifier("metadataReadOrder")
+                Text("Each field comes from the first source that contains it. An explicit clear takes priority over older values.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Section("Save Metadata To") {
+                Toggle("XMP Sidecar", isOn: $workspace.preferences.writeXMPSidecars)
+                    .toggleStyle(.checkbox)
+                    .disabled(!workspace.preferences.embedInJPEGs && !workspace.preferences.embedInRAWs)
+                    .accessibilityIdentifier("metadataWriteXMPSidecar")
+                    .help("Save edits to a separate .xmp file alongside each photo.")
+                Toggle("RAW", isOn: $workspace.preferences.embedInRAWs)
+                    .toggleStyle(.checkbox)
+                    .disabled(!workspace.preferences.writeXMPSidecars && !workspace.preferences.embedInJPEGs)
+                    .accessibilityIdentifier("metadataEmbedRAW")
+                    .help("Save inside supported RAW originals. Embedding changes the RAW file checksum.")
+                Toggle("JPEG", isOn: $workspace.preferences.embedInJPEGs)
+                    .toggleStyle(.checkbox)
+                    .disabled(!workspace.preferences.writeXMPSidecars && !workspace.preferences.embedInRAWs)
+                    .accessibilityIdentifier("metadataEmbedJPEG")
+                    .help("Save inside standalone JPEGs and JPEGs paired with a RAW.")
+            }
         }
         .formStyle(.grouped)
         .scrollContentBackground(colorScheme == .dark ? .hidden : .automatic)

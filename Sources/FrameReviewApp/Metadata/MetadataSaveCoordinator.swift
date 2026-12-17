@@ -15,6 +15,7 @@ final class MetadataExchange: Sendable {
 final class MetadataSaveCoordinator {
     @ObservationIgnored var generations: [String: Int] = [:]
     @ObservationIgnored var writes: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored var tagLookups: [UUID: (ids: Set<String>, task: Task<Void, Never>)] = [:]
     var pendingMarks: [String: ReviewMarkWrite] = [:]
     @ObservationIgnored let journal: MetadataEmbeddingJournal
     @ObservationIgnored let imageQueue = MetadataImageWriteQueue()
@@ -50,10 +51,11 @@ final class MetadataSaveCoordinator {
         return generations[id, default: 0]
     }
 
-    var hasWork: Bool { !writes.isEmpty || !recoveryTasks.isEmpty }
+    var hasWork: Bool { !writes.isEmpty || !recoveryTasks.isEmpty || !tagLookups.isEmpty }
 
     func drainWrites() async {
         while let recovery = recoveryTasks.values.first { await recovery.value }
+        while let lookup = tagLookups.values.first { await lookup.task.value }
         while let write = writes.values.first { await write.value }
     }
 

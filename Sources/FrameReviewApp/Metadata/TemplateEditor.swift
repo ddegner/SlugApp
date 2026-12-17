@@ -85,7 +85,14 @@ struct TemplateEditor: View {
 
     init(workspace: Workspace) {
         self.workspace = workspace
-        _editing = State(initialValue: CaptionTemplateEditSession(saved: workspace.templateLibrary.current))
+        let current = workspace.templateLibrary.current
+        if current == IngestMetadataPresets.freelance.template {
+            let preset = IngestMetadataPresets.freelance
+            _editing = State(initialValue: CaptionTemplateEditSession(saved: preset.template, layout: preset.ingestLayout))
+            _draftOrigin = State(initialValue: .detached(preset.name))
+        } else {
+            _editing = State(initialValue: CaptionTemplateEditSession(saved: current))
+        }
     }
 
     var body: some View {
@@ -168,12 +175,13 @@ struct TemplateEditor: View {
         let selected = selection?.scope.count ?? 0
         let tab = workspace.activeTab
         let ready = tab?.canWrite == true && tab?.isLoading == false && !workspace.hasReviewModal && !workspace.isQuitting
-        let preparation = MetadataTemplatePreparation(editing.draft)
-        let fields = BatchTemplateFields(layout: fieldLayout.wrappedValue, template: editing.draft, preparation: preparation,
+        let fields = BatchTemplateFields(layout: fieldLayout.wrappedValue, template: editing.draft,
+                                         creatorDefaults: workspace.ingestCreatorDefaults,
                                          lookupAllowed: workspace.preferences.automaticLocationLookupEnabled)
+        let preparation = fields.preparation
         let usesSlug = preparation.requiredVariables.contains("slug")
         let usesSequence = preparation.requiredVariables.contains("sequence")
-        let validationError = editing.draft.validationError
+        let validationError = fields.templateToApply.validationError
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
                 savedTemplatesMenu
@@ -213,6 +221,10 @@ struct TemplateEditor: View {
             MetadataTemplateForm(template: $editing.draft, layout: fieldLayout, fields: fields, isEditing: editingFields)
                 .id(templateFieldsID)
                 .disabled(!canEdit)
+            if editing.draft.inheritsCreatorAttribution == true {
+                CreatorDefaultsSection(workspace: workspace, fields: fields.creatorFields)
+                    .disabled(!canEdit)
+            }
             if let message = validationError?.localizedDescription ?? preparation.compatibilityIssue {
                 Text(message)
                     .font(.caption)
@@ -234,7 +246,7 @@ struct TemplateEditor: View {
                     .disabled(isApplying)
                 let count = applyingTo?.scope.count ?? selected
                 Button(count == 0 ? "Apply" : frameAction("Apply to", count: count)) {
-                    startApply(to: selection)
+                    startApply(fields.templateToApply, to: selection)
                 }
                 .keyboardShortcut(.defaultAction)
                 .buttonStyle(.borderedProminent)
@@ -314,7 +326,15 @@ struct TemplateEditor: View {
         let valid = editing.draft.validationError == nil
         return MetadataTemplateSelector(name: draftName, edited: editing.hasChanges) {
             Button("Blank Template") { requestLoad(.blank) }
-            Button("Current Template") { requestLoad(.current(workspace.templateLibrary.current)) }
+            Button(IngestMetadataPresets.freelance.name) {
+                requestLoad(.named(IngestMetadataPresets.freelance))
+            }
+            Button("Current Template") {
+                let current = workspace.templateLibrary.current
+                requestLoad(current == IngestMetadataPresets.freelance.template
+                            ? .named(IngestMetadataPresets.freelance)
+                            : .current(current))
+            }
             ForEach(presets, id: \.id) { preset in
                 Button(preset.name) { requestLoad(.named(preset)) }
             }
@@ -417,11 +437,10 @@ struct TemplateEditor: View {
         Task { @MainActor in prompt = .error(title: title, message: message) }
     }
 
-    private func startApply(to selection: BatchTemplateSelection?) {
+    private func startApply(_ template: CaptionTemplate, to selection: BatchTemplateSelection?) {
         guard !isApplying, let selection else { return }
         resetFeedback()
         applyingTo = selection
-        let template = editing.draft
         let start = sequenceStart ?? 1
         preparation = Task {
             defer { preparation = nil }
@@ -511,7 +530,7 @@ struct TemplateEditor: View {
             draftOrigin = .current
         case .named(let preset):
             editing = CaptionTemplateEditSession(saved: preset.template, layout: preset.ingestLayout ?? defaultLayout)
-            draftOrigin = .named(preset.id)
+            draftOrigin = preset.id == IngestMetadataPresets.freelance.id ? .detached(preset.name) : .named(preset.id)
         case .file(let template, _):
             editing = CaptionTemplateEditSession(saved: template)
             draftOrigin = .detached(target.name)

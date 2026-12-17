@@ -110,8 +110,10 @@ extension Workspace {
                     guard remaining > 0 else { break }
                     let moved = min(remaining, capture.files.count)
                     remaining -= moved
-                    if !capture.files.dropFirst(moved).contains(where: { $0.kind.isImage }),
-                       marksStore.removeLocalMark(for: capture.id) != nil { removedMark = true }
+                    if !capture.files.dropFirst(moved).contains(where: { $0.kind.isImage }) {
+                        if marksStore.removeLocalMark(for: capture.id) != nil { removedMark = true }
+                        marksStore.removePortableTag(for: capture.id)
+                    }
                 }
                 if removedMark { saveTagChanges() }
                 if let failure = result.failure {

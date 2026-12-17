@@ -17,7 +17,7 @@ extension Workspace {
 
     func refreshSurvey(in tab: ReviewTab) {
         guard tab.mode == .survey else { return }
-        tab.refreshSurvey(marks: marksStore.localSnapshot, ratings: ratings, labels: portableLabels,
+        tab.refreshSurvey(marks: marksStore.displaySnapshot, ratings: ratings, labels: portableLabels,
                           knownLabelIDs: knownLabelIDs)
         if tab.survey.frames.isEmpty, previewSession?.magnification != .fit { previewSession?.fit() }
     }
@@ -54,6 +54,7 @@ extension Workspace {
             lastPresentedPreviewTarget = nil
             tab.mode = .survey
             refreshSurvey(in: tab)
+            loadAllReviewMarks(tab)
         }
         let primary = contactSheetWindow?.screen ?? NSScreen.main
         let other = onSecondDisplay ? PreviewWindowFramePlacement.surveyFrame(
@@ -103,15 +104,24 @@ extension Workspace {
     }
 
     var canUntagAll: Bool {
-        guard let tab = activeTab, tab.canReviewPhotos, !tab.isLoading, tagSaveIssue == nil else { return false }
+        guard let tab = activeTab, tab.canReviewPhotos, tab.canWrite, !tab.isLoading else { return false }
         return marksStore.hasTags(in: tab.captures)
     }
 
     func untagAll() {
         guard let tab = activeTab, canUntagAll else { return }
-        let marks = marksStore.localSnapshot
-        let tags = tab.captures.filter { marks[$0.id]?.picked == true }
-        setPicked(false, for: tags, in: tab, surfaceMode: activeReviewMode, clearingFolder: true)
+        let lease = tab.lease
+        let mode = activeReviewMode
+        let request = UUID()
+        loadAllReviewMarks(tab)
+        let task = Task {
+            defer { metadataSaves.tagLookups[request] = nil }
+            await tab.allRatingsTask?.value
+            guard activeTab === tab, tab.lease === lease else { return }
+            let tagged = tab.captures.filter { marksStore.entry(for: $0.id).isTagged }
+            setPicked(false, for: tagged, in: tab, surfaceMode: mode, clearingFolder: true)
+        }
+        metadataSaves.tagLookups[request] = (Set(tab.captures.map(\.id)), task)
     }
 
     func removeSurveyPhoto(_ capture: PhotoCapture) {

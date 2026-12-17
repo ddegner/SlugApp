@@ -41,7 +41,8 @@ public extension ExportMetadataField {
     /// Read only data used by the approved fields or by a name template.
     static func photoValues(_ fields: Set<Self>, for capture: PhotoCapture, accepted: Set<ExportFileKind>,
                             date: Date, timeZone: TimeZone, reader: XMPStore,
-                            fileTypes: Set<ExportFileType>? = nil) async throws -> [String: [String]] {
+                            fileTypes: Set<ExportFileType>? = nil,
+                            readOrder: MetadataReadOrder = .default) async throws -> [String: [String]] {
         var values: [String: [String]] = [:]
         func put(_ field: Self, _ value: String?) {
             if fields.contains(field), let value, !value.isEmpty { values[field.rawValue] = [value] }
@@ -66,7 +67,7 @@ public extension ExportMetadataField {
         }
         if !fields.isDisjoint(with: [.creator, .caption, .headline, .keywords, .credit, .copyright,
                                      .rating, .label, .jobid, .event]) {
-            let review = try await reader.readReviewMetadata(for: capture)
+            let review = try await reader.readReviewMetadata(for: capture, readOrder: readOrder)
             if let error = review.sidecarWriteError { throw error }
             let xmp = review.values
             if case let .text(job) = xmp.iptc[.jobIdentifier] { put(.jobid, job) }

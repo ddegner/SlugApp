@@ -39,8 +39,8 @@ public enum PhotoPrintLayout {
         public var border = 5 * pointsPerMillimeter
         public var gap = 5 * pointsPerMillimeter
         public var cutApart = false
-        public var columns = 2
-        public var rows = 2
+        public var columns = 3
+        public var rows = 4
         public var showsFilenames = true
 
         public init(for type: PageType) {

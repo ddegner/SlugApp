@@ -7,6 +7,115 @@ import UniformTypeIdentifiers
 @testable import FrameReviewMetadata
 
 struct CaptureMetadataWritingTests {
+    @Test func photoMechanicJPEGPickUsesTheSameReadOrderAsOtherFields() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let jpeg = folder.appending(path: "Take.jpg")
+        try makeJPEG().write(to: jpeg)
+        let store = XMPStore()
+        let original = try #require(PhotoFile(url: jpeg, kind: .raster))
+        let before = try await store.readJPEG(original)
+        let tagged = XMPPatch(iptc: [.photoMechanicTag: .set(.text("True"))])
+        let untagged = XMPPatch(iptc: [.photoMechanicTag: .set(.text("False"))])
+        let embedded = try await store.embedJPEG(tagged, in: original, expected: before.version)
+        let xmp = folder.appending(path: "Take.xmp")
+        _ = try await store.apply(untagged, to: xmp, expected: .missing)
+        var capture: PhotoCapture?
+        for try await scan in PhotoLibrary.scan(folder) where scan.isComplete { capture = scan.captures.first }
+        let reviewed = try #require(capture)
+        #expect(try await store.readReviewMetadata(for: reviewed).tagged == false)
+        #expect(try await store.readReviewMarks(for: [reviewed]).first??.tagged == false)
+        #expect(try await store.readReviewMetadata(for: reviewed, readOrder: .jpegSidecarRAW).tagged == true)
+
+        let oldSidecar = try await store.read(xmp)
+        let newSidecar = try await store.apply(tagged, to: xmp, expected: oldSidecar.version)
+        let sidecar = try #require(PhotoFile(url: xmp, kind: .xmp))
+        let updated = try await store.embedJPEG(untagged, in: embedded.image, expected: embedded.snapshot.version)
+        let changed = reviewed.replacingFile(embedded.image, with: updated.image)
+            .publishingSidecar(sidecar, replacing: reviewed.files.first { $0.kind == .xmp })
+        #expect(newSidecar.metadata.iptc[.photoMechanicTag] == .text("True"))
+        #expect(try await store.readReviewMetadata(for: changed).tagged == true)
+        #expect(try await store.readReviewMarks(for: [changed]).first??.tagged == true)
+    }
+
+    @Test func photoMechanicSharedTagAndExplicitClearTakePriorityOnAPair() async throws {
+        try await withPair { capture in
+            let store = XMPStore()
+            let jpeg = try #require(capture.raster)
+            let snapshot = try await store.readJPEG(jpeg)
+            let tagged = XMPPatch(iptc: [.photoMechanicTag: .set(.text("True"))])
+            let embedded = try await store.embedJPEG(tagged, in: jpeg, expected: snapshot.version)
+            let pair = capture.replacingFile(jpeg, with: embedded.image)
+            #expect(try await store.readReviewMetadata(for: pair).tagged == true)
+            let original = try await store.read(pair.sidecar)
+            let untag = XMPPatch(iptc: [.photoMechanicTag: .set(.text("False"))])
+            _ = try await store.apply(untag, to: pair.sidecar, expected: original.version)
+            let sidecar = try #require(PhotoFile(url: pair.sidecar, kind: .xmp))
+            let updated = pair.publishingSidecar(sidecar, replacing: pair.files.first { $0.kind == .xmp })
+            #expect(try await store.readReviewMetadata(for: updated).tagged == false)
+            #expect(try await store.readReviewMarks(for: [updated], readOrder: .jpegSidecarRAW).first??.tagged == true)
+        }
+    }
+
+    @Test(arguments: MetadataReadOrder.allCases)
+    func priorityAgreesAcrossReviewSelectionAndClipboard(_ order: MetadataReadOrder) async throws {
+        try await withPair(distinctMarks: true) { capture in
+            let store = XMPStore()
+            let source = try #require(order.sources.first)
+            let expected: (caption: String, rating: Int, label: String) = switch source {
+            case .sidecar: ("Canonical", 1, "Blue")
+            case .raw: ("RAW", 3, "Red")
+            case .jpeg: ("JPEG", 5, "Green")
+            }
+            let review = try await store.readReviewMetadata(for: capture, readOrder: order)
+            let selection = try await store.readSelectionEditorialMetadata(for: capture, readOrder: order)
+            let clipboard = try await store.readEditorialMetadataSnapshot(for: capture, readOrder: order)
+            let marks = try await store.readReviewMarks(for: [capture], readOrder: order)
+            let nextEmbedded = try #require(order.sources.first { $0 != .sidecar })
+            let inheritedHeadline = nextEmbedded == .raw ? "RAW headline" : "JPEG headline"
+            #expect(review.values.caption == expected.caption)
+            #expect(review.values.headline == inheritedHeadline)
+            #expect(selection.values.caption == expected.caption)
+            #expect(selection.values.headline == inheritedHeadline)
+            #expect(clipboard.values.caption == expected.caption)
+            #expect(clipboard.values.headline == inheritedHeadline)
+            #expect(review.values.rating == expected.rating && review.portableLabel == expected.label)
+            #expect(marks[0]?.rating == expected.rating && marks[0]?.label == expected.label)
+        }
+    }
+
+    @Test func jpegOnlyEditsAPairWhenJPEGHasPriority() async throws {
+        try await withPair { capture in
+            let store = XMPStore()
+            let jpeg = try #require(capture.raster)
+            let originalRAW = try Data(contentsOf: capture.primary.url)
+            let originalSidecar = try Data(contentsOf: capture.sidecar)
+            let patch = XMPPatch(label: .clear, caption: .set("Desk caption"), keywords: .clear)
+            await #expect(throws: XMPStoreError.sidecarOverridesEmbeddedMetadata) {
+                try await store.planCaptureWrite(patch, to: capture, policy: .jpeg, readOrder: .sidecarRAWJPEG)
+            }
+            await #expect(throws: XMPStoreError.metadataSourceOverridesSave("JPEG")) {
+                try await store.planCaptureWrite(patch, to: capture, policy: .sidecar, readOrder: .jpegSidecarRAW)
+            }
+            let plan = try await store.planCaptureWrite(patch, to: capture, policy: .jpeg, readOrder: .jpegSidecarRAW)
+            guard case .embedImages(let projections) = plan.mode else {
+                Issue.record("Expected an image-only edit")
+                return
+            }
+            let projection = try #require(projections.first)
+            #expect(projections.map(\.image) == [jpeg])
+            let updated = try await store.applyCaptureProjection(projection, capture: capture)
+            let current = capture.replacingFile(jpeg, with: updated)
+            let saved = try await store.readVerifiedImageOnlySave(plan, capture: current, original: capture)
+            #expect(saved.snapshot.metadata.caption == "Desk caption")
+            #expect(saved.snapshot.metadata.keywords.isEmpty && saved.snapshot.hasExplicitLabel)
+            #expect(try await store.readReviewMetadata(for: current, readOrder: .jpegSidecarRAW).portableLabel == "")
+            #expect(try Data(contentsOf: current.primary.url) == originalRAW)
+            #expect(try Data(contentsOf: current.sidecar) == originalSidecar)
+        }
+    }
+
     @Test(arguments: MetadataWritePolicy.allCases.filter(\.writesSidecar))
     func projectsOnlyTheResolvedEdit(_ policy: FrameReviewMetadata.MetadataWritePolicy) async throws {
         try await withPair { capture in
@@ -212,17 +321,22 @@ struct CaptureMetadataWritingTests {
         }
     }
 
-    private func withPair(_ check: (PhotoCapture) async throws -> Void) async throws {
+    private func withPair(distinctMarks: Bool = false, _ check: (PhotoCapture) async throws -> Void) async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let raw = directory.appending(path: "Pair.dng")
         let jpeg = directory.appending(path: "Pair.jpg")
         let sidecar = directory.appending(path: "Pair.xmp")
-        try DNGFixture(order: .little).file(packet: packet(caption: "RAW", keyword: "raw", credit: "RAW credit")).write(to: raw)
-        let jpegPacket = packet(caption: "JPEG", keyword: "jpeg", credit: "JPEG credit")
+        let rawPacket = packet(caption: "RAW", keyword: "raw", credit: "RAW credit",
+                               rating: distinctMarks ? 3 : 5, label: distinctMarks ? "Red" : "Green",
+                               headline: distinctMarks ? "RAW headline" : nil)
+        try DNGFixture(order: .little).file(packet: rawPacket).write(to: raw)
+        let jpegPacket = packet(caption: "JPEG", keyword: "jpeg", credit: "JPEG credit",
+                                headline: distinctMarks ? "JPEG headline" : nil)
         try JPEGTestFixture.inserting([JPEGTestFixture.xmpSegment(jpegPacket)], in: makeJPEG()).write(to: jpeg)
-        try packet(caption: "Canonical", keyword: "canonical", credit: "Sidecar credit").write(to: sidecar)
+        try packet(caption: "Canonical", keyword: "canonical", credit: "Sidecar credit",
+                   rating: distinctMarks ? 1 : 5, label: distinctMarks ? "Blue" : "Green").write(to: sidecar)
         for try await scan in PhotoLibrary.scan(directory) where scan.isComplete {
             let capture = try #require(scan.captures.first)
             #expect(capture.isPair)
@@ -232,14 +346,16 @@ struct CaptureMetadataWritingTests {
         Issue.record("No complete capture scan")
     }
 
-    private func packet(caption: String, keyword: String, credit: String) -> Data {
+    private func packet(caption: String, keyword: String, credit: String, rating: Int = 5, label: String = "Green",
+                        headline: String? = nil) -> Data {
         Data("""
             <x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
               <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/"
                   xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/">
                 <dc:description><rdf:Alt><rdf:li xml:lang="x-default">\(caption)</rdf:li><rdf:li xml:lang="fr">Target translation</rdf:li></rdf:Alt></dc:description>
                 <dc:subject><rdf:Bag><rdf:li>\(keyword)</rdf:li></rdf:Bag></dc:subject>
-                <photoshop:Credit>\(credit)</photoshop:Credit><xmp:Label>Green</xmp:Label><xmp:Rating>5</xmp:Rating>
+                \(headline.map { "<photoshop:Headline>\($0)</photoshop:Headline>" } ?? "")
+                <photoshop:Credit>\(credit)</photoshop:Credit><xmp:Label>\(label)</xmp:Label><xmp:Rating>\(rating)</xmp:Rating>
               </rdf:Description>
             </rdf:RDF></x:xmpmeta>
             """.utf8)

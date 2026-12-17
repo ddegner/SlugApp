@@ -69,13 +69,16 @@ struct ReviewFilterCommandClickArea: NSViewRepresentable {
 
         private func route(_ event: NSEvent) -> NSEvent? {
             let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+            // Command-click leaves the other review window key. Capture it here
+            // before AppKit starts moving the toolbar item.
+            let canTrack = modifiers == .command || window?.isKeyWindow == true
             if event.type == .leftMouseDown || event.type == .rightMouseDown {
                 press = nil
                 if let menu = menu(for: event) {
                     NSMenu.popUpContextMenu(menu, with: event, for: self)
                     return nil
                 }
-                guard event.type == .leftMouseDown, window?.isKeyWindow == true,
+                guard event.type == .leftMouseDown, canTrack,
                       let (_, tab, index) = target(for: event) else { return event }
                 if modifiers.isEmpty {
                     press = .sweep(last: index, include: !tab.isFilterEnabled(commands[index]))
@@ -90,7 +93,7 @@ struct ReviewFilterCommandClickArea: NSViewRepresentable {
             guard let press else { return event }
             let released = event.type == .leftMouseUp
             if released { self.press = nil }
-            guard window?.isKeyWindow == true, event.window === window else {
+            guard canTrack, event.window === window else {
                 self.press = nil
                 return event
             }
@@ -132,7 +135,8 @@ struct ReviewFilterCommandClickArea: NSViewRepresentable {
                   window.toolbar?.isVisible == true, window.toolbar?.customizationPaletteIsRunning != true,
                   enabled, !isHiddenOrHasHiddenAncestor,
                   let workspace, let tab = workspace.activeTab, tab.id == tabID, tab.canReviewPhotos,
-                  !workspace.isQuitting, workspace.permitsReviewInteraction(in: window) else { return nil }
+                  !workspace.isQuitting, !workspace.transferReconnectIsKey,
+                  workspace.permitsReviewInteraction(in: window) else { return nil }
             var point = convert(event.locationInWindow, from: nil)
             if event.type == .leftMouseDragged, case .sweep = press {
                 // A fast horizontal drag may already be past the final swatch.

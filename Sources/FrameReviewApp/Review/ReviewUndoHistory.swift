@@ -7,12 +7,6 @@ extension ReviewHistoryDirection {
     var completed: String { self == .undo ? "Undid" : "Redid" }
 }
 
-struct ReviewTagChange {
-    var capture: PhotoCapture
-    let before: Bool
-    let after: Bool
-}
-
 struct ReviewLocalLabelChange {
     let id: String
     let before: LocalLabel
@@ -53,7 +47,6 @@ struct ReviewArrangementChange {
 
 enum ReviewHistoryEffect {
     case metadata(files: [MetadataFileChange], labels: [ReviewLocalLabelChange])
-    case tags([ReviewTagChange])
     case arrangement(ReviewArrangementChange)
     case surveyRows(SurveyRowChange)
     case files(ReviewFileHistory)
@@ -62,7 +55,6 @@ enum ReviewHistoryEffect {
     @MainActor var overhead: Int {
         switch self {
         case .metadata(_, let labels): labels.count * 256
-        case .tags(let changes): changes.reduce(0) { $0 + 256 + $1.capture.primary.url.path.utf8.count }
         case .arrangement(let change):
             (change.before?.historyByteCount ?? 0) + change.after.historyByteCount + (change.surveyRows?.overhead ?? 0)
         case .surveyRows(let change): change.overhead
@@ -306,13 +298,6 @@ final class ReviewUndoHistory {
         }
         if case .files(let files) = action.effect {
             files.rebind(expected, to: actual)
-        } else if case .tags(var tags) = action.effect {
-            var changed = false
-            for index in tags.indices where tags[index].capture.files.contains(expected) {
-                tags[index].capture = tags[index].capture.replacingFile(expected, with: actual)
-                changed = true
-            }
-            if changed { action.effect = .tags(tags) }
         }
     }
 

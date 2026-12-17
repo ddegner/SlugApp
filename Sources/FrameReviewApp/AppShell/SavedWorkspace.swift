@@ -12,7 +12,7 @@ struct SavedWorkspace: Codable {
     var renamePattern: String?
     var renameNumber: String?
     var renameTemplates: [RenameTemplate]?
-    var template: CaptionTemplate = CaptionTemplate()
+    var template: CaptionTemplate = IngestMetadataPresets.freelance.template
     var captionTemplates: [CaptionTemplatePreset]?
     var copyPhotoOptions: CopyPhotoOptions?
     var copyPhotoPresets: [CopyPhotoPreset]?

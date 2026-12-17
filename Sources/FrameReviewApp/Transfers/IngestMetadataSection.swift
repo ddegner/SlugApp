@@ -15,7 +15,6 @@ struct IngestMetadataSection: View {
     @Environment(\.undoManager) private var undoManager
     @MetadataTemplateLayoutPreference private var defaultLayout
     @State private var editingFields = false
-    @State private var editingDefaults = false
     @State private var deletingTemplate = false
     @State private var deletionID: UUID?
     @State private var namingTemplate = false
@@ -60,12 +59,9 @@ struct IngestMetadataSection: View {
             ) { field in
                 assignmentField(field, rules: rules, availability: availability)
             }
-            creatorSection(creator)
-        }
-        .sheet(isPresented: $editingDefaults) {
-            CreatorDefaultsSettings(workspace: workspace, presentedAsSheet: true)
-                .frame(width: 660, height: 515)
-                .modifier(ReviewWindowSurface())
+            CreatorDefaultsSection(workspace: workspace, fields: creator, sample: draft.ingestSample) { field in
+                workspace.addIngestAssignmentField(field, in: draft)
+            }
         }
         .sheet(isPresented: $deletingTemplate) { deleteTemplateSheet }
         .alert("Save as Template", isPresented: $namingTemplate) {
@@ -215,38 +211,6 @@ struct IngestMetadataSection: View {
         var options = draft.ingestOptions
         options.metadataLayout = .init(assignment: fields, savedDefaults: options.metadataLayout.fields(in: .savedDefaults))
         workspace.setIngestOptions(options, in: draft)
-    }
-
-    @ViewBuilder
-    private func creatorSection(_ fields: [MetadataTemplateField]) -> some View {
-        if fields.isEmpty {
-            Button("Edit Creator Defaults…") { editingDefaults = true }
-                .buttonStyle(.borderless)
-        } else {
-            DisclosureGroup {
-                MetadataFieldsGrid(fields) { field in
-                    MetadataAssignmentField(field: field, template: workspace.ingestCreatorDefaults,
-                                            sample: draft.ingestSample?.value(for: field)) {
-                        MetadataTemplateFieldRow(template: .constant(workspace.ingestCreatorDefaults), field: field,
-                                                 checkboxTint: checkboxTint, showsKeywordAppend: false, showsCaptureTimeHelp: false)
-                            .disabled(true)
-                    }
-                    .contextMenu {
-                        Button("Set for Assignment") { workspace.addIngestAssignmentField(field, in: draft) }
-                    }
-                }
-            } label: {
-                HStack(spacing: 8) {
-                    ReviewSubsectionHeading("Creator Defaults")
-                    Spacer()
-                    Button("Edit Creator Defaults…", systemImage: "pencil") { editingDefaults = true }
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(.borderless)
-                        .help("Edit Creator Defaults…")
-                }
-            }
-            .disclosureGroupStyle(InspectorDisclosureStyle(labelInset: 8))
-        }
     }
 
     @ViewBuilder

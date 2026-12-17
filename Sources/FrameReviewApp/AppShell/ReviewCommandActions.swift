@@ -410,7 +410,7 @@ extension Workspace {
         case .removeFromSurvey:
             guard let tab, tab.mode == .survey, let capture, tab.selection.contains(capture.id),
                   tab.survey.position[capture.id] != nil else { return .unavailable }
-            return markAction(canReview && tagSaveIssue == nil, in: surfaceMode, for: capture) {
+            return markAction(canReview && canWriteMetadata(for: capture, in: tab), in: surfaceMode, for: capture) {
                 self.removeSurveyPhoto(capture)
             }
         case .singlePhoto:

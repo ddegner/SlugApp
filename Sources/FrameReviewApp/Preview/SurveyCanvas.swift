@@ -159,6 +159,74 @@ private struct SurveyTile: View {
     }
 }
 
+/// Show marks briefly on the affected photo, including when inspecting a single frame.
+struct SurveyMarkFeedback: View {
+    let workspace: Workspace
+    let captureID: String
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var displayed: Marks?
+
+    private struct Marks: Equatable {
+        var rating: Int
+        var label: LocalLabel
+        var tagged: Bool
+
+        var isEmpty: Bool { rating == 0 && label == .none && !tagged }
+    }
+
+    private var marks: Marks {
+        let entry = workspace.marksStore.entry(for: captureID)
+        var value = Marks(rating: entry.rating ?? 0,
+                          label: .effectiveClass(portable: entry.portableLabel, local: entry.localMark?.label ?? .none),
+                          tagged: entry.isTagged)
+        if let pending = workspace.metadataSaves.pendingMarks[captureID] {
+            for request in [pending.current] + pending.queued {
+                switch request.value {
+                case .rating(let rating): value.rating = rating
+                case .label(let label): value.label = label
+                case .tag(let tagged): value.tagged = tagged
+                }
+            }
+        }
+        return value
+    }
+
+    var body: some View {
+        ZStack {
+            if let displayed {
+                HStack(spacing: 5) {
+                    if displayed.tagged { Image(systemName: "tag.fill") }
+                    if let swatch = displayed.label.swatchColor {
+                        Circle().fill(Color(nsColor: swatch)).stroke(.white, lineWidth: 1).frame(width: 10, height: 10)
+                    }
+                    if displayed.rating > 0 {
+                        Text(String(repeating: "★", count: min(5, displayed.rating)))
+                    } else if displayed.isEmpty {
+                        Image(systemName: "star")
+                    }
+                }
+                .font(.callout.weight(.medium))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .padding(.horizontal, 9).padding(.vertical, 5)
+                .background(.black.opacity(0.75), in: Capsule())
+                .padding(8)
+                .transition(.opacity)
+            }
+        }
+        .allowsHitTesting(false)
+        .onChange(of: marks, initial: true) { old, new in
+            if !new.isEmpty || !old.isEmpty { displayed = new }
+        }
+        .task(id: displayed) {
+            guard let displayed else { return }
+            do { try await Task.sleep(for: .seconds(2.5)) } catch { return }
+            guard self.displayed == displayed else { return }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.35)) { self.displayed = nil }
+        }
+    }
+}
+
 private struct SurveyPhoto: View {
     let workspace: Workspace
     let tab: ReviewTab
@@ -209,6 +277,9 @@ private struct SurveyPhoto: View {
             } else if active && !isLifted {
                 Rectangle().strokeBorder(.white.opacity(isKey ? 0.45 : 0.25), lineWidth: 1).padding(-3)
             }
+        }
+        .overlay(alignment: .bottomLeading) {
+            if !isLifted { SurveyMarkFeedback(workspace: workspace, captureID: capture.id) }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(capture.filename)

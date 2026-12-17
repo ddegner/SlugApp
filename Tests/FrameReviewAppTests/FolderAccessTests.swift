@@ -4,6 +4,29 @@ import Testing
 
 @MainActor
 struct FolderAccessTests {
+    @Test func newWorkspaceStartsWithRemovableUnopenedFavorites() throws {
+        let suite = "FrameReview.StarterFavorites.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let workspace = testWorkspace(defaults: defaults)
+        #expect(workspace.favorites.map(\.name) == ["Desktop", "Documents"])
+        #expect(workspace.favorites.allSatisfy { $0.bookmark == nil })
+        #expect(workspace.recents.isEmpty)
+        #expect(defaults.object(forKey: "authorizedFolders") == nil)
+        for favorite in workspace.favorites { workspace.access.setFavorite(false, at: favorite.url) }
+        #expect(testWorkspace(defaults: defaults).favorites.isEmpty)
+    }
+
+    @Test func existingFolderListsDoNotReceiveStarterFavorites() throws {
+        for key in ["reviewFolders", "favoriteFolders", "authorizedFolders", "browseFolders"] {
+            let suite = "FrameReview.ExistingFavorites.\(UUID())"
+            let defaults = try #require(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            defaults.set(try JSONEncoder().encode([FolderReference]()), forKey: key)
+            #expect(testWorkspace(defaults: defaults).favorites.isEmpty)
+        }
+    }
+
     @Test func legacyBrowseLocationsMigrateOnceWithoutLosingBookmarksOrTruncatingFavorites() throws {
         let suite = "FrameReview.FolderMigration.\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: suite))

@@ -1363,7 +1363,8 @@ final class XMPStoreTests: XCTestCase {
             let paired = try await store.readReviewMarks(for: [capture])
             let focusedPair = try await store.readReviewMetadata(for: capture)
             XCTAssertEqual(paired[0]?.label, "Green")
-            XCTAssertNil(paired[0]?.rating)
+            XCTAssertEqual(paired[0]?.rating, 3)
+            XCTAssertEqual(focusedPair.values.rating, 3)
             XCTAssertEqual(focusedPair.portableLabel, "Green")
             XCTAssertNil(focusedPair.values.label)
 

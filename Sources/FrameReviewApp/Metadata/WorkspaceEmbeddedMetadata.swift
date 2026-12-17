@@ -812,7 +812,7 @@ extension Workspace {
         guard let editorial = record.editorialDraft else { return }
         let id = capture.id
         if let draft = draftStore.session(for: id).draft, draft.isDirty, draft.source == editorial.source || draft.source == capture.primary {
-            let review = try await metadata.readReviewMetadata(for: capture)
+            let review = try await metadata.readReviewMetadata(for: capture, readOrder: preferences.metadataReadOrder)
             guard review.snapshot.version == record.previousSidecarVersion, review.sidecarWriteError == nil else {
                 throw XMPStoreError.conflict
             }
@@ -890,7 +890,8 @@ extension Workspace {
                     if record.imageOnly == true {
                         try await finishImageOnlyDraftReceipt(record, for: outcome.capture)
                         marksStore.removeError(for: id)
-                        refreshMetadataAfterImageOnlyRecovery(outcome.capture, review: try await metadata.readReviewMetadata(for: outcome.capture))
+                        let review = try await metadata.readReviewMetadata(for: outcome.capture, readOrder: preferences.metadataReadOrder)
+                        refreshMetadataAfterImageOnlyRecovery(outcome.capture, review: review)
                     }
                     let message = outcome.usedSidecarFallback
                         ? "The XMP sidecar is saved. This JPEG layout cannot be embedded safely."

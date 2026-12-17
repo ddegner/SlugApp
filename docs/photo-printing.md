@@ -33,7 +33,7 @@ Refresh the queue list when the window opens. A listed queue may be offline. If 
 | **Contact Sheet** | Grid, margins and spacing. More photos add pages in reading order. | Columns × rows, including 1 × 2 and 2 × 1, Fit to Cell or an exact print box, gap, and filenames. |
 | **Strip** | Roll width, edge border and gap. Each frame keeps its aspect ratio. | Row or column, photo orientation, border, gap, **Cut apart**. A sheet printer can fit a strip as a row or column on each sheet. |
 
-Start in Prints on first use. When Strip has no previous setup, prefer a configured roll queue from the Mac's printer list. A bordered roll starts at 5 mm for each edge and gap. Prints uses a 5 mm margin. Contact Sheet starts with 2 × 2, 10 mm margins, 5 mm gaps, and filenames. Measurement fields accept decimals and fractional inches, with up and down controls that step by 1 mm or 1/16 inch.
+Start in Prints on first use. When Strip has no previous setup, prefer a configured roll queue from the Mac's printer list. A bordered roll starts at 5 mm for each edge and gap. Prints uses a 5 mm margin. Contact Sheet starts with 3 × 4, 10 mm margins, 5 mm gaps, and filenames. Measurement fields accept decimals and fractional inches, with up and down controls that step by 1 mm or 1/16 inch.
 
 **Fit** shows the entire image. Uneven white space is correct when the aspect ratios differ. **Fill** shows a movable crop and the number of affected photos. For example, a 3:2 image on 6 × 4 inch paper with a ¼ inch minimum border fits at 5¼ × 3½ inches. Equal ¼ inch borders need a small crop. Borderless is a separate paper capability and some drivers enlarge the image. Show this before printing.
 
