@@ -146,7 +146,7 @@ func waitUntil(_ description: String, timeout: Duration = .seconds(12), _ predic
         try await waitUntil("first photo selection") {
             (ax(photo, kAXValueAttribute) as? String)?.hasPrefix("Selected") == true
         }
-        key(pid, 15, flags: .maskCommand)
+        key(pid, 15)
         try await waitUntil("Preview opens on first photo") {
             (ax(app, kAXWindowsAttribute) as? [AXUIElement] ?? []).contains {
                 (ax($0, kAXTitleAttribute) as? String) == "Frame_000001"

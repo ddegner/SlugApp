@@ -77,7 +77,7 @@ The module identities remain `FrameReviewApp` and `FrameReviewCore`. Source grou
 
 Escape first belongs to composition, completion, or an active dialog. An unclaimed Escape from metadata commits the current editor binding and returns focus to the photo, keeping Details open. It does not discard drafts or force a batch save. Escape remains contextual and is not added to saved shortcut files.
 
-Tab and Shift-Tab follow the fields currently displayed, then wrap. Hiding a pane transfers focus only when that pane owns the responder. Ownership is checked before conditional content disappears. Folder arrows and letter navigation stay with the native outline.
+Each review window starts in Folders when visible. Tab moves from the outline to photo navigation and through the editable Details fields in display order, then wraps. Shift-Tab reverses that order. Hiding a pane transfers focus only when that pane owns the responder. Ownership is checked before conditional content disappears. Arrow keys and type-ahead move the folder highlight. Return and mouse clicks open the chosen folder through the shared browser.
 
 Filmstrip selection and loading start on release. For a click on a different photo, only scrolling to the center waits for the system double-click interval. This keeps the filename under the pointer for inline renaming. Keyboard navigation to a different photo cancels the pending scroll. A press cannot replay after a newer navigation, capture replacement, lease change, modal, or window deactivation. The native original-file drag adapter retains its five-point threshold and freezes the original batch membership.
 

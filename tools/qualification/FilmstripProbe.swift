@@ -71,7 +71,7 @@ func click(_ e: AXUIElement, vertical: Double = 0.4, count: Int64 = 1) {
   guard let tile=elements(ui).first(where:{(ax($0,kAXDescriptionAttribute)as?String)?.hasPrefix("Frame_000001.jpg")==true})else{fatalError("Missing first tile")}
   click(tile)
   try await wait("first photo selection"){(ax(tile,kAXValueAttribute)as?String)?.hasPrefix("Selected")==true}
-  key(pid,15,flags:.maskCommand)
+  key(pid,15)
   try await wait("Preview"){title()=="Frame_000001"}
   if compare{key(pid,4);try await wait("Compare"){title()=="Frame_000002"}}
   var current=compare ? 2 : 1

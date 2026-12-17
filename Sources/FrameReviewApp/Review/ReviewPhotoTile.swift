@@ -46,7 +46,7 @@ final class PhotoTile: NSCollectionViewItem {
     private var pixelsView: NSView { surface.pixelsView }
     private let overlay = PhotoTileOverlay()
     private var lastPresentation: Presentation?
-    private var zoomHighlightDismissal: Task<Void, Never>?
+    var thumbnailMetadata: PhotoTileOverlay.Metadata? { overlay.metadata }
     private(set) var request: ReviewImageRequest?
     private var load: Task<Void, Never>?
     private weak var imageLease: FolderLease?
@@ -228,17 +228,6 @@ final class PhotoTile: NSCollectionViewItem {
         }
     }
 
-    func flashZoomHighlight() {
-        overlay.showsZoomHighlight = true
-        zoomHighlightDismissal?.cancel()
-        zoomHighlightDismissal = Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(420)) }
-            catch { return }
-            self?.overlay.showsZoomHighlight = false
-            self?.zoomHighlightDismissal = nil
-        }
-    }
-
     private func updatePresentation(
         for capture: PhotoCapture, mark: LocalMark, label: String, rating: Int?, selected: Bool, focused: Bool,
         outlinesImage: Bool
@@ -323,9 +312,6 @@ final class PhotoTile: NSCollectionViewItem {
         activeNameField?.cancelEditing()
         activeNameField = nil
         cancelVisible()
-        zoomHighlightDismissal?.cancel()
-        zoomHighlightDismissal = nil
-        overlay.showsZoomHighlight = false
         captureID = nil
         pendingIngestFilename = nil
         lastPresentation = nil

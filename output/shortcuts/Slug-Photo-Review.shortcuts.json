@@ -1,0 +1,893 @@
+{
+  "basePresetID" : "frame-review-default",
+  "commands" : [
+    {
+      "binding" : {
+        "key" : "o",
+        "modifiers" : [
+          "command"
+        ]
+      },
+      "command" : "openFolder"
+    },
+    {
+      "binding" : null,
+      "command" : "closeFolder"
+    },
+    {
+      "binding" : {
+        "key" : "\/",
+        "modifiers" : [
+          "command"
+        ]
+      },
+      "command" : "recheckFolder"
+    },
+    {
+      "binding" : null,
+      "command" : "reconnectFolder"
+    },
+    {
+      "binding" : null,
+      "command" : "includeSubfolders"
+    },
+    {
+      "binding" : null,
+      "command" : "favoriteFolder"
+    },
+    {
+      "binding" : {
+        "key" : "[",
+        "modifiers" : [
+          "shift",
+          "command"
+        ]
+      },
+      "command" : "folderBack"
+    },
+    {
+      "binding" : {
+        "key" : "]",
+        "modifiers" : [
+          "shift",
+          "command"
+        ]
+      },
+      "command" : "folderForward"
+    },
+    {
+      "binding" : {
+        "key" : "g",
+        "modifiers" : [
+          "command"
+        ]
+      },
+      "command" : "ingest"
+    },
+    {
+      "binding" : {
+        "key" : "r",
+        "modifiers" : [
+          "command"
+        ]
+      },
+      "command" : "rename"
+    },
+    {
+      "binding" : {
+        "key" : "e",
+        "modifiers" : [
+          "shift",
+          "command"
+        ]
+      },
+      "command" : "copyPhotos"
+    },
+    {
+      "binding" : {
+        "key" : "e",
+        "modifiers" : [
+          "command"
+        ]
+      },
+      "command" : "exportPhotos"
+    },
+    {
+      "binding" : {
+        "key" : "p",
+        "modifiers" : [
+          "command"
+        ]
+      },
+      "command" : "printPhotos"
+    },
+    {
+      "binding" : null,
+      "command" : "openInEditor"
+    },
+    {
+      "binding" : {
+        "key" : "r",
+        "modifiers" : [
+          "shift",
+          "command"
+        ]
+      },
+      "command" : "revealInFinder"
+    },
+    {
+      "binding" : {
+        "key" : "delete",
+        "modifiers" : [
+          "command"
+        ]
+      },
+      "command" : "moveToTrash"
+    },
+    {
+      "binding" : {
+        "key" : "d",
+        "modifiers" : [
+          "command"
+        ]
+      },
+      "command" : "deselectPhotos"
+    },
+    {
+      "binding" : {
+        "key" : "f",
+        "modifiers" : [
+          "command"
+        ]
+      },
+      "command" : "findByFilename"
+    },
+    {
+      "binding" : {
+        "key" : "k",
+        "modifiers" : [
+          "command"
+        ]
+      },
+      "command" : "findCommands"
+    },
+    {
+      "binding" : {
+        "key" : "o",
+        "modifiers" : [
+
+        ]
+      },
+      "command" : "singlePhoto"
+    },
+    {
+      "binding" : {
+        "key" : "h",
+        "modifiers" : [
+
+        ]
+      },
+      "command" : "compareHorizontally"
+    },
+    {
+      "binding" : {
+        "key" : "v",
+        "modifiers" : [
+
+        ]
+      },
+      "command" : "compareVertically"
+    },
+    {
+      "binding" : {
+        "key" : "+",
+        "modifiers" : [
+          "command"
+        ]
+      },
+      "command" : "zoomIn"
+    },
+    {
+      "binding" : {
+        "key" : "-",
+        "modifiers" : [
+          "command"
+        ]
+      },
+      "command" : "zoomOut"
+    },
+    {
+      "binding" : {
+        "key" : "z",
+        "modifiers" : [
+
+        ]
+      },
+      "command" : "toggleFit"
+    },
+    {
+      "binding" : {
+        "key" : "z",
+        "modifiers" : [
+          "shift"
+        ]
+      },
+      "command" : "zoomToEye"
+    },
+    {
+      "binding" : null,
+      "command" : "fit"
+    },
+    {
+      "binding" : null,
+      "command" : "actualSize"
+    },
+    {
+      "binding" : {
+        "key" : "l",
+        "modifiers" : [
+
+        ]
+      },
+      "command" : "linkZoom"
+    },
+    {
+      "binding" : {
+        "key" : "p",
+        "modifiers" : [
+
+        ]
+      },
+      "command" : "pinReference"
+    },
+    {
+      "binding" : {
+        "key" : "f1",
+        "modifiers" : [
+
+        ]
+      },
+      "command" : "showAll"
+    },
+    {
+      "binding" : {
+        "key" : "f2",
+        "modifiers" : [
+
+        ]
+      },
+      "command" : "showSelected"
+    },
+    {
+      "binding" : {
+        "key" : "f3",
+        "modifiers" : [
+
+        ]
+      },
+      "command" : "showTagged"
+    },
+    {
+      "binding" : {
+        "key" : "f4",
+        "modifiers" : [
+
+        ]
+      },
+      "command" : "showUntagged"
+    },
+    {
+      "binding" : null,
+      "command" : "filterAllRatings"
+    },
+    {
+      "binding" : {
+        "key" : "0",
+        "modifiers" : [
+          "shift"
+        ]
+      },
+      "command" : "filterUnrated"
+    },
+    {
+      "binding" : {
+        "key" : "1",
+        "modifiers" : [
+          "shift"
+        ]
+      },
+      "command" : "filterRating1"
+    },
+    {
+      "binding" : {
+        "key" : "2",
+        "modifiers" : [
+          "shift"
+        ]
+      },
+      "command" : "filterRating2"
+    },
+    {
+      "binding" : {
+        "key" : "3",
+        "modifiers" : [
+          "shift"
+        ]
+      },
+      "command" : "filterRating3"
+    },
+    {
+      "binding" : {
+        "key" : "4",
+        "modifiers" : [
+          "shift"
+        ]
+      },
+      "command" : "filterRating4"
+    },
+    {
+      "binding" : {
+        "key" : "5",
+        "modifiers" : [
+          "shift"
+        ]
+      },
+      "command" : "filterRating5"
+    },
+    {
+      "binding" : null,
+      "command" : "filterAllColors"
+    },
+    {
+      "binding" : {
+        "key" : "0",
+        "modifiers" : [
+          "option",
+          "shift"
+        ]
+      },
+      "command" : "filterNoColor"
+    },
+    {
+      "binding" : {
+        "key" : "1",
+        "modifiers" : [
+          "option",
+          "shift"
+        ]
+      },
+      "command" : "filterRed"
+    },
+    {
+      "binding" : {
+        "key" : "2",
+        "modifiers" : [
+          "option",
+          "shift"
+        ]
+      },
+      "command" : "filterOrange"
+    },
+    {
+      "binding" : {
+        "key" : "3",
+        "modifiers" : [
+          "option",
+          "shift"
+        ]
+      },
+      "command" : "filterYellow"
+    },
+    {
+      "binding" : {
+        "key" : "4",
+        "modifiers" : [
+          "option",
+          "shift"
+        ]
+      },
+      "command" : "filterGreen"
+    },
+    {
+      "binding" : {
+        "key" : "5",
+        "modifiers" : [
+          "option",
+          "shift"
+        ]
+      },
+      "command" : "filterBlue"
+    },
+    {
+      "binding" : {
+        "key" : "6",
+        "modifiers" : [
+          "option",
+          "shift"
+        ]
+      },
+      "command" : "filterPink"
+    },
+    {
+      "binding" : {
+        "key" : "7",
+        "modifiers" : [
+          "option",
+          "shift"
+        ]
+      },
+      "command" : "filterPurple"
+    },
+    {
+      "binding" : {
+        "key" : "8",
+        "modifiers" : [
+          "option",
+          "shift"
+        ]
+      },
+      "command" : "filterTrash"
+    },
+    {
+      "binding" : {
+        "key" : "f",
+        "modifiers" : [
+          "shift"
+        ]
+      },
+      "command" : "clearFilters"
+    },
+    {
+      "binding" : null,
+      "command" : "sortFilename"
+    },
+    {
+      "binding" : null,
+      "command" : "sortCaptureTime"
+    },
+    {
+      "binding" : null,
+      "command" : "sortModifiedTime"
+    },
+    {
+      "binding" : null,
+      "command" : "sortColor"
+    },
+    {
+      "binding" : null,
+      "command" : "sortRating"
+    },
+    {
+      "binding" : null,
+      "command" : "sortArrangement"
+    },
+    {
+      "binding" : null,
+      "command" : "editCustomSorts"
+    },
+    {
+      "binding" : null,
+      "command" : "makeArrangement"
+    },
+    {
+      "binding" : null,
+      "command" : "reverseSort"
+    },
+    {
+      "binding" : {
+        "key" : "i",
+        "modifiers" : [
+          "shift",
+          "command"
+        ]
+      },
+      "command" : "toggleFolders"
+    },
+    {
+      "binding" : {
+        "key" : "i",
+        "modifiers" : [
+          "command"
+        ]
+      },
+      "command" : "toggleDetails"
+    },
+    {
+      "binding" : {
+        "key" : "l",
+        "modifiers" : [
+          "command"
+        ]
+      },
+      "command" : "toggleFilmstrip"
+    },
+    {
+      "binding" : null,
+      "command" : "filmstripBottom"
+    },
+    {
+      "binding" : null,
+      "command" : "filmstripLeft"
+    },
+    {
+      "binding" : {
+        "key" : "l",
+        "modifiers" : [
+          "shift",
+          "command"
+        ]
+      },
+      "command" : "togglePanels"
+    },
+    {
+      "binding" : null,
+      "command" : "resetLayout"
+    },
+    {
+      "binding" : {
+        "key" : "leftArrow",
+        "modifiers" : [
+
+        ]
+      },
+      "command" : "previousFrame"
+    },
+    {
+      "binding" : {
+        "key" : "rightArrow",
+        "modifiers" : [
+
+        ]
+      },
+      "command" : "nextFrame"
+    },
+    {
+      "binding" : {
+        "key" : "t",
+        "modifiers" : [
+
+        ]
+      },
+      "command" : "toggleTag"
+    },
+    {
+      "binding" : null,
+      "command" : "tag"
+    },
+    {
+      "binding" : null,
+      "command" : "untag"
+    },
+    {
+      "binding" : null,
+      "command" : "openCaptureOne"
+    },
+    {
+      "binding" : null,
+      "command" : "importPairedJPEG"
+    },
+    {
+      "binding" : null,
+      "command" : "systemPreview"
+    },
+    {
+      "binding" : {
+        "key" : "h",
+        "modifiers" : [
+          "shift"
+        ]
+      },
+      "command" : "lightTableRows"
+    },
+    {
+      "binding" : {
+        "key" : "v",
+        "modifiers" : [
+          "shift"
+        ]
+      },
+      "command" : "lightTableColumns"
+    },
+    {
+      "binding" : null,
+      "command" : "resetLightTable"
+    },
+    {
+      "binding" : {
+        "key" : "n",
+        "modifiers" : [
+
+        ]
+      },
+      "command" : "survey"
+    },
+    {
+      "binding" : {
+        "key" : "n",
+        "modifiers" : [
+          "shift"
+        ]
+      },
+      "command" : "surveyOnSecondDisplay"
+    },
+    {
+      "binding" : {
+        "key" : "\/",
+        "modifiers" : [
+
+        ]
+      },
+      "command" : "removeFromSurvey"
+    },
+    {
+      "binding" : {
+        "key" : "u",
+        "modifiers" : [
+          "shift",
+          "command"
+        ]
+      },
+      "command" : "untagAll"
+    },
+    {
+      "binding" : {
+        "key" : "0",
+        "modifiers" : [
+
+        ]
+      },
+      "command" : "rate0"
+    },
+    {
+      "binding" : {
+        "key" : "1",
+        "modifiers" : [
+
+        ]
+      },
+      "command" : "rate1"
+    },
+    {
+      "binding" : {
+        "key" : "2",
+        "modifiers" : [
+
+        ]
+      },
+      "command" : "rate2"
+    },
+    {
+      "binding" : {
+        "key" : "3",
+        "modifiers" : [
+
+        ]
+      },
+      "command" : "rate3"
+    },
+    {
+      "binding" : {
+        "key" : "4",
+        "modifiers" : [
+
+        ]
+      },
+      "command" : "rate4"
+    },
+    {
+      "binding" : {
+        "key" : "5",
+        "modifiers" : [
+
+        ]
+      },
+      "command" : "rate5"
+    },
+    {
+      "binding" : {
+        "key" : "0",
+        "modifiers" : [
+          "option"
+        ]
+      },
+      "command" : "colorNone"
+    },
+    {
+      "binding" : {
+        "key" : "1",
+        "modifiers" : [
+          "option"
+        ]
+      },
+      "command" : "colorRed"
+    },
+    {
+      "binding" : {
+        "key" : "2",
+        "modifiers" : [
+          "option"
+        ]
+      },
+      "command" : "colorOrange"
+    },
+    {
+      "binding" : {
+        "key" : "3",
+        "modifiers" : [
+          "option"
+        ]
+      },
+      "command" : "colorYellow"
+    },
+    {
+      "binding" : {
+        "key" : "4",
+        "modifiers" : [
+          "option"
+        ]
+      },
+      "command" : "colorGreen"
+    },
+    {
+      "binding" : {
+        "key" : "5",
+        "modifiers" : [
+          "option"
+        ]
+      },
+      "command" : "colorBlue"
+    },
+    {
+      "binding" : {
+        "key" : "6",
+        "modifiers" : [
+          "option"
+        ]
+      },
+      "command" : "colorPink"
+    },
+    {
+      "binding" : {
+        "key" : "7",
+        "modifiers" : [
+          "option"
+        ]
+      },
+      "command" : "colorPurple"
+    },
+    {
+      "binding" : {
+        "key" : "8",
+        "modifiers" : [
+          "option"
+        ]
+      },
+      "command" : "colorTrash"
+    },
+    {
+      "binding" : {
+        "key" : "i",
+        "modifiers" : [
+
+        ]
+      },
+      "command" : "focusCaption"
+    },
+    {
+      "binding" : {
+        "key" : "s",
+        "modifiers" : [
+          "command"
+        ]
+      },
+      "command" : "saveMetadata"
+    },
+    {
+      "binding" : {
+        "key" : "]",
+        "modifiers" : [
+          "command"
+        ]
+      },
+      "command" : "saveAndNext"
+    },
+    {
+      "binding" : {
+        "key" : "[",
+        "modifiers" : [
+          "command"
+        ]
+      },
+      "command" : "saveAndPrevious"
+    },
+    {
+      "binding" : {
+        "key" : "c",
+        "modifiers" : [
+          "shift",
+          "command"
+        ]
+      },
+      "command" : "copyMetadata"
+    },
+    {
+      "binding" : {
+        "key" : "v",
+        "modifiers" : [
+          "shift",
+          "command"
+        ]
+      },
+      "command" : "pasteMetadata"
+    },
+    {
+      "binding" : {
+        "key" : "i",
+        "modifiers" : [
+          "shift"
+        ]
+      },
+      "command" : "batchTemplate"
+    },
+    {
+      "binding" : null,
+      "command" : "embedJPEG"
+    },
+    {
+      "binding" : null,
+      "command" : "embedDNG"
+    },
+    {
+      "binding" : null,
+      "command" : "embedARW"
+    },
+    {
+      "binding" : null,
+      "command" : "embedCR3"
+    },
+    {
+      "binding" : null,
+      "command" : "embedNEF"
+    },
+    {
+      "binding" : {
+        "key" : "g",
+        "modifiers" : [
+
+        ]
+      },
+      "command" : "showContactSheet"
+    },
+    {
+      "binding" : {
+        "key" : "r",
+        "modifiers" : [
+
+        ]
+      },
+      "command" : "showPreview"
+    },
+    {
+      "binding" : {
+        "key" : "j",
+        "modifiers" : [
+          "command"
+        ]
+      },
+      "command" : "showLog"
+    },
+    {
+      "binding" : {
+        "key" : "k",
+        "modifiers" : [
+          "shift",
+          "command"
+        ]
+      },
+      "command" : "showShortcutHelp"
+    }
+  ],
+  "format" : "com.degner.framereview.shortcut-set",
+  "name" : "Slug: Photo Review Proposal",
+  "schemaVersion" : 1
+}

@@ -42,9 +42,27 @@ struct ReviewKeyRouterTests {
         }
     }
 
+    @Test func reviewViewKeysUseTheActiveSetOnPhotoSurfacesOnly() {
+        for surface in [ReviewKeySurface.grid, .canvas, .filmstrip] {
+            var keys = context(surface)
+            for (key, command) in [("r", ShortcutCommand.showPreview), ("g", .showContactSheet),
+                                   ("h", .compareHorizontally), ("v", .compareVertically)] {
+                let chord = ShortcutChord(key: key)
+                #expect(ReviewKeyRouter.route(.init(chord: chord), in: keys) == .intent(.command(command)))
+                #expect(ReviewKeyRouter.route(.init(chord: chord, repeating: true), in: keys) == .consumed)
+                var blocked = keys
+                blocked.blocked = true
+                #expect(ReviewKeyRouter.route(.init(chord: chord), in: blocked) == .ignored)
+            }
+            keys.bindings[.compareHorizontally] = .init(key: "b")
+            #expect(ReviewKeyRouter.route(.init(chord: .init(key: "h")), in: keys) == .ignored)
+            #expect(ReviewKeyRouter.route(.init(chord: .init(key: "b")), in: keys) == .intent(.command(.compareHorizontally)))
+        }
+    }
+
     @Test func folderAndTextOwnersKeepNavigationKeys() {
         for surface in [ReviewKeySurface.folders, .find, .toolbar, .metadata] {
-            for key in ["leftArrow", "rightArrow", "upArrow", "downArrow", "h", "1"] {
+            for key in ["leftArrow", "rightArrow", "upArrow", "downArrow", "r", "g", "h", "v", "1"] {
                 #expect(ReviewKeyRouter.route(ReviewKeyEvent(chord: .init(key: key)), in: context(surface)) == .ignored)
             }
         }

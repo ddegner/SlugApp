@@ -16,7 +16,10 @@ struct ShortcutLibraryTests {
             #expect(standard[.copyPhotos] == chord("y", .command))
             #expect(standard[.exportPhotos] == chord("e", .command))
             #expect(standard[.openInEditor] == nil)
-            #expect(standard[.showPreview] == chord("r", .command))
+            #expect(standard[.showPreview] == chord("r"))
+            #expect(standard[.showContactSheet] == chord("g"))
+            #expect(library.command(for: chord("r", .command), scope: .contactSheet) == nil)
+            #expect(library.command(for: chord("1", [.option, .command]), scope: .preview) == nil)
             #expect(presets.allSatisfy { $0.bindings[.findCommands] == chord("k", .command) })
             #expect(standard[.recheckFolder] == chord("/", .command))
             #expect(standard[.survey] == chord("n"))
@@ -51,8 +54,11 @@ struct ShortcutLibraryTests {
             #expect(photoMechanic[.tag] == chord("+", .command))
             #expect(photoMechanic[.zoomIn] == chord("+"))
             #expect(photoMechanic[.pinReference] == chord("g"))
+            #expect(photoMechanic[.showContactSheet] == chord("1", [.option, .command]))
+            #expect(photoMechanic[.showPreview] == chord("r", .command))
 
             let lightroom = presets[2].bindings
+            #expect(lightroom[.showContactSheet] == chord("g"))
             #expect(lightroom[.showPreview] == chord("e"))
             #expect(lightroom[.colorRed] == chord("6"))
             #expect(lightroom[.exportPhotos] == chord("e", [.command, .shift]))
@@ -63,6 +69,8 @@ struct ShortcutLibraryTests {
             #expect(lightroom[.zoomToEye] == nil)
 
             let captureOne = presets[3].bindings
+            #expect(captureOne[.showPreview] == chord("g"))
+            #expect(captureOne[.showContactSheet] == chord("1", [.option, .command]))
             #expect(captureOne[.actualSize] == chord("."))
             #expect(captureOne[.deselectPhotos] == chord("a", [.command, .shift]))
             #expect(captureOne[.exportPhotos] == chord("d", [.command, .shift]))
@@ -94,7 +102,7 @@ struct ShortcutLibraryTests {
     @Test func customizingTheActiveBuiltInCreatesAndActivatesOnePersistedCopy() throws {
         try withLibrary { library, url in
             let builtIn = library.activePreset
-            let conflict = chord("r", .command)
+            let conflict = chord("r")
             #expect(throws: ShortcutLibraryError.conflict(ShortcutConflict(chord: conflict, commands: [.showPreview]))) {
                 try library.changeActiveBinding(conflict, for: .showLog, in: builtIn.id)
             }
@@ -124,7 +132,7 @@ struct ShortcutLibraryTests {
         try withLibrary { library, url in
             let custom = try library.duplicatePreset(library.activePresetID, name: "Desk")
             try library.selectPreset(custom.id)
-            let shortcut = chord("r", .command)
+            let shortcut = chord("r")
             let currentPreview = chord("b", [.option, .command])
             try library.setBinding(currentPreview, for: .showPreview, in: custom.id)
             try library.setBinding(shortcut, for: .showLog, in: custom.id)
@@ -145,6 +153,29 @@ struct ShortcutLibraryTests {
             let reopened = ShortcutLibrary(fileURL: url)
             #expect(reopened.binding(for: .showPreview) == shortcut)
             #expect(reopened.binding(for: .recheckFolder) == nil)
+        }
+    }
+
+    @Test func existingSetsCanKeepSeparateGridAndPreviewUsesOfAComparisonKey() throws {
+        try withLibrary { library, url in
+            let data = try library.exportPreset("photoshop")
+            var document = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let entries = try #require(document["commands"] as? [[String: Any]])
+            document["commands"] = replacing(.editCustomSorts, in: entries, key: "h", modifiers: [])
+            let custom = try library.importPreset(JSONSerialization.data(withJSONObject: document))
+            try library.selectPreset(custom.id)
+            let reopened = ShortcutLibrary(fileURL: url)
+            #expect(reopened.loadError == nil)
+            #expect(reopened.binding(for: .showPreview) == chord("r", .command))
+            #expect(reopened.binding(for: .showContactSheet) == chord("1", [.option, .command]))
+            #expect(reopened.command(for: chord("h"), scope: .contactSheet) == .editCustomSorts)
+            #expect(reopened.command(for: chord("h"), scope: .preview) == .compareHorizontally)
+            #expect(reopened.command(for: chord("v"), scope: .contactSheet) == .compareVertically)
+            let grid = ReviewKeyContext(surface: .grid, bindings: reopened.activePreset.bindings)
+            #expect(ReviewKeyRouter.route(.init(chord: chord("h")), in: grid) == .intent(.command(.editCustomSorts)))
+            #expect(try reopened.bindingConflict(for: chord("v"), command: .editCustomSorts, in: custom.id)?.commands == [.compareVertically])
+            try reopened.setBinding(nil, for: .editCustomSorts, in: custom.id)
+            #expect(reopened.command(for: chord("h"), scope: .contactSheet) == .compareHorizontally)
         }
     }
 

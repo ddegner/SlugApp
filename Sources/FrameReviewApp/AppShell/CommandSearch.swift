@@ -69,7 +69,7 @@ enum CommandSearch {
                                  score(words, in: entry.menuTitle, exact: menuWeight))
             var rank = max(titleScore, chord.map { shortcut.score(for: $0) } ?? 0,
                            score(words, in: entry.path, exact: 60),
-                           score(words, in: normalizedWords(command.shortcutScopeTitle(for: chord)), exact: 34))
+                           score(words, in: normalizedWords(command.shortcutScopeTitle(in: bindings)), exact: 34))
             for phrase in entry.phrases {
                 rank = max(rank, score(words, in: phrase, exact: 96))
             }

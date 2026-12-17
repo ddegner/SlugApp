@@ -2,6 +2,10 @@
 
 Local signed builds and app tests used Apple silicon with macOS 27.2.1. App tests used generated or public camera fixtures and temporary destinations.
 
+## Default view shortcuts
+
+In the Release UI test app, **H** and **V** opened side-by-side and stacked comparisons directly from Contact Sheet. **G** brought Contact Sheet forward and **R** returned to the same comparison. **O** showed one photo and **Escape** closed Preview. Find and Caption accepted all four view letters as text. [Native view tests](../Tests/FrameReviewUITests/ReviewInteractionUITests.swift) · [Shortcut set and conflict tests](../Tests/FrameReviewAppTests/ShortcutLibraryTests.swift)
+
 ## Caption saving in 0.1.11 (12)
 
 Compared the signed Release UI hosts for `6ceb5f5` (0.1.7) and 0.1.11. Each row uses six matched pairs of 20 consecutive Save & Next shortcuts per build. Launch order alternated and every run used a fresh copy of generated 1800 × 1200 JPEGs. Tracing was off. Medians are the median of the six run medians. The 95th percentile combines all 120 saves per build and setting. All times are milliseconds per photo.
@@ -187,7 +191,7 @@ The compact signed toolbar showed the outline or filled tag, five stars, and eig
 
 An earlier signed build showed five clickable rating stars and the color classes in both review toolbars. Filled stars and a plus indicated the minimum rating. The selected color has an outline. On a five-photo folder, clicking the two-star filter and using the blue shortcut left one photo visible in Contact Sheet and Preview. Clicking the selected star cleared the rating. In a 1,028-point Preview window, the unlabeled shortcut selected the slash swatch, and clicking it cleared only the color filter. The Sort icon opened the native choices, and choosing Capture time and Reverse Order changed the grid order and the icon's help. All five original JPEG hashes matched and all 660 fixture-enabled Swift tests passed. [Contact Sheet](../Build/Benchmarks/toolbar-polish-2026-11-26/contact-sheet.png) · [Preview](../Build/Benchmarks/toolbar-polish-2026-11-26/preview.png) · [Swift test log](../Build/Benchmarks/toolbar-polish-2026-11-26/swift-tests.log)
 
-Frame Review uses Photo Mechanic's published macOS bindings for applying tags, stars, and color classes and for changing view scope, rating, and color filters. Contact Sheet and Preview both handle the view filters. The review-window shortcuts are ⌥⌘1–3. [Camera Bits shortcut guide](https://docs.camerabits.com/support/solutions/articles/48000317772-keyboard-shortcuts-macos)
+That build used Photo Mechanic's published macOS bindings for applying tags, stars, and color classes and for changing view scope, rating, and color filters. Contact Sheet and Preview both handled the view filters. The review-window shortcuts at the time were ⌥⌘1–3. [Camera Bits shortcut guide](https://docs.camerabits.com/support/solutions/articles/48000317772-keyboard-shortcuts-macos)
 
 ## External edits and drive reconnect
 

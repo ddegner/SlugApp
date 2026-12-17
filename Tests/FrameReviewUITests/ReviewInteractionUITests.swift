@@ -3,6 +3,58 @@ import XCTest
 
 @MainActor
 final class ReviewInteractionUITests: XCTestCase {
+    func testViewKeysOpenBothComparisonsFromTheContactSheetAndKeepThePair() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        try await fixture.start(openPreview: false)
+        let app = fixture.app
+        let reference = fixture.preview.scrollViews["Reference photo viewer"]
+        let candidate = fixture.preview.scrollViews["Candidate photo viewer"]
+
+        for key in ["h", "v"] {
+            app.typeKey(key, modifierFlags: [])
+            try await fixture.wait {
+                guard reference.exists, candidate.exists else { return false }
+                return key == "h" ? reference.frame.maxX <= candidate.frame.minX
+                                  : reference.frame.maxY <= candidate.frame.minY
+            }
+            try await fixture.expectPhoto(2)
+            app.typeKey("g", modifierFlags: [])
+            try await fixture.wait { app.windows.firstMatch.identifier == "review" }
+            XCTAssertTrue(reference.exists)
+            app.typeKey("r", modifierFlags: [])
+            try await fixture.wait { candidate.isHittable && reference.isHittable }
+            try await fixture.expectPhoto(2)
+            app.typeKey("o", modifierFlags: [])
+            try await fixture.wait { fixture.preview.scrollViews["Photo viewer"].exists && !reference.exists }
+            app.typeKey(.escape, modifierFlags: [])
+            try await fixture.wait { !fixture.preview.exists }
+        }
+    }
+
+    func testViewLettersStayInFindAndCaption() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        try await fixture.start(openPreview: false)
+        let app = fixture.app
+        app.typeKey("f", modifierFlags: .command)
+        let find = app.searchFields["filenameFilter"]
+        try await fixture.wait { find.exists }
+        find.typeText("rghv")
+        try await fixture.wait { find.value as? String == "rghv" }
+        XCTAssertFalse(fixture.preview.exists)
+        app.typeKey(.escape, modifierFlags: [])
+        try await fixture.wait { !find.exists }
+        app.typeKey("r", modifierFlags: [])
+        try await fixture.expectPhoto(1)
+        app.typeKey("i", modifierFlags: [])
+        let caption = fixture.preview.textViews["Caption"]
+        try await fixture.wait { caption.exists && caption.debugDescription.contains("Keyboard Focused") }
+        caption.typeText("rghv")
+        try await fixture.wait { caption.value as? String == "rghv" }
+        XCTAssertFalse(fixture.preview.scrollViews["Reference photo viewer"].exists)
+    }
+
     func testJobLogCopiesTheFullReportFromItsToolbar() async throws {
         guard CGPreflightPostEventAccess() else { throw XCTSkip("Native input permission is required.") }
         let fixture = try ReviewUIFixture()
@@ -521,13 +573,46 @@ final class ReviewInteractionUITests: XCTestCase {
         try await fixture.wait { title("ISO").frame.minY < title("Aperture").frame.minY }
     }
 
-    func testContactSheetTabCyclesBetweenMetadataAndTheSelectedGridPhoto() async throws {
+    func testFolderArrowsWaitForReturnAndTabMovesIntoTheOpenedFolder() async throws {
         let fixture = try ReviewUIFixture()
         defer { fixture.stop() }
-        try await fixture.start(openPreview: false)
+        let child = fixture.root.appending(path: "Child")
+        for index in 1...2 {
+            try FileManager.default.copyItem(at: fixture.root.appending(path: ReviewUIFixture.filename(index)),
+                                             to: child.appending(path: "Select_\(index).jpg"))
+        }
+        try await fixture.start(openPreview: false, selectFirstPhoto: false)
+        let contact = fixture.app.windows["review"]
+        let folders = contact.outlines["folderSidebar"]
+        try await fixture.wait { folders.exists && folders.debugDescription.contains("Keyboard Focused") }
+        fixture.app.typeKey(.rightArrow, modifierFlags: [])
+        try await fixture.wait { folders.buttons["Child"].exists }
+        fixture.app.typeKey(.downArrow, modifierFlags: [])
+        XCTAssertEqual(contact.title, fixture.root.lastPathComponent)
+        fixture.app.typeKey(.return, modifierFlags: [])
+        let second = contact.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Select_2.jpg")).firstMatch
+        try await fixture.wait { contact.title == "Child" && second.exists }
+        XCTAssertTrue(folders.debugDescription.contains("Keyboard Focused"))
+        fixture.app.typeKey(.tab, modifierFlags: [])
+        fixture.app.typeKey(.rightArrow, modifierFlags: [])
+        try await fixture.wait { (second.value as? String)?.hasPrefix("Selected") == true }
+        fixture.app.typeKey(.tab, modifierFlags: .shift)
+        fixture.app.typeKey(.upArrow, modifierFlags: [])
+        XCTAssertEqual(contact.title, "Child")
+        fixture.app.typeKey(.return, modifierFlags: [])
+        try await fixture.wait { contact.title == fixture.root.lastPathComponent }
+    }
+
+    func testContactSheetTabCyclesThroughFoldersPhotosAndMetadata() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        try await fixture.start(openPreview: false, selectFirstPhoto: false)
+        let contact = fixture.app.windows["review"]
+        let folders = contact.outlines["folderSidebar"]
+        try await fixture.wait { folders.exists && folders.debugDescription.contains("Keyboard Focused") }
+        fixture.app.typeKey(.tab, modifierFlags: [])
         fixture.app.typeKey("i", modifierFlags: .command)
         fixture.app.typeKey(.tab, modifierFlags: [])
-        let contact = fixture.app.windows["review"]
         let caption = contact.textViews["Caption"]
         try await fixture.wait { caption.exists && caption.debugDescription.contains("Keyboard Focused") }
         fixture.app.typeKey(.tab, modifierFlags: [])
@@ -539,6 +624,8 @@ final class ReviewInteractionUITests: XCTestCase {
             XCUIElement.ElementType.textView.rawValue, XCUIElement.ElementType.textField.rawValue)).firstMatch
         try await fixture.wait { keywords.debugDescription.contains("Keyboard Focused") }
         fixture.app.typeKey(.tab, modifierFlags: [])
+        try await fixture.wait { folders.debugDescription.contains("Keyboard Focused") }
+        fixture.app.typeKey(.tab, modifierFlags: [])
         let grid = contact.scrollViews["contact-sheet-scroll"]
         let first = grid.descendants(matching: .any).matching(
             NSPredicate(format: "label BEGINSWITH %@", ReviewUIFixture.filename(1))).firstMatch
@@ -549,12 +636,18 @@ final class ReviewInteractionUITests: XCTestCase {
         fixture.app.typeKey(.leftArrow, modifierFlags: [])
         try await fixture.wait { (first.value as? String)?.hasPrefix("Selected") == true }
         fixture.app.typeKey(.tab, modifierFlags: .shift)
+        try await fixture.wait { folders.debugDescription.contains("Keyboard Focused") }
+        fixture.app.typeKey(.tab, modifierFlags: .shift)
         try await fixture.wait { keywords.debugDescription.contains("Keyboard Focused") }
         fixture.app.typeKey(.tab, modifierFlags: .shift)
         try await fixture.wait { headline.debugDescription.contains("Keyboard Focused") }
         fixture.app.typeKey(.tab, modifierFlags: .shift)
         try await fixture.wait { caption.debugDescription.contains("Keyboard Focused") }
         fixture.app.typeKey(.tab, modifierFlags: .shift)
+        fixture.app.typeKey("i", modifierFlags: [.command, .shift])
+        fixture.app.typeKey(.tab, modifierFlags: .shift)
+        try await fixture.wait { keywords.debugDescription.contains("Keyboard Focused") }
+        fixture.app.typeKey(.tab, modifierFlags: [])
         fixture.app.typeKey("i", modifierFlags: .command)
         let tabModifiers: [XCUIElement.KeyModifierFlags] = [[], .shift, []]
         for modifiers in tabModifiers {
@@ -642,7 +735,7 @@ final class ReviewInteractionUITests: XCTestCase {
         fixture.app.typeKey(.return, modifierFlags: [])
         try await fixture.wait { (try? self.savedMetadata("description", for: 2, in: fixture)) == "Copied photo caption" }
 
-        fixture.app.typeKey("1", modifierFlags: [.command, .option])
+        fixture.app.typeKey("g", modifierFlags: [])
         let grid = fixture.app.scrollViews["contact-sheet-scroll"]
         XCTAssertTrue(grid.waitForExistence(timeout: 5))
         let second = grid.descendants(matching: .any).matching(
@@ -734,9 +827,12 @@ final class ReviewInteractionUITests: XCTestCase {
         let fixture = try ReviewUIFixture(showsFolders: true)
         defer { fixture.stop() }
         try await fixture.start()
+        let folders = fixture.preview.outlines["folderSidebar"]
+        try await fixture.wait { folders.exists && folders.debugDescription.contains("Keyboard Focused") }
+        fixture.app.typeKey(.tab, modifierFlags: [])
         fixture.app.typeKey("i", modifierFlags: [])
         let caption = fixture.preview.textViews["Caption"]
-        XCTAssertTrue(caption.waitForExistence(timeout: 5))
+        try await fixture.wait { caption.exists && caption.debugDescription.contains("Keyboard Focused") }
         caption.typeText("Tab order")
         fixture.app.typeKey(.tab, modifierFlags: [])
         let headline = fixture.preview.textViews["Headline"]
@@ -748,7 +844,8 @@ final class ReviewInteractionUITests: XCTestCase {
             XCUIElement.ElementType.textView.rawValue, XCUIElement.ElementType.textField.rawValue)).firstMatch
         try await fixture.wait { keywords.exists && keywords.debugDescription.contains("Keyboard Focused") }
         fixture.app.typeKey(.tab, modifierFlags: [])
-        // The selected filmstrip photo is the one stop between the last and first fields.
+        try await fixture.wait { folders.debugDescription.contains("Keyboard Focused") }
+        fixture.app.typeKey(.tab, modifierFlags: [])
         fixture.app.typeKey(.rightArrow, modifierFlags: [])
         try await fixture.expectPhoto(2)
         fixture.app.typeKey(.leftArrow, modifierFlags: [])
@@ -760,6 +857,8 @@ final class ReviewInteractionUITests: XCTestCase {
         try await fixture.expectPhoto(2)
         fixture.app.typeKey(.leftArrow, modifierFlags: [])
         try await fixture.expectPhoto(1)
+        fixture.app.typeKey(.tab, modifierFlags: .shift)
+        try await fixture.wait { folders.debugDescription.contains("Keyboard Focused") }
         fixture.app.typeKey(.tab, modifierFlags: .shift)
         try await fixture.wait { keywords.debugDescription.contains("Keyboard Focused") }
         fixture.app.typeKey("i", modifierFlags: [.command, .shift])
@@ -1024,7 +1123,14 @@ final class ReviewInteractionUITests: XCTestCase {
         try await fixture.start()
         let outline = fixture.preview.outlines["folderSidebar"]
         XCTAssertTrue(outline.waitForExistence(timeout: 5))
-        outline.staticTexts[fixture.root.lastPathComponent].click()
+        try await fixture.wait { outline.debugDescription.contains("Keyboard Focused") }
+        fixture.app.typeKey(.tab, modifierFlags: [])
+        fixture.app.typeKey(.rightArrow, modifierFlags: [])
+        try await fixture.expectPhoto(2)
+        fixture.app.typeKey(.leftArrow, modifierFlags: [])
+        try await fixture.expectPhoto(1)
+        fixture.app.typeKey(.tab, modifierFlags: .shift)
+        try await fixture.wait { outline.debugDescription.contains("Keyboard Focused") }
         fixture.app.typeKey(.rightArrow, modifierFlags: [])
         try await fixture.expectPhoto(1)
         let child = outline.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Child")).firstMatch

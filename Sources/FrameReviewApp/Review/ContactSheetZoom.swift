@@ -30,7 +30,10 @@ struct ContactSheetZoomSizing {
 /// Draws the visible grid with a single path and the photo being tracked.
 final class ContactSheetZoomOverlay: NSView {
     private let placeholders = CAShapeLayer()
-    private let currentPhoto = CALayer()
+    private let currentPhoto = NSView()
+    private let caption = PhotoTileOverlay()
+    private let mount = ContactSheetMounts(isZoomHighlight: true)
+    private var highlightDismissal: Task<Void, Never>?
     private var image: CGImage?
 
     override init(frame frameRect: NSRect) {
@@ -38,12 +41,13 @@ final class ContactSheetZoomOverlay: NSView {
         wantsLayer = true
         layer?.masksToBounds = true
         layer?.addSublayer(placeholders)
-        layer?.addSublayer(currentPhoto)
-        currentPhoto.contentsGravity = .resizeAspect
-        currentPhoto.cornerRadius = 4
-        currentPhoto.masksToBounds = true
-        currentPhoto.borderWidth = 2
-        currentPhoto.actions = ["contents": NSNull()]
+        currentPhoto.wantsLayer = true
+        currentPhoto.layer?.contentsGravity = .resizeAspect
+        for view in [currentPhoto, caption] {
+            view.setAccessibilityElement(false)
+            addSubview(view)
+        }
+        caption.layerContentsRedrawPolicy = .duringViewResize
         isHidden = true
         updateColors()
     }
@@ -57,8 +61,32 @@ final class ContactSheetZoomOverlay: NSView {
         updateColors()
     }
 
+    func begin(with metadata: PhotoTileOverlay.Metadata?) {
+        clearZoomHighlight()
+        caption.metadata = metadata
+    }
+
+    // Keep one mount under the restored tiles so it scrolls with the photo.
+    func flashZoomHighlight(at index: Int, grid: OriginalAspectGeometry.ContactSheet, in mounts: ContactSheetMounts) {
+        clearZoomHighlight()
+        mount.showZoomTarget(index, grid: grid, in: mounts, tile: grid.frame(at: index))
+        highlightDismissal = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(420)) }
+            catch { return }
+            self?.clearZoomHighlight()
+        }
+    }
+
+    func clearZoomHighlight() {
+        guard let highlightDismissal else { return }
+        highlightDismissal.cancel()
+        self.highlightDismissal = nil
+        mount.removeFromSuperview()
+    }
+
     func present(
-        in clipFrame: CGRect, viewport: CGRect, items: [(indexPath: IndexPath, frame: CGRect)],
+        in clipFrame: CGRect, viewport: CGRect, grid: OriginalAspectGeometry.ContactSheet,
+        items: [(indexPath: IndexPath, frame: CGRect)],
         anchor: IndexPath?, image: CGImage?
     ) {
         CATransaction.begin()
@@ -70,35 +98,44 @@ final class ContactSheetZoomOverlay: NSView {
             placeholders.frame = bounds
         }
         let path = CGMutablePath()
-        var photoFrame: CGRect?
+        var anchorFrame: CGRect?
         for item in items {
             // The collection is flipped. This view and its layers place the origin at the bottom.
             let rect = CGRect(x: item.frame.minX - viewport.minX, y: viewport.maxY - item.frame.maxY,
                               width: item.frame.width, height: item.frame.height)
-            let imageArea = PhotoTileGeometry(rect).imageArea
             if item.indexPath == anchor {
-                photoFrame = imageArea
+                anchorFrame = rect
             } else {
-                path.addRoundedRect(in: imageArea, cornerWidth: 4, cornerHeight: 4)
+                path.addRoundedRect(in: PhotoTileGeometry(rect).imageArea, cornerWidth: 4, cornerHeight: 4)
             }
         }
 
         placeholders.path = path
-        currentPhoto.frame = photoFrame ?? .zero
-        currentPhoto.isHidden = photoFrame == nil
+        if let anchor, let anchorFrame {
+            mount.showZoomTarget(anchor.item, grid: grid, in: self, tile: anchorFrame)
+            currentPhoto.frame = PhotoTileGeometry(anchorFrame).imageArea
+            caption.frame = anchorFrame
+        } else {
+            mount.removeFromSuperview()
+        }
+        currentPhoto.isHidden = anchorFrame == nil
+        caption.isHidden = anchorFrame == nil
         setPhoto(image)
         isHidden = false
     }
 
     func dismiss() {
         isHidden = true
+        mount.removeFromSuperview()
+        caption.metadata = nil
         setPhoto(nil)
     }
 
     func setPhoto(_ image: CGImage?) {
         guard self.image !== image else { return }
         self.image = image
-        currentPhoto.contents = image
+        currentPhoto.layer?.contents = image
+        currentPhoto.layer?.backgroundColor = image == nil ? placeholders.fillColor : nil
     }
 
     private func updateColors() {
@@ -106,8 +143,8 @@ final class ContactSheetZoomOverlay: NSView {
             let background = ReviewTheme.isDark(effectiveAppearance) ? ReviewTheme.canvas : NSColor.windowBackgroundColor
             layer?.backgroundColor = background.cgColor
             placeholders.fillColor = NSColor.labelColor.withAlphaComponent(0.075).cgColor
-            currentPhoto.backgroundColor = placeholders.fillColor
-            currentPhoto.borderColor = NSColor.controlAccentColor.cgColor
+            currentPhoto.layer?.backgroundColor = image == nil ? placeholders.fillColor : nil
+            caption.usesDarkTheme = ReviewTheme.isDark(effectiveAppearance)
         }
     }
 }

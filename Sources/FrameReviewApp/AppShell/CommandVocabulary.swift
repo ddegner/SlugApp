@@ -99,7 +99,8 @@ extension CommandSearch {
                          aliases: [Alias(photoshop, "Actual Pixels", "Actual Size"), Alias(lightroom, "1:1", "One to One")])
         case .toggleFit: return entry(.browsing, "magnifyingglass", "toggle zoom", "zoom to 100")
         case .zoomToEye: return entry(.culling, "eye", "check focus", "check sharpness", "eye focus", "inspect eyes")
-        case .toggleFolders: return entry(.browsing, "sidebar.left", "folder sidebar", "folder panel")
+        case .toggleFolders:
+            return entry(.browsing, "sidebar.left", "show folders", "hide folders", "folder sidebar", "folder panel")
         case .toggleFilmstrip: return entry(.browsing, "film", "film strip", "thumbnail strip")
         case .filmstripBottom: return entry(.browsing, "rectangle.bottomthird.inset.filled", title: "Filmstrip at Bottom")
         case .filmstripLeft: return entry(.browsing, "rectangle.leftthird.inset.filled", title: "Filmstrip on Left")
@@ -149,7 +150,7 @@ extension CommandSearch {
 
         case .focusCaption: return entry(.captioning, "pencil", "add caption", "write caption", "edit description", "caption selected")
         case .toggleDetails:
-            return entry(.captioning, "sidebar.right", "metadata panel", "inspector", "show metadata",
+            return entry(.captioning, "sidebar.right", "show details", "hide details", "metadata panel", "inspector", "show metadata",
                          aliases: [Alias(photoMechanic, "IPTC Info", "Metadata IPTC Info")])
         case .copyMetadata: return entry(.captioning, "doc.on.doc", "copy iptc", "copy editorial metadata")
         case .pasteMetadata: return entry(.captioning, "doc.on.clipboard", "paste iptc", "paste editorial metadata")

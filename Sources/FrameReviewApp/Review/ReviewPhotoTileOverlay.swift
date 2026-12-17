@@ -111,9 +111,6 @@ final class PhotoTileOverlay: NSView {
     var usesDarkTheme = false {
         didSet { if oldValue != usesDarkTheme { needsDisplay = true } }
     }
-    var showsZoomHighlight = false {
-        didSet { if oldValue != showsZoomHighlight { needsDisplay = true } }
-    }
 
     var thumbnailUnavailable = false {
         didSet { if oldValue != thumbnailUnavailable { needsDisplay = true } }
@@ -126,13 +123,11 @@ final class PhotoTileOverlay: NSView {
         filenameHitFrame = nil
         guard let metadata, bounds.width > 12, bounds.height > 19 else { return }
         let geometry = PhotoTileGeometry(bounds)
-        if showsZoomHighlight || outlinedImageSize != nil {
-            let rect = outlinedImageSize.map(geometry.imageFrame(for:)) ?? geometry.imageArea
-            let width: CGFloat = showsZoomHighlight ? 2 : 1
-            let path = NSBezierPath(rect: rect.insetBy(dx: -width / 2, dy: -width / 2))
-            path.lineWidth = width
-            let ink = showsZoomHighlight ? NSColor.controlAccentColor : NSColor.labelColor.withAlphaComponent(0.72)
-            ink.setStroke()
+        if let outlinedImageSize {
+            let rect = geometry.imageFrame(for: outlinedImageSize)
+            let path = NSBezierPath(rect: rect.insetBy(dx: -0.5, dy: -0.5))
+            path.lineWidth = 1
+            NSColor.labelColor.withAlphaComponent(0.72).setStroke()
             path.stroke()
         }
         if thumbnailUnavailable, let image = Self.unavailableImage {

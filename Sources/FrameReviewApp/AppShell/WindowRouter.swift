@@ -45,6 +45,7 @@ final class WindowRouter {
             }
             return
         }
+        let opening = self.window(for: role) !== window
         if registrations[role]?.window !== window {
             registrations[role] = Registration(window)
             presentationRevision &+= 1
@@ -54,6 +55,15 @@ final class WindowRouter {
         }
         if let becameKey { registrations[role]?.becameKey = becameKey }
         startMonitoring()
+        if opening {
+            // Wait for the first split layout. Re-activating an open window preserves its responder.
+            DispatchQueue.main.async { [weak self, weak window] in
+                guard let self, let window, self.window(for: role) === window else { return }
+                window.contentView?.layoutSubtreeIfNeeded()
+                let coordinator = role == .contactSheet ? contactSheetFocus : previewFocus
+                coordinator.focusFoldersOnOpen(in: window)
+            }
+        }
     }
 
     func role(of window: NSWindow) -> ReviewWindow? {

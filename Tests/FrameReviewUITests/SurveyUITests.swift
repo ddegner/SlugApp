@@ -41,7 +41,7 @@ final class SurveyUITests: XCTestCase {
         }
         record(table, "Light Table after deselecting the middle photo")
 
-        app.typeKey("1", modifierFlags: [.option, .command])
+        app.typeKey("g", modifierFlags: [])
         try await fixture.wait { tile(3).isHittable }
         record(grid, "Contact Sheet with the same two photos selected")
         XCUIElement.perform(withKeyModifiers: .command) { tile(3).click() }

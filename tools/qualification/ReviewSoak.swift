@@ -119,7 +119,7 @@ func waitUntil(_ name: String, _ predicate: () -> Bool) async throws {
         let tile = elements(ui).first { (ax($0, kAXDescriptionAttribute) as? String)?.hasPrefix("Frame_000001.jpg") == true }!
         click(tile)
         try await waitUntil("initial selection") { (ax(tile, kAXValueAttribute) as? String)?.hasPrefix("Selected") == true }
-        key(pid, 15, flags: .maskCommand)
+        key(pid, 15)
         try await waitUntil("Preview") { title() == "Frame_000001" }
         var rows: [[String: Any]] = [], active: Double = 0, cycles = 0, events = 0, compareChecks = 0
         var paused = false

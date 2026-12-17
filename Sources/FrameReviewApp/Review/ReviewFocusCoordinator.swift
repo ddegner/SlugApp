@@ -26,6 +26,7 @@ final class ReviewFocusCoordinator {
     private let photoTarget: ReviewFocusTarget
     @ObservationIgnored private var fields: [ReviewFieldIdentity: Field] = [:]
     @ObservationIgnored private var photoNavigation: Field?
+    @ObservationIgnored weak var folderNavigation: FolderListFocus?
     @ObservationIgnored var focusPhoto: (() -> Void)?
 
     private var navigationTarget: ReviewFocusTarget { photoTarget == .grid ? .grid : .filmstrip }
@@ -92,12 +93,21 @@ final class ReviewFocusCoordinator {
     }
 
     func advanceField(backwards: Bool, in window: NSWindow) -> Bool {
-        let current = actualTarget(in: window)
+        let folders = availableFolders(in: window)
+        var current = actualTarget(in: window)
         var ordered = fields.filter { isAvailable($0.value, in: window) }
             .sorted { $0.value.order.lexicographicallyPrecedes($1.value.order) }
-            .map { (target: ReviewFocusTarget.metadata($0.key), field: $0.value) }
+            .map { (target: ReviewFocusTarget.metadata($0.key), control: $0.value.control, focus: $0.value.focus) }
         if let photoNavigation, isAvailable(photoNavigation, in: window) {
-            ordered.insert((target: navigationTarget, field: photoNavigation), at: 0)
+            ordered.insert((navigationTarget, photoNavigation.control, photoNavigation.focus), at: 0)
+            // Moving from Preview's canvas back to Folders should take a single Shift-Tab.
+            if current == .canvas, folders != nil { current = navigationTarget }
+        } else if folders != nil, photoTarget == .canvas, photoNavigation?.isVisible == false, let focusPhoto {
+            // Without a filmstrip, Tab must still let the user leave Folders for the photo.
+            ordered.insert((.canvas, nil, focusPhoto), at: 0)
+        }
+        if let folders {
+            ordered.insert((.folders, folders, {}), at: 0)
         }
         guard !ordered.isEmpty else {
             if window.makeFirstResponder(nil) {
@@ -110,12 +120,24 @@ final class ReviewFocusCoordinator {
         let nextIndex = index.map { ($0 + (backwards ? -1 : 1) + ordered.count) % ordered.count }
             ?? (backwards ? ordered.count - 1 : 0)
         let next = ordered[nextIndex]
-        guard let control = next.field.control else { return false }
-        guard window.makeFirstResponder(control) else { return true }
-        next.field.focus()
+        guard window.makeFirstResponder(next.control) else { return true }
+        next.focus()
         record(next.target)
-        if case .metadata = next.target { control.scrollToVisible(control.bounds) }
+        if case .metadata = next.target, let control = next.control { control.scrollToVisible(control.bounds) }
         return true
+    }
+
+    private func availableFolders(in window: NSWindow) -> NSOutlineView? {
+        guard let outline = folderNavigation?.outline, outline.window === window,
+              !outline.isHiddenOrHasHiddenAncestor, outline.isEnabled else { return nil }
+        return outline
+    }
+
+    func focusFoldersOnOpen(in window: NSWindow) {
+        guard window.attachedSheet == nil, NSApp.modalWindow == nil,
+              !(window.firstResponder is NSTextView), !(window.firstResponder is NSControl),
+              let outline = availableFolders(in: window), window.makeFirstResponder(outline) else { return }
+        record(.folders)
     }
 
     private func isAvailable(_ field: Field, in window: NSWindow) -> Bool {

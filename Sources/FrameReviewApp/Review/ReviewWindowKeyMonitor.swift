@@ -3,7 +3,7 @@ import FrameReviewCore
 import SwiftUI
 
 /// Native event receipt feeds the shared policy before the next SwiftUI render turn.
-/// Tab follows the window's metadata/photo cycle; other keys retain their native ownership.
+/// Tab follows visible folders, photos and metadata. Other keys retain their native ownership.
 struct ReviewWindowKeyMonitor: NSViewRepresentable {
     let workspace: Workspace
     var role: ReviewWindow = .preview

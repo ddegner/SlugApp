@@ -5,6 +5,7 @@ import AppKit
 final class ContactSheetMounts: NSView {
     private let backing = CAShapeLayer()
     private let corners = CAShapeLayer()
+    private let isZoomHighlight: Bool
     private var geometry: OriginalAspectGeometry.ContactSheet?
     private var rows = 0..<0
     private var selected: [Int] = []
@@ -12,7 +13,8 @@ final class ContactSheetMounts: NSView {
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    init() {
+    init(isZoomHighlight: Bool = false) {
+        self.isZoomHighlight = isZoomHighlight
         super.init(frame: .zero)
         setAccessibilityElement(false)
         wantsLayer = true
@@ -37,7 +39,20 @@ final class ContactSheetMounts: NSView {
         let dark = ReviewTheme.isDark(effectiveAppearance)
         backing.fillColor = (dark ? NSColor(srgbRed: 0.176, green: 0.196, blue: 0.220, alpha: 1)
                                   : NSColor(srgbRed: 0.808, green: 0.827, blue: 0.851, alpha: 1)).cgColor
-        corners.strokeColor = (dark ? ReviewTheme.brackets : NSColor(white: 0.32, alpha: 1)).cgColor
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let normal = dark ? ReviewTheme.brackets : NSColor(white: 0.32, alpha: 1)
+            corners.strokeColor = (isZoomHighlight ? NSColor.controlAccentColor : normal).cgColor
+        }
+    }
+
+    /// Use the same four outer corners as an isolated selection, even inside a group.
+    func showZoomTarget(_ index: Int, grid: OriginalAspectGeometry.ContactSheet, in parent: NSView, tile: CGRect) {
+        if superview !== parent { parent.addSubview(self, positioned: .below, relativeTo: nil) }
+        let outset = OriginalAspectGeometry.spacing / 2
+        let region = grid.frame(at: index).insetBy(dx: -outset, dy: -outset)
+        frame = tile.insetBy(dx: -outset, dy: -outset)
+        let row = index / grid.columns
+        displayMounts(grid: grid, rows: row..<(row + 1), selected: [index], region: region, position: .zero)
     }
 
     func update(grid: OriginalAspectGeometry.ContactSheet?, viewport: CGRect,
@@ -67,14 +82,19 @@ final class ContactSheetMounts: NSView {
         geometry = grid
         rows = range
         selected = indices
-        let paths = Self.paths(grid: grid, rows: rows, selected: Set(indices))
         let region = CGRect(x: 0, y: top + CGFloat(first) * grid.rowPitch,
                             width: grid.viewportWidth, height: CGFloat(rows.count) * grid.rowPitch)
+        displayMounts(grid: grid, rows: rows, selected: Set(indices), region: region, position: region.origin)
+    }
+
+    private func displayMounts(grid: OriginalAspectGeometry.ContactSheet, rows: Range<Int>,
+                               selected: Set<Int>, region: CGRect, position: CGPoint) {
+        let paths = Self.paths(grid: grid, rows: rows, selected: selected)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         for shape in [backing, corners] {
             shape.bounds = region
-            shape.position = region.origin
+            shape.position = position
         }
         backing.path = paths.fill
         corners.path = paths.brackets

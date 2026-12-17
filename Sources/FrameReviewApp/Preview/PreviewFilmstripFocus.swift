@@ -9,7 +9,7 @@ struct PreviewFilmstripFocus: ViewModifier {
     func body(content: Content) -> some View {
         content
             .background {
-                ReviewNativeFocusAttachment(includesTextEditors: false) { [weak coordinator] control in
+                ReviewNativeFocusAttachment(isPhotoNavigation: true) { [weak coordinator] control in
                     coordinator?.attachPhotoNavigation(control, owner: owner)
                 }
                 .allowsHitTesting(false).accessibilityHidden(true)

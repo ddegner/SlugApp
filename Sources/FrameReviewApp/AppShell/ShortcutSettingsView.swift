@@ -169,7 +169,7 @@ struct ShortcutSettingsView: View {
         return HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
-                Text(command.shortcutScopeTitle(for: preset.bindings[command]))
+                Text(command.shortcutScopeTitle(in: preset.bindings))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -433,7 +433,7 @@ struct ShortcutHelpView: View {
                 Spacer()
                 Toggle("Default Reference", isOn: $showsDefaults).toggleStyle(.switch)
             }
-            Text("Escape returns from metadata editing to the photo, keeping Details and edits. Composition, completion, and dialogs handle Escape first. Tab follows the displayed fields.")
+            Text("Tab moves through Folders, photos and editable Details fields. Shift-Tab goes back. In Folders, use ↑ and ↓ to highlight a folder and Return to open it. Escape leaves metadata editing and keeps your edits. Composition, completion and dialogs handle Escape first.")
                 .font(.callout).foregroundStyle(.secondary)
             TextField("Search commands or shortcuts", text: $search)
                 .textFieldStyle(.roundedBorder)
@@ -450,7 +450,7 @@ struct ShortcutHelpView: View {
                             HStack(alignment: .firstTextBaseline) {
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(command.searchVocabulary.title)
-                                    Text(command.shortcutScopeTitle(for: preset.bindings[command]))
+                                    Text(command.shortcutScopeTitle(in: preset.bindings))
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
@@ -773,8 +773,8 @@ enum ShortcutSetFile {
 }
 
 extension ShortcutCommand {
-    func shortcutScopeTitle(for chord: ShortcutChord?) -> String {
-        if scope == .application, let chord, !usesNativeShortcut(chord) { return "Review Canvas" }
-        return scope.title
+    func shortcutScopeTitle(in bindings: [Self: ShortcutChord]) -> String {
+        if scope == .application, let chord = bindings[self], !usesNativeShortcut(chord) { return "Review Canvas" }
+        return shortcutScope(in: bindings).title
     }
 }

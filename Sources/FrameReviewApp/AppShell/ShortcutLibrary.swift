@@ -89,7 +89,7 @@ struct ShortcutPreset: Identifiable, Equatable, Sendable {
         }
 
         return [
-            preset(defaultID, defaultName),
+            preset(defaultID, defaultName, overriding: [.showContactSheet: chord("g"), .showPreview: chord("r")]),
             preset("photo-mechanic", "Photo Mechanic", overriding: photoMechanic),
             preset("lightroom-classic", "Lightroom Classic", overriding: lightroom),
             preset("capture-one", "Capture One", overriding: captureOne),
@@ -169,7 +169,7 @@ final class ShortcutLibrary {
     func command(for chord: ShortcutChord, scope: ShortcutScope) -> ShortcutCommand? {
         let isReviewWindow = scope == .contactSheet || scope == .preview
         return commandIndex[chord]?.first {
-            $0.scope.isAvailable(in: scope) || (isReviewWindow && $0.scope == .metadata)
+            $0.shortcutScope(in: activePreset.bindings).isAvailable(in: scope) || (isReviewWindow && $0.scope == .metadata)
         }
     }
 
@@ -367,7 +367,10 @@ final class ShortcutLibrary {
 
     fileprivate nonisolated static func conflicts(for chord: ShortcutChord, command: ShortcutCommand,
                                                    bindings: [ShortcutCommand: ShortcutChord]) -> [ShortcutCommand] {
-        ShortcutCommand.allCases.filter { $0 != command && $0.scope.overlaps(command.scope) && bindings[$0] == chord }
+        let scope = command.shortcutScope(in: bindings)
+        return ShortcutCommand.allCases.filter {
+            $0 != command && bindings[$0] == chord && $0.shortcutScope(in: bindings).overlaps(scope)
+        }
     }
 }
 
@@ -436,10 +439,11 @@ private struct ShortcutSetDocument: Codable {
         for item in commands {
             guard seen.insert(item.command).inserted else { throw ShortcutLibraryError.duplicateCommand(item.command) }
             guard let binding = item.binding else { continue }
+            // Resolve the stored pair's original scopes before testing for a conflict.
+            bindings[item.command] = binding
             if let conflict = try ShortcutLibrary.bindingConflict(for: binding, command: item.command, bindings: bindings) {
                 throw ShortcutLibraryError.conflict(conflict)
             }
-            bindings[item.command] = binding
         }
         var missing = Set(ShortcutCommand.allCases).subtracting(seen)
         // Earlier exports predate this entire group. They have no bindings to migrate.

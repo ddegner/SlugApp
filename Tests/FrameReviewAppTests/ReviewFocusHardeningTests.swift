@@ -84,13 +84,18 @@ struct ReviewFocusHardeningTests {
         parent.addSubview(rename)
         parent.addSubview(photo)
         let attachment = ReviewNativeFocusAttachment.Attachment(frame: parent.bounds)
-        attachment.includesTextEditors = false
+        attachment.isPhotoNavigation = true
         var connected: NSView?
         attachment.connect = { connected = $0 }
         parent.addSubview(attachment)
         attachment.layout()
         #expect(connected === photo)
-        attachment.includesTextEditors = true
+        photo.isHidden = true
+        attachment.layout()
+        #expect(connected === attachment)
+        #expect(attachment.acceptsFirstResponder)
+        attachment.isPhotoNavigation = false
+        #expect(!attachment.acceptsFirstResponder)
         attachment.layout()
         #expect(connected === rename)
     }

@@ -54,7 +54,7 @@ final class PhotoContextMenuUITests: XCTestCase {
         try await fixture.wait { confirm.exists && cancel.exists }
         cancel.click()
 
-        app.typeKey("r", modifierFlags: .command)
+        app.typeKey("r", modifierFlags: [])
         let viewer = fixture.preview.scrollViews["Photo viewer"]
         try await fixture.wait { viewer.exists && viewer.isHittable }
         viewer.rightClick()

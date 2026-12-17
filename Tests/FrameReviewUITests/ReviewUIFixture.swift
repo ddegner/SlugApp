@@ -39,7 +39,7 @@ final class ReviewUIFixture {
 
     static func filename(_ index: Int) -> String { String(format: "Frame_%06d.jpg", index) }
 
-    func start(openPreview: Bool = true) async throws {
+    func start(openPreview: Bool = true, selectFirstPhoto: Bool = true) async throws {
         app.launch()
         let running = try XCTUnwrap(NSWorkspace.shared.runningApplications.first {
             $0.bundleIdentifier == "com.degner.framereview.uitesthost"
@@ -50,10 +50,12 @@ final class ReviewUIFixture {
         _ = try await NSWorkspace.shared.open([root], withApplicationAt: running.bundleURL!, configuration: configuration)
         try await wait { self.app.descendants(matching: .any).matching(
             NSPredicate(format: "label BEGINSWITH %@", Self.filename(1))).firstMatch.exists }
-        app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", Self.filename(1)))
-            .firstMatch.click()
+        if selectFirstPhoto {
+            app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", Self.filename(1)))
+                .firstMatch.click()
+        }
         guard openPreview else { return }
-        app.typeKey("r", modifierFlags: .command)
+        app.typeKey("r", modifierFlags: [])
         try await wait { self.preview.exists }
         let application = AXUIElementCreateApplication(running.processIdentifier)
         var value: CFTypeRef?

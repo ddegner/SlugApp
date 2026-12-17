@@ -7,6 +7,9 @@ struct CommandSearchTests {
         ("download card", ShortcutCommand.ingest), ("import from card", .ingest),
         ("offload card", .ingest), ("download memory card", .ingest),
         ("loupe", .showPreview), ("rescan", .recheckFolder), ("hide sidebars", .togglePanels),
+        ("details drawer", .toggleDetails), ("folders drawer", .toggleFolders),
+        ("show details", .toggleDetails), ("hide details", .toggleDetails),
+        ("show folders", .toggleFolders), ("hide folders", .toggleFolders),
         ("check focus", .zoomToEye), ("check sharpness", .zoomToEye),
         ("pick", .tag), ("show picks", .showTagged), ("only picks", .showTagged),
         ("show my picks", .showTagged), ("show keepers", .showTagged),
@@ -58,7 +61,7 @@ struct CommandSearchTests {
         #expect(matches("zoom in").first == .zoomIn)
         #expect(matches("pick").prefix(2) == [.tag, .showTagged])
         #expect(matches("pin reference").first == .pinReference)
-        #expect(matches("cmd+r").first == .showPreview)
+        #expect(matches("r").first == .showPreview)
         #expect(matches("  StÁrs  5  ").prefix(2).contains(.rate5))
         #expect(matches("culling").contains(.tag))
         #expect(matches("importing").contains(.ingest))
@@ -130,10 +133,13 @@ struct CommandSearchTests {
     @Test func shortcutsMatchTheSuppliedSetAndNativeTitlesStayPrimary() {
         let standard = ShortcutPreset.builtIns[0]
         let lightroom = ShortcutPreset.builtIns[2]
-        #expect(search("cmd+r", in: standard).first?.command == .showPreview)
+        #expect(search("R", in: standard).first?.command == .showPreview)
+        #expect(search("G", in: standard).first?.command == .showContactSheet)
+        #expect(search("cmd+r", in: standard).isEmpty)
+        #expect(search("cmd+r", in: ShortcutPreset.builtIns[1]).first?.command == .showPreview)
         #expect(search("cmd+r", in: lightroom).isEmpty)
         #expect(search("cmd+right arrow", in: lightroom).first?.command == .nextFrame)
-        #expect(search("command+option+1", in: standard).first?.command == .showContactSheet)
+        #expect(search("command+option+1", in: ShortcutPreset.builtIns[1]).first?.command == .showContactSheet)
         #expect(search("E", in: lightroom).first?.command == .showPreview)
         #expect(search("⌘/", in: standard).first?.command == .recheckFolder)
         #expect(search("Preview").first?.command == .showPreview)

@@ -18,7 +18,7 @@ final class CommandPaletteUITests: XCTestCase {
         XCTAssertTrue(preview.label.contains("Preview"))
         XCTAssertFalse(preview.label.contains("Loupe View"))
         XCTAssertFalse(preview.label.contains("Window →"))
-        XCTAssertTrue(preview.label.contains("⌘R"))
+        XCTAssertTrue(preview.label.hasSuffix(", R"))
         XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "value CONTAINS %@", "Window → Preview")).count, 0)
         capturePalette(in: app, named: "Compact Loupe View")
 
@@ -125,7 +125,7 @@ final class CommandPaletteUITests: XCTestCase {
         app.typeKey(.return, modifierFlags: [])
         XCTAssertFalse(search.exists)
         app.buttons["Cancel"].click()
-        try await fixture.wait { search.exists && preview.label.contains("⌘R") }
+        try await fixture.wait { search.exists && preview.label.hasSuffix(", R") }
         app.buttons["Clear Search"].click()
         app.typeText("Log")
         let log = result("showLog", in: app)
@@ -158,11 +158,11 @@ final class CommandPaletteUITests: XCTestCase {
         app.typeText("Log")
         let log = result("showLog", in: app)
         try await editShortcut(for: log, in: fixture)
-        app.typeKey("r", modifierFlags: .command)
+        app.typeKey("r", modifierFlags: [])
         let paletteReplace = app.buttons["commandPaletteSaveShortcut"]
         try await fixture.wait { paletteReplace.exists && paletteReplace.label == "Replace Shortcut" }
         paletteReplace.click()
-        try await fixture.wait { paletteSearch.exists && log.label.contains("⌘R") }
+        try await fixture.wait { paletteSearch.exists && log.label.hasSuffix(", R") }
         app.typeKey(.escape, modifierFlags: [])
         try await fixture.wait { !paletteSearch.exists }
 
@@ -179,10 +179,10 @@ final class CommandPaletteUITests: XCTestCase {
         XCTAssertEqual(preview.value as? String, "Unassigned")
         preview.click()
         try await fixture.wait { app.buttons["Recording Preview"].exists }
-        app.typeKey("r", modifierFlags: .command)
+        app.typeKey("r", modifierFlags: [])
 
         let replace = app.buttons["Replace Shortcut"].firstMatch
-        let message = "⌘R is assigned to Window → Log."
+        let message = "R is assigned to Window → Log."
         let conflict = app.staticTexts.matching(NSPredicate(format: "value CONTAINS %@ OR label CONTAINS %@", message, message)).firstMatch
         try await fixture.wait { conflict.exists && replace.exists && replace.isEnabled }
         XCTAssertTrue((conflict.value as? String ?? conflict.label).contains("Move the shortcut to “Preview”?"))
@@ -195,7 +195,7 @@ final class CommandPaletteUITests: XCTestCase {
         app.menuItems["Reset Shortcut"].click()
         try await fixture.wait { conflict.exists && replace.exists && replace.isEnabled }
         replace.click()
-        try await fixture.wait { preview.value as? String == "⌘R" }
+        try await fixture.wait { preview.value as? String == "R" }
         search.click()
         app.typeKey("a", modifierFlags: .command)
         app.typeText("Log")

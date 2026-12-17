@@ -8,8 +8,10 @@ struct FolderSidebarView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.reviewPaneIsVisible) private var isPaneVisible
+    @Environment(\.reviewFocusCoordinator) private var coordinator
+    @State private var navigation = FolderListFocus()
     @State private var selection: RowID?
-    @State private var disclosureSelection: RowID?
+    @State private var highlightedRow: RowID?
     @State private var selectionRecovery: Task<Void, Never>?
     @State private var typeahead = ""
     @State private var lastTypeahead: ContinuousClock.Instant?
@@ -33,7 +35,7 @@ struct FolderSidebarView: View {
                 scheduleSelectionSynchronization()
             }
             .onChange(of: browserSelection, initial: true) { _, _ in
-                disclosureSelection = nil
+                highlightedRow = nil
                 scheduleSelectionSynchronization()
             }
             .onChange(of: visibleIDs) { _, _ in scheduleSelectionSynchronization() }
@@ -41,7 +43,14 @@ struct FolderSidebarView: View {
                 if error != nil { scheduleSelectionSynchronization() }
             }
             .disabled(isInteractionBlocked)
-            .onChange(of: listFocused) { _, focused in onFocusChange(focused) }
+            .onChange(of: listFocused) { _, focused in
+                if !focused { typeahead = "" }
+                onFocusChange(focused)
+            }
+            .onChange(of: isPaneVisible && !isInteractionBlocked, initial: true) { _, available in
+                if available { coordinator?.folderNavigation = navigation }
+                else if coordinator?.folderNavigation === navigation { coordinator?.folderNavigation = nil }
+            }
             .onChange(of: isPaneVisible) { _, visible in
                 if !visible {
                     listFocused = false
@@ -53,6 +62,7 @@ struct FolderSidebarView: View {
                 else { scheduleSelectionSynchronization() }
             }
             .onDisappear {
+                if coordinator?.folderNavigation === navigation { coordinator?.folderNavigation = nil }
                 selectionRecovery?.cancel()
                 sectionDrag.cancel()
                 if listFocused { onFocusChange(false) }
@@ -318,7 +328,7 @@ struct FolderSidebarView: View {
         .scrollContentBackground(.hidden)
         .paneDropContainer(sectionDrag)
         .focused($listFocused)
-        .onKeyPress(.return, phases: .down) { _ in
+        .onKeyPress(keys: [.return, KeyEquivalent("\u{3}")], phases: .down) { _ in
             guard let selection, visibleIDs.contains(selection) else { return .ignored }
             return activate(selection, rows: rows)
         }
@@ -340,10 +350,10 @@ struct FolderSidebarView: View {
                 case .favorite(let path): childID = .favoriteChild(root: path, path: child.id)
                 default: return .ignored
                 }
-                disclosureSelection = childID
+                highlightedRow = childID
                 assignSelection(childID, visibleIDs: visibleIDs)
             } else {
-                disclosureSelection = selection
+                highlightedRow = selection
                 setFolderExpanded(true, node: node, row: selection)
             }
             return .handled
@@ -351,10 +361,10 @@ struct FolderSidebarView: View {
         .onKeyPress(.leftArrow, phases: .down) { _ in
             guard !isInteractionBlocked, let selection, visibleIDs.contains(selection) else { return .ignored }
             if let node = rows.node(for: selection), node.isExpanded, !node.children.isEmpty {
-                disclosureSelection = selection
+                highlightedRow = selection
                 setFolderExpanded(false, node: node, row: selection)
             } else if let parent = rows.parent(of: selection), visibleIDs.contains(parent) {
-                disclosureSelection = parent
+                highlightedRow = parent
                 assignSelection(parent, visibleIDs: visibleIDs)
             } else { return .ignored }
             return .handled
@@ -459,11 +469,9 @@ struct FolderSidebarView: View {
             .accessibilityIdentifier("folders-add-\(section.rawValue)")
         }
         .background {
-            if section == .open {
-                FolderSidebarSelectionStyle()
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
+            FolderSidebarSelectionStyle(navigation: navigation)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
         }
         .modifier(reorder)
         .accessibilityElement(children: .contain)
@@ -539,7 +547,7 @@ struct FolderSidebarView: View {
     private func activateRow(_ row: RowID, action: () -> Void) {
         guard !isInteractionBlocked else { return }
         selectionRecovery?.cancel()
-        disclosureSelection = nil
+        highlightedRow = nil
         listFocused = true
         selection = row
         action()
@@ -551,12 +559,8 @@ struct FolderSidebarView: View {
         guard !ids.isEmpty else { return .ignored }
         let index = selection.flatMap(ids.firstIndex) ?? (direction > 0 ? -1 : ids.count)
         let next = min(max(index + direction, 0), ids.count - 1)
-        let row = ids[next]
-        selectionRecovery?.cancel()
-        disclosureSelection = nil
-        selection = row
         typeahead = ""
-        return activate(row, rows: rows)
+        return highlight(ids[next])
     }
 
     private func selectMatching(_ characters: String, rows: SidebarRows) -> KeyPress.Result {
@@ -578,10 +582,14 @@ struct FolderSidebarView: View {
             found = match(typeahead)
         }
         guard let found else { return .handled }
+        return highlight(found)
+    }
+
+    private func highlight(_ row: RowID) -> KeyPress.Result {
         selectionRecovery?.cancel()
-        disclosureSelection = nil
-        selection = found
-        return activate(found, rows: rows)
+        highlightedRow = row
+        selection = row
+        return .handled
     }
 
     private func reference(for row: RowID, rows: SidebarRows) -> FolderReference? {
@@ -594,6 +602,8 @@ struct FolderSidebarView: View {
 
     private func activate(_ row: RowID, rows: SidebarRows) -> KeyPress.Result {
         guard !isInteractionBlocked else { return .ignored }
+        highlightedRow = nil
+        typeahead = ""
         switch row {
         case .open(let id):
             guard let root = rows.open.first(where: { $0.id == id })?.root else { return .ignored }
@@ -645,7 +655,7 @@ struct FolderSidebarView: View {
             guard !Task.isCancelled else { return }
             let rows = sidebarRows
             let ids = rows.visibleIDs
-            var row = disclosureSelection ?? preferredRow(in: rows)
+            var row = highlightedRow ?? preferredRow(in: rows)
             var visited: Set<RowID> = []
             while let current = row, !ids.contains(current) {
                 guard visited.insert(current).inserted else { row = nil; break }
@@ -967,12 +977,26 @@ private struct SidebarRowIconButton: View {
 }
 
 
+/// The outline outlives its reusable header rows. Only the visible sidebar participates in Tab.
+@MainActor
+final class FolderListFocus {
+    weak var outline: NSOutlineView?
+}
+
 private struct FolderSidebarSelectionStyle: NSViewRepresentable {
-    func makeNSView(context: Context) -> SelectionView { SelectionView() }
+    let navigation: FolderListFocus
+
+    func makeNSView(context: Context) -> SelectionView {
+        let view = SelectionView()
+        view.navigation = navigation
+        return view
+    }
 
     func updateNSView(_ view: SelectionView, context: Context) {}
 
     final class SelectionView: NSView {
+        weak var navigation: FolderListFocus?
+
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             guard window != nil else { return }
@@ -981,6 +1005,7 @@ private struct FolderSidebarSelectionStyle: NSViewRepresentable {
                 if let outline = view as? NSOutlineView {
                     // Keep native row selection and keyboard navigation, using the sidebar's own highlight.
                     outline.selectionHighlightStyle = .none
+                    navigation?.outline = outline
                     return
                 }
                 ancestor = view.superview

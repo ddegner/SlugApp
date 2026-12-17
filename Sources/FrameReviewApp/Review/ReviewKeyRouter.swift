@@ -96,7 +96,7 @@ enum ReviewKeyRouter {
     private static func match(_ chord: ShortcutChord, context: ReviewKeyContext) -> ShortcutCommand? {
         let scope: ShortcutScope = context.surface == .grid ? .contactSheet : .preview
         if let command = ShortcutCommand.allCases.first(where: {
-            context.bindings[$0] == chord && ($0.scope.isAvailable(in: scope) || $0.scope == .metadata)
+            context.bindings[$0] == chord && ($0.shortcutScope(in: context.bindings).isAvailable(in: scope) || $0.scope == .metadata)
         }) { return command }
         if chord == ShortcutChord(key: "=", modifiers: .command),
            context.bindings[.zoomIn] == ShortcutChord(key: "+", modifiers: .command) { return .zoomIn }

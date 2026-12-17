@@ -53,7 +53,7 @@ func click(_ e: AXUIElement, vertical: Double = 0.4) {
   func record(_ step:String){var row:[String:Any]=["step":step,"windows":(ax(ui,kAXWindowsAttribute)as?[AXUIElement] ?? []).map(label)];if let f=ax(ui,kAXFocusedUIElementAttribute){let e=f as! AXUIElement;row["focusRole"]=ax(e,kAXRoleAttribute)as?String ?? "";row["focusLabel"]=label(e)};row["labels"]=elements(ui).map(label).filter{!$0.isEmpty};rows.append(row);print(step+": "+String(describing:row["windows"]))}
   await pause(2500)
   guard let first=elements(ui).first(where:{(ax($0,kAXDescriptionAttribute)as?String)?.hasPrefix("Frame_000001.jpg")==true})else{fatalError("first tile")}
-  click(first);await pause(700);key(pid,15,flags:.maskCommand);await pause(1000)
+  click(first);await pause(700);key(pid,15);await pause(1000)
   key(pid,34,flags:[.maskCommand,.maskShift]);await pause(800)
   guard let sidebar=elements(ui).first(where:{(ax($0,kAXDescriptionAttribute)as?String)=="Folders"}),let item=elements(sidebar).first(where:{label($0).contains(URL(filePath:a[2]).lastPathComponent)})else{record("sidebar unavailable");try JSONSerialization.data(withJSONObject:rows,options:[.prettyPrinted]).write(to:URL(filePath:a[3]));return}
   click(item);await pause(600);record("Folders focused")

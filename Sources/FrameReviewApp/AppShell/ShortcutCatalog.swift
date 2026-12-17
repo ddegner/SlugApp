@@ -264,11 +264,18 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
         switch self {
         case .openFolder, .ingest, .showContactSheet, .showPreview, .showLog, .showShortcutHelp: .application
         case .editCustomSorts: .contactSheet
-        case .singlePhoto, .compareHorizontally, .compareVertically, .toggleFit, .zoomToEye, .fit, .actualSize,
+        case .singlePhoto, .toggleFit, .zoomToEye, .fit, .actualSize,
              .linkZoom, .pinReference, .toggleFilmstrip, .filmstripBottom, .filmstripLeft, .togglePanels: .preview
         case .saveMetadata, .saveAndNext, .saveAndPrevious: .metadata
         default: .review
         }
+    }
+
+    func shortcutScope(in bindings: [Self: ShortcutChord]) -> ShortcutScope {
+        // Older sets could share a Preview comparison key with the Contact Sheet's sort editor.
+        if self == .compareHorizontally || self == .compareVertically,
+           let key = bindings[self], key == bindings[.editCustomSorts] { return .preview }
+        return scope
     }
 
     var usesMetadataEditor: Bool {
@@ -369,8 +376,8 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
         case .editCustomSorts: "Edit Custom Sorts…"
         case .makeArrangement: "Make Arrangement"
         case .reverseSort: "Reverse Order"
-        case .toggleFolders: "Show/Hide Folders"
-        case .toggleDetails: "Show/Hide Details"
+        case .toggleFolders: "Toggle Folders Drawer"
+        case .toggleDetails: "Toggle Details Drawer"
         case .toggleFilmstrip: "Show/Hide Filmstrip"
         case .filmstripBottom: "Bottom"
         case .filmstripLeft: "Left"

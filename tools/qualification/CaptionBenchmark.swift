@@ -133,7 +133,7 @@ func type(_ pid: Int32, _ value: String) {
         try await wait("first photo selection") {
             (ax(tile, kAXValueAttribute) as? String)?.hasPrefix("Selected") == true
         }
-        key(pid, 15, flags: .maskCommand)
+        key(pid, 15)
         func previewIsKey() -> Bool {
             guard app.isActive, let window = ax(ui, kAXFocusedWindowAttribute) else { return false }
             return ax(window as! AXUIElement, kAXTitleAttribute) as? String == stem(1)

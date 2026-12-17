@@ -456,6 +456,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         if changedItems, liveZoomSize != nil { stopThumbnailZoom() }
         let size = workspace.preferences.thumbnailSize
         let changedSize = liveZoomSize == nil && layout.preferredWidth != size
+        if changedItems || changedSize { thumbnailZoomOverlay.clearZoomHighlight() }
         if changedSize {
             if !contactSheetSplitIsResizing { clearContactSheetSplitRendition() }
             if let pendingSelectionZoom, pendingSelectionZoom.size != size { self.pendingSelectionZoom = nil }
@@ -784,6 +785,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     private func beginThumbnailZoom(around anchor: ThumbnailResizeAnchor?) {
         guard thumbnailZoomPreview == nil else { return }
         let item = anchor.flatMap { thumbnailTile(for: $0.id) }
+        thumbnailZoomOverlay.begin(with: item?.thumbnailMetadata)
         let pixels = (visibleThumbnailRendition ?? thumbnailRendition()).pixels
         let thumbnail = item?.request.flatMap { request in
             item?.thumbnailImage.map { image in (request, image) }
@@ -835,10 +837,10 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
                 if sheet.frame.size != documentSize { sheet.setFrameSize(documentSize) }
             }
             if let anchor, let index, thumbnailZoomPreview != nil { scrollToZoomAnchor(anchor, at: index) }
-            guard let preview = thumbnailZoomPreview else { return }
+            guard let preview = thumbnailZoomPreview, let grid = layout.thumbnailGrid else { return }
             let viewport = scroll.documentVisibleRect
-            thumbnailZoomOverlay.present(in: scroll.contentView.frame, viewport: viewport, items: layout.itemFrames(in: viewport),
-                                         anchor: index, image: preview.thumbnail?.image)
+            thumbnailZoomOverlay.present(in: scroll.contentView.frame, viewport: viewport, grid: grid,
+                                         items: layout.itemFrames(in: viewport), anchor: index, image: preview.thumbnail?.image)
         }
     }
 
@@ -871,7 +873,9 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         stopThumbnailZoom()
         if restoresTileViews {
             scroll.layoutSubtreeIfNeeded()
-            if let anchor { thumbnailTile(for: anchor.id)?.flashZoomHighlight() }
+            if let anchor, let index = data.indexPath(for: anchor.id), let grid = layout.thumbnailGrid {
+                thumbnailZoomOverlay.flashZoomHighlight(at: index.item, grid: grid, in: mounts)
+            }
         }
         refreshContactSheetRenditionIfNeeded()
         scheduleViewportRatings()
@@ -886,6 +890,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         thumbnailPinch = nil
         thumbnailZoomDisplayLink?.invalidate()
         thumbnailZoomDisplayLink = nil
+        thumbnailZoomOverlay.clearZoomHighlight()
         if thumbnailZoomPreview != nil {
             thumbnailZoomPreview = nil
             thumbnailZoomOverlay.dismiss()
@@ -973,7 +978,9 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
 
     private func configureAccessibilitySelection(_ item: PhotoTile, id: String) {
         item.accessibilitySelect = { [weak self] in
-            guard let self, !workspace.hasReviewModal else { return }
+            guard let self, workspace.activeTab === tab, !workspace.hasReviewModal else { return }
+            // An accessibility press should move the keyboard into photos just like a click.
+            sheet.window?.makeFirstResponder(sheet)
             finishThumbnailZoomForInteraction()
             selectFrame(id)
         }
@@ -1274,6 +1281,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
             stopThumbnailZoom()
         }
         if let previous, previous.width != viewport.width {
+            thumbnailZoomOverlay.clearZoomHighlight()
             restoreViewportAfterReflow(from: previous, to: viewport, previousThumbnailSize: previousThumbnailSize)
         }
         guard thumbnailZoomPreview == nil else { return }

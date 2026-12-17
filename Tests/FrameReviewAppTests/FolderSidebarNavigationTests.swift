@@ -8,6 +8,101 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct FolderSidebarNavigationTests {
+    @Test(arguments: [ReviewWindow.contactSheet, .preview])
+    func visibleFoldersStartTheWindowAndKeepFocusThroughReturn(role: ReviewWindow) async throws {
+        _ = NSApplication.shared
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let root = try fixture.folder("Shoot")
+        let child = try fixture.folder("Shoot/Selects")
+        for folder in [root, child] { try Data([1]).write(to: folder.appending(path: "A.JPG")) }
+        let workspace = fixture.workspace()
+        defer { for tab in workspace.tabs { workspace.close(tab) } }
+        let foldersKey = role == .contactSheet ? "reviewContactSheetShowsSources" : "reviewPreviewShowsFolders"
+        fixture.defaults.set(true, forKey: foldersKey)
+        fixture.defaults.set(false, forKey: "reviewPreviewShowsDetails")
+        workspace.preferences.showInspector = false
+        workspace.addTab(FolderLease(root))
+        await settle(workspace)
+        workspace.activeTab?.mode = role == .contactSheet ? .grid : .preview
+        let view = role == .contactSheet ? AnyView(WorkspaceView(workspace: workspace))
+                                        : AnyView(PreviewWindowView(workspace: workspace))
+        let host = NSHostingController(rootView: view)
+        let window = NSWindow(contentViewController: host)
+        window.isReleasedWhenClosed = false
+        window.setContentSize(NSSize(width: 1120, height: 720))
+        window.setFrameOrigin(NSPoint(x: -2000, y: -2000))
+        workspace.windowRouter.register(window, as: role)
+        window.orderBack(nil)
+        defer {
+            workspace.windowRouter.register(nil, as: role)
+            window.close()
+        }
+        let outline = try await outline(in: host.view)
+        try await wait(host.view) { outline.selectedRow == 2 && expandable(outline, at: 2) }
+        #expect(window.firstResponder === outline)
+        let item: Any = try #require(outline.item(atRow: 2))
+        outline.expandItem(item)
+        try await wait(host.view) { outline.numberOfRows == 6 }
+        try key(125, in: window)
+        try await wait(host.view) { outline.selectedRow == 3 }
+        #expect(workspace.browser.current?.reference.path == root.path)
+        try key(36, characters: "\r", in: window)
+        await settle(workspace)
+        try await wait(host.view) { workspace.browser.current?.reference.path == child.path }
+        #expect(window.firstResponder === outline)
+
+        let coordinator = workspace.focusCoordinator(for: role)
+        let photo: ReviewFocusTarget = role == .contactSheet ? .grid : .filmstrip
+        func tab(backwards: Bool = false) async throws {
+            let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero,
+                modifierFlags: backwards ? .shift : [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, characters: backwards ? "\u{19}" : "\t",
+                charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48))
+            #expect(workspace.handleReviewTab(event, in: window, role: role))
+            await layout(host.view)
+        }
+        try await tab()
+        #expect(coordinator.actualTarget(in: window) == photo)
+        workspace.windowRouter.register(window, as: role)
+        await layout(host.view)
+        #expect(coordinator.actualTarget(in: window) == photo)
+        try await tab(backwards: true)
+        #expect(window.firstResponder === outline)
+        fixture.defaults.set(false, forKey: foldersKey)
+        try await wait(host.view) { coordinator.folderNavigation == nil }
+        #expect(window.firstResponder !== outline)
+        for backwards in [false, true] {
+            try await tab(backwards: backwards)
+            #expect(coordinator.actualTarget(in: window) == photo)
+        }
+        fixture.defaults.set(true, forKey: foldersKey)
+        try await wait(host.view) { coordinator.folderNavigation != nil }
+        #expect(coordinator.actualTarget(in: window) == photo)
+        try await tab(backwards: true)
+        #expect(window.firstResponder === outline)
+
+        // A narrow window can temporarily remove the pane without changing its preference.
+        window.setContentSize(NSSize(width: 505, height: 720))
+        try await wait(host.view) { coordinator.folderNavigation == nil }
+        #expect(fixture.defaults.bool(forKey: foldersKey))
+        try await tab(backwards: true)
+        #expect(coordinator.actualTarget(in: window) == photo)
+        window.setContentSize(NSSize(width: 1120, height: 720))
+        try await wait(host.view) { coordinator.folderNavigation != nil }
+        #expect(coordinator.actualTarget(in: window) == photo)
+
+        if role == .preview {
+            workspace.reviewCommandAction(.toggleFilmstrip, surfaceMode: .preview).perform()
+            try await wait(host.view) { workspace.previewSession?.panes.visible == [.folders] }
+            try await tab(backwards: true)
+            #expect(window.firstResponder === outline)
+            try await tab()
+            #expect(coordinator.actualTarget(in: window) == .canvas)
+            #expect(window.firstResponder !== outline)
+        }
+    }
+
     @Test func contextMenuOpensTheClickedFolderAndRestoresItsSelection() async throws {
         _ = NSApplication.shared
         let fixture = try Fixture()
@@ -62,7 +157,7 @@ struct FolderSidebarNavigationTests {
     }
 
     @Test(arguments: [ReviewWindow.contactSheet, .preview])
-    func nativeArrowAndTypeaheadNavigationKeepsItsOriginAndNeverAddsDuplicateRoots(role: ReviewWindow) async throws {
+    func arrowsAndTypeaheadHighlightUntilReturnOpensTheFolderOnce(role: ReviewWindow) async throws {
         _ = NSApplication.shared
         let fixture = try Fixture()
         defer { fixture.remove() }
@@ -98,18 +193,24 @@ struct FolderSidebarNavigationTests {
         try #require(window.makeFirstResponder(outline))
         await layout(host)
         try key(125, in: window)
+        try await wait(host) { outline.selectedRow == 3 }
+        try key(125, in: window)
+        try await wait(host) { outline.selectedRow == 4 }
+        try key(126, in: window)
+        try await wait(host) { outline.selectedRow == 3 }
+        #expect(workspace.browser.current?.reference.path == folder.path)
+        #expect(workspace.browser.backHistory == history)
+        #expect(workspace.sidebarFolderTask == nil)
+        try key(36, characters: "\r", in: window)
         try await wait(host) {
             workspace.browser.current?.reference.path == alpha.path && outline.selectedRow == 3
         }
         #expect(workspace.sidebarRoots.roots.map(\.id) == [root.id])
         #expect(workspace.browser.preferredSelection == .folders(rootID: root.id, path: alpha.path))
-        try key(125, in: window)
-        try await wait(host) {
-            workspace.browser.current?.reference.path == beta.path && outline.selectedRow == 4
-        }
-        try key(126, in: window)
-        try await wait(host) { workspace.browser.current?.reference.path == alpha.path && outline.selectedRow == 3 }
         try key(11, characters: "b", in: window)
+        try await wait(host) { outline.selectedRow == 4 }
+        #expect(workspace.browser.current?.reference.path == alpha.path)
+        try key(76, characters: "\u{3}", in: window) // keypad Enter
         try await wait(host) { workspace.browser.current?.reference.path == beta.path && outline.selectedRow == 4 }
 
         // The last row is the Favorite root. Return and subsequent arrows use the same user-intent path.
@@ -125,6 +226,9 @@ struct FolderSidebarNavigationTests {
         outline.expandItem(favoriteItem)
         try await wait(host) { outline.numberOfRows >= 10 }
         try key(125, in: window)
+        try await wait(host) { outline.selectedRow == outline.numberOfRows - 1 }
+        #expect(workspace.browser.current?.reference.path == favorite.path)
+        try key(36, characters: "\r", in: window)
         try await wait(host) {
             workspace.browser.current?.reference.path == delivery.path && outline.selectedRow == outline.numberOfRows - 1
         }
@@ -182,6 +286,9 @@ struct FolderSidebarNavigationTests {
         #expect(workspace.browser.backHistory == history)
 
         try key(125, in: window)
+        try await wait(host) { outline.selectedRow == 4 }
+        #expect(workspace.browser.current?.reference.path == root.path)
+        try key(36, characters: "\r", in: window)
         try await wait(host) { outline.selectedRow == 4 && workspace.browser.current?.reference.path == child.path }
     }
 

@@ -226,8 +226,10 @@ extension ShortcutChord {
 }
 
 extension Workspace {
-    func shortcutHelp(_ title: String, for command: ShortcutCommand) -> String {
-        guard let chord = shortcutLibrary.binding(for: command) else { return title }
+    func shortcutHelp(_ title: String, for command: ShortcutCommand, in scope: ShortcutScope? = nil) -> String {
+        let bindings = shortcutLibrary.activePreset.bindings
+        guard let chord = bindings[command] else { return title }
+        if let scope, !command.shortcutScope(in: bindings).isAvailable(in: scope) { return title }
         return "\(title) (\(chord.displayLabel))"
     }
 

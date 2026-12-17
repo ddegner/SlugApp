@@ -68,7 +68,7 @@ func waitUntil(_ label: String, _ predicate: () -> Bool) async throws {
         let first = elements(ui).first { (ax($0, kAXDescriptionAttribute) as? String)?.hasPrefix("Frame_000001.jpg") == true }!
         AXUIElementPerformAction(first, kAXPressAction as CFString)
         try await waitUntil("first photo selected") { (ax(first, kAXValueAttribute) as? String)?.hasPrefix("Selected") == true }
-        key(pid, 15, flags: .maskCommand)
+        key(pid, 15)
         try await waitUntil("Preview") { title() == "Frame_000001" }
         let compare = a.count > 4 && a[4] == "compare"
         if compare { key(pid, 4); try await waitUntil("Compare candidate") { title() == "Frame_000002" } }

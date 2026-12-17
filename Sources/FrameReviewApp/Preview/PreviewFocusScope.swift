@@ -22,7 +22,11 @@ struct PreviewFocusScope<Content: View>: View {
             }
             .task(id: ObjectIdentifier(session)) {
                 await Task.yield()
-                if !Task.isCancelled { focus = session.focus }
+                guard !Task.isCancelled else { return }
+                // Opening the highlighted folder replaces the session while the outline owns focus.
+                if let window = workspace.previewWindow,
+                   workspace.windowRouter.previewFocus.actualTarget(in: window) == .folders { return }
+                focus = session.focus
             }
             .onChange(of: session.focusRequest) { _, _ in focus = session.focus }
             .onChange(of: focus) { _, value in

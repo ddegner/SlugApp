@@ -732,7 +732,8 @@ struct ReviewWindowTests {
             workspace.presentReviewWindow = { requestedWindows.append($0) }
             workspace.dismissPreviewWindow = { dismissals += 1 }
 
-            workspace.showGrid()
+            let grid = try keyEvent(5, characters: "g")
+            #expect(workspace.handleReviewShortcut(grid, surfaceMode: .compare))
 
             #expect(requestedWindows == [.contactSheet])
             #expect(tab.mode == .compare)
@@ -761,13 +762,29 @@ struct ReviewWindowTests {
             var requestedWindows: [ReviewWindow] = []
             workspace.presentReviewWindow = { requestedWindows.append($0) }
 
-            workspace.setPreviewLayout(layout, from: .contactSheet)
+            let key = try keyEvent(layout == .horizontal ? 4 : 9, characters: layout == .horizontal ? "h" : "v")
+            #expect(workspace.handleReviewShortcut(key, surfaceMode: .grid))
 
             #expect(requestedWindows == [.preview])
             #expect(tab.previewLayout == layout)
             #expect(tab.pinned == reference)
             #expect(tab.focused == candidate)
             #expect(tab.selection == [candidate.id])
+        }
+    }
+
+    @Test func gridComparisonShortcutsRequireADistinctCandidate() async throws {
+        try await withReview(photoNames: ["A.JPG"]) { workspace, tab, captures in
+            tab.mode = .grid
+            workspace.select(captures[0].id, surfaceMode: .grid)
+            var windows: [ReviewWindow] = []
+            workspace.presentReviewWindow = { windows.append($0) }
+            for key in [try keyEvent(4, characters: "h"), try keyEvent(9, characters: "v")] {
+                #expect(!workspace.handleReviewShortcut(key, surfaceMode: .grid))
+            }
+            #expect(windows.isEmpty)
+            #expect(tab.mode == .grid)
+            #expect(tab.focused == captures[0])
         }
     }
 
@@ -781,7 +798,10 @@ struct ReviewWindowTests {
             var requestedWindows: [ReviewWindow] = []
             workspace.presentReviewWindow = { requestedWindows.append($0) }
 
-            withExtendedLifetime(preview) { workspace.showPreview() }
+            let showPreview = try keyEvent(15, characters: "r")
+            withExtendedLifetime(preview) {
+                #expect(workspace.handleReviewShortcut(showPreview, surfaceMode: .grid))
+            }
 
             #expect(requestedWindows == [.preview])
             #expect(tab.previewLayout == .vertical)
@@ -846,7 +866,8 @@ struct ReviewWindowTests {
             let shifted = try keyEvent(vFirst ? 9 : 4, characters: vFirst ? "v" : "h", modifiers: .shift)
             let command = try keyEvent(vFirst ? 9 : 4, characters: vFirst ? "v" : "h", modifiers: .command)
 
-            #expect(!workspace.handleReviewShortcut(enter, surfaceMode: .grid))
+            #expect(!workspace.handleReviewShortcut(shifted, surfaceMode: .grid))
+            #expect(!workspace.handleReviewShortcut(command, surfaceMode: .grid))
             #expect(!workspace.handleReviewShortcut(shifted, surfaceMode: .preview))
             #expect(!workspace.handleReviewShortcut(command, surfaceMode: .preview))
             #expect(tab.mode == .preview)
@@ -1278,7 +1299,7 @@ struct ReviewWindowTests {
         try await withReview { workspace, tab, captures in
             workspace.preferences.autoAdvance = false
             let commandOne = try keyEvent(18, characters: "1", modifiers: .command)
-            let showContactSheet = try keyEvent(18, characters: "1", modifiers: [.command, .option])
+            let optionCommandOne = try keyEvent(18, characters: "1", modifiers: [.command, .option])
             let color = try #require(LocalLabel(photoMechanicClass: 1))
 
             for (frame, mode) in zip(captures, [ReviewMode.grid, .preview]) {
@@ -1289,7 +1310,7 @@ struct ReviewWindowTests {
                 await workspace.metadataSaves.writes[frame.id]?.value
                 #expect(try await workspace.metadata.read(frame.sidecar).metadata.label == color.title)
             }
-            #expect(!workspace.handleReviewShortcut(showContactSheet, surfaceMode: .preview))
+            #expect(!workspace.handleReviewShortcut(optionCommandOne, surfaceMode: .preview))
         }
     }
 
@@ -2173,10 +2194,10 @@ struct ReviewWindowTests {
         }
     }
 
-    @Test(arguments: [true, false])
-    func contactSheetShowsOnlyTheZoomAnchorUntilTheInputSettles(_ usesPinch: Bool) async throws {
+    @Test(arguments: [true, false], [true, false])
+    func contactSheetShowsOnlyTheZoomAnchorUntilTheInputSettles(_ usesPinch: Bool, _ zoomsIn: Bool) async throws {
         let bitmap = try #require(NSBitmapImageRep(
-            bitmapDataPlanes: nil, pixelsWide: 32, pixelsHigh: 32,
+            bitmapDataPlanes: nil, pixelsWide: usesPinch ? 32 : 64, pixelsHigh: usesPinch ? 64 : 32,
             bitsPerSample: 8, samplesPerPixel: 3, hasAlpha: false, isPlanar: false,
             colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
         ))
@@ -2184,8 +2205,13 @@ struct ReviewWindowTests {
         let names = (1...24).map { String(format: "Frame %03d.JPG", $0) }
         try await withReview(photoNames: names, photoData: jpeg) { workspace, tab, captures in
             workspace.select(captures[1].id, surfaceMode: .grid)
+            if !usesPinch {
+                workspace.select(captures[4].id, modifiers: .command, surfaceMode: .grid)
+                workspace.select(captures[3].id, modifiers: .command, surfaceMode: .grid)
+            }
+            let selection = tab.selection
             try await withPinchGrid(workspace, tab) { _, scroll, grid, layout in
-                let anchorIndex = IndexPath(item: usesPinch ? 2 : 1, section: 0)
+                let anchorIndex = IndexPath(item: 3, section: 0)
                 for _ in 0..<100 {
                     if (grid.item(at: anchorIndex) as? PhotoTile)?.thumbnailImage != nil { break }
                     try await Task.sleep(for: .milliseconds(10))
@@ -2195,9 +2221,9 @@ struct ReviewWindowTests {
                 let frame = try #require(layout.frame(at: anchorIndex))
                 let location = grid.convert(CGPoint(x: frame.midX, y: frame.midY), to: nil)
                 if usesPinch {
-                    grid.magnify(with: TestPinchEvent(phase: .began, amount: 0.15, location: location))
+                    grid.magnify(with: TestPinchEvent(phase: .began, amount: zoomsIn ? 0.15 : -0.15, location: location))
                 } else {
-                    let zoom = ReviewKeyEvent(chord: ShortcutChord(key: "=", modifiers: .command))
+                    let zoom = ReviewKeyEvent(chord: ShortcutChord(key: zoomsIn ? "=" : "-", modifiers: .command))
                     try #require(workspace.routeReviewKey(zoom, surface: .grid, mode: .grid))
                 }
                 scroll.layoutSubtreeIfNeeded()
@@ -2206,7 +2232,26 @@ struct ReviewWindowTests {
                 let overlay = try #require(scroll.subviews.compactMap { $0 as? ContactSheetZoomOverlay }.first)
                 #expect(!overlay.isHidden)
                 #expect(layout.layoutAttributesForElements(in: scroll.documentVisibleRect).map(\.indexPath) == [anchorIndex])
-                #expect(tab.selection == [captures[1].id])
+                #expect(tab.selection == selection)
+                let resized = try #require(layout.frame(at: anchorIndex))
+                #expect(zoomsIn ? resized.width > frame.width : resized.width < frame.width)
+                let mount = try #require(overlay.subviews.compactMap { $0 as? ContactSheetMounts }.first)
+                let caption = try #require(overlay.subviews.compactMap { $0 as? PhotoTileOverlay }.first)
+                #expect(caption.metadata?.filename == captures[3].filename)
+                #expect(mount.frame.contains(caption.frame))
+                let fitted = try #require(layout.thumbnailGrid)
+                let row = anchorIndex.item / fitted.columns
+                let paths = ContactSheetMounts.paths(grid: fitted, rows: row..<(row + 1), selected: [anchorIndex.item])
+                let corners = try #require(mount.layer?.sublayers?.last as? CAShapeLayer)
+                #expect(corners.path == paths.brackets)
+                #expect(corners.strokeColor == NSColor.controlAccentColor.cgColor)
+                func checkMountFrame(_ frame: CGRect) {
+                    let expected = paths.fill.boundingBoxOfPath
+                    #expect(abs(frame.minX - expected.minX) < 0.01 && abs(frame.minY - expected.minY) < 0.01)
+                    #expect(abs(frame.width - expected.width) < 0.01 && abs(frame.height - expected.height) < 0.01)
+                }
+                checkMountFrame(overlay.convert(mount.frame, to: grid))
+                #expect(!overlay.subviews.contains { ($0.layer?.borderWidth ?? 0) > 0 })
 
                 if usesPinch { grid.magnify(with: TestPinchEvent(phase: .ended, amount: 0, location: location)) }
                 @MainActor func visiblePhotosAreRestored() -> Bool {
@@ -2217,6 +2262,33 @@ struct ReviewWindowTests {
                     try await Task.sleep(for: .milliseconds(10))
                 }
                 #expect(visiblePhotosAreRestored())
+                #expect(mount.superview === grid.backgroundView)
+                checkMountFrame(mount.frame)
+                #expect(tab.selection == selection)
+            }
+        }
+    }
+
+    @Test func contactSheetSecondPinchMovesTheHighlightToTheNewPhoto() async throws {
+        try await withReview { workspace, tab, _ in
+            try await withPinchGrid(workspace, tab) { _, scroll, grid, layout in
+                let overlay = try #require(scroll.subviews.compactMap { $0 as? ContactSheetZoomOverlay }.first)
+                let mounts = try #require(grid.backgroundView as? ContactSheetMounts)
+                for (index, amount) in [(0, 0.15), (1, -0.15)] {
+                    let path = IndexPath(item: index, section: 0)
+                    let frame = try #require(layout.frame(at: path))
+                    let location = grid.convert(CGPoint(x: frame.midX, y: frame.midY), to: nil)
+                    grid.magnify(with: TestPinchEvent(phase: .began, amount: amount, location: location))
+                    let live = try #require(overlay.subviews.compactMap { $0 as? ContactSheetMounts }.first)
+                    let resized = try #require(layout.frame(at: path))
+                    #expect(overlay.convert(live.frame, to: grid).contains(resized))
+                    grid.magnify(with: TestPinchEvent(phase: .ended, amount: 0, location: location))
+                    let highlights = mounts.subviews.compactMap { $0 as? ContactSheetMounts }
+                    #expect(highlights.count == 1)
+                    #expect(highlights.first?.frame.contains(resized) == true)
+                }
+                for _ in 0..<100 where !mounts.subviews.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+                #expect(mounts.subviews.isEmpty)
             }
         }
     }
@@ -2744,6 +2816,42 @@ struct ReviewWindowTests {
         }
     }
 
+    @Test func contactSheetStartsOnPhotosWithFoldersClosedAndOnlyResetsOnReopen() async throws {
+        try await withReview { workspace, tab, _ in
+            tab.mode = .grid
+            let foldersKey = "reviewContactSheetShowsSources"
+            workspace.defaults.set(false, forKey: foldersKey)
+            let host = NSHostingController(rootView: WorkspaceView(workspace: workspace))
+            let window = NSWindow(contentViewController: host)
+            window.isReleasedWhenClosed = false
+            window.setContentSize(NSSize(width: 1120, height: 720))
+            window.setFrameOrigin(NSPoint(x: -2000, y: -2000))
+            workspace.windowRouter.register(window, as: .contactSheet)
+            window.orderBack(nil)
+            defer {
+                workspace.windowRouter.register(nil, as: .contactSheet)
+                window.close()
+            }
+            @MainActor func settle() async {
+                for _ in 0..<10 { host.view.layoutSubtreeIfNeeded(); await Task.yield() }
+            }
+            await settle()
+            let grid = try #require(GridSurface.find(in: host.view, for: tab))
+            #expect(window.firstResponder === grid)
+            workspace.defaults.set(true, forKey: foldersKey)
+            await settle()
+            #expect(window.firstResponder === grid)
+            workspace.windowRouter.register(nil, as: .contactSheet)
+            workspace.windowRouter.register(window, as: .contactSheet)
+            await settle()
+            #expect(window.firstResponder is NSOutlineView)
+            let tile = try #require(grid.item(at: IndexPath(item: 1, section: 0)) as? PhotoTile)
+            #expect(tile.view.accessibilityPerformPress())
+            #expect(window.firstResponder === grid)
+            #expect(tab.focus == tab.visible[1].id)
+        }
+    }
+
     @Test func hidingDetailsReturnsFocusToGridOnlyWhenDetailsOwnsFocus() async throws {
         let sourcesKey = "reviewContactSheetShowsSources"
         let root = FileManager.default.temporaryDirectory
@@ -2899,8 +3007,9 @@ struct ReviewWindowTests {
             .first { $0.isEditable && !$0.isFieldEditor && $0.string == "First caption" })
         let headline = try #require(descendants(host.view).compactMap { $0 as? NSTextView }
             .first { $0.isEditable && !$0.isFieldEditor && $0.string == "First headline" })
-        try #require(window.makeFirstResponder(caption))
-        await settle()
+        let outline = try #require(descendants(host.view).compactMap { $0 as? NSOutlineView }.first)
+        let grid = try #require(GridSurface.find(in: host.view, for: tab))
+        #expect(window.firstResponder === outline)
 
         func keyDown(_ code: UInt16, characters: String, ignoring: String? = nil, modifiers: NSEvent.ModifierFlags = []) throws -> NSEvent {
             try #require(NSEvent.keyEvent(
@@ -2912,13 +3021,21 @@ struct ReviewWindowTests {
         }
 
         NSApplication.shared.sendEvent(try keyDown(48, characters: "\t"))
+        #expect(window.firstResponder === grid)
+        NSApplication.shared.sendEvent(try keyDown(48, characters: "\u{19}", ignoring: "\t", modifiers: .shift))
+        #expect(window.firstResponder === outline)
+        NSApplication.shared.sendEvent(try keyDown(48, characters: "\t"))
+        #expect(window.firstResponder === grid)
+        NSApplication.shared.sendEvent(try keyDown(48, characters: "\t"))
+        #expect(window.firstResponder === caption)
+        await settle()
+        NSApplication.shared.sendEvent(try keyDown(48, characters: "\t"))
         #expect(window.firstResponder === headline)
 
         NSApplication.shared.sendEvent(try keyDown(48, characters: "\u{19}", ignoring: "\t", modifiers: .shift))
         #expect(window.firstResponder === caption)
         await settle()
 
-        let grid = try #require(GridSurface.find(in: host.view, for: tab))
         let scroll = try #require(grid.enclosingScrollView)
         let firstFrame = try #require(grid.layoutAttributesForItem(at: IndexPath(item: 0, section: 0))?.frame)
         scroll.contentView.scroll(to: NSPoint(x: 0, y: max(0, grid.bounds.height - scroll.contentView.bounds.height)))
@@ -2934,6 +3051,8 @@ struct ReviewWindowTests {
         #expect(window.firstResponder === headline)
         NSApplication.shared.sendEvent(try keyDown(48, characters: "\t"))
         #expect(workspace.windowRouter.contactSheetFocus.actualTarget(in: window) == .metadata(.metadata(.keywords)))
+        NSApplication.shared.sendEvent(try keyDown(48, characters: "\t"))
+        #expect(window.firstResponder === outline)
         NSApplication.shared.sendEvent(try keyDown(48, characters: "\t"))
         #expect(window.firstResponder === grid)
         NSApplication.shared.sendEvent(try keyDown(48, characters: "\t"))
