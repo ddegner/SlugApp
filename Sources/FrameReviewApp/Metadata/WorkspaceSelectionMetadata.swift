@@ -34,8 +34,9 @@ struct SelectionMetadataBaseline: Sendable {
     let fields: [InspectorField: SelectionMetadataFieldState]
     var targets: [String: Target]
     let writeProblem: String?
+    let readOrder: MetadataReadOrder
 
-    static func read(_ captures: [PhotoCapture]) async throws -> Self {
+    static func read(_ captures: [PhotoCapture], readOrder: MetadataReadOrder = .default) async throws -> Self {
         let reader = XMPStore(qos: .utility)
         var fields: [InspectorField: SelectionMetadataFieldState] = [:]
         var targets: [String: Target] = [:]
@@ -44,7 +45,7 @@ struct SelectionMetadataBaseline: Sendable {
             try Task.checkCancellation()
             let review: (values: XMPMetadata, version: XMPVersion, sidecarWriteError: XMPStoreError?)
             do {
-                review = try await reader.readSelectionEditorialMetadata(for: capture)
+                review = try await reader.readSelectionEditorialMetadata(for: capture, readOrder: readOrder)
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
@@ -67,7 +68,7 @@ struct SelectionMetadataBaseline: Sendable {
                 }
             }
         }
-        return Self(fields: fields, targets: targets, writeProblem: writeProblem)
+        return Self(fields: fields, targets: targets, writeProblem: writeProblem, readOrder: readOrder)
     }
 }
 
@@ -198,7 +199,7 @@ extension Workspace {
             captures,
             filters: .init(scope: scope ?? tab.scope, selectedIDs: ids,
                            ratings: enabledRatings ?? tab.enabledRatings, colors: enabledColors ?? tab.enabledColors),
-            marks: projectedMarks ?? marksStore.localSnapshot, ratings: ratings,
+            marks: projectedMarks ?? marksStore.displaySnapshot, ratings: ratings,
             labels: portableLabels, knownLabelIDs: knownLabelIDs,
             query: query, names: query.isEmpty ? nil : captures.map(FilenameFindNames.init),
             sort: .filename, dates: [:], orderedIDs: [], reverse: false
@@ -210,7 +211,7 @@ extension Workspace {
         }
         // Only photos leaving the sheet now are deselected. Independent table picks survive.
         let removed = tab.visibleSelectionIDs.subtracting(nextSheet)
-        let marks = projectedMarks ?? marksStore.localSnapshot
+        let marks = projectedMarks ?? marksStore.displaySnapshot
         let nextTable = ids.subtracting(removed).filter { tab.byID[$0] != nil && marks[$0]?.picked == true }
         return nextTable != session.scope.captureIDs
     }
@@ -272,7 +273,8 @@ extension Workspace {
         let captures = selection(in: session.origin)
         if let baseline = session.baseline {
             guard !session.isDirty, session.execution == nil,
-                  captures.contains(where: { baseline.targets[$0.id]?.capture != $0 }) else { return }
+                  baseline.readOrder != preferences.metadataReadOrder
+                    || captures.contains(where: { baseline.targets[$0.id]?.capture != $0 }) else { return }
         }
         loadSelectionMetadata(session, captures: captures)
     }
@@ -451,6 +453,7 @@ extension Workspace {
     private func loadSelectionMetadata(_ session: SelectionMetadataSession, captures: [PhotoCapture]) {
         guard let tab = activeTab else { return }
         let lease = tab.lease
+        let order = preferences.metadataReadOrder
         let state = selectionMetadataState
         state.loadTask?.cancel()
         let generation = UUID()
@@ -460,7 +463,7 @@ extension Workspace {
         session.readError = nil
         session.saveError = nil
         state.loadTask = Task { [weak self] in
-            let read = Task.detached(priority: .utility) { try await SelectionMetadataBaseline.read(captures) }
+            let read = Task.detached(priority: .utility) { try await SelectionMetadataBaseline.read(captures, readOrder: order) }
             defer {
                 withExtendedLifetime(lease) {}
                 if state.loadGeneration == generation { state.loadTask = nil }

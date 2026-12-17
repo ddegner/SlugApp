@@ -135,7 +135,7 @@ package enum PhotoMechanicTemplateVariables {
                 if style.expandsAllMetadataFields { continue }
                 throw unsupported(field)
             }
-            guard let modifier = PhotoMechanicVariableSubstring(suffix: spelling[separator...]) else {
+            guard let modifier = PhotoMechanicVariableSubstring(suffix: spelling[separator...], allowsUnindexedCase: style == .frameReview) else {
                 throw unsupported(field)
             }
             result.append(Expression(range: match.range, variable: variable, modifier: modifier))
@@ -171,13 +171,16 @@ public struct PhotoMechanicVariableSubstring: Sendable {
 
     public var isIdentity: Bool { index == 0 && count == nil && conversion == nil }
 
-    public init?(suffix: Substring) {
+    public init?(suffix: Substring, allowsUnindexedCase: Bool = false) {
         if suffix.isEmpty { return }
         guard suffix.first == ":" else { return nil }
         let parts = suffix.dropFirst().split(separator: ":", omittingEmptySubsequences: false)
         guard let first = parts.first, parts.count <= 2 else { return nil }
         // The imported template grammar ignores case conversions supplied without a start index.
-        if parts.count == 1, Conversion(rawValue: String(first)) != nil { return }
+        if parts.count == 1, let conversion = Conversion(rawValue: String(first)) {
+            if allowsUnindexedCase { self.conversion = conversion }
+            return
+        }
         let range = first.split(separator: ",", omittingEmptySubsequences: false)
         guard let start = range.first, range.count <= 2, let index = Int(start) else { return nil }
         self.index = index

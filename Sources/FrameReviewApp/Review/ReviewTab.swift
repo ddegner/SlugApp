@@ -276,8 +276,8 @@ final class ReviewTab: Identifiable {
     }
 
     var usesFolderReviewMarks: Bool {
-        !enabledRatings.isEmpty && !enabledColors.isEmpty
-            && (hasRatingFilter || hasColorFilter || sort == .rating || sort == .colorClass)
+        scope.filtersByTag || mode == .survey || (!enabledRatings.isEmpty && !enabledColors.isEmpty
+            && (hasRatingFilter || hasColorFilter || sort == .rating || sort == .colorClass))
     }
 
     var ratingFilterSummary: String {
@@ -450,7 +450,7 @@ final class ReviewTab: Identifiable {
     @discardableResult
     func replaceCaptures(
         _ captures: [PhotoCapture], complete: Bool, marks: [String: LocalMark], ratings: [String: Int],
-        labels: [String: String] = [:], knownLabelIDs: Set<String> = []
+        labels: [String: String] = [:], knownLabelIDs: Set<String> = [], reviewMarks: [String: LocalMark]? = nil
     ) -> [String: LocalMark]? {
         if let searchableFilenames, !filenameQuery.isEmpty {
             self.searchableFilenames = FilenameFindNames.retaining(
@@ -478,7 +478,7 @@ final class ReviewTab: Identifiable {
             if let reference, byID[reference] == nil { self.reference = nil }
         }
         let migratedMarks = complete ? migrateAmbiguousMarks(marks) : nil
-        updateVisible(marks: migratedMarks ?? marks, ratings: ratings, labels: labels, knownLabelIDs: knownLabelIDs)
+        updateVisible(marks: reviewMarks ?? migratedMarks ?? marks, ratings: ratings, labels: labels, knownLabelIDs: knownLabelIDs)
         if complete { completedOnce = true }
         return migratedMarks
     }

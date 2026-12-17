@@ -35,7 +35,13 @@ struct ReviewPreferences: Codable, Equatable {
     var inspectorLayout: InspectorLayout?
     var extendedMetadataWindows: Set<ReviewWindow>?
     var metadataPasteFields: Set<InspectorField>?
+    private var metadataReadPreference: String?
     private var metadataWritePreference: String?
+
+    var metadataReadOrder: MetadataReadOrder {
+        get { metadataReadPreference.flatMap(MetadataReadOrder.init(rawValue:)) ?? .default }
+        set { metadataReadPreference = newValue.rawValue }
+    }
 
     var metadataWriteMode: MetadataWritePolicy {
         get { metadataWritePreference.flatMap(MetadataWritePolicy.init(rawValue:)) ?? .default }

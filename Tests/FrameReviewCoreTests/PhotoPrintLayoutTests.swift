@@ -3,6 +3,12 @@ import Testing
 @testable import FrameReviewCore
 
 struct PhotoPrintLayoutTests {
+    @Test func proofSheetStartsWithThreeColumnsAndFourRows() {
+        let options = PhotoPrintLayout.Options(for: .contactSheet)
+        #expect(options.columns == 3 && options.rows == 4)
+        #expect(options.framing == .fit && options.orientation == .upright)
+    }
+
     typealias Layout = PhotoPrintLayout
     private let mm = Layout.pointsPerMillimeter
     private let letter = Layout.Paper.sheet(size: CGSize(width: 612, height: 792),

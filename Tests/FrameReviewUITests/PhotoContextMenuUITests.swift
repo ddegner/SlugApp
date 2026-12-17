@@ -3,6 +3,41 @@ import XCTest
 
 @MainActor
 final class PhotoContextMenuUITests: XCTestCase {
+    func testToolbarFilterClicksToggleIsolateAndRestore() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        try await fixture.start(openPreview: false)
+        let contactSheet = fixture.app.windows["review"]
+        let buttons = contactSheet.toolbars.buttons
+        let scope = buttons["View Scope Filter"].firstMatch
+        let two = buttons["2 Stars"].firstMatch
+        let unrated = buttons["Unrated"].firstMatch
+        let blue = buttons["Blue"].firstMatch
+        let red = buttons["Red"].firstMatch
+        let photo = contactSheet.buttons.matching(
+            NSPredicate(format: "label BEGINSWITH %@", ReviewUIFixture.filename(1))
+        ).firstMatch
+        try await fixture.wait { scope.isHittable && two.isEnabled && blue.isEnabled && photo.exists }
+
+        // The fixture contains only untagged, unrated photos with no color.
+        scope.click()
+        try await fixture.wait { !photo.exists }
+        scope.click()
+        try await fixture.wait { photo.exists }
+        two.click()
+        try await fixture.wait { !two.isSelected && unrated.isSelected }
+        blue.click()
+        try await fixture.wait { !blue.isSelected && red.isSelected }
+        XCUIElement.perform(withKeyModifiers: .command) { two.click() }
+        try await fixture.wait { two.isSelected && !unrated.isSelected && !blue.isSelected && !photo.exists }
+        XCUIElement.perform(withKeyModifiers: .command) { two.click() }
+        try await fixture.wait { two.isSelected && unrated.isSelected && !blue.isSelected && photo.exists }
+        XCUIElement.perform(withKeyModifiers: .command) { blue.click() }
+        try await fixture.wait { blue.isSelected && !red.isSelected && !photo.exists }
+        XCUIElement.perform(withKeyModifiers: .command) { blue.click() }
+        try await fixture.wait { blue.isSelected && red.isSelected && photo.exists }
+    }
+
     func testFilterMenusUseTheClickedStarAndSwatch() async throws {
         let fixture = try ReviewUIFixture()
         defer { fixture.stop() }
@@ -27,6 +62,26 @@ final class PhotoContextMenuUITests: XCTestCase {
         try await fixture.wait { !blue.isSelected && !unrated.isSelected }
         XCUIElement.perform(withKeyModifiers: .option) { two.click() }
         try await fixture.wait { unrated.isSelected && !blue.isSelected }
+    }
+
+    func testToolbarSortTracksTheFolderOpenedAfterLaunch() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        try await fixture.start(openPreview: false)
+        let app = fixture.app
+        let toolbar = app.windows["review"].toolbars.firstMatch
+        let sort = toolbar.descendants(matching: .any)
+            .matching(identifier: "reviewToolbarSort").firstMatch
+        try await fixture.wait { sort.exists && sort.isEnabled && sort.isHittable }
+        let screenshot = XCTAttachment(screenshot: toolbar.screenshot())
+        screenshot.name = "Default Contact Sheet toolbar"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        sort.click()
+        let reverse = toolbar.menuItems["Reverse Order"]
+        try await fixture.wait { reverse.exists && reverse.isEnabled }
+        reverse.click()
+        try await fixture.wait { sort.value as? String == "Filename, reversed" }
     }
 
     func testBatchTrashConfirmationFromTheContactSheetAndPreview() async throws {

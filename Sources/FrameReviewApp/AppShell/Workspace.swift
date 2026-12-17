@@ -38,7 +38,7 @@ final class Workspace {
     @ObservationIgnored let focusedMetadataReader = XMPStore()
     @ObservationIgnored var captionNeighbors: [String: CaptionDestinationRead] = [:]
     @ObservationIgnored let ratingReader: XMPStore
-    @ObservationIgnored let readReviewMarkBatch: ReviewMarkBatchReader
+    @ObservationIgnored let reviewMarkBatchOverride: ReviewMarkBatchReader?
     @ObservationIgnored let embeddingMetadataWriter: XMPStore
     @ObservationIgnored let batchUndoRoot: URL
     let reviewUndoHistory = ReviewUndoHistory()
@@ -63,6 +63,7 @@ final class Workspace {
     @ObservationIgnored let reviewShortcutSurfaces = ReviewShortcutSurfaces()
     @ObservationIgnored let windowRouter = WindowRouter()
     @ObservationIgnored var presentShortcutHelp: (() -> Void)?
+    @ObservationIgnored var presentSettings: (() -> Void)?
     var commandPalette: CommandPaletteRequest?
     let exports: ExportWorkflow
     @ObservationIgnored let operations: FileOperations?
@@ -88,7 +89,7 @@ final class Workspace {
                 browser.touch(tab)
                 // A parent Contact Sheet and an open subfolder can contain the same captures.
                 if tab.completedOnce, tab.canReviewPhotos, tab.scope.filtersByTag || tab.usesFolderReviewMarks || tab.mode == .survey {
-                    tab.updateVisible(marks: marksStore.localSnapshot, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs)
+                    tab.updateVisible(marks: marksStore.displaySnapshot, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs)
                 }
                 synchronizeCustomSort(in: tab)
             }
@@ -315,8 +316,8 @@ final class Workspace {
         self.metadataProgressDelay = metadataProgressDelay
         let ratingReader = XMPStore(qos: .utility)
         self.ratingReader = ratingReader
-        self.readReviewMarkBatch = readReviewMarkBatch ?? { try await ratingReader.readReviewMarks(for: $0) }
-        access = folderAccess ?? FolderAccess(defaults: defaults)
+        reviewMarkBatchOverride = readReviewMarkBatch
+        access = folderAccess ?? FolderAccess(defaults: defaults, initialFavorites: FolderAccess.starterFavorites)
         let manager = FileManager.default
         let support = supportDirectory ?? manager.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Frame Review", isDirectory: true)
@@ -725,6 +726,9 @@ final class Workspace {
         }
         let markKeys = marksStore.localSnapshot.keys.filter { relocatedID($0) != $0 }
         for id in markKeys { marksStore.setLocalMark(marksStore.removeLocalMark(for: id), for: relocatedID(id)) }
+        for id in marksStore.tagSnapshot.keys where relocatedID(id) != id {
+            marksStore.setPortableTag(marksStore.removePortableTag(for: id), for: relocatedID(id))
+        }
         if let folders = saved.foldersIncludingSubfolders {
             saved.foldersIncludingSubfolders = Set(folders.map { relocatedFolderPath($0) ?? $0 })
         }
@@ -1191,9 +1195,11 @@ final class Workspace {
                     if result.isComplete, tab.isLoading { tab.isLoading = false }
                     if changed, let marks = tab.replaceCaptures(
                         captures, complete: result.isComplete, marks: marksStore.localSnapshot, ratings: ratings,
-                        labels: portableLabels, knownLabelIDs: knownLabelIDs
+                        labels: portableLabels, knownLabelIDs: knownLabelIDs, reviewMarks: marksStore.displaySnapshot
                     ) {
                         marksStore.replaceLocalMarks(marks)
+                        tab.updateVisible(marks: marksStore.displaySnapshot, ratings: ratings, labels: portableLabels,
+                                          knownLabelIDs: knownLabelIDs)
                         saveWorkspace()
                     }
                     if tab.focus == nil, !tab.isRestoringReviewPosition, !captures.isEmpty {
@@ -1254,7 +1260,7 @@ final class Workspace {
         } else if tab.metadataLoading {
             cancelAllReviewMarks(in: tab)
         }
-        tab.updateVisible(marks: marksStore.localSnapshot, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs,
+        tab.updateVisible(marks: marksStore.displaySnapshot, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs,
                           focusFirstVisibleIfNeeded: interruptedRestore)
         loadFocusedMetadata()
     }
@@ -1350,7 +1356,7 @@ final class Workspace {
         tab.filenameQuery = query
         let interruptedRestore = tab.cancelPendingReviewPosition()
         let isFinding = tab.hasFilenameQuery
-        tab.updateVisible(marks: marksStore.localSnapshot, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs,
+        tab.updateVisible(marks: marksStore.displaySnapshot, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs,
                           focusFirstVisibleIfNeeded: interruptedRestore || isFinding)
         loadFocusedMetadata()
     }
@@ -1374,7 +1380,7 @@ final class Workspace {
             let previousFocus = tab.focus
             tab.dates.merge(dates) { _, latest in latest }
             for photo in new { tab.datedRevisions[photo.id] = photo.primary.revision }
-            tab.updateVisible(marks: marksStore.localSnapshot, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs)
+            tab.updateVisible(marks: marksStore.displaySnapshot, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs)
             resolveReviewPosition(in: tab)
             if tab.id == activeID, tab.focus != previousFocus { loadFocusedMetadata() }
         }
@@ -1386,7 +1392,7 @@ final class Workspace {
               tab.publishedFolderScopeGeneration == tab.folderScopeGeneration else { return false }
         if tab.sort == .arrangement, tab.arrangementLoading { return false }
         // The progressive batch is a filename prefix. Other orders may move its items after the full scan.
-        if tab.reverse || tab.sort != .filename || tab.hasRatingFilter || tab.hasColorFilter {
+        if tab.reverse || tab.sort != .filename || tab.hasRatingFilter || tab.hasColorFilter || tab.scope.filtersByTag {
             guard tab.completedOnce, !tab.metadataLoading, tab.dateTask == nil, !tab.customSortPending else { return false }
         }
         return tab.resolveReviewPosition(canFallback: tab.completedOnce)
@@ -1410,7 +1416,7 @@ final class Workspace {
         }) { return }
         tab.choose(id, extending: extending, toggling: toggling, focusTarget: canFocus)
         if tab.scope == .selected {
-            tab.updateVisible(marks: marksStore.localSnapshot, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs, surfaceMode: surfaceMode)
+            tab.updateVisible(marks: marksStore.displaySnapshot, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs, surfaceMode: surfaceMode)
         }
         loadFocusedMetadata()
         afterSelection?()
@@ -1423,7 +1429,7 @@ final class Workspace {
         tab.selection.removeAll()
         if (surfaceMode ?? tab.mode) == .grid { tab.focus = nil }
         if tab.scope == .selected {
-            tab.updateVisible(marks: marksStore.localSnapshot, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs, surfaceMode: surfaceMode)
+            tab.updateVisible(marks: marksStore.displaySnapshot, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs, surfaceMode: surfaceMode)
         }
     }
 
@@ -1625,22 +1631,20 @@ final class Workspace {
     }
 
     func togglePick(surfaceMode: ReviewMode? = nil) {
-        guard let capture = activeTab?.focused else { return }
-        setFocusedPicked(marksStore.entry(for: capture.id).localMark?.picked != true, surfaceMode: surfaceMode)
+        guard let tab = activeTab, let capture = tab.focused else { return }
+        setPicked(!marksStore.entry(for: capture.id).isTagged, for: [capture], in: tab, surfaceMode: surfaceMode)
     }
 
     func canToggleReviewTag(surfaceMode: ReviewMode) -> Bool {
-        guard tagSaveIssue == nil, let tab = activeTab, tab.canReviewPhotos else { return false }
-        if tab.marksSelection(in: surfaceMode) { return tab.hasSelection(in: surfaceMode) }
+        guard let tab = activeTab, tab.canReviewPhotos, tab.canWrite else { return false }
         return !tab.markingTargets(in: surfaceMode).isEmpty
     }
 
     func canSetReviewTag(_ picked: Bool, surfaceMode: ReviewMode) -> Bool {
-        guard tagSaveIssue == nil, let tab = activeTab, tab.canReviewPhotos else { return false }
-        if surfaceMode == .survey { return !picked && canToggleReviewTag(surfaceMode: surfaceMode) }
-        if surfaceMode == .grid { return canSetPickedForSelection(picked, surfaceMode: .grid) }
-        guard let photo = tab.markingTargets(in: surfaceMode).first else { return false }
-        return (marksStore.entry(for: photo.id).localMark?.picked == true) != picked
+        guard canToggleReviewTag(surfaceMode: surfaceMode), let tab = activeTab else { return false }
+        if surfaceMode == .survey && picked { return false }
+        if surfaceMode == .grid { return canSetPickedForSelection(picked, surfaceMode: surfaceMode) }
+        return tab.markingTargets(in: surfaceMode).contains { marksStore.entry(for: $0.id).isTagged != picked }
     }
 
     func setReviewTag(_ picked: Bool, surfaceMode: ReviewMode) {
@@ -1652,14 +1656,13 @@ final class Workspace {
     }
 
     private func applyReviewTag(_ requested: Bool?, surfaceMode: ReviewMode) {
-        guard tagSaveIssue == nil, let tab = activeTab else { return }
+        guard let tab = activeTab else { return }
         let targets = tab.markingTargets(in: surfaceMode)
         guard !targets.isEmpty else { return }
-        let picked = requested ?? targets.contains { marksStore.entry(for: $0.id).localMark?.picked != true }
-        if surfaceMode == .grid || surfaceMode == .survey {
-            setPicked(picked, for: targets, in: tab, surfaceMode: surfaceMode)
-        } else {
-            setFocusedPicked(picked, surfaceMode: surfaceMode)
+        withCurrentReviewTags(for: targets, in: tab, surfaceMode: surfaceMode) { [weak self, weak tab] in
+            guard let self, let tab else { return }
+            let picked = requested ?? targets.contains { !self.marksStore.entry(for: $0.id).isTagged }
+            self.setPicked(picked, for: targets, in: tab, surfaceMode: surfaceMode)
         }
     }
 
@@ -1687,26 +1690,6 @@ final class Workspace {
         savePreferences()
     }
 
-    private func setFocusedPicked(_ picked: Bool, surfaceMode: ReviewMode?) {
-        guard tagSaveIssue == nil, let tab = activeTab, let capture = tab.focused,
-              !reviewHistoryBlocksWrites(to: capture.id),
-              !pendingTrashCaptureIDs.contains(capture.id), !trashingPhotoIDs.contains(capture.id),
-              (marksStore.entry(for: capture.id).localMark?.picked == true) != picked else { return }
-        if tab.scope.filtersByTag, hasUncommittedSelectionMetadata(in: tab.id) {
-            var marks = marksStore.localSnapshot
-            marks[capture.id, default: LocalMark()].picked = picked
-            if deferSelectionMetadataDeparture(when: selectionMetadataScopeChanges(in: tab, marks: marks),
-                                               resume: { [weak self, weak tab] in
-                guard let tab, self?.activeTab === tab, tab.focused == capture else { return }
-                self?.setFocusedPicked(picked, surfaceMode: surfaceMode)
-            }) { return }
-        }
-        let change = ReviewTagChange(capture: capture, before: !picked, after: picked)
-        updateMark(for: capture) { $0.picked = picked }
-        recordTagAction([change], in: tab)
-        updateAfterMark(in: tab, refresh: tab.scope.filtersByTag, advance: .focusedFrame, surfaceMode: surfaceMode)
-    }
-
     func updateAfterMark(in tab: ReviewTab, refresh: Bool, advance: MarkAdvance?, surfaceMode: ReviewMode? = nil) {
         let mode = surfaceMode ?? tab.mode
         let shouldAdvance = preferences.autoAdvance && tab.id == activeID && mode != .grid && mode != .survey
@@ -1717,19 +1700,12 @@ final class Workspace {
             movement = refresh && advance != nil ? .removedSelection : nil
         }
         if refresh {
-            tab.updateVisible(marks: marksStore.localSnapshot, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs,
+            tab.updateVisible(marks: marksStore.displaySnapshot, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs,
                               afterMark: movement, surfaceMode: mode)
         } else if movement == .focusedFrame {
             tab.advance(by: 1, surfaceMode: mode)
         }
         if tab.id == activeID { loadFocusedMetadata() }
-    }
-
-    func canSetPickedForSelection(_ picked: Bool, surfaceMode: ReviewMode? = nil) -> Bool {
-        guard tagSaveIssue == nil, let tab = activeTab, tab.canReviewPhotos else { return false }
-        return tab.selectedIDs(in: surfaceMode ?? activeReviewMode).contains { id in
-            (marksStore.entry(for: id).localMark?.picked == true) != picked
-        }
     }
 
     func setPickedForSelection(_ picked: Bool, surfaceMode: ReviewMode? = nil) {
@@ -1738,66 +1714,59 @@ final class Workspace {
         setPicked(picked, for: tab.selectedCaptures(in: mode), in: tab, surfaceMode: mode)
     }
 
+    func canSetPickedForSelection(_ picked: Bool, surfaceMode: ReviewMode? = nil) -> Bool {
+        guard let tab = activeTab, tab.canReviewPhotos, tab.canWrite else { return false }
+        return tab.selectedIDs(in: surfaceMode ?? activeReviewMode).contains {
+            marksStore.entry(for: $0).isTagged != picked
+        }
+    }
+
     func setPicked(_ picked: Bool, for captures: [PhotoCapture], in tab: ReviewTab,
                    surfaceMode: ReviewMode?, clearingFolder: Bool = false) {
-        guard tagSaveIssue == nil, !captures.contains(where: {
-            reviewHistoryBlocksWrites(to: $0.id) || pendingTrashCaptureIDs.contains($0.id) || trashingPhotoIDs.contains($0.id)
-        }) else { return }
-        var marks = marksStore.localSnapshot
-        var changes: [ReviewTagChange] = []
-        for capture in captures {
-            var mark = marks[capture.id] ?? LocalMark()
-            guard mark.picked != picked else { continue }
-            changes.append(ReviewTagChange(capture: capture, before: mark.picked, after: picked))
-            mark.picked = picked
-            mark.usesStemID = !capture.hasAmbiguousCompanions
-            marks[capture.id] = mark
+        let targets = captures.filter { marksStore.entry(for: $0.id).isTagged != picked }
+        guard let first = targets.first else { return }
+        if let blocked = targets.first(where: { capture in
+            !canWriteMetadata(for: capture, in: tab) || pendingTrashCaptureIDs.contains(capture.id)
+                || trashingPhotoIDs.contains(capture.id) || selectionMetadataWriteInProgress(for: capture)
+                || (marksStore.entry(for: capture.id).isPending && metadataSaves.pendingMarks[capture.id] == nil)
+        }) {
+            let reason = transferBlock(for: blocked) ?? sidecarWriteProblem(for: blocked)
+                ?? "Tags need a writable folder and a photo without another file operation in progress."
+            reportMetadataSaveIssue(reason, at: blocked.primary.url)
+            return
         }
-        guard !changes.isEmpty else { return }
-        if deferSelectionMetadataDeparture(when: tab.mode == .survey ||
-            (tab.scope.filtersByTag && selectionMetadataScopeChanges(in: tab, marks: marks)),
-            resume: { [weak self, weak tab] in
-                guard let tab, self?.activeTab === tab, captures.allSatisfy({ tab.byID[$0.id] == $0 }) else { return }
-                self?.setPicked(picked, for: captures, in: tab, surfaceMode: surfaceMode, clearingFolder: clearingFolder)
-            }) { return }
-        let removesFromSurvey = surfaceMode == .survey && tab.mode == .survey && !clearingFolder && !picked
+        if selectionMetadataScope != nil {
+            var projected = marksStore.displaySnapshot
+            for capture in targets { projected[capture.id, default: LocalMark()].picked = picked }
+            if deferSelectionMetadataDeparture(when: tab.mode == .survey ||
+                (tab.scope.filtersByTag && selectionMetadataScopeChanges(in: tab, marks: projected)),
+                resume: { [weak self, weak tab] in
+                    guard let tab, self?.activeTab === tab, captures.allSatisfy({ tab.byID[$0.id] == $0 }) else { return }
+                    self?.setPicked(picked, for: captures, in: tab, surfaceMode: surfaceMode, clearingFolder: clearingFolder)
+                }) { return }
+        }
+        let mode = surfaceMode ?? tab.mode
         tab.cancelPendingReviewPosition()
-        marksStore.replaceLocalMarks(marks)
-        saveTagChanges()
-        if removesFromSurvey {
-            let removed = Set(changes.map(\.capture.id))
-            if !tab.selection.isDisjoint(with: removed) {
-                tab.selection.subtract(removed)
-                if tab.scope == .selected { changeFilters() }
-            }
-            loadFocusedMetadata()
+        if targets.count == 1 {
+            guard submitReviewMark(.tag(picked), for: first, in: tab, surfaceMode: mode) != nil else { return }
+        } else {
+            _ = submitSelectedReviewMarks(.tag(picked), selection: targets, in: tab, surfaceMode: mode)
         }
-        recordTagAction(changes, in: tab)
+        if mode == .survey, !clearingFolder, !picked {
+            tab.selection.subtract(targets.map(\.id))
+        }
+        let advance: MarkAdvance? = if clearingFolder || mode == .survey { nil }
+            else if mode == .grid { tab.scope.filtersByTag ? .removedSelection : nil }
+            else { .focusedFrame }
+        refreshTagProjection(in: tab, surfaceMode: mode, advance: advance)
+    }
+
+    func refreshTagProjection(in tab: ReviewTab, surfaceMode: ReviewMode? = nil, advance: MarkAdvance? = nil) {
+        let refresh = tab.scope.filtersByTag || tab.mode == .survey
+        if refresh || advance != nil {
+            updateAfterMark(in: tab, refresh: refresh || tab.scope == .selected, advance: advance, surfaceMode: surfaceMode)
+        }
         synchronizeCustomSort(in: tab, forceRefresh: true)
-        if tab.scope.filtersByTag {
-            updateAfterMark(in: tab, refresh: true, advance: .removedSelection, surfaceMode: surfaceMode)
-        }
-    }
-
-    private func recordTagAction(_ changes: [ReviewTagChange], in tab: ReviewTab) {
-        let count = changes.count
-        let action = beginReviewAction("tag change on \(count == 1 ? "one photo" : "\(count) photos")",
-                                       leases: [tab.lease], targets: Set(changes.map(\.capture.id)))
-        let revision = tagWriteRevision
-        let write = writeTask
-        Task {
-            await write?.value
-            reviewUndoHistory.finish(action, with: savedTagWriteRevision >= revision ? .tags(changes) : nil)
-        }
-    }
-
-    private func updateMark(for capture: PhotoCapture, _ edit: (inout LocalMark) -> Void) {
-        var mark = marksStore.entry(for: capture.id).localMark ?? LocalMark()
-        mark.usesStemID = !capture.hasAmbiguousCompanions
-        edit(&mark)
-        marksStore.setLocalMark(mark, for: capture.id)
-        saveTagChanges()
-        if let tab = activeTab { synchronizeCustomSort(in: tab, forceRefresh: true) }
     }
 
     func handleKey(_ event: NSEvent, verticalGridStep: Int? = nil, surfaceMode: ReviewMode) -> Bool {

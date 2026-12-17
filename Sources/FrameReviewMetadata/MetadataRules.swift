@@ -3,27 +3,35 @@ import Foundation
 /// Resolve edits once per capture. Core supplies native readback for the final comparison.
 package enum MetadataRules {
     package static func validateEmbeddedAuthority(_ recipe: MetadataProjectionRecipe, sidecar: XMPPacket) throws {
+        if ownsEditedFields(recipe, packet: sidecar) { throw XMPStoreError.sidecarOverridesEmbeddedMetadata }
+    }
+
+    package static func ownsEditedFields(
+        _ recipe: MetadataProjectionRecipe, packet: XMPPacket, values: XMPMetadata = XMPMetadata()
+    ) -> Bool {
         let patch = recipe.patch
-        let fields: [(Bool, XMPProperty)] = [
-            (patch.rating != .unchanged || recipe.fractionalRating != nil, .rating),
-            (patch.label != .unchanged, .label),
-            (patch.caption != .unchanged, .caption), (patch.headline != .unchanged, .headline),
-            (patch.keywords != .unchanged, .keywords),
-            (patch.creator != .unchanged || recipe.creatorSequence != nil, .creator),
-            (patch.credit != .unchanged, .credit), (patch.copyright != .unchanged, .copyright),
+        let fields: [(edited: Bool, key: XMPProperty, present: Bool)] = [
+            (patch.rating != .unchanged || recipe.fractionalRating != nil, .rating, values.hasExplicitRating),
+            (patch.label != .unchanged, .label, values.label != nil),
+            (patch.caption != .unchanged, .caption, values.caption != nil),
+            (patch.headline != .unchanged, .headline, values.headline != nil),
+            (patch.keywords != .unchanged, .keywords, !values.keywords.isEmpty),
+            (patch.creator != .unchanged || recipe.creatorSequence != nil, .creator, values.creator != nil),
+            (patch.credit != .unchanged, .credit, values.credit != nil),
+            (patch.copyright != .unchanged, .copyright, values.copyright != nil),
         ]
         let ownsLocalizedField = recipe.localized?.contains { property in
             switch property.field {
-            case .caption: sidecar.owns(.caption)
-            case .copyright: sidecar.owns(.copyright)
-            case .editorial(let field): sidecar.ownsEditorialField(field)
+            case .caption: packet.owns(.caption) || values.caption != nil
+            case .copyright: packet.owns(.copyright) || values.copyright != nil
+            case .editorial(let field): packet.ownsEditorialField(field) || values.iptc[field] != nil
             }
         } == true
-        if fields.contains(where: { $0.0 && sidecar.owns($0.1) }) ||
-            patch.iptc.keys.contains(where: sidecar.ownsEditorialField) ||
-            (patch.iptc[.photoMechanicColorClass] != nil && sidecar.owns(.label)) || ownsLocalizedField {
-            throw XMPStoreError.sidecarOverridesEmbeddedMetadata
-        }
+        return fields.contains { $0.edited && ($0.present || packet.owns($0.key)) }
+            || patch.iptc.keys.contains { packet.ownsEditorialField($0) || values.iptc[$0] != nil }
+            || (patch.iptc[.photoMechanicColorClass] != nil && (packet.owns(.label) || values.label != nil))
+            || (patch.iptc[.photoMechanicTag] != nil && packet.photoMechanicReviewTag() != nil)
+            || ownsLocalizedField
     }
 
     package static func captureClears(in patch: XMPPatch) -> XMPPatch {

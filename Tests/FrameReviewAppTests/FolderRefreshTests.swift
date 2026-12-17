@@ -167,7 +167,7 @@ struct FolderRefreshTests {
 
         let captureA = try #require(tab.captures.first { $0.filename == "A.JPG" })
         let captureC = try #require(tab.captures.first { $0.filename == "C.JPG" })
-        workspace.setPicked(true, for: [captureC], in: tab, surfaceMode: .grid)
+        workspace.marksStore.setLocalMark(LocalMark(picked: true), for: captureC.id)
         workspace.setFilenameQuery("A", in: tab)
         #expect(tab.visible.map(\.id) == [captureA.id])
         #expect(tab.focused?.id == captureA.id)

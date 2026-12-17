@@ -48,6 +48,7 @@ final class ExportDraft: Identifiable {
     var destinationText = ""
     var options: [String: ExportOptionValue] = [:]
     var embedSavedXMP: Bool
+    var metadataReadOrder: MetadataReadOrder = .default
     var scope = Scope(includedFiles: 0, omittedFiles: 0, incompatibleCaptures: 0)
     var error: String?
 
@@ -538,6 +539,7 @@ extension Workspace {
             let draft = ExportDraft(source: tab.lease, captures: tab.selectedCaptures(in: mode),
                                     embedSavedXMP: preferences.metadataWriteMode.embedsJPEG)
             draft.sourceMode = mode
+            draft.metadataReadOrder = preferences.metadataReadOrder
             draft.reviewWindow = mode == .grid ? .contactSheet : .preview
             draft.destinations = .load(from: saved)
             draft.destinations.selection = draft.destinations.id(at: slot)

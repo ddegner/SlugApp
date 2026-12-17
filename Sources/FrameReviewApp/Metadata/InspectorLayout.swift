@@ -102,7 +102,7 @@ struct InspectorLayout: Codable, Equatable {
     static let maximumSummaryFields = 3
 
     private(set) var order: [InspectorSection] = [.marks, .metadata, .photoInfo, .histogram]
-    private(set) var expanded: Set<InspectorSection> = [.metadata, .marks]
+    private(set) var expanded: Set<InspectorSection> = []
     private(set) var photoInfoFields: [InspectorField] = [
         .captureDate, .captureTime, .shutterSpeed, .aperture, .iso, .focalLength,
         .dimensions, .fileSize, .camera, .lens

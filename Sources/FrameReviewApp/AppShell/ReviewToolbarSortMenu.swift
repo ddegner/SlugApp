@@ -2,8 +2,9 @@ import SwiftUI
 
 struct ReviewToolbarSortMenu: View {
     let workspace: Workspace
-    let tab: ReviewTab?
-    let surfaceMode: ReviewMode
+    let window: ReviewWindow
+
+    private var tab: ReviewTab? { workspace.activeTab }
 
     var body: some View {
         Menu {
@@ -20,8 +21,10 @@ struct ReviewToolbarSortMenu: View {
         .menuIndicator(.hidden)
         .modifier(ReviewToolbarMenuAppearance())
         .accessibilityLabel("Sort")
+        .accessibilityIdentifier("reviewToolbarSort")
         .accessibilityValue(activeOrder ?? "")
         .help(activeOrder.map { "Sort by \($0)" } ?? "Sort photos")
+        .disabled(workspace.hasReviewModal || workspace.isQuitting || tab?.canReviewPhotos != true)
     }
 
     private var activeOrder: String? {
@@ -34,7 +37,7 @@ struct ReviewToolbarSortMenu: View {
     @ViewBuilder
     private func sortChoice(_ choice: ReviewSortMenuChoice) -> some View {
         if let command = choice.command {
-            let action = workspace.reviewCommandAction(command, surfaceMode: surfaceMode)
+            let action = workspace.reviewCommandAction(command, surfaceMode: workspace.reviewMode(for: window))
             Group {
                 if choice.isChecked(in: tab) != nil {
                     Toggle(choice.title, isOn: Binding(get: { action.isChecked }, set: { _ in action.perform() }))

@@ -554,6 +554,14 @@ public struct XMPReviewMetadata: Sendable {
     public let sidecarWriteError: XMPStoreError?
     public let blockedSidecarRevision: String?
 
+    public var tagged: Bool? {
+        switch values.iptc[.photoMechanicTag] {
+        case .text("True"): true
+        case .text("False"): false
+        default: nil
+        }
+    }
+
     package init(
         snapshot: XMPSnapshot,
         values: XMPMetadata,
@@ -566,6 +574,18 @@ public struct XMPReviewMetadata: Sendable {
         self.portableLabel = portableLabel
         self.sidecarWriteError = sidecarWriteError
         self.blockedSidecarRevision = blockedSidecarRevision
+    }
+}
+
+public struct XMPReviewMarks: Sendable {
+    public let rating: Int?
+    public let label: String?
+    public let tagged: Bool?
+
+    public init(rating: Int?, label: String?, tagged: Bool? = nil) {
+        self.rating = rating
+        self.label = label
+        self.tagged = tagged
     }
 }
 
@@ -604,6 +624,7 @@ public enum XMPStoreError: Error, Equatable, Sendable {
     case unsupportedMetadataProjection(String)
     case requiresAuthoritativeEmbedding(String)
     case sidecarOverridesEmbeddedMetadata
+    case metadataSourceOverridesSave(String)
     case ineffectiveEmbeddedMetadata
     case embeddedPacketTooLarge
     case invalidPacket

@@ -147,26 +147,43 @@ final class FolderAccess {
     }
 
     private let defaults: UserDefaults
+    private let initialFavorites: [FolderReference]
+
+    func needsInitialAccess(_ reference: FolderReference) -> Bool {
+        reference.bookmark == nil && initialFavorites.contains(reference)
+    }
 
     // Views observe these lists independently. Authorization and edits always read the latest saved grants.
     private(set) var recent: [FolderReference] = []
     private(set) var favorites: [FolderReference] = []
     private(set) var browseFolders: [FolderReference] = []
 
-    init(defaults: UserDefaults = .standard) {
+    // The sandbox's Documents directory belongs to the app. Store only the user's
+    // paths here. Opening a shortcut is what asks for access to the actual folder.
+    static let starterFavorites: [FolderReference] = {
+        guard let home = getpwuid(getuid())?.pointee.pw_dir else { return [] }
+        let root = URL(filePath: String(cString: home), directoryHint: .isDirectory)
+        return ["Desktop", "Documents"].map {
+            FolderReference(path: root.appending(path: $0, directoryHint: .isDirectory).path, bookmark: nil)
+        }
+    }()
+
+    init(defaults: UserDefaults = .standard, initialFavorites: [FolderReference] = []) {
         self.defaults = defaults
-        migrateBrowseFoldersToFavorites()
+        self.initialFavorites = initialFavorites
+        initializeFavorites(initialFavorites)
         recent = load(.reviewFolders)
         favorites = load(.favoriteFolders)
         browseFolders = load(.browseFolders)
     }
 
-    private func migrateBrowseFoldersToFavorites() {
+    private func initializeFavorites(_ initial: [FolderReference]) {
         let migrationKey = "reviewBrowseFoldersMigratedToFavorites"
         guard !defaults.bool(forKey: migrationKey) else { return }
         // Leave unreadable data intact and retry after it is recovered.
         guard let favorites = decoded(.favoriteFolders), let browse = decoded(.browseFolders) else { return }
-        let merged = Self.normalized(favorites + browse)
+        let isNew = ListKey.allCases.allSatisfy { defaults.object(forKey: $0.rawValue) == nil }
+        let merged = Self.normalized(isNew ? initial : favorites + browse)
         if merged != favorites { save(merged, key: .favoriteFolders) }
         // Keep the legacy store as a backup. The marker prevents removed Favorites from returning.
         defaults.set(true, forKey: migrationKey)
@@ -188,15 +205,13 @@ final class FolderAccess {
             ?? load(.browseFolders).first { $0.path == path }?.bookmark
         let reference = FolderReference(path: path, bookmark: savedBookmark)
         upsert(reference, in: .authorizedFolders, limit: 100)
-        if renewed != nil { replaceSavedReference(at: path, with: reference, in: .browseFolders) }
+        if renewed != nil {
+            replaceSavedReference(at: path, with: reference, in: .browseFolders)
+            replaceSavedReference(at: path, with: reference, in: .favoriteFolders)
+        }
         if asRecent {
             let recentReference = FolderReference(path: path, bookmark: renewed ?? previousRecent ?? savedBookmark)
             upsert(recentReference, in: .reviewFolders, limit: 16)
-            var savedFavorites = load(.favoriteFolders)
-            if renewed != nil, let index = savedFavorites.firstIndex(where: { $0.path == path }) {
-                savedFavorites[index] = reference
-                save(savedFavorites, key: .favoriteFolders)
-            }
         }
     }
 

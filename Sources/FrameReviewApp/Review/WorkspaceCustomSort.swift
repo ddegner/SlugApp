@@ -92,7 +92,7 @@ extension Workspace {
            tab.customSortRequest == nil, tab.customSortTask == nil, !tab.isRestoringReviewPosition {
             tab.customSortRequest = request
             if updatesVisible {
-                tab.updateVisible(marks: marksStore.localSnapshot, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs)
+                tab.updateVisible(marks: marksStore.displaySnapshot, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs)
             }
             return
         }
@@ -100,19 +100,20 @@ extension Workspace {
         tab.customSortRequest = request
         tab.customSortPending = true
         let lease = tab.lease
+        let readOrder = preferences.metadataReadOrder
         let captures = tab.captures
-        let marks = sort.needsMarks ? marksStore.localSnapshot : [:]
+        let marks = sort.needsMarks ? marksStore.displaySnapshot : [:]
         let writeGenerations = metadataSaves.generations
         let previous = cached.flatMap { $0.preset.hasSameOrdering(as: preset) ? $0.entries : nil } ?? [:]
         if updatesVisible, let cached, cached.preset.slot == preset.slot, !cached.preset.hasSameOrdering(as: preset) {
             // An edited preset can start here without going through changeFilters().
-            tab.updateVisible(marks: marksStore.localSnapshot, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs)
+            tab.updateVisible(marks: marksStore.displaySnapshot, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs)
         }
         tab.customSortTask = Task { [weak self, weak tab] in
             let worker = Task.detached(priority: .utility) {
                 try await Self.resolveCustomSort(
                     preset: preset, sort: sort, captures: captures, marks: marks, writeGenerations: writeGenerations,
-                    pending: pending, previous: previous, fileSizeCacheKey: fileSizeCacheKey
+                    pending: pending, previous: previous, fileSizeCacheKey: fileSizeCacheKey, readOrder: readOrder
                 )
             }
             defer {
@@ -137,7 +138,7 @@ extension Workspace {
                 let previousFocus = tab.focus
                 tab.customSortResult = result
                 tab.customSortPending = false
-                tab.updateVisible(marks: marksStore.localSnapshot, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs)
+                tab.updateVisible(marks: marksStore.displaySnapshot, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs)
                 let restored = resolveReviewPosition(in: tab)
                 if restored || tab.focus != previousFocus { loadFocusedMetadata() }
             } catch is CancellationError {
@@ -157,7 +158,7 @@ extension Workspace {
     nonisolated private static func resolveCustomSort(
         preset: ReviewCustomSortPreset, sort: ReviewCustomSort, captures: [PhotoCapture], marks: [String: LocalMark],
         writeGenerations: [String: Int], pending: Set<String>, previous: [String: CustomSortResult.Entry],
-        fileSizeCacheKey: CustomSortResult.FileSizeCacheKey?
+        fileSizeCacheKey: CustomSortResult.FileSizeCacheKey?, readOrder: MetadataReadOrder
     ) async throws -> CustomSortResult {
         let metadata = XMPStore(qos: .utility)
         var entries = [String: CustomSortResult.Entry](minimumCapacity: captures.count)
@@ -180,25 +181,26 @@ extension Workspace {
             guard !missing.isEmpty else { continue }
             let dates = sort.needsCaptureDate
                 ? await PhotoLibrary.captureDatesConcurrently(for: missing, usesFileCreationFallback: true) : [:]
-            let reviewMarks = sort.needsPortableMarks && !sort.needsEditorialMetadata
-                ? try await metadata.readReviewMarks(for: missing) : []
+            let reviewMarks = sort.needsMarks && !sort.needsEditorialMetadata
+                ? try await metadata.readReviewMarks(for: missing, readOrder: readOrder) : []
             for (index, capture) in missing.enumerated() {
                 try Task.checkCancellation()
-                let info = sort.needsEditorialMetadata ? try? await metadata.readReviewMetadata(for: capture) : nil
+                let info = sort.needsEditorialMetadata ? try? await metadata.readReviewMetadata(for: capture, readOrder: readOrder) : nil
                 let readMarks = reviewMarks.indices.contains(index) ? reviewMarks[index] : nil
                 let camera = await sort.readCameraFacts(for: capture)
-                let crop = sort.needsCrop ? XMPStore.readCrop(for: capture) : nil
+                let crop = sort.needsCrop ? XMPStore.readCrop(for: capture, readOrder: readOrder) : nil
                 let mark = marks[capture.id]
                 let portable = info?.portableLabel ?? readMarks?.label
                 let label = portable.map { LocalLabel.matchingPortableLabel($0) ?? LocalLabel.none } ?? mark?.label ?? .none
                 let keys = sort.keys(
                     for: capture, metadata: info?.values, camera: camera, captureDate: dates[capture.id],
-                    rating: info?.values.rating ?? readMarks?.rating ?? 0, label: label, tagged: mark?.picked == true,
+                    rating: info?.values.rating ?? readMarks?.rating ?? 0, label: label,
+                    tagged: info?.tagged ?? readMarks?.tagged ?? mark?.picked ?? false,
                     hasCrop: crop, portableLabel: portable
                 )
                 let row = ReviewCustomSort.Row(capture: capture, keys: keys)
                 if (!sort.needsEditorialMetadata || info != nil)
-                    && (!sort.needsPortableMarks || info != nil || readMarks != nil) {
+                    && (!sort.needsMarks || info != nil || readMarks != nil) {
                     entries[capture.id] = CustomSortResult.Entry(
                         files: capture.files, writeGeneration: writeGenerations[capture.id] ?? 0, mark: mark, row: row
                     )

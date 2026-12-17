@@ -228,6 +228,7 @@ struct ExportWindowView: View {
                     .buttonStyle(.bordered)
                 let title = switch item?.nativePlugin {
                 case .openWebsite: "Open Website"
+                case .openInApplication where item?.needsApplication == true: "Choose Application…"
                 case nil: "Export"
                 default: item?.movesOriginals == true ? "Move and Open" : "Open"
                 }
@@ -244,7 +245,9 @@ struct ExportWindowView: View {
 
     private func send(_ draft: ExportDraft) {
         guard let item = draft.destinations.selected else { return }
-        if item.plugin != nil {
+        if item.needsApplication {
+            editing = item
+        } else if item.plugin != nil {
             workspace.saveDestinations(draft)
             workspace.startExport(draft)
         } else if !openingApp {

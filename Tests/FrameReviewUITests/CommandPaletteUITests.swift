@@ -9,6 +9,7 @@ final class CommandPaletteUITests: XCTestCase {
         app.launch()
 
         let search = app.textFields["commandPaletteSearch"].firstMatch
+        let setup = result("setCreatorDetails", in: app)
         let openFolder = result("openFolder", in: app)
         let ingest = result("ingest", in: app)
         let batchTemplate = result("batchTemplate", in: app)
@@ -16,7 +17,8 @@ final class CommandPaletteUITests: XCTestCase {
         let close = app.buttons["Close Find Commands"].firstMatch
         try await fixture.wait { search.isHittable && openFolder.isHittable && ingest.isHittable }
         XCTAssertTrue(batchTemplate.isHittable)
-        XCTAssertTrue(shortcutHelp.isHittable)
+        XCTAssertTrue(setup.isHittable)
+        XCTAssertLessThan(setup.frame.minY, openFolder.frame.minY)
         XCTAssertLessThan(openFolder.frame.minY, ingest.frame.minY)
         XCTAssertLessThan(ingest.frame.minY, batchTemplate.frame.minY)
         XCTAssertEqual(close.value as? String, "⌘K")
@@ -26,6 +28,8 @@ final class CommandPaletteUITests: XCTestCase {
         app.typeKey("k", modifierFlags: .command)
         try await fixture.wait { !search.exists }
         _ = try await openPalette(in: fixture)
+        try await fixture.wait { shortcutHelp.isHittable }
+        XCTAssertFalse(setup.exists)
         app.typeText("Log")
         try await fixture.wait { self.result("showLog", in: app).exists }
         app.typeKey("k", modifierFlags: .command)
@@ -34,6 +38,35 @@ final class CommandPaletteUITests: XCTestCase {
         _ = try await openPalette(in: fixture)
         close.click()
         try await fixture.wait { !search.exists }
+    }
+
+    func testLaunchSetupOpensCreatorDetailsAndStopsAfterSaving() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        let app = fixture.app
+        app.launch()
+        let setup = result("setCreatorDetails", in: app)
+        try await fixture.wait { setup.isHittable }
+        app.typeKey(.return, modifierFlags: [])
+        let credit = app.textFields["Credit"].firstMatch
+        let writer = app.textFields["Caption Writer"].firstMatch
+        let save = app.buttons["Save Details"].firstMatch
+        try await fixture.wait { credit.isHittable && writer.isHittable }
+        credit.click()
+        credit.typeText("J. Smith")
+        try await fixture.wait { save.isEnabled }
+        save.click()
+        try await fixture.wait { !save.isEnabled }
+        app.typeKey("w", modifierFlags: .command)
+        try await fixture.wait { !credit.exists }
+        app.terminate()
+        app.launch()
+        let open = result("openFolder", in: app)
+        let ingest = result("ingest", in: app)
+        try await fixture.wait { open.isHittable && ingest.isHittable }
+        XCTAssertFalse(setup.exists)
+        XCTAssertLessThan(open.frame.minY, ingest.frame.minY)
+        capturePalette(in: app, named: "Launch After Saving Creator Details")
     }
 
     func testLookUpAndRunPreviewThenCancelBackToThePhoto() async throws {
@@ -77,7 +110,9 @@ final class CommandPaletteUITests: XCTestCase {
         let app = fixture.app
         let commands = app.toolbars.buttons["Find Commands"].firstMatch
         try await fixture.wait { commands.exists && commands.isHittable && commands.isEnabled }
-        XCTAssertTrue(app.toolbars.buttons["Find"].firstMatch.exists)
+        XCTAssertFalse(app.toolbars.buttons["Find"].firstMatch.exists)
+        XCTAssertFalse(app.toolbars.buttons["Ingest"].firstMatch.exists)
+        XCTAssertFalse(app.toolbars.buttons["Export"].firstMatch.exists)
         commands.click()
         let search = app.textFields["commandPaletteSearch"].firstMatch
         let preview = result("showPreview", in: app)
@@ -112,24 +147,31 @@ final class CommandPaletteUITests: XCTestCase {
         try await fixture.wait { !search.exists }
     }
 
-    func testCommandSearchOffersGitHubSupportWhenSearching() async throws {
+    func testCommandSearchOffersSupportAndFeatureActionsOnlyWithoutMatches() async throws {
         let fixture = try ReviewUIFixture()
         defer { fixture.stop() }
         try await fixture.start(openPreview: false)
         let app = fixture.app
 
         let search = try await openPalette(in: fixture)
-        let support = app.descendants(matching: .any)["commandPaletteSupport"].firstMatch
-        XCTAssertFalse(support.exists)
+        let support = app.buttons["commandPaletteSupport"]
+        let feature = app.buttons["commandPaletteFeature"]
+        XCTAssertFalse(support.exists || feature.exists)
 
         app.typeText("zzzzzzzzzz")
-        try await fixture.wait { app.staticTexts["No matching commands"].exists && support.isHittable }
-        XCTAssertEqual(support.label, "Get help or request a feature on GitHub")
+        try await fixture.wait { support.isHittable && feature.isHittable }
+        XCTAssertEqual(support.label, "Contact Support")
+        XCTAssertEqual(feature.label, "Suggest a Feature")
+        app.typeKey(.downArrow, modifierFlags: [])
+        try await fixture.wait { feature.isSelected }
+        app.typeKey(.upArrow, modifierFlags: [])
+        try await fixture.wait { support.isSelected }
 
         app.buttons["Clear Search"].click()
-        try await fixture.wait { search.exists && !support.exists }
+        try await fixture.wait { search.exists && !support.exists && !feature.exists }
         app.typeText("Loupe View")
-        try await fixture.wait { self.result("showPreview", in: app).isHittable && support.isHittable }
+        try await fixture.wait { self.result("showPreview", in: app).isHittable }
+        XCTAssertFalse(support.exists || feature.exists)
     }
 
     func testRightClickChangesTheShortcutAndRunsWithTheNewKey() async throws {

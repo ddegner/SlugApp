@@ -116,6 +116,9 @@ struct MetadataTemplateLayout: Codable, Equatable {
 }
 
 struct BatchTemplateFields {
+    let templateToApply: CaptionTemplate
+    let preparation: MetadataTemplatePreparation
+    let creatorFields: [MetadataTemplateField]
     let layout: MetadataTemplateLayout
     let required: Set<MetadataTemplateField>
     let checked: Set<MetadataTemplateField>
@@ -124,18 +127,28 @@ struct BatchTemplateFields {
     let derived: Set<MetadataTemplateField>
     let lookupAllowed: Bool
 
-    init(layout: MetadataTemplateLayout, template: CaptionTemplate, preparation: MetadataTemplatePreparation, lookupAllowed: Bool) {
+    init(layout: MetadataTemplateLayout, template: CaptionTemplate, creatorDefaults: CaptionTemplate = CaptionTemplate(),
+         lookupAllowed: Bool) {
         self.lookupAllowed = lookupAllowed
+        // Resolve the current photographer's values at apply time. Explicit template fields take precedence.
+        creatorFields = creatorDefaults.appliedFields.filter {
+            layout.section(for: $0) == nil && !template.isApplied($0) &&
+                template.ingestPreservedFields?.contains($0) != true
+        }
+        var resolved = template
+        for field in creatorFields { resolved.copyIngestField(field, from: creatorDefaults) }
+        templateToApply = resolved
+        preparation = MetadataTemplatePreparation(resolved)
         let authored = preparation.patch.writtenTemplateFields
         let requestedGPS = lookupAllowed ? preparation.requestedGPSFields : []
         gps = Set(requestedGPS.map(MetadataTemplateField.iptc))
         let location = preparation.patch.projectedCapturePlaceFields(preserving: preparation.preservedFields)
         let gpsOutput = lookupAllowed ? preparation.locationFill.projectedFields.subtracting(preparation.preservedFields) : []
-        checked = authored.union(gps)
+        checked = authored.union(gps).union(template.checkedPlaceholders)
         derived = Set(location.union(gpsOutput).map(MetadataTemplateField.iptc)).subtracting(checked)
-        applied = checked.union(derived)
-        required = applied.union(template.requestedGPSFields.map(MetadataTemplateField.iptc))
-        self.layout = layout.including(required)
+        applied = authored.union(gps).union(derived)
+        required = applied.union(checked).union(template.requestedGPSFields.map(MetadataTemplateField.iptc))
+        self.layout = layout.including(required.subtracting(creatorFields))
     }
 }
 

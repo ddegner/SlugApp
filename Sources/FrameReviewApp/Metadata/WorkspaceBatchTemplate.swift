@@ -57,6 +57,7 @@ struct BatchTemplateReview {
     let locale: Locale
     let calendar: Calendar
     let policy: MetadataWritePolicy
+    let readOrder: MetadataReadOrder
     let targets: [Target]
     let templatePlaces: MetadataTemplatePlaces?
     let templateNumbers: [String: String]
@@ -226,6 +227,7 @@ extension Workspace {
         let calendar: Calendar
         let edit: BatchMetadataEdit
         let policy: MetadataWritePolicy
+        let readOrder = prior?.review.readOrder ?? preferences.metadataReadOrder
 
         if let prior {
             guard tab.id == prior.review.tabID, lease === prior.review.lease else {
@@ -290,7 +292,8 @@ extension Workspace {
                 switch edit {
                 case .editorialPaste(let snapshot, let fields):
                     let write = try await planner.planCaptureEditorialPaste(
-                        snapshot, fields: fields, to: capture, policy: policy, expectedSidecarVersion: expected?.version
+                        snapshot, fields: fields, to: capture, policy: policy,
+                        expectedSidecarVersion: expected?.version, readOrder: readOrder
                     )
                     targets.append(.init(capture: capture, write: write))
                 case .pairedJPEGImport(let mode):
@@ -303,14 +306,14 @@ extension Workspace {
                     let patch = prepared.patch ?? XMPPatch()
                     let write = try await planner.planCaptureWrite(
                         patch, to: capture, policy: policy, fixedDateTimeZone: timeZone,
-                        locale: locale, calendar: calendar, expectedSidecarVersion: expected?.version
+                        locale: locale, calendar: calendar, expectedSidecarVersion: expected?.version, readOrder: readOrder
                     )
                     targets.append(.init(capture: capture, write: write, templatePatch: patch))
                     locationWarnings.record(prepared.unresolved)
                 case .fields:
                     let write = try await planner.planCaptureWrite(
                         edit.patch, to: capture, policy: policy, fixedDateTimeZone: timeZone,
-                        locale: locale, calendar: calendar, expectedSidecarVersion: expected?.version
+                        locale: locale, calendar: calendar, expectedSidecarVersion: expected?.version, readOrder: readOrder
                     )
                     targets.append(.init(capture: capture, write: write))
                 }
@@ -323,7 +326,8 @@ extension Workspace {
         try Task.checkCancellation()
         if let error = batchScopeIssue(tab, lease: lease, surface: surface, selection: selection, captures: captures) { throw error }
         return BatchTemplateReview(tabID: tab.id, lease: lease, surface: surface, selection: selection, edit: edit,
-                                   timeZone: timeZone, locale: locale, calendar: calendar, policy: policy, targets: targets,
+                                   timeZone: timeZone, locale: locale, calendar: calendar, policy: policy,
+                                   readOrder: readOrder, targets: targets,
                                    templatePlaces: templatePlaces, templateNumbers: templateNumbers,
                                    locationWarning: locationWarnings.message(lookupAllowed: templatePlaces?.lookupAllowed == true,
                                                                              results: templatePlaces?.results))
@@ -634,6 +638,7 @@ extension Workspace {
 struct BatchTemplateMetadataEffects {
     var ratings: [String: Int] = [:]
     var labels: [String: WrittenReviewLabel] = [:]
+    var tags: [String: Bool?] = [:]
 }
 
 struct WrittenReviewLabel {

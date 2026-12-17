@@ -9,6 +9,29 @@ import UniformTypeIdentifiers
 
 @MainActor
 struct JPEGEmbeddingTests {
+    @Test(arguments: [false, true])
+    func tUsesTheSameJPEGDestinationAsOtherMarks(embed: Bool) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let url = try fixture.makeJPEG("A.jpg")
+        let original = try Data(contentsOf: url)
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        workspace.preferences.embedInJPEGs = embed
+        let capture = try #require(tab.captures.first)
+        tab.choose(capture.id, extending: false, toggling: false)
+        workspace.togglePick(surfaceMode: .grid)
+        let write = try #require(workspace.metadataSaves.writes[capture.id])
+        await write.value
+        if let flush = workspace.flushPendingSaves() { #expect(await flush.value) }
+        let sidecar = try await workspace.metadata.read(capture.sidecar)
+        #expect(sidecar.metadata.iptc[.photoMechanicTag] == .text("True"))
+        let jpeg = try #require(PhotoFile(url: url, kind: .raster))
+        let embedded = try await workspace.metadata.readJPEG(jpeg)
+        #expect(embedded.metadata.iptc[.photoMechanicTag] == (embed ? .text("True") : nil))
+        if !embed { #expect(try Data(contentsOf: url) == original) }
+    }
+
     @Test(arguments: [false, true], ["jpg", "JFIF"])
     func defaultRatingEmbedsInJPEGAndPreservesRAW(paired: Bool, fileExtension: String) async throws {
         let fixture = try Fixture()
@@ -179,16 +202,13 @@ struct JPEGEmbeddingTests {
     }
 
     @Test(arguments: [false, true])
-    func strictBatchMarkRejectsPairWithoutPrimaryTargetOrAnOverridingSidecar(paired: Bool) async throws {
+    func jpegOnlyBatchMarkRejectsAnOverridingSidecarBeforeWritingAnyPhoto(paired: Bool) async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let first = try fixture.makeJPEG("A.jpg")
         let second = try fixture.makeJPEG("B.jpg")
-        if paired {
-            _ = try fixture.makeRAW("B.ARW")
-        } else {
-            try await fixture.writeSidecar(XMPPatch(rating: .set(3)), for: second)
-        }
+        if paired { _ = try fixture.makeRAW("B.ARW") }
+        try await fixture.writeSidecar(XMPPatch(rating: .set(3)), for: second)
         let original = try [first, second].map { try Data(contentsOf: $0) }
         let (workspace, tab) = try await fixture.open(metadataWriteMode: .jpeg)
         defer { workspace.close(tab) }
@@ -198,7 +218,7 @@ struct JPEGEmbeddingTests {
         #expect(!FileManager.default.fileExists(atPath: fixture.sidecar(for: first).path))
         await workspace.jobLog.flush()
         let rows = await workspace.jobLog.snapshot(matching: .init(workflow: .saveMetadata)).entries
-        #expect(rows.contains { $0.severity == .error && $0.message.contains(paired ? "primary ARW" : "existing XMP sidecar") })
+        #expect(rows.contains { $0.severity == .error && $0.message.contains("XMP sidecar supplies") })
     }
 
     @Test(arguments: ["original", "published", "replaced"])
@@ -366,7 +386,7 @@ struct JPEGEmbeddingTests {
         #expect(savedSecond.metadata.headline == "Filed 20261221")
         #expect(savedFirst.metadata.copyright == "© 2025 Newsroom")
         #expect(savedSecond.metadata.copyright == "© 2026 Newsroom")
-        #expect(workspace.templateLibrary.current == CaptionTemplate())
+        #expect(workspace.templateLibrary.current == IngestMetadataPresets.freelance.template)
         #expect(workspace.saveCurrentCaptionTemplate(template))
         #expect(workspace.templateLibrary.current.xmpPatch == patch)
         #expect(result.outcomes.map(\.status) == [.saved, .saved])
@@ -512,7 +532,7 @@ struct JPEGEmbeddingTests {
         }
         #expect(!workspace.saveCurrentCaptionTemplate(template))
         #expect(workspace.metadataPending.isEmpty)
-        #expect(workspace.templateLibrary.current == CaptionTemplate())
+        #expect(workspace.templateLibrary.current == IngestMetadataPresets.freelance.template)
         #expect(try Data(contentsOf: firstSidecar) == originalSidecar)
         #expect(!FileManager.default.fileExists(atPath: fixture.sidecar(for: second).path))
 

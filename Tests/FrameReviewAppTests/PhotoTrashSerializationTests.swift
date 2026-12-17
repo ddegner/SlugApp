@@ -71,9 +71,9 @@ struct PhotoTrashSerializationTests {
         let rateTask = try #require(workspace.rate(3, surfaceMode: .grid))
         await rateTask.value
         await tab.scanTask?.value
-        let settledA = try #require(tab.byID[a.id])
         workspace.setPickedForSelection(true, surfaceMode: .grid)
-        await workspace.writeTask?.value
+        await workspace.metadataSaves.drainWrites()
+        let settledA = try #require(tab.byID[a.id])
         try #require(workspace.reviewUndoHistory.next(.undo)?.name.contains("tag") == true)
 
         let prepGate = AsyncTrashGate()
@@ -99,7 +99,7 @@ struct PhotoTrashSerializationTests {
         workspace.runReviewHistory(.undo)
         #expect(workspace.reviewUndoTask == nil)
         #expect(workspace.reviewStatusMessage.text == "Wait for Move to Trash to finish.")
-        #expect(workspace.marksStore.entry(for: settledA.id).localMark?.picked == true)
+        #expect(workspace.marksStore.entry(for: settledA.id).isTagged)
         #expect(workspace.editableInspectorCapture(settledA, in: tab) == nil)
 
         // Phase 2: release metadata preparation gate and enter active Trash execution (trashingPhotoIDs).
@@ -114,13 +114,15 @@ struct PhotoTrashSerializationTests {
         // Disjoint tag mark + inspector edit + autosave on B proceed while A is actively trashing.
         tab.choose(b.id, extending: false, toggling: false)
         workspace.setPickedForSelection(true, surfaceMode: .grid)
-        #expect(workspace.marksStore.entry(for: b.id).localMark?.picked == true)
+        #expect(workspace.marksStore.entry(for: b.id).isTagged)
+        await workspace.metadataSaves.drainWrites()
+        let currentB = try #require(tab.byID[b.id])
         workspace.loadFocusedMetadata()
         await workspace.focusedMetadataTask?.value
-        #expect(workspace.editableInspectorCapture(b, in: tab) != nil)
-        workspace.updateInspectorMetadata(b, in: tab, surfaceMode: .grid) { $0.caption = "Disjoint B caption" }
+        #expect(workspace.editableInspectorCapture(currentB, in: tab) != nil)
+        workspace.updateInspectorMetadata(currentB, in: tab, surfaceMode: .grid) { $0.caption = "Disjoint B caption" }
         #expect(workspace.drafts[b.id]?.value.caption == "Disjoint B caption")
-        try await workspace.flushMetadataAutosaves(for: [b])
+        try await workspace.flushMetadataAutosaves(for: [currentB])
         #expect(try await workspace.metadata.read(b.sidecar).metadata.caption == "Disjoint B caption")
 
         trashGate.release()
@@ -141,8 +143,9 @@ struct PhotoTrashSerializationTests {
 
         tab.choose(pair.id, extending: false, toggling: false)
         workspace.setPickedForSelection(true, surfaceMode: .grid)
-        await workspace.writeTask?.value
-        workspace.requestPhotoTrash([pair], in: tab, window: .contactSheet)
+        await workspace.metadataSaves.drainWrites()
+        let tagged = try #require(tab.byID[pair.id])
+        workspace.requestPhotoTrash([tagged], in: tab, window: .contactSheet)
         let request = try #require(workspace.photoTrashRequest)
         workspace.confirmPhotoTrash(request) { _, _, _ in
             try FileManager.default.removeItem(at: raw)
@@ -158,14 +161,14 @@ struct PhotoTrashSerializationTests {
         #expect(FileManager.default.fileExists(atPath: jpeg.path))
         let outcome = try #require(workspace.displayedJobStatus)
         #expect(outcome.phase == .failed)
-        #expect(outcome.message?.contains("Moved 1 of 2 files to the Trash.") == true)
+        #expect(outcome.message?.contains("Moved 1 of 3 files to the Trash.") == true)
         #expect(outcome.message?.contains(jpeg.path) == true)
         #expect(workspace.pendingTrashCaptureIDs.isEmpty)
         #expect(workspace.trashingPhotoIDs.isEmpty)
 
         let survivor = try #require(tab.captures.first)
         #expect(survivor.filename == "Pair.JPG")
-        #expect(workspace.marksStore.entry(for: survivor.id).localMark?.picked == true)
+        #expect(workspace.marksStore.entry(for: survivor.id).isTagged)
         #expect(workspace.canMovePhotosToTrash([survivor], in: tab))
     }
 
@@ -176,14 +179,16 @@ struct PhotoTrashSerializationTests {
         let selected = try #require(tab.captures.first)
         tab.choose(selected.id, extending: false, toggling: false)
         workspace.setPickedForSelection(true, surfaceMode: .grid)
-        await workspace.writeTask?.value
-        try #require(workspace.marksStore.entry(for: selected.id).localMark?.picked == true)
-        workspace.requestPhotoTrash([selected], in: tab, window: .contactSheet)
+        await workspace.metadataSaves.drainWrites()
+        try #require(workspace.marksStore.entry(for: selected.id).isTagged)
+        let tagged = try #require(tab.byID[selected.id])
+        workspace.requestPhotoTrash([tagged], in: tab, window: .contactSheet)
         let request = try #require(workspace.photoTrashRequest)
         let discarded = fixture.root.appending(path: "Discarded.JPG")
         workspace.confirmPhotoTrash(request) { captures, _, _ in
             try FileManager.default.moveItem(at: captures[0].primary.url, to: discarded)
-            return PhotoTrashResult(movedFileCount: 1, failure: nil)
+            try FileManager.default.removeItem(at: captures[0].sidecar)
+            return PhotoTrashResult(movedFileCount: 2, failure: nil)
         }
         await workspace.dropTransferTask?.value
         await tab.scanTask?.value
@@ -196,7 +201,7 @@ struct PhotoTrashSerializationTests {
         try #require(replacement != selected)
         tab.scope = .picks
         workspace.changeFilters()
-        #expect(workspace.marksStore.entry(for: replacement.id).localMark == nil)
+        #expect(!workspace.marksStore.entry(for: replacement.id).isTagged)
         #expect(tab.visible.isEmpty)
     }
 
@@ -283,6 +288,8 @@ struct PhotoTrashSerializationTests {
                 folderAccess: FolderAccess(defaults: defaults),
                 metadataWriter: metadataWriter
             )
+            workspace.preferences.metadataWriteMode = .sidecar
+            workspace.preferences.metadataReadOrder = .sidecarRAWJPEG
         }
 
         func open() async -> (Workspace, ReviewTab) {

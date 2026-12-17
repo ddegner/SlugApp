@@ -11,6 +11,8 @@ struct CaptionTemplate: Codable, Equatable {
         var isExcluded = false
         // Only new editing uses a blank value as leave-as-is. Older templates may have an explicit empty write.
         var requiresValue = false
+        // A starter field can be checked before it has a value, without requesting a clear.
+        var isPlaceholder: Bool?
     }
 
     private struct IPTCValueBeforeClear: Codable, Equatable {
@@ -374,6 +376,20 @@ struct CaptionTemplate: Codable, Equatable {
         }
     }
 
+    var checkedPlaceholders: Set<MetadataTemplateField> {
+        Set(storedFieldApplication?.compactMap { field, state in
+            state.isPlaceholder == true && !state.isExcluded ? field : nil
+        } ?? [])
+    }
+
+    mutating func includeWhenFilled(_ field: MetadataTemplateField) {
+        setFieldApplication(FieldApplication(requiresValue: true, isPlaceholder: true), for: field)
+    }
+
+    func isTemplateFieldChecked(_ field: MetadataTemplateField) -> Bool {
+        isApplied(field) || (storedFieldApplication?[field]?.isPlaceholder == true && storedFieldApplication?[field]?.isExcluded != true)
+    }
+
     func isApplied(_ field: MetadataTemplateField) -> Bool {
         allowsOperation(field) && hasConfiguredOperation(field)
     }
@@ -405,6 +421,10 @@ struct CaptionTemplate: Codable, Equatable {
     mutating func setTemplateFieldChecked(_ checked: Bool, for field: MetadataTemplateField) {
         if let location = field.gpsField {
             editLocation(location, .include(checked))
+            return
+        }
+        if storedFieldApplication?[field]?.isPlaceholder == true {
+            if !checked { setFieldApplication(FieldApplication(isExcluded: true, requiresValue: true), for: field) }
             return
         }
         if checked && !canApply(field) {
@@ -649,6 +669,7 @@ struct CaptionTemplate: Codable, Equatable {
             state.isExcluded = true
         }
         state.requiresValue = true
+        state.isPlaceholder = nil
         setFieldApplication(state, for: field)
     }
 
@@ -993,6 +1014,13 @@ struct CaptionTemplate: Codable, Equatable {
 }
 
 struct CaptionTemplateEditSession {
+    // Never include per-application edits in the saved template or the unsaved-template prompt.
+    var creatorDetails: CaptionTemplate?
+
+    func effectiveCreatorDetails(_ defaults: CaptionTemplate) -> CaptionTemplate {
+        creatorDetails ?? (saved.hasStoredValues ? defaults : CaptionTemplate())
+    }
+
     private(set) var saved: CaptionTemplate
     var draft: CaptionTemplate
     // Named templates have their own layout. Current uses the shared default field order.

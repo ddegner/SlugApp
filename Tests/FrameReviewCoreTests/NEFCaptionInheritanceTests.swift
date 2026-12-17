@@ -44,7 +44,8 @@ struct NEFCaptionInheritanceTests {
             throw XMPStoreError.invalidLocation
         }
 
-        let fromRaw = try await store.readEditorialMetadataSnapshot(for: pair)
+        #expect(try await store.readEditorialMetadataSnapshot(for: pair).values.caption == Self.pairedCaption)
+        let fromRaw = try await store.readEditorialMetadataSnapshot(for: pair, readOrder: .sidecarRAWJPEG)
         #expect(fromRaw.values.caption == Self.physicalCaption)
         #expect(fromRaw.creators == ["Raw Author", "Raw Coauthor"])
         #expect(try await store.readSelectionEditorialMetadata(for: pair).values.iptc[.contactEmail] == .text("raw@example.test"))
@@ -293,8 +294,9 @@ struct NEFCaptionInheritanceTests {
         let full = try await store.readReviewMetadata(for: ratedPair)
         #expect(marks[0]?.rating == 4)
         #expect(full.values.rating == 4)
-        #expect(marks[0]?.label == "")
-        #expect(full.portableLabel == "")
+        #expect(marks[0]?.label == "Purple")
+        #expect(full.portableLabel == "Purple")
+        #expect(try await store.readReviewMetadata(for: ratedPair, readOrder: .sidecarRAWJPEG).portableLabel == "")
         #expect(try await store.readRating(sidecar: capture.sidecar, embedded: capture.primary.url) == 4)
     }
 
@@ -330,18 +332,23 @@ struct NEFCaptionInheritanceTests {
         let packet = colorLabelPacket(nil, rating: physicalRating)
         let capture = try await writeUndecodableCapture(metadataOnlyNikon(packet: packet), in: folder)
         let store = XMPStore()
-        let expected = physicalRating.flatMap(Int.init)
-
+        let rawRating = physicalRating.flatMap(Int.init)
+        for order in [MetadataReadOrder.default, .sidecarRAWJPEG] {
+            let expected = order == .default || physicalRating == nil ? 5 : rawRating
+            let review = try await store.readReviewMetadata(for: capture, readOrder: order)
+            let selected = try await store.readSelectionEditorialMetadata(for: capture, readOrder: order)
+            let marks = try await store.readReviewMarks(for: [capture], readOrder: order)
+            let direct = try await store.readReviewMarks(sidecar: capture.sidecar, embedded: capture.primary.url,
+                                                         pairedJPEG: jpeg, readOrder: order)
+            #expect(review.values.rating == expected)
+            #expect(review.values.hasExplicitRating)
+            #expect(selected.values.rating == expected)
+            #expect(marks[0]?.rating == expected)
+            #expect(direct.rating == expected)
+        }
+        #expect(try await store.readRating(sidecar: capture.sidecar, embedded: capture.primary.url) == rawRating)
         let full = try await store.readReviewMetadata(for: capture)
-        let selected = try await store.readSelectionEditorialMetadata(for: capture)
         let batch = try #require(try await store.readReviewMarks(for: [capture]).first ?? nil)
-        let direct = try await store.readReviewMarks(sidecar: capture.sidecar, embedded: capture.primary.url, pairedJPEG: jpeg)
-        #expect(full.values.rating == expected)
-        #expect(full.values.hasExplicitRating == (physicalRating != nil))
-        #expect(selected.values.rating == expected)
-        #expect(batch.rating == expected)
-        #expect(direct.rating == expected)
-        #expect(try await store.readRating(sidecar: capture.sidecar, embedded: capture.primary.url) == expected)
         #expect(batch.label == "Purple" && full.portableLabel == "Purple")
 
         _ = try await store.apply(XMPPatch(rating: .set(0), label: .clear), to: capture.sidecar, expected: full.snapshot.version)
@@ -364,9 +371,10 @@ struct NEFCaptionInheritanceTests {
     private func checkReviewLabel(_ expected: String, for capture: PhotoCapture, store: XMPStore, context: String) async throws {
         let raster = try #require(capture.raster)
         #expect(!FileManager.default.fileExists(atPath: capture.sidecar.path))
-        let full = try await store.readReviewMetadata(for: capture)
-        let lightweight = try await store.readReviewMarks(for: [capture])
-        let direct = try await store.readReviewMarks(sidecar: capture.sidecar, embedded: capture.primary.url, pairedJPEG: raster.url)
+        #expect(try await store.readReviewMetadata(for: capture).portableLabel == "Purple")
+        let full = try await store.readReviewMetadata(for: capture, readOrder: .sidecarRAWJPEG)
+        let lightweight = try await store.readReviewMarks(for: [capture], readOrder: .sidecarRAWJPEG)
+        let direct = try await store.readReviewMarks(sidecar: capture.sidecar, embedded: capture.primary.url, pairedJPEG: raster.url, readOrder: .sidecarRAWJPEG)
         let options = [kCGImageSourceShouldCache: false] as CFDictionary
         let imageSource = CGImageSourceCreateWithURL(capture.primary.url as CFURL, options)
         let nativeMetadata = imageSource.flatMap {

@@ -4,6 +4,7 @@ struct FolderSidebarBranch<RowContent: View>: View {
     let node: FolderSidebarNode
     let source: AnyHashable
     let observesListings: Bool
+    var needsInitialAccess = false
     let selected: FolderSidebarView.RowID?
     let listFocused: Bool
     let rowID: (FolderReference) -> FolderSidebarView.RowID
@@ -14,7 +15,7 @@ struct FolderSidebarBranch<RowContent: View>: View {
 
     var body: some View {
         Group {
-            if node.children.isEmpty {
+            if node.children.isEmpty && !needsInitialAccess {
                 row(node)
             } else {
                 DisclosureGroup(isExpanded: Binding(
@@ -40,7 +41,7 @@ struct FolderSidebarBranch<RowContent: View>: View {
                 .padding(.horizontal, 4).padding(.vertical, 1)
         )
         .task(id: Request(source: source, isVisible: observesListings)) {
-            if observesListings { await observe(node) }
+            if observesListings && !needsInitialAccess { await observe(node) }
         }
     }
 

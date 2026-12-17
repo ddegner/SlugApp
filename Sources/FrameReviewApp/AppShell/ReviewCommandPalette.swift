@@ -69,7 +69,18 @@ struct ReviewCommandPalettePresentation: ViewModifier {
 private struct ReviewCommandPalette: View {
     private static let rowHeight: CGFloat = 34
     private static let commands = ShortcutCommand.allCases.filter { $0 != .findCommands }
-    private static let supportForum = URL(string: "https://github.com/ddegner/SlugApp/discussions")!
+    private enum HelpAction: String, CaseIterable {
+        case support = "Contact Support"
+        case feature = "Suggest a Feature"
+
+        var destination: URL {
+            let category = self == .support ? "q-a" : "ideas"
+            return URL(string: "https://github.com/ddegner/SlugApp/discussions/new?category=\(category)")!
+        }
+    }
+
+    @Environment(\.openURL) private var openURL
+    @State private var selectedHelp = HelpAction.support
 
     let workspace: Workspace
     let role: ReviewWindow
@@ -160,10 +171,12 @@ private struct ReviewCommandPalette: View {
             Divider()
 
             if matches.isEmpty && hasQuery {
-                Text("No matching commands")
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(16)
+                VStack(spacing: 0) {
+                    ForEach(HelpAction.allCases, id: \.self) { action in
+                        helpRow(action)
+                    }
+                }
+                .padding(7)
             } else if !matches.isEmpty {
                 ScrollViewReader { scroll in
                     ScrollView {
@@ -182,17 +195,6 @@ private struct ReviewCommandPalette: View {
                     }
                 }
             }
-
-            if hasQuery {
-                Divider()
-                Link("Get help or request a feature on GitHub", destination: Self.supportForum)
-                    .font(.callout)
-                    .focusable(interactions: .edit)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .accessibilityIdentifier("commandPaletteSupport")
-            }
         }
         .background {
             WindowKeyHandler(isEnabled: true, onKeyDown: { event in
@@ -207,12 +209,16 @@ private struct ReviewCommandPalette: View {
                     dismiss()
                     return true
                 }
-                guard !matches.isEmpty else { return false }
                 let step: Int
                 switch chord.key {
                 case "upArrow": step = -1
                 case "downArrow": step = 1
                 default: return false
+                }
+                if matches.isEmpty {
+                    guard hasQuery else { return false }
+                    selectedHelp = step < 0 ? .support : .feature
+                    return true
                 }
                 let index = matches.firstIndex { $0.command == selection } ?? 0
                 selection = matches[max(0, min(index + step, matches.count - 1))].command
@@ -222,7 +228,10 @@ private struct ReviewCommandPalette: View {
             .allowsHitTesting(false)
             .accessibilityHidden(true)
         }
-        .onChange(of: query) { selection = nil }
+        .onChange(of: query) {
+            selection = nil
+            selectedHelp = .support
+        }
         .defaultFocus($searchFocused, true)
         .task { searchFocused = true }
         .onExitCommand { if !isComposing { dismiss() } }
@@ -281,11 +290,41 @@ private struct ReviewCommandPalette: View {
         }
     }
 
+    private func helpRow(_ action: HelpAction) -> some View {
+        let selected = action == selectedHelp
+        return Button { openHelp(action) } label: {
+            HStack(spacing: 10) {
+                Image(systemName: action == .support ? "questionmark.circle" : "lightbulb")
+                    .frame(width: 18)
+                    .accessibilityHidden(true)
+                Text(action.rawValue)
+                Spacer()
+                Image(systemName: "arrow.up.right").accessibilityHidden(true)
+            }
+            .foregroundStyle(selected ? Color(nsColor: .alternateSelectedControlTextColor) : Color.primary)
+            .padding(.horizontal, 11)
+            .frame(height: Self.rowHeight)
+            .contentShape(.rect)
+            .background(selected ? Color(nsColor: .selectedContentBackgroundColor) : .clear, in: .rect(cornerRadius: 7))
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(action == .support ? "commandPaletteSupport" : "commandPaletteFeature")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .help("Open a new discussion on GitHub")
+    }
+
+    private func openHelp(_ action: HelpAction) {
+        dismiss()
+        openURL(action.destination)
+    }
+
     private func submitSelection() {
         // The field's submit closure can outlive the row highlight from its last text edit.
         guard !isComposing else { return }
         let matches = currentMatches
-        if let selection {
+        if matches.isEmpty && hasQuery {
+            openHelp(selectedHelp)
+        } else if let selection {
             guard matches.contains(where: { $0.command == selection }) else { return }
             invoke(selection)
         } else if let first = matches.first {

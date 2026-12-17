@@ -13,13 +13,16 @@ struct PortableLabelTests {
         defer { fixture.remove() }
         let image = try fixture.makeJPEG("Frame", embeddedLabel: "Blue")
         let imageBytes = try Data(contentsOf: image)
-        let initial = try await fixture.writeSidecar(XMPPatch(caption: .set("Original caption")), for: image)
+        _ = try await fixture.writeSidecar(XMPPatch(caption: .set("Original caption")), for: image)
         let (workspace, tab) = try await fixture.open()
         workspace.preferences.metadataWriteMode = .sidecar
         defer { workspace.close(tab) }
-        let capture = try #require(tab.captures.first)
-        tab.choose(capture.id, extending: false, toggling: false)
+        let selected = try #require(tab.captures.first)
+        tab.choose(selected.id, extending: false, toggling: false)
         workspace.togglePick()
+        await workspace.metadataSaves.drainWrites()
+        let capture = try #require(tab.byID[selected.id])
+        let initial = try await workspace.metadata.read(capture.sidecar)
         workspace.loadFocusedMetadata()
         await workspace.focusedMetadataTask?.value
         #expect(workspace.portableLabels[capture.id] == "Blue")
@@ -42,7 +45,7 @@ struct PortableLabelTests {
         #expect(cleared.hasExplicitLabel)
         #expect(cleared.metadata.label == nil)
         #expect(workspace.portableLabels[capture.id] == "")
-        #expect(workspace.marksStore.localSnapshot[capture.id]?.picked == true)
+        #expect(workspace.marksStore.entry(for: capture.id).isTagged)
         #expect(workspace.drafts[capture.id]?.snapshot.version == cleared.version)
         #expect(workspace.drafts[capture.id]?.value.caption == "Unsaved editorial caption")
         #expect(workspace.drafts[capture.id]?.isDirty == true)
@@ -56,7 +59,7 @@ struct PortableLabelTests {
         #expect(saved.metadata.caption == "Unsaved editorial caption")
         #expect(workspace.drafts[capture.id]?.isDirty == false)
         #expect(workspace.metadataErrors[capture.id] == nil)
-        #expect(workspace.marksStore.localSnapshot[capture.id]?.picked == true)
+        #expect(workspace.marksStore.entry(for: capture.id).isTagged)
         #expect(try Data(contentsOf: image) == imageBytes)
         if let flush = workspace.flushPendingSaves() {
             #expect(await flush.value)

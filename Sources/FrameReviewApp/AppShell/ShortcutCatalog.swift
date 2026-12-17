@@ -204,7 +204,7 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
     case rate0, rate1, rate2, rate3, rate4, rate5
     case colorNone, colorRed, colorOrange, colorYellow, colorGreen, colorBlue, colorPink, colorPurple, colorTrash
     case focusCaption, saveMetadata, saveAndNext, saveAndPrevious, copyMetadata, pasteMetadata
-    case batchTemplate, embedJPEG, embedDNG, embedARW, embedCR3, embedNEF
+    case batchTemplate, setCreatorDetails, embedJPEG, embedDNG, embedARW, embedCR3, embedNEF
     case showContactSheet, showPreview, showLog, showShortcutHelp
 
     var id: String { rawValue }
@@ -262,7 +262,7 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
 
     var scope: ShortcutScope {
         switch self {
-        case .openFolder, .ingest, .showContactSheet, .showPreview, .showLog, .showShortcutHelp: .application
+        case .openFolder, .ingest, .setCreatorDetails, .showContactSheet, .showPreview, .showLog, .showShortcutHelp: .application
         case .editCustomSorts: .contactSheet
         case .singlePhoto, .toggleFit, .zoomToEye, .fit, .actualSize,
              .linkZoom, .pinReference, .toggleFilmstrip, .filmstripBottom, .filmstripLeft, .togglePanels: .preview
@@ -296,7 +296,7 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
              .rate0, .rate1, .rate2, .rate3, .rate4, .rate5,
              .colorNone, .colorRed, .colorOrange, .colorYellow, .colorGreen, .colorBlue, .colorPink, .colorPurple, .colorTrash: "Review"
         case .focusCaption, .saveMetadata, .saveAndNext, .saveAndPrevious, .copyMetadata, .pasteMetadata,
-             .batchTemplate, .importPairedJPEG, .embedJPEG, .embedDNG, .embedARW, .embedCR3, .embedNEF: "Metadata"
+             .batchTemplate, .setCreatorDetails, .importPairedJPEG, .embedJPEG, .embedDNG, .embedARW, .embedCR3, .embedNEF: "Metadata"
         case .showContactSheet, .showPreview, .showLog: "Window"
         case .showShortcutHelp: "Help"
         default: "View"
@@ -397,6 +397,7 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
         case .copyMetadata: "Copy Metadata"
         case .pasteMetadata: "Paste Metadata"
         case .batchTemplate: "Batch Template…"
+        case .setCreatorDetails: "Set Creator Details"
         case .showContactSheet: "Contact Sheet"
         case .showPreview: "Preview"
         case .showLog: "Log"

@@ -15,7 +15,7 @@ struct IngestMetadataSection: View {
     @Environment(\.undoManager) private var undoManager
     @MetadataTemplateLayoutPreference private var defaultLayout
     @State private var editingFields = false
-    @State private var editingDefaults = false
+    @State private var showsCreatorDetails = false
     @State private var deletingTemplate = false
     @State private var deletionID: UUID?
     @State private var namingTemplate = false
@@ -28,7 +28,9 @@ struct IngestMetadataSection: View {
         let options = draft.ingestOptions
         let rules = workspace.ingestMetadataRules(for: draft)
         let assignment = rules.assignmentRows(in: options.metadataLayout)
-        let creator = rules.creatorRows(in: workspace.ingestCreatorDefaultsOrder)
+        let creator = workspace.ingestCreatorDefaultsOrder.filter { !assignment.contains($0) }
+        let details = Binding(get: { draft.creatorDetails ?? workspace.ingestCreatorDefaults },
+                              set: { workspace.setCreatorDetails($0, for: draft) })
         let availability = draft.ingestGPSAvailability
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
@@ -38,7 +40,7 @@ struct IngestMetadataSection: View {
                 editFieldsButton
             }
             .ingestStartTarget(.metadata, highlighted: highlightedField)
-            if let invalid = options.metadata.validationError {
+            if let invalid = options.metadata.validationError ?? draft.creatorDetails?.validationError {
                 Text(invalid.localizedDescription).font(.caption).foregroundStyle(.red)
             }
             if let templateError {
@@ -60,12 +62,11 @@ struct IngestMetadataSection: View {
             ) { field in
                 assignmentField(field, rules: rules, availability: availability)
             }
-            creatorSection(creator)
-        }
-        .sheet(isPresented: $editingDefaults) {
-            CreatorDefaultsSettings(workspace: workspace, presentedAsSheet: true)
-                .frame(width: 660, height: 515)
-                .modifier(ReviewWindowSurface())
+            CreatorDetailsSection(template: details, fields: creator, tabIndexOffset: assignment.count,
+                                  expanded: $showsCreatorDetails, sample: draft.ingestSample) { field in
+                workspace.addIngestAssignmentField(field, in: draft)
+            }
+            .id(draft.ingestTemplateRevision)
         }
         .sheet(isPresented: $deletingTemplate) { deleteTemplateSheet }
         .alert("Save as Template", isPresented: $namingTemplate) {
@@ -215,38 +216,6 @@ struct IngestMetadataSection: View {
         var options = draft.ingestOptions
         options.metadataLayout = .init(assignment: fields, savedDefaults: options.metadataLayout.fields(in: .savedDefaults))
         workspace.setIngestOptions(options, in: draft)
-    }
-
-    @ViewBuilder
-    private func creatorSection(_ fields: [MetadataTemplateField]) -> some View {
-        if fields.isEmpty {
-            Button("Edit Creator Defaults…") { editingDefaults = true }
-                .buttonStyle(.borderless)
-        } else {
-            DisclosureGroup {
-                MetadataFieldsGrid(fields) { field in
-                    MetadataAssignmentField(field: field, template: workspace.ingestCreatorDefaults,
-                                            sample: draft.ingestSample?.value(for: field)) {
-                        MetadataTemplateFieldRow(template: .constant(workspace.ingestCreatorDefaults), field: field,
-                                                 checkboxTint: checkboxTint, showsKeywordAppend: false, showsCaptureTimeHelp: false)
-                            .disabled(true)
-                    }
-                    .contextMenu {
-                        Button("Set for Assignment") { workspace.addIngestAssignmentField(field, in: draft) }
-                    }
-                }
-            } label: {
-                HStack(spacing: 8) {
-                    ReviewSubsectionHeading("Creator Defaults")
-                    Spacer()
-                    Button("Edit Creator Defaults…", systemImage: "pencil") { editingDefaults = true }
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(.borderless)
-                        .help("Edit Creator Defaults…")
-                }
-            }
-            .disclosureGroupStyle(InspectorDisclosureStyle(labelInset: 8))
-        }
     }
 
     @ViewBuilder

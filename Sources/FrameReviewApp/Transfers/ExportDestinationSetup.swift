@@ -11,6 +11,7 @@ struct ExportDestinationSetup: View {
     @State private var form: ExportDraft
     @State private var choosingFile = false
     @State private var choosingApp = false
+    @State private var installedApps: [URL] = []
     @State private var folderEnabled = false
     @State private var renameEnabled = false
     @Environment(\.dismiss) private var dismiss
@@ -89,6 +90,7 @@ struct ExportDestinationSetup: View {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Save", action: save).keyboardShortcut(.defaultAction)
+                    .disabled(item.needsApplication)
             }
         }
         .padding(16)
@@ -133,8 +135,29 @@ struct ExportDestinationSetup: View {
     @ViewBuilder private var applicationOptions: some View {
         @Bindable var options = form
         LabeledContent("App") {
-            Text(verbatim: item.applicationName ?? "Choose an application").lineLimit(1)
-            Button("Change…") { choosingApp = true; choosingFile = true }
+            Menu(item.applicationName ?? "Choose Application…") {
+                ForEach(installedApps, id: \.self) { url in
+                    Button(ExternalEditorSelection(url: url).displayName) {
+                        do {
+                            try item.changeApplication(to: url)
+                            form.error = nil
+                        } catch { form.error = error.localizedDescription }
+                    }
+                }
+                Divider()
+                Button("Other Application…") { choosingApp = true; choosingFile = true }
+            }
+            .task(id: item.files) {
+                guard let capture = draft.captures.first else { return }
+                let files = (item.files ?? .primaryOriginal).files(for: capture)
+                guard let first = files.first else { installedApps = []; return }
+                let workspace = NSWorkspace.shared
+                let candidates = files.dropFirst().reduce(Set(workspace.urlsForApplications(toOpen: first.url))) {
+                    $0.intersection(workspace.urlsForApplications(toOpen: $1.url))
+                }
+                installedApps = candidates.filter { ExternalEditorSelection(url: $0).availableURL != nil }
+                    .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+            }
         }
         Picker("Action", selection: Binding(
             get: { item.movesOriginals ? ApplicationFileAction.moveAndOpen : .openInPlace },

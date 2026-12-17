@@ -392,8 +392,12 @@ struct MetadataInspector: View {
 
     private var layoutBinding: Binding<InspectorLayout> {
         Binding(get: { workspace.preferences.inspectorLayout ?? InspectorLayout() }, set: { value in
-            guard value != workspace.preferences.inspectorLayout else { return }
-            revealsCaption = false
+            let saved = workspace.preferences.inspectorLayout ?? InspectorLayout()
+            guard value != saved else { return }
+            // Reordering a field must not close an editor temporarily opened with I.
+            if saved.metadataFields.contains(.metadata(.caption)), !value.metadataFields.contains(.metadata(.caption)) {
+                revealsCaption = false
+            }
             workspace.preferences.inspectorLayout = value
             workspace.savePreferences()
         })
@@ -538,6 +542,7 @@ struct MetadataInspector: View {
 
     private func expanded(_ section: InspectorSection) -> Binding<Bool> {
         Binding(get: { layout.expanded.contains(section) }, set: { isExpanded in
+            if section == .metadata { revealsCaption = false }
             layoutBinding.wrappedValue.setExpanded(isExpanded, section: section)
         })
     }

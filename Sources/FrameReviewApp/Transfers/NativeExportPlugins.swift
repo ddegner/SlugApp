@@ -39,6 +39,8 @@ extension ExportDestination {
         }
     }
 
+    var needsApplication: Bool { target == .editor(.other) }
+
     var applicationName: String? {
         switch target {
         case .editor(.photoshop): ExternalEditorTarget.photoshop.title
@@ -50,7 +52,7 @@ extension ExportDestination {
     mutating func changeApplication(to url: URL) throws {
         guard nativePlugin == .openInApplication else { return }
         let replacement = try Self.application(url)
-        if name == applicationName { name = replacement.name }
+        if name == applicationName || (needsApplication && name == "Choose Application…") { name = replacement.name }
         target = replacement.target
         files = replacement.files
     }

@@ -8,6 +8,38 @@ import UniformTypeIdentifiers
 
 @MainActor
 struct SurveyTests {
+    @Test func lightTableFeedbackFadesAndReturnsForANewMark() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let workspace = fixture.workspace
+        let photo = fixture.photos[0]
+        fixture.seedTags(fixture.photos)
+        workspace.showSurvey()
+        workspace.chooseSurvey(photo.id)
+        let host = NSHostingView(rootView: SurveyMarkFeedback(workspace: workspace, captureID: photo.id))
+        let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 200, height: 80),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.close() }
+
+        func waitForFeedback(visible: Bool) async throws {
+            let end = ContinuousClock.now + .seconds(4)
+            while (host.fittingSize.width > 0) != visible && ContinuousClock.now < end {
+                try await Task.sleep(for: .milliseconds(30))
+                host.layoutSubtreeIfNeeded()
+            }
+            try #require((host.fittingSize.width > 0) == visible)
+        }
+        try await waitForFeedback(visible: true)
+        try await waitForFeedback(visible: false)
+        try await #require(workspace.rate(4, surfaceMode: .survey)).value
+        try await waitForFeedback(visible: true)
+        #expect(workspace.marksStore.entry(for: photo.id).rating == 4)
+        await workspace.writeTask?.value
+    }
+
     @Test func columnsSaveTheirOrientationAndArrowKeysFollowTheLayout() async throws {
         let fixture = try await Fixture()
         defer { fixture.close() }
@@ -15,7 +47,7 @@ struct SurveyTests {
         let legacy = Data(#"{"autoAdvance":false,"thumbnailSize":202,"showInspector":false,"preferPairedJPEG":false}"#.utf8)
         #expect(try JSONDecoder().decode(ReviewPreferences.self, from: legacy).lightTableOrientation == .rows)
 
-        workspace.setPicked(true, for: photos, in: tab, surfaceMode: .grid)
+        fixture.seedTags(photos)
         workspace.showSurvey()
         workspace.chooseSurvey(photos[0].id)
         let groups = [photos.prefix(3).map(\.id), photos.suffix(2).map(\.id)]
@@ -46,7 +78,7 @@ struct SurveyTests {
         defer { fixture.close() }
         let (workspace, tab, frames) = (fixture.workspace, fixture.tab, fixture.photos)
         let tagged = [frames[0], frames[3]]
-        workspace.setPicked(true, for: tagged, in: tab, surfaceMode: .grid)
+        fixture.seedTags(tagged)
         workspace.select(frames[0].id, modifiers: [], surfaceMode: .grid)
         workspace.select(frames[1].id, modifiers: .command, surfaceMode: .grid)
         let selection = Set([frames[0].id, frames[1].id])
@@ -77,7 +109,7 @@ struct SurveyTests {
         defer { fixture.close() }
         let (workspace, tab) = (fixture.workspace, fixture.tab)
         let frames = fixture.photos
-        workspace.setPicked(true, for: Array(frames.prefix(4)), in: tab, surfaceMode: .grid)
+        fixture.seedTags(Array(frames.prefix(4)))
         #expect(fixture.key("n", mode: .grid))
         #expect(tab.mode == .survey)
         workspace.chooseSurvey(frames[0].id)
@@ -120,7 +152,7 @@ struct SurveyTests {
         defer { fixture.close() }
         let (workspace, tab, frames) = (fixture.workspace, fixture.tab, fixture.photos)
         workspace.presentReviewWindow = { _ in }
-        workspace.setPicked(true, for: [frames[0], frames[2]], in: tab, surfaceMode: .grid)
+        fixture.seedTags([frames[0], frames[2]])
         workspace.setFilenameQuery("portrait", in: tab)
         workspace.select(frames[0].id, surfaceMode: .grid)
         workspace.showSurvey()
@@ -142,7 +174,7 @@ struct SurveyTests {
         defer { fixture.close() }
         let (workspace, tab, frames) = (fixture.workspace, fixture.tab, fixture.photos)
         workspace.presentReviewWindow = { _ in }
-        workspace.setPicked(true, for: [frames[0], frames[2]], in: tab, surfaceMode: .grid)
+        fixture.seedTags([frames[0], frames[2]])
         workspace.setFilenameQuery("portrait", in: tab)
         workspace.select(frames[0].id, surfaceMode: .grid)
         workspace.showSurvey()
@@ -168,7 +200,7 @@ struct SurveyTests {
         defer { fixture.close() }
         let (workspace, tab, frames) = (fixture.workspace, fixture.tab, fixture.photos)
         workspace.presentReviewWindow = { _ in }
-        workspace.setPicked(true, for: [frames[0], frames[2]], in: tab, surfaceMode: .grid)
+        fixture.seedTags([frames[0], frames[2]])
         workspace.setFilenameQuery("portrait", in: tab)
         workspace.showSurvey()
         workspace.selectAll(surfaceMode: .grid)
@@ -232,7 +264,7 @@ struct SurveyTests {
         let (workspace, tab, frames) = (fixture.workspace, fixture.tab, fixture.photos)
         let sheet = [frames[0], frames[1]]
         let table = [frames[0], frames[2]]
-        workspace.setPicked(true, for: table, in: tab, surfaceMode: .grid)
+        fixture.seedTags(table)
         workspace.clearSelection(surfaceMode: .grid)
         // The real window presenter raises the sheet for Rename without closing Light Table.
         var presented: [ReviewWindow] = []
@@ -288,7 +320,7 @@ struct SurveyTests {
         defer { fixture.close() }
         let (workspace, tab, frames) = (fixture.workspace, fixture.tab, fixture.photos)
         let (a, b, c) = (frames[0], frames[1], frames[2])
-        workspace.setPicked(true, for: [a, c], in: tab, surfaceMode: .grid)
+        fixture.seedTags([a, c])
         workspace.showSurvey()
         workspace.setFilenameQuery("portrait", in: tab)
         workspace.selectAll(surfaceMode: .grid)
@@ -317,7 +349,8 @@ struct SurveyTests {
         }
         #expect(tab.selection == [a.id, b.id, c.id])
         #expect(fixture.key("t", mode: .survey))
-        #expect(tab.survey.frames == (inspecting ? [a] : []))
+        await workspace.metadataSaves.drainWrites()
+        #expect(tab.survey.frames.map(\.id) == (inspecting ? [a.id] : []))
         #expect(tab.selection == (inspecting ? [a.id, b.id] : [b.id]))
         await workspace.writeTask?.value
     }
@@ -334,7 +367,8 @@ struct SurveyTests {
         workspace.marksStore.setLocalMark(LocalMark(label: .blue), for: frames[3].id)
         workspace.selectAll(surfaceMode: .grid)
         workspace.toggleReviewTag(surfaceMode: .grid)
-        #expect(tab.survey.frames == frames)
+        await workspace.metadataSaves.drainWrites()
+        #expect(tab.survey.frames.map(\.id) == frames.map(\.id))
         workspace.chooseSurvey(frames[0].id)
         workspace.chooseSurvey(frames[2].id, modifiers: .shift)
         #expect(tab.selection.count == 3)
@@ -343,6 +377,7 @@ struct SurveyTests {
         #expect(tab.visible.count == 2)
         #expect(ShortcutCommand.untagAll.title == "Untag All")
         workspace.reviewCommandAction(.untagAll, surfaceMode: .grid).perform()
+        await workspace.metadataSaves.drainWrites()
         #expect(tab.survey.frames.isEmpty)
         #expect(tab.selection == selection)
         #expect(workspace.marksStore.entry(for: frames[3].id).localMark?.label == .blue)
@@ -350,12 +385,14 @@ struct SurveyTests {
         await workspace.writeTask?.value
         workspace.runReviewHistory(.undo)
         await workspace.reviewUndoTask?.value
-        #expect(tab.survey.frames == frames)
+        #expect(tab.survey.frames.map(\.id) == frames.map(\.id))
         #expect(tab.selection == selection)
         workspace.runReviewHistory(.redo)
         await workspace.reviewUndoTask?.value
         #expect(tab.survey.frames.isEmpty)
-        for frame in frames { #expect(!FileManager.default.fileExists(atPath: frame.sidecar.path)) }
+        for frame in frames {
+            #expect(try await workspace.metadata.read(frame.sidecar).metadata.iptc[.photoMechanicTag] == .text("False"))
+        }
     }
 
     @Test func removingTheLastSelectionMovesOnlyTheLightTableFocus() async throws {
@@ -365,7 +402,7 @@ struct SurveyTests {
         let frames = fixture.photos
         let session = PreviewSession()
         workspace.previewSession = session
-        workspace.setPicked(true, for: [frames[0], frames[2], frames[3], frames[4]], in: tab, surfaceMode: .grid)
+        fixture.seedTags([frames[0], frames[2], frames[3], frames[4]])
         workspace.showSurvey()
         workspace.chooseSurvey(frames[0].id)
         tab.survey.tiles = SurveyLayout.frames(aspects: [1, 1, 1, 1], in: CGSize(width: 900, height: 900))
@@ -432,14 +469,18 @@ struct SurveyTests {
         workspace.runReviewHistory(.undo)
         await workspace.reviewUndoTask?.value
         #expect(tab.survey.rowCounts == [4, 1])
-        workspace.setPicked(false, for: [f[1]], in: tab, surfaceMode: .survey)
+        let tagged = try #require(tab.byID[f[1].id])
+        workspace.setPicked(false, for: [tagged], in: tab, surfaceMode: .survey)
         #expect(tab.survey.rowCounts == [3, 1])
-        workspace.setPicked(true, for: [f[1]], in: tab, surfaceMode: .grid)
+        await workspace.metadataSaves.drainWrites()
+        let current = try #require(tab.byID[f[1].id])
+        workspace.setPicked(true, for: [current], in: tab, surfaceMode: .grid)
+        await workspace.metadataSaves.drainWrites()
         #expect(tab.survey.rowCounts == [4, 1])
         workspace.closePreview()
         workspace.showSurvey()
         #expect(tab.survey.rowCounts == nil)
-        #expect(tab.survey.frames == f)
+        #expect(tab.survey.frames.map(\.id) == f.map(\.id))
         #expect(workspace.reviewUndoHistory.next(.redo) == nil)
         #expect(tab.arrangement == nil)
     }
@@ -457,7 +498,7 @@ struct SurveyTests {
         tab.sort = .filename
         workspace.resetArrangement(in: tab)
         workspace.changeFilters()
-        workspace.setPicked(true, for: [f[0], f[2], f[4]], in: tab, surfaceMode: .grid)
+        fixture.seedTags([f[0], f[2], f[4]])
         workspace.showSurvey()
         workspace.setFilenameQuery("portrait", in: tab)
         #expect(tab.survey.frames == [f[0], f[2], f[4]])
@@ -491,6 +532,7 @@ struct SurveyTests {
         let f = fixture.photos
         let folder = tab.lease.url
         workspace.setPicked(true, for: [f[0], f[2], f[4]], in: tab, surfaceMode: .grid)
+        await workspace.metadataSaves.drainWrites()
         workspace.showSurvey()
         workspace.setFilenameQuery("portrait", in: tab)
         try #require(workspace.moveSurveyPhotos(into: [[f[4].id, f[0].id], [f[2].id]], in: tab))
@@ -505,6 +547,7 @@ struct SurveyTests {
         while let scan = restored.scanTask { await scan.value }
         while let load = restored.arrangementTask { await load.value }
         reopened.showSurvey()
+        await restored.allRatingsTask?.value
         #expect(restored.sort == .arrangement)
         #expect(restored.survey.rowCounts == nil)
         #expect(restored.survey.frames.map(\.id) == [f[4].id, f[0].id, f[2].id])
@@ -517,7 +560,7 @@ struct SurveyTests {
         let (workspace, tab) = (fixture.workspace, fixture.tab)
         let f = fixture.photos
         tab.reverse = true
-        workspace.setPicked(true, for: [f[0], f[2], f[4]], in: tab, surfaceMode: .grid)
+        fixture.seedTags([f[0], f[2], f[4]])
         workspace.showSurvey()
         workspace.setFilenameQuery("nothing-matches", in: tab)
         #expect(tab.visible.isEmpty)
@@ -535,7 +578,7 @@ struct SurveyTests {
         defer { fixture.close() }
         let (workspace, tab) = (fixture.workspace, fixture.tab)
         let f = fixture.photos
-        workspace.setPicked(true, for: Array(f.prefix(4)), in: tab, surfaceMode: .grid)
+        fixture.seedTags(Array(f.prefix(4)))
         workspace.showSurvey()
         workspace.chooseSurvey(f[2].id)
         workspace.setFilenameQuery("portrait", in: tab)
@@ -586,7 +629,7 @@ struct SurveyTests {
         defer { fixture.close() }
         let (workspace, tab, photos) = (fixture.workspace, fixture.tab, fixture.photos)
         workspace.setLightTableOrientation(orientation)
-        workspace.setPicked(true, for: photos, in: tab, surfaceMode: .grid)
+        fixture.seedTags(photos)
         workspace.showSurvey()
         workspace.chooseSurvey(photos[0].id)
         let frame = NSRect(x: 0, y: 0, width: 1120, height: 720)
@@ -694,7 +737,7 @@ struct SurveyTests {
         let fixture = try await Fixture()
         defer { fixture.close() }
         let (workspace, tab, photos) = (fixture.workspace, fixture.tab, fixture.photos)
-        workspace.setPicked(true, for: [photos[3], photos[4]], in: tab, surfaceMode: .grid)
+        fixture.seedTags([photos[3], photos[4]])
         workspace.showSurvey()
         workspace.chooseSurvey(photos[3].id)
         await workspace.focusedMetadataTask?.value
@@ -717,7 +760,7 @@ struct SurveyTests {
         let fixture = try await Fixture()
         defer { fixture.close() }
         let (workspace, tab, photos) = (fixture.workspace, fixture.tab, fixture.photos)
-        workspace.setPicked(true, for: [photos[0], photos[1]], in: tab, surfaceMode: .grid)
+        fixture.seedTags([photos[0], photos[1]])
         workspace.showSurvey()
         tab.selection = [photos[0].id, photos[1].id]
 
@@ -787,6 +830,16 @@ struct SurveyTests {
             await tab.allRatingsTask?.value
             photos = tab.visible
             try #require(photos.count == 5)
+        }
+
+        func seedTags(_ captures: [PhotoCapture]) {
+            for capture in captures {
+                var mark = workspace.marksStore.entry(for: capture.id).localMark ?? LocalMark()
+                mark.picked = true
+                workspace.marksStore.setLocalMark(mark, for: capture.id)
+            }
+            tab.updateVisible(marks: workspace.marksStore.displaySnapshot, ratings: workspace.ratings,
+                              labels: workspace.portableLabels, knownLabelIDs: workspace.knownLabelIDs)
         }
 
         func key(_ key: String, _ modifiers: ShortcutModifiers = [], mode: ReviewMode) -> Bool {

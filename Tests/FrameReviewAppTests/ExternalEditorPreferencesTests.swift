@@ -164,6 +164,25 @@ struct ExternalEditorPreferencesTests {
         await workspace.writeTask?.value
     }
 
+    @Test func choosingAnInstalledEditorReplacesTheFirstSlotInPlace() throws {
+        let fixture = try Fixture([])
+        defer { fixture.remove() }
+        let editor = try fixture.makeEditor()
+        var saved = SavedWorkspace()
+        var destinations = ExportDestinations.initial(for: saved, photoshopInstalled: false)
+        let original = try #require(destinations.selected)
+        var choice = original
+        try choice.changeApplication(to: editor)
+        try destinations.put(choice)
+        saved.exportDestinations = destinations
+        let reopened = ExportDestinations.load(from: saved)
+        let first = try #require(reopened.items.first)
+        #expect(first.id == original.id)
+        #expect(first.name == ExternalEditorSelection(url: editor).displayName)
+        #expect(!first.needsApplication && !first.movesOriginals && first.files == .primaryOriginal)
+        #expect(try first.applicationURL().path == editor.path)
+    }
+
     @Test func legacyEditorFileChoiceIsFrozenOnSaveAndApplicationCanBeChanged() throws {
         let fixture = try Fixture([])
         defer { fixture.remove() }

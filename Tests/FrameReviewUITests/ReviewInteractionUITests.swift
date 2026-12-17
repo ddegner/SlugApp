@@ -400,8 +400,8 @@ final class ReviewInteractionUITests: XCTestCase {
         checkbox.click()
         try await fixture.wait { self.hasCheckState(checkbox, checked: false) }
         XCTAssertEqual(city.value as? String, "Boston")
-        XCTAssertTrue(hasCheckState(ingest.checkBoxes["Apply State/Province"], checked: false))
-        XCTAssertTrue(hasCheckState(ingest.checkBoxes["Apply Country"], checked: false))
+        XCTAssertTrue(hasCheckState(ingest.checkBoxes["Apply State/Province"], checked: true))
+        XCTAssertTrue(hasCheckState(ingest.checkBoxes["Apply Country"], checked: true))
     }
 
     func testIngestDestinationDragKeepsChecksAndMinusOnlyRemovesTheEntry() async throws {
@@ -485,9 +485,9 @@ final class ReviewInteractionUITests: XCTestCase {
         ingest.textFields.firstMatch.click()
         ingest.textFields.firstMatch.typeText("Workflow")
         ingest.buttons["Start"].click()
-        let ingestToolbarButton = app.windows["review"].toolbars.buttons["Ingest"].firstMatch
+        let commands = app.windows["review"].toolbars.buttons["Find Commands"].firstMatch
         try await fixture.wait(timeout: .seconds(15)) {
-            (try? copies(in: first).count) == 1 && !ingest.exists && ingestToolbarButton.isEnabled
+            (try? copies(in: first).count) == 1 && !ingest.exists && commands.isEnabled
         }
         let published = try XCTUnwrap(try copies(in: first).first)
         XCTAssertEqual(try Data(contentsOf: published), try Data(contentsOf: image))
@@ -521,6 +521,8 @@ final class ReviewInteractionUITests: XCTestCase {
         try await fixture.start()
         let preview = fixture.preview
         let caption = preview.textViews["Caption"]
+        XCTAssertFalse(caption.exists)
+        fixture.app.typeKey("i", modifierFlags: [])
         XCTAssertTrue(caption.waitForExistence(timeout: 5))
         caption.click()
         let divider = preview.descendants(matching: .any).matching(
@@ -612,6 +614,10 @@ final class ReviewInteractionUITests: XCTestCase {
         try await fixture.wait { folders.exists && folders.debugDescription.contains("Keyboard Focused") }
         fixture.app.typeKey(.tab, modifierFlags: [])
         fixture.app.typeKey("i", modifierFlags: .command)
+        let metadata = contact.disclosureTriangles["Metadata"]
+        try await fixture.wait { metadata.isHittable }
+        metadata.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
+            .withOffset(CGVector(dx: 26, dy: 0)).click()
         fixture.app.typeKey(.tab, modifierFlags: [])
         let caption = contact.textViews["Caption"]
         try await fixture.wait { caption.exists && caption.debugDescription.contains("Keyboard Focused") }

@@ -102,9 +102,10 @@ struct FolderUndoAndRelocationTests {
 
         tab.focus = jpgCapture.id
         tab.selection = [jpgCapture.id]
-        workspace.setReviewTag(true, surfaceMode: .grid)
+        workspace.marksStore.setLocalMark(LocalMark(picked: true, usesStemID: false), for: jpgCapture.id)
+        workspace.saveTagChanges()
         await workspace.writeTask?.value
-        #expect(workspace.marksStore.entry(for: jpgCapture.id).localMark?.picked == true)
+        #expect(workspace.marksStore.entry(for: jpgCapture.id).isTagged)
         #expect(workspace.marksStore.entry(for: jpegCapture.id).localMark?.picked != true)
 
         workspace.close(tab)

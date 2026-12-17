@@ -283,6 +283,8 @@ class TransferDraft: Identifiable {
     var ingestDestinationWarning: IngestStartFeedback?
     @ObservationIgnored var ingestDestinationCheck: Task<Void, Never>?
     var ingestLocationOverrides = TemplateLocations()
+    // This belongs to one job. IngestOptions is remembered for the next job.
+    var creatorDetails: CaptionTemplate?
     @ObservationIgnored private var cachedRules: (assignment: CaptionTemplate, defaults: CaptionTemplate,
                                                   locations: TemplateLocations, rules: IngestMetadataRules)?
 
@@ -327,7 +329,7 @@ class TransferDraft: Identifiable {
             && !ingestSources.contains { $0.history?.problem != nil })
         return primary != nil
             && (ingestOptions.backupPath == nil || backup != nil)
-            && (!needsNewMetadata || ingestOptions.metadata.validationError == nil)
+            && (!needsNewMetadata || (ingestOptions.metadata.validationError == nil && creatorDetails?.validationError == nil))
             && ingestSources.allSatisfy { !$0.scanning && $0.problem == nil }
             && ingestSources.contains { !$0.captures.isEmpty }
     }

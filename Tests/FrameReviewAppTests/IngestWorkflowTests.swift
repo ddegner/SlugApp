@@ -542,6 +542,144 @@ struct IngestWorkflowTests {
         #expect(try options.outputStem(original: "IMG", on: day, sequence: 1, captureDay: "2026-11-25") == "20261125_Desk_00001")
     }
 
+    @Test func freelanceClientStartsCheckedWithoutClearingBlankFields() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let workspace = testWorkspace(supportDirectory: fixture.root)
+        let starter = IngestMetadataPresets.freelance
+        #expect(starter.name == "Freelance Client")
+        #expect(workspace.templateLibrary.current == starter.template)
+        #expect(workspace.manualIngestDefaults.metadata == starter.template)
+        let template = try JSONDecoder().decode(CaptionTemplate.self, from: JSONEncoder().encode(starter.template))
+        let layout = try #require(starter.ingestLayout)
+        let fields = BatchTemplateFields(layout: layout, template: template, lookupAllowed: true)
+        let expected: [MetadataTemplateField] = [
+            .common(.headline), .common(.caption), .common(.keywords), .iptc(.city),
+            .iptc(.stateOrProvince), .iptc(.country), .iptc(.source), .iptc(.dateCreated)
+        ]
+        #expect(fields.checked == Set(expected))
+        #expect(fields.layout.assignment == expected)
+        #expect(workspace.ingestTemplate(.current)?.ingestLayout?.assignment == expected)
+        #expect(!template.isTemplateFieldChecked(.iptc(.sublocation)))
+        #expect(fields.creatorFields.isEmpty)
+        #expect(template.requestedGPSFields == [.city, .stateOrProvince, .country])
+        #expect(template.xmpPatch.dateCreatedSource == .captureTime)
+        #expect(template.xmpPatch.headline == .unchanged)
+        #expect(template.xmpPatch.keywords == .unchanged)
+        #expect(template.xmpPatch.iptc[.sublocation] == nil)
+        #expect(template.xmpPatch.credit == .unchanged)
+        #expect(template.xmpPatch.iptc[.captionWriter] == nil)
+        #expect(template.validationError == nil)
+
+        let defaults = CaptionTemplate(credit: "J. Smith", iptc: [.captionWriter: .set(.text("JS"))])
+        let attribution: [MetadataTemplateField] = [.common(.credit), .iptc(.captionWriter)]
+        let resolved = BatchTemplateFields(layout: layout, template: template, creatorDefaults: defaults, lookupAllowed: true)
+        #expect(resolved.creatorFields == attribution)
+        #expect(resolved.layout.assignment == expected)
+        #expect(attribution.allSatisfy { resolved.layout.section(for: $0) == nil })
+        var batch = resolved.templateToApply
+        var assignment = template
+        let locations = TemplateLocations.extract(from: &assignment)
+        let rules = IngestMetadataRules(assignment: assignment, defaults: defaults, locations: locations)
+        #expect(rules.assignmentRows(in: layout) == expected)
+        #expect(rules.creatorRows(in: workspace.ingestCreatorDefaultsOrder) == attribution)
+        #expect(rules.patch == batch.xmpPatch)
+        #expect(resolved.preparation.patch == rules.preparation.patch)
+        batch.editTemplateKeywords(["First"])
+        #expect(batch.xmpPatch.keywords == .replace(["First"]))
+
+        let image = fixture.root.appending(path: "Example.jpg")
+        try writeDatedJPEG(to: image)
+        let photo = try #require(PhotoFile(url: image, kind: .raster))
+        let sidecar = fixture.root.appending(path: "Example.xmp")
+        let store = XMPStore()
+        let before = try await store.apply(XMPPatch(headline: .set("Keep me"), keywords: .replace(["Saved"]),
+            iptc: [.city: .set(.text("Boston")), .stateOrProvince: .set(.text("Massachusetts")),
+                   .sublocation: .set(.text("Harbor"))]), to: sidecar, expected: .missing)
+        let patch = try #require(rules.patch)
+        let saved = try await store.apply(patch, to: sidecar, expected: before.version,
+                                          sourceFiles: [photo], inheritingKeywordsFrom: photo)
+        #expect(saved.metadata.caption == "BOSTON, MASSACHUSETTS - FEBRUARY 29: ShortDescription on February 29, 2024 in Boston, Massachusetts. LongDescriptionForAllPhotos. ( J. Smith )")
+        #expect(saved.metadata.iptc[.source] == .text("J. Smith"))
+        #expect(saved.metadata.iptc[.captionWriter] == .text("JS"))
+        #expect(saved.metadata.headline == "Keep me")
+        #expect(saved.metadata.keywords == ["Saved"])
+        #expect(saved.metadata.iptc[.sublocation] == .text("Harbor"))
+    }
+
+    @Test func freelanceBatchFollowsCreatorDefaultsAndHonorsAssignmentOverrides() throws {
+        let starter = IngestMetadataPresets.freelance
+        let layout = try #require(starter.ingestLayout)
+        var draft = starter.template
+        let defaults = CaptionTemplate(credit: "Agency", iptc: [.captionWriter: .set(.text("JS"))])
+        let first = BatchTemplateFields(layout: layout, template: draft, creatorDefaults: defaults, lookupAllowed: true)
+        #expect(first.templateToApply.credit == "Agency")
+        #expect(draft.credit.isEmpty)
+        let replacement = CaptionTemplate(credit: "Staff")
+        let updated = BatchTemplateFields(layout: layout, template: draft, creatorDefaults: replacement, lookupAllowed: true)
+        #expect(updated.templateToApply.credit == "Staff")
+        #expect(updated.templateToApply.iptc[.captionWriter] == nil)
+
+        draft.editTemplateText("Assignment", for: .credit)
+        draft.setBatchRule(.keepIncoming, for: .iptc(.captionWriter))
+        let custom = BatchTemplateFields(layout: layout, template: draft, creatorDefaults: defaults, lookupAllowed: true)
+        #expect(custom.creatorFields.isEmpty)
+        #expect(custom.templateToApply.credit == "Assignment")
+        #expect(custom.templateToApply.iptc[.captionWriter] == nil)
+        let empty = CaptionTemplateEditSession(saved: CaptionTemplate())
+        let blank = BatchTemplateFields(layout: layout, template: empty.draft,
+                                        creatorDefaults: empty.effectiveCreatorDetails(defaults), lookupAllowed: true)
+        #expect(blank.checked.isEmpty)
+    }
+
+    @Test func creatorDetailsAreLocalToOneOperationAndTemplateValuesWin() throws {
+        let workspace = testWorkspace()
+        let saved = CaptionTemplate(creator: "Photographer", credit: "Studio", copyright: "Studio copyright",
+                                    iptc: [.captionWriter: .set(.text("Editor"))])
+        workspace.saveIngestCreatorDefaults(saved, fields: IngestMetadataPresets.defaultsFields)
+        var local = saved
+        local.editTemplateText("One job", for: .credit)
+        local.setApplied(false, for: .iptc(.captionWriter))
+
+        let starter = IngestMetadataPresets.freelance
+        let layout = try #require(starter.ingestLayout)
+        var batch = CaptionTemplateEditSession(saved: starter.template, layout: layout)
+        batch.creatorDetails = local
+        #expect(!batch.hasChanges)
+        let fields = BatchTemplateFields(layout: layout, template: batch.draft,
+                                         creatorDefaults: batch.effectiveCreatorDetails(saved), lookupAllowed: true)
+        #expect(fields.templateToApply.credit == "One job")
+        #expect(fields.templateToApply.creator == "Photographer")
+        #expect(fields.templateToApply.copyright == "Studio copyright")
+        #expect(!fields.templateToApply.isApplied(.iptc(.captionWriter)))
+        batch.draft.editTemplateText("Template", for: .credit)
+        let explicit = BatchTemplateFields(layout: layout, template: batch.draft,
+                                           creatorDefaults: batch.effectiveCreatorDetails(saved), lookupAllowed: true)
+        #expect(explicit.templateToApply.credit == "Template")
+        #expect(batch.saved == starter.template)
+
+        workspace.beginIngest()
+        let draft = try #require(workspace.ingestDraft)
+        let options = draft.ingestOptions
+        workspace.setCreatorDetails(local, for: draft)
+        #expect(draft.ingestOptions == options)
+        #expect(workspace.ingestMetadataRules(for: draft).patch?.credit == .set("One job"))
+        #expect(workspace.ingestMetadataRules(for: draft).patch?.iptc[.captionWriter] == nil)
+        var state = draft.ingestTemplateState
+        state.metadata.editTemplateText("Template", for: .credit)
+        try #require(workspace.setIngestTemplateState(state, in: draft))
+        #expect(workspace.ingestMetadataRules(for: draft).patch?.credit == .set("Template"))
+        #expect(workspace.ingestCreatorDefaults == saved)
+        workspace.cancelTransferDraft(draft)
+        workspace.beginIngest()
+        let next = try #require(workspace.ingestDraft)
+        defer { workspace.cancelTransferDraft(next) }
+        #expect(next.creatorDetails == nil)
+        #expect(workspace.ingestMetadataRules(for: next).patch?.credit == .set("Studio"))
+        #expect(workspace.ingestMetadataRules(for: next).patch?.iptc[.captionWriter] == .set(.text("Editor")))
+        #expect(workspace.ingestCreatorDefaults == saved)
+    }
+
     @Test func ingestMetadataOverridesApplyOverSavedCreatorDefaults() throws {
         let fixture = try Fixture()
         defer { fixture.remove() }

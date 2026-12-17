@@ -101,9 +101,6 @@ struct ReviewCustomSort: Sendable {
     var needsCameraFacts: Bool { variables.contains { if case .camera = $0 { true } else { false } } }
     var needsEditorialMetadata: Bool { variables.contains { if case .editorial = $0 { true } else { false } } }
     var needsMarks: Bool { variables.contains { if case .mark = $0 { true } else { false } } }
-    var needsPortableMarks: Bool {
-        variables.contains { if case .mark(let field) = $0 { field != .tag } else { false } }
-    }
     var needsCrop: Bool { variables.contains(.crop) }
 
     func readCameraFacts(for capture: PhotoCapture) async -> ReviewSortCameraFacts? {

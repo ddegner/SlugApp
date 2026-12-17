@@ -20,6 +20,7 @@ public typealias XMPPatch = FrameReviewMetadata.XMPPatch
 public typealias XMPVersion = FrameReviewMetadata.XMPVersion
 public typealias XMPSnapshot = FrameReviewMetadata.XMPSnapshot
 public typealias XMPReviewMetadata = FrameReviewMetadata.XMPReviewMetadata
+public typealias XMPReviewMarks = FrameReviewMetadata.XMPReviewMarks
 public typealias XMPStoreError = FrameReviewMetadata.XMPStoreError
 public typealias MetadataProjectionRecipe = FrameReviewMetadata.MetadataProjectionRecipe
 public typealias SavedLanguageProperty = FrameReviewMetadata.SavedLanguageProperty

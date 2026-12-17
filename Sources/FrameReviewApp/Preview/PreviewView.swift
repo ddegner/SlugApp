@@ -87,8 +87,7 @@ struct PreviewWindowView: View {
                     ToolbarSpacer(.fixed, placement: .automatic)
                     reviewToolbarFilterItems(in: .preview, workspace: workspace, colorScheme: colorScheme)
                     reviewToolbarItem("preview.sort", in: colorScheme) {
-                        ReviewToolbarSortMenu(workspace: workspace, tab: tab, surfaceMode: mode)
-                            .disabled(commandsBlocked || tab?.canReviewPhotos != true)
+                        ReviewToolbarSortMenu(workspace: workspace, window: .preview)
                     }
                     ToolbarSpacer(.fixed, placement: .automatic)
                     reviewToolbarItem("preview.one-up", in: colorScheme) {
@@ -458,6 +457,12 @@ private struct PreviewCanvasView: View {
             SurveyCanvas(workspace: content.workspace, tab: content.tab, focus: focus)
         } else {
             content.canvas(showsMarks: showsMarks && content.mode != .survey, focus: focus)
+                .overlay(alignment: .bottomLeading) {
+                    if content.mode == .survey, let capture = content.tab.previewFocused {
+                        SurveyMarkFeedback(workspace: content.workspace, captureID: capture.id)
+                            .id(capture.id)
+                    }
+                }
                 .onChange(of: content.session.magnification) { _, value in
                     if value == .fit, content.mode == .survey { content.tab.survey.isInspecting = false }
                 }
@@ -735,7 +740,7 @@ private struct PreviewMarkOverlay: View {
     }
 
     private func tagAndColor(canLabel: Bool) -> some View {
-        let mark = workspace.marksStore.entry(for: capture.id).localMark ?? LocalMark()
+        let mark = workspace.marksStore.entry(for: capture.id).displayMark ?? LocalMark()
         let label = workspace.marksStore.entry(for: capture.id).portableLabel ?? (mark.label == .none ? "" : mark.label.title)
         return HStack(spacing: 8) {
             ReviewMarkTagButton(picked: mark.picked) {

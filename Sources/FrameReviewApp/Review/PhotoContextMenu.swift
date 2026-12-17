@@ -99,7 +99,7 @@ struct PhotoContextActions {
         let positions = window == .preview ? tab.previewPosition : tab.position
         captures = positions[capture.id] == nil ? [capture] : workspace.capturesForDragging(capture, in: mode)
         marksSelection = tab.marksSelection(in: mode)
-        tagPhotos = (marksSelection ? captures : [capture]).contains { workspace.marksStore.entry(for: $0.id).localMark?.picked != true }
+        tagPhotos = (marksSelection ? captures : [capture]).contains { workspace.marksStore.entry(for: $0.id).isTagged == false }
     }
 
     var entries: [Entry] {
@@ -151,7 +151,7 @@ struct PhotoContextActions {
             enabled = canSelect && workspace.editorialClipboard != nil
                 && captures.allSatisfy { workspace.canWriteMetadata(for: $0, in: tab) }
         case .batchTemplate: enabled = canSelect && tab.canWrite && workspace.presentBatchTemplateWindow != nil
-        case .tag: enabled = canSelect && workspace.tagSaveIssue == nil
+        case .tag: enabled = canSelect && markingTargets.allSatisfy { workspace.canWriteMetadata(for: $0, in: tab) }
         case .preview: enabled = canSelect
         case .trash: enabled = workspace.canMovePhotosToTrash(captures, in: tab)
         case .reveal, .systemPreview: enabled = !captures.isEmpty
@@ -173,7 +173,7 @@ struct PhotoContextActions {
             case .copyMetadata: "Wait for the photo’s metadata to load."
             case .editor: "Choose photos available to open in the editor."
             case .batchTemplate, .trash: "Select writable photos."
-            case .tag: workspace.tagSaveIssue
+            case .tag: "Tags need a writable folder."
             default: "Unavailable in the current view."
             }
         }

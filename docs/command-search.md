@@ -1,8 +1,12 @@
 # Command search
 
-Click **⌘** in the Contact Sheet or Preview toolbar, choose **Edit → Find Commands…**, or press **⌘K** in a built-in shortcut set. The magnifying glass still finds photos by filename. If you customized your toolbar, you can add **Find Commands** from Customize Toolbar.
+Click **⌘** in the Contact Sheet or Preview toolbar, choose **Edit → Find Commands…**, or press **⌘K** in a built-in shortcut set. Press **⌘F** to find photos by filename. If you customized your toolbar, you can add **Find Commands** from Customize Toolbar.
+
+At launch, **Set Creator Details** opens **Settings → Creator Details**. Ingest and Batch Template start with those values. Expand **Creator Details** to change fields for one operation. Fields specified in the template take precedence. The setup command appears first until you save a value. After that, **Open Folder** and **Ingest** lead the list. You can still search for **Creator Details** at any time.
 
 Slug: suggests up to four available commands based on your current view, selection, tags and filters. It keeps no search history. Type a task, a shortcut, or a name from another app to search the full command list. The key beside a result comes from your active set. A blank space means no key is assigned. Hover over a result for its menu path and familiar names.
+
+When a search has no matches, use the arrow keys and Return or click **Contact Support** to open a new GitHub Q&A discussion or **Suggest a Feature** to open an Ideas discussion. Slug: leaves the search text on your Mac.
 
 | Try typing | Result | Effect |
 | --- | --- | --- |

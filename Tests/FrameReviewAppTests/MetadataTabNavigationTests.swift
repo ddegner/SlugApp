@@ -7,6 +7,48 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct MetadataTabNavigationTests {
+    @Test func expandingCreatorDetailsRevealsCreditAndWriterInACompactBatchWindow() async throws {
+        _ = NSApplication.shared
+        let preset = IngestMetadataPresets.freelance
+        let layout = try #require(preset.ingestLayout)
+        let fields = BatchTemplateFields(layout: layout, template: preset.template, lookupAllowed: true)
+        let details = CaptionTemplate(credit: "Test Credit", iptc: [.captionWriter: .set(.text("Test Writer"))])
+        func form(expanded: Bool) -> some View {
+            MetadataTemplateForm(template: .constant(preset.template), layout: .constant(layout), fields: fields,
+                                 isEditing: false, creatorDetails: .constant(details),
+                                 creatorOrder: IngestMetadataPresets.defaultsFields,
+                                 showsCreatorDetails: .constant(expanded))
+                .frame(width: 608, height: 383)
+        }
+        let host = NSHostingView(rootView: form(expanded: false))
+        let window = NSWindow(contentRect: NSRect(x: -2200, y: -2200, width: 608, height: 383),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+        func inputs() -> [NSTextField] {
+            descendants(host).compactMap { $0 as? NSTextField }.filter {
+                ["Test Credit", "Test Writer"].contains($0.stringValue)
+            }
+        }
+        #expect(inputs().isEmpty)
+        host.rootView = form(expanded: true)
+        let deadline = ContinuousClock.now + .seconds(3)
+        repeat {
+            try await Task.sleep(for: .milliseconds(25))
+            host.layoutSubtreeIfNeeded()
+            let visible = inputs().filter { $0.visibleRect.height >= $0.bounds.height - 1 }
+            if visible.count == 2 { return }
+        } while ContinuousClock.now < deadline
+        let editors = inputs()
+        #expect(editors.count == 2)
+        for input in editors {
+            #expect(input.visibleRect.height >= input.bounds.height - 1)
+        }
+    }
+
     @Test(arguments: [false, true], [true, false])
     func ingestTabsFromDrivesThroughDestinationsToNaming(drivesAppearAfterOpening: Bool, usesSlug: Bool) async throws {
         _ = NSApplication.shared
@@ -140,7 +182,7 @@ struct MetadataTabNavigationTests {
         let caption = try #require(views.first {
             ($0 as? NSTextView)?.string == "Test caption" || ($0 as? NSTextField)?.stringValue == "Test caption"
         })
-        #expect(picker.titleOfSelectedItem == (hasSelection ? "Freelance" : "Choose Template…"))
+        #expect(picker.titleOfSelectedItem == (hasSelection ? "Freelance Client" : "Choose Template…"))
         #expect(picker.acceptsFirstResponder)
         try #require(window.makeFirstResponder(slug))
 
@@ -189,6 +231,7 @@ struct MetadataTabNavigationTests {
         workspace.refreshHistory()
         await workspace.historyTask?.value
         var layout = InspectorLayout()
+        layout.setExpanded(true, section: .metadata)
         layout.setShown(true, field: .metadata(.creator), section: .metadata)
         layout.setShown(true, field: .iptc(.captionWriter), section: .metadata)
         if customOrder { layout.moveField(.metadata(.headline), before: .metadata(.caption), in: .metadata) }

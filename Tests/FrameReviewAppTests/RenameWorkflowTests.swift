@@ -421,7 +421,10 @@ struct RenameWorkflowTests {
         tab.choose(originalA.id, extending: false, toggling: false)
         tab.choose(originalB.id, extending: false, toggling: true)
         tab.reference = originalA.id
+        workspace.preferences.metadataWriteMode = .sidecar
+        workspace.preferences.metadataReadOrder = .sidecarRAWJPEG
         workspace.setPickedForSelection(true)
+        await workspace.metadataSaves.drainWrites()
 
         // Visit the child before caching it; inactive contexts do not perform an initial photo scan.
         workspace.addTab(FolderLease(childB))
@@ -459,8 +462,8 @@ struct RenameWorkflowTests {
         while let scan = childTab.scanTask { await scan.value }
         #expect(childTab.selection == [renamedB.id])
         #expect(childTab.focused?.id == renamedB.id)
-        #expect(workspace.marksStore.localSnapshot[renamedA.id]?.picked == true)
-        #expect(workspace.marksStore.localSnapshot[renamedB.id]?.picked == true)
+        #expect(workspace.marksStore.entry(for: renamedA.id).isTagged)
+        #expect(workspace.marksStore.entry(for: renamedB.id).isTagged)
         #expect(!tab.isRenaming)
         #expect(!childTab.isRenaming)
         await workspace.writeTask?.value

@@ -191,9 +191,15 @@ struct ExportDestinations: Codable, Equatable {
         items.insert(item, at: selectedIndex + offset)
     }
 
-    static func initial(for saved: SavedWorkspace) -> Self {
+    static func initial(
+        for saved: SavedWorkspace,
+        photoshopInstalled: Bool = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.adobe.Photoshop") != nil
+    ) -> Self {
         var items = [NativeExportPlugin.openInApplication, .captureOneCatalog].map {
             $0.preset(preferences: saved.externalEditorPreferences)
+        }
+        if !photoshopInstalled {
+            items[0] = ExportDestination(name: "Choose Application…", target: .editor(.other), files: .primaryOriginal)
         }
         // An existing Capture One preference seeds the two bundled recipes on first use only.
         if saved.externalEditorPreferences?.target == .captureOne,
@@ -216,7 +222,7 @@ struct ExportDestinations: Codable, Equatable {
         let preferred = saved.externalEditorPreferences?.target ?? .photoshop
         let choice = items.first { item in
             if case .application = item.target { return preferred == .other }
-            return item.target == .editor(preferred)
+            return preferred != .other && item.target == .editor(preferred)
         } ?? items.first
         return Self(items: items, selection: choice?.id)
     }

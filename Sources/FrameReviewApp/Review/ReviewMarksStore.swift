@@ -6,6 +6,9 @@ import Observation
 final class ReviewMarksEntry {
     let captureID: String
     fileprivate(set) var localMark: LocalMark?
+    /// A nil flag still allows a pick saved by an older version of Slug: to appear.
+    fileprivate(set) var portableTag: Bool?
+    fileprivate(set) var pendingTag: Bool?
     /// nil is unread; zero is a verified unrated value.
     fileprivate(set) var rating: Int?
     /// An empty string is a verified clear; nil permits a legacy local-label fallback.
@@ -15,6 +18,16 @@ final class ReviewMarksEntry {
     fileprivate(set) var error: String?
 
     init(captureID: String) { self.captureID = captureID }
+
+    var isTagged: Bool { pendingTag ?? portableTag ?? localMark?.picked ?? false }
+
+    var displayMark: LocalMark? {
+        guard let tag = pendingTag ?? portableTag else { return localMark }
+        guard tag || localMark != nil else { return nil }
+        var mark = localMark ?? LocalMark()
+        mark.picked = tag
+        return mark
+    }
 }
 
 @MainActor @Observable
@@ -24,6 +37,7 @@ final class ReviewMarksStore {
     @ObservationIgnored var writesReleased: ((Set<String>) -> Void)?
 
     private var localRevision: UInt64 = 0
+    private var tagRevision: UInt64 = 0
     private var ratingRevision: UInt64 = 0
     private var labelRevision: UInt64 = 0
     private var errorRevision: UInt64 = 0
@@ -32,16 +46,16 @@ final class ReviewMarksStore {
     // The Contact Sheet reads individual entries as tiles appear. Observing these
     // counters avoids copying all three dictionaries on every selection change.
     struct TileRevision: Equatable {
-        let marks, ratings, labels: UInt64
+        let marks, tags, ratings, labels: UInt64
     }
 
     var tileRevision: TileRevision {
-        TileRevision(marks: localRevision, ratings: ratingRevision, labels: labelRevision)
+        TileRevision(marks: localRevision, tags: tagRevision, ratings: ratingRevision, labels: labelRevision)
     }
 
     func hasTags(in photos: [PhotoCapture]) -> Bool {
-        _ = localRevision
-        return photos.contains { entries[$0.id]?.localMark?.picked == true }
+        _ = (localRevision, tagRevision)
+        return photos.contains { entries[$0.id]?.isTagged == true }
     }
 
     func entry(for id: String) -> ReviewMarksEntry {
@@ -70,6 +84,28 @@ final class ReviewMarksStore {
     func setPortableLabel(_ value: String?, for id: String) {
         let entry = entry(for: id)
         if entry.portableLabel != value { entry.portableLabel = value; labelRevision &+= 1 }
+    }
+
+    @discardableResult
+    func setPortableTag(_ value: Bool?, for id: String) -> Bool {
+        let entry = entry(for: id)
+        guard entry.portableTag != value else { return false }
+        let wasTagged = entry.isTagged
+        entry.portableTag = value
+        let changed = wasTagged != entry.isTagged
+        if changed { tagRevision &+= 1 }
+        return changed
+    }
+
+    @discardableResult
+    func setPendingTag(_ value: Bool?, for id: String) -> Bool {
+        let entry = entry(for: id)
+        guard entry.pendingTag != value else { return false }
+        let wasTagged = entry.isTagged
+        entry.pendingTag = value
+        let changed = wasTagged != entry.isTagged
+        if changed { tagRevision &+= 1 }
+        return changed
     }
 
     func setError(_ value: String?, for id: String) {
@@ -130,8 +166,13 @@ final class ReviewMarksStore {
     }
 
     var localSnapshot: [String: LocalMark] { _ = localRevision; return entries.compactMapValues(\.localMark) }
+    var displaySnapshot: [String: LocalMark] {
+        _ = (localRevision, tagRevision)
+        return entries.compactMapValues(\.displayMark)
+    }
     var ratingSnapshot: [String: Int] { _ = ratingRevision; return entries.compactMapValues(\.rating) }
     var labelSnapshot: [String: String] { _ = labelRevision; return entries.compactMapValues(\.portableLabel) }
+    var tagSnapshot: [String: Bool] { entries.compactMapValues(\.portableTag) }
     var errorSnapshot: [String: String] { _ = errorRevision; return entries.compactMapValues(\.error) }
 
     func replaceLocalMarks(_ values: [String: LocalMark]) {
@@ -161,6 +202,12 @@ final class ReviewMarksStore {
     @discardableResult func removeLabel(for id: String) -> String? {
         let previous = entry(for: id).portableLabel
         setPortableLabel(nil, for: id)
+        return previous
+    }
+
+    @discardableResult func removePortableTag(for id: String) -> Bool? {
+        let previous = entry(for: id).portableTag
+        setPortableTag(nil, for: id)
         return previous
     }
 

@@ -4,12 +4,16 @@ struct CommandSuggestionContext {
     var hasTags = false
     var showingTagged = false
     var filtersHideAll = false
+    var needsCreatorDetails = false
 
     func suggestions(atLaunch: Bool = false, isEnabled: (ShortcutCommand) -> Bool) -> [ShortcutCommand] {
         let folderActions: [ShortcutCommand] = [.openFolder, .ingest]
-        guard let mode else { return (folderActions + [.batchTemplate, .showShortcutHelp]).filter(isEnabled) }
-
-        var candidates = atLaunch ? folderActions : []
+        var candidates: [ShortcutCommand] = atLaunch && needsCreatorDetails ? [.setCreatorDetails] : []
+        guard let mode else {
+            candidates += folderActions + [.batchTemplate, .showShortcutHelp]
+            return Array(candidates.filter(isEnabled).prefix(4))
+        }
+        if atLaunch { candidates += folderActions }
         // Light Table already shows the tagged photos, independently of the grid's filters.
         if mode != .survey {
             if filtersHideAll { candidates += [.clearFilters, .findByFilename] }
@@ -47,6 +51,7 @@ extension Workspace {
     /// Capture the working context once per presentation so typing never scans a folder.
     func commandSuggestions(in mode: ReviewMode, atLaunch: Bool = false) -> [ShortcutCommand] {
         var context = CommandSuggestionContext(mode: activeTab == nil ? nil : mode)
+        context.needsCreatorDetails = atLaunch && !ingestCreatorDefaults.hasStoredValues
         if let tab = activeTab, mode != .survey {
             context.filtersHideAll = !tab.captures.isEmpty && tab.visible.isEmpty && tab.filterSummary != nil
             context.showingTagged = tab.scope == .picks

@@ -1183,16 +1183,16 @@ struct CaptionAdvanceTests {
 
     @Test func historyBudgetDropsDependentEntriesWhenAnActionIsTooLarge() async throws {
         try await withShortlist(mode: .grid) { _, tab, captures in
-            let affected = ReviewTagChange(capture: captures[0], before: true, after: false)
-            let unrelated = ReviewTagChange(capture: captures[1], before: true, after: false)
-            let small = ReviewHistoryEffect.tags([affected])
-            let other = ReviewHistoryEffect.tags([unrelated])
+            let affected = ReviewLocalLabelChange(id: captures[0].id, before: .red, after: .none)
+            let unrelated = ReviewLocalLabelChange(id: captures[1].id, before: .red, after: .none)
+            let small = ReviewHistoryEffect.metadata(files: [], labels: [affected])
+            let other = ReviewHistoryEffect.metadata(files: [], labels: [unrelated])
             let history = ReviewUndoHistory(byteLimit: small.overhead + other.overhead)
-            @MainActor func add(_ effects: [ReviewTagChange]) -> ReviewHistoryAction {
-                let action = ReviewHistoryAction(name: "Tags", leases: [tab.lease], targets: Set(effects.map(\.capture.id)),
+            @MainActor func add(_ effects: [ReviewLocalLabelChange]) -> ReviewHistoryAction {
+                let action = ReviewHistoryAction(name: "Labels", leases: [tab.lease], targets: Set(effects.map(\.id)),
                                                  recorder: MetadataChangeRecorder(budget: history.budget))
                 history.begin(action)
-                history.finish(action, with: .tags(effects))
+                history.finish(action, with: .metadata(files: [], labels: effects))
                 return action
             }
             let old = add([affected])
@@ -1211,7 +1211,7 @@ struct CaptionAdvanceTests {
             let older = ReviewHistoryAction(name: "Tag", leases: [tab.lease], targets: [olderCapture.id],
                                             recorder: MetadataChangeRecorder(budget: history.budget))
             history.begin(older)
-            history.finish(older, with: .tags([.init(capture: olderCapture, before: false, after: true)]))
+            history.finish(older, with: .metadata(files: [], labels: [.init(id: olderCapture.id, before: .red, after: .none)]))
             let recorder = MetadataChangeRecorder(budget: history.budget)
             let skipped = ReviewHistoryAction(name: "Caption", leases: [tab.lease], targets: [captures[1].id], recorder: recorder)
             history.begin(skipped)
@@ -1323,18 +1323,18 @@ struct CaptionAdvanceTests {
             gate.arm()
             workspace.runReviewHistory(.undo)
             try await waitUntil { gate.entered }
-            await workspace.reviewUndoTask?.value
-            #expect(workspace.reviewStatusMessage.text == "Undid tag change on one photo")
-            #expect(workspace.marksStore.entry(for: tagged.id).localMark?.picked == true)
             #expect(workspace.reviewUndoHistory.next(.redo) == nil)
 
             gate.resume()
+            await workspace.reviewUndoTask?.value
             await workspace.metadataSaves.writes[caption.id]?.value
+            #expect(workspace.reviewStatusMessage.text == "Undid tag change on one photo")
+            #expect(workspace.marksStore.entry(for: tagged.id).isTagged)
             let published = try Data(contentsOf: caption.sidecar)
             #expect(workspace.reviewUndoHistory.next(.redo) === tagChange)
             workspace.runReviewHistory(.redo)
             await workspace.reviewUndoTask?.value
-            #expect(workspace.marksStore.entry(for: tagged.id).localMark?.picked == false)
+            #expect(!workspace.marksStore.entry(for: tagged.id).isTagged)
             #expect(try Data(contentsOf: caption.sidecar) == published)
             #expect(workspace.reviewStatusMessage.text == "Redid tag change on one photo")
         }
@@ -1380,10 +1380,10 @@ struct CaptionAdvanceTests {
             second.selection = [other.id]
             workspace.setPickedForSelection(true, surfaceMode: .grid)
             let tagChange = try #require(workspace.reviewUndoHistory.next(.undo))
-            try #require(await tagChange.result())
 
             gate.resume()
             await workspace.reviewUndoTask?.value
+            try #require(await tagChange.result())
             #expect(workspace.activeTab === second)
             #expect(second.focus == other.id && second.selection == [other.id])
             #expect(try Data(contentsOf: photo.sidecar) == saved)
@@ -1391,7 +1391,7 @@ struct CaptionAdvanceTests {
 
             workspace.runReviewHistory(.undo)
             await workspace.reviewUndoTask?.value
-            #expect(workspace.marksStore.entry(for: other.id).localMark?.picked == false)
+            #expect(!workspace.marksStore.entry(for: other.id).isTagged)
             workspace.runReviewHistory(.undo)
             await workspace.reviewUndoTask?.value
             #expect(!FileManager.default.fileExists(atPath: photo.sidecar.path))
@@ -1490,10 +1490,9 @@ struct CaptionAdvanceTests {
     }
 
     @Test(arguments: [false, true])
-    func failedTagReversalKeepsTheSavedMarkAndEndsTheAttempt(_ redo: Bool) async throws {
-        try await withShortlist(mode: .grid) { workspace, tab, captures in
+    func tagReversalPreservesAnExternalSidecarEdit(_ redo: Bool) async throws {
+        try await withShortlist(mode: .grid, writeMode: .sidecar) { workspace, tab, captures in
             let photo = captures[0]
-            let checkpoint = tab.lease.url.deletingLastPathComponent().appending(path: "Support/Workspace.json")
             tab.selection = [photo.id]
             workspace.setPickedForSelection(false)
             let tagged = try #require(workspace.reviewUndoHistory.next(.undo))
@@ -1502,26 +1501,20 @@ struct CaptionAdvanceTests {
                 workspace.runReviewHistory(.undo)
                 await workspace.reviewUndoTask?.value
             }
-            let previous = try Data(contentsOf: checkpoint)
-            try FileManager.default.removeItem(at: checkpoint)
-            try FileManager.default.createDirectory(at: checkpoint, withIntermediateDirectories: false)
+            let store = XMPStore()
+            let before = try await store.read(photo.sidecar)
+            _ = try await store.apply(XMPPatch(headline: .set("External editor")), to: photo.sidecar,
+                                      expected: before.version)
+            let external = try Data(contentsOf: photo.sidecar)
             let direction: ReviewHistoryDirection = redo ? .redo : .undo
             workspace.runReviewHistory(direction)
             await workspace.reviewUndoTask?.value
 
-            #expect(workspace.tagSaveIssue == nil)
-            #expect(workspace.marksStore.entry(for: photo.id).localMark?.picked == redo)
+            #expect(try Data(contentsOf: photo.sidecar) == external)
             #expect(workspace.reviewUndoHistory.next(direction) == nil)
             let log = await workspace.jobLog.snapshot()
-            #expect(log.entries.contains { $0.step == "Local marks were not saved" })
+            #expect(log.entries.contains { $0.step == "Metadata preflight stopped" })
             #expect(log.entries.contains { $0.step == "\(direction.name) failed" })
-
-            try FileManager.default.removeItem(at: checkpoint)
-            try previous.write(to: checkpoint)
-            workspace.retryTagSave()
-            workspace.runReviewHistory(direction)
-            await workspace.reviewUndoTask?.value
-            #expect(try Data(contentsOf: checkpoint) == previous)
         }
     }
 

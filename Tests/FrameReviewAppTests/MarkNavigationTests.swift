@@ -192,7 +192,9 @@ struct MarkNavigationTests {
             while let scan = subfolder.scanTask { await scan.value }
             workspace.select(target.id, surfaceMode: .grid)
             switch filter {
-            case .scope: workspace.toggleReviewTag(surfaceMode: .grid)
+            case .scope:
+                workspace.toggleReviewTag(surfaceMode: .grid)
+                await workspace.metadataSaves.drainWrites()
             case .rating(let value):
                 await workspace.rate(value, surfaceMode: .grid)?.value
             case .label(let label):
@@ -226,14 +228,18 @@ struct MarkNavigationTests {
                 for modifiedTag in modifiedTagKeys {
                     #expect(!workspace.handleReviewShortcut(modifiedTag, surfaceMode: mode))
                 }
-                #expect(workspace.marksStore.localSnapshot[focused.id]?.picked != true)
+                #expect(workspace.marksStore.entry(for: focused.id).isTagged != true)
                 #expect(workspace.handleReviewShortcut(tag, surfaceMode: mode))
-                #expect(workspace.marksStore.localSnapshot[focused.id]?.picked == true)
-                #expect((workspace.marksStore.localSnapshot[other.id]?.picked == true) == (mode == .grid))
+                await workspace.metadataSaves.drainWrites()
+                #expect(workspace.marksStore.entry(for: focused.id).isTagged)
+                #expect(try await workspace.metadata.read(focused.sidecar).metadata.iptc[.photoMechanicTag] == .text("True"))
+                #expect((workspace.marksStore.entry(for: other.id).isTagged == true) == (mode == .grid))
                 #expect(tab.selection == [focused.id, other.id])
                 #expect(workspace.handleReviewShortcut(tag, surfaceMode: mode))
-                #expect(workspace.marksStore.localSnapshot[focused.id]?.picked == false)
-                #expect(workspace.marksStore.localSnapshot[other.id]?.picked != true)
+                await workspace.metadataSaves.drainWrites()
+                #expect(!workspace.marksStore.entry(for: focused.id).isTagged)
+                #expect(try await workspace.metadata.read(focused.sidecar).metadata.iptc[.photoMechanicTag] == .text("False"))
+                #expect(workspace.marksStore.entry(for: other.id).isTagged != true)
             }
         }
     }
@@ -341,7 +347,8 @@ struct MarkNavigationTests {
             let tag = try keyEvent(17, characters: "t")
             #expect(workspace.handleReviewShortcut(untagged, surfaceMode: .preview))
             #expect(workspace.handleReviewShortcut(tag, surfaceMode: .preview))
-            #expect(workspace.marksStore.localSnapshot[target.id]?.picked == true)
+            await workspace.metadataSaves.drainWrites()
+            #expect(workspace.marksStore.entry(for: target.id).isTagged)
             #expect(tab.visible == captures.filter { $0.id != target.id })
             #expect(tab.focused == captures[2])
         }
@@ -382,6 +389,7 @@ struct MarkNavigationTests {
             let untag = try keyEvent(17, characters: "t")
             #expect(workspace.handleReviewShortcut(untag, surfaceMode: .compare))
 
+            await workspace.metadataSaves.drainWrites()
             #expect(tab.visible == [captures[0], preceding, reference])
             #expect(tab.focused == preceding)
             #expect(tab.pinned == reference)
@@ -407,6 +415,7 @@ struct MarkNavigationTests {
             let tag = try keyEvent(17, characters: "t")
             let rate = try keyEvent(21, characters: "4")
             #expect(workspace.handleReviewShortcut(tag, surfaceMode: mode))
+            await workspace.metadataSaves.drainWrites()
             #expect(workspace.reviewCommandAction(.toggleTag, surfaceMode: mode).isChecked)
             #expect(!workspace.reviewCommandAction(.toggleTag, surfaceMode: .grid).isChecked)
             #expect(workspace.handleReviewShortcut(rate, surfaceMode: mode))
@@ -452,7 +461,8 @@ struct MarkNavigationTests {
             #expect(old.isEnabled)
             #expect(!workspace.reviewCommandAction(.rate5, surfaceMode: .grid).isEnabled)
             workspace.reviewCommandAction(.toggleTag, surfaceMode: .preview).perform()
-            #expect(workspace.marksStore.entry(for: photos[0].id).localMark?.picked == true)
+            await workspace.metadataSaves.drainWrites()
+            #expect(workspace.marksStore.entry(for: photos[0].id).isTagged)
             #expect(tab.selection.isEmpty)
             tab.focus = photos[1].id
             let presentation = PreviewPresentationDriver(workspace: workspace, window: preview)
@@ -704,6 +714,8 @@ struct MarkNavigationTests {
         }
         let workspace = testWorkspace(supportDirectory: root.appending(path: "Support", directoryHint: .isDirectory))
         workspace.preferences.autoAdvance = true
+        workspace.preferences.metadataWriteMode = .sidecar
+        workspace.preferences.metadataReadOrder = .sidecarRAWJPEG
         workspace.transferWorkflow.reservations = [:]
         let tab = ReviewTab(lease: FolderLease(photos))
         workspace.folderTabs.append(tab)
@@ -716,6 +728,7 @@ struct MarkNavigationTests {
         try #require(captures.count == 4)
 
         try await body(workspace, tab, captures)
+        await workspace.metadataSaves.drainWrites()
         await workspace.writeTask?.value
         await workspace.focusedMetadataTask?.value
     }

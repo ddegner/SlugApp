@@ -56,8 +56,12 @@ extension Workspace {
 
     func awaitMetadataForDelivery(_ captures: [PhotoCapture]) async throws {
         try Task.checkCancellation()
+        let ids = Set(captures.map(\.id))
+        while let lookup = metadataSaves.tagLookups.values.first(where: { !$0.ids.isDisjoint(with: ids) }) {
+            await lookup.task.value
+            try Task.checkCancellation()
+        }
         if !metadataSaves.recoveryTasks.isEmpty {
-            let ids = Set(captures.map(\.id))
             for tab in tabs where ids.contains(where: { tab.byID[$0] != nil }) {
                 await metadataSaves.recoveryTasks[tab.id]?.value
             }
@@ -69,7 +73,8 @@ extension Workspace {
     }
 
     func needsDeliveryMetadataWait(for captures: [PhotoCapture]) -> Bool {
-        captures.contains {
+        let ids = Set(captures.map(\.id))
+        return metadataSaves.tagLookups.values.contains { !$0.ids.isDisjoint(with: ids) } || captures.contains {
             marksStore.entry(for: $0.id).isPending || draftStore.session(for: $0.id).draft?.isDirty == true
                 || selectionMetadataWriteInProgress(for: $0)
         }

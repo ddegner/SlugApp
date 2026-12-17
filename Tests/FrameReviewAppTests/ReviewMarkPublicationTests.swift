@@ -52,7 +52,7 @@ struct ReviewMarkPublicationTests {
         #expect(workspace.ratings[pending.id] == nil)
         #expect(workspace.ratings.count == 38)
 
-        reader.complete(3, values: [(1, "Red"), (2, "Amber")])
+        reader.complete(3, values: [.init(rating: 1, label: "Red"), .init(rating: 2, label: "Amber")])
         let arrivals = try await reader.batch(4)
         #expect(arrivals.map(\.filename) == ["Frame_041.jpg", "Frame_042.jpg"])
         #expect(workspace.ratings[edited.id] == 1)
@@ -86,7 +86,7 @@ struct ReviewMarkPublicationTests {
         workspace.metadataSaves.advance(edited.id)
         workspace.marksStore.beginWrite(pending.id)
 
-        reader.complete(1, values: Array(repeating: (1, "Red"), count: reading.count))
+        reader.complete(1, values: Array(repeating: ReviewMarkRead(rating: 1, label: "Red"), count: reading.count))
         _ = try await reader.batch(2)
         reader.complete(2)
         let retried = try await reader.batch(3)
@@ -313,7 +313,8 @@ struct ReviewMarkPublicationTests {
         }
 
         func complete(_ index: Int, values: [ReviewMarkRead?]? = nil) {
-            let values = values ?? Array(repeating: (5, "Blue"), count: batches[index].count)
+            let values = values ?? Array<ReviewMarkRead?>(repeating: ReviewMarkRead(rating: 5, label: "Blue"),
+                                                         count: batches[index].count)
             continuations.removeValue(forKey: index)?.resume(returning: values)
         }
 

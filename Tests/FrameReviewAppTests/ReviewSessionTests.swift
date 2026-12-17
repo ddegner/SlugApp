@@ -327,6 +327,9 @@ struct ReviewSessionTests {
         let support = root.appending(path: "Support", directoryHint: .isDirectory)
         let photos = try makePhotos(["A.jpg"], in: root)
         let workspace = testWorkspace(supportDirectory: support)
+        workspace.transferWorkflow.reservations = [:]
+        workspace.preferences.metadataWriteMode = .sidecar
+        workspace.preferences.metadataReadOrder = .sidecarRAWJPEG
         let tab = try open(photos, in: workspace)
         defer { workspace.close(tab) }
         await tab.scanTask?.value
@@ -338,10 +341,7 @@ struct ReviewSessionTests {
         let writes = try #require(workspace.flushPendingSaves())
         #expect(await writes.value)
 
-        let state = try JSONDecoder().decode(
-            SavedWorkspace.self, from: Data(contentsOf: support.appending(path: "Workspace.json"))
-        )
-        #expect(state.marks[target.id]?.picked == true)
+        #expect(try await workspace.metadata.read(target.sidecar).metadata.iptc[.photoMechanicTag] == .text("True"))
     }
 
     @Test func capturedTimeRestorationLoadsTheSavedFramesMetadata() async throws {

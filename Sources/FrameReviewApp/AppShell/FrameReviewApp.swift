@@ -6,7 +6,7 @@ import SwiftUI
 struct FrameReviewApp: App {
     @State private var workspace: Workspace
     @NSApplicationDelegateAdaptor(ReviewApplicationDelegate.self) private var applicationDelegate
-    @AppStorage(ReviewWindow.contactSheet.toolbarLayoutKey) private var contactSheetToolbarLayout = ReviewToolbarLayout.standard
+    @AppStorage(ReviewWindow.contactSheet.toolbarLayoutKey) private var contactSheetToolbarLayout = ReviewToolbarLayout.compact
     @AppStorage(ReviewWindow.preview.toolbarLayoutKey) private var previewToolbarLayout = ReviewToolbarLayout.compact
     @AppStorage(ReviewWindow.contactSheet.toolbarSizeKey) private var contactSheetToolbarSize = ReviewToolbarSize.small
     @AppStorage(ReviewWindow.preview.toolbarSizeKey) private var previewToolbarSize = ReviewToolbarSize.small
@@ -18,7 +18,7 @@ struct FrameReviewApp: App {
         let defaults = configuration.defaults
         ReviewWindow.migrateSavedToolbarLayouts(in: .standard)
         _workspace = State(initialValue: Workspace(supportDirectory: configuration.supportDirectory, defaults: defaults))
-        _contactSheetToolbarLayout = AppStorage(wrappedValue: .standard, ReviewWindow.contactSheet.toolbarLayoutKey, store: defaults)
+        _contactSheetToolbarLayout = AppStorage(wrappedValue: .compact, ReviewWindow.contactSheet.toolbarLayoutKey, store: defaults)
         _previewToolbarLayout = AppStorage(wrappedValue: .compact, ReviewWindow.preview.toolbarLayoutKey, store: defaults)
         _contactSheetToolbarSize = AppStorage(wrappedValue: .small, ReviewWindow.contactSheet.toolbarSizeKey, store: defaults)
         _previewToolbarSize = AppStorage(wrappedValue: .small, ReviewWindow.preview.toolbarSizeKey, store: defaults)
@@ -100,7 +100,7 @@ struct FrameReviewApp: App {
             TemplateEditor(workspace: workspace)
                 .modifier(ReviewUtilityWindowTheme(defaults: workspace.defaults))
         }
-        .defaultSize(width: 640, height: 458)
+        .defaultSize(width: 640, height: 532)
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
         .windowResizability(.contentMinSize)
@@ -434,6 +434,7 @@ private struct ReviewScene: ViewModifier {
     let toolbarLayout: ReviewToolbarLayout
     let applicationDelegate: ReviewApplicationDelegate
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
     @Environment(\.dismissWindow) private var dismissWindow
 
     func body(content: Content) -> some View {
@@ -563,6 +564,7 @@ private struct ReviewScene: ViewModifier {
         workspace.presentPrintLayout = { [openWindow] in openWindow(id: PrintLayoutModel.windowID) }
         workspace.presentJobLogWindow = { [openWindow] in openWindow(id: JobLogView.windowID) }
         workspace.presentShortcutHelp = { [openWindow] in openWindow(id: "shortcut-help") }
+        workspace.presentSettings = { [openSettings] in openSettings() }
         workspace.dismissPreviewWindow = { [dismissWindow] in dismissWindow(id: ReviewWindow.preview.rawValue) }
         workspace.claimPendingNotice(in: role)
         workspace.startReviewMonitoring()
@@ -706,7 +708,7 @@ struct ReviewWindowRegistration: NSViewRepresentable {
     final class RegistrationView: NSView {
         weak var workspace: Workspace?
         var role: ReviewWindow = .contactSheet
-        var toolbarLayout = ReviewToolbarLayout.standard
+        var toolbarLayout = ReviewToolbarLayout.compact
         private var closeGate: CloseGate?
         private let toolbarPalette = ReviewToolbarPalette()
 

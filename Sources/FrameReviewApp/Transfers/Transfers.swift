@@ -456,6 +456,7 @@ extension Workspace {
             setMetadataDraft(nil, for: source)
             if let rating = marksStore.removeRating(for: source) { marksStore.setRating(rating, for: id) }
             if let label = marksStore.removeLabel(for: source) { marksStore.setPortableLabel(label, for: id) }
+            if let tag = marksStore.removePortableTag(for: source) { marksStore.setPortableTag(tag, for: id) }
             if knownLabelIDs.remove(source) != nil { knownLabelIDs.insert(id) }
         }
         if remappedMarks { saveTagChanges() } else { saveWorkspace() }

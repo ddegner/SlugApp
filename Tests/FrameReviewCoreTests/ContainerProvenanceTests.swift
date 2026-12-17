@@ -56,7 +56,7 @@ struct ContainerProvenanceTests {
 
         let store = XMPStore()
         let inherited = try await store.readReviewMarks(sidecar: sidecar, embedded: image, pairedJPEG: companion)
-        #expect(inherited.rating == nil)
+        #expect(inherited.rating == 5)
         #expect(inherited.label == "Yellow")
 
         let missing = try await store.read(sidecar)
