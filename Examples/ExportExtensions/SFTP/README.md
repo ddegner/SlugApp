@@ -1,6 +1,6 @@
-# SFTP for Frame Review
+# SFTP for Slug:
 
-1. Select photos in Frame Review and press **⌘E**. Choose **… → Open Plugins Folder…**. Install the **SFTP** folder with `extension.json` and `export` together inside it.
+1. Select photos in Slug: and press **⌘E**. Choose **… → Open Plugins Folder…**. Install the **SFTP** folder with `extension.json` and `export` together inside it.
 2. Choose **… → Reload Plugins**, then **+ → SFTP**. Enter the server hostname and optional port, SSH username, and the **SSH host key (SHA256)** fingerprint supplied by the server administrator.
 3. Set **Remote folder** to an existing folder or use `.` for the login folder. **Subfolder** can create one child folder and accepts patterns such as `{folder}`.
 4. Leave **SSH key path** blank for a password login, or enter a private key path such as `~/.ssh/id_ed25519`. The first export asks for the password or key passphrase and can remember it in Keychain.

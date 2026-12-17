@@ -62,11 +62,11 @@ struct ShortcutPreset: Identifiable, Equatable, Sendable {
             return Self(id: id, name: name, basePresetID: id, isBuiltIn: true, bindings: bindings)
         }
 
-        var photoMechanic: [ShortcutCommand: ShortcutChord?] = [
+        var classicCulling: [ShortcutCommand: ShortcutChord?] = [
             .rename: chord("m"), .openInEditor: chord("e"), .tag: chord("+", .command),
             .untag: chord("-", .command), .zoomIn: chord("+"), .zoomOut: chord("-"), .pinReference: chord("g"),
         ]
-        for (index, command) in ShortcutCommand.ratingCommands.enumerated() { photoMechanic[command] = chord("\(index)", .control) }
+        for (index, command) in ShortcutCommand.ratingCommands.enumerated() { classicCulling[command] = chord("\(index)", .control) }
         let lightroom: [ShortcutCommand: ShortcutChord?] = [
             .showContactSheet: chord("g"), .showPreview: chord("e"), .compareHorizontally: chord("c"),
             .tag: chord("p"), .untag: chord("u"), .colorRed: chord("6"), .colorYellow: chord("7"),
@@ -90,7 +90,7 @@ struct ShortcutPreset: Identifiable, Equatable, Sendable {
 
         return [
             preset(defaultID, defaultName, overriding: [.showContactSheet: chord("g"), .showPreview: chord("r")]),
-            preset("photo-mechanic", "Photo Mechanic", overriding: photoMechanic),
+            preset("photo-mechanic", "Classic Culling", overriding: classicCulling),
             preset("lightroom-classic", "Lightroom Classic", overriding: lightroom),
             preset("capture-one", "Capture One", overriding: captureOne),
             preset("photoshop", "Photoshop", overriding: photoshop),

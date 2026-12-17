@@ -1,6 +1,6 @@
 import Foundation
 
-/// The Photo Mechanic stationery-pad format. Fields carried outside the apply mask are inactive.
+/// The Camera Bits XMP batch template format. Fields carried outside the apply mask are inactive.
 public enum PhotoMechanicTemplate {
     public static func decode(_ data: Data) throws -> XMPPatch {
         try decode(XMPPacket(data), isSnapshot: false).patch
@@ -233,7 +233,7 @@ public enum PhotoMechanicTemplate {
                 }
                 text = value
             }
-            // Photo Mechanic leaves a space for unchecked positions before the last checked slot.
+            // The batch template leaves a space for unchecked positions before the last checked slot.
             categories.append(contentsOf: repeatElement(" ", count: entry.slot.rawValue - categories.count - 1))
             categories.append(text)
             expected.supplementalCategoryEdits[entry.slot] = change
@@ -496,7 +496,7 @@ public enum PhotoMechanicTemplate {
         case (.resource, .text(let text)) where field == .dataMining:
             try packet.setTemplateLiteralAttribute(entry.property, value: text)
         case (.resource, .text(let text)):
-            // Photo Mechanic stores Copyright URL as a literal, including bare host names.
+            // The batch template stores Copyright URL as a literal, including bare host names.
             packet.setTemplateValues(entry.property, values: [text])
         case (.text, .text(let text)), (.multilineText, .text(let text)),
              (.localizedText, .text(let text)), (.integer, .text(let text)):

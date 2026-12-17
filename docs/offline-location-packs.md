@@ -21,9 +21,9 @@ Ingest keeps high-confidence city matches in memory for 30 minutes. It can reuse
 
 ## Install a city pack
 
-Open **Settings → Location Data → Offline City Data**. Choose a country under **Install Country Pack** if your build includes prepared packs. For a pack hosted separately, choose **From Download Link…** and paste the direct HTTPS link to the Frame Review `.sqlite` file. Frame Review downloads, validates, and installs it in one step. **Import File…** installs a pack you already have on disk.
+Open **Settings → Location Data → Offline City Data**. Choose a country under **Install Country Pack** if your build includes prepared packs. For a pack hosted separately, choose **From Download Link…** and paste the direct HTTPS link to the Slug: `.sqlite` file. Slug: downloads, validates, and installs it in one step. **Import File…** installs a pack you already have on disk.
 
-Overture distributes the source data as GeoParquet. Frame Review city packs are SQLite files built from that source. The app displays the country code, release and attribution. Replacing a country pack affects future lookups.
+Overture distributes the source data as GeoParquet. Slug: city packs are SQLite files built from that source. The app displays the country code, release and attribution. Replacing a country pack affects future lookups.
 
 ## Prepare city packs for distribution
 

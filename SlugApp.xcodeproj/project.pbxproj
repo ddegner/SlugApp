@@ -129,9 +129,9 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
-		F00000000000000000000004 /* FrameReview */ = {
+		F00000000000000000000004 /* SlugApp */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = F00000000000000000000007 /* Build configuration list for PBXNativeTarget "FrameReview" */;
+			buildConfigurationList = F00000000000000000000007 /* Build configuration list for PBXNativeTarget "SlugApp" */;
 			buildPhases = (
 				F00000000000000000000008 /* Sources */,
 				F00000000000000000000009 /* Frameworks */,
@@ -146,7 +146,7 @@
 			fileSystemSynchronizedGroups = (
 				F00000000000000000000005 /* Sources/FrameReviewApp */,
 			);
-			name = FrameReview;
+			name = SlugApp;
 			packageProductDependencies = (
 				F0000000000000000000000E /* FrameReviewCore */,
 			);
@@ -226,7 +226,7 @@
 			attributes = {
 				LastUpgradeCheck = 2720;
 			};
-			buildConfigurationList = F00000000000000000000002 /* Build configuration list for PBXProject "FrameReview" */;
+			buildConfigurationList = F00000000000000000000002 /* Build configuration list for PBXProject "SlugApp" */;
 			compatibilityVersion = "Xcode 16.0";
 			developmentRegion = en;
 			hasScannedForEncodings = 0;
@@ -244,7 +244,7 @@
 			targets = (
 				F10000000000000000000010 /* FrameReviewUITestHost */,
 				F10000000000000000000011 /* FrameReviewUITests */,
-				F00000000000000000000004 /* FrameReview */,
+				F00000000000000000000004 /* SlugApp */,
 				F00000000000000000000016 /* FrameReviewRawPreviewService */,
 			);
 		};
@@ -451,7 +451,7 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
-		F00000000000000000000002 /* Build configuration list for PBXProject "FrameReview" */ = {
+		F00000000000000000000002 /* Build configuration list for PBXProject "SlugApp" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				F00000000000000000000010 /* Debug */,
@@ -460,7 +460,7 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
-		F00000000000000000000007 /* Build configuration list for PBXNativeTarget "FrameReview" */ = {
+		F00000000000000000000007 /* Build configuration list for PBXNativeTarget "SlugApp" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				F0000000000000000000000B /* Debug */,

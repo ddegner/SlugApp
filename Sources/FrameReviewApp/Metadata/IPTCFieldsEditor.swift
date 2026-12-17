@@ -519,7 +519,7 @@ struct CaptionTemplateSummary {
             break
         }
         if hasTemplateVariables {
-            details.append("Expand Photo Mechanic variables separately for each frame.")
+            details.append("Expand template variables separately for each photo.")
         }
         let clears = clearedFields
         if !clears.isEmpty {

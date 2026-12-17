@@ -1,4 +1,4 @@
-# Designing Frame Review around a photographer’s working day
+# Designing Slug: around a photographer’s working day
 
 On the second card from a shoot, a photographer should be able to choose the card, recognize the destination and filename, and press Start. On the first card from a new assignment, the slug, template, and caption should be within reach in that same window.
 
@@ -44,4 +44,4 @@ On a narrow Contact Sheet, give active filters and Sort priority when toolbar it
 2. **Compare the same tasks on both layouts.** With a saved Copy preset, change the slug, identify the first output path and file type, and copy using only the keyboard. Cull 50 frames, compare two, type a caption, and return to the grid. Check selection, focus, and time from a navigation key to the correct image while a transfer runs. Compare with the app’s existing benchmark on the same material. [Benchmark method](benchmark-method.md)
 3. **Test where simplicity could hide a mistake.** Try a disconnected backup, a filename collision, and a filtered selection. Ask the photographer to identify the affected folder or frames and the corrective action before committing. Check the same tasks at laptop width, with keyboard alone, and with VoiceOver. Aim for nine in ten observed runs to finish from the main controls. Score per-frame and per-job work separately so a long cull cannot hide slow setup. Also require correct files and destinations and zero added steps per frame.
 
-The visual inspection covered the installed Frame Review 0.1.1 build 2.1 Ingest and Contact Sheet with no card connected. The populated-source keyboard route and other window comparisons come from the project source and test cases. The rollout and its targets are proposals for testing.
+The visual inspection covered the installed Slug: 0.1.1 build 2.1 Ingest and Contact Sheet with no card connected. The populated-source keyboard route and other window comparisons come from the project source and test cases. The rollout and its targets are proposals for testing.

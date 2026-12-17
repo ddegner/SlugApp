@@ -17,7 +17,7 @@ To reuse a destination, select its row and choose **+ → Duplicate Destination�
 **Open in Application** lets you choose any installed app that accepts the selected format. Photoshop is preconfigured. To add an app, choose **+ → Open in Application…**, select the app, name the destination and choose the images to open. Each preset waits for pending metadata saves.
 
 - **Open in Place** is the default for existing and new presets. It sends the original paths and leaves the files where they are. WP Media Uploader defaults to **JPEG Only**. Use JPEG embedding if the receiving app needs a caption inside the file.
-- **Move and Open** requires a writable APFS folder. Choose **Move to** and optionally set **Subfolder** to a pattern such as `{folder} Selects` or `{client}/{jobid}`. Frame Review keeps filenames, paired originals, XMP, adjustments and audio together. For instance, **JPEG Only** moves a RAW and JPEG pair with its companions, opens only the JPEG and leaves RAW-only captures in place.
+- **Move and Open** requires a writable APFS folder. Choose **Move to** and optionally set **Subfolder** to a pattern such as `{folder} Selects` or `{client}/{jobid}`. Slug: keeps filenames, paired originals, XMP, adjustments and audio together. For instance, **JPEG Only** moves a RAW and JPEG pair with its companions, opens only the JPEG and leaves RAW-only captures in place.
 
 The move checks all groups for conflicts before copying. It verifies the copies before putting the source files in the Trash. Existing files are never replaced. A failed copy leaves the originals in place and any completed copies at the destination. A successful move supports **Edit → Undo** while the files are unchanged. If the app cannot open a moved photo, the files stay in the destination. Opening a photo in another app does not confirm an upload.
 
@@ -65,13 +65,13 @@ Use the braces menu while editing a preset. Type a catalog name such as `{folder
 | `{date}` | Local export day |
 | `{original}`, `{sequence}` | Original stem or sequence number, for filenames only |
 
-Frame Review waits for metadata saves and checks every selected photo. **Ask Once** lets you enter a common value for this export or split the photos. **Separate Destinations** groups by the resulting destination and variable text options. Missing values can be filled in once. Different filenames alone never split a job. Frame Review checks the groups before sending them in order. An uncertain delivery or a stop request halts the remaining groups. Each job has its own receipt.
+Slug: waits for metadata saves and checks every selected photo. **Ask Once** lets you enter a common value for this export or split the photos. **Separate Destinations** groups by the resulting destination and variable text options. Missing values can be filled in once. Different filenames alone never split a job. Slug: checks the groups before sending them in order. An uncertain delivery or a stop request halts the remaining groups. Each job has its own receipt.
 
 ## Plugin deliveries
 
-Frame Review prepares independent copies of only the selected file types. The source folder grant stays with Frame Review. Preparation verifies the image and companion revisions. Changes discovered during staging stop the job before dispatch. The helper receives the paths of the job manifest and result file. The manifest contains opaque job and capture IDs, the selected destination, and relative paths to prepared copies.
+Slug: prepares independent copies of only the selected file types. The source folder grant stays with the app. Preparation verifies the image and companion revisions. Changes discovered during staging stop the job before dispatch. The helper receives the paths of the job manifest and result file. The manifest contains opaque job and capture IDs, the selected destination, and relative paths to prepared copies.
 
-One press of Return initiates one delivery per resolved destination. The helper checks access, input files and naming conflicts before its first write. It submits each file once and writes a final receipt before exiting. Frame Review records that receipt, releases owned staging files after the helper exits and never resumes or replays an earlier job.
+One press of Return initiates one delivery per resolved destination. The helper checks access, input files and naming conflicts before its first write. It submits each file once and writes a final receipt before exiting. Slug: records that receipt, releases owned staging files after the helper exits and never resumes or replays an earlier job.
 
 Open **Window → Log** or **… → Recent Exports** to see confirmed deliveries and failures. A missing or incomplete receipt leaves affected photos unconfirmed. A new export always starts with the current selection and preset.
 
@@ -81,7 +81,7 @@ In the Export window, choose **… → Copy Plugin Instructions for an Agent** a
 
 Use **… → Open Plugins Folder…**. On first use, create **Frame Review Exporters** in the application scripts folder that opens. Move a complete package in or out and choose **… → Reload Plugins**. Use **+** to make the first preset. Missing plugins leave their presets visible but unavailable. After a declaration changes, review the settings with the pencil and save again.
 
-Put each exporter in its own folder under `~/Library/Application Scripts/com.degner.framereview/Frame Review Exporters`. A native action package contains only `extension.json` and invokes one of the two built-in actions. A script package adds an executable file named `export`. The signed app reads that folder. Install helpers from sources you trust, since macOS runs user-installed Unix scripts under your account outside Frame Review’s App Sandbox. [Apple’s NSUserUnixTask documentation](https://developer.apple.com/documentation/foundation/nsuserunixtask)
+Put each exporter in its own folder under `~/Library/Application Scripts/com.degner.framereview/Frame Review Exporters`. A native action package contains only `extension.json` and invokes one of the two built-in actions. A script package adds an executable file named `export`. The signed app reads that folder. Install helpers from sources you trust, since macOS runs user-installed Unix scripts under your account outside the app’s App Sandbox. [Apple’s NSUserUnixTask documentation](https://developer.apple.com/documentation/foundation/nsuserunixtask)
 
 The independently runnable Local Folder example includes installation commands and tests. It writes to an existing folder with hard-link support. macOS may ask for access when an installed helper opens a protected destination such as Documents. [Local Folder exporter](../Examples/ExportExtensions/LocalFolder/README.md)
 
@@ -91,7 +91,7 @@ Set `providesShareURL` to true on an executable that promises a verified share U
 
 Under **Share metadata**, enable only the requested fields that the preset should send. Structured metadata starts off, including GPS coordinates and original paths. This controls the JSON. Chosen names, embedded metadata and approved sidecars can also convey information. Select only trusted scripts.
 
-Set `protocolVersion` to `2` and list fields in `requestedFields`. The manifest can include batch-level strings in `context`, arrays of strings in each capture’s `metadata`, and a shared `batchID` for split jobs. A text option can set `allowsVariables` to true. The script receives resolved values. A receipt can return `galleryURL`, `catalogPath` and named string `values` alongside `shareURL` and per-photo results. Use HTTPS for links. The provider plugin creates any authorized links. Frame Review makes validated results available in the Log.
+Set `protocolVersion` to `2` and list fields in `requestedFields`. The manifest can include batch-level strings in `context`, arrays of strings in each capture’s `metadata`, and a shared `batchID` for split jobs. A text option can set `allowsVariables` to true. The script receives resolved values. A receipt can return `galleryURL`, `catalogPath` and named string `values` alongside `shareURL` and per-photo results. Use HTTPS for links. The provider plugin creates any authorized links. Slug: makes validated results available in the Log.
 
 See the [plugin kit instructions](../Examples/ExportExtensions/README.md) for the package builder, example jobs, JSON schemas, validator and tests. The [agent guide](../Sources/FrameReviewCore/Resources/ExportPluginGuide.md) lists the supported fields. Protocol 1 packages still use their original format.
 
@@ -106,7 +106,7 @@ In protocol 2, fileTypes narrows the file kinds, defaultFileTypes sets the initi
 | `displayName` | Name shown in Export |
 | `destinationLabel` | Label for the folder or destination text field |
 | `destinationKind` | `folder` uses a native folder picker. `text` passes an exact nonempty string and is the default. |
-| `supportsRetry` | Optional Boolean accepted for compatibility with existing exporters. Frame Review starts a new job for each export. |
+| `supportsRetry` | Optional Boolean accepted for compatibility with existing exporters. Slug: starts a new job for each export. |
 | `acceptedFileKinds` | Subset of `raw`, `raster`, `xmp`, `adjustment`, and `audio` |
 | `options` | Ordered list of declarations with `key`, `label`, and `kind`. Add `required` and `defaultValue` where applicable. `choice` also needs `choices`. |
 

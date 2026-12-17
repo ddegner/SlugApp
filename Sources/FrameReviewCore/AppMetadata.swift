@@ -1,8 +1,7 @@
 import Foundation
 
 public enum AppMetadata {
-    // Unbundled development and qualification tools use the project name.
-    public static let displayName = bundleString("CFBundleDisplayName") ?? "Frame Review"
+    public static let displayName = bundleString("CFBundleDisplayName") ?? "Slug:"
     public static let subtitle = bundleString("AppSubtitle")
     public static let aboutText = bundleString("AppAboutText")
     public static let version = bundleString("CFBundleShortVersionString")

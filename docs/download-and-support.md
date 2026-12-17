@@ -4,7 +4,7 @@ Slug: is a Mac app for reviewing photo folders, captioning selects, and making v
 
 ## Download and install
 
-1. Download the ZIP and its SHA-256 file from [Releases](https://github.com/ddegner/FrameReview/releases). Private builds require access to the release repository.
+1. Download the ZIP and its SHA-256 file from [Releases](https://github.com/ddegner/SlugApp/releases). Private builds require access to the release repository.
 2. Save both files in the same folder and run `shasum -a 256 -c <checksum-file>` in that folder, replacing `<checksum-file>` with the downloaded SHA-256 filename.
 3. Unzip the archive, drag **Slug:** into Applications, and open it there.
 4. To upgrade, quit the app and replace it in Applications. Use **Open Folder** again if macOS asks you to renew access to a folder.
@@ -12,7 +12,7 @@ Slug: is a Mac app for reviewing photo folders, captioning selects, and making v
 ## Work with files
 
 - Open a photo folder from Finder or choose **File → Open Folder**. Review mounted formats macOS can read. Choose writable APFS for metadata edits, renaming, and Copy Photos or Ingest destinations. Ingest can read from an exFAT camera card.
-- Captions save automatically for a single photo. Batch changes use an explicit **Save**. Frame Review saves XMP and also embeds supported fields in JPEGs by default. You can set JPEG and supported RAW embedding in **Settings → Review → Metadata**.
+- Captions save automatically for a single photo. Batch changes use an explicit **Save**. Slug: saves XMP and also embeds supported fields in JPEGs by default. You can set JPEG and supported RAW embedding in **Settings → Review → Metadata**.
 - Online location lookup is optional. If you enable it and configure Geoapify, Ingest can send photo GPS coordinates and request information to Geoapify to fill in missing cities. Review those settings and the provider’s policy before enabling it. [Location lookup and privacy](offline-location-packs.md)
 
 ## If an operation stops

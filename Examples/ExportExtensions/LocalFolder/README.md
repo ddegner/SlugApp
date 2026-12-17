@@ -1,6 +1,6 @@
 # Local Folder export reference
 
-This standalone Python 3 program exercises the Frame Review export protocol. It uses only the standard library and runs without Frame Review.
+This standalone Python 3 program exercises the Slug: export protocol. It uses only the standard library and runs without the app.
 
 Run `python3 export.py /absolute/job/manifest.json /absolute/job/result.json`. Put both protocol files in the same job folder. Use a separate existing folder as the destination. The test suite creates disposable jobs and exercises the executable in separate processes.
 
@@ -10,7 +10,7 @@ python3 -B -m unittest discover -s Examples/ExportExtensions/LocalFolder -v
 
 `extension.json` declares the protocol version, stable extension identifier, display name, destination kind and label, accepted file kinds, and options. Local Folder takes an absolute folder path and no additional options.
 
-## Install for a signed Frame Review test
+## Install for a signed Slug: test
 
 Run these commands from the repository root in Terminal. The bundle identifier is `com.degner.framereview` for the standard signed app.
 
@@ -48,6 +48,6 @@ The manifest uses job-scoped UUIDs and paths relative to the job folder. The cap
 
 The result repeats `protocolVersion`, `jobID`, and `extensionIdentifier`. Each entry in `captures` gives the ID and an `accepted`, `failed`, or `pending` status. An accepted entry supplies the destination-relative `outputIdentifier`. A failed entry can include a concise `message`.
 
-The protocol 2 helper writes directly to the resolved destination, including any subfolder created by Frame Review. Choose the files and optional renaming pattern in the preset. The destination filesystem must support hard links. All filenames and sizes are checked first. A name collision stops delivery. Each verified copy is published exclusively.
+The protocol 2 helper writes directly to the resolved destination, including any subfolder created by the app. Choose the files and optional renaming pattern in the preset. The destination filesystem must support hard links. All filenames and sizes are checked first. A name collision stops delivery. Each verified copy is published exclusively.
 
 A regular file named `stop` in the job directory stops work between chunks. Read the receipt to distinguish completed captures from partial ones. The helper claims the result file before copying and refuses a second invocation. The legacy v1 layout is retained for older manifests only.

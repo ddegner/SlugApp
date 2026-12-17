@@ -1,10 +1,10 @@
-# Photo Mechanic on macOS
+# Reference Mac interface map
 
 Live interface map
 
 ## Audit basis
 
-Photo Mechanic 2026.6, build 9175 (2cfdfbb), checked on November 24, 2026. The About dialog reported that version, and Camera Bits describes this release as the universal macOS All-in-One binary. The active installation showed the standard Contact Sheet workflow without a **Catalog** menu. An **observed** control was visible or opened in the installed app. A **tested** outcome was exercised with generated JPEGs. Descriptions of some commands below are from Camera Bits, especially actions whose final button would write, transfer, remove or publish files. Current availability can change with the focused window, selection, source volume, file type, external app, entitlement or feature setting. [9175 release notes](https://forums.camerabits.com/index.php?topic=17231.0) · [Official menu documentation](https://docs.camerabits.com/support/solutions/folders/48000703508)
+Camera Bits version 2026.6, build 9175 (2cfdfbb), checked on November 24, 2026. The About dialog reported that version, and Camera Bits describes this release as the universal macOS All-in-One binary. The active installation showed the standard Contact Sheet workflow without a **Catalog** menu. An **observed** control was visible or opened in the installed app. A **tested** outcome was exercised with generated JPEGs. Descriptions of some commands below are from Camera Bits, especially actions whose final button would write, transfer, remove or publish files. Current availability can change with the focused window, selection, source volume, file type, external app, entitlement or feature setting. [9175 release notes](https://forums.camerabits.com/index.php?topic=17231.0) · [Official menu documentation](https://docs.camerabits.com/support/solutions/folders/48000703508)
 
 The working Contact Sheet showed 92 RAW and 92 JPEG source files. Under the live filters, 11 items were visible when the audit started. The supplied screenshot showed a different visible count. Those are separate views of the same folder, and the live audit did not establish what accounted for the difference. The test tab contained eight generated JPEGs. The original tab and its initial live zero-selection state were restored afterward. The generated test folder may appear in **Open Recent**.
 
@@ -61,15 +61,15 @@ The window title identifies file, dimensions, size, displayed magnification and 
 
 Every top-level menu was opened. The following lists the visible branches in the standard Contact Sheet on this build. Interface labels are condensed where the same family uses singular, plural, ordinary, and alternate forms. Commands with durable effects are described without executing them.
 
-### Photo Mechanic
+### Application menu
 
 | Menu item | Result |
 | --- | --- |
-| About Photo Mechanic | Opens license/version dialog with **OK** and **Credits**. Confirmed 2026.6 build 9175. |
+| About | Opens license/version dialog with **OK** and **Credits**. Confirmed 2026.6 build 9175. |
 | Settings… | Opens the twelve-page preferences window. See the [live Settings map](04-settings-map.md). |
 | Services | Observed macOS groups **Development**, **General** and **Shortcuts**. Entries were **Activity Monitor**, **Allocations & Leaks**, **File Activity**, **System Trace**, **Time Profile Active Application**, **Time Profile App Under Mouse**, **Time Profile Entire System**, **Toggle Instruments Recording**, **DNS Cache Flush**, **Hide my Email**, **Music Upload**, **New Drafts Project**, **Open WebUI**, **Social Photos**, and **Services Settings…**. These entries are supplied by the host. |
-| Hide Photo Mechanic · Hide Others · Show All | Standard macOS visibility operations. |
-| Quit Photo Mechanic · Quit and Keep Windows | Quit the application, with macOS offering a window-preservation alternate. |
+| Hide App · Hide Others · Show All | Standard macOS visibility operations. |
+| Quit App · Quit and Keep Windows | Quit the application, with macOS offering a window-preservation alternate. |
 
 ### File
 
@@ -134,7 +134,7 @@ Every top-level menu was opened. The following lists the visible branches in the
 | All · Selected · Tagged · Untagged | Set the Contact Sheet's working view scope. |
 | Ratings → 1 or more Stars through 4 or more Stars, 5 Stars only, All | Show a rating threshold or all ratings. |
 | Color Classes → None · 1 Red · 2 Orange · 3 Yellow · 4 Green · 5 Blue · 6 Pink · 7 Purple · 8 Trash · All | Show the chosen color classes. Toolbar swatches provide finer combination controls. |
-| Refresh · Rescan | Refresh updates the display after changes to tags or selection. Rescan checks the folder for new files and metadata changed outside Photo Mechanic. [View Menu](https://docs.camerabits.com/support/solutions/articles/48001282952-view-menu) |
+| Refresh · Rescan | Refresh updates the display after changes to tags or selection. Rescan checks the folder for new files and metadata changed outside the reference app. [View Menu](https://docs.camerabits.com/support/solutions/articles/48001282952-view-menu) |
 | Make Arrangement | Save the current thumbnail order as an arrangement that can be manually reordered. |
 | Show Info Tooltips | Toggle informational hover content. |
 | Cursor mode → Selection, Loupe | Switch the Contact Sheet pointer tool. |
@@ -153,7 +153,7 @@ Every top-level menu was opened. The following lists the visible branches in the
 | Apply Rotation to JPEGs · Apply Rotation to JPEGs (with prior settings) | Physically applies existing soft rotation to eligible JPEGs for other applications. |
 | Trim Data After End of JPEGs · Trim Data After End of JPEGs (skip confirmation) | Clean trailing JPEG data. The alternate bypasses confirmation. |
 | Embed ICC Profile into Photos | Choose built-in/custom profile and whether to replace existing profiles. |
-| Extract JPEG Previews from RAW Photos | Write the JPEG embedded in a supported RAW, with optional IPTC/XMP, ICC profile, EXIF or Photo Mechanic markings. |
+| Extract JPEG Previews from RAW Photos | Write the JPEG embedded in a supported RAW, with optional IPTC/XMP, ICC profile, EXIF or vendor-specific tags and color classes. |
 | Delete Metadata | Permanently remove selected metadata groups. The dialog warns about irreversibility and notes that RAW EXIF cannot be deleted this way. |
 | Mask/Unmask | Mask or restore supported metadata groups, subject to format-specific limits. |
 | Remove Crops · Remove Crops (skip confirmation) | Clear existing soft-crop instructions with the ordinary or no-confirmation path. |
@@ -166,7 +166,7 @@ Every top-level menu was opened. The following lists the visible branches in the
 | --- | --- | --- |
 | Window | Fill · Center · Move & Resize · Full Screen Tile · Minimize · Minimize All · Bring All to Front · Arrange in Front · Remove Window from Set | macOS window management. **Move & Resize → Halves** showed Left, Right, Top, Bottom. **Quarters** showed Top Left, Top Right, Bottom Left, Bottom Right. **Arrange** showed Left & Right, Left & Quarters, Right & Left, Right & Quarters, Top & Bottom, Top & Quarters, Bottom & Top, Bottom & Quarters, and Quarters. **Return to Previous Size** was disabled. **Full Screen Tile** showed Left of Screen and Right of Screen. Remove Window from Set was disabled in the captured state. |
 | Window | Select Next Tab · Select Previous Tab · Ingest Tasks · named windows | Switch tabs, show the transfer task/activity window, or focus an open window. |
-| Help | Photo Mechanic Online Manual · Photo Mechanic Support Forum · Tip of the Day | Vendor help and onboarding. |
+| Help | Online Manual · Support Forum · Tip of the Day | Vendor help and onboarding. |
 | Help | Licensing → Deactivate this Computer | License control. Menu item observed only. |
 | Help | Software Updates · Reveal Support Data · Edit Debug Settings · Download Team Help Client application | Update and support tools. Debug Settings was disabled in the captured state. |
 

@@ -530,7 +530,7 @@ package struct XMPPacket {
         guard records.allSatisfy({ Set($0.fields.keys).isSubset(of: field.recordFields) }) else { throw key.unsupported }
         let populated = records.map(Self.populatedTemplateRecord).filter { !$0.fields.isEmpty }
         if field == .artworkOrObjects, !populated.isEmpty {
-            // Standalone Photo Mechanic templates use literal attributes and nested RDF descriptions for Artwork.
+            // Standalone XMP batch templates use literal attributes and nested RDF descriptions for Artwork.
             try property(key)?.detach()
             let list = newArray(key, kind: "Bag")
             for record in populated {

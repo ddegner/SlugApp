@@ -2,7 +2,7 @@ import Foundation
 import FrameReviewMetadata
 import ImageIO
 
-/// Reads the non-destructive crop used by Camera Raw and current Photo Mechanic files.
+/// Reads the non-destructive Camera Raw crop from XMP metadata.
 public enum PhotoCropMetadata {
     /// An explicit sidecar value takes precedence over the original and its paired rendition.
     /// An invalid or unreadable crop packet returns nil.

@@ -346,9 +346,9 @@ public enum IPTCField: String, CaseIterable, Codable, CodingKeyRepresentable, Se
         case .hierarchicalKeywords:
             .init("Hierarchical Keywords", .editorial, .unorderedList, .lightroom, "hierarchicalSubject")
         case .photoMechanicColorClass:
-            .init("Photo Mechanic Color Class", .review, .integer, .photoMechanic, "ColorClass")
+            .init("Color Class", .review, .integer, .photoMechanic, "ColorClass")
         case .photoMechanicTag:
-            .init("Photo Mechanic Tag", .review, .text, .photoMechanic, "Tagged")
+            .init("Tag", .review, .text, .photoMechanic, "Tagged")
         }
     }
 }

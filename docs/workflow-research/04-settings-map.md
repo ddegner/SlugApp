@@ -1,6 +1,6 @@
 # Installed macOS Settings map
 
-Observed November 24, 2026 in **Photo Mechanic 2026.6, build 9175 (2cfdfbb)**. The Photo Mechanic menu opened a single Settings dialog with a category picker. Each of its 12 categories was opened and inspected. Values marked **observed** reflect the audited Mac’s profile and can vary by installation, snapshot, build, and license. The interaction audit read the controls and exited with Cancel. It did not exercise settings that change files, alter preferences immediately, or clear caches. Private paths and profile-specific text have been omitted. [Build 9175 release notes](https://forums.camerabits.com/index.php?topic=17231.0) · [Camera Bits preferences index](https://docs.camerabits.com/support/solutions/folders/48000664304)
+Observed November 24, 2026 in **Camera Bits version 2026.6, build 9175 (2cfdfbb)**. The application menu opened a single Settings dialog with a category picker. Each of its 12 categories was opened and inspected. Values marked **observed** reflect the audited Mac’s profile and can vary by installation, snapshot, build, and license. The interaction audit read the controls and exited with Cancel. It did not exercise settings that change files, alter preferences immediately, or clear caches. Private paths and profile-specific text have been omitted. [Build 9175 release notes](https://forums.camerabits.com/index.php?topic=17231.0) · [Camera Bits preferences index](https://docs.camerabits.com/support/solutions/folders/48000664304)
 
 ## Dialog controls and persistence
 
@@ -67,7 +67,7 @@ Edit > Settings provides separate shortcuts for workflow inputs such as autocomp
 
 ## 5. IPTC/XMP
 
-Separate three questions when looking at a job's metadata. The format row governs which containers Photo Mechanic can add metadata to. The combined-view menu governs which member supplies what the photographer sees. The duplicate-record menu handles JPEGs with more than one record. None of the observed controls established a universal read priority across RAW, JPEG, an embedded record, and a sidecar.
+Separate three questions when looking at a job's metadata. The format row governs which containers the reference app can add metadata to. The combined-view menu governs which member supplies what the photographer sees. The duplicate-record menu handles JPEGs with more than one record. None of the observed controls established a universal read priority across RAW, JPEG, an embedded record, and a sidecar.
 
 | Group | Live controls and observed state |
 | --- | --- |
@@ -140,7 +140,7 @@ The nearby Caching page covers thumbnails and ordinary previews. Render Cache sp
 | --- | --- |
 | Caption and schema | Font scale for IPTC Caption field, Metadata (IPTC) Info and Metadata (IPTC) Template customization buttons. **Observed** caption 100%. Per-dialog controls affect field labels, visibility or editing, and row counts. |
 | Metadata delivery | Enable Save, Upload and Next button in Metadata (IPTC) Info. **Observed** on. This controls whether the combined commit and delivery action appears. |
-| Alerts and quit | Show Notification Center notifications instead of modal alerts where possible and Ask when quitting Photo Mechanic. **Observed** notifications on and quit prompt off. |
+| Alerts and quit | Show Notification Center notifications instead of modal alerts where possible and confirm on quit. **Observed** notifications on and quit prompt off. |
 | Dialog theme | User interface theme for dialogs and message boxes, with a restart notice. **Observed** Light Mode. |
 
 [Accessibility preferences](https://docs.camerabits.com/support/solutions/articles/48001146204-accessibility-preferences)

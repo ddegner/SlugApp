@@ -176,7 +176,7 @@ public struct PhotoMechanicVariableSubstring: Sendable {
         guard suffix.first == ":" else { return nil }
         let parts = suffix.dropFirst().split(separator: ":", omittingEmptySubsequences: false)
         guard let first = parts.first, parts.count <= 2 else { return nil }
-        // Photo Mechanic ignores case conversions supplied without a start index.
+        // The imported template grammar ignores case conversions supplied without a start index.
         if parts.count == 1, Conversion(rawValue: String(first)) != nil { return }
         let range = first.split(separator: ",", omittingEmptySubsequences: false)
         guard let start = range.first, range.count <= 2, let index = Int(start) else { return nil }

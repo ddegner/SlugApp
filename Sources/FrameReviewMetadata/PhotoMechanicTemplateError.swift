@@ -11,12 +11,12 @@ public enum PhotoMechanicTemplateError: LocalizedError, Equatable, Sendable {
     public var errorDescription: String? {
         switch self {
         case .missingFile: "The XMP template could not be found."
-        case .invalidSnapshot: "This file is not a Photo Mechanic metadata template snapshot."
-        case .missingApplyMask: "This XMP file has no Photo Mechanic template apply mask. Choose a file saved from Metadata (IPTC) Template."
-        case .invalidValue(let field): "The Photo Mechanic template has an invalid or missing value for \(field)."
+        case .invalidSnapshot: "Choose a valid XMP metadata template."
+        case .missingApplyMask: "This XMP file is missing the template apply mask. Choose a file saved from a batch metadata template."
+        case .invalidValue(let field): "The XMP template needs a valid value for \(field)."
         case .coupledKeywordReplacement:
-            "Photo Mechanic replaces flat and hierarchical keywords together. Choose Replace or Clear for both keyword fields before exporting."
-        case .unsupported(let fields): "The Photo Mechanic template cannot represent these operations in this app: \(fields.joined(separator: ", "))."
+            "XMP template export replaces flat and hierarchical keywords together. Choose Replace or Clear for both keyword fields."
+        case .unsupported(let fields): "The XMP template format cannot represent \(fields.joined(separator: ", "))."
         }
     }
 }

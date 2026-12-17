@@ -1,4 +1,4 @@
-# Frame Review performance checks
+# Slug: performance checks
 
 The project includes a Release command-line benchmark for folder discovery and decode. It calls the same `PhotoLibrary` and `MediaPipeline` types as the app. The resulting times measure app-core work before display.
 
@@ -40,9 +40,9 @@ Three trials per folder on the Apple silicon Mac running macOS 27.2.1. The table
 | 2,000 | 33.7 ms | 53.8 ms | 37.2 ms | 70.8 ms | 17.9 ms | 331 MiB |
 | 10,000 | 151.3 ms | 251.2 ms | 154.2 ms | 187.8 ms | 18.0 ms | 358 MiB |
 
-## Compare with Photo Mechanic
+## Reference app comparison
 
-Use the same authorized files, APFS volume, Mac, display refresh rate, viewer dimensions, filename-ascending sort, and unfiltered scope in both apps. Use the 2,000- and 10,000-JPEG fixtures for folder scale. Run a separate paired-camera workload with at least 41 distinguishable captures. Set Photo Mechanic to Combined Images and Frame Review to prefer paired JPEG. Check that both show one capture per pair and the same JPEG pixels at fit before timing. Record any sharpening or image-quality difference that cannot be matched.
+Use the same authorized files, APFS volume, Mac, display refresh rate, viewer dimensions, filename-ascending sort, and unfiltered scope in both apps. Use the 2,000- and 10,000-JPEG fixtures for folder scale. Run a separate paired-camera workload with at least 41 distinguishable captures. Set the reference app to Combined Images and Slug: to prefer paired JPEG. Check that both show one capture per pair and the same JPEG pixels at fit before timing. Record any sharpening or image-quality difference that cannot be matched.
 
 Alternate app order across paired runs. Record first visits and same-session repeats separately. Keep both apps on the same OS file-cache conditions as far as possible without clearing user data. For folder open, time final picker confirmation to the first correct thumbnail and to the first 24 correct thumbnails in a matched viewport. For Preview, step 40 files with Right at a 250 ms cadence and score first correct image pixels, late or skipped images, and p95 step latency. Record the settled fit separately if an app shows a smaller draft first.
 
@@ -50,7 +50,7 @@ Use a window-scoped recording and the actual timestamps of complete frames. Put 
 
 `FirstThumbnailLayerAssignment` marks an AppKit layer assignment. `PreviewDecodeTask` measures a preview task through state assignment, cancellation, or failure. These signposts aid diagnosis. The comparative gate uses visible image pixels and an input timestamp on the same clock.
 
-The current paired Preview calibration used signed Frame Review source `651b91a` and Photo Mechanic 2026.6 build 9175. Both showed the same 1,800 × 1,200 RAW+JPEG pair in Fit at a 2,056 × 1,290-point window size. The observer verified 40 non-repeating Right events and 41 ordered image states in each app. The fixture’s 96 files matched their recorded SHA-256 hashes. These captures establish the image sequence for the later timed trial. [Calibration traces and verification](../Build/Benchmarks/main-perf-2026-11-26/paired-preview-651b91a)
+The current paired Preview calibration used signed Slug: source `651b91a` and the Camera Bits reference app (2026.6 build 9175). Both showed the same 1,800 × 1,200 RAW+JPEG pair in Fit at a 2,056 × 1,290-point window size. The observer verified 40 non-repeating Right events and 41 ordered image states in each app. The fixture’s 96 files matched their recorded SHA-256 hashes. These captures establish the image sequence for the later timed trial. [Calibration traces and verification](../Build/Benchmarks/main-perf-2026-11-26/paired-preview-651b91a)
 
 ## Sidecar reads during review
 
@@ -98,7 +98,7 @@ An alternating before-and-after Release probe used 15 timed trials per version o
 | 2,000 | 34.31 / 18.88 ms | 52.98 / 35.61 ms |
 | 10,000 | 156.67 / 84.61 ms | 253.38 / 173.95 ms |
 
-These are scanner timings, with natural order and pairing preserved. They measure the change within Frame Review.
+These are scanner timings, with natural order and pairing preserved. They measure the change across app builds.
 
 ## Release check after the Neon review
 
@@ -106,78 +106,78 @@ Five trials of the same 10,000-JPEG folder used a fresh preview cache per trial.
 
 ## Paired preview pilot
 
-On November 24, 2026, the signed Release build and Photo Mechanic 2026.6 build 9175 each stepped through 40 fit previews from the same APFS folder. The controlled 48-capture fixture used one public Sony ARW copied under distinct names and generated 1,800 × 1,200 JPEG companions with different center colors. Both apps showed one item per pair in filename order. The outer windows were both 2,056 × 1,290 points. Viewer chrome and color rendering differed.
+On November 24, 2026, the signed Release build and the Camera Bits reference app (2026.6 build 9175) each stepped through 40 fit previews from the same APFS folder. The controlled 48-capture fixture used one public Sony ARW copied under distinct names and generated 1,800 × 1,200 JPEG companions with different center colors. Both apps showed one item per pair in filename order. The outer windows were both 2,056 × 1,290 points. Viewer chrome and color rendering differed.
 
 A window-scoped ScreenCaptureKit stream sampled the photo area. A passive listener recorded the target process’s Right key timestamps. The analysis aligned both clocks and tracked the first sampled frame showing each expected image. One forward pass established each app’s ordered color sequence. A separate warmed pass in reverse app order independently matched that sequence in both apps. Both apps showed all 40 requested images in order. [ScreenCaptureKit frame timestamps](https://developer.apple.com/documentation/screencapturekit/scstreamframeinfo/displaytime)
 
-| Pass | Frame Review median | Photo Mechanic median | Frame Review p95 | Photo Mechanic p95 |
+| Pass | Slug: median | Reference app median | Slug: p95 | Reference app p95 |
 | --- | ---: | ---: | ---: | ---: |
 | First forward pass | 122 ms | 226 ms | 158 ms | 315 ms |
 | Warmed repeat | 123 ms | 215 ms | 166 ms | 268 ms |
 
-The warmed run used a target cadence of 250 ms. Measured median key spacing was 257 ms for Frame Review and 258 ms for Photo Mechanic. Frame Review’s warmed p95 was 38% lower in this fixture. The effective window-capture sampling interval was about 43 ms in both apps during the warmed repeat, despite a display mode reporting 120 Hz. The first Photo Mechanic pass had more variable input pacing, with ten images appearing after the following key event. The warmed repeat had zero such occurrences in either app.
+The warmed run used a target cadence of 250 ms. Measured median key spacing was 257 ms for Slug: and 258 ms for the reference app. Slug:’s warmed p95 was 38% lower in this fixture. The effective window-capture sampling interval was about 43 ms in both apps during the warmed repeat, despite a display mode reporting 120 Hz. The first reference app pass had more variable input pacing, with ten images appearing after the following key event. The warmed repeat had zero such occurrences in either app.
 
 This pilot measures synthetic paired-JPEG stepping through the window server. Broader camera fixtures and physical disconnect recovery remain open. [Probe, raw captures, and analysis](../Build/Benchmarks/paired-preview-2026-11-24)
 
 ## First viewport comparison
 
-On November 24, 2026, the signed Frame Review build and Photo Mechanic 2026.6 build 9175 opened the same 2,000- and 10,000-JPEG fixtures on APFS. Each trial used fresh cloned paths. Each app started with an empty workspace or contact sheet, filename ascending, and no filters. The first app alternated within each folder size. The macOS file-cache state was uncontrolled.
+On November 24, 2026, the signed Slug: build and the Camera Bits reference app (2026.6 build 9175) opened the same 2,000- and 10,000-JPEG fixtures on APFS. Each trial used fresh cloned paths. Each app started with an empty workspace or contact sheet, filename ascending, and no filters. The first app alternated within each folder size. The macOS file-cache state was uncontrolled.
 
-The viewport used the common five-column grid. A new Photo Mechanic contact sheet reset its per-sheet size to the existing default of 7, so 15 fully visible candidate cells were scored in both apps. The Frame Review window was 2,056 × 1,290 points and the Photo Mechanic window was 2,034 × 1,268 points. Thumbnail width was roughly 280 points in both layouts. Each of the 15 sample positions had to match its calibrated synthetic photo color in two consecutive captured frames. The analyzer marks the first of those frames. Both apps’ starting grids had zero matches, and the destination folder and file count were verified separately.
+The viewport used the common five-column grid. A new contact sheet in the reference app reset its per-sheet size to the existing default of 7, so 15 fully visible candidate cells were scored in both apps. The Slug: window was 2,056 × 1,290 points and the reference app window was 2,034 × 1,268 points. Thumbnail width was roughly 280 points in both layouts. Each of the 15 sample positions had to match its calibrated synthetic photo color in two consecutive captured frames. The analyzer marks the first of those frames. Both apps’ starting grids had zero matches, and the destination folder and file count were verified separately.
 
 macOS draws the folder picker in a separate process. The app-scoped listener missed the final action in both pilots. The capture probe bracketed picker disappearance using the specific Quartz window ID and recorded the first matching WindowServer pixels on the same clock. The reported intervals reflect uncertainty in the picker timestamp. Window samples around the transition were roughly 41 to 51 ms apart. [AppKit picker behavior](https://developer.apple.com/documentation/appkit/nsopenpanel) · [Quartz window lookup](https://developer.apple.com/documentation/coregraphics/cgwindowlistcreatedescriptionfromarray(_:))
 
-| Fixture | Frame Review first thumbnail | Photo Mechanic first thumbnail | Frame Review first 15 | Photo Mechanic first 15 |
+| Fixture | Slug: first thumbnail | Reference app first thumbnail | Slug: first 15 | Reference app first 15 |
 | --- | ---: | ---: | ---: | ---: |
 | 2,000 JPEGs | 193–286 ms | 488–773 ms | 193–286 ms | 622–906 ms |
 | 10,000 JPEGs | 136–318 ms | 611–839 ms | 206–395 ms | 675–903 ms |
 
-The table shows medians of the two lower and upper bounds per app and folder size. Frame Review’s upper bound for the first 15 sampled thumbnails was below Photo Mechanic’s lower bound in all four paired runs. [Probe, eight captures, and analysis](../Build/Benchmarks/first-viewport-2026-11-24)
+The table shows medians of the two lower and upper bounds per app and folder size. Slug:’s upper bound for the first 15 sampled thumbnails was below the reference app’s lower bound in all four paired runs. [Probe, eight captures, and analysis](../Build/Benchmarks/first-viewport-2026-11-24)
 
 ### Native Open click to 24 thumbnails
 
-The signed Frame Review 0.1.0 build and Photo Mechanic 2026.6 build 9175 each opened two fresh clones of the 2,000- and 10,000-JPEG folders. App order alternated within each size. Both showed filename-ascending six-column grids with four rows of visible photos. The rendered image width was approximately 240 points in Frame Review and 257 points in Photo Mechanic, with different spacing and application chrome. The OS file-cache state was uncontrolled.
+The signed Slug: 0.1.0 build and the Camera Bits reference app (2026.6 build 9175) each opened two fresh clones of the 2,000- and 10,000-JPEG folders. App order alternated within each size. Both showed filename-ascending six-column grids with four rows of visible photos. The rendered image width was approximately 240 points in Slug: and 257 points in the reference app, with different spacing and application chrome. The OS file-cache state was uncontrolled.
 
 The passive probe recorded the final mouse-down and mouse-up at each app’s verified AppKit picker-service process, scoped to the exact Open-button rectangle and visible picker window. The WindowServer stream sampled 24 independently calibrated image positions. Each scored color had to match in two consecutive complete samples. The interval begins at the preceding nonmatching sample and ends at the first matching sample. Native folder and count readback verified both fixtures. [Probe source, calibration, native input and screen samples](../Build/Benchmarks/open-click-viewport-2026-11-24)
 
-| Fixture | Frame Review first thumbnail | Photo Mechanic first thumbnail | Frame Review first 24 | Photo Mechanic first 24 |
+| Fixture | Slug: first thumbnail | Reference app first thumbnail | Slug: first 24 | Reference app first 24 |
 | --- | ---: | ---: | ---: | ---: |
 | 2,000 JPEGs | 687–731 ms | 1,061–1,101 ms | 731–771 ms | 1,170–1,209 ms |
 | 10,000 JPEGs | 724–768 ms | 1,483–1,522 ms | 857–901 ms | 1,592–1,632 ms |
 
-Times are from mouse-up. The table shows medians of the lower and upper bounds from two runs per app and size. Frame Review’s upper bound was below Photo Mechanic’s lower bound for both milestones in all four paired runs. The smallest observed margin was 284 ms for the first thumbnail and 355 ms for all 24. These timings include system-picker handling and app rendering. The lower bounds on how long Frame Review’s picker remained visible after mouse-up ranged from 417 to 604 ms. Separate app signposts are needed to attribute the time around picker completion. [Per-run timings and signed build identities](../Build/Benchmarks/open-click-viewport-2026-11-24/summary.json)
+Times are from mouse-up. The table shows medians of the lower and upper bounds from two runs per app and size. Slug:’s upper bound was below the reference app’s lower bound for both milestones in all four paired runs. The smallest observed margin was 284 ms for the first thumbnail and 355 ms for all 24. These timings include system-picker handling and app rendering. The lower bounds on how long Slug:’s picker remained visible after mouse-up ranged from 417 to 604 ms. Separate app signposts are needed to attribute the time around picker completion. [Per-run timings and signed build identities](../Build/Benchmarks/open-click-viewport-2026-11-24/summary.json)
 
 ### Current signed build at 15 thumbnails
 
-The signed Frame Review build from `e0920dc` and Photo Mechanic 2026.6 build 9175 each opened a fresh APFS clone at both sizes. Both windows were 2,056 × 1,290 points at 2×. The files in the first three rows had matching names and SHA-256 hashes. Both layouts had five columns, with different row spacing. Photo Mechanic started on an empty tab. Frame Review started on a three-photo control folder. Both starts had zero matches against their independently captured reference positions.
+The signed Slug: build from `e0920dc` and the Camera Bits reference app (2026.6 build 9175) each opened a fresh APFS clone at both sizes. Both windows were 2,056 × 1,290 points at 2×. The files in the first three rows had matching names and SHA-256 hashes. Both layouts had five columns, with different row spacing. The reference app started on an empty tab. Slug: started on a three-photo control folder. Both starts had zero matches against their independently captured reference positions.
 
 | JPEGs in folder | App | First sampled thumbnail | All 15 sampled thumbnails |
 | ---: | --- | ---: | ---: |
-| 2,000 | Frame Review | 1,418–1,539 ms | 1,418–1,539 ms |
-| 2,000 | Photo Mechanic | 2,866–2,963 ms | 3,053–3,153 ms |
-| 10,000 | Frame Review | 1,206–1,301 ms | 1,301–1,392 ms |
-| 10,000 | Photo Mechanic | 2,958–3,056 ms | 3,056–3,157 ms |
+| 2,000 | Slug: | 1,418–1,539 ms | 1,418–1,539 ms |
+| 2,000 | Reference app | 2,866–2,963 ms | 3,053–3,153 ms |
+| 10,000 | Slug: | 1,206–1,301 ms | 1,301–1,392 ms |
+| 10,000 | Reference app | 2,958–3,056 ms | 3,056–3,157 ms |
 
-The bounds run from the native Open mouse-up to the transition between the last nonmatch and the first of two confirming frames. All four passed receiver validation and native destination and count readback. Photo Mechanic ran first at 2,000 and Frame Review ran first at 10,000. Each size had one pair of runs. The timings include folder chooser handling, and the OS file cache was uncontrolled. The release comparison still needs matched 24-thumbnail timings, sustained Preview stepping, and matched scrolling under Ingest. [Method, scored traces, and screenshots](../Build/Benchmarks/main-perf-2026-11-26/README.md)
+The bounds run from the native Open mouse-up to the transition between the last nonmatch and the first of two confirming frames. All four passed receiver validation and native destination and count readback. The reference app ran first at 2,000 and Slug: ran first at 10,000. Each size had one pair of runs. The timings include folder chooser handling, and the OS file cache was uncontrolled. The release comparison still needs matched 24-thumbnail timings, sustained Preview stepping, and matched scrolling under Ingest. [Method, scored traces, and screenshots](../Build/Benchmarks/main-perf-2026-11-26/README.md)
 
-### Current 24-thumbnail Frame Review baseline
+### Current 24-thumbnail Slug: baseline
 
-The same signed build completed two timed opens per folder size with six columns at 246 points. All 24 sampled thumbnails appeared after 1,610–1,725 ms and 2,000–2,113 ms in the 2,000-JPEG trials, and after 1,722–1,833 ms and 2,095–2,201 ms in the 10,000-JPEG trials. These are Open mouse-up to sampled-pixel bounds, including the chooser. The Photo Mechanic reference passed at thumbnail size 6. Its Open command used the default size of 7 in a new sheet even after the preceding sheet was set to 6. The timed Photo Mechanic side of this comparison remains pending. [Raw traces, calibration, and screenshot](../Build/Benchmarks/main-perf-24-2026-11-26/README.md)
+The same signed build completed two timed opens per folder size with six columns at 246 points. All 24 sampled thumbnails appeared after 1,610–1,725 ms and 2,000–2,113 ms in the 2,000-JPEG trials, and after 1,722–1,833 ms and 2,095–2,201 ms in the 10,000-JPEG trials. These are Open mouse-up to sampled-pixel bounds, including the chooser. The reference app passed at thumbnail size 6. Its Open command used the default size of 7 in a new sheet even after the preceding sheet was set to 6. Timed results for the reference app remains pending. [Raw traces, calibration, and screenshot](../Build/Benchmarks/main-perf-24-2026-11-26/README.md)
 
 ### Matched viewport after the unified Log
 
-Frame Review signed Release `7acf563` and the installed Photo Mechanic 2026.6 build 9175 opened hash-matched JPEG clones in separate 2,056 × 1,290-point windows on the same display. Both began with empty sheets and used the same first 15 file identities in Filename order. The five-column grids used comparable thumbnail widths and independent color calibration. The bounds include the native folder chooser from Open mouse-up through sampled image presentation.
+Slug: signed Release `7acf563` and the installed Camera Bits reference app (2026.6 build 9175) opened hash-matched JPEG clones in separate 2,056 × 1,290-point windows on the same display. Both began with empty sheets and used the same first 15 file identities in Filename order. The five-column grids used comparable thumbnail widths and independent color calibration. The bounds include the native folder chooser from Open mouse-up through sampled image presentation.
 
 | Folder | App | First sampled thumbnail | All 15 sampled thumbnails |
 | ---: | --- | ---: | ---: |
-| 2,000 JPEGs | Frame Review | 1,196–1,279 ms | 1,196–1,279 ms |
-| 2,000 JPEGs | Photo Mechanic | 2,034–2,091 ms | 2,142–2,194 ms |
-| 10,000 JPEGs | Frame Review | 1,443–1,527 ms | 1,527–1,613 ms |
-| 10,000 JPEGs | Photo Mechanic | 3,028–3,104 ms | 3,104–3,175 ms |
+| 2,000 JPEGs | Slug: | 1,196–1,279 ms | 1,196–1,279 ms |
+| 2,000 JPEGs | Reference app | 2,034–2,091 ms | 2,142–2,194 ms |
+| 10,000 JPEGs | Slug: | 1,443–1,527 ms | 1,527–1,613 ms |
+| 10,000 JPEGs | Reference app | 3,028–3,104 ms | 3,104–3,175 ms |
 
-Frame Review ran first at 2,000. Photo Mechanic ran first at 10,000. These are one scored pair per size with uncontrolled file-cache and background load. Another local preview experiment was active during the 10,000-file Frame Review capture. The displayed sample spacing near the milestones was 57–77 ms. This checkpoint covers initial viewport pixels. Preview stepping and scrolling during Ingest stay open in the release comparison. [Traces, build identity, and screenshots](../Build/Benchmarks/matched-viewport-7acf563-2026-11-26/README.md)
+Slug: ran first at 2,000. The reference app ran first at 10,000. These are one scored pair per size with uncontrolled file-cache and background load. Another local preview experiment was active during the 10,000-file Slug: capture. The displayed sample spacing near the milestones was 57–77 ms. This checkpoint covers initial viewport pixels. Preview stepping and scrolling during Ingest stay open in the release comparison. [Traces, build identity, and screenshots](../Build/Benchmarks/matched-viewport-7acf563-2026-11-26/README.md)
 
-### Frame Review folder-open stages
+### Slug: folder-open stages
 
 Four runs of a separate signed diagnostic build recorded the native Open mouse-up, app timestamps, and the same 24 sampled photo positions. Each run delivered a first batch of 64 captures. Two runs opened 2,000-JPEG clones and two opened 10,000-JPEG clones. The app logs use the same Mach uptime basis as the capture probe and contain a random request ID, process identity, stage, and count.
 
@@ -296,9 +296,9 @@ Peak process memory changed by less than 1 MiB in separate runs. [Probe and raw 
 
 ## Review during verified ingest
 
-Two Instruments Animation Hitches traces targeted the same signed Frame Review process during paired-JPEG stepping and RAW detail. One trace overlapped 20,008 verified copy actions in progress. The control repeated the same sequence after the copies were complete. The comparison uses non-system events for the target PID that started in the first 30 seconds of each trace.
+Two Instruments Animation Hitches traces targeted the same signed Slug: process during paired-JPEG stepping and RAW detail. One trace overlapped 20,008 verified copy actions in progress. The control repeated the same sequence after the copies were complete. The comparison uses non-system events for the target PID that started in the first 30 seconds of each trace.
 
-| Frame Review workload | Hitch events | Median | p95 | Maximum | At least 50 ms |
+| Slug: workload | Hitch events | Median | p95 | Maximum | At least 50 ms |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | During ingest | 917 | 20.83 ms | 33.33 ms | 91.67 ms | 6 |
 | Without ingest | 918 | 20.83 ms | 29.17 ms | 87.50 ms | 6 |
@@ -307,7 +307,7 @@ Long events occurred at roughly five-second intervals in both recordings. All si
 
 ### Grid page jumps during ingest
 
-Four runs used the same signed Frame Review build, 2,056 × 1,290-point window, six-column grid, and 10,000-JPEG fixture at separate cloned paths. Each run started near frame 121 and recorded 14 wheel events of 1,290 points. The actual median interval between events ranged from 304 to 324 ms. The order was idle, ingest, ingest, idle. Both ingest runs copied 10,072 files from a read-only APFS image to the local Data volume. The review folder was foregrounded and the receiving folder stayed open in a background tab.
+Four runs used the same signed Slug: build, 2,056 × 1,290-point window, six-column grid, and 10,000-JPEG fixture at separate cloned paths. Each run started near frame 121 and recorded 14 wheel events of 1,290 points. The actual median interval between events ranged from 304 to 324 ms. The order was idle, ingest, ingest, idle. Both ingest runs copied 10,072 files from a read-only APFS image to the local Data volume. The review folder was foregrounded and the receiving folder stayed open in a background tab.
 
 The probe timestamps native wheel events and samples 192 points in the grid. A settled viewport has two identical complete samples before the next wheel event. The match uses colored sample points that changed from the previous viewport and must hold on consecutive complete samples through the event window. The reported bounds fall between the last unmatched sample and the first persistent match. The underfilled count is the number of complete samples with image-like coverage at least 12 percentage points below the settled reference floor. Gutters and low-chroma image areas affect this coverage measure. The capture gaps describe complete ScreenCaptureKit samples. This workload exercises cold page jumps. Continuous wheel and trackpad scrolling require their own timing.
 
@@ -320,7 +320,7 @@ The probe timestamps native wheel events and samples 192 points in the grid. A s
 
 All 56 events reached their settled photo samples. Pair B had identical sampled RGB vectors before and after all 14 corresponding jumps. Idle A ended one row deeper than its ingest counterpart and had a different sampled offset, so its latency comparison is descriptive. The complete timed windows in both ingest passes fell inside observed output growth. Independent SHA-256 verification matched all 10,072 names and bytes per run. [Native traces, input receipts, analysis, and copy verification](../Build/Benchmarks/grid-scroll-2026-11-24)
 
-A separate idle Time Profiler pass sampled new rows. In the selected 3.87-second window, decode was the nearest Frame Review function in 1,862 worker samples and the scheduler itself in 43. An optimized harness then compared the released two-worker grid with a three-worker candidate across 72 matched cold JPEG pages of 36 thumbnails. Median full-page decode fell from 96.60 to 66.35 ms and p95 from 108.62 to 83.36 ms. Priority Preview p95 went from 25.00 to 25.51 ms when requested with all 36 thumbnails outstanding. First-thumbnail median was 5.43 and 5.54 ms, respectively. The candidate keeps a slot available for Preview. The signed prototype passed the 37 tests that preceded the native follow-up. [Prototype patch, build identities, tests, and core timings](../Build/Benchmarks/grid-scroll-2026-11-24/worker-prototype)
+A separate idle Time Profiler pass sampled new rows. In the selected 3.87-second window, decode was the nearest Slug: function in 1,862 worker samples and the scheduler itself in 43. An optimized harness then compared the released two-worker grid with a three-worker candidate across 72 matched cold JPEG pages of 36 thumbnails. Median full-page decode fell from 96.60 to 66.35 ms and p95 from 108.62 to 83.36 ms. Priority Preview p95 went from 25.00 to 25.51 ms when requested with all 36 thumbnails outstanding. First-thumbnail median was 5.43 and 5.54 ms, respectively. The candidate keeps a slot available for Preview. The signed prototype passed the 37 tests that preceded the native follow-up. [Prototype patch, build identities, tests, and core timings](../Build/Benchmarks/grid-scroll-2026-11-24/worker-prototype)
 
 ### Native resize and File Size sort during two-destination Ingest
 
@@ -389,45 +389,45 @@ Both apps opened local APFS clones of the same 10,000-JPEG folder at their exist
 
 | App | Median native input interval | Native interval range | First reported photo after the sequence |
 | --- | ---: | ---: | --- |
-| Frame Review | 151 ms | 96–385 ms | `Frame_000209.jpg` |
-| Photo Mechanic | 210 ms | 127–376 ms | `Frame_000856.jpg` |
+| Slug: | 151 ms | 96–385 ms | `Frame_000209.jpg` |
+| Reference app | 210 ms | 127–376 ms | `Frame_000856.jpg` |
 
-Both began at `Frame_000001.jpg`. Frame Review exposed viewport filenames through accessibility. In Photo Mechanic, selecting the upper-left tile after the capture gave the final filename. The pilot established that equal wheel deltas can move through different numbers of photos. A continuous-motion comparison still needs matched layout, actual travel, and input cadence. The WindowServer samples describe capture cadence and sampled image coverage. [Raw traces, scorer, and synthetic checks](../Build/Benchmarks/wheel-pilot-2026-11-24)
+Both began at `Frame_000001.jpg`. Slug: exposed viewport filenames through accessibility. In the reference app, selecting the upper-left tile after the capture gave the final filename. The pilot established that equal wheel deltas can move through different numbers of photos. A continuous-motion comparison still needs matched layout, actual travel, and input cadence. The WindowServer samples describe capture cadence and sampled image coverage. [Raw traces, scorer, and synthetic checks](../Build/Benchmarks/wheel-pilot-2026-11-24)
 
 ### Tile update cost and wheel cadence
 
 The diffable data source and display delegate configured the same entering tile. The app now skips identical filename, badge, accessibility, and layer updates while still checking for a changed image request or folder lease. In an optimized offscreen replay, the 48 visible tiles performed 48 decoration passes at first layout instead of 144. Thirty 30-point scroll steps performed 40 instead of 80. In a separate warm-cache timing, the median update over 48 unchanged tiles took 0.049 ms, down from 0.321 ms. A pass that moved one selected, picked, and rated tile took 0.065 ms, down from 0.332 ms. These timings measure application CPU work with decoded images already in memory.
 
-In the signed apps, 24 serial wheel actions with no deliberate pauses landed at median intervals of 170 ms in Frame Review and 174 ms in Photo Mechanic. Both received the same −77-point events. Their scrollbar fractions advanced 3.91% and 11.20%, respectively, with different tile layouts. A third trial sent events to the Frame Review process while both windows were open and observed no grid motion. These traces characterize the input tool and the successful wheel bursts. A continuous comparison requires a sustained gesture with comparable travel. [Probe, native traces, and build verification](../Build/Benchmarks/tile-presentation-2026-11-25)
+In the signed apps, 24 serial wheel actions with no deliberate pauses landed at median intervals of 170 ms in Slug: and 174 ms in the reference app. Both received the same −77-point events. Their scrollbar fractions advanced 3.91% and 11.20%, respectively, with different tile layouts. A third trial sent events to the Slug: process while both windows were open and observed no grid motion. These traces characterize the input tool and the successful wheel bursts. A continuous comparison requires a sustained gesture with comparable travel. [Probe, native traces, and build verification](../Build/Benchmarks/tile-presentation-2026-11-25)
 
 ### Scrollbar drag feasibility
 
-A process-scoped observer measured two automated native scrollbar drags in a 2,000-photo Photo Mechanic sheet. Dragging 30 and 90 points moved the scroll position to 2.59% and then 10.36%. Each sequence delivered three drag events. Native event timestamps spanned 0.263 and 0.393 ms, while the listener saw the callbacks over 29.7 and 38.4 ms. The window stream recorded one complete sample during each callback span. The tool exposes endpoint positions, so sustained-motion timing remains open. [Raw traces and validator](../Build/Benchmarks/scrollbar-pilot-2026-11-24)
+A process-scoped observer measured two automated native scrollbar drags in a 2,000-photo sheet in the reference app. Dragging 30 and 90 points moved the scroll position to 2.59% and then 10.36%. Each sequence delivered three drag events. Native event timestamps spanned 0.263 and 0.393 ms, while the listener saw the callbacks over 29.7 and 38.4 ms. The window stream recorded one complete sample during each callback span. The tool exposes endpoint positions, so sustained-motion timing remains open. [Raw traces and validator](../Build/Benchmarks/scrollbar-pilot-2026-11-24)
 
-### Photo Mechanic comparison during ingest
+### Reference app comparison during ingest
 
-Both apps copied 10,000 generated JPEGs and 72 copies of a public Sony ARW from the same mounted APFS disk image to separate empty folders on the local Data volume. Rename and backup were disabled. Both reviewed the same separate 48-pair fixture in 2,056 × 1,290-point windows. Frame Review kept its destination open in a background tab. Photo Mechanic’s automatic destination contact sheet was disabled for the run. Each output independently matched all 10,072 source names, sizes, and SHA-256 hashes, totaling 2,800,514,842 bytes.
+Both apps copied 10,000 generated JPEGs and 72 copies of a public Sony ARW from the same mounted APFS disk image to separate empty folders on the local Data volume. Rename and backup were disabled. Both reviewed the same separate 48-pair fixture in 2,056 × 1,290-point windows. Slug: kept its destination open in a background tab. The reference app’s automatic destination contact sheet was disabled for the run. Each output independently matched all 10,072 source names, sizes, and SHA-256 hashes, totaling 2,800,514,842 bytes.
 
-The timed runs used 40 Right events and the same sampled photo region as the idle pilot. A directory observer bracketed a span of growing output counts on the same monotonic clock. All measured key-to-visible-frame intervals were inside each app’s observed growth window. The observer ended at 10,013 entries in Photo Mechanic’s timed run. Subsequent independent checks verified all 10,072 files. This method establishes that review overlapped file publication. Copy throughput and time to verified completion were outside the measurement.
+The timed runs used 40 Right events and the same sampled photo region as the idle pilot. A directory observer bracketed a span of growing output counts on the same monotonic clock. All measured key-to-visible-frame intervals were inside each app’s observed growth window. The observer ended at 10,013 entries in the reference app’s timed run. Subsequent independent checks verified all 10,072 files. This method establishes that review overlapped file publication. Copy throughput and time to verified completion were outside the measurement.
 
 | Run and analysis | Frames matched | Median | p95 | Appeared after following key |
 | --- | ---: | ---: | ---: | ---: |
-| Photo Mechanic, exact RGB | 40/40 | 216.2 ms | 342.8 ms | 11 |
-| Frame Review, exact RGB | 14/40 | 138.5 ms | 188.0 ms | 3 |
-| Frame Review, RGB tolerance check | 40/40 | 129.1 ms | 171.2 ms | 10 |
+| Reference app, exact RGB | 40/40 | 216.2 ms | 342.8 ms | 11 |
+| Slug:, exact RGB | 14/40 | 138.5 ms | 188.0 ms | 3 |
+| Slug:, RGB tolerance check | 40/40 | 129.1 ms | 171.2 ms | 10 |
 
-Frame Review’s remaining photo matches were within 2.24 Euclidean RGB units of the calibration. The tolerance check allowed up to 3 units and changed none of the four idle controls or the Photo Mechanic result. It also left 22 samples of Frame Review’s dark viewer background unclassified. Complete window samples arrived at median intervals of 42.5 ms in Frame Review and 37.6 ms in Photo Mechanic. A 2.55-second gap and a 33 ms burst in Frame Review’s actual key stream differed from Photo Mechanic’s cadence. The controlled repeat below used a minimum inter-key interval and alternating app order. [Pilot traces, calibration, hashes, analysis, and build IDs](../Build/Benchmarks/ingest-comparison-2026-11-24)
+Slug:’s remaining photo matches were within 2.24 Euclidean RGB units of the calibration. The tolerance check allowed up to 3 units and changed none of the four idle controls or the reference result. It also left 22 samples of Slug:’s dark viewer background unclassified. Complete window samples arrived at median intervals of 42.5 ms in Slug: and 37.6 ms in the reference app. A 2.55-second gap and a 33 ms burst in Slug:’s actual key stream differed from the reference app’s cadence. The controlled repeat below used a minimum inter-key interval and alternating app order. [Pilot traces, calibration, hashes, analysis, and build IDs](../Build/Benchmarks/ingest-comparison-2026-11-24)
 
 #### Controlled paired-preview repeat during ingest
 
-The installed three-worker Frame Review release and Photo Mechanic 2026.6 build 9175 used four fresh clones of the same 48-capture RAW+JPEG fixture. Both showed 1,800 × 1,200 companion JPEGs in 2,056 × 1,290-point windows. Each run started at frame 1 and stepped through 40 frames in filename order. Both apps copied the same 10,072 files from one read-only APFS image into a fresh local Data volume folder. Frame Review kept the receiving folder open in the background. Photo Mechanic’s automatic destination sheet was disabled for the tests.
+The installed three-worker Slug: release and the Camera Bits reference app (2026.6 build 9175) used four fresh clones of the same 48-capture RAW+JPEG fixture. Both showed 1,800 × 1,200 companion JPEGs in 2,056 × 1,290-point windows. Each run started at frame 1 and stepped through 40 frames in filename order. Both apps copied the same 10,072 files from one read-only APFS image into a fresh local Data volume folder. Slug: kept the receiving folder open in the background. The reference app’s automatic destination sheet was disabled for the tests.
 
-| Pair and order | Frame Review median / p95 | Photo Mechanic median / p95 | Reduction in sampled p95 |
+| Pair and order | Slug: median / p95 | Reference app median / p95 | Reduction in sampled p95 |
 | --- | ---: | ---: | ---: |
-| A, Frame Review first | 93.6 / 123.7 ms | 129.9 / 210.9 ms | 41.3% |
-| B, Photo Mechanic first | 105.9 / 139.0 ms | 133.2 / 191.9 ms | 27.6% |
+| A, Slug: first | 93.6 / 123.7 ms | 129.9 / 210.9 ms | 41.3% |
+| B, reference app first | 105.9 / 139.0 ms | 133.2 / 191.9 ms | 27.6% |
 
-All four scored trials matched all 40 images in order using exact RGB against their app-specific calibration. Median native key spacing was 312–317 ms, and all accepted intervals lasted at least 265 ms. A recorder that ended before Photo Mechanic’s key sequence and a Photo Mechanic pass with one 254 ms key interval are archived as excluded trials. Complete window samples arrived at median intervals of 30–37 ms. Allowing a radius of three RGB units retained the p95 ordering in both pairs.
+All four scored trials matched all 40 images in order using exact RGB against their app-specific calibration. Median native key spacing was 312–317 ms, and all accepted intervals lasted at least 265 ms. A recorder that ended before the reference app’s key sequence and a pass in the reference app with one 254 ms key interval are archived as excluded trials. Complete window samples arrived at median intervals of 30–37 ms. Allowing a radius of three RGB units retained the p95 ordering in both pairs.
 
 In each scored trial, every interval from a native key event to its displayed photo fell within the independently observed period of increasing destination filenames. Each scored destination matched all 10,072 expected names, sizes, and SHA-256 hashes, totaling 2,800,514,842 bytes. The p95 results apply to fit review of this paired-JPEG fixture. Viewer chrome, color rendering, system caches, and the sampling intervals affect the comparison. [Runs, calibration check, copy receipts, and settings restoration](../Build/Benchmarks/active-copy-ab-2026-11-24)
 
@@ -439,7 +439,7 @@ In 24 optimized engine trials on public Sony ARW, Nikon NEF, Canon CR3, and Rico
 
 ### Preview prefetch during transfer
 
-Two signed Frame Review builds alternated over four runs. The baseline deferred fit prefetch while a transfer was active. The prototype prefetched the next capture when its fit representation resolved to a JPEG or another raster format. Each run used a fresh review folder path with the same 48 pairs and a fresh destination for the same 3,512-file ingest from a separate APFS image. The input driver aimed for at least 265 ms between Right presses and never compressed later input to catch up. The actual median interval was 266–269 ms across runs.
+Two signed Slug: builds alternated over four runs. The baseline deferred fit prefetch while a transfer was active. The prototype prefetched the next capture when its fit representation resolved to a JPEG or another raster format. Each run used a fresh review folder path with the same 48 pairs and a fresh destination for the same 3,512-file ingest from a separate APFS image. The input driver aimed for at least 265 ms between Right presses and never compressed later input to catch up. The actual median interval was 266–269 ms across runs.
 
 Each run matched all 40 expected images exactly, with zero complete samples of the dark background at the 12 measured points. The observer showed growth throughout all timed advances. All 3,512 files per run matched the independent SHA-256 manifest. The table uses exact image matching. The archived RGB tolerance check covers all 40 steps per run as well.
 

@@ -2,7 +2,7 @@
 import PackageDescription
 
 let package = Package(
-    name: "FrameReview",
+    name: "SlugApp",
     platforms: [.macOS("27.0")],
     products: [
         .library(name: "FrameReviewCore", targets: ["FrameReviewCore"]),

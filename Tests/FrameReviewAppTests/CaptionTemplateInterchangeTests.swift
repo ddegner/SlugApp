@@ -47,7 +47,7 @@ struct CaptionTemplateInterchangeTests {
         #expect(restored.ingestOptions?.metadata.xmpPatch == patch)
         #expect(try PhotoMechanicTemplate.decode(PhotoMechanicTemplate.encode(restored.template.interchangePatch)) == patch)
         #expect(CaptionTemplateSummary(restored.template.xmpPatch).confirmationDetails == [
-            "Expand Photo Mechanic variables separately for each frame."
+            "Expand template variables separately for each photo."
         ])
 
         var edited = restored.template

@@ -1,3 +1,5 @@
+import FrameReviewCore
+
 extension CommandSearch {
     enum Workflow: String, Sendable {
         case importing, browsing, culling, comparing, captioning, organizing, delivering
@@ -73,7 +75,7 @@ extension CommandSearch {
         case .reconnectFolder: return entry(.browsing, "externaldrive", "reconnect drive", "locate missing folder")
         case .recheckFolder:
             return entry(.browsing, "arrow.clockwise", "refresh folder", "reload folder",
-                         aliases: [Alias(photoMechanic, "Rescan", "Rescan Folder")])
+                         aliases: [Alias(cameraBits, "Rescan", "Rescan Folder")])
         case .includeSubfolders:
             return entry(.browsing, "folder.badge.plus", "include nested folders",
                          aliases: [Alias("Ingest", "Show Photos in Subfolders", "Recursive", "Nested Folders")])
@@ -142,7 +144,7 @@ extension CommandSearch {
         case .survey:
             return entry(.comparing, "square.grid.2x2", "compare keepers", "compare flagged", "compare my picks",
                          "compare tagged", "lighttable", aliases: [Alias(lightroom, "Survey View", "Survey", "Compare Picks", "Light Table"),
-                                                                   Alias("Frame Review", "Compare Tagged Photos")])
+                                                                   Alias(AppMetadata.displayName, "Compare Tagged Photos")])
         case .surveyOnSecondDisplay:
             return entry(.comparing, "display.2", "light table second monitor",
                          aliases: [Alias(lightroom, "Survey on Second Monitor", "Second Monitor Survey")])
@@ -151,7 +153,7 @@ extension CommandSearch {
         case .focusCaption: return entry(.captioning, "pencil", "add caption", "write caption", "edit description", "caption selected")
         case .toggleDetails:
             return entry(.captioning, "sidebar.right", "show details", "hide details", "metadata panel", "inspector", "show metadata",
-                         aliases: [Alias(photoMechanic, "IPTC Info", "Metadata IPTC Info")])
+                         aliases: [Alias(cameraBits, "IPTC Info", "Metadata IPTC Info")])
         case .copyMetadata: return entry(.captioning, "doc.on.doc", "copy iptc", "copy editorial metadata")
         case .pasteMetadata: return entry(.captioning, "doc.on.clipboard", "paste iptc", "paste editorial metadata")
         case .saveMetadata: return entry(.captioning, "square.and.arrow.down", "save caption", "save iptc")
@@ -160,8 +162,8 @@ extension CommandSearch {
         case .batchTemplate:
             return entry(.captioning, "text.badge.plus", "batch caption", "caption a batch", "apply metadata template",
                          "batch metadata", "bulk caption", "caption multiple photos",
-                         aliases: [Alias(photoMechanic, "IPTC Stationery Pad", "Stationery Pad", "Stationery"),
-                                   Alias(photoMechanic, "Metadata (IPTC) Template", "IPTC Template", "Metadata Template")])
+                         aliases: [Alias(cameraBits, "IPTC Stationery Pad", "Stationery Pad", "Stationery"),
+                                   Alias(cameraBits, "Metadata (IPTC) Template", "IPTC Template", "Metadata Template")])
 
         case .rename: return entry(.organizing, "pencil.and.outline", "rename files", "rename photos",
                                    aliases: [Alias(bridge, "Batch Rename", "Rename Batch")])
@@ -173,7 +175,7 @@ extension CommandSearch {
 
         case .openInEditor:
             return entry(.delivering, "arrow.up.right.square", "external editor",
-                         aliases: [Alias(captureOne, "Open With"), Alias(photoMechanic, "Edit in Default Editor")])
+                         aliases: [Alias(captureOne, "Open With"), Alias(cameraBits, "Edit in Default Editor")])
         case .copyPhotos: return entry(.delivering, "document.on.document", "copy files", "copy originals")
         case .exportPhotos: return entry(.delivering, "square.and.arrow.up", "export selection", "export selected photos",
                                         "export images", "deliver photos", "export jpeg")
@@ -184,7 +186,7 @@ extension CommandSearch {
 
     private static let filterSymbol = "line.3.horizontal.decrease"
     private static let lightroom = "Lightroom Classic"
-    private static let photoMechanic = "Photo Mechanic"
+    private static let cameraBits = "Camera Bits"
     private static let captureOne = "Capture One"
     private static let bridge = "Adobe Bridge"
     private static let photoshop = "Photoshop"

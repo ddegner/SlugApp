@@ -116,7 +116,7 @@ public enum XMPCaptionPlacement: String, Codable, Sendable {
 
 public enum XMPTemplateVariableStyle: String, Codable, Sendable {
     case photoMechanic
-    /// Adds Frame Review variables and fields while retaining Photo Mechanic's date meaning.
+    /// Adds Slug: variables and fields while retaining the imported template's date semantics.
     case photoMechanicExtended
     case frameReview
 
@@ -548,7 +548,7 @@ public struct XMPSnapshot: Codable, Equatable, Sendable {
 public struct XMPReviewMetadata: Sendable {
     public let snapshot: XMPSnapshot
     public let values: XMPMetadata
-    /// The portable XMP label or a review-only color from Photo Mechanic's numeric class.
+    /// The portable XMP label or a review-only color from the Camera Bits numeric class.
     /// Empty suppresses a legacy local color. Nil leaves that color available.
     public let portableLabel: String?
     public let sidecarWriteError: XMPStoreError?

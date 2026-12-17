@@ -8,7 +8,8 @@ struct ShortcutLibraryTests {
     @Test func builtInsKeepTheAgreedBindingsAndRoundTripWithoutConflicts() throws {
         try withLibrary { library, url in
             let presets = library.presets
-            #expect(presets.map(\.name) == ["Frame Review Default", "Photo Mechanic", "Lightroom Classic", "Capture One", "Photoshop"])
+            #expect(presets.map(\.name) == ["Slug: Default", "Classic Culling", "Lightroom Classic", "Capture One", "Photoshop"])
+            #expect(presets[1].id == "photo-mechanic")
             #expect(ShortcutCommand.allCases.allSatisfy { !$0.title.isEmpty && $0.menuPath.hasSuffix($0.title) })
 
             let standard = presets[0].bindings

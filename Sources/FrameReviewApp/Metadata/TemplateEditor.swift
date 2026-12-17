@@ -144,7 +144,7 @@ struct TemplateEditor: View {
                 handleOpenTemplate(result)
             }
             .fileDialogConfirmationLabel("Open Template")
-            .fileDialogMessage("Open Photo Mechanic XMP Template")
+            .fileDialogMessage("Open XMP Metadata Template")
             .fileExporter(
                 isPresented: $fileDialogs.showsExportPanel,
                 document: fileDialogs.pendingExport,
@@ -156,7 +156,7 @@ struct TemplateEditor: View {
                 fileDialogs.cancelExport()
             }
             .fileDialogConfirmationLabel("Export Template")
-            .fileDialogMessage("Export Photo Mechanic XMP Template")
+            .fileDialogMessage("Export XMP Metadata Template")
     }
 
     private var result: BatchTemplateResult? { execution?.result }
@@ -348,9 +348,9 @@ struct TemplateEditor: View {
             }
             Divider()
             Button("Open XMP…", systemImage: "folder", action: openTemplateFile)
-                .help("Load a Photo Mechanic XMP template")
+                .help("Load a batch metadata template from an XMP file")
             Button("Export XMP…", systemImage: "square.and.arrow.up", action: exportTemplateFile)
-                .help("Export a Photo Mechanic XMP template")
+                .help("Export the active template fields to an XMP file")
                 .disabled(!editing.draft.hasContent)
         }
     }

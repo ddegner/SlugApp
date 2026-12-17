@@ -119,8 +119,8 @@ struct ReviewCustomSort: Sendable {
     }
 
     private func stockJPEG(for capture: PhotoCapture) -> PhotoFile? {
-        // These stock criteria follow the JPEG shown in Photo Mechanic's combined view.
-        // A user-defined expression still addresses Frame Review's primary image.
+        // These stock criteria follow the JPEG in a combined view.
+        // A user-defined expression addresses the primary image.
         switch stockSlot {
         case 1, 2, 4, 7, 8, 9, 10:
             guard let raster = capture.raster else { return nil }
