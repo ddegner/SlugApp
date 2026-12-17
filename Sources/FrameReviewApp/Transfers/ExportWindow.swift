@@ -39,17 +39,17 @@ struct ExportWindowView: View {
     @State private var editing: ExportDestination?
     @State private var choosingApp = false
     @State private var pendingAppPreset: (ExportNativePackage, ExportNativePackage.Preset)?
-    @State private var openingApp = false
     @State private var confirmingRemoval = false
     @FocusState private var listFocused: Bool
 
     private var workflow: ExportWorkflow { workspace.exports }
+    private var openingApp: Bool { workflow.openingApplication }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let draft = workflow.draft {
                 destinationList(draft)
-                    .disabled(workflow.isWorking || openingApp)
+                    .disabled(!workflow.canChangeDestination)
                 if let issue = draft.error ?? incompatibility(draft) {
                     Text(verbatim: issue).foregroundStyle(.orange).font(.callout)
                         .lineLimit(3).help(issue).textSelection(.enabled)
@@ -132,8 +132,11 @@ struct ExportWindowView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(spacing: 2) {
-                    ForEach(draft.destinations.items) { item in
+                    ForEach(Array(draft.destinations.items.enumerated()), id: \.element.id) { index, item in
                         let selected = draft.destinations.selection == item.id
+                        let shortcut = ExportDestinationSlot(rawValue: index).flatMap {
+                            workspace.shortcutLibrary.binding(for: $0.command)
+                        }
                         Button {
                             listFocused = true
                             draft.chooseDestination(item.id)
@@ -143,6 +146,11 @@ struct ExportWindowView: View {
                                 Text(verbatim: item.name).lineLimit(1).truncationMode(.middle)
                                     .layoutPriority(1)
                                 Spacer(minLength: 2)
+                                if let shortcut {
+                                    Text(verbatim: shortcut.displayLabel).font(.callout)
+                                        .foregroundStyle(selected ? Color.white : Color.secondary)
+                                        .accessibilityHidden(true)
+                                }
                             }
                             .padding(.horizontal, 10).padding(.vertical, 7)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -151,12 +159,15 @@ struct ExportWindowView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain).focusable(false)
+                        .keyboardShortcut(shortcut?.swiftUIShortcut)
                         .accessibilityAddTraits(selected ? .isSelected : [])
                         .accessibilityIdentifier("export-destination-\(item.id.uuidString)")
                         .id(item.id)
                     }
                     if draft.destinations.items.isEmpty {
                         Text("Add a destination with +").foregroundStyle(.secondary)
+                    } else if draft.destinations.selection == nil {
+                        Text("Choose a destination or add a second one with +").foregroundStyle(.secondary)
                     }
                 }
             }
@@ -172,6 +183,9 @@ struct ExportWindowView: View {
             .onKeyPress(.escape) { close(); return .handled }
             .onChange(of: draft.destinations.selection, initial: true) { _, selection in
                 if let selection { proxy.scrollTo(selection) }
+            }
+            .onChange(of: draft.destinations.items.map(\.id)) {
+                if let selection = draft.destinations.selection { proxy.scrollTo(selection) }
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Export destinations")
@@ -207,7 +221,7 @@ struct ExportWindowView: View {
                     }
                     .disabled(!draft.canEditSelectedDestination)
                     .help("Edit Destination")
-                    pluginMenu(draft)
+                    exportOptions(draft)
                 }
                 Spacer(minLength: 0)
                 Button("Cancel") { close() }.keyboardShortcut(.cancelAction).labelStyle(.titleOnly)
@@ -231,10 +245,10 @@ struct ExportWindowView: View {
             workspace.startExport(draft)
         } else if !openingApp {
             draft.error = nil
-            openingApp = true
+            workflow.openingApplication = true
             Task { @MainActor in
                 defer {
-                    openingApp = false
+                    workflow.openingApplication = false
                     draft.resolution = .init()
                 }
                 do {
@@ -309,8 +323,13 @@ struct ExportWindowView: View {
         .help("Add Destination")
     }
 
-    private func pluginMenu(_ draft: ExportDraft) -> some View {
-        Menu("Plugins and History", systemImage: "ellipsis.circle") {
+    private func exportOptions(_ draft: ExportDraft) -> some View {
+        Menu("Export Options", systemImage: "ellipsis.circle") {
+            Button("Move Destination Up") { reorderDestination(draft, by: -1) }
+                .disabled(!workflow.canChangeDestination || !draft.destinations.canReorderSelection(by: -1))
+            Button("Move Destination Down") { reorderDestination(draft, by: 1) }
+                .disabled(!workflow.canChangeDestination || !draft.destinations.canReorderSelection(by: 1))
+            Divider()
             Button("Open Plugins Folder…", action: revealExporters)
             Button("Reload Plugins") { Task { await workflow.loadPlugins() } }.disabled(workflow.loadingPlugins)
             if !draft.pluginIssues.isEmpty {
@@ -330,7 +349,15 @@ struct ExportWindowView: View {
             Button("Recent Exports") { workspace.openJobLog(workflow: .export) }
         }
         .labelStyle(.iconOnly).menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-        .help("Plugins and History")
+        .help("Export Options")
+        .accessibilityIdentifier("export-options")
+    }
+
+    private func reorderDestination(_ draft: ExportDraft, by offset: Int) {
+        guard workflow.draft === draft, workflow.canChangeDestination else { return }
+        draft.destinations.reorderSelection(by: offset)
+        workspace.saveDestinations(draft)
+        listFocused = true
     }
 
     private func revealExporters() {

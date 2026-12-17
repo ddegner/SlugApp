@@ -175,6 +175,7 @@ final class ExportWorkflow {
     var draft: ExportDraft?
     var activity: Activity?
     var applicationMoveTask: Task<[URL], Error>?
+    var openingApplication = false
     var waitingForMetadata = false
     var records: [ExportJobRecord] = []
     private var loadingPluginDraftID: UUID?
@@ -203,6 +204,7 @@ final class ExportWorkflow {
         return false
     }
     var canPerformJobAction: Bool { !isWorking && applicationMoveTask == nil }
+    var canChangeDestination: Bool { canPerformJobAction && !openingApplication }
     var loadingPlugins: Bool { draft != nil && loadingPluginDraftID == draft?.id }
 
     func record(for jobID: UUID) -> ExportJobRecord? { records.first { $0.id == jobID } }
@@ -218,18 +220,10 @@ final class ExportWorkflow {
         guard self.draft === draft else { return }
         switch result {
         case .success(let discovery):
-            let previous = draft.plugin
-            let plugins = discovery.plugins
-            draft.plugins = plugins
+            draft.plugins = discovery.plugins
             draft.nativePackages = discovery.native
             draft.pluginIssues = discovery.issues
-            if draft.destinations.selection != nil {
-                draft.chooseDestination(draft.destinations.selection)
-                return
-            }
-            if let previous, let match = plugins.first(where: { $0.id == previous.id }),
-               match.descriptor == previous.descriptor { return }
-            draft.select(plugins.first?.id)
+            draft.chooseDestination(draft.destinations.selection)
         case .failure(let error):
             draft.plugins = []
             draft.nativePackages = []
@@ -526,7 +520,7 @@ extension Workspace {
             && (exports.draft != nil || exports.isWorking || deliverySelection(in: mode) != nil)
     }
 
-    func beginExport(in mode: ReviewMode? = nil) {
+    func beginExport(in mode: ReviewMode? = nil, selecting slot: ExportDestinationSlot = .primary) {
         let mode = mode ?? activeReviewMode
         guard canBeginExport(in: mode) else { return }
         if let activity = exports.activity {
@@ -534,12 +528,19 @@ extension Workspace {
             else { openJobLog(jobID: activity.jobID) }
             return
         }
-        if exports.draft == nil, let tab = activeTab {
+        if let draft = exports.draft {
+            let selection = draft.destinations.id(at: slot)
+            if exports.canChangeDestination, exports.pickerWindow?.attachedSheet == nil,
+               draft.valuePrompt == nil, draft.destinations.selection != selection {
+                draft.chooseDestination(selection)
+            }
+        } else if let tab = activeTab {
             let draft = ExportDraft(source: tab.lease, captures: tab.selectedCaptures(in: mode),
                                     embedSavedXMP: preferences.metadataWriteMode.embedsJPEG)
             draft.sourceMode = mode
             draft.reviewWindow = mode == .grid ? .contactSheet : .preview
             draft.destinations = .load(from: saved)
+            draft.destinations.selection = draft.destinations.id(at: slot)
             exports.draft = draft
         }
         if exports.draft != nil { presentExportWindow?() }

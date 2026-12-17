@@ -1,6 +1,8 @@
 # Export extensions
 
-Select photos in Contact Sheet or Preview and choose **File → Export Photos** (**⌘E** with any built-in set on the photo grid or preview). Use ↑ and ↓ to choose a saved destination, Return to use it, or Escape to cancel. Export uses the selection from when you opened the window. The most recently used destination is selected next time.
+Select photos in Contact Sheet or Preview. **File → Export Photos** opens Export with the first destination selected. **File → Export to Second Destination** selects the second. In built-in shortcut sets these commands are **⌘E** and **⇧⌘E**. Use ↑ and ↓ to change the destination, Return to use it, or Escape to cancel. Export uses the photos selected when you opened the window.
+
+To set the order, select a destination and choose **… → Move Destination Up** or **Move Destination Down**. For instance, move your editing app to the top and your outlet to the second row. If there is only one preset, the second command opens Export with no destination selected.
 
 **+** adds a destination. Choose **Open in Application…**, **Capture One Catalog…** or an installed plugin. Each named destination saves its own settings. The pencil edits one preset. **−** removes only that preset.
 

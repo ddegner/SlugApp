@@ -135,11 +135,35 @@ struct ExportDestination: Codable, Equatable, Identifiable {
     }
 }
 
+enum ExportDestinationSlot: Int {
+    case primary, secondary
+
+    var command: ShortcutCommand { self == .primary ? .exportPhotos : .exportSecondaryDestination }
+}
+
 struct ExportDestinations: Codable, Equatable {
     var items: [ExportDestination] = []
     var selection: UUID?
 
     var selected: ExportDestination? { items.first { $0.id == selection } }
+
+    private var selectedIndex: Int? { items.firstIndex { $0.id == selection } }
+
+    func id(at slot: ExportDestinationSlot) -> UUID? {
+        guard items.indices.contains(slot.rawValue) else { return nil }
+        return items[slot.rawValue].id
+    }
+
+    func canReorderSelection(by offset: Int) -> Bool {
+        guard let selectedIndex else { return false }
+        return items.indices.contains(selectedIndex + offset)
+    }
+
+    mutating func reorderSelection(by offset: Int) {
+        guard let selectedIndex, items.indices.contains(selectedIndex + offset) else { return }
+        let item = items.remove(at: selectedIndex)
+        items.insert(item, at: selectedIndex + offset)
+    }
 
     static func initial(for saved: SavedWorkspace) -> Self {
         var items = NativeExportPlugin.allCases.map {
@@ -231,13 +255,13 @@ struct ExportDestinations: Codable, Equatable {
     }
 
     mutating func removeSelected() {
-        guard let index = items.firstIndex(where: { $0.id == selection }) else { return }
+        guard let index = selectedIndex else { return }
         items.remove(at: index)
         selection = items.isEmpty ? nil : items[min(index, items.count - 1)].id
     }
 
     func moving(by delta: Int) -> UUID? {
-        guard let index = items.firstIndex(where: { $0.id == selection }) else { return items.first?.id }
+        guard let index = selectedIndex else { return items.first?.id }
         return items[min(max(index + delta, 0), items.count - 1)].id
     }
 }

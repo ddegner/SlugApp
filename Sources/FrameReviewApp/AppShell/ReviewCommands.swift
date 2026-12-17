@@ -79,6 +79,7 @@ struct ReviewCommands: Commands {
             item(.rename)
             item(.copyPhotos)
             item(.exportPhotos)
+            item(.exportSecondaryDestination)
             item(.openCaptureOne)
             item(.openInEditor)
             item(.revealInFinder)
@@ -320,7 +321,7 @@ struct FrameReviewHelpView: View {
                 Text("While editing metadata, Escape returns keyboard control to the photo and keeps Details open. Composition, completion menus, and dialogs handle Escape first. Tab and Shift-Tab follow the displayed metadata fields.")
                 Text("Pull down at the top of the Contact Sheet to show subfolder icons and Up One Folder.")
                 Text("Folders and Favorites share one browser. Select a folder to show its photos. Use Back, Forward, or the path in the status bar to navigate. Removing a sidebar location keeps its photos open.")
-                Text("Choose File → Copy Photos or Export Photos to hand off the selection. Window → Log shows the job history.")
+                Text("Choose File → Copy Photos to copy the selection to a folder. File → Export Photos selects the first saved destination. Export to Second Destination selects the second. Press Return to use the highlighted destination. Window → Log shows the job history.")
                 Text("Use Help → Keyboard Shortcuts to see the active set, or Settings → Keyboard Shortcuts to change it.")
             }
             .padding(24)

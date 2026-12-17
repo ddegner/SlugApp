@@ -22,6 +22,7 @@ struct CommandSearchTests {
         ("caption multiple photos", .batchTemplate), ("add caption", .focusCaption),
         ("paste IPTC", .pasteMetadata), ("export selection", .exportPhotos),
         ("export selected photos", .exportPhotos), ("copy originals", .copyPhotos),
+        ("primary export", .exportPhotos), ("secondary export", .exportSecondaryDestination),
         ("reset filters", .clearFilters), ("show all photos", .clearFilters),
     ]) func taskPhrasesFindTheIntendedCommand(query: String, command: ShortcutCommand) {
         #expect(search(query).first?.command == command)

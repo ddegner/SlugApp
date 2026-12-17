@@ -2,11 +2,15 @@ import Testing
 @testable import FrameReviewApp
 
 struct ReviewKeyRouterTests {
-    @Test func commandEIsAvailableInEveryBuiltInAndCustomShortcutsStayExplicit() {
-        let quick = ShortcutChord(key: "e", modifiers: .command)
+    @Test func olderExportAliasesAlwaysOpenThePrimaryDestination() {
         for preset in ShortcutPreset.builtIns {
+            let expected: ShortcutChord? = switch preset.id {
+            case "capture-one": .init(key: "d", modifiers: [.command, .shift])
+            case "lightroom-classic": nil
+            default: .init(key: "x", modifiers: [.command, .control])
+            }
             let alias = preset.alternateExportShortcut
-            #expect(preset.bindings[.exportPhotos] == quick || alias == quick)
+            #expect(alias == expected)
             if let alias {
                 for surface in [ReviewKeySurface.grid, .canvas, .filmstrip] {
                     let keys = ReviewKeyContext(surface: surface, alternateExportShortcut: alias, bindings: preset.bindings)

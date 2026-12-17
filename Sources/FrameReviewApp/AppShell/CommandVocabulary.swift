@@ -178,7 +178,9 @@ extension CommandSearch {
                          aliases: [Alias(captureOne, "Open With"), Alias(cameraBits, "Edit in Default Editor")])
         case .copyPhotos: return entry(.delivering, "document.on.document", "copy files", "copy originals")
         case .exportPhotos: return entry(.delivering, "square.and.arrow.up", "export selection", "export selected photos",
-                                        "export images", "deliver photos", "export jpeg")
+                                        "export images", "deliver photos", "export jpeg", "primary export", "first export destination")
+        case .exportSecondaryDestination:
+            return entry(.delivering, "square.and.arrow.up", "secondary export", "second export destination")
         case .printPhotos: return entry(.delivering, "printer", "print photos")
         default: preconditionFailure("Command missing from search vocabulary: \(command)")
         }

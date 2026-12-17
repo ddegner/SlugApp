@@ -187,7 +187,7 @@ enum ShortcutScope: String, CaseIterable, Sendable {
 enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
     case openFolder, closeFolder, recheckFolder, reconnectFolder, includeSubfolders, favoriteFolder
     case folderBack, folderForward
-    case ingest, rename, copyPhotos, exportPhotos, printPhotos, openInEditor, revealInFinder, moveToTrash
+    case ingest, rename, copyPhotos, exportPhotos, exportSecondaryDestination, printPhotos, openInEditor, revealInFinder, moveToTrash
     case deselectPhotos, findByFilename, findCommands
     case singlePhoto, compareHorizontally, compareVertically, zoomIn, zoomOut, toggleFit, zoomToEye
     case fit, actualSize, linkZoom, pinReference
@@ -289,7 +289,8 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
     var menuGroup: String {
         switch self {
         case .openFolder, .closeFolder, .recheckFolder, .reconnectFolder, .includeSubfolders, .favoriteFolder,
-             .ingest, .rename, .copyPhotos, .exportPhotos, .printPhotos, .openInEditor, .revealInFinder, .moveToTrash, .openCaptureOne, .systemPreview: "File"
+             .ingest, .rename, .copyPhotos, .exportPhotos, .exportSecondaryDestination, .printPhotos, .openInEditor,
+             .revealInFinder, .moveToTrash, .openCaptureOne, .systemPreview: "File"
         case .deselectPhotos, .findByFilename, .findCommands: "Edit"
         case .previousFrame, .nextFrame, .toggleTag, .tag, .untag, .removeFromSurvey, .untagAll,
              .rate0, .rate1, .rate2, .rate3, .rate4, .rate5,
@@ -344,6 +345,7 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
         case .rename: "Rename Selection…"
         case .copyPhotos: "Copy Photos…"
         case .exportPhotos: "Export Photos…"
+        case .exportSecondaryDestination: "Export to Second Destination…"
         case .printPhotos: "Print…"
         case .openInEditor: "Open in Editor"
         case .revealInFinder: "Reveal Frame in Finder"

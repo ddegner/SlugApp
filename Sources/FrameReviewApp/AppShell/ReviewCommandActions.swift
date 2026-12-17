@@ -203,8 +203,8 @@ extension ShortcutCommand {
         if scope == .application { return true }
         switch self {
         case .findByFilename, .findCommands, .recheckFolder, .rename, .untagAll,
-             .copyPhotos, .exportPhotos, .printPhotos, .openInEditor, .batchTemplate, .toggleFolders,
-             .toggleDetails, .togglePanels, .folderBack, .folderForward:
+             .copyPhotos, .exportPhotos, .exportSecondaryDestination, .printPhotos, .openInEditor,
+             .batchTemplate, .toggleFolders, .toggleDetails, .togglePanels, .folderBack, .folderForward:
             return true
         default:
             return false
@@ -383,7 +383,9 @@ extension Workspace {
         case .copyPhotos:
             return action(canBeginCopyPhotos(in: surfaceMode)) { self.beginCopyPhotos(in: surfaceMode) }
         case .exportPhotos:
-            return action(canBeginExport(in: surfaceMode)) { self.beginExport(in: surfaceMode) }
+            return action(canBeginExport(in: surfaceMode)) { self.beginExport(in: surfaceMode, selecting: .primary) }
+        case .exportSecondaryDestination:
+            return action(canBeginExport(in: surfaceMode)) { self.beginExport(in: surfaceMode, selecting: .secondary) }
         case .printPhotos:
             return action(canBeginPrintLayout(in: surfaceMode)) { self.beginPrintLayout(in: surfaceMode) }
         case .openInEditor:
