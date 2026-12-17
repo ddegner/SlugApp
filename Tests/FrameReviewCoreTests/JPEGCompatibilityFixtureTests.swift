@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 import XCTest
 @testable import FrameReviewCore
+@testable import FrameReviewMetadata
 
 /// Optional qualification runs use locally acquired reference files and write only to disposable copies.
 @MainActor

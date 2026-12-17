@@ -50,6 +50,7 @@ struct BatchTemplateReview {
 
     let tabID: UUID
     let lease: FolderLease
+    let surface: ReviewMode
     let selection: [String]
     let edit: BatchMetadataEdit
     let timeZone: TimeZone
@@ -149,10 +150,12 @@ struct BatchTemplateReviewError: LocalizedError {
 /// invalidate the click even when the replacement selection contains as many photos.
 struct BatchTemplateSelection: Equatable {
     let scope: SelectionMetadataScope
+    let mode: ReviewMode
     let folder: URL
 
     @MainActor init?(tab: ReviewTab?, mode: ReviewMode = .grid) {
         guard let tab, tab.canReviewPhotos else { return nil }
+        self.mode = mode
         let visible = tab.selectedIDs(in: mode)
         scope = SelectionMetadataScope(tabID: tab.id, leaseID: ObjectIdentifier(tab.lease), captureIDs: visible)
         folder = tab.lease.url
@@ -166,42 +169,42 @@ extension Workspace {
     ) async throws -> BatchTemplateExecution {
         func checkWindowSelection() throws {
             guard let selection else { return }
-            guard !hasReviewModal, selection.scope == BatchTemplateSelection(tab: activeTab, mode: activeReviewMode)?.scope else {
+            guard !hasReviewModal, selection.scope == BatchTemplateSelection(tab: activeTab, mode: selection.mode)?.scope else {
                 throw BatchTemplateReviewError("Check the visible selection and apply the template again.")
             }
         }
         try checkWindowSelection()
-        let review = try await prepareBatchTemplate(template, slug: slug, sequenceStart: sequenceStart)
+        let review = try await prepareBatchTemplate(template, slug: slug, sequenceStart: sequenceStart, surfaceMode: selection?.mode)
         try Task.checkCancellation()
         try checkWindowSelection()
         return try applyBatchTemplate(review)
     }
 
     func prepareBatchTemplate(
-        _ template: CaptionTemplate, slug: String = "", sequenceStart: Int = 1
+        _ template: CaptionTemplate, slug: String = "", sequenceStart: Int = 1, surfaceMode: ReviewMode? = nil
     ) async throws -> BatchTemplateReview {
         if let error = template.validationError { throw error }
         let preparation = MetadataTemplatePreparation(template)
         if let issue = preparation.inputIssue(slug: slug) { throw BatchTemplateReviewError(issue) }
         let run = MetadataTemplateRun(slug: slug)
         let edit = BatchMetadataEdit.template(template, preparation, run, sequenceStart: sequenceStart)
-        return try await prepareBatchMetadata(edit, in: run.timeZone, retrying: nil)
+        return try await prepareBatchMetadata(edit, in: run.timeZone, retrying: nil, surfaceMode: surfaceMode)
     }
 
-    func preparePairedJPEGMetadataImport(_ mode: PairedJPEGMetadataImportMode) async throws -> BatchTemplateReview {
-        try await prepareBatchMetadata(.pairedJPEGImport(mode), in: .current, retrying: nil)
+    func preparePairedJPEGMetadataImport(_ mode: PairedJPEGMetadataImportMode, surfaceMode: ReviewMode? = nil) async throws -> BatchTemplateReview {
+        try await prepareBatchMetadata(.pairedJPEGImport(mode), in: .current, retrying: nil, surfaceMode: surfaceMode)
     }
 
     func startSelectionMetadataBatch(
-        _ edit: BatchMetadataEdit, scope: SelectionMetadataScope,
+        _ edit: BatchMetadataEdit, scope: SelectionMetadataScope, mode: ReviewMode,
         baseline: [String: SelectionMetadataBaseline.Target], retrying prior: BatchTemplateResult?
     ) async throws -> BatchTemplateExecution {
-        guard selectionMetadataScope == scope else {
+        guard selectionMetadataScope(in: mode) == scope else {
             throw BatchTemplateReviewError("The visible selection changed. Return to the original selection to save these edits.")
         }
-        let review = try await prepareBatchMetadata(edit, in: .current, baseline: baseline, retrying: prior)
+        let review = try await prepareBatchMetadata(edit, in: .current, baseline: baseline, retrying: prior, surfaceMode: mode)
         try Task.checkCancellation()
-        guard selectionMetadataScope == scope else {
+        guard selectionMetadataScope(in: mode) == scope else {
             throw BatchTemplateReviewError("The visible selection changed. Return to the original selection to save these edits.")
         }
         return try applyBatchTemplate(review, merging: prior)
@@ -210,11 +213,12 @@ extension Workspace {
     private func prepareBatchMetadata(
         _ proposedEdit: BatchMetadataEdit, in proposedTimeZone: TimeZone,
         baseline: [String: SelectionMetadataBaseline.Target]? = nil,
-        retrying prior: BatchTemplateResult?
+        retrying prior: BatchTemplateResult?, surfaceMode: ReviewMode? = nil
     ) async throws -> BatchTemplateReview {
         guard let tab = activeTab else { throw BatchTemplateReviewError("Open the folder with the selected frames.") }
         let lease = tab.lease
-        let selected = currentSelection
+        let surface = surfaceMode ?? activeReviewMode
+        let selected = tab.selectedCaptures(in: surface)
         let selection = selected.map(\.id)
         let captures: [PhotoCapture]
         let timeZone: TimeZone
@@ -253,7 +257,7 @@ extension Workspace {
         guard !captures.isEmpty, edit.hasChanges else {
             throw BatchTemplateReviewError("Select frames and enable the fields to apply.")
         }
-        if let error = batchScopeIssue(tab, lease: lease, selection: selection, captures: captures) { throw error }
+        if let error = batchScopeIssue(tab, lease: lease, surface: surface, selection: selection, captures: captures) { throw error }
         let changed = try await Self.batchChangedGroups(captures)
         if let capture = captures.first(where: { changed.contains($0.id) }) {
             throw BatchTemplateReviewError("\(capture.filename) changed. Refresh the folder and try again.")
@@ -317,8 +321,8 @@ extension Workspace {
             }
         }
         try Task.checkCancellation()
-        if let error = batchScopeIssue(tab, lease: lease, selection: selection, captures: captures) { throw error }
-        return BatchTemplateReview(tabID: tab.id, lease: lease, selection: selection, edit: edit,
+        if let error = batchScopeIssue(tab, lease: lease, surface: surface, selection: selection, captures: captures) { throw error }
+        return BatchTemplateReview(tabID: tab.id, lease: lease, surface: surface, selection: selection, edit: edit,
                                    timeZone: timeZone, locale: locale, calendar: calendar, policy: policy, targets: targets,
                                    templatePlaces: templatePlaces, templateNumbers: templateNumbers,
                                    locationWarning: locationWarnings.message(lookupAllowed: templatePlaces?.lookupAllowed == true,
@@ -332,7 +336,7 @@ extension Workspace {
             throw BatchTemplateReviewError("The folder changed. Check the selection and try again.")
         }
         let captures = review.targets.map(\.capture)
-        if let error = batchScopeIssue(tab, lease: review.lease, selection: review.selection, captures: captures) { throw error }
+        if let error = batchScopeIssue(tab, lease: review.lease, surface: review.surface, selection: review.selection, captures: captures) { throw error }
         let ids = Set(captures.map(\.id))
         if let prior, (ids != prior.retryableIDs || review.tabID != prior.review.tabID || review.lease !== prior.review.lease) {
             throw BatchTemplateReviewError("The retry must include only the unwritten files.")
@@ -371,13 +375,13 @@ extension Workspace {
                          step: "Template GPS", message: warning, affectedPath: execution.destination)
         }
         marksStore.beginWrites(ids)
-        for id in ids { metadataWriteGeneration[id, default: 0] += 1 }
-        focusedMetadataWrites[taskID] = Task {
+        for id in ids { metadataSaves.advance(id) }
+        metadataSaves.writes[taskID] = Task {
             defer {
                 batchTemplateExecutions.removeAll { $0 === execution }
                 stopMetadataJobProgress(execution.jobID)
-                focusedMetadataWrites.removeValue(forKey: taskID)
-                metadataBatchSidecarsReady.subtract(ids)
+                metadataSaves.writes.removeValue(forKey: taskID)
+                metadataSaves.batchSidecarsReady.subtract(ids)
                 marksStore.endWrites(ids)
                 loadFocusedMetadata()
             }
@@ -586,12 +590,12 @@ extension Workspace {
     }
 
     private func batchScopeIssue(
-        _ tab: ReviewTab, lease: FolderLease, selection: [String], captures: [PhotoCapture]
+        _ tab: ReviewTab, lease: FolderLease, surface: ReviewMode, selection: [String], captures: [PhotoCapture]
     ) -> BatchTemplateReviewError? {
-        guard activeTab === tab, tab.lease === lease, tab.canReviewPhotos, currentSelectionIDs == Set(selection) else {
+        guard activeTab === tab, tab.lease === lease, tab.canReviewPhotos, tab.selectedIDs(in: surface) == Set(selection) else {
             return BatchTemplateReviewError("The folder or selection changed. Check the selection and try again.")
         }
-        if metadataRecoveryTabIDs.contains(tab.id) { return BatchTemplateReviewError(Self.metadataInspectionMessage) }
+        if metadataSaves.recovering.contains(tab.id) { return BatchTemplateReviewError(Self.metadataInspectionMessage) }
         guard !isQuitting, transferCommitTask == nil, tab.canWrite, !tab.isLoading else {
             return BatchTemplateReviewError("Wait for the folder and file operations to finish, then try again.")
         }
@@ -599,7 +603,7 @@ extension Workspace {
             if tab.byID[capture.id] != capture {
                 return BatchTemplateReviewError("\(capture.filename) changed. Refresh the folder and try again.")
             }
-            if interruptedSidecarWrites[capture.id] != nil {
+            if metadataSaves.interruptedSidecars[capture.id] != nil {
                 return BatchTemplateReviewError("\(capture.filename). \(InterruptedSidecarWrite.message)")
             }
             if let block = imageOnlyRecoveryBlock(for: capture) { return BatchTemplateReviewError(block) }

@@ -1,34 +1,34 @@
 import Foundation
 
-enum TIFFByteOrder {
+package enum TIFFByteOrder {
     case little, big
 
-    func uint16(_ data: UnsafeRawBufferPointer, at offset: Int) -> UInt16 {
+    package func uint16(_ data: UnsafeRawBufferPointer, at offset: Int) -> UInt16 {
         let value = data.loadUnaligned(fromByteOffset: offset, as: UInt16.self)
         return self == .little ? UInt16(littleEndian: value) : UInt16(bigEndian: value)
     }
 
-    func uint32(_ data: UnsafeRawBufferPointer, at offset: Int) -> UInt32 {
+    package func uint32(_ data: UnsafeRawBufferPointer, at offset: Int) -> UInt32 {
         let value = data.loadUnaligned(fromByteOffset: offset, as: UInt32.self)
         return self == .little ? UInt32(littleEndian: value) : UInt32(bigEndian: value)
     }
 
-    func bytes<T: FixedWidthInteger>(_ value: T) -> [UInt8] {
+    package func bytes<T: FixedWidthInteger>(_ value: T) -> [UInt8] {
         withUnsafeBytes(of: self == .little ? value.littleEndian : value.bigEndian) { Array($0) }
     }
 }
 
-struct TIFFXMPDirectory {
-    static let fileLimit = 128 * 1024 * 1024
-    static let packetLimit = 16 * 1024 * 1024
-    static let xmpTag: UInt16 = 700
+package struct TIFFXMPDirectory {
+    package static let fileLimit = 128 * 1024 * 1024
+    package static let packetLimit = 16 * 1024 * 1024
+    package static let xmpTag: UInt16 = 700
 
-    let order: TIFFByteOrder
-    let entries: Range<Int>
-    let packetEntry: Int?
-    let packetRange: Range<Int>?
+    package let order: TIFFByteOrder
+    package let entries: Range<Int>
+    package let packetEntry: Int?
+    package let packetRange: Range<Int>?
 
-    func packet(in data: Data) -> Data? {
+    package func packet(in data: Data) -> Data? {
         guard let packetRange else { return nil }
         return Self.packetData(in: data, range: packetRange)
     }
@@ -43,7 +43,7 @@ struct TIFFXMPDirectory {
         return data.subdata(in: packetRange.lowerBound..<end)
     }
 
-    func appendingPacket(
+    package func appendingPacket(
         _ packet: Data, to data: Data, unsupported: XMPStoreError, tooLarge: XMPStoreError
     ) throws -> Data {
         guard packet.count > 4, packet.count <= Self.packetLimit else { throw XMPStoreError.tooLarge }
@@ -78,4 +78,5 @@ struct TIFFXMPDirectory {
         }
         return output
     }
+
 }

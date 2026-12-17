@@ -1,4 +1,5 @@
 import Foundation
+import FrameReviewMetadata
 
 public struct PhotoCopyMetadata: Sendable {
     public let image: URL

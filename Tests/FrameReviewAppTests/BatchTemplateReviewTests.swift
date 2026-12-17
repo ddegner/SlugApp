@@ -489,7 +489,7 @@ struct BatchTemplateReviewTests {
             #expect(workspace.inspectorDraft(for: target)?.isDirty == false)
             #expect(!workspace.hasScheduledMetadataAutosave(for: target))
             workspace.saveMetadata(target)
-            try await #require(workspace.focusedMetadataWrites[target.id]).value
+            try await #require(workspace.metadataSaves.writes[target.id]).value
             let values = try await workspace.metadata.read(target.sidecar).metadata
             #expect(values.caption == "" && values.headline == nil)
             #expect(values.keywords == ["Portrait", "Boston, MA"])
@@ -792,7 +792,7 @@ struct BatchTemplateReviewTests {
 
             workspace.updateMetadata(capture) { $0.iptc[.photoMechanicColorClass] = .text("1") }
             workspace.saveMetadata(capture)
-            let task = try #require(workspace.focusedMetadataWrites[capture.id])
+            let task = try #require(workspace.metadataSaves.writes[capture.id])
             await task.value
 
             #expect(workspace.portableLabels[capture.id] == "Red")
@@ -835,8 +835,8 @@ struct BatchTemplateReviewTests {
         _ execution: BatchTemplateExecution, in workspace: Workspace
     ) async throws -> BatchTemplateResult {
         if execution.result == nil {
-            try #require(workspace.focusedMetadataWrites.count == 1)
-            let task = try #require(workspace.focusedMetadataWrites.values.first)
+            try #require(workspace.metadataSaves.writes.count == 1)
+            let task = try #require(workspace.metadataSaves.writes.values.first)
             await task.value
         }
         await workspace.focusedMetadataTask?.value

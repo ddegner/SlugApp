@@ -304,10 +304,17 @@ extension Workspace {
             let desired = change.destination(for: direction)
             let captureIndex = captureByFile[change.url]
             let result: MetadataFileChange.State
+            let exchange = source.file?.kind.isImage == true ? metadataSaves.beginExchange() : nil
+            defer { if let exchange { finishMetadataExchange(exchange) } }
             do {
                 try Task.checkCancellation()
                 result = try await metadata.restoreHistoryChange(change, direction: direction,
-                                                                 matching: captureIndex.map { captures[$0] })
+                                                                 matching: captureIndex.map { captures[$0] },
+                                                                 willExchange: exchange?.record)
+                if let image = result.file, let original = source.file, let staged = exchange?.staged,
+                   staged.representsExchange(from: original, to: image) {
+                    media.promoteCachedRenditions(from: staged, to: image)
+                }
             } catch {
                 let uncertain = (error as? XMPSidecarWriteFailure)?.publication == .uncertain
                 let step = uncertain ? "Metadata state could not be verified" : "Metadata was not written"

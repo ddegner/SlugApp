@@ -1,8 +1,8 @@
 import Foundation
 
 /// Write profiles for native RAW layouts that can keep all existing image and maker-note offsets.
-struct QualifiedRAWXMPLayout {
-    enum Format: String, Codable, Sendable {
+package struct QualifiedRAWXMPLayout {
+    package enum Format: String, Codable, Sendable {
         case cr2, orf, pef
 
         var name: String {
@@ -14,7 +14,7 @@ struct QualifiedRAWXMPLayout {
         }
 
         var unsupported: XMPStoreError {
-            .unsupportedRAWLayout("\(AppMetadata.displayName) could not verify this \(name) layout for embedding. Keep its XMP sidecar.")
+            .unsupportedRAWLayout("This \(name) layout could not be verified for embedding. Keep its XMP sidecar.")
         }
 
         var fileTooLarge: XMPStoreError {

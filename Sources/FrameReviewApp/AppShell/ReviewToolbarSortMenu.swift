@@ -36,20 +36,22 @@ struct ReviewToolbarSortMenu: View {
         if let command = choice.command {
             let action = workspace.reviewCommandAction(command, surfaceMode: surfaceMode)
             Group {
-                if let selected = choice.isChecked(in: tab) {
-                    Toggle(choice.title, isOn: Binding(get: { selected }, set: { _ in action.perform() }))
+                if choice.isChecked(in: tab) != nil {
+                    Toggle(choice.title, isOn: Binding(get: { action.isChecked }, set: { _ in action.perform() }))
                 } else {
                     Button(choice.title, action: action.perform)
                 }
             }
             .keyboardShortcut(workspace.shortcutLibrary.binding(for: command)?.swiftUIShortcut)
             .disabled(!action.isEnabled)
+            .help(action.disabledReason ?? choice.title)
+            .accessibilityHint(action.disabledReason ?? "")
         } else if let tab, let preset = choice.preset {
-            Toggle(choice.title, isOn: Binding(
-                get: { choice.isChecked(in: tab) == true },
-                set: { _ in workspace.selectCustomSort(preset, in: tab) }
-            ))
-            .disabled(!tab.canReviewPhotos)
+            let action = workspace.customSortAction(preset, in: tab)
+            Toggle(choice.title, isOn: Binding(get: { action.isChecked }, set: { _ in action.perform() }))
+                .disabled(!action.isEnabled)
+                .help(action.disabledReason ?? choice.title)
+                .accessibilityHint(action.disabledReason ?? "")
         }
     }
 }

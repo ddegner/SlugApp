@@ -1,4 +1,5 @@
 import Foundation
+import FrameReviewMetadata
 
 enum HEIFCaptureMetadata {
     private typealias Box = BMFFCaptureReader.Box

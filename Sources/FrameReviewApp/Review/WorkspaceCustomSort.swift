@@ -102,7 +102,7 @@ extension Workspace {
         let lease = tab.lease
         let captures = tab.captures
         let marks = sort.needsMarks ? marksStore.localSnapshot : [:]
-        let writeGenerations = metadataWriteGeneration
+        let writeGenerations = metadataSaves.generations
         let previous = cached.flatMap { $0.preset.hasSameOrdering(as: preset) ? $0.entries : nil } ?? [:]
         if updatesVisible, let cached, cached.preset.slot == preset.slot, !cached.preset.hasSameOrdering(as: preset) {
             // An edited preset can start here without going through changeFilters().

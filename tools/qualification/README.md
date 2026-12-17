@@ -8,6 +8,17 @@ Build and run the macOS `FrameReviewUITests` scheme in Release, with parallel UI
 
 `run-model-tests.py OUTPUT` builds/discovers tests, runs pure models concurrently, then runs workflow and native suites serially in fresh processes. It bounds each test process and records every result. The fresh-process boundary avoids sharing NSApplication, responders, and native window state between suites. `--skip-build` reuses a build whose sources have already been verified.
 
+Use `--serial-models` for repeatable deadline checks. Keep compilers, other UI tests and bulk file operations idle during timing and folder-watch checks. Test discovery must assign every test to exactly one group. A group that executes zero tests fails the run.
+
+For metadata qualification, export absolute paths to disposable copies of compatible camera originals in `FRAME_REVIEW_TEST_SONY_ARW`, `FRAME_REVIEW_TEST_DNG`, `FRAME_REVIEW_TEST_CANON_RAW_EOS_R` and `FRAME_REVIEW_TEST_NIKON_NEF`. Then run the following commands.
+
+```sh
+python3 tools/qualification/run-model-tests.py Build/Qualification --serial-models --require-cameras
+python3 tools/qualification/check-camera-tests.py Build/Qualification/pure-models.log
+```
+
+The second command repeats the [required camera checks](required-camera-tests.json) independently. Ordinary development runs can skip absent camera fixtures. Keep second-volume tests and optional additional camera models separate from the four required samples. Run the [save-mode matrix](../../docs/jpeg-raw-compatibility.md#save-mode-matrix) to check target selection and actual file contents.
+
 The timed filmstrip UI test explicitly skips when its runner cannot inject events. In that case run the trusted standalone `FilmstripProbe.swift`. Skipping event injection is not a passing timing trial.
 
 Run `bash tools/qualification/test-application-export.sh` to exercise Open in Application with a temporary local receiver and three generated JPEGs. The test sends arrow keys and Return to the export picker, checks that the window closes for each mode, verifies file order and sidecar locations, and undoes the move. The receiver reads only test JPEGs. This requires a logged-in Mac desktop.
@@ -21,15 +32,19 @@ Compile each Swift tool with `swiftc -O -parse-as-library`, then run its executa
 | `MakePhotoFixtures.swift` | `FOLDER COUNT` | Fixed 1800×1200 JPEGs; 128 distinct patterns; first 41 are distinct |
 | `PresentationBenchmark.swift` | `APP FIXTURES OUTPUT` | Event times, captured pixels, settled templates, memory samples, capture cadence |
 | `FirstViewportBenchmark.swift` | `APP FIXTURES OUTPUT` | Folder-open to first-photo visible pixels; starts capture before opening the folder |
-| `CaptionBenchmark.swift` | `APP DISPOSABLE_FIXTURES OUTPUT` | Save & Next latency and retained editor focus |
+| `CaptionBenchmark.swift` | `UI_HOST DISPOSABLE_FIXTURES OUTPUT [MODE]` | Save & Next, first typed character, verified save and ExifTool readback |
 | `NavigationRepeatProbe.swift` | `UI_HOST FIXTURES OUTPUT [compare]` | Independently recorded delivered events and final eligible target in both directions |
 | `FilmstripProbe.swift` | `APP FIXTURES OUTPUT [bottom|left] [compare]` | Click then Right at 50, 200, and 700 ms; observation beyond the double-click interval |
 | `FolderDrawerProbe.swift` | `APP FIXTURES OUTPUT` | Native wheel input around the top of the Contact Sheet |
 | `ReviewSoak.swift` | `UI_HOST DISPOSABLE_FIXTURES OUTPUT ACTIVE_SECONDS` | Exact caption readback, focus retention, delivered navigation events, Compare at 100% |
 
-The UI host records delivered input as newline-delimited JSON when `FRAME_REVIEW_UI_INPUT_LOG` points inside an authorized disposable folder. Readers also accept older array receipts. Receipt recording is disabled during performance runs. Tracing is enabled only for separate diagnostic runs by setting `FRAME_REVIEW_TRACE=YES`.
+The UI host records delivered input as newline-delimited JSON when `FRAME_REVIEW_UI_INPUT_LOG` points inside an authorized disposable folder. Readers also accept older array receipts. Input recording is disabled during performance runs. The caption tool uses a separate `FRAME_REVIEW_UI_SAVE_LOG` for save completion times. Tracing is enabled only for separate diagnostic runs by setting `FRAME_REVIEW_TRACE=YES`.
 
-Use a fresh disposable copy per caption run. The caption benchmark selects the first tile through Accessibility, requests sidecar mode from the UI host, and sends keys to its PID. It measures until the next title, empty focused text area and exact caption on disk all agree. A second read verifies all three after the timer stops. This measures observed readiness, including Accessibility response time.
+Use a fresh disposable copy per caption run. The benchmark modifies photos in place and requires ExifTool on `PATH`. Use the Release UI test host with `Frame_000001` through `Frame_000021` first in filename order, empty captions and no existing sidecars. Start from the 2,000-photo JPEG fixtures. For RAW trials, replace the first 21 JPEGs with compatible ARW, CR3, NEF or DNG copies using the same stems. For paired trials retain the JPEGs alongside the RAWs.
+
+Choose `sidecar` (default), `sidecarAndJPEG`, `sidecarAndRAW`, `sidecarRAWAndJPEG`, `jpeg`, `raw` or `rawAndJPEG`. The tool selects the first tile through Accessibility, opens Preview and sends keys only to the test host. Each of 20 Command–] actions starts a timer. `titleMS` and `focusMS` record observation of the next title and an empty focused caption. For the first 19 transitions, `typingMS` includes sending the next caption’s first character and observing it in that field. These measurements include Accessibility and polling overhead.
+
+The test host separately records `verifiedMS` when the save finishes, including requested embeddings and history handling. `saveAndNextMS` is the later of focus and save completion. After the timed sequence, the benchmark requires all 20 successful completion records and reads the exact XMP description from every requested destination with ExifTool. It also checks for unexpected sidecars in image-only modes and confirms focus on frame 21. This protocol differs from the original sidecar benchmark, which polled the on-disk caption inside each timed action.
 
 For diagnosis, set `FRAME_REVIEW_TRACE=YES` on the caption benchmark and capture the `ReviewTrace` category in the `com.degner.framereview` subsystem. Match each row's `issuedNS` to the following `metadata_save_shortcut` and group events by interaction ID. Compare the start and end of each metadata read, write plan and sidecar application with navigation, resumption on the main actor, the focus request and history completion. A focus request can precede native focus. Draft checkpoints run independently. Use untraced pairs for the actual speed comparison.
 
@@ -43,7 +58,7 @@ The soak pauses when another application becomes foreground, and paused time doe
 
 Preserve the reviewed Release binary and record binary/source identities. Give baseline copies fresh application identities so saved sessions and caches do not change startup conditions. The UI host supplies fresh defaults and support storage automatically.
 
-Use the same 2,000- and 10,000-photo fixtures, viewport dimensions, Details visibility, and filmstrip position. Alternate baseline/candidate order for at least three matched pairs per fixture. Keep builds, tests, instrumentation, and unrelated desktop input out of measured runs. Store raw samples, including unsuccessful trials.
+Use a 2,000-photo folder created by `MakePhotoFixtures.swift` so all 41 calibration images have distinct pixels. Keep the photos, viewport dimensions, Details visibility, and filmstrip position identical. Alternate baseline/candidate order for at least three matched pairs. Keep builds, tests, instrumentation, and unrelated desktop input out of measured runs. Store raw samples, including unsuccessful trials.
 
 `summarize-presentation.py INPUT... --output OUTPUT` matches each event to the first captured frame whose pixels change to its independently settled target template. Calibration images must be distinct. The scorer excludes the reverse calibration walk, rejects ties, and reports missing targets, nearly uniform blank frames on the patterned fixtures, lost matches, and actual frame-capture gaps. The requested 120 Hz capture rate can exceed the observed cadence.
 

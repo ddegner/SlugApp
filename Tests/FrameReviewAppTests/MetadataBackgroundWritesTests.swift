@@ -53,7 +53,7 @@ struct MetadataBackgroundWritesTests {
             _ = try #require(workspace.setLabel(.red, surfaceMode: .grid))
             _ = try #require(workspace.setLabel(.blue, surfaceMode: .grid))
             await batch.value
-            #expect(workspace.requestedMarks.isEmpty)
+            #expect(workspace.metadataSaves.pendingMarks.isEmpty)
             #expect(try await workspace.metadata.read(first.sidecar).metadata.label == "Blue")
             #expect(try await workspace.metadata.read(first.sidecar).metadata.rating == 5)
             #expect(try await workspace.metadata.read(frames[1].sidecar).metadata.rating == 2)
@@ -144,7 +144,7 @@ struct MetadataBackgroundWritesTests {
             tab.choose(frame.id, extending: false, toggling: false)
             workspace.preferences.metadataWriteMode = .sidecar
             workspace.rate(2, surfaceMode: .grid)
-            let initialWrite = try #require(workspace.focusedMetadataWrites[frame.id])
+            let initialWrite = try #require(workspace.metadataSaves.writes[frame.id])
             await initialWrite.value
 
             workspace.preferences.metadataWriteMode = .sidecarAndJPEG
@@ -192,7 +192,7 @@ struct MetadataBackgroundWritesTests {
 
             tab.choose(interactive.id, extending: false, toggling: false)
             workspace.rate(4, surfaceMode: .grid)
-            try await waitUntil { workspace.requestedMarks[interactive.id]?.embeddingID != nil }
+            try await waitUntil { workspace.metadataSaves.pendingMarks[interactive.id]?.embeddingID != nil }
             #expect(gate.calls == 1)
             #expect(try await workspace.metadata.read(interactive.sidecar).metadata.rating == 4)
 
@@ -219,7 +219,7 @@ struct MetadataBackgroundWritesTests {
             let originalBytes = try frames.map { try Data(contentsOf: $0.primary.url) }
             tab.selection = Set(frames.map(\.id))
             let batch = try await workspace.startBatchTemplate(CaptionTemplate(caption: "Batch caption"))
-            await workspace.focusedMetadataWrites[batch.jobID.uuidString]?.value
+            await workspace.metadataSaves.writes[batch.jobID.uuidString]?.value
             let result = try #require(batch.result)
             #expect(result.outcomes.map(\.status) == [.unwritten, .failed, .unwritten])
             #expect(result.retryableIDs.isEmpty)
@@ -227,7 +227,7 @@ struct MetadataBackgroundWritesTests {
                 #expect(try Data(contentsOf: frame.primary.url) == originalBytes[index])
                 #expect(!FileManager.default.fileExists(atPath: frame.sidecar.path))
             }
-            #expect(try await workspace.metadataEmbeddingJournal.records(in: tab.lease.url).isEmpty)
+            #expect(try await workspace.metadataSaves.journal.records(in: tab.lease.url).isEmpty)
         }
     }
 
@@ -241,7 +241,7 @@ struct MetadataBackgroundWritesTests {
             try await waitUntil { gate.calls == 1 }
             _ = try #require(workspace.setLabel(.red, surfaceMode: .grid))
             gate.resume()
-            await workspace.focusedMetadataWrites[frame.id]?.value
+            await workspace.metadataSaves.writes[frame.id]?.value
             let saved = try await workspace.metadata.read(frame.sidecar)
             #expect(saved.metadata.rating == 3)
             #expect(saved.metadata.label == nil)
@@ -286,20 +286,20 @@ struct MetadataBackgroundWritesTests {
                 try? await Task.sleep(for: .seconds(30))
             }
             defer { inspection.cancel() }
-            workspace.beginMetadataRecovery(inspection, in: tab.id)
+            workspace.metadataSaves.beginRecovery(inspection, in: tab.id)
             #expect(tab.focused?.id == frame.id)
             #expect(!workspace.canWriteMetadata(for: frame, in: tab))
             #expect(workspace.handoffBlock(for: frame) == Workspace.metadataInspectionMessage)
             workspace.rate(3, surfaceMode: .grid)
-            #expect(workspace.focusedMetadataWrites[frame.id] == nil)
+            #expect(workspace.metadataSaves.writes[frame.id] == nil)
             #expect(!FileManager.default.fileExists(atPath: frame.sidecar.path))
 
             inspection.cancel()
             await inspection.value
-            workspace.endMetadataRecovery(in: tab.id)
+            workspace.metadataSaves.endRecovery(in: tab.id)
             workspace.notice = nil
             workspace.rate(3, surfaceMode: .grid)
-            try await #require(workspace.focusedMetadataWrites[frame.id]).value
+            try await #require(workspace.metadataSaves.writes[frame.id]).value
             #expect(try await workspace.metadata.read(frame.sidecar).metadata.rating == 3)
         }
     }
@@ -314,13 +314,13 @@ struct MetadataBackgroundWritesTests {
             let second = frames[1]
             tab.choose(second.id, extending: false, toggling: false)
             workspace.rate(2, surfaceMode: .grid)
-            try await waitUntil { workspace.requestedMarks[second.id]?.embeddingID != nil }
+            try await waitUntil { workspace.metadataSaves.pendingMarks[second.id]?.embeddingID != nil }
             #expect(try await workspace.metadata.read(second.sidecar).metadata.rating == 2)
             workspace.rate(5, surfaceMode: .grid)
             try await waitUntil { (try? await workspace.metadata.read(second.sidecar).metadata.rating) == 5 }
             #expect(gate.calls == 1)
             #expect(try await workspace.metadata.readEmbedded(second.primary.url).rating == nil)
-            let records = try await workspace.metadataEmbeddingJournal.records(in: tab.lease.url)
+            let records = try await workspace.metadataSaves.journal.records(in: tab.lease.url)
             #expect(records.filter { $0.captureID == second.id }.count == 2)
             #expect(records.contains { $0.captureID == second.id && $0.supersededReceipts?.count == 1 })
 
@@ -329,7 +329,7 @@ struct MetadataBackgroundWritesTests {
             #expect(await flush.value)
             #expect(gate.calls == 2)
             #expect(try await workspace.metadata.readEmbedded(second.primary.url).rating == 5)
-            #expect(try await workspace.metadataEmbeddingJournal.records(in: tab.lease.url).isEmpty)
+            #expect(try await workspace.metadataSaves.journal.records(in: tab.lease.url).isEmpty)
         }
     }
 
@@ -344,13 +344,13 @@ struct MetadataBackgroundWritesTests {
                 if index == 1 {
                     var uncertain = try #require(pending)
                     uncertain.uncertain.insert(capture.primary.url)
-                    try workspace.metadataEmbeddingJournal.save(uncertain)
+                    try workspace.metadataSaves.journal.save(uncertain)
                 }
             }
             workspace.preferences.metadataWriteMode = .sidecar
             workspace.recoverMetadataEmbeddings(in: tab)
-            await workspace.metadataRecoveryTasks[tab.id]?.value
-            let records = try await workspace.metadataEmbeddingJournal.records(in: tab.lease.url)
+            await workspace.metadataSaves.recoveryTasks[tab.id]?.value
+            let records = try await workspace.metadataSaves.journal.records(in: tab.lease.url)
             #expect(records.map(\.captureID) == [frames[1].id])
             let uncertain = try #require(records.first { $0.captureID == frames[1].id })
             #expect(!workspace.canRetryMetadataEmbedding(uncertain.id))
@@ -365,7 +365,7 @@ struct MetadataBackgroundWritesTests {
             tab.choose(frames[1].id, extending: false, toggling: false)
             workspace.requestMetadataEmbedding(in: .jpeg)
             #expect(workspace.metadataEmbeddingRequest == nil)
-            #expect(try await workspace.metadataEmbeddingJournal.records(in: tab.lease.url).map(\.id) == [uncertain.id])
+            #expect(try await workspace.metadataSaves.journal.records(in: tab.lease.url).map(\.id) == [uncertain.id])
         }
     }
 
@@ -375,12 +375,12 @@ struct MetadataBackgroundWritesTests {
             let capture = frames[0]
             tab.choose(capture.id, extending: false, toggling: false)
             try await #require(workspace.rate(3, surfaceMode: .grid)).value
-            let record = try #require(try await workspace.metadataEmbeddingJournal.records(in: tab.lease.url).first)
+            let record = try #require(try await workspace.metadataSaves.journal.records(in: tab.lease.url).first)
             let reason = CocoaError(.fileWriteOutOfSpace).localizedDescription
             #expect(record.lastFailure?.contains(reason) == true)
             let xmp = try Data(contentsOf: capture.sidecar)
             workspace.recoverMetadataEmbeddings(in: tab)
-            await workspace.metadataRecoveryTasks[tab.id]?.value
+            await workspace.metadataSaves.recoveryTasks[tab.id]?.value
             #expect(gate.calls == 1)
             #expect(workspace.canRetryMetadataEmbedding(record.id))
             #expect(workspace.metadataEmbeddingIssue(for: capture, format: .jpeg)?.message.contains(reason) == true)
@@ -390,7 +390,7 @@ struct MetadataBackgroundWritesTests {
             #expect(gate.calls == 2)
             #expect(try await workspace.metadata.readEmbedded(capture.primary.url).rating == 3)
             #expect(try Data(contentsOf: capture.sidecar) == xmp)
-            #expect(try await workspace.metadataEmbeddingJournal.records(in: tab.lease.url).isEmpty)
+            #expect(try await workspace.metadataSaves.journal.records(in: tab.lease.url).isEmpty)
         }
     }
 
@@ -410,7 +410,7 @@ struct MetadataBackgroundWritesTests {
             gate.resume()
             #expect(await quit.value)
             #expect(try await workspace.metadata.readEmbedded(capture.primary.url).rating == 3)
-            #expect(try await workspace.metadataEmbeddingJournal.records(in: tab.lease.url).isEmpty)
+            #expect(try await workspace.metadataSaves.journal.records(in: tab.lease.url).isEmpty)
         }
     }
 
@@ -424,7 +424,7 @@ struct MetadataBackgroundWritesTests {
             let (_, pending) = try await workspace.commitCaptureMetadata(plan, for: capture, in: tab, lease: tab.lease)
             var uncertain = try #require(pending)
             uncertain.uncertain.insert(capture.primary.url)
-            try workspace.metadataEmbeddingJournal.save(uncertain)
+            try workspace.metadataSaves.journal.save(uncertain)
             workspace.recoverMetadataEmbeddings(in: tab)
             try await waitUntil {
                 workspace.metadataPending.isEmpty
@@ -433,11 +433,11 @@ struct MetadataBackgroundWritesTests {
 
             tab.choose(capture.id, extending: false, toggling: false)
             workspace.rate(5, surfaceMode: .grid)
-            await workspace.focusedMetadataWrites[capture.id]?.value
+            await workspace.metadataSaves.writes[capture.id]?.value
             #expect(try await workspace.metadata.read(capture.sidecar).metadata.rating == 5)
             #expect(try await workspace.metadata.readEmbedded(capture.primary.url).rating == nil)
             #expect(workspace.metadataEmbeddingIssue(for: capture, format: .jpeg)?.publicationUncertain == true)
-            let receipts = try await workspace.metadataEmbeddingJournal.records(in: tab.lease.url)
+            let receipts = try await workspace.metadataSaves.journal.records(in: tab.lease.url)
             #expect(receipts.contains { $0.id == uncertain.id })
             #expect(receipts.allSatisfy { $0.uncertain.contains(capture.primary.url) })
         }
@@ -460,14 +460,14 @@ struct MetadataBackgroundWritesTests {
             let latest = try #require(latestPending)
 
             workspace.recoverMetadataEmbeddings(in: tab)
-            await workspace.metadataRecoveryTasks[tab.id]?.value
-            #expect(workspace.interruptedMetadataEmbeddings[first.id] == nil)
-            #expect(workspace.interruptedMetadataEmbeddings[latest.id] == nil)
+            await workspace.metadataSaves.recoveryTasks[tab.id]?.value
+            #expect(workspace.metadataSaves.pendingEmbeddings[first.id] == nil)
+            #expect(workspace.metadataSaves.pendingEmbeddings[latest.id] == nil)
             #expect(workspace.metadataEmbeddingIssue(for: capture, format: .jpeg) == nil)
             #expect(gate.calls == 1)
             #expect(try await workspace.metadata.readEmbedded(capture.primary.url).rating == 5)
             #expect(try await workspace.metadata.read(capture.sidecar).metadata.rating == 5)
-            #expect(try await workspace.metadataEmbeddingJournal.records(in: tab.lease.url).isEmpty)
+            #expect(try await workspace.metadataSaves.journal.records(in: tab.lease.url).isEmpty)
             #expect(workspace.metadataEmbeddingIssue(for: capture, format: .jpeg) == nil)
         }
     }
@@ -483,7 +483,7 @@ struct MetadataBackgroundWritesTests {
             var first = try #require(firstPending)
             if uncertain {
                 first.uncertain.insert(capture.primary.url)
-                try workspace.metadataEmbeddingJournal.save(first)
+                try workspace.metadataSaves.journal.save(first)
             }
             let current = try #require(tab.byID[capture.id])
             let latestPlan = try await workspace.metadata.planCaptureWrite(
@@ -499,11 +499,11 @@ struct MetadataBackgroundWritesTests {
             }
 
             workspace.recoverMetadataEmbeddings(in: tab)
-            await workspace.metadataRecoveryTasks[tab.id]?.value
-            #expect(workspace.interruptedMetadataEmbeddings[first.id]?.canRetry == false)
+            await workspace.metadataSaves.recoveryTasks[tab.id]?.value
+            #expect(workspace.metadataSaves.pendingEmbeddings[first.id]?.canRetry == false)
             #expect(workspace.metadataEmbeddingIssue(for: capture, format: .jpeg)?.publicationUncertain == true)
             #expect(try await workspace.metadata.readEmbedded(capture.primary.url).rating == nil)
-            let records = try await workspace.metadataEmbeddingJournal.records(in: tab.lease.url)
+            let records = try await workspace.metadataSaves.journal.records(in: tab.lease.url)
             #expect(records.count == 2)
             #expect(records.allSatisfy { $0.supersededReceipts?.contains(first.id) != true })
         }
@@ -521,9 +521,9 @@ struct MetadataBackgroundWritesTests {
             let record = try #require(pending)
             workspace.reportMetadataSaveIssue("Embedding stopped before verification.", at: capture.primary.url, jobID: record.id)
             workspace.recoverMetadataEmbeddings(in: tab)
-            await workspace.metadataRecoveryTasks[tab.id]?.value
-            #expect(workspace.interruptedMetadataEmbeddings[record.id] == nil)
-            #expect(try await workspace.metadataEmbeddingJournal.records(in: tab.lease.url).isEmpty)
+            await workspace.metadataSaves.recoveryTasks[tab.id]?.value
+            #expect(workspace.metadataSaves.pendingEmbeddings[record.id] == nil)
+            #expect(try await workspace.metadataSaves.journal.records(in: tab.lease.url).isEmpty)
             #expect(try Data(contentsOf: capture.primary.url) == bytes)
             #expect(gate.calls == 1)
             let log = await workspace.jobLog.snapshot(matching: .init())
@@ -534,7 +534,7 @@ struct MetadataBackgroundWritesTests {
     @Test func manualEmbeddingCannotRetireAnImageOnlyReceiptOrAssumeMissingProof() async throws {
         try await withFrames(count: 1, writer: XMPStore()) { workspace, tab, frames in
             let capture = frames[0]
-            let journal = workspace.metadataEmbeddingJournal
+            let journal = workspace.metadataSaves.journal
             let plan = try await workspace.metadata.planCaptureWrite(
                 XMPPatch(rating: .set(4)), to: capture, policy: .jpeg
             )
@@ -577,11 +577,11 @@ struct MetadataBackgroundWritesTests {
             _ = try await workspace.commitCaptureMetadata(ratingPlan, for: current, in: tab, lease: tab.lease)
 
             workspace.recoverMetadataEmbeddings(in: tab)
-            await workspace.metadataRecoveryTasks[tab.id]?.value
-            #expect(workspace.interruptedMetadataEmbeddings[caption.id]?.canRetry == false)
+            await workspace.metadataSaves.recoveryTasks[tab.id]?.value
+            #expect(workspace.metadataSaves.pendingEmbeddings[caption.id]?.canRetry == false)
             #expect(try await workspace.metadata.read(capture.sidecar).metadata.caption == "Pending caption")
             #expect(try await workspace.metadata.readEmbedded(capture.primary.url).caption == nil)
-            let records = try await workspace.metadataEmbeddingJournal.records(in: tab.lease.url)
+            let records = try await workspace.metadataSaves.journal.records(in: tab.lease.url)
             #expect(records.count == 2)
             #expect(records.allSatisfy { $0.supersededReceipts?.contains(caption.id) != true })
             #expect(workspace.metadataEmbeddingIssue(for: capture, format: .jpeg)?.publicationUncertain == false)
@@ -593,8 +593,8 @@ struct MetadataBackgroundWritesTests {
             let embedded = try await workspace.metadata.readEmbedded(capture.primary.url)
             #expect(embedded.caption == "Pending caption")
             #expect(embedded.rating == 5)
-            #expect(try await workspace.metadataEmbeddingJournal.records(in: tab.lease.url).isEmpty)
-            #expect(workspace.interruptedMetadataEmbeddings.isEmpty)
+            #expect(try await workspace.metadataSaves.journal.records(in: tab.lease.url).isEmpty)
+            #expect(workspace.metadataSaves.pendingEmbeddings.isEmpty)
             let log = await workspace.jobLog.snapshot(matching: .init())
             let captionEvents = log.entries.filter { $0.jobID == caption.id }
             #expect(captionEvents.first?.step == "Done")

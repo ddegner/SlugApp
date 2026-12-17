@@ -1,25 +1,25 @@
 import Foundation
 
-struct SonyARWXMPLayout {
-    static let fileLimit = TIFFXMPDirectory.fileLimit
+package struct SonyARWXMPLayout {
+    package static let fileLimit = TIFFXMPDirectory.fileLimit
     private let directory: TIFFXMPDirectory
 
-    struct Edit {
+    package struct Edit {
         let referenceOffset: Int
         let reference: Data
-        let packet: Data
+        package let packet: Data
         let originalByteCount: Int
 
-        var outputByteCount: Int64 { Int64(originalByteCount + originalByteCount % 2 + packet.count) }
+        package var outputByteCount: Int64 { Int64(originalByteCount + originalByteCount % 2 + packet.count) }
 
-        var appendedBytes: Data {
+        package var appendedBytes: Data {
             guard originalByteCount % 2 != 0 else { return packet }
             var data = Data([0])
             data.append(packet)
             return data
         }
 
-        func apply(to buffer: UnsafeMutableRawBufferPointer, at offset: Int) {
+        package func apply(to buffer: UnsafeMutableRawBufferPointer, at offset: Int) {
             let start = max(offset, referenceOffset)
             let end = min(offset + buffer.count, referenceOffset + reference.count)
             guard start < end else { return }
@@ -27,7 +27,7 @@ struct SonyARWXMPLayout {
             _ = reference.copyBytes(to: target, from: (start - referenceOffset)..<(end - referenceOffset))
         }
 
-        func verify(in file: CaptureMetadataFile) throws {
+        package func verify(in file: any RandomAccessByteSource) throws {
             guard file.length == UInt64(outputByteCount),
                   try SonyARWXMPLayout(file).packet(in: file) == packet else {
                 throw XMPStoreError.invalidPacket
@@ -35,13 +35,13 @@ struct SonyARWXMPLayout {
         }
     }
 
-    init(_ data: Data) throws {
+    package init(_ data: Data) throws {
         try self.init(byteCount: data.count) { range in
             data.withUnsafeBytes { Data($0[range]) }
         }
     }
 
-    init(_ file: CaptureMetadataFile) throws {
+    package init(_ file: any RandomAccessByteSource) throws {
         guard file.length <= UInt64(Self.fileLimit) else { throw XMPStoreError.arwTooLarge }
         // Most TIFF tables are near the start. Read distant ranges only as validation needs them.
         let header = try file.read(0..<min(file.length, 64 * 1024))
@@ -57,11 +57,11 @@ struct SonyARWXMPLayout {
         directory = try reader.read()
     }
 
-    func packet(in arw: Data) -> Data? {
+    package func packet(in arw: Data) -> Data? {
         packet { arw.subdata(in: $0) }
     }
 
-    func packet(in file: CaptureMetadataFile) throws -> Data? {
+    package func packet(in file: any RandomAccessByteSource) throws -> Data? {
         try packet { try file.read(UInt64($0.lowerBound)..<UInt64($0.upperBound)) }
     }
 
@@ -72,7 +72,7 @@ struct SonyARWXMPLayout {
         return TIFFXMPDirectory.packetData(in: payload, range: payload.indices)
     }
 
-    func edit(replacingPacket packet: Data, originalByteCount: Int) throws -> Edit {
+    package func edit(replacingPacket packet: Data, originalByteCount: Int) throws -> Edit {
         guard packet.count > 4, packet.count <= TIFFXMPDirectory.packetLimit else { throw XMPStoreError.tooLarge }
         guard let row = directory.packetEntry else { throw XMPStoreError.unsupportedARW }
         let packetOffset = originalByteCount + originalByteCount % 2
@@ -83,7 +83,7 @@ struct SonyARWXMPLayout {
         return Edit(referenceOffset: row + 4, reference: reference, packet: packet, originalByteCount: originalByteCount)
     }
 
-    func replacingPacket(_ packet: Data, in arw: Data) throws -> Data {
+    package func replacingPacket(_ packet: Data, in arw: Data) throws -> Data {
         let edit = try edit(replacingPacket: packet, originalByteCount: arw.count)
         let fields = edit.referenceOffset..<(edit.referenceOffset + edit.reference.count)
         var output = Data()

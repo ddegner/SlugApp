@@ -1,3 +1,4 @@
+import FrameReviewMetadata
 import CoreGraphics
 import CoreImage
 import CryptoKit

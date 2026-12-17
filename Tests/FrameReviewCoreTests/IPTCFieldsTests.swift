@@ -2,6 +2,7 @@ import Foundation
 import ImageIO
 import XCTest
 @testable import FrameReviewCore
+@testable import FrameReviewMetadata
 
 @MainActor
 final class IPTCFieldsTests: XCTestCase {

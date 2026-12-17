@@ -4,6 +4,8 @@ import SwiftUI
 struct PairedJPEGImportRequest: Identifiable {
     let id = UUID()
     let window: ReviewWindow
+    let mode: ReviewMode
+    let lease: FolderLease
     let tabID: UUID
     let selection: Set<String>
 }
@@ -16,24 +18,29 @@ extension PhotoCapture {
 }
 
 extension Workspace {
-    var canBeginPairedJPEGMetadataImport: Bool {
+    var canBeginPairedJPEGMetadataImport: Bool { canBeginPairedJPEGMetadataImport(in: activeReviewMode) }
+
+    func canBeginPairedJPEGMetadataImport(in mode: ReviewMode) -> Bool {
         !hasReviewModal && !isQuitting && activeTab?.canWrite == true && activeTab?.isLoading == false
-            && currentSelection.contains(where: \.canImportPairedJPEGMetadata)
+            && selection(in: mode).contains(where: \.canImportPairedJPEGMetadata)
     }
 
     func beginPairedJPEGMetadataImport(in window: ReviewWindow) {
-        guard canBeginPairedJPEGMetadataImport, let tab = activeTab else { return }
-        pairedJPEGImport = PairedJPEGImportRequest(window: window, tabID: tab.id, selection: currentSelectionIDs)
+        let mode = reviewMode(for: window)
+        guard canBeginPairedJPEGMetadataImport(in: mode), let tab = activeTab else { return }
+        pairedJPEGImport = PairedJPEGImportRequest(window: window, mode: mode, lease: tab.lease, tabID: tab.id,
+                                                   selection: tab.selectedIDs(in: mode))
     }
 
     func preparePairedJPEGMetadataImport(
         _ mode: PairedJPEGMetadataImportMode, request: PairedJPEGImportRequest
     ) async throws -> BatchTemplateReview {
         guard pairedJPEGImport?.id == request.id, activeTab?.id == request.tabID,
-              currentSelectionIDs == request.selection else {
+              activeTab?.lease === request.lease, reviewMode(for: request.window) == request.mode,
+              activeTab?.selectedIDs(in: request.mode) == request.selection else {
             throw BatchTemplateReviewError("The folder or selection changed. Check the selection and try again.")
         }
-        return try await preparePairedJPEGMetadataImport(mode)
+        return try await preparePairedJPEGMetadataImport(mode, surfaceMode: request.mode)
     }
 }
 

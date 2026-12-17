@@ -21,15 +21,15 @@ struct InspectorPresentationSnapshot: Equatable {
     let profileIndex: Int
     #endif
 
-    @MainActor init(workspace: Workspace, tab: ReviewTab) {
-        capture = tab.focused
+    @MainActor init(workspace: Workspace, tab: ReviewTab, mode: ReviewMode? = nil) {
+        capture = tab.focused(in: mode ?? workspace.activeReviewMode)
         let id = capture?.id
         #if FRAME_REVIEW_PROFILE_PREVIEW
         profileIndex = id.flatMap { tab.position[$0] } ?? -1
         #endif
         mark = id.flatMap { workspace.marksStore.entry(for: $0).localMark } ?? LocalMark()
         label = id.flatMap { workspace.marksStore.entry(for: $0).portableLabel } ?? (mark.label == .none ? "" : mark.label.title)
-        let activeMarkWrite = id.flatMap { workspace.requestedMarks[$0] }
+        let activeMarkWrite = id.flatMap { workspace.metadataSaves.pendingMarks[$0] }
         reviewMarkWritePending = activeMarkWrite != nil
         ratingWritePending = activeMarkWrite?.current.value.rating != nil
         rating = id.flatMap { workspace.requestedRating(for: $0) ?? workspace.marksStore.entry(for: $0).rating } ?? 0

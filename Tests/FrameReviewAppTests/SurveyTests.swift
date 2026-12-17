@@ -56,6 +56,7 @@ struct SurveyTests {
 
         // Right-click the untagged photo in the selection.
         let actions = PhotoContextActions(workspace: workspace, tab: tab, capture: frames[1], window: .contactSheet)
+        _ = NSApplication.shared
         let menu = NSHostingMenu(rootView: PhotoContextMenu(actions: actions))
         #expect(menu.items.prefix(7).map(\.title) == [
             "Preview", "Light Table", "Open With", "Reveal in Finder", "", "Move 2 Photos to Trash", "",
@@ -94,8 +95,8 @@ struct SurveyTests {
         #expect(workspace.currentSelection == portraits)
         #expect(tab.selectedCaptures(in: .survey) == portraits)
         #expect(fixture.key("5", mode: .grid))
-        #expect(workspace.focusedMetadataWrites.count == 2)
-        for write in workspace.focusedMetadataWrites.values { await write.value }
+        #expect(workspace.metadataSaves.writes.count == 2)
+        for write in workspace.metadataSaves.writes.values { await write.value }
         for (i, photo) in frames.enumerated() {
             let snapshot = try await workspace.metadata.read(photo.sidecar)
             #expect((snapshot.metadata.rating ?? 0) == (i < 2 ? 5 : 0))
@@ -112,6 +113,95 @@ struct SurveyTests {
         #expect(workspace.rate(1, surfaceMode: .grid) == nil)
         #expect(workspace.rate(1, surfaceMode: .survey) == nil)
         #expect(tab.survey.frames.count == 4)
+    }
+
+    @Test func lightTableInspectorAndEmbedUseTheOriginatingView() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (workspace, tab, frames) = (fixture.workspace, fixture.tab, fixture.photos)
+        workspace.presentReviewWindow = { _ in }
+        workspace.setPicked(true, for: [frames[0], frames[2]], in: tab, surfaceMode: .grid)
+        workspace.setFilenameQuery("portrait", in: tab)
+        workspace.select(frames[0].id, surfaceMode: .grid)
+        workspace.showSurvey()
+        workspace.chooseSurvey(frames[2].id)
+        #expect(tab.focused == frames[0])
+        #expect(InspectorPresentationSnapshot(workspace: workspace, tab: tab).capture == frames[2])
+        workspace.selectAll(surfaceMode: .grid)
+        workspace.chooseSurvey(frames[2].id, modifiers: .command)
+        for mode in [ReviewMode.grid, .survey] {
+            workspace.surveyHasFocus = mode == .grid
+            let action = workspace.reviewCommandAction(.embedJPEG, surfaceMode: mode)
+            try #require(action.isEnabled)
+            action.perform()
+            let request = try #require(workspace.metadataEmbeddingRequest)
+            #expect(request.captures == tab.selectedCaptures(in: mode))
+            #expect(request.window == (mode == .grid ? ReviewWindow.contactSheet : .preview))
+            workspace.metadataEmbeddingRequest = nil
+        }
+    }
+
+    @Test func sheetFilterProtectsOnlyChangesToTheEditedLightTableGroup() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (workspace, tab, frames) = (fixture.workspace, fixture.tab, fixture.photos)
+        workspace.presentReviewWindow = { _ in }
+        workspace.setPicked(true, for: [frames[0], frames[2]], in: tab, surfaceMode: .grid)
+        workspace.setFilenameQuery("portrait", in: tab)
+        workspace.showSurvey()
+        workspace.selectAll(surfaceMode: .grid)
+        workspace.chooseSurvey(frames[2].id, modifiers: .command)
+        workspace.surveyHasFocus = true
+        workspace.refreshSelectionMetadata()
+        await workspace.selectionMetadataLoadTask?.value
+        let session = try #require(workspace.selectionMetadataSession)
+        workspace.editSelectionMetadata(.metadata(.headline), value: .text("Unsaved"), in: session.scope)
+        try #require(session.isDirty)
+        workspace.surveyHasFocus = false
+        workspace.setFilenameQuery("A-portrait", in: tab)
+        try #require(workspace.selectionMetadataState.departure == nil)
+        #expect(tab.selectedCaptures(in: .survey) == [frames[0], frames[2]])
+        #expect(tab.selectedCaptures(in: .grid) == [frames[0]])
+        workspace.setFilenameQuery("B-portrait", in: tab)
+        let departure = try #require(workspace.selectionMetadataState.departure)
+        #expect(workspace.canSaveSelectionMetadataDeparture(departure))
+        workspace.resolveSelectionMetadataDeparture(departure, decision: .cancel)
+        #expect(tab.filenameQuery == "A-portrait")
+        #expect(session.isDirty)
+
+        let save = workspace.reviewCommandAction(.saveMetadata, surfaceMode: .survey)
+        try #require(save.isEnabled)
+        save.perform()
+        try await #require(session.saveTask).value
+        for (index, frame) in frames.enumerated() {
+            let saved = try await workspace.metadata.read(frame.sidecar)
+            #expect(saved.metadata.headline == ([0, 2].contains(index) ? "Unsaved" : nil))
+        }
+    }
+
+    @Test func commandPresentationAndExecutionRespectStaleTargetsAndDisabledReasons() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (workspace, tab, frames) = (fixture.workspace, fixture.tab, fixture.photos)
+        workspace.clearSelection(surfaceMode: .grid)
+        let unavailable = workspace.reviewCommandAction(.rate5, surfaceMode: .grid)
+        #expect(!unavailable.isEnabled)
+        #expect(unavailable.disabledReason != nil)
+        workspace.select(frames[0].id, surfaceMode: .grid)
+        let frozen = ReviewCommandContext(tab, mode: .grid)
+        #expect(frozen.matches(tab, mode: .grid))
+        #expect(!frozen.matches(tab, mode: .preview))
+        let embed = workspace.reviewCommandAction(.embedJPEG, surfaceMode: .grid)
+        embed.perform()
+        let request = try #require(workspace.metadataEmbeddingRequest)
+        tab.selection = [frames[1].id]
+        #expect(!frozen.matches(tab, mode: .grid))
+        #expect(workspace.embedMetadata(request) == nil)
+        #expect(workspace.metadataEmbeddingRequest == nil)
+        let rows = workspace.reviewCommandAction(.lightTableRows, surfaceMode: .grid)
+        rows.perform()
+        #expect(workspace.reviewCommandAction(.lightTableRows, surfaceMode: .grid).presentation.isChecked)
+        #expect(!workspace.reviewCommandAction(.lightTableColumns, surfaceMode: .grid).presentation.isChecked)
     }
 
     @Test func commandsUseTheSelectionInTheirOwnWindow() async throws {

@@ -1,6 +1,7 @@
 import Foundation
 import XCTest
 @testable import FrameReviewCore
+@testable import FrameReviewMetadata
 
 final class PhotoMechanicTemplateTests: XCTestCase {
     func testNativeTemplateKeepsEmptiesSeparateFromEmptyAppend() throws {

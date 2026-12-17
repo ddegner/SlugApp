@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import FrameReviewMetadata
 
 public struct StagedExportJob: Sendable {
     public let manifest: ExportJobManifest

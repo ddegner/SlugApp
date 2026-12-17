@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import FrameReviewCore
+@testable import FrameReviewMetadata
 
 struct DNGXMPStoreTests {
     @Test(arguments: [DNGFixture.Order.little, .big], [false, true])

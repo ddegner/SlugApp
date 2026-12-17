@@ -39,14 +39,16 @@ extension Workspace {
             && sidecarWriteProblem(for: capture) == nil && !draftStore.recoveredIDs.contains(capture.id)
     }
 
-    var canPasteEditorialMetadata: Bool {
+    var canPasteEditorialMetadata: Bool { canPasteEditorialMetadata(in: activeReviewMode) }
+
+    func canPasteEditorialMetadata(in mode: ReviewMode) -> Bool {
         guard editorialClipboard != nil else { return false }
-        let scope = selectionMetadataScope
+        let scope = selectionMetadataScope(in: mode)
         return canPasteEditorialMetadata(editingSelection: scope != nil,
-                                         session: selectionMetadataSession(for: scope))
+                                         session: selectionMetadataSession(for: scope), surface: mode)
     }
 
-    func canPasteEditorialMetadata(editingSelection: Bool, session: SelectionMetadataSession?) -> Bool {
+    func canPasteEditorialMetadata(editingSelection: Bool, session: SelectionMetadataSession?, surface: ReviewMode? = nil) -> Bool {
         guard !isQuitting, !hasReviewModal, editorialCopyRequest == nil,
               editorialClipboard != nil, let tab = activeTab else { return false }
         if editingSelection {
@@ -54,7 +56,7 @@ extension Workspace {
             guard let session else { return true }
             return session.canStagePaste
         }
-        guard let capture = focusedCapture, tab.selection.contains(capture.id), canWriteMetadata(for: capture, in: tab),
+        guard let capture = tab.focused(in: surface ?? activeReviewMode), tab.selection.contains(capture.id), canWriteMetadata(for: capture, in: tab),
               !marksStore.entry(for: capture.id).isPending, editorialPastes[capture.id] == nil,
               let draft = inspectorDraft(for: capture) else { return false }
         return !draft.isDirty
@@ -92,19 +94,20 @@ extension Workspace {
         return task
     }
 
-    func pasteEditorialMetadata() {
-        guard canPasteEditorialMetadata, let clipboard = editorialClipboard, let tab = activeTab else { return }
-        if let scope = selectionMetadataScope {
-            refreshSelectionMetadata()
+    func pasteEditorialMetadata(surface: ReviewMode? = nil) {
+        let mode = surface ?? activeReviewMode
+        guard canPasteEditorialMetadata(in: mode), let clipboard = editorialClipboard, let tab = activeTab else { return }
+        if let scope = selectionMetadataScope(in: mode) {
+            refreshSelectionMetadata(in: mode)
             guard stageSelectionMetadataPaste(clipboard.snapshot, sourceName: clipboard.sourceName, in: scope) else { return }
-        } else if let capture = focusedCapture, let draft = inspectorDraft(for: capture) {
+        } else if let capture = tab.focused(in: mode), let draft = inspectorDraft(for: capture) {
             editorialPastes[capture.id] = SingleEditorialPaste(
                 tabID: tab.id, capture: capture, expectedSidecarVersion: draft.snapshot.version,
                 clipboard: clipboard, fields: preferences.metadataPasteFields ?? []
             )
         }
         captionFocusRequest = nil
-        let role = keyReviewWindow
+        let role: ReviewWindow = mode == .grid ? .contactSheet : .preview
         if let window = windowRouter.window(for: role), window === NSApp?.keyWindow {
             focusCoordinator(for: role).returnToPhoto(in: window)
         }

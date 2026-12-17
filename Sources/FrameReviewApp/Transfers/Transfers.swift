@@ -593,7 +593,7 @@ extension Workspace {
     func canWriteMetadata(for capture: PhotoCapture, in tab: ReviewTab, recoveringImageOnlyWrite: Bool = false) -> Bool {
         tab.canReviewPhotos && tab.canWrite && !capture.hasAmbiguousCompanions
             && !reviewHistoryBlocksWrites(to: capture.id)
-            && !metadataRecoveryTabIDs.contains(tab.id)
+            && !metadataSaves.recovering.contains(tab.id)
             && transferBlock(for: capture) == nil
             && sidecarWriteProblem(for: capture, recoveringImageOnlyWrite: recoveringImageOnlyWrite) == nil
     }

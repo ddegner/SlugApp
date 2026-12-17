@@ -88,7 +88,7 @@ struct JPEGHDRMetadata: Equatable {
     }
 
     private static func properties(in packet: XMPPacket, namespace: String) throws -> [String: XMLNode] {
-        let descriptions = try packet.document.nodes(forXPath: "//*[local-name()='RDF']/*[local-name()='Description']")
+        let descriptions = try packet.rdfDescriptions()
         var result: [String: XMLNode] = [:]
         for parent in descriptions.compactMap({ $0 as? XMLElement }) where parent.uri == rdf {
             let properties = (parent.attributes ?? []) + elements(in: parent)

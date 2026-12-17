@@ -76,30 +76,10 @@ extension Workspace {
     }
 
     private func scheduleMetadataAutosave(_ capture: PhotoCapture, in tab: ReviewTab, surfaceMode: ReviewMode?) {
-        let id = capture.id
-        guard let draft = draftStore.session(for: id).draft, draft.isDirty, draft.invalidKeywordInput == nil,
-              marksStore.entry(for: id).error == nil else {
-            if marksStore.entry(for: id).isPending {
-                draftStore.autosaves[id]?.stopTimer()
-            } else {
-                cancelMetadataAutosave(for: id)
-            }
-            return
-        }
-        let request: MetadataAutosave
-        if let scheduled = draftStore.autosaves[id], scheduled.tab === tab, scheduled.lease === tab.lease, scheduled.history != nil,
-           scheduled.matches(capture) {
-            request = scheduled
-        } else {
-            cancelMetadataAutosave(for: id)
-            let name = draft.value.caption == draft.baseline.caption ? "metadata edit" : "caption edit"
-            let history = beginReviewAction(name, leases: [tab.lease], targets: [id])
-            request = MetadataAutosave(capture: capture, tab: tab, surfaceMode: surfaceMode ?? tab.mode, history: history)
-            draftStore.setAutosave(request, for: id)
-        }
-        request.schedule(on: draftStore.clock) { [weak self, weak request] in
-            guard let self, let request, draftStore.autosaves[id] === request else { return }
-            finishMetadataAutosave(for: id)
+        metadataSaves.schedule(capture, in: tab, surfaceMode: surfaceMode, drafts: draftStore,
+                               marks: marksStore.entry(for: capture.id), cancel: { self.cancelMetadataAutosave(for: capture.id) },
+                               begin: { self.beginReviewAction($0, leases: [tab.lease], targets: [capture.id]) }) { [weak self, id = capture.id] in
+            self?.finishMetadataAutosave(for: id)
         }
     }
 
@@ -198,10 +178,6 @@ extension Workspace {
     }
 
     private func drainMetadataAutosaves(for ids: [String]) async {
-        while !Task.isCancelled {
-            for id in ids { finishMetadataAutosave(for: id) }
-            guard let write = ids.lazy.compactMap({ self.focusedMetadataWrites[$0] }).first else { return }
-            await write.value
-        }
+        await metadataSaves.drainAutosaves(for: ids) { self.finishMetadataAutosave(for: $0) }
     }
 }

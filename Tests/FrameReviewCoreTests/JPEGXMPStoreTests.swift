@@ -4,6 +4,7 @@ import ImageIO
 import UniformTypeIdentifiers
 import XCTest
 @testable import FrameReviewCore
+@testable import FrameReviewMetadata
 
 @MainActor
 final class JPEGXMPStoreTests: XCTestCase {

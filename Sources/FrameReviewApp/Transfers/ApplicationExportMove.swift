@@ -25,7 +25,8 @@ extension Workspace {
                   draft.destinationFolder === folder, draft.exportNaming() == naming,
                   tab === activeTab, tab.lease === draft.source, tab.scanRootIdentity == identity,
                   tab.canReviewPhotos, tab.canWrite, !tab.isLoading, draft.captures == selection,
-                  currentSelection == selection, canStartExport, exports.canPerformJobAction,
+                  reviewMode(for: draft.reviewWindow) == draft.sourceMode,
+                  tab.selectedCaptures(in: draft.sourceMode) == selection, canStartExport, exports.canPerformJobAction,
                   dropTransferTask == nil, reviewUndoTask == nil, handoffAdmissionCaptureIDs.isEmpty else {
                 throw HandoffAdmissionError(reason: "The selection or folder changed. Reopen Export to move photos.")
             }

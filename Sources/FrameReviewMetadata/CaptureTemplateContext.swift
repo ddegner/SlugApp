@@ -1,45 +1,42 @@
 import Foundation
 
 public struct CaptureTemplateDate: Sendable {
-    let cameraClock: String?
-    let birth: Date?
-    let modified: Date?
-    let readsCompanion: Bool
-
-    public init(_ capture: PhotoCapture) {
-        let primary = capture.primary
-        let primaryClock = PhotoLibrary.originalCaptureText(for: primary.url)
-        let companion = capture.isPair ? capture.raster : nil
-        readsCompanion = primaryClock == nil && companion != nil
-        cameraClock = primaryClock ?? companion.flatMap { PhotoLibrary.originalCaptureText(for: $0.url) }
-        birth = primary.created
-        modified = primary.modified
-    }
+    package let cameraClock: String?
+    package let birth: Date?
+    package let modified: Date?
+    package let readsCompanion: Bool
 
     public func day(on date: Date, timeZone: TimeZone) -> String {
         cameraClock.map { String($0.prefix(10)) } ?? XMPDateCreatedSource.localDay(birth ?? modified ?? date, in: timeZone)
     }
+
+    package init(cameraClock: String?, birth: Date?, modified: Date?, readsCompanion: Bool) {
+        self.cameraClock = cameraClock
+        self.birth = birth
+        self.modified = modified
+        self.readsCompanion = readsCompanion
+    }
 }
 
-struct CaptureTemplateContext: Codable, Equatable, Sendable {
-    struct Clock: Codable, Equatable, Sendable {
-        let captureTime: String?
-        let captureDay: String
-        let shortCaptureDay: String?
-        let birthClock: String?
-        let readsCompanion: Bool
+package struct CaptureTemplateContext: Codable, Equatable, Sendable {
+    package struct Clock: Codable, Equatable, Sendable {
+        package let captureTime: String?
+        package let captureDay: String
+        package let shortCaptureDay: String?
+        package let birthClock: String?
+        package let readsCompanion: Bool
     }
 
-    let filenameBase: String
-    let clock: Clock?
-    let place: CaptureTemplatePlace?
-    let gps: [IPTCField: XMPChange<IPTCValue>]
-    let preservedFields: Set<IPTCField>
-    let localeIdentifier: String
+    package let filenameBase: String
+    package let clock: Clock?
+    package let place: CaptureTemplatePlace?
+    package let gps: [IPTCField: XMPChange<IPTCValue>]
+    package let preservedFields: Set<IPTCField>
+    package let localeIdentifier: String
 
-    var readsCompanion: Bool { clock?.readsCompanion == true || place != nil }
+    package var readsCompanion: Bool { clock?.readsCompanion == true || place != nil }
 
-    func locationValue(
+    package func locationValue(
         for field: IPTCField, replacement: XMPChange<IPTCValue>?, replacementPlace: XMPChange<IPTCValue>?
     ) -> String? {
         guard let place, let member = field.capturePlaceMember else { return nil }
@@ -58,12 +55,12 @@ struct CaptureTemplateContext: Codable, Equatable, Sendable {
     }
 }
 
-struct CaptureTemplatePlace: Codable, Equatable, Sendable {
-    let records: [IPTCRecord]?
-    let legacy: [IPTCField: String]
-    let isEditable: Bool
+package struct CaptureTemplatePlace: Codable, Equatable, Sendable {
+    package let records: [IPTCRecord]?
+    package let legacy: [IPTCField: String]
+    package let isEditable: Bool
 
-    func value(_ field: IPTCField) -> String? {
+    package func value(_ field: IPTCField) -> String? {
         if let member = field.capturePlaceMember, let records, let text = IPTCValue.records(records).capturePlaceText(member) {
             return text
         }
@@ -78,7 +75,7 @@ struct CaptureTemplatePlace: Codable, Equatable, Sendable {
         return fields.subtracting(preserved)
     }
 
-    static func projecting(
+    package static func projecting(
         _ changes: [IPTCField: XMPChange<IPTCValue>], authored: Set<IPTCField>,
         in context: CaptureTemplateContext
     ) -> [IPTCField: XMPChange<IPTCValue>] {
@@ -157,6 +154,12 @@ struct CaptureTemplatePlace: Codable, Equatable, Sendable {
             return countryKey(name) == key
         }?.identifier
     }
+
+    package init(records: [IPTCRecord]?, legacy: [IPTCField: String], isEditable: Bool) {
+        self.records = records
+        self.legacy = legacy
+        self.isEditable = isEditable
+    }
 }
 
 extension XMPPatch {
@@ -164,9 +167,9 @@ extension XMPPatch {
         CaptureTemplatePlace.projectedFields(for: Set(iptc.keys), preserving: fields)
     }
 
-    public mutating func prepareCaptureTemplate(
+    package mutating func prepareTemplateValues(
         filenameBase: String, date: CaptureTemplateDate?, on instant: Date, timeZone: TimeZone,
-        locale: Locale, calendar: Calendar, place: CaptureGPSReport?,
+        locale: Locale, calendar: Calendar, place: CaptureTemplatePlace?,
         gps: [IPTCField: XMPChange<IPTCValue>], preservedFields: Set<IPTCField>
     ) {
         let clock = date.map { date in
@@ -179,7 +182,7 @@ extension XMPPatch {
                 }, readsCompanion: date.readsCompanion
             )
         }
-        captureTemplateContext = CaptureTemplateContext(filenameBase: filenameBase, clock: clock, place: place?.templatePlace,
+        captureTemplateContext = CaptureTemplateContext(filenameBase: filenameBase, clock: clock, place: place,
                                                         gps: gps, preservedFields: preservedFields, localeIdentifier: locale.identifier)
     }
 }

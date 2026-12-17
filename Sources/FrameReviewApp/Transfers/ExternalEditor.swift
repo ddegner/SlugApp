@@ -58,9 +58,12 @@ extension Workspace {
     }
 
     func canOpenInEditor(in mode: ReviewMode) -> Bool {
-        if externalEditorTarget == .captureOne { return canBeginCaptureOneCatalog(in: mode) }
-        guard !hasReviewModal, !isQuitting, captureOneCatalogStatus == nil else { return false }
-        return activeTab?.hasSelection(in: mode) == true
+        canOpenInEditor(for: selection(in: mode))
+    }
+
+    func canOpenInEditor(for captures: [PhotoCapture]) -> Bool {
+        if externalEditorTarget == .captureOne { return canBeginCaptureOneCatalog(for: captures) }
+        return !hasReviewModal && !isQuitting && captureOneCatalogStatus == nil && !captures.isEmpty
     }
     var canChooseExternalEditor: Bool { folderPicker == nil && !hasReviewModal && !isQuitting }
 

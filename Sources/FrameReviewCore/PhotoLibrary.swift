@@ -1,44 +1,10 @@
 import Foundation
+import FrameReviewMetadata
 import ImageIO
 import os
 
-public struct PhotoFile: Codable, Hashable, Sendable {
-    public enum Kind: Codable, Sendable {
-        case raw, raster, xmp, adjustment, audio
-
-        public var isImage: Bool { self == .raw || self == .raster }
-
-        static let jpegExtensions = ["jpg", "jpeg", "jpe", "jfif"]
-
-        private static let kindsByExtension = Dictionary(uniqueKeysWithValues: [
-            (Self.raw, ["arw", "cr2", "cr3", "crw", "dng", "nef", "nrw", "raf", "orf", "rw2", "pef", "sr2", "srf", "srw", "x3f", "3fr", "iiq", "mos"]),
-            (.raster, jpegExtensions + ["mpo", "heic", "heif", "hif", "tiff", "tif", "png", "webp", "avif", "jxl", "psd"]),
-            (.xmp, ["xmp"]), (.adjustment, ["acr"]), (.audio, ["wav"]),
-        ].flatMap { kind, extensions in extensions.map { ($0, kind) } })
-
-        static let extensions = kindsByExtension.keys.sorted()
-
-        private static let caseSensitiveExtensions = extensions.flatMap { suffix in
-            suffix.reduce([""]) { prefixes, character in
-                let lower = String(character)
-                let upper = lower.uppercased()
-                if upper == lower { return prefixes.map { $0 + lower } }
-                return prefixes.flatMap { [$0 + lower, $0 + upper] }
-            }
-        }
-
-        static func companionExtensions(caseSensitive: Bool) -> [String] {
-            caseSensitive ? caseSensitiveExtensions : extensions
-        }
-
-        public static func from(extension ext: String) -> Self? {
-            kindsByExtension[ext.lowercased()]
-        }
-
-        public static func isJPEGExtension(_ ext: String) -> Bool {
-            jpegExtensions.contains(ext.lowercased())
-        }
-    }
+public struct PhotoFile: Codable, Hashable, Sendable, CaptureMember {
+    public typealias Kind = MediaFileKind
 
     public let url: URL
     public let kind: Kind
@@ -160,6 +126,21 @@ public struct PhotoCapture: Identifiable, Hashable, Sendable {
     public var reviewSidecar: URL? { hasAmbiguousCompanions ? nil : sidecar }
     public var totalBytes: Int64 { files.reduce(0) { $0 + $1.bytes } }
     public var isPair: Bool { files.contains { $0.kind == .raw } && raster != nil }
+
+    /// A quick check for known image revisions and a new, changed or removed sidecar.
+    /// Full companion discovery and byte verification still belong to scan and save.
+    public func metadataFilesAreCurrent() -> Bool {
+        guard !hasAmbiguousCompanions, primary.isCurrent(),
+              !isPair || raster?.isCurrent() == true else { return false }
+        return sidecarIsCurrent()
+    }
+
+    fileprivate func sidecarIsCurrent() -> Bool {
+        if let file = files.first(where: { $0.kind == .xmp }) { return file.isCurrent() }
+        var state = stat()
+        return lstat(sidecar.path, &state) == -1 && errno == ENOENT
+    }
+
     public var formatLabel: String {
         if isPair, let raster { return "\(primary.url.pathExtension.uppercased()) + \(raster.url.pathExtension.uppercased())" }
         return primary.url.pathExtension.uppercased()
@@ -499,13 +480,7 @@ public enum PhotoLibrary {
         let changedGroups = try changedCaptureGroups(captures)
         for capture in captures {
             try Task.checkCancellation()
-            if changedGroups.contains(capture.id) { return capture }
-            if let sidecar = capture.files.first(where: { $0.kind == .xmp }) {
-                if !sidecar.isCurrent() { return capture }
-            } else {
-                var state = stat()
-                if lstat(capture.sidecar.path, &state) != -1 || errno != ENOENT { return capture }
-            }
+            if changedGroups.contains(capture.id) || !capture.sidecarIsCurrent() { return capture }
         }
         return nil
     }
@@ -1041,12 +1016,10 @@ public enum PhotoLibrary {
     }
 
     static func groupFiles(key: String, files: [PhotoFile]) -> [PhotoCapture] {
-        let images = files.filter { $0.kind.isImage }
-        guard let lead = images.first else { return [] }
-        let nonImages = files.filter { !$0.kind.isImage }
-        let ambiguous = images.filter { $0.kind == .raw }.count > 1 ||
-            images.filter { $0.kind == .raster }.count > 1 ||
-            Set(nonImages.map(\.kind)).count != nonImages.count
+        guard let group = CaptureGroup(files), let lead = group.images.first else { return [] }
+        let images = group.images
+        let nonImages = group.companions
+        let ambiguous = group.ambiguous
         let directory = lead.url.deletingLastPathComponent()
         let storageStem = lead.url.deletingPathExtension().lastPathComponent
         if ambiguous {

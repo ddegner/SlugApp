@@ -78,7 +78,7 @@ struct PhotoTrashSerializationTests {
 
         let prepGate = AsyncTrashGate()
         defer { prepGate.release() }
-        workspace.focusedMetadataWrites[settledA.id] = Task { await prepGate.wait() }
+        workspace.metadataSaves.writes[settledA.id] = Task { await prepGate.wait() }
 
         workspace.requestPhotoTrash([settledA], in: tab, window: .contactSheet)
         let request = try #require(workspace.photoTrashRequest)
@@ -104,7 +104,7 @@ struct PhotoTrashSerializationTests {
 
         // Phase 2: release metadata preparation gate and enter active Trash execution (trashingPhotoIDs).
         prepGate.release()
-        workspace.focusedMetadataWrites.removeValue(forKey: settledA.id)
+        workspace.metadataSaves.writes.removeValue(forKey: settledA.id)
         try await trashGate.waitUntilEntered()
         #expect(workspace.trashingPhotoIDs.contains(settledA.id))
         workspace.runReviewHistory(.undo)

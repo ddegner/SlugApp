@@ -370,7 +370,7 @@ extension Workspace {
         guard metadataEmbeddingProgress.map({ job in affected.contains { $0.id == job.tabID } }) != true,
               !editorialPastes.values.contains(where: { move.contains($0.capture.primary.url) }) else { return false }
         return !affected.contains { tab in
-            tab.captures.contains { focusedMetadataWrites[$0.id] != nil || marksStore.entry(for: $0.id).isPending }
+            tab.captures.contains { metadataSaves.writes[$0.id] != nil || marksStore.entry(for: $0.id).isPending }
         }
     }
 
@@ -436,11 +436,11 @@ extension Workspace {
         let clean = tabs.filter { tab in
             guard activeID != tab.id, !tab.isRenaming, !tab.isProvisionalIngestTab,
                   !hasUncommittedSelectionMetadata(in: tab.id),
-                  metadataRecoveryTasks[tab.id] == nil,
+                  metadataSaves.recoveryTasks[tab.id] == nil,
                   metadataEmbeddingProgress?.tabID != tab.id,
                   !editorialPastes.values.contains(where: { $0.tabID == tab.id }) else { return false }
             return !tab.captures.contains { capture in
-                focusedMetadataWrites[capture.id] != nil || marksStore.entry(for: capture.id).isPending
+                metadataSaves.writes[capture.id] != nil || marksStore.entry(for: capture.id).isPending
                     || draftStore.session(for: capture.id).draft?.isDirty == true
             }
         }

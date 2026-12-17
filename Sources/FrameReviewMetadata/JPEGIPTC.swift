@@ -1,55 +1,54 @@
-import CryptoKit
 import Foundation
 
-enum JPEGIPTC {
-    enum FieldEdit {
+package enum JPEGIPTC {
+    package enum FieldEdit {
         case values([String])
         case creatorSequence([String])
         case captionWriters(String)
         case unrepresentable
     }
 
-    static func subjectCode(from reference: String) -> String? {
+    package static func subjectCode(from reference: String) -> String? {
         guard let field = Field.byID[12] else { return nil }
         return try? subjectCode(Data(reference.utf8), field: field)
     }
 
-    static func intellectualGenre(from reference: String) -> String? {
+    package static func intellectualGenre(from reference: String) -> String? {
         guard reference.utf8.starts(with: "000:".utf8), reference.utf8.count > 4, let field = Field.byID[4],
               (try? field.bytes(for: reference)) != nil else { return nil }
         return String(decoding: reference.utf8.dropFirst(4), as: UTF8.self)
     }
 
-    static let photoshopIdentifier = Array("Photoshop 3.0\0".utf8)
+    package static let photoshopIdentifier = Array("Photoshop 3.0\0".utf8)
     private static let resourceSignature = Array("8BIM".utf8)
     private static let metadataResource: UInt16 = 0x0404
     private static let xmpResource: UInt16 = 0x0424
     private static let digestResource: UInt16 = 0x0425
-    private static let emptyDigest = Data(Insecure.MD5.hash(data: Data()))
+    private static let emptyDigest = JPEGDigest.md5(Data())
     private static let utf8Designation = Data([0x1b, 0x25, 0x47])
     private static let asciiDesignation = Data([0x1b, 0x28, 0x42])
     private static let latin1Designation = Data([0x1b, 0x2d, 0x41])
 
-    static func editorialFields(in payloads: [Data]) throws -> [IPTCField: IPTCValue] {
+    package static func editorialFields(in payloads: [Data]) throws -> [IPTCField: IPTCValue] {
         try metadata(in: payloads, includesAllMappedFields: false).fields.iptc
     }
 
-    static func containsPhotoshopXMP(in payloads: [Data]) throws -> Bool {
+    package static func containsPhotoshopXMP(in payloads: [Data]) throws -> Bool {
         try payloads.enumerated().contains { index, payload in
             try readResources(payload, segmentIndex: index).contains { $0.id == xmpResource }
         }
     }
 
-    struct Metadata {
-        let fields: XMPMetadata
-        var creators: [String] = []
-        var hasPhotoshopXMP = false
-        var ownedDatasets: Set<UInt8> = []
-        var unreadableDatasets: Set<UInt8> = []
-        var imageIORecordCounts: [UInt8: Int] = [:]
+    package struct Metadata {
+        package let fields: XMPMetadata
+        package var creators: [String] = []
+        package var hasPhotoshopXMP = false
+        package var ownedDatasets: Set<UInt8> = []
+        package var unreadableDatasets: Set<UInt8> = []
+        package var imageIORecordCounts: [UInt8: Int] = [:]
     }
 
-    static func metadata(
+    package static func metadata(
         in payloads: [Data], includesAllMappedFields: Bool, usesAuthoritativeLegacyFields: Bool = false,
         preservesSupplementalCategoryPositions: Bool = false
     ) throws -> Metadata {
@@ -72,11 +71,11 @@ enum JPEGIPTC {
         return parsed
     }
 
-    static func editorialFields(inIIM iim: Data, wordPadding: Bool = false) throws -> [IPTCField: IPTCValue] {
+    package static func editorialFields(inIIM iim: Data, wordPadding: Bool = false) throws -> [IPTCField: IPTCValue] {
         try metadata(inIIM: iim, includesAllMappedFields: false, wordPadding: wordPadding).fields.iptc
     }
 
-    static func metadata(
+    package static func metadata(
         inIIM iim: Data, includesAllMappedFields: Bool, wordPadding: Bool = false,
         usesAuthoritativeLegacyFields: Bool = false, preservesSupplementalCategoryPositions: Bool = false
     ) throws -> Metadata {
@@ -203,6 +202,7 @@ enum JPEGIPTC {
     struct Reconciliation {
         var existing: [Int: Data] = [:]
         var added: Data?
+
     }
 
     /// Check for competing XMP and reconcile one IPTC resource across complete Photoshop APP13 segments.
@@ -255,12 +255,12 @@ enum JPEGIPTC {
         if let digest = iptc == nil ? placeholderDigests.first ?? digest : digest {
             guard digest.value.count == 16 else { throw XMPStoreError.unsupportedJPEG }
             let digestPayload = payloads[digest.segmentIndex]
-            let oldDigest = Data(Insecure.MD5.hash(data: original))
+            let oldDigest = JPEGDigest.md5(original)
             // A digest that already disagrees may represent third-party IPTC edits.
             // Keep that reconciliation signal for fields outside this write.
             if digestPayload[digest.value] == oldDigest {
                 var editedDigest = digestPayload
-                editedDigest.replaceSubrange(digest.value, with: Data(Insecure.MD5.hash(data: updated)))
+                editedDigest.replaceSubrange(digest.value, with: JPEGDigest.md5(updated))
                 result.existing[digest.segmentIndex] = editedDigest
             }
         }

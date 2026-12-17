@@ -3,24 +3,52 @@ import FrameReviewCore
 import Observation
 import SwiftUI
 
+/// Snapshot only at a command boundary that can outlive the current event.
+@MainActor
+struct ReviewCommandContext {
+    let mode: ReviewMode
+    let tabID: UUID?
+    let lease: FolderLease?
+    let focus: PhotoCapture?
+    let selection: [PhotoCapture]
+
+    init(_ tab: ReviewTab?, mode: ReviewMode) {
+        self.mode = mode
+        tabID = tab?.id
+        lease = tab?.lease
+        focus = tab?.focused(in: mode)
+        selection = tab?.selectedCaptures(in: mode) ?? []
+    }
+
+    func matches(_ tab: ReviewTab?, mode: ReviewMode) -> Bool {
+        self.mode == mode && tabID == tab?.id && lease === tab?.lease && focus == tab?.focused(in: mode)
+            && selection == (tab?.selectedCaptures(in: mode) ?? [])
+    }
+}
+
 struct ReviewCommandState: Equatable {
+    let title: String?
+    let disabledReason: String?
     let isEnabled: Bool
     let isChecked: Bool
 }
 
 @MainActor
 struct ReviewCommandAction {
+    var title: String?
+    var disabledReason: String?
     let isEnabled: Bool
-    let isChecked: Bool
+    var isChecked: Bool
     let perform: () -> Void
 
-    init(isEnabled: Bool, isChecked: Bool = false, perform: @escaping () -> Void) {
+    init(isEnabled: Bool, isChecked: Bool = false, reason: String? = nil, perform: @escaping () -> Void) {
         self.isEnabled = isEnabled
         self.isChecked = isChecked
-        self.perform = perform
+        self.disabledReason = isEnabled ? nil : reason
+        self.perform = isEnabled ? perform : {}
     }
 
-    var presentation: ReviewCommandState { .init(isEnabled: isEnabled, isChecked: isChecked) }
+    var presentation: ReviewCommandState { .init(title: title, disabledReason: disabledReason, isEnabled: isEnabled, isChecked: isChecked) }
 
     static func toggle(_ binding: Binding<Bool>, isEnabled: Bool = true) -> Self {
         Self(isEnabled: isEnabled, isChecked: binding.wrappedValue) { binding.wrappedValue.toggle() }
@@ -230,6 +258,41 @@ extension Workspace {
     }
 
     func reviewCommandAction(_ command: ShortcutCommand, surfaceMode: ReviewMode) -> ReviewCommandAction {
+        var result = resolveReviewCommand(command, surfaceMode: surfaceMode)
+        let tab = activeTab
+        result.title = result.title ?? command.title
+        if let sort = command.sort { result.isChecked = tab?.sort == sort }
+        switch command {
+        case .includeSubfolders: result.isChecked = tab?.includesSubfolders == true
+        case .favoriteFolder: result.title = activeFolderIsFavorite ? "Remove Folder from Favorites" : "Add Folder to Favorites"
+        case .singlePhoto: result.isChecked = surfaceMode == .preview
+        case .reverseSort: result.isChecked = tab?.reverse == true
+        case .lightTableRows: result.isChecked = preferences.lightTableOrientation == .rows
+        case .lightTableColumns: result.isChecked = preferences.lightTableOrientation == .columns
+        case .resetLightTable: result.title = resetLightTableGroupsTitle
+        case .toggleTag:
+            result.isChecked = result.isEnabled && !canSetReviewTag(true, surfaceMode: surfaceMode)
+            result.title = result.isChecked ? "Untag" : "Tag"
+        default: break
+        }
+        if !result.isEnabled, result.disabledReason == nil {
+            if isQuitting { result.disabledReason = "The application is closing." }
+            else if hasReviewModal || transferReconnectIsKey { result.disabledReason = "Finish the open dialog first." }
+            else if command == .rename { result.disabledReason = renameSelectionProblem(in: surfaceMode) }
+            else if tab == nil { result.disabledReason = "Open a folder first." }
+            else if command == .pinReference { result.disabledReason = "Open Compare and choose a candidate." }
+            else if command == .pasteMetadata && editorialClipboard == nil { result.disabledReason = "Copy metadata first." }
+            else if command == .importPairedJPEG { result.disabledReason = "Select a writable RAW and JPEG pair." }
+            else if let format = command.embed { result.disabledReason = "Select writable \(format.rawValue) files with saved metadata." }
+            else if command.scope == .preview && surfaceMode == .grid { result.disabledReason = "Open Preview first." }
+            else if tab?.isLoading == true { result.disabledReason = "Wait for this folder to finish loading." }
+            else if tab?.hasSelection(in: surfaceMode) == false { result.disabledReason = "Select a photo in this view." }
+            if result.disabledReason == nil { result.disabledReason = "Unavailable in the current view." }
+        }
+        return result
+    }
+
+    private func resolveReviewCommand(_ command: ShortcutCommand, surfaceMode: ReviewMode) -> ReviewCommandAction {
         guard !isQuitting else { return .unavailable }
         switch command {
         case .showLog: return action { self.openJobLog() }
@@ -256,26 +319,39 @@ extension Workspace {
             canReview && tab?.hasSelection(in: surfaceMode) == true && (surfaceMode == .grid || capture != nil)
         }
         if let filter = command.filter {
-            return action(canReview) { self.applyReviewFilter(filter) }
+            return filterAction(filter, in: tab)
         }
-        if let rating = command.rating {
-            return markAction(canMark, in: surfaceMode, for: capture) {
-                self.rate(rating, surfaceMode: surfaceMode)
-            }
-        }
-        if let color = command.color {
-            return markAction(canMark, in: surfaceMode, for: capture) {
-                self.setLabel(color, surfaceMode: surfaceMode)
+        if command.rating != nil || command.color != nil {
+            guard canMark, let tab else { return .unavailable }
+            return markCommand(command, targets: tab.selectedCaptures(in: surfaceMode), tab: tab) {
+                guard self.permitsPreviewMark(in: surfaceMode, for: capture) else { return }
+                if let rating = command.rating { self.rate(rating, surfaceMode: surfaceMode) }
+                if let color = command.color { self.setLabel(color, surfaceMode: surfaceMode) }
             }
         }
         if let sort = command.sort, let tab, canReview {
             return action { self.reviewSetting(\.sort, in: tab).wrappedValue = sort }
         }
         if let format = command.embed {
-            return action(canEmbedMetadata(in: format)) { self.requestMetadataEmbedding(in: format) }
+            return action(canEmbedMetadata(in: format, surfaceMode: surfaceMode)) {
+                self.requestMetadataEmbedding(in: format, surfaceMode: surfaceMode)
+            }
         }
 
         switch command {
+        case .openCaptureOne:
+            return action(canBeginCaptureOneCatalog(in: surfaceMode)) { self.beginCaptureOneCatalog(in: surfaceMode) }
+        case .systemPreview:
+            guard let tab, tab.hasSelection(in: surfaceMode) else { return .unavailable }
+            return action { self.openPhotosInPreview(tab.selectedCaptures(in: surfaceMode), lease: tab.lease) }
+        case .importPairedJPEG:
+            return action(canBeginPairedJPEGMetadataImport(in: surfaceMode)) { self.beginPairedJPEGMetadataImport(in: window) }
+        case .lightTableRows, .lightTableColumns:
+            return action { self.setLightTableOrientation(command == .lightTableRows ? .rows : .columns) }
+        case .resetLightTable:
+            return action(tab?.mode == .survey && tab?.survey.grouping.rows != nil && tab?.arrangementLoading == false) {
+                self.resetSurveyRows()
+            }
         case .openFolder: return action { self.openFolder() }
         case .folderBack:
             return action(browser.backDestination != nil) { self.navigateFolderBack() }
@@ -320,8 +396,9 @@ extension Workspace {
         case .deselectPhotos:
             return action(canReview && tab?.selectionSize != .empty) { self.clearSelection(surfaceMode: surfaceMode) }
         case .findByFilename: return action(canReview) { self.findFilename() }
-        case .survey, .surveyOnSecondDisplay:
-            return action(canReview) { self.showSurvey(onSecondDisplay: command == .surveyOnSecondDisplay) }
+        case .survey: return comparisonAction(.survey, from: window)
+        case .surveyOnSecondDisplay:
+            return action(canReview) { self.showSurvey(onSecondDisplay: true) }
         case .untagAll:
             return action(canUntagAll) { self.untagAll() }
         case .removeFromSurvey:
@@ -332,10 +409,8 @@ extension Workspace {
             }
         case .singlePhoto:
             return action(canReview && (surfaceMode == .compare || capture != nil)) { self.setPreviewLayout(.single) }
-        case .compareHorizontally:
-            return action(canReview && (surfaceMode == .compare || canOpenComparison)) { self.setPreviewLayout(.horizontal) }
-        case .compareVertically:
-            return action(canReview && (surfaceMode == .compare || canOpenComparison)) { self.setPreviewLayout(.vertical) }
+        case .compareHorizontally: return comparisonAction(.horizontal, from: window)
+        case .compareVertically: return comparisonAction(.vertical, from: window)
         case .pinReference:
             return action(surfaceMode == .compare && canPinComparisonReference) { self.pinReference() }
         case .zoomIn, .zoomOut:
@@ -381,23 +456,111 @@ extension Workspace {
                 self.captionFocusRequest = (window, UUID())
             }
         case .copyMetadata:
-            return action(canCopyEditorialMetadata) { self.copyEditorialMetadata() }
+            guard let capture else { return .unavailable }
+            return action(canCopyEditorialMetadata(from: capture)) { self.copyEditorialMetadata(from: capture) }
         case .pasteMetadata:
             guard let revealDetails = windowCommands(for: window)?.revealDetails else { return .unavailable }
-            return action(canPasteEditorialMetadata) {
+            return action(canPasteEditorialMetadata(in: surfaceMode)) {
                 revealDetails()
-                self.pasteEditorialMetadata()
+                self.pasteEditorialMetadata(surface: surfaceMode)
             }
         case .saveMetadata:
-            guard selectionMetadataScope == nil, let capture, canReview, tab?.canWrite == true,
-                  editorialPastes[capture.id]?.draft.canApply ?? (inspectorDraft(for: capture)?.isDirty == true),
-                  !marksStore.entry(for: capture.id).isPending,
-                  transferBlock(for: capture) == nil, sidecarWriteProblem(for: capture) == nil else { return .unavailable }
-            return action { self.saveMetadata(capture, surfaceMode: surfaceMode) }
+            return metadataSaveAction(in: surfaceMode)
         case .batchTemplate:
             return action(presentBatchTemplateWindow != nil) { self.presentBatchTemplateWindow?() }
         default:
             return .unavailable
+        }
+    }
+
+    func markCommand(_ command: ShortcutCommand, targets: [PhotoCapture], tab: ReviewTab,
+                     perform: @escaping () -> Void) -> ReviewCommandAction {
+        let blocked = targets.first { !canWriteMetadata(for: $0, in: tab) || selectionMetadataWriteInProgress(for: $0) }
+        let checked = !targets.isEmpty && targets.allSatisfy { capture in
+            let entry = marksStore.entry(for: capture.id)
+            if let rating = command.rating { return (requestedRating(for: capture.id) ?? entry.rating) == rating }
+            return LocalLabel.effectiveClass(portable: entry.portableLabel, local: entry.localMark?.label ?? .none) == command.color
+        }
+        let reason = blocked.map { transferBlock(for: $0) ?? sidecarWriteProblem(for: $0)
+            ?? ($0.hasAmbiguousCompanions ? "Check ambiguous companion files." : "Metadata is unavailable for \($0.filename).") }
+        return .init(isEnabled: !targets.isEmpty && blocked == nil, isChecked: checked, reason: reason, perform: perform)
+    }
+
+    func filterAction(_ filter: ReviewFilterCommand, in tab: ReviewTab?) -> ReviewCommandAction {
+        guard let tab, activeTab === tab, tab.canReviewPhotos, !isQuitting, !hasReviewModal, !transferReconnectIsKey else {
+            return .unavailable
+        }
+        return .init(isEnabled: true, isChecked: tab.isFilterEnabled(filter)) {
+            guard self.activeTab === tab else { return }
+            self.applyReviewFilter(filter)
+        }
+    }
+
+    // The Contact Sheet opens a comparison. Preview can also rotate an existing pair.
+    func comparisonAction(_ layout: ReviewPreviewLayout, from window: ReviewWindow) -> ReviewCommandAction {
+        guard let tab = activeTab, tab.canReviewPhotos, !isQuitting, !hasReviewModal, !transferReconnectIsKey else {
+            return .unavailable
+        }
+        let rotating = window == .preview && tab.mode == .compare
+        let selected = layout == .survey ? tab.mode == .survey : rotating && tab.previewLayout == layout
+        return .init(isEnabled: layout == .survey || rotating || canOpenComparison, isChecked: selected,
+                     reason: "Choose two photos to compare.") {
+            guard self.activeTab === tab else { return }
+            self.setPreviewLayout(layout, from: window)
+        }
+    }
+
+    func customSortAction(_ preset: ReviewCustomSortPreset, in tab: ReviewTab) -> ReviewCommandAction {
+        let enabled = activeTab === tab && tab.canReviewPhotos && !isQuitting && !hasReviewModal && !transferReconnectIsKey
+        return .init(isEnabled: enabled, isChecked: tab.sort == .custom && tab.customSortSlot == preset.slot,
+                     reason: "Return to the open folder to sort photos.") {
+            self.selectCustomSort(preset, in: tab)
+        }
+    }
+
+    func metadataSaveAction(
+        in mode: ReviewMode, displayed: PhotoCapture? = nil, advance: (@MainActor () -> Void)? = nil
+    ) -> ReviewCommandAction {
+        if let scope = selectionMetadataScope(in: mode) {
+            guard displayed == nil, advance == nil, let session = selectionMetadataSession(for: scope) else {
+                return .unavailable
+            }
+            let retry = session.canRetry
+            var action = ReviewCommandAction(
+                isEnabled: session.canSave || retry,
+                reason: session.hasInvalidKeywords ? "Check keyword quotes." : session.message
+                    ?? (session.isSaving ? "A save is in progress." : "Check a field to apply.")
+            ) {
+                guard self.selectionMetadataScope(in: mode) == scope,
+                      self.selectionMetadataSession(for: scope) === session else { return }
+                if retry { self.retrySelectionMetadata(in: scope) }
+                else { self.saveSelectionMetadata(in: scope) }
+            }
+            if retry { action.title = "Retry Save" }
+            return action
+        }
+        guard let tab = activeTab, let photo = tab.focused(in: mode),
+              displayed == nil || displayed == photo else { return .unavailable }
+        let draft = inspectorDraft(for: photo)
+        let marks = marksStore.entry(for: photo.id)
+        let paste = editorialPastes[photo.id]
+        let canAdvance = advance != nil && paste == nil && draft != nil && marks.error == nil
+        let problem: String?
+        if draft?.invalidKeywordInput != nil { problem = "Check keyword quotes." }
+        else if photo.hasAmbiguousCompanions { problem = "Check ambiguous companion files." }
+        else if !canWriteMetadata(for: photo, in: tab) {
+            problem = transferBlock(for: photo) ?? sidecarWriteProblem(for: photo) ?? "Metadata needs a writable folder."
+        } else if marks.isPending && !(canAdvance && hasScheduledMetadataAutosave(for: photo)) {
+            problem = "A save is in progress."
+        } else if !canAdvance && !(paste?.draft.canApply ?? (draft?.isDirty == true)) {
+            if let paste {
+                problem = paste.draft.hasInvalidKeywords ? "Check keyword quotes." : "Check a field to apply."
+            } else { problem = "No metadata changes to save." }
+        } else { problem = nil }
+        return .init(isEnabled: problem == nil, reason: problem) {
+            guard self.activeTab === tab, tab.focused(in: mode) == photo, self.selectionMetadataScope(in: mode) == nil else { return }
+            if let advance { advance() }
+            else { self.saveMetadata(photo, surfaceMode: mode) }
         }
     }
 

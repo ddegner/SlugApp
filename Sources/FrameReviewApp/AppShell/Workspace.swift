@@ -32,15 +32,15 @@ final class Workspace {
     @ObservationIgnored let media: MediaPipeline
     let printLayout: PrintLayoutModel
     @ObservationIgnored private var memoryPressureObserver: ReviewMemoryPressureObserver?
+    let metadataSaves: MetadataSaveCoordinator
     @ObservationIgnored let metadata: XMPStore
     // An unrelated sidecar publication can block the writer on slow storage.
     @ObservationIgnored let focusedMetadataReader = XMPStore()
+    @ObservationIgnored var captionNeighbors: [String: CaptionDestinationRead] = [:]
     @ObservationIgnored let ratingReader: XMPStore
     @ObservationIgnored let readReviewMarkBatch: ReviewMarkBatchReader
     @ObservationIgnored let embeddingMetadataWriter: XMPStore
     @ObservationIgnored let batchUndoRoot: URL
-    @ObservationIgnored let metadataEmbeddingJournal: MetadataEmbeddingJournal
-    @ObservationIgnored let metadataImageWriteQueue = MetadataImageWriteQueue()
     let reviewUndoHistory = ReviewUndoHistory()
     let reviewStatusMessage = ReviewStatusMessage()
     @ObservationIgnored var reviewHistoryStatusID: UUID?
@@ -49,21 +49,7 @@ final class Workspace {
     @ObservationIgnored var reviewFileReplayID: UUID?
     var submittedInspectorMetadata: [String: XMPMetadata] = [:]
     @ObservationIgnored var nativeMetadataRedo: [ReviewWindow: MetadataEditorIdentity] = [:]
-    @ObservationIgnored var manualMetadataImageWriteID: UUID?
-    @ObservationIgnored var metadataBatchSidecarsReady: Set<String> = []
-    @ObservationIgnored var metadataRecoveryTabs: Set<UUID> = []
-    @ObservationIgnored private(set) var metadataRecoveryTasks: [UUID: Task<Void, Never>] = [:]
-    private(set) var metadataRecoveryTabIDs: Set<UUID> = []
 
-    func beginMetadataRecovery(_ task: Task<Void, Never>, in tabID: UUID) {
-        metadataRecoveryTasks[tabID] = task
-        metadataRecoveryTabIDs.insert(tabID)
-    }
-
-    func endMetadataRecovery(in tabID: UUID) {
-        metadataRecoveryTasks.removeValue(forKey: tabID)
-        metadataRecoveryTabIDs.remove(tabID)
-    }
     @ObservationIgnored let store: WorkspaceStore
     @ObservationIgnored let arrangementStore: ReviewArrangementStore
     @ObservationIgnored let jobLog: JobLog
@@ -132,9 +118,6 @@ final class Workspace {
     var editorialCopyRequest: UUID?
     @ObservationIgnored var editorialCopyTask: Task<Void, Never>?
     var metadataErrors: [String: String] { marksStore.errorSnapshot }
-    var metadataEmbeddingIssues: [String: [URL: MetadataEmbeddingIssue]] = [:]
-    var interruptedMetadataEmbeddings: [UUID: InterruptedMetadataEmbedding] = [:]
-    var interruptedSidecarWrites: [String: InterruptedSidecarWrite] = [:]
     private(set) var tagSaveIssue: String? {
         didSet { reviewActivity.setTagIssue(tagSaveIssue) }
     }
@@ -200,10 +183,6 @@ final class Workspace {
     @ObservationIgnored var jobLeases: [UUID: [FolderLease]] = [:]
     @ObservationIgnored var ratingVersions: [String: String] = [:]
     @ObservationIgnored var knownLabelIDs: Set<String> = []
-    @ObservationIgnored var metadataWriteGeneration: [String: Int] = [:]
-    @ObservationIgnored var focusedMetadataWrites: [String: Task<Void, Never>] = [:]
-    @ObservationIgnored var metadataEmbeddingRefresh: MetadataEmbeddingRefresh?
-    var requestedMarks: [String: ReviewMarkWrite] = [:]
     @ObservationIgnored var presentReviewWindow: ((ReviewWindow) -> Void)?
     @ObservationIgnored var presentTransferWindow: ((TransferWindow) -> Void)?
     @ObservationIgnored var presentBatchTemplateWindow: (() -> Void)?
@@ -348,9 +327,7 @@ final class Workspace {
         )
         let draftsURL = support.appendingPathComponent("MetadataDrafts.json")
         batchUndoRoot = support.appending(path: "BatchUndo", directoryHint: .isDirectory)
-        metadataEmbeddingJournal = MetadataEmbeddingJournal(folder: support.appending(
-            path: "MetadataWrites", directoryHint: .isDirectory
-        ))
+        metadataSaves = MetadataSaveCoordinator(support: support)
         let restoredState = stateFile.load(default: SavedWorkspace())
         let restoredSessions = sessionsFile.load(default: [SavedReviewSession]())
         templateLibrary = CaptionTemplateLibrary(current: restoredState.value.template, presets: restoredState.value.captionTemplates)
@@ -560,23 +537,20 @@ final class Workspace {
         if writeTask == nil, workspaceSaveError != nil, tagSaveIssue == nil { saveWorkspace() }
         let workspace = writeTask
         let transferCommit = transferCommitTask
-        guard sessions != nil || workspace != nil || transferCommit != nil || !focusedMetadataWrites.isEmpty
-                || !metadataRecoveryTasks.isEmpty || draftStore.hasUncheckpointedChanges
+        guard sessions != nil || workspace != nil || transferCommit != nil || metadataSaves.hasWork || draftStore.hasUncheckpointedChanges
                 || !pendingArrangements.isEmpty || tagSaveIssue != nil else { return nil }
         return Task {
             await sessions?.value
             await workspace?.value
             await transferCommit?.value
             repeat {
-                while let recovery = metadataRecoveryTasks.values.first { await recovery.value }
-                while let write = focusedMetadataWrites.values.first { await write.value }
+                await metadataSaves.drainWrites()
                 await writeTask?.value
                 if let checkpoint = flushMetadataDrafts(), !(await checkpoint.value) {
                     notice = draftCheckpointError ?? "Couldn’t save local caption drafts."
                     return false
                 }
-            } while writeTask != nil || !metadataRecoveryTasks.isEmpty
-                || !focusedMetadataWrites.isEmpty || draftStore.hasUncheckpointedChanges
+            } while writeTask != nil || metadataSaves.hasWork || draftStore.hasUncheckpointedChanges
             guard await flushArrangementSaves() else { return false }
             if let workspaceSaveError, store.workspaceWriteBlock == nil {
                 if tagSaveIssue == nil { notice = workspaceSaveError }
@@ -973,9 +947,10 @@ final class Workspace {
         cancelAllReviewMarks(in: tab)
         cancelCustomSort(in: tab, clearResult: true)
         tab.watcher = nil
-        metadataRecoveryTabs.remove(tab.id)
+        metadataSaves.inspected.remove(tab.id)
         folderTabs.remove(at: index)
         if activeID == tab.id {
+            captionNeighbors.removeAll()
             cancelSidebarFolderOpen()
             folderTabs.activate(nil)
             if clearsBrowserLocation { browser.clear() }
@@ -1015,7 +990,7 @@ final class Workspace {
         transferWorkflow.ingestVolumes.unmounted(volume, in: self)
         invalidateBrowseFolders(on: volume)
         for tab in reviewTabs(on: volume) {
-            metadataRecoveryTabs.remove(tab.id)
+            metadataSaves.inspected.remove(tab.id)
             tab.markDriveDisconnected()
             resetArrangement(in: tab)
             cancelCustomSort(in: tab, clearResult: true)
@@ -1243,7 +1218,7 @@ final class Workspace {
                     }
                     let restored = resolveReviewPosition(in: tab)
                     if tab.id == activeID, result.isComplete || restored { loadFocusedMetadata() }
-                    if result.isComplete { await metadataRecoveryTasks[tab.id]?.value }
+                    if result.isComplete { await metadataSaves.recoveryTasks[tab.id]?.value }
                 }
             } catch is CancellationError {
                 return

@@ -183,7 +183,7 @@ struct MetadataSidebarTests {
                 #expect(workspace.inspectorDraft(for: capture)?.value.iptc[.city] == .text("Kyoto"))
             }
             workspace.saveMetadata(capture)
-            await workspace.focusedMetadataWrites[capture.id]?.value
+            await workspace.metadataSaves.writes[capture.id]?.value
         }
         for name in names {
             let saved = try await store.read(photos.appending(path: name + ".xmp"))

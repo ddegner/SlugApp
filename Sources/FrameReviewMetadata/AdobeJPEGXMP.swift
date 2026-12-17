@@ -1,8 +1,8 @@
 import CAdobeXMP
 import Foundation
 
-enum AdobeJPEGXMP {
-    static func merge(standard: Data, extended: Data) throws -> Data {
+package enum AdobeJPEGXMP {
+    package static func merge(standard: Data, extended: Data) throws -> Data {
         var output = FRAdobeXMPBuffer()
         defer { fr_adobe_xmp_release(&output) }
         let status = standard.withUnsafeBytes { (main: UnsafeRawBufferPointer) in
@@ -18,7 +18,7 @@ enum AdobeJPEGXMP {
         return merged
     }
 
-    static func package(_ packet: Data) throws -> (standard: Data, extended: Data?, digest: String?) {
+    package static func package(_ packet: Data) throws -> (standard: Data, extended: Data?, digest: String?) {
         var standard = FRAdobeXMPBuffer()
         var extended = FRAdobeXMPBuffer()
         var digest = FRAdobeXMPBuffer()
@@ -37,7 +37,7 @@ enum AdobeJPEGXMP {
         return (standardPacket, data(extended), data(digest).flatMap { String(data: $0, encoding: .ascii) })
     }
 
-    static func compact(_ packet: Data) throws -> Data {
+    package static func compact(_ packet: Data) throws -> Data {
         var output = FRAdobeXMPBuffer()
         defer { fr_adobe_xmp_release(&output) }
         let status = packet.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in

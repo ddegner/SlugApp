@@ -1,6 +1,6 @@
 import Foundation
 
-struct DNGXMPLayout {
+package struct DNGXMPLayout {
     static let fileLimit = TIFFXMPDirectory.fileLimit
     private let directory: TIFFXMPDirectory
 

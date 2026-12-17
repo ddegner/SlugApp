@@ -1285,7 +1285,7 @@ struct ReviewWindowTests {
                 let preview = mode == .preview ? try makePresentedPreviewWindow(workspace, tab: tab, capture: frame) : nil
                 defer { preview?.contentView = nil }
                 #expect(workspace.handleReviewShortcut(commandOne, surfaceMode: mode))
-                await workspace.focusedMetadataWrites[frame.id]?.value
+                await workspace.metadataSaves.writes[frame.id]?.value
                 #expect(try await workspace.metadata.read(frame.sidecar).metadata.label == color.title)
             }
             #expect(!workspace.handleReviewShortcut(showContactSheet, surfaceMode: .preview))
@@ -1375,7 +1375,7 @@ struct ReviewWindowTests {
                     try verify([4, 0, 2, 1, 5, 3], focus: 5, visibleBatch: [], sort: .custom)
                 }
             }
-            #expect(workspace.focusedMetadataWrites.isEmpty)
+            #expect(workspace.metadataSaves.writes.isEmpty)
             for (url, bytes) in sidecars { #expect(try Data(contentsOf: url) == bytes) }
         }
     }
@@ -2957,7 +2957,7 @@ struct ReviewWindowTests {
         }
         #expect(tab.focused == tab.visible[1])
         #expect((window.firstResponder as? NSTextView)?.string == "Second caption")
-        await workspace.focusedMetadataWrites[tab.visible[0].id]?.value
+        await workspace.metadataSaves.writes[tab.visible[0].id]?.value
         #expect(try await metadata.read(photos.appending(path: "First.xmp")).metadata.caption == "First caption edited")
 
         let secondCaption = try #require(window.firstResponder as? NSTextView)
@@ -2975,7 +2975,7 @@ struct ReviewWindowTests {
         }
         #expect(tab.focused == tab.visible[0])
         #expect((window.firstResponder as? NSTextView)?.string == "First caption edited")
-        await workspace.focusedMetadataWrites[tab.visible[1].id]?.value
+        await workspace.metadataSaves.writes[tab.visible[1].id]?.value
         #expect(try await metadata.read(photos.appending(path: "Second.xmp")).metadata.caption == "Second caption edited")
     }
 

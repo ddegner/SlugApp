@@ -4,6 +4,7 @@ import ImageIO
 import Testing
 import UniformTypeIdentifiers
 @testable import FrameReviewCore
+@testable import FrameReviewMetadata
 
 struct NEFCaptionInheritanceTests {
     private static let fixtureDirectory = ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_NIKON_NEF_DIR"]
@@ -88,7 +89,7 @@ struct NEFCaptionInheritanceTests {
     }
 
     @Test(arguments: [XMPCaptionPlacement.append, .prefix])
-    func batchCaptionReadsThePhysicalPacketWhenImageIOHasNoImage(_ placement: XMPCaptionPlacement) async throws {
+    func batchCaptionReadsThePhysicalPacketWhenImageIOHasNoImage(_ placement: FrameReviewMetadata.XMPCaptionPlacement) async throws {
         let packet = Data("""
             <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dc="http://purl.org/dc/elements/1.1/">
               <rdf:Description rdf:about="">

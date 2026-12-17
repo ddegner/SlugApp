@@ -4,8 +4,20 @@ import ImageIO
 import Testing
 import UniformTypeIdentifiers
 @testable import FrameReviewCore
+@testable import FrameReviewMetadata
 
 struct JPEGHeaderReadTests {
+    @Test func jpegHeaderUsesTheSameSourceContract() throws {
+        try withDirectory { directory in
+            let jpeg = try JPEGTestFixture.inserting([JPEGTestFixture.xmpSegment(packet)], in: baselineJPEG())
+            let url = directory.appending(path: "header.jpg")
+            try jpeg.write(to: url)
+            let buffered = try JPEGXMPLayout.readHeaderMetadata(MetadataBuffer(bytes: jpeg))?.packet
+            #expect(buffered == packet)
+            #expect(try JPEGXMPLayout.readHeaderPacket(url) == buffered)
+        }
+    }
+
     @Test func readsAndRewritesAnEightBitExtendedSequentialJPEG() throws {
         try withDirectory { directory in
             let source = try JPEGTestFixture.inserting([exifSegment(), JPEGTestFixture.xmpSegment(packet)], in: baselineJPEG())

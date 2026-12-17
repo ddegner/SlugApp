@@ -1,11 +1,11 @@
 import Foundation
 
-enum PhotoMechanicTemplateVariables {
-    enum EditorialDatePart: Hashable, Sendable {
+package enum PhotoMechanicTemplateVariables {
+    package enum EditorialDatePart: Hashable, Sendable {
         case date, day, dayPadded, month, monthPadded, monthName, monthNameShort, yearShort, year
     }
 
-    enum Variable: Hashable, Sendable {
+    package enum Variable: Hashable, Sendable {
         case city, country, credit, event, state, sublocation, captureDay, captureMonth, captureYear
         case captureShortDate, captureDate, dateSort, filenameBase
         case operation(String)
@@ -52,7 +52,7 @@ enum PhotoMechanicTemplateVariables {
             }
         }
 
-        var contextName: String? {
+        package var contextName: String? {
             switch self {
             case .operation(let name): name
             case .filenameBase: "original"
@@ -65,7 +65,7 @@ enum PhotoMechanicTemplateVariables {
             }
         }
 
-        var requiredContextName: String? {
+        package var requiredContextName: String? {
             if case .operation(let name) = self { return name }
             return nil
         }
@@ -77,7 +77,7 @@ enum PhotoMechanicTemplateVariables {
         let modifier: PhotoMechanicVariableSubstring
     }
 
-    static func references(in text: String, field: String, style: XMPTemplateVariableStyle = .photoMechanic) throws -> Set<Variable> {
+    package static func references(in text: String, field: String, style: XMPTemplateVariableStyle = .photoMechanic) throws -> Set<Variable> {
         Set(try expressions(in: text, field: field, style: style).map(\.variable))
     }
 
@@ -104,7 +104,7 @@ enum PhotoMechanicTemplateVariables {
         return result
     }
 
-    static func containsSyntax(in text: String) -> Bool {
+    package static func containsSyntax(in text: String) -> Bool {
         text.contains(/\{[^{}\r\n]+\}/) || hasCodeReplacement(in: text)
     }
 
@@ -114,7 +114,7 @@ enum PhotoMechanicTemplateVariables {
         }
     }
 
-    static func unsupported(_ field: String) -> PhotoMechanicTemplateError {
+    package static func unsupported(_ field: String) -> PhotoMechanicTemplateError {
         .unsupported(["\(field) variables or code replacements"])
     }
 

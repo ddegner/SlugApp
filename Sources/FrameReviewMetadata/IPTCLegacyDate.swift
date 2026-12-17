@@ -1,5 +1,5 @@
-enum IPTCLegacyDate {
-    enum Projection: Equatable {
+package enum IPTCLegacyDate {
+    package enum Projection: Equatable {
         case clear
         case set(String)
         case unrepresentable
@@ -7,7 +7,7 @@ enum IPTCLegacyDate {
 
     /// Project XMP Date Created to the separate IIM date and time datasets.
     /// Preserve unknown calendar components and never invent a time zone.
-    static func project(_ xmp: String?) -> (date: Projection, time: Projection) {
+    package static func project(_ xmp: String?) -> (date: Projection, time: Projection) {
         guard let xmp, !xmp.isEmpty else { return (.clear, .clear) }
         guard let parts = xmp.wholeMatch(of: /([0-9]{4})(?:-([0-9]{2})(?:-([0-9]{2}))?)?(?:T(.+))?/),
               validDate(year: parts.1, month: parts.2, day: parts.3) else {
@@ -35,14 +35,14 @@ enum IPTCLegacyDate {
     }
 
     /// Combine IIM datasets read by ImageIO. ImageIO may supply an already formatted XMP date.
-    static func xmpValue(date input: String, time: String?) -> String? {
+    package static func xmpValue(date input: String, time: String?) -> String? {
         guard !input.isEmpty else { return nil }
         guard input.wholeMatch(of: /[0-9]{8}/) != nil else { return input }
         return read(date: input, time: time)
     }
 
     /// Decode physical IIM datasets without interpreting other textual forms as a legacy date.
-    static func read(date input: String, time: String?) -> String? {
+    package static func read(date input: String, time: String?) -> String? {
         guard let parts = input.wholeMatch(of: /([0-9]{4})([0-9]{2})([0-9]{2})/) else { return nil }
         let month = parts.2 == "00" ? nil : parts.2
         let day = parts.3 == "00" ? nil : parts.3
@@ -62,7 +62,7 @@ enum IPTCLegacyDate {
         return result
     }
 
-    static func validDate(year: Substring, month: Substring?, day: Substring?) -> Bool {
+    package static func validDate(year: Substring, month: Substring?, day: Substring?) -> Bool {
         guard let year = Int(year), year > 0 else { return false }
         guard let month else { return day == nil }
         guard let month = Int(month), (1...12).contains(month) else { return false }
@@ -72,7 +72,7 @@ enum IPTCLegacyDate {
         return Int(day).map { (1...days[month - 1]).contains($0) } == true
     }
 
-    static func validClock(hour: Substring, minute: Substring, second: Substring?) -> Bool {
+    package static func validClock(hour: Substring, minute: Substring, second: Substring?) -> Bool {
         guard validHourAndMinute(hour: hour, minute: minute) else { return false }
         guard let second else { return true }
         return Int(second).map { (0...59).contains($0) } == true

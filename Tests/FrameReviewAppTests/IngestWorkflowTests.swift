@@ -226,7 +226,7 @@ struct IngestWorkflowTests {
         workspace.folderTabs.activate(originals.id)
         workspace.selectAll()
         let batch = try await workspace.startBatchTemplate(preset.template)
-        if let writing = workspace.focusedMetadataWrites[batch.jobID.uuidString] { await writing.value }
+        if let writing = workspace.metadataSaves.writes[batch.jobID.uuidString] { await writing.value }
         #expect(batch.result?.isSuccessful == true)
 
         for folder in [copies, fixture.destination, fixture.review] {
@@ -277,7 +277,7 @@ struct IngestWorkflowTests {
 
         template.editTemplateText("Country: {country}", for: .caption)
         let batch = try await workspace.startBatchTemplate(template)
-        if let writing = workspace.focusedMetadataWrites[batch.jobID.uuidString] { await writing.value }
+        if let writing = workspace.metadataSaves.writes[batch.jobID.uuidString] { await writing.value }
         #expect(batch.result?.isSuccessful == true)
         let metadata = try await workspace.metadata.read(fixture.review.appending(path: "GPS.xmp")).metadata
         #expect(metadata.caption == (lookupAllowed ? "Country: United States of America" : "Country: "))

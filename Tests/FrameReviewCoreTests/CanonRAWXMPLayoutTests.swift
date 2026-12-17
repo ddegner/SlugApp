@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import FrameReviewCore
+@testable import FrameReviewMetadata
 
 struct CanonRAWXMPLayoutTests {
     enum Camera: CaseIterable {
@@ -37,9 +38,14 @@ struct CanonRAWXMPLayoutTests {
         #expect(layout.packet(in: fullOutput) == full)
     }
 
-    @Test(arguments: ["FRAME_REVIEW_TEST_CANON_RAW_EOS_R", "FRAME_REVIEW_TEST_CANON_RAW_R6III"])
-    func verifiesFullQualityCameraPacketWhenFixtureAvailable(variable: String) throws {
-        guard let path = ProcessInfo.processInfo.environment[variable] else { return }
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_CANON_RAW_EOS_R"] != nil))
+    func eosRCameraPacket() throws { try checkCameraPacket("FRAME_REVIEW_TEST_CANON_RAW_EOS_R") }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_CANON_RAW_R6III"] != nil))
+    func r6IIICameraPacket() throws { try checkCameraPacket("FRAME_REVIEW_TEST_CANON_RAW_R6III") }
+
+    private func checkCameraPacket(_ variable: String) throws {
+        let path = try #require(ProcessInfo.processInfo.environment[variable])
         let original = try Data(contentsOf: URL(fileURLWithPath: path))
         let layout = try CanonRAWXMPLayout(original)
         let changed = try layout.replacingPacket(xmp("Camera fixture"), in: original)

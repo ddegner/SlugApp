@@ -1,0 +1,6 @@
+{
+  "FRAME_REVIEW_TEST_SONY_ARW": ["cameraSonyIngestMatchesRenderer", "cameraARWLabelClearMasksPairedJPEG"],
+  "FRAME_REVIEW_TEST_DNG": ["cameraDNGLabelClearMasksPairedJPEG", "qualifiedCameraDNGPreservesNoOpAndRejectsShadowing"],
+  "FRAME_REVIEW_TEST_CANON_RAW_EOS_R": ["eosRCameraPacket"],
+  "FRAME_REVIEW_TEST_NIKON_NEF": ["preservesEveryByteOutsideTheCameraPacketAndAllowsAnotherWrite", "rejectsAliasedStorageReadOnlyPacketsAndOversizedReplacements"]
+}

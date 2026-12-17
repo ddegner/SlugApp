@@ -247,22 +247,22 @@ struct MetadataDraftRecoveryTests {
         #expect(!workspace.canWriteMetadata(for: focused, in: tab))
 
         workspace.select(focused.id)
-        let generation = workspace.metadataWriteGeneration[focused.id]
+        let generation = workspace.metadataSaves.generations[focused.id]
         workspace.notice = nil
         workspace.rate(4)
         #expect(workspace.notice?.contains(strictError.localizedDescription) == true)
         #expect(workspace.requestedRating(for: focused.id) == nil)
         #expect(!workspace.metadataPending.contains(focused.id))
-        #expect(workspace.focusedMetadataWrites[focused.id] == nil)
-        #expect(workspace.metadataWriteGeneration[focused.id] == generation)
+        #expect(workspace.metadataSaves.writes[focused.id] == nil)
+        #expect(workspace.metadataSaves.generations[focused.id] == generation)
 
         workspace.notice = nil
         #expect(workspace.setLabel(.red) == nil)
         #expect(workspace.notice?.contains(strictError.localizedDescription) == true)
         #expect(workspace.requestedRating(for: focused.id) == nil)
         #expect(!workspace.metadataPending.contains(focused.id))
-        #expect(workspace.focusedMetadataWrites[focused.id] == nil)
-        #expect(workspace.metadataWriteGeneration[focused.id] == generation)
+        #expect(workspace.metadataSaves.writes[focused.id] == nil)
+        #expect(workspace.metadataSaves.generations[focused.id] == generation)
 
         let fastMarks = try await store.readReviewMarks(for: [focused])
         let fastMark = try #require(fastMarks.first ?? nil)
@@ -434,7 +434,7 @@ struct MetadataDraftRecoveryTests {
                 #expect(try Data(contentsOf: capture.primary.url) == originalJPEG)
             }
             #expect(try await journal.records(in: fixture.photos).isEmpty)
-            #expect(workspace.interruptedMetadataEmbeddings[recordID] == nil)
+            #expect(workspace.metadataSaves.pendingEmbeddings[recordID] == nil)
             await workspace.jobLog.flush()
             let history = await workspace.jobLog.snapshot()
             #expect(history.currentErrors(since: .distantPast).isEmpty)
@@ -442,7 +442,7 @@ struct MetadataDraftRecoveryTests {
         } else {
             #expect(try Data(contentsOf: capture.primary.url) == originalJPEG)
             #expect(try await journal.records(in: fixture.photos).map(\.id) == [recordID])
-            #expect(workspace.interruptedMetadataEmbeddings[recordID] != nil)
+            #expect(workspace.metadataSaves.pendingEmbeddings[recordID] != nil)
         }
         #expect(attempts.withLock { $0 } == (state == "unchanged" || state == "embedding fails" ? 1 : 0))
         if state == "embedding fails" {
@@ -476,7 +476,7 @@ struct MetadataDraftRecoveryTests {
                                                    expectedImages: [capture.primary], remaining: sidecar.projections,
                                                    lastFailure: "XMP sidecar saved. The original embedding failed."))
         let (firstOpen, _) = try await fixture.open()
-        try await waitUntil { firstOpen.interruptedMetadataEmbeddings[recordID] != nil }
+        try await waitUntil { firstOpen.metadataSaves.pendingEmbeddings[recordID] != nil }
         #expect(try Data(contentsOf: capture.primary.url) == sourceBytes)
         let corruptReceipt = fixture.support.appending(path: "MetadataWrites").appending(path: "unreadable.json")
         try Data("damaged journal record".utf8).write(to: corruptReceipt)
@@ -508,8 +508,8 @@ struct MetadataDraftRecoveryTests {
         let originalImage = try Data(contentsOf: capture.primary.url)
         workspace.updateMetadata(capture) { $0.caption = "A caption saved before verification failed" }
         workspace.saveMetadata(capture)
-        try await #require(workspace.focusedMetadataWrites[capture.id]).value
-        let interrupted = try #require(workspace.interruptedSidecarWrites[capture.id])
+        try await #require(workspace.metadataSaves.writes[capture.id]).value
+        let interrupted = try #require(workspace.metadataSaves.interruptedSidecars[capture.id])
         #expect(workspace.drafts[capture.id]?.isDirty == true)
         #expect(workspace.sidecarWriteProblem(for: capture)?.contains("Check Result") == true)
         try FileManager.default.moveItem(at: movedFolder, to: originalFolder)
@@ -522,7 +522,7 @@ struct MetadataDraftRecoveryTests {
         #expect(try await writer.read(capture.sidecar) == beforeCheck)
         #expect(try Data(contentsOf: capture.primary.url) == originalImage)
         #expect(workspace.drafts[capture.id]?.isDirty == replaceSidecar)
-        #expect((workspace.interruptedSidecarWrites[capture.id] != nil) == replaceSidecar)
+        #expect((workspace.metadataSaves.interruptedSidecars[capture.id] != nil) == replaceSidecar)
         #expect(beforeCheck.metadata.caption == "A caption saved before verification failed")
     }
 
@@ -803,7 +803,7 @@ struct MetadataDraftRecoveryTests {
         let malformedCapture = try #require(tab.byID[capture.id])
 
         workspace.saveMetadata(malformedCapture)
-        await workspace.focusedMetadataWrites[capture.id]?.value
+        await workspace.metadataSaves.writes[capture.id]?.value
         #expect(workspace.metadataErrors[capture.id] == XMPStoreError.conflict.localizedDescription)
         let keepDraft = try #require(workspace.recheckMetadataVersion(malformedCapture))
         await keepDraft.value

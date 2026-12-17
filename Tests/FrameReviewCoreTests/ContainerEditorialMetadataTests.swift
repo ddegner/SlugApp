@@ -2,6 +2,7 @@ import Foundation
 import ImageIO
 import Testing
 @testable import FrameReviewCore
+@testable import FrameReviewMetadata
 
 struct ContainerEditorialMetadataTests {
     @Test func metadataOnlyCR3RecoversAuthoredEditorialFields() async throws {

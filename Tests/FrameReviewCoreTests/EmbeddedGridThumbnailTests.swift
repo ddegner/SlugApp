@@ -4,6 +4,7 @@ import ImageIO
 import Testing
 import UniformTypeIdentifiers
 @testable import FrameReviewCore
+@testable import FrameReviewMetadata
 
 struct EmbeddedGridThumbnailTests {
     @Test

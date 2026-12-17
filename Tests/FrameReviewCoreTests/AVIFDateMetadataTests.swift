@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import FrameReviewCore
+@testable import FrameReviewMetadata
 
 struct AVIFDateMetadataTests {
     @Test(arguments: [false, true])

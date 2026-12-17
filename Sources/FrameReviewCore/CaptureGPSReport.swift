@@ -1,4 +1,5 @@
 import Foundation
+import FrameReviewMetadata
 import ImageIO
 
 public struct GPSCoordinate: Hashable, Sendable {
@@ -176,7 +177,7 @@ private struct GPSMetadata {
         var result = Self(gps: nativeGPS ?? (includesGPS ? .unavailable : .missing), locationReadable: readable)
         let iptc = properties?[kCGImagePropertyIPTCDictionary] as? [String: Any] ?? [:]
         for field in locationFields {
-            if let key = field.descriptor.imageIOKey, let value = iptc[key] as? String {
+            if let key = field.imageIOKey, let value = iptc[key] as? String {
                 result.legacyLocation[field] = value
             }
         }

@@ -364,7 +364,7 @@ struct CaptureOneCatalogWorkflowTests {
             workspace.editorialPastes.removeAll()
             workspace.close(tab)
         }
-        await workspace.metadataRecoveryTasks[tab.id]?.value
+        await workspace.metadataSaves.recoveryTasks[tab.id]?.value
         workspace.selectAll()
         let capture = try #require(tab.visible.first)
         workspace.beginCaptureOneCatalog()

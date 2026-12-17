@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 import Testing
 @testable import FrameReviewCore
+@testable import FrameReviewMetadata
 
 struct RAFRatingTests {
     @Test func readsOnlyRAFCameraRatingAndHonorsAnExplicitSidecarClear() async throws {
@@ -80,8 +81,9 @@ struct RAFRatingTests {
         #expect(try Data(contentsOf: image) == widePacket)
     }
 
-    @Test func readsTheRatingFromThePinnedPublicRAFDerivative() async throws {
-        guard let fixture = ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_RAF_RATING_FIXTURE"] else { return }
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_RAF_RATING_FIXTURE"] != nil))
+    func readsTheRatingFromThePinnedPublicRAFDerivative() async throws {
+        let fixture = try #require(ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_RAF_RATING_FIXTURE"])
         let image = URL(fileURLWithPath: fixture)
         let data = try Data(contentsOf: image, options: .mappedIfSafe)
         #expect(SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() ==

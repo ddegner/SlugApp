@@ -1,4 +1,5 @@
 import Foundation
+import FrameReviewMetadata
 import os
 
 public enum ReviewHistoryDirection: String, Codable, Sendable {

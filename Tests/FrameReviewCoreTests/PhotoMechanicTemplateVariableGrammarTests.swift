@@ -1,5 +1,6 @@
 import Testing
 @testable import FrameReviewCore
+@testable import FrameReviewMetadata
 
 struct PhotoMechanicTemplateVariableGrammarTests {
     private typealias Grammar = PhotoMechanicTemplateVariables

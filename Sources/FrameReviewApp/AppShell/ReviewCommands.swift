@@ -72,15 +72,14 @@ struct ReviewCommands: Commands {
         CommandGroup(after: .importExport) {
             item(.recheckFolder)
             item(.reconnectFolder)
-            checked(.includeSubfolders, selected: workspace.activeTab?.includesSubfolders == true)
-            item(.favoriteFolder, title: workspace.activeFolderIsFavorite ? "Remove Folder from Favorites" : "Add Folder to Favorites")
+            checked(.includeSubfolders)
+            item(.favoriteFolder)
             Divider()
             item(.ingest)
             item(.rename)
             item(.copyPhotos)
             item(.exportPhotos)
-            Button("Open Selects in Capture One…", action: workspace.beginCaptureOneCatalog)
-                .disabled(!canUseReviewCommands || !workspace.canBeginCaptureOneCatalog)
+            item(.openCaptureOne)
             item(.openInEditor)
             item(.revealInFinder)
             Divider()
@@ -95,15 +94,11 @@ struct ReviewCommands: Commands {
             item(.findCommands)
         }
         CommandGroup(before: .toolbar) {
-            checked(.survey, selected: workspace.activeTab?.mode == .survey)
+            checked(.survey)
             item(.surveyOnSecondDisplay)
             Menu("Light Table Layout") {
-                ForEach(LightTableOrientation.allCases, id: \.self) { orientation in
-                    Toggle(orientation.title, isOn: Binding(
-                        get: { workspace.preferences.lightTableOrientation == orientation },
-                        set: { _ in workspace.setLightTableOrientation(orientation) }
-                    ))
-                }
+                checked(.lightTableRows, title: LightTableOrientation.rows.title)
+                checked(.lightTableColumns, title: LightTableOrientation.columns.title)
             }
             .disabled(!canUseReviewCommands)
             Divider()
@@ -111,9 +106,9 @@ struct ReviewCommands: Commands {
             item(.folderForward)
             Divider()
             Menu("Preview Layout") {
-                checked(.singlePhoto, selected: surfaceMode == .preview)
-                checked(.compareHorizontally, selected: surfaceMode == .compare && workspace.activeTab?.previewLayout == .horizontal)
-                checked(.compareVertically, selected: surfaceMode == .compare && workspace.activeTab?.previewLayout == .vertical)
+                checked(.singlePhoto)
+                checked(.compareHorizontally)
+                checked(.compareVertically)
             }
             Menu("Zoom") {
                 item(.zoomIn)
@@ -125,7 +120,7 @@ struct ReviewCommands: Commands {
                 item(.actualSize)
             }
             if surfaceMode == .compare {
-                checked(.linkZoom, selected: isChecked(.linkZoom))
+                checked(.linkZoom)
                 item(.pinReference)
             }
             Divider()
@@ -137,8 +132,8 @@ struct ReviewCommands: Commands {
             item(.toggleDetails, title: ReviewSidePane.details.actionTitle(visible: isChecked(.toggleDetails)))
             item(.toggleFilmstrip, title: isChecked(.toggleFilmstrip) ? "Hide Filmstrip" : "Show Filmstrip")
             Menu("Filmstrip Position") {
-                checked(.filmstripBottom, selected: isChecked(.filmstripBottom))
-                checked(.filmstripLeft, selected: isChecked(.filmstripLeft))
+                checked(.filmstripBottom)
+                checked(.filmstripLeft)
             }
             .disabled(activeReviewWindow != .preview)
             item(.togglePanels, title: isChecked(.togglePanels) ? "Show Preview Panels" : "Hide Preview Panels")
@@ -151,15 +146,14 @@ struct ReviewCommands: Commands {
             item(.toggleTag)
             item(.removeFromSurvey)
             if let tab = workspace.activeTab, tab.mode == .survey {
-                Button(workspace.resetLightTableGroupsTitle, action: workspace.resetSurveyRows)
-                    .disabled(!canUseReviewCommands || tab.survey.grouping.rows == nil || tab.arrangementLoading)
+                item(.resetLightTable)
             }
             item(.untagAll)
             Menu("Set Rating") {
-                ForEach(ShortcutCommand.ratingCommands, id: \.self) { item($0) }
+                ForEach(ShortcutCommand.ratingCommands, id: \.self) { checked($0) }
             }
             Menu("Set Color Label") {
-                ForEach(ShortcutCommand.colorCommands, id: \.self) { item($0) }
+                ForEach(ShortcutCommand.colorCommands, id: \.self) { checked($0) }
             }
         }
         CommandMenu("Metadata") {
@@ -170,10 +164,7 @@ struct ReviewCommands: Commands {
             Divider()
             item(.copyMetadata)
             item(.pasteMetadata)
-            Button("Import Metadata from Paired JPEG…") {
-                if let activeReviewWindow { workspace.beginPairedJPEGMetadataImport(in: activeReviewWindow) }
-            }
-            .disabled(!canUseReviewCommands || !workspace.canBeginPairedJPEGMetadataImport)
+            item(.importPairedJPEG)
             Divider()
             item(.batchTemplate)
             Menu("Embed Saved Metadata") {
@@ -224,17 +215,17 @@ struct ReviewCommands: Commands {
                 if index > 0 { Divider() }
                 ForEach(groups[index]) { choice in
                     if let command = choice.command {
-                        if let selected = choice.isChecked(in: workspace.activeTab) {
-                            checked(command, selected: selected)
+                        if choice.isChecked(in: workspace.activeTab) != nil {
+                            checked(command)
                         } else {
                             item(command)
                         }
                     } else if let tab = workspace.activeTab, let preset = choice.preset {
-                        Toggle(choice.title, isOn: Binding(
-                            get: { choice.isChecked(in: tab) == true },
-                            set: { _ in workspace.selectCustomSort(preset, in: tab) }
-                        ))
-                        .disabled(!tab.canReviewPhotos || !canUseReviewCommands)
+                        let action = workspace.customSortAction(preset, in: tab)
+                        Toggle(choice.title, isOn: Binding(get: { action.isChecked }, set: { _ in action.perform() }))
+                            .disabled(!action.isEnabled || !canUseReviewCommands)
+                            .help(action.disabledReason ?? choice.title)
+                            .accessibilityHint(action.disabledReason ?? "")
                     }
                 }
             }
@@ -242,8 +233,7 @@ struct ReviewCommands: Commands {
     }
 
     private func filterItem(_ command: ShortcutCommand) -> some View {
-        let included = command.filter.map { workspace.activeTab?.isFilterEnabled($0) == true } ?? false
-        return checked(command, selected: included)
+        return checked(command)
     }
 
     private var canUseReviewCommands: Bool {
@@ -301,16 +291,21 @@ struct ReviewCommands: Commands {
     }
 
     private func item(_ command: ShortcutCommand, title override: String? = nil) -> some View {
-        Button(override ?? command.title, action: { invoke(command) })
+        let action = commandAction(command)
+        return Button(override ?? action.title ?? command.title, action: { invoke(command) })
             .keyboardShortcut(menuShortcut(command))
-            .help(command == .rename ? workspace.renameSelectionProblem ?? command.title : command.title)
-            .disabled(!available(command))
+            .help(action.disabledReason ?? command.title)
+            .accessibilityHint(action.disabledReason ?? "")
+            .disabled(!canUse(command) || !action.isEnabled)
     }
 
-    private func checked(_ command: ShortcutCommand, selected: Bool) -> some View {
-        Toggle(command.title, isOn: Binding(get: { selected }, set: { _ in invoke(command) }))
+    private func checked(_ command: ShortcutCommand, title: String? = nil) -> some View {
+        let action = commandAction(command)
+        return Toggle(title ?? command.title, isOn: Binding(get: { action.isChecked }, set: { _ in invoke(command) }))
             .keyboardShortcut(menuShortcut(command))
-            .disabled(!available(command))
+            .help(action.disabledReason ?? command.title)
+            .accessibilityHint(action.disabledReason ?? "")
+            .disabled(!canUse(command) || !action.isEnabled)
     }
 }
 

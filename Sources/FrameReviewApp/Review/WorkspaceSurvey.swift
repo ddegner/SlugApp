@@ -12,7 +12,7 @@ extension Workspace {
         if let key = windowRouter.keyWindow, let role = windowRouter.role(of: key) {
             return reviewMode(for: role)
         }
-        return tab.mode == .survey && surveyHasFocus ? .survey : .grid
+        return surveyHasFocus ? tab.previewMode : .grid
     }
 
     func refreshSurvey(in tab: ReviewTab) {

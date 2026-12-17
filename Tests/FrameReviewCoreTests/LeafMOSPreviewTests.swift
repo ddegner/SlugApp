@@ -44,8 +44,9 @@ struct LeafMOSPreviewTests {
         }
     }
 
-    @Test func cameraJPEGsMatchPinnedLibRawAndDecodeInTheRecordedOrientation() throws {
-        guard let directory = ProcessInfo.processInfo.environment["FRAME_REVIEW_MEDIUM_FORMAT_FIXTURES"] else { return }
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["FRAME_REVIEW_MEDIUM_FORMAT_FIXTURES"] != nil))
+    func cameraJPEGsMatchPinnedLibRawAndDecodeInTheRecordedOrientation() throws {
+        let directory = try #require(ProcessInfo.processInfo.environment["FRAME_REVIEW_MEDIUM_FORMAT_FIXTURES"])
         let folder = URL(fileURLWithPath: directory, isDirectory: true)
         // LibRaw 0.22.3 independently extracted both original camera JPEGs.
         let expected = [

@@ -1,17 +1,16 @@
-import CryptoKit
 import Foundation
 
 /// JPEG's standard XMP packet may point to a larger packet split across APP1 segments.
-enum JPEGExtendedXMP {
-    static let identifier = Data("http://ns.adobe.com/xmp/extension/\0".utf8)
-    static let packetLimit = 16 * 1024 * 1024
-    static let maximumChunkCount = 1024
+package enum JPEGExtendedXMP {
+    package static let identifier = Data("http://ns.adobe.com/xmp/extension/\0".utf8)
+    package static let packetLimit = 16 * 1024 * 1024
+    package static let maximumChunkCount = 1024
     private static let linkNamespace = "http://ns.adobe.com/xmp/note/"
     private static let rdf = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
     private static let xml = "http://www.w3.org/XML/1998/namespace"
     private static let chunkHeaderSize = 40
 
-    static func merge(standard: Data?, payloads: [Data]) throws -> Data? {
+    package static func merge(standard: Data?, payloads: [Data]) throws -> Data? {
         guard let standard else {
             guard payloads.isEmpty else { throw XMPStoreError.invalidExtendedJPEGXMP }
             return nil
@@ -44,7 +43,7 @@ enum JPEGExtendedXMP {
     }
 
     /// Some camera files use private data in the extension. Keep those chunks where the camera put them.
-    static func replacingStandard(_ standard: Data, payloads: [Data], with edited: Data) throws -> Data {
+    package static func replacingStandard(_ standard: Data, payloads: [Data], with edited: Data) throws -> Data {
         let (digest, extensionBytes) = try assemble(payloads, links: links(in: XMPPacket(standard)), standardLength: standard.count)
         let extensionProperties = try properties(in: XMPPacket(extensionBytes))
         let packet = try XMPPacket(edited)
@@ -60,7 +59,7 @@ enum JPEGExtendedXMP {
         }
         let link = XMPProperty(prefix: "xmpNote", namespace: linkNamespace, name: "HasExtendedXMP")
         try packet.setTemplateLiteralAttribute(link, value: digest)
-        return try AdobeJPEGXMP.compact(packet.document.xmlData(options: [.nodePreserveAll]))
+        return try AdobeJPEGXMP.compact(packet.preservedData)
     }
 
     private static func assemble(_ payloads: [Data], links: [XMLNode], standardLength: Int) throws -> (String, Data) {
@@ -84,7 +83,7 @@ enum JPEGExtendedXMP {
         return (expected, assembled)
     }
 
-    static func payloads(extended: Data, linkDigest: String) throws -> [Data] {
+    package static func payloads(extended: Data, linkDigest: String) throws -> [Data] {
         guard !extended.isEmpty, extended.count <= packetLimit, isDigest(linkDigest),
               digest(extended) == linkDigest.uppercased()
         else { throw XMPStoreError.invalidExtendedJPEGXMP }
@@ -99,11 +98,11 @@ enum JPEGExtendedXMP {
         }
     }
 
-    static func equivalent(_ first: Data, _ second: Data) throws -> Bool {
+    package static func equivalent(_ first: Data, _ second: Data) throws -> Bool {
         try equivalent(XMPPacket(first), XMPPacket(second))
     }
 
-    static func equivalent(_ first: XMPPacket, _ second: XMPPacket) throws -> Bool {
+    package static func equivalent(_ first: XMPPacket, _ second: XMPPacket) throws -> Bool {
         try properties(in: first) == properties(in: second)
     }
 
@@ -112,11 +111,11 @@ enum JPEGExtendedXMP {
     }
 
     private static func digest(_ data: Data) -> String {
-        Insecure.MD5.hash(data: data).map { String(format: "%02X", $0) }.joined()
+        JPEGDigest.md5(data).map { String(format: "%02X", $0) }.joined()
     }
 
     private static func links(in packet: XMPPacket) throws -> [XMLNode] {
-        try packet.document.nodes(forXPath: "//*[local-name()='HasExtendedXMP'] | //@*[local-name()='HasExtendedXMP']")
+        try packet.extendedLinks()
             .filter { $0.uri == linkNamespace }
     }
 
@@ -208,7 +207,7 @@ enum JPEGExtendedXMP {
     }
 
     private static func descriptions(in packet: XMPPacket) throws -> [XMLElement] {
-        try packet.document.nodes(forXPath: "//*[local-name()='RDF']/*[local-name()='Description']")
+        try packet.rdfDescriptions()
             .compactMap { $0 as? XMLElement }.filter { $0.uri == rdf }
     }
 

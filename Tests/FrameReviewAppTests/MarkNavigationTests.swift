@@ -310,16 +310,16 @@ struct MarkNavigationTests {
                 let preview = mode == .preview ? try makePresentedPreviewWindow(workspace, tab: tab, capture: target) : nil
                 defer { preview?.contentView = nil }
                 #expect(workspace.handleReviewShortcut(fiveStars, surfaceMode: mode))
-                await workspace.focusedMetadataWrites[target.id]?.value
+                await workspace.metadataSaves.writes[target.id]?.value
                 #expect(try await workspace.metadata.read(target.sidecar).metadata.rating == 5)
                 #expect(workspace.handleReviewShortcut(trash, surfaceMode: mode))
-                await workspace.focusedMetadataWrites[target.id]?.value
+                await workspace.metadataSaves.writes[target.id]?.value
                 #expect(try await workspace.metadata.read(target.sidecar).metadata.label == "Trash")
                 #expect(workspace.handleReviewShortcut(clearColor, surfaceMode: mode))
-                await workspace.focusedMetadataWrites[target.id]?.value
+                await workspace.metadataSaves.writes[target.id]?.value
                 #expect(try await workspace.metadata.read(target.sidecar).metadata.label == nil)
                 #expect(workspace.handleReviewShortcut(clearRating, surfaceMode: mode))
-                await workspace.focusedMetadataWrites[target.id]?.value
+                await workspace.metadataSaves.writes[target.id]?.value
                 #expect(try await workspace.metadata.read(target.sidecar).metadata.rating == 0)
                 #expect(tab.enabledRatings == ReviewTab.allRatings)
                 #expect(tab.enabledColors == ReviewTab.allColors)
@@ -426,7 +426,7 @@ struct MarkNavigationTests {
 
             presentation.stage(PreviewMarkTarget(tab: tab, capture: captures[0]))
             #expect(workspace.handleReviewShortcut(rateTwo, surfaceMode: .preview))
-            #expect(workspace.focusedMetadataWrites.isEmpty)
+            #expect(workspace.metadataSaves.writes.isEmpty)
             #expect(workspace.previewMarkNotice != nil)
             #expect(workspace.notice == nil)
             presentation.acknowledge(at: CACurrentMediaTime())

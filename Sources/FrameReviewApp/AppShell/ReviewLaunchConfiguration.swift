@@ -1,4 +1,7 @@
 import AppKit
+#if FRAME_REVIEW_UI_TEST_HOST
+import FrameReviewCore
+#endif
 
 /// Test-host isolation is compiled out of the shipping application.
 @MainActor
@@ -12,9 +15,11 @@ struct ReviewLaunchConfiguration {
         let session = supplied.flatMap(UUID.init(uuidString:)) ?? UUID()
         let name = "com.degner.framereview.uitesthost." + session.uuidString
         let defaults = UserDefaults(suiteName: name) ?? .standard
-        if ProcessInfo.processInfo.environment["FRAME_REVIEW_UI_SIDECAR"] == "YES" {
+        let environment = ProcessInfo.processInfo.environment
+        let requested = environment["FRAME_REVIEW_UI_METADATA_MODE"].flatMap(MetadataWritePolicy.init(rawValue:))
+        if let policy = requested ?? (environment["FRAME_REVIEW_UI_SIDECAR"] == "YES" ? .sidecar : nil) {
             var preferences = ReviewPreferences()
-            preferences.metadataWriteMode = .sidecar
+            preferences.metadataWriteMode = policy
             defaults.set(try? JSONEncoder().encode(preferences), forKey: "reviewPreferences")
         }
         ReviewUITestInputRecorder.start()
@@ -43,6 +48,20 @@ enum ReviewUITestInputRecorder {
             record(event)
             return event
         }
+    }
+
+    private static let saveLog = ProcessInfo.processInfo.environment["FRAME_REVIEW_UI_SAVE_LOG"]
+
+    static func didFinishSave(_ name: String, mode: MetadataWritePolicy, verified: Bool) {
+        guard let saveLog else { return }
+        let time = DispatchTime.now().uptimeNanoseconds
+        let row: [String: Any] = ["file": name, "mode": mode.rawValue, "verified": verified, "finishedNS": time]
+        guard var data = try? JSONSerialization.data(withJSONObject: row),
+              let output = try? FileHandle(forWritingTo: URL(filePath: saveLog)) else { return }
+        defer { try? output.close() }
+        data.append(0x0A)
+        _ = try? output.seekToEnd()
+        try? output.write(contentsOf: data)
     }
 
     private static var recent: [String] = []

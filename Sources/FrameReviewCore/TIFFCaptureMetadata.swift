@@ -1,47 +1,10 @@
 import Foundation
+import FrameReviewMetadata
 
-enum ImageMetadataReaderVersion: Int, Codable, Sendable {
-    case original = 1
-    case containerClocks
-    case boundedJPEGAndHEIFXMP
-    case primaryHEIFDescriptions
-    case physicalEditorialDates
-    case physicalContainerEditorial
-    case expandedTemplateVariables
-    case physicalJPEGLegacyFields
-    case authoritativeJPEGFields
-    case authoritativeSidecarFields
-    case creatorIdentityTemplateAppend
-    case supplementalCategoryPositions
-    case qualifiedEditorialInheritance
-    case protectedCreatorIdentityInheritance
-    case captureMetadataWritePolicy
-    case jpegLegacyIPTCWriting
-    case frameReviewTemplateVariables
-    case sharedCaptureTemplates
-
-    static let current = Self.sharedCaptureTemplates
-
+extension ImageMetadataReaderVersion {
     var jpegHeaders: JPEGXMPLayout.HeaderVersion {
         rawValue >= Self.boundedJPEGAndHEIFXMP.rawValue ? .bounded : .original
     }
-    var stripsHEIFPacketTerminator: Bool { rawValue >= Self.boundedJPEGAndHEIFXMP.rawValue }
-    var validatesPrimaryHEIFDescriptionsOnly: Bool { rawValue >= Self.primaryHEIFDescriptions.rawValue }
-    var usesPhysicalAVIF: Bool { rawValue >= Self.physicalEditorialDates.rawValue }
-    var readsTIFFEditorialDate: Bool { rawValue >= Self.physicalEditorialDates.rawValue }
-    var usesStoredContainerEditorial: Bool { rawValue >= Self.physicalContainerEditorial.rawValue }
-    var expandsInstructionsVariables: Bool { rawValue >= Self.expandedTemplateVariables.rawValue }
-    var readsAllLegacyJPEGFields: Bool { rawValue >= Self.physicalJPEGLegacyFields.rawValue }
-    var usesAuthoritativeJPEGFields: Bool { rawValue >= Self.authoritativeJPEGFields.rawValue }
-    var usesAuthoritativeSidecarFields: Bool { rawValue >= Self.authoritativeSidecarFields.rawValue }
-    var deduplicatesCreatorIdentityAppend: Bool { rawValue >= Self.creatorIdentityTemplateAppend.rawValue }
-    var preservesSupplementalCategoryPositions: Bool { rawValue >= Self.supplementalCategoryPositions.rawValue }
-    var protectsInheritedEditorialAppends: Bool { rawValue >= Self.qualifiedEditorialInheritance.rawValue }
-    var protectsInheritedCreatorIdentityAppend: Bool { rawValue >= Self.protectedCreatorIdentityInheritance.rawValue }
-    var usesCaptureMetadataWritePolicy: Bool { rawValue >= Self.captureMetadataWritePolicy.rawValue }
-    var writesMissingJPEGLegacyFields: Bool { rawValue >= Self.jpegLegacyIPTCWriting.rawValue }
-    var expandsFrameReviewTemplateVariables: Bool { rawValue >= Self.frameReviewTemplateVariables.rawValue }
-    var usesSharedCaptureTemplates: Bool { rawValue >= Self.sharedCaptureTemplates.rawValue }
 }
 
 struct TIFFCaptureMetadata: Equatable {
@@ -92,11 +55,7 @@ struct TIFFCaptureMetadata: Equatable {
         parse(size: data.count, standaloneExifDirectory: standaloneExifDirectory) { data.subdata(in: $0) }
     }
 
-    struct Attribution {
-        var caption: String?
-        var creator: String?
-        var copyright: String?
-    }
+    typealias Attribution = ContainerAttribution
 
     static func attribution(inTIFF data: Data) -> Attribution {
         func read(_ offset: Int, _ count: Int) -> Data? {
@@ -147,7 +106,7 @@ struct TIFFCaptureMetadata: Equatable {
     static func readEditorialPacket(from image: URL, trimmingUTF8Padding: Bool = false) -> Data? {
         withEditorialDirectory(image) { header, root, read in
             let packet = root.flatMap { editorialField(.xmp, root: $0, order: header.order, read: read)?.data }
-            return trimmingUTF8Padding ? packet.map(removingUTF8Padding) : packet
+            return trimmingUTF8Padding ? packet.map(XMPPacket.removingUTF8Padding) : packet
         }
     }
 
@@ -155,7 +114,7 @@ struct TIFFCaptureMetadata: Equatable {
         let result: Result<Data?, XMPStoreError>? = withEditorialDirectory(image) { header, root, read in
             guard let root else { return .failure(.invalidPacket) }
             if let packet = editorialField(.xmp, root: root, order: header.order, read: read) {
-                return .success(removingUTF8Padding(packet.data))
+                return .success(XMPPacket.removingUTF8Padding(packet.data))
             }
             // A present tag must not be mistaken for an absent one when ImageIO can still read the photo.
             guard field(EditorialTag.xmp.rawValue, in: root.entries, order: header.order) == .absent else {
@@ -213,7 +172,7 @@ struct TIFFCaptureMetadata: Equatable {
             } catch {
                 legacy = nil
             }
-            return StoredRAWEditorial(packet: xmp.map(removingUTF8Padding), hasXMPTag: hasXMP, legacy: legacy,
+            return StoredRAWEditorial(packet: xmp.map(XMPPacket.removingUTF8Padding), hasXMPTag: hasXMP, legacy: legacy,
                                       hasUnreadableIPTC: (hasIIM || hasResources) && legacy == nil,
                                       attribution: attribution(in: root, order: header.order, read: read))
         }
@@ -228,7 +187,7 @@ struct TIFFCaptureMetadata: Equatable {
         withEditorialDirectory(image) { header, root, read in
             guard let root else { return EditorialDate(value: nil) }
             let packet = editorialField(.xmp, root: root, order: header.order, read: read)?.data
-            if let packet, let date = xmpDate(removingUTF8Padding(packet)) { return EditorialDate(value: date) }
+            if let packet, let date = xmpDate(XMPPacket.removingUTF8Padding(packet)) { return EditorialDate(value: date) }
 
             let direct: IPTCValue?
             if let iim = editorialField(.iptc, root: root, order: header.order, read: read) {
@@ -271,12 +230,6 @@ struct TIFFCaptureMetadata: Equatable {
         guard offset >= 8, !root.range.overlaps(offset..<(offset + length)), let data = read(offset, length)
         else { return nil }
         return (type, data)
-    }
-
-    static func removingUTF8Padding(_ data: Data) -> Data {
-        guard data.last == 0, let last = data.lastIndex(where: { $0 != 0 }) else { return data }
-        let packet = data[...last]
-        return packet.contains(0) ? data : packet
     }
 
     private static func restoringIIMByteOrder(_ data: Data, wordEncoded: Bool) -> Data {

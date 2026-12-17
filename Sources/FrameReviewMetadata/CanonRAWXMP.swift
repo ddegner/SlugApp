@@ -1,7 +1,7 @@
 import Foundation
 
 /// Replaces a camera-reserved XMP packet without relocating any CR3 data.
-struct CanonRAWXMPLayout {
+package struct CanonRAWXMPLayout {
     private static let reservedCapacity = 65_536
     private static let canonPreviewID = Data([0xea, 0xf4, 0x2b, 0x5e, 0x1c, 0x98, 0x4b, 0x88,
                                               0xb9, 0xfb, 0xb7, 0xdc, 0x40, 0x6e, 0x4d, 0x16])
@@ -12,7 +12,7 @@ struct CanonRAWXMPLayout {
         guard data.count <= TIFFXMPDirectory.fileLimit else { throw XMPStoreError.cr3TooLarge }
         do {
             packetRange = try Self.findPacket(in: data)
-        } catch is BMFFCaptureReader.ParseError {
+        } catch is MetadataBoxes.ParseError {
             throw XMPStoreError.unsupportedCR3
         }
     }
@@ -26,13 +26,13 @@ struct CanonRAWXMPLayout {
     }
 
     private static func findPacket(in data: Data) throws -> Range<Int> {
-        typealias Box = BMFFCaptureReader.Box
-        let code = BMFFCaptureReader.code
+        typealias Box = MetadataBoxes.Box
+        let code = MetadataBoxes.code
         func indices(_ range: Range<UInt64>) -> Range<Int> {
             (data.startIndex + Int(range.lowerBound))..<(data.startIndex + Int(range.upperBound))
         }
         func boxes(in range: Range<UInt64>) throws -> [Box] {
-            try BMFFCaptureReader.readBoxes(in: range) { data[indices($0)] }
+            try MetadataBoxes.readBoxes(in: range) { data[indices($0)] }
         }
         func one(_ type: String, among boxes: [Box]) -> Box? {
             let matches = boxes.filter { $0.type == code(type) }
@@ -43,15 +43,15 @@ struct CanonRAWXMPLayout {
         let types = top.map(\.type)
         guard types == ["ftyp", "moov", "uuid", "uuid", "mdat"].map(code)
                 || types == ["ftyp", "moov", "uuid", "uuid", "free", "mdat"].map(code),
-              top.allSatisfy({ BMFFCaptureReader.uint32(data, at: Int($0.range.lowerBound)) != 0 }),
+              top.allSatisfy({ MetadataBoxes.uint32(data, at: Int($0.range.lowerBound)) != 0 }),
               data[indices(top[0].payload)] == Data("crx \0\0\0\u{01}crx isom".utf8),
-              top[2].userType == BMFFCaptureMetadata.adobeXMPID, top[2].payload.count == reservedCapacity,
+              top[2].userType == MetadataBoxes.adobeXMPID, top[2].payload.count == reservedCapacity,
               top[3].userType == canonPreviewID, !top[3].payload.isEmpty,
-              let media = top.last, !media.payload.isEmpty else { throw BMFFCaptureReader.ParseError.invalid }
+              let media = top.last, !media.payload.isEmpty else { throw MetadataBoxes.ParseError.invalid }
 
         let movie = try boxes(in: top[1].payload)
-        let camera = movie.filter { $0.userType == BMFFCaptureMetadata.canonMetadataID }
-        guard camera.count == 1 else { throw BMFFCaptureReader.ParseError.invalid }
+        let camera = movie.filter { $0.userType == MetadataBoxes.canonMetadataID }
+        guard camera.count == 1 else { throw MetadataBoxes.ParseError.invalid }
         let cameraBoxes = try boxes(in: camera[0].payload)
         guard let compressor = one("CNCV", among: cameraBoxes),
               let table = one("CTBO", among: cameraBoxes),
@@ -63,9 +63,9 @@ struct CanonRAWXMPLayout {
               let makerTags = CameraDirectory(data[indices(makerNotes.payload)]),
               makerTags.hasSupportedRAWQuality,
               matchesOffsets(data[indices(table.payload)], layout: layout, targets: [top[2], top[3], media])
-        else { throw BMFFCaptureReader.ParseError.invalid }
+        else { throw MetadataBoxes.ParseError.invalid }
         let result = indices(top[2].payload)
-        guard FixedSizeXMPPacket.writableEnding(in: data[result]) != nil else { throw BMFFCaptureReader.ParseError.invalid }
+        guard FixedSizeXMPPacket.writableEnding(in: data[result]) != nil else { throw MetadataBoxes.ParseError.invalid }
         return result
     }
 
@@ -84,7 +84,7 @@ struct CanonRAWXMPLayout {
     }
 
     private static func matchesOffsets(
-        _ data: Data, layout: CameraLayout, targets: [BMFFCaptureReader.Box]
+        _ data: Data, layout: CameraLayout, targets: [MetadataBoxes.Box]
     ) -> Bool {
         guard data.count == 4 + 20 * layout.entryCount else { return false }
         return data.withUnsafeBytes { bytes in

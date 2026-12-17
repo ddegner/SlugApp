@@ -441,7 +441,12 @@ private struct ShortcutSetDocument: Codable {
             }
             bindings[item.command] = binding
         }
-        let missing = Set(ShortcutCommand.allCases).subtracting(seen)
+        var missing = Set(ShortcutCommand.allCases).subtracting(seen)
+        // Earlier exports predate this entire group. They have no bindings to migrate.
+        let additionalCommands: Set<ShortcutCommand> = [
+            .systemPreview, .openCaptureOne, .importPairedJPEG, .lightTableRows, .lightTableColumns, .resetLightTable
+        ]
+        if additionalCommands.isSubset(of: missing) { missing.subtract(additionalCommands) }
         let surveyCommands: [ShortcutCommand] = [.survey, .surveyOnSecondDisplay, .untagAll, .removeFromSurvey]
         let missingSurvey = missing.intersection(surveyCommands)
         guard missingSurvey.isEmpty || missingSurvey.count == surveyCommands.count else {

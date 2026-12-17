@@ -686,10 +686,23 @@ struct FileOperationsTests {
 
     @Test(arguments: [MetadataWritePolicy.sidecarAndRAW, .raw])
     func ingestSonyRAWMatchesTheExistingRenderer(_ policy: MetadataWritePolicy) async throws {
-        let fixture = try OperationFixture()
-        defer { fixture.cleanUp() }
         var original = SonyARWFixture().file(packet: SonyARWFixture.reservedPacket)
         if original.count.isMultiple(of: 2) { original.append(0x35) }
+        try await checkSonyIngest(original, policy: policy)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_SONY_ARW"] != nil))
+    func cameraSonyIngestMatchesRenderer() async throws {
+        let path = try #require(ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_SONY_ARW"])
+        let original = try Data(contentsOf: URL(filePath: path))
+        for policy in [MetadataWritePolicy.sidecarAndRAW, .raw] {
+            try await checkSonyIngest(original, policy: policy)
+        }
+    }
+
+    private func checkSonyIngest(_ original: Data, policy: MetadataWritePolicy) async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
         let raw = try fixture.makeFile("Frame.ARW", bytes: original)
         let sidecar = fixture.source.appending(path: "Frame.xmp")
         let patch = XMPPatch(headline: .set("Streaming RAW"), creator: .set("Frame Review"))

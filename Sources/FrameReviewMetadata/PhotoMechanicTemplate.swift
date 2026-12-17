@@ -1,33 +1,7 @@
 import Foundation
 
-public enum PhotoMechanicTemplateError: LocalizedError, Equatable, Sendable {
-    case missingFile
-    case invalidSnapshot
-    case missingApplyMask
-    case invalidValue(String)
-    case coupledKeywordReplacement
-    case unsupported([String])
-
-    public var errorDescription: String? {
-        switch self {
-        case .missingFile: "The XMP template could not be found."
-        case .invalidSnapshot: "This file is not a Photo Mechanic metadata template snapshot."
-        case .missingApplyMask: "This XMP file has no Photo Mechanic template apply mask. Choose a file saved from Metadata (IPTC) Template."
-        case .invalidValue(let field): "The Photo Mechanic template has an invalid or missing value for \(field)."
-        case .coupledKeywordReplacement:
-            "Photo Mechanic replaces flat and hierarchical keywords together. Choose Replace or Clear for both keyword fields before exporting."
-        case .unsupported(let fields): "The Photo Mechanic template cannot represent these operations in this app: \(fields.joined(separator: ", "))."
-        }
-    }
-}
-
 /// The Photo Mechanic stationery-pad format. Fields carried outside the apply mask are inactive.
 public enum PhotoMechanicTemplate {
-    public static func read(from url: URL) throws -> XMPPatch {
-        guard let data = try XMPPacket.readFile(url) else { throw PhotoMechanicTemplateError.missingFile }
-        return try decode(data)
-    }
-
     public static func decode(_ data: Data) throws -> XMPPatch {
         try decode(XMPPacket(data), isSnapshot: false).patch
     }
@@ -144,9 +118,9 @@ public enum PhotoMechanicTemplate {
         return (patch, reverseGeocodesGPS)
     }
 
-    public static func encode(_ patch: XMPPatch) throws -> Data {
+    package static func encode(_ patch: XMPPatch, applicationName: String) throws -> Data {
         var unavailable: [String] = []
-        unavailable += patch.requiredTemplateVariables.sorted().map { "\(AppMetadata.displayName) variable {\($0)}" }
+        unavailable += patch.requiredTemplateVariables.sorted().map { "\(applicationName) variable {\($0)}" }
         if patch.label != .unchanged { unavailable.append("XMP Label") }
         let supported = Set(fields.map(\.field))
         let replaceFields = Set(patch.iptc.keys).subtracting([.photoMechanicColorClass, .photoMechanicTag, .hierarchicalKeywords])
@@ -283,8 +257,7 @@ public enum PhotoMechanicTemplate {
         }
         packet.setTemplateValues(vendor("FieldsToApply"), values: included, array: "Bag")
         packet.setTemplateValues(vendor("FieldsToMerge"), values: merged, array: "Bag")
-        guard let root = packet.document.rootElement() else { throw XMPStoreError.invalidPacket }
-        let output = Data(root.xmlString(options: [.nodePrettyPrint]).utf8)
+        let output = try packet.prettyPrintedRoot()
         guard try decode(output) == expected else { throw XMPStoreError.invalidPacket }
         return output
     }

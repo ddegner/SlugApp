@@ -1,4 +1,5 @@
 import Foundation
+import FrameReviewMetadata
 
 /// Reads the camera JPEG from the verified Leaf Aptus 22 MOS packet layout.
 enum LeafMOSPreview {

@@ -138,7 +138,7 @@ struct RenameWorkflowTests {
         _ = try fixture.photo("Other.JPG")
         let workspace = fixture.workspace
         let tab = await fixture.open()
-        await workspace.metadataRecoveryTasks[tab.id]?.value
+        await workspace.metadataSaves.recoveryTasks[tab.id]?.value
         tab.filenameQuery = "Keep_"
         tab.reverse = true
         tab.updateVisible(marks: [:], ratings: [:])
@@ -636,9 +636,9 @@ struct RenameWorkflowTests {
         let reviewed = try #require(tab.captures.first)
         tab.choose(reviewed.id, extending: false, toggling: false)
         let gate = AsyncStream<Void>.makeStream()
-        fixture.workspace.focusedMetadataWrites[reviewed.id] = Task { for await _ in gate.stream {} }
+        fixture.workspace.metadataSaves.writes[reviewed.id] = Task { for await _ in gate.stream {} }
         defer {
-            fixture.workspace.focusedMetadataWrites.removeValue(forKey: reviewed.id)
+            fixture.workspace.metadataSaves.writes.removeValue(forKey: reviewed.id)
             gate.continuation.finish()
         }
         let task = try #require(fixture.workspace.renamePhotoInline(reviewed, stem: "Published", in: tab))
@@ -648,7 +648,7 @@ struct RenameWorkflowTests {
         await tab.scanTask?.value
         let refreshed = try #require(tab.byID[reviewed.id])
         try #require(refreshed.primary != reviewed.primary)
-        fixture.workspace.focusedMetadataWrites.removeValue(forKey: reviewed.id)
+        fixture.workspace.metadataSaves.writes.removeValue(forKey: reviewed.id)
         gate.continuation.finish()
         await task.value
         await fixture.workspace.transferTask?.value

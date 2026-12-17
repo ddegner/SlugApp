@@ -26,19 +26,19 @@ extension Workspace {
         return selection
     }
 
-    private var canOpenHandoff: Bool {
+    var canOpenHandoff: Bool {
         dialog == nil && activeTab?.isLoading == false && !runningTransfer && !exports.isWorking
             && captureOneCatalogStatus == nil
     }
 
     func handoffBlock(for capture: PhotoCapture) -> String? {
         if capture.hasAmbiguousCompanions { return "Resolve the file companions for \(capture.filename)." }
-        if !metadataRecoveryTabIDs.isEmpty,
-           tabs.contains(where: { metadataRecoveryTabIDs.contains($0.id) && $0.byID[capture.id] != nil }) {
+        if !metadataSaves.recovering.isEmpty,
+           tabs.contains(where: { metadataSaves.recovering.contains($0.id) && $0.byID[capture.id] != nil }) {
             return Self.metadataInspectionMessage
         }
         if marksStore.entry(for: capture.id).isPending { return "Wait for the metadata save for \(capture.filename)." }
-        if interruptedSidecarWrites[capture.id] != nil { return "\(capture.filename). \(InterruptedSidecarWrite.message)" }
+        if metadataSaves.interruptedSidecars[capture.id] != nil { return "\(capture.filename). \(InterruptedSidecarWrite.message)" }
         if let block = imageOnlyRecoveryBlock(for: capture) { return block }
         if draftStore.session(for: capture.id).draft?.isDirty == true { return "Save the metadata draft for \(capture.filename) first." }
         if let error = marksStore.entry(for: capture.id).error { return "\(capture.filename). \(error)" }
@@ -56,10 +56,10 @@ extension Workspace {
 
     func awaitMetadataForDelivery(_ captures: [PhotoCapture]) async throws {
         try Task.checkCancellation()
-        if !metadataRecoveryTasks.isEmpty {
+        if !metadataSaves.recoveryTasks.isEmpty {
             let ids = Set(captures.map(\.id))
             for tab in tabs where ids.contains(where: { tab.byID[$0] != nil }) {
-                await metadataRecoveryTasks[tab.id]?.value
+                await metadataSaves.recoveryTasks[tab.id]?.value
             }
         }
         await awaitSelectionMetadataWrites(for: captures)

@@ -234,6 +234,35 @@ struct ShortcutLibraryTests {
         }
     }
 
+    @Test func earlierSetsOpenWithTheNewCommandsUnassigned() throws {
+        try withLibrary { library, url in
+            let preset = try library.duplicatePreset(library.activePresetID, name: "Field")
+            try library.selectPreset(preset.id)
+            try library.setBinding(nil, for: .saveMetadata, in: preset.id)
+            let expected = library.activePreset
+            var stored = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+            var sets = try #require(stored["customPresets"] as? [[String: Any]])
+            var set = try #require(sets.first?["set"] as? [String: Any])
+            let commands = try #require(set["commands"] as? [[String: Any]])
+            let additions: Set<ShortcutCommand> = [
+                .systemPreview, .openCaptureOne, .importPairedJPEG, .lightTableRows, .lightTableColumns, .resetLightTable
+            ]
+            let names = Set(additions.map(\.rawValue))
+            set["commands"] = commands.filter { !names.contains($0["command"] as? String ?? "") }
+            sets[0]["set"] = set
+            stored["customPresets"] = sets
+            try JSONSerialization.data(withJSONObject: stored).write(to: url)
+
+            let reopened = ShortcutLibrary(fileURL: url)
+            #expect(reopened.loadError == nil)
+            #expect(reopened.activePreset == expected)
+            #expect(additions.allSatisfy { reopened.binding(for: $0) == nil })
+            let exported = try reopened.exportPreset(preset.id)
+            let roundTrip = try #require(JSONSerialization.jsonObject(with: exported) as? [String: Any])
+            #expect((roundTrip["commands"] as? [[String: Any]])?.count == ShortcutCommand.allCases.count)
+        }
+    }
+
     @Test func legacyPresetAddsOnlyNonconflictingMetadataDefaults() throws {
         try withLibrary { library, url in
             let data = try library.exportPreset(ShortcutPreset.defaultID)

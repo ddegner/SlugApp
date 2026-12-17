@@ -270,7 +270,7 @@ struct CustomSortWorkflowTests {
         tab.sort = .filename
         workspace.changeFilters()
         workspace.marksStore.beginWrite(writing)
-        workspace.metadataWriteGeneration[writing, default: 0] += 1
+        workspace.metadataSaves.advance(writing)
         workspace.selectCustomSort(fileSize, in: tab)
         let pendingWrite = try #require(tab.customSortTask)
         await pendingWrite.value
@@ -286,7 +286,7 @@ struct CustomSortWorkflowTests {
         await releasedWrite.value
         #expect(tab.captureGeneration == captureRevision)
         #expect(tab.customSortResult?.orderedIDs.count == 3)
-        #expect(tab.customSortResult?.entries[writing]?.writeGeneration == workspace.metadataWriteGeneration[writing])
+        #expect(tab.customSortResult?.entries[writing]?.writeGeneration == workspace.metadataSaves.generations[writing])
 
         workspace.synchronizeCustomSort(in: tab, forceRefresh: true)
         let sortingWhenWriteStarts = try #require(tab.customSortTask)

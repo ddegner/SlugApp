@@ -24,7 +24,7 @@ struct ReviewMarkPublicationTests {
         #expect(tab.metadataLoading)
         #expect(second.first?.id == edited.id)
 
-        workspace.metadataWriteGeneration[saved.id, default: 0] += 1
+        workspace.metadataSaves.advance(saved.id)
         workspace.marksStore.setRating(2, for: saved.id)
         workspace.marksStore.setPortableLabel("Amber", for: saved.id)
         workspace.marksStore.beginWrite(pending.id)
@@ -83,7 +83,7 @@ struct ReviewMarkPublicationTests {
         reader.complete(0)
         let reading = try await reader.batch(1)
         #expect(reading.prefix(2).map(\.id) == [edited.id, pending.id])
-        workspace.metadataWriteGeneration[edited.id, default: 0] += 1
+        workspace.metadataSaves.advance(edited.id)
         workspace.marksStore.beginWrite(pending.id)
 
         reader.complete(1, values: Array(repeating: (1, "Red"), count: reading.count))

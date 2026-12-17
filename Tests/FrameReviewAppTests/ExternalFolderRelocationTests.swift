@@ -123,7 +123,7 @@ struct ExternalFolderRelocationTests {
         #expect(workspace.drafts[current.id]?.source == current.primary)
         #expect(workspace.canWriteMetadata(for: current, in: try #require(workspace.activeTab)))
         workspace.saveMetadata(current)
-        await workspace.focusedMetadataWrites[current.id]?.value
+        await workspace.metadataSaves.writes[current.id]?.value
         await settle(workspace)
         #expect(workspace.marksStore.entry(for: current.id).error == nil)
         #expect(workspace.drafts[current.id]?.isDirty != true)

@@ -25,6 +25,7 @@ final class ExportDraft: Identifiable {
     let id = UUID()
     let source: FolderLease
     var reviewWindow: ReviewWindow = .contactSheet
+    var sourceMode: ReviewMode = .grid
     var destinations = ExportDestinations()
     var filenamePattern = ""
     let namingDate: Date
@@ -536,6 +537,7 @@ extension Workspace {
         if exports.draft == nil, let tab = activeTab {
             let draft = ExportDraft(source: tab.lease, captures: tab.selectedCaptures(in: mode),
                                     embedSavedXMP: preferences.metadataWriteMode.embedsJPEG)
+            draft.sourceMode = mode
             draft.reviewWindow = mode == .grid ? .contactSheet : .preview
             draft.destinations = .load(from: saved)
             exports.draft = draft

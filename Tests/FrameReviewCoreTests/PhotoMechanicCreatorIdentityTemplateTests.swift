@@ -4,6 +4,7 @@ import ImageIO
 import Testing
 import UniformTypeIdentifiers
 @testable import FrameReviewCore
+@testable import FrameReviewMetadata
 
 struct PhotoMechanicCreatorIdentityTemplateTests {
     enum Operation: String, CaseIterable {
@@ -108,8 +109,9 @@ struct PhotoMechanicCreatorIdentityTemplateTests {
         }
     }
 
-    @Test func copyRenderingMatchesTheCapturedNativeAppend() throws {
-        guard let folder = ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_NATIVE_CREATOR_IDENTITY_TEMPLATES"] else { return }
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_NATIVE_CREATOR_IDENTITY_TEMPLATES"] != nil))
+    func copyRenderingMatchesTheCapturedNativeAppend() throws {
+        let folder = try #require(ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_NATIVE_CREATOR_IDENTITY_TEMPLATES"])
         let fixtures = URL(filePath: folder)
         let source = fixtures.appendingPathComponent("Creator-Seed.xmp")
         let original = try Data(contentsOf: source)
@@ -125,8 +127,9 @@ struct PhotoMechanicCreatorIdentityTemplateTests {
         #expect(try Data(contentsOf: source) == original)
     }
 
-    @Test func copyInheritsTheCapturedCreatorIdentitiesFromAnEmbeddedPacket() throws {
-        guard let folder = ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_NATIVE_CREATOR_IDENTITY_TEMPLATES"] else { return }
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_NATIVE_CREATOR_IDENTITY_TEMPLATES"] != nil))
+    func copyInheritsTheCapturedCreatorIdentitiesFromAnEmbeddedPacket() throws {
+        let folder = try #require(ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_NATIVE_CREATOR_IDENTITY_TEMPLATES"])
         let fixtures = URL(filePath: folder)
         let image = fixtures.appendingPathComponent("Creator-Embedded-Before.jpg")
         let sidecar = image.deletingPathExtension().appendingPathExtension("xmp")

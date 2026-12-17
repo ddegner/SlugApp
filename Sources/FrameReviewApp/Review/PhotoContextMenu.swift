@@ -57,8 +57,14 @@ struct PhotoContextActions {
     struct Item {
         let title: String
         let action: Action
-        var enabled = true
-        var checked: Bool?
+        let command: ReviewCommandAction
+        var enabled: Bool { command.isEnabled }
+        var checked: Bool? {
+            switch action {
+            case .rate, .color: command.isChecked
+            default: nil
+            }
+        }
 
         var systemImage: String? {
             if case .trash = action { return "trash" }
@@ -96,61 +102,87 @@ struct PhotoContextActions {
     var entries: [Entry] {
         let count = captures.count
         let subject = count == 1 ? "Photo" : "\(count) Photos"
-        let canSelect = (window == .preview ? tab.previewPosition : tab.position)[capture.id] != nil
-        let canWriteMarks = canSelect && captures.allSatisfy { workspace.canWriteMetadata(for: $0, in: tab) }
-        let canRename = canSelect && workspace.renameProblem(for: captures, in: tab) == nil
+        func item(_ title: String, _ action: Action) -> Item {
+            Item(title: title, action: action, command: command(for: action))
+        }
         let editor = workspace.externalEditorTarget
         let editorName = workspace.externalEditor?.displayName ?? (editor == .other ? "Choose Editor…" : editor.title)
-        let canUseEditor = canSelect && (editor == .captureOne
-            ? tab.canWrite && captures.allSatisfy { workspace.deliveryHandoffBlock(for: $0) == nil }
-            : workspace.captureOneCatalogStatus == nil)
-        var layout: [Entry] = [.item(Item(title: "Preview", action: .preview, enabled: canSelect))]
+        var layout: [Entry] = [.item(item("Preview", .preview))]
         if window == .contactSheet || tab.mode != .survey {
-            layout.append(.item(Item(title: ShortcutCommand.survey.title, action: .survey, enabled: surveyAction.isEnabled)))
+            layout.append(.item(item(ShortcutCommand.survey.title, .survey)))
         } else if tab.survey.grouping.rows != nil {
-            layout.append(.item(Item(title: workspace.resetLightTableGroupsTitle,
-                                     action: .resetSurveyRows, enabled: !tab.arrangementLoading)))
+            layout.append(.item(item(workspace.resetLightTableGroupsTitle, .resetSurveyRows)))
         }
         return layout + [
-            .submenu("Open With", [
-                Item(title: editorName, action: .editor, enabled: canUseEditor),
-                Item(title: "macOS Preview", action: .systemPreview),
-            ]),
-            .item(Item(title: "Reveal in Finder", action: .reveal)),
+            .submenu("Open With", [item(editorName, .editor), item("macOS Preview", .systemPreview)]),
+            .item(item("Reveal in Finder", .reveal)),
             .separator,
-            .item(Item(title: count == 1 ? "Move to Trash" : "Move \(subject) to Trash", action: .trash,
-                       enabled: workspace.canMovePhotosToTrash(captures, in: tab))),
+            .item(item(count == 1 ? "Move to Trash" : "Move \(subject) to Trash", .trash)),
             .separator,
-            .item(Item(title: "Rename \(subject)…", action: .rename, enabled: canRename)),
-            .item(Item(title: count == 1 ? "Copy Metadata" : "Copy Metadata from This Photo", action: .copyMetadata,
-                       enabled: workspace.canCopyEditorialMetadata(from: capture))),
-            .item(Item(title: count == 1 ? "Paste Metadata" : "Paste Metadata to \(subject)", action: .pasteMetadata,
-                       enabled: canWriteMarks && workspace.editorialClipboard != nil)),
-            .item(Item(title: "Batch Template…", action: .batchTemplate, enabled: canSelect && tab.canWrite)),
+            .item(item("Rename \(subject)…", .rename)),
+            .item(item(count == 1 ? "Copy Metadata" : "Copy Metadata from This Photo", .copyMetadata)),
+            .item(item(count == 1 ? "Paste Metadata" : "Paste Metadata to \(subject)", .pasteMetadata)),
+            .item(item("Batch Template…", .batchTemplate)),
             .separator,
-            .item(Item(title: "\(tagPhotos ? "Tag" : "Untag") \(count == 1 ? "Frame" : subject)", action: .tag,
-                       enabled: canSelect && workspace.tagSaveIssue == nil)),
+            .item(item("\(tagPhotos ? "Tag" : "Untag") \(count == 1 ? "Frame" : subject)", .tag)),
             .submenu("Set Rating", ShortcutCommand.ratingCommands.compactMap { command in
-                guard let rating = command.rating else { return nil }
-                return Item(title: command.title, action: .rate(rating), enabled: canWriteMarks,
-                            checked: captures.allSatisfy {
-                                (workspace.requestedRating(for: $0.id) ?? workspace.marksStore.entry(for: $0.id).rating) == rating
-                            })
+                command.rating.map { item(command.title, .rate($0)) }
             }),
             .submenu("Set Color Label", ShortcutCommand.colorCommands.compactMap { command in
-                guard let color = command.color else { return nil }
-                return Item(title: command.title, action: .color(color), enabled: canWriteMarks,
-                            checked: captures.allSatisfy {
-                                let entry = workspace.marksStore.entry(for: $0.id)
-                                return LocalLabel.effectiveClass(portable: entry.portableLabel,
-                                                                 local: entry.localMark?.label ?? .none) == color
-                            })
+                command.color.map { item(command.title, .color($0)) }
             }),
         ]
     }
 
+    // Resolve the clicked group without changing the live selection just to validate the menu.
+    private func command(for action: Action) -> ReviewCommandAction {
+        let canSelect = (window == .preview ? tab.previewPosition : tab.position)[capture.id] != nil
+        let enabled: Bool
+        switch action {
+        case .survey: return surveyAction
+        case .resetSurveyRows: return workspace.reviewCommandAction(.resetLightTable, surfaceMode: mode)
+        case .editor: enabled = canSelect && workspace.canOpenInEditor(for: captures)
+        case .rename: enabled = canSelect && workspace.renameProblem(for: captures, in: tab) == nil
+        case .copyMetadata: enabled = workspace.canCopyEditorialMetadata(from: capture)
+        case .pasteMetadata:
+            enabled = canSelect && workspace.editorialClipboard != nil
+                && captures.allSatisfy { workspace.canWriteMetadata(for: $0, in: tab) }
+        case .batchTemplate: enabled = canSelect && tab.canWrite && workspace.presentBatchTemplateWindow != nil
+        case .tag: enabled = canSelect && workspace.tagSaveIssue == nil
+        case .preview: enabled = canSelect
+        case .trash: enabled = workspace.canMovePhotosToTrash(captures, in: tab)
+        case .reveal, .systemPreview: enabled = !captures.isEmpty
+        case .rate, .color:
+            let command: ShortcutCommand?
+            if case .rate(let rating) = action { command = ShortcutCommand.ratingCommands.first { $0.rating == rating } }
+            else if case .color(let label) = action { command = ShortcutCommand.colorCommands.first { $0.color == label } }
+            else { command = nil }
+            guard canSelect, let command else { return .unavailable }
+            return workspace.markCommand(command, targets: captures, tab: tab) { execute(action) }
+        }
+        let reason: String?
+        if enabled { reason = nil }
+        else if !canSelect { reason = "Select an editable photo in this view." }
+        else {
+            reason = switch action {
+            case .rename: workspace.renameProblem(for: captures, in: tab)
+            case .pasteMetadata: workspace.editorialClipboard == nil ? "Copy metadata first." : "Select writable photos."
+            case .copyMetadata: "Wait for the photo’s metadata to load."
+            case .editor: "Choose photos available to open in the editor."
+            case .batchTemplate, .trash: "Select writable photos."
+            case .tag: workspace.tagSaveIssue
+            default: "Unavailable in the current view."
+            }
+        }
+        return ReviewCommandAction(isEnabled: enabled, reason: reason) { execute(action) }
+    }
+
     func perform(_ action: Action) {
         guard targetsAreCurrent else { return }
+        command(for: action).perform()
+    }
+
+    private func execute(_ action: Action) {
         switch action {
         case .survey:
             let command = surveyAction
@@ -228,8 +260,8 @@ struct PhotoContextActions {
             if captures.count == 1 { await workspace.focusedMetadataTask?.value }
             guard targetsAreCurrent, frozen.isStillFocused(capture, in: window),
                   tab.selectedIDs(in: mode) == Set(captures.map(\.id)) else { return }
-            if workspace.canPasteEditorialMetadata {
-                workspace.pasteEditorialMetadata()
+            if workspace.canPasteEditorialMetadata(in: mode) {
+                workspace.pasteEditorialMetadata(surface: mode)
             } else {
                 workspace.notice = "The selected photos aren’t ready to receive metadata. Check their metadata in Details."
             }
@@ -266,6 +298,8 @@ struct PhotoContextMenu: View {
                 Button(item.title) { actions.perform(item.action) }
             }
         }
+        .help(item.command.disabledReason ?? item.title)
+        .accessibilityHint(item.command.disabledReason ?? "")
         .disabled(!item.enabled)
     }
 }

@@ -91,8 +91,13 @@ extension Workspace {
     var canBeginCaptureOneCatalog: Bool { canBeginCaptureOneCatalog(in: activeReviewMode) }
 
     func canBeginCaptureOneCatalog(in mode: ReviewMode) -> Bool {
+        canBeginCaptureOneCatalog(for: selection(in: mode))
+    }
+
+    func canBeginCaptureOneCatalog(for captures: [PhotoCapture]) -> Bool {
         !isQuitting && !hasReviewModal && !transferReconnectIsKey && transferCommitTask == nil
-            && activeTab?.canWrite == true && canHandoff(in: mode)
+            && activeTab?.canWrite == true && canOpenHandoff && !captures.isEmpty
+            && captures.allSatisfy { deliveryHandoffBlock(for: $0) == nil }
     }
 
     func beginCaptureOneCatalog() { beginCaptureOneCatalog(in: activeReviewMode) }

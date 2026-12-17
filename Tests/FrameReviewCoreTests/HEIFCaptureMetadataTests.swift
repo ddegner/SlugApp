@@ -4,6 +4,7 @@ import ImageIO
 import Testing
 import UniformTypeIdentifiers
 @testable import FrameReviewCore
+@testable import FrameReviewMetadata
 
 struct HEIFCaptureMetadataTests {
     @Test func readsPhysicalExifAndEditorialFromNativeHEIC() throws {
@@ -200,9 +201,10 @@ struct HEIFCaptureMetadataTests {
         }
     }
 
-    @Test func readsBothClocksFromThePublicIPhone15ProFixture() async throws {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_IPHONE_HEIC"] != nil))
+    func readsBothClocksFromThePublicIPhone15ProFixture() async throws {
         // Original IMG_1159.HEIC attached to https://github.com/strukturag/libheif/issues/1190.
-        guard let path = ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_IPHONE_HEIC"] else { return }
+        let path = try #require(ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_IPHONE_HEIC"])
         let image = URL(fileURLWithPath: path)
         let recorded = try await XMPStore().readEmbedded(image)
         #expect(recorded.iptc[.dateCreated] == .text("2024-06-16T06:02:33"))

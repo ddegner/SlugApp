@@ -109,6 +109,11 @@ extension CommandSearch {
         case .resetLayout: return entry(.browsing, "arrow.counterclockwise", "restore panels", "reset workspace")
         case .findCommands: return entry(.browsing, "command", "command palette", "command search")
         case .showShortcutHelp: return entry(.browsing, "keyboard", "hotkeys", "key bindings", "cheat sheet")
+        case .systemPreview: return entry(.browsing, "macwindow", "system preview")
+        case .openCaptureOne: return entry(.browsing, "arrow.up.forward.app", "open selects")
+        case .importPairedJPEG: return entry(.captioning, "photo.stack", "import paired metadata")
+        case .lightTableRows, .lightTableColumns: return entry(.browsing, "rectangle.grid.2x2", "light table layout")
+        case .resetLightTable: return entry(.browsing, "arrow.counterclockwise", "reset rows", "reset columns")
         case .showLog: return entry(.browsing, "list.bullet.rectangle", "job log", "transfer history")
 
         case .toggleTag: return entry(.culling, "tag", "toggle pick", "toggle flag")

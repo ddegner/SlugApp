@@ -48,7 +48,7 @@ struct PortableLabelTests {
         #expect(workspace.drafts[capture.id]?.isDirty == true)
 
         workspace.saveMetadata(capture)
-        let save = try #require(workspace.focusedMetadataWrites[capture.id])
+        let save = try #require(workspace.metadataSaves.writes[capture.id])
         await save.value
         let saved = try await workspace.metadata.read(capture.sidecar)
         #expect(saved.hasExplicitLabel)

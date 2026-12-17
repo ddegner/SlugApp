@@ -29,7 +29,7 @@ struct ClipboardRaceTests {
         var destination: String?
         if autosave { workspace.finishMetadataAutosave(for: capture.id) }
         else { workspace.saveMetadata(capture, advance: true, surfaceMode: .grid) { destination = $0 } }
-        let writing = try #require(workspace.focusedMetadataWrites[capture.id])
+        let writing = try #require(workspace.metadataSaves.writes[capture.id])
         for _ in 0..<12 { await Task.yield() }
         #expect(destination == nil)
         #expect(fixture.tab.focus == capture.id)
@@ -56,7 +56,7 @@ struct ClipboardRaceTests {
         let copying = try #require(workspace.copyEditorialMetadata())
         if autosave { workspace.finishMetadataAutosave(for: capture.id) }
         else { workspace.saveMetadata(capture, advance: true, surfaceMode: .grid) }
-        let writing = try #require(workspace.focusedMetadataWrites[capture.id])
+        let writing = try #require(workspace.metadataSaves.writes[capture.id])
         await copying.value
         await writing.value
         #expect(workspace.editorialClipboard?.snapshot.values.caption == "Copied before advancing")
@@ -79,7 +79,7 @@ struct ClipboardRaceTests {
         defer { gate.release(); workspace.editorialCopyTask = nil }
         while !gate.isWaiting { await Task.yield() }
         workspace.saveMetadata(capture)
-        let writing = try #require(workspace.focusedMetadataWrites[capture.id])
+        let writing = try #require(workspace.metadataSaves.writes[capture.id])
         let outside = XMPStore()
         let version = try await outside.read(capture.sidecar).version
         let changed = try await outside.apply(XMPPatch(caption: .set("External edit")),

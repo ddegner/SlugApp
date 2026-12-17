@@ -524,53 +524,24 @@ struct ReviewToolbarActionButton: View {
     var window: ReviewWindow = .contactSheet
 
     var body: some View {
-        button
-            .disabled(!commandAction.isEnabled)
-    }
-
-    private var commandAction: ReviewCommandAction {
-        workspace.reviewCommandAction(action.command, surfaceMode: workspace.reviewMode(for: window))
-    }
-
-    @ViewBuilder
-    private var button: some View {
-        switch action {
-        case .openFolder:
-            ReviewToolbarButton("Open Folder", systemImage: "folder",
-                                help: workspace.shortcutHelp("Open Folder", for: .openFolder),
-                                action: commandAction.perform)
-        case .ingest:
-            ReviewToolbarButton("Ingest", systemImage: "sdcard",
-                                help: workspace.shortcutHelp("Ingest", for: .ingest),
-                                action: commandAction.perform)
-        case .rename:
-            ReviewToolbarButton("Rename", systemImage: "pencil.and.outline",
-                                help: workspace.renameSelectionProblem(in: workspace.reviewMode(for: window))
-                                    ?? workspace.shortcutHelp("Rename Selection", for: .rename),
-                                action: commandAction.perform)
-        case .copyPhotos:
-            ReviewToolbarButton("Copy Photos", systemImage: "document.on.document",
-                                help: workspace.shortcutHelp("Copy the selected photos in view", for: .copyPhotos),
-                                action: commandAction.perform)
-        case .exportPhotos:
-            ReviewToolbarButton("Export Photos", systemImage: "square.and.arrow.up",
-                                help: workspace.shortcutHelp("Export the selected photos in view", for: .exportPhotos),
-                                action: commandAction.perform)
-        case .externalEditor:
-            ReviewToolbarButton("Open in Editor", systemImage: "arrow.up.right.square",
-                                help: workspace.shortcutHelp("Open in Editor", for: .openInEditor),
-                                action: commandAction.perform)
-        case .findFilename:
-            let query = workspace.activeTab.flatMap { $0.hasFilenameQuery ? $0.filenameQuery : nil }
-            ReviewToolbarButton("Find", systemImage: "magnifyingglass",
-                                help: workspace.shortcutHelp(query.map { "Find filter (\($0))" } ?? "Find by Filename",
-                                                             for: .findByFilename),
-                                value: query, action: commandAction.perform)
-        case .findCommands:
-            ReviewToolbarButton("Find Commands", systemImage: "command",
-                                help: workspace.shortcutHelp("Find Commands", for: .findCommands),
-                                action: commandAction.perform)
+        let mode = workspace.reviewMode(for: window)
+        let command = workspace.reviewCommandAction(action.command, surfaceMode: mode)
+        let query = action == .findFilename ? workspace.activeTab.flatMap { $0.hasFilenameQuery ? $0.filenameQuery : nil } : nil
+        let label: (title: String, symbol: String, help: String) = switch action {
+        case .openFolder: ("Open Folder", "folder", "Open Folder")
+        case .ingest: ("Ingest", "sdcard", "Ingest")
+        case .rename: ("Rename", "pencil.and.outline", "Rename Selection")
+        case .copyPhotos: ("Copy Photos", "document.on.document", "Copy the selected photos in view")
+        case .exportPhotos: ("Export Photos", "square.and.arrow.up", "Export the selected photos in view")
+        case .externalEditor: ("Open in Editor", "arrow.up.right.square", "Open in Editor")
+        case .findFilename: ("Find", "magnifyingglass", query.map { "Find filter (\($0))" } ?? "Find by Filename")
+        case .findCommands: ("Find Commands", "command", "Find Commands")
         }
+        ReviewToolbarButton(label.title, systemImage: label.symbol,
+                            help: command.disabledReason ?? workspace.shortcutHelp(label.help, for: action.command),
+                            value: query, action: command.perform)
+            .accessibilityHint(command.disabledReason ?? "")
+            .disabled(!command.isEnabled)
     }
 }
 
@@ -588,45 +559,39 @@ struct ContactSheetPreviewToolbarButton: View {
     let workspace: Workspace
 
     var body: some View {
-        let commandsBlocked = workspace.hasReviewModal || workspace.isQuitting
+        let action = workspace.reviewCommandAction(.showPreview, surfaceMode: .grid)
         ReviewToolbarButton("Preview", systemImage: "photo",
-                            help: workspace.shortcutHelp("Show Preview", for: .showPreview),
-                            action: workspace.showPreview)
-            .disabled(commandsBlocked || workspace.focusedCapture == nil)
+                            help: action.disabledReason ?? workspace.shortcutHelp("Show Preview", for: .showPreview),
+                            action: action.perform)
+            .accessibilityHint(action.disabledReason ?? "")
+            .disabled(!action.isEnabled)
     }
 }
 
 struct ContactSheetTagToolbarButton: View {
     let workspace: Workspace
 
-    var body: some View {
-        let commandsBlocked = workspace.hasReviewModal || workspace.isQuitting
-        let action = workspace.reviewCommandAction(.toggleTag, surfaceMode: .grid)
-        let tags = workspace.canSetReviewTag(true, surfaceMode: .grid)
-        ReviewToolbarButton(tags ? "Tag" : "Untag", systemImage: tags ? "tag" : "tag.fill",
-                            help: workspace.shortcutHelp("Toggle Tag", for: .toggleTag),
-                            action: action.perform)
-            .disabled(commandsBlocked || !action.isEnabled)
-    }
+    var body: some View { ReviewTagButton(workspace: workspace, mode: .grid) }
 }
 
 struct PreviewTagToolbarButton: View {
     let workspace: Workspace
 
+    var body: some View { ReviewTagButton(workspace: workspace, mode: workspace.activeTab?.previewMode ?? .preview) }
+}
+
+private struct ReviewTagButton: View {
+    let workspace: Workspace
+    let mode: ReviewMode
+
     var body: some View {
-        let tab = workspace.activeTab
-        let mode: ReviewMode = tab?.previewMode ?? .preview
-        let capture = tab?.previewFocused
-        let tagged = capture.flatMap { workspace.marksStore.entry(for: $0.id).localMark?.picked } == true
-        let disabled = workspace.hasReviewModal || workspace.isQuitting || capture == nil
-        ReviewToolbarButton(
-            tagged ? "Untag" : "Tag", systemImage: tagged ? "tag.fill" : "tag",
-            help: workspace.shortcutHelp(tagged ? "Untag Frame" : "Tag Frame", for: .toggleTag)
-        ) {
-            guard workspace.permitsPreviewMark(in: mode, for: capture) else { return }
-            workspace.toggleReviewTag(surfaceMode: mode)
-        }
-        .disabled(disabled)
+        let action = workspace.reviewCommandAction(.toggleTag, surfaceMode: mode)
+        let title = action.title ?? "Tag"
+        ReviewToolbarButton(title, systemImage: action.isChecked ? "tag.fill" : "tag",
+                            help: action.disabledReason ?? workspace.shortcutHelp(title, for: .toggleTag),
+                            action: action.perform)
+            .accessibilityHint(action.disabledReason ?? "")
+            .disabled(!action.isEnabled)
     }
 }
 
@@ -644,9 +609,9 @@ struct ReviewComparisonMenu: View {
             ? "\(horizontalHelp) or \(verticalHelp)"
             : "Compare two photos side by side or stacked"
         Menu {
-            choice(.survey, command: .survey, symbol: "rectangle.grid.2x2", selected: layout)
-            choice(.horizontal, command: .compareHorizontally, symbol: "rectangle.split.2x1", selected: layout)
-            choice(.vertical, command: .compareVertically, symbol: "rectangle.split.1x2", selected: layout)
+            choice(.survey, command: .survey, symbol: "rectangle.grid.2x2")
+            choice(.horizontal, command: .compareHorizontally, symbol: "rectangle.split.2x1")
+            choice(.vertical, command: .compareVertically, symbol: "rectangle.split.1x2")
         } label: {
             ReviewToolbarLabel("Compare", systemImage: layout == .vertical ? "rectangle.split.1x2" : "rectangle.split.2x1")
         }
@@ -656,14 +621,14 @@ struct ReviewComparisonMenu: View {
         .disabled(workspace.hasReviewModal || workspace.isQuitting || tab?.canReviewPhotos != true)
     }
 
-    private func choice(_ layout: ReviewPreviewLayout, command: ShortcutCommand, symbol: String,
-                        selected: ReviewPreviewLayout) -> some View {
-        Toggle(isOn: Binding(get: { selected == layout }, set: { _ in
-            workspace.setPreviewLayout(layout, from: window)
-        })) {
+    private func choice(_ layout: ReviewPreviewLayout, command: ShortcutCommand, symbol: String) -> some View {
+        let action = workspace.comparisonAction(layout, from: window)
+        return Toggle(isOn: Binding(get: { action.isChecked }, set: { _ in action.perform() })) {
             Label(command.title, systemImage: symbol)
         }
-        .disabled(layout != .survey && !workspace.canOpenComparison && selected != .horizontal && selected != .vertical)
+        .disabled(!action.isEnabled)
+        .help(action.disabledReason ?? command.title)
+        .accessibilityHint(action.disabledReason ?? "")
     }
 }
 

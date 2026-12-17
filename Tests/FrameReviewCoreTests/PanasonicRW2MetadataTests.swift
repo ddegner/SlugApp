@@ -1,5 +1,6 @@
 import Foundation
 @testable import FrameReviewCore
+@testable import FrameReviewMetadata
 import ImageIO
 import Testing
 

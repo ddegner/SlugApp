@@ -1,7 +1,6 @@
-import Darwin
 import Foundation
 
-struct JPEGXMPLayout {
+package struct JPEGXMPLayout {
     static let fileLimit = 128 * 1024 * 1024
     private static let headerLimit = 16 * 1024 * 1024
     private static let identifier = Array("http://ns.adobe.com/xap/1.0/\0".utf8)
@@ -25,11 +24,6 @@ struct JPEGXMPLayout {
     private struct PhotoshopSegment {
         let whole: Range<Int>
         let payload: Range<Int>
-    }
-
-    static func hasJPEGExtension(_ url: URL) -> Bool {
-        let ext = url.pathExtension.lowercased()
-        return ext == "mpo" || PhotoFile.Kind.jpegExtensions.contains(ext)
     }
 
     struct QualifiedWrites: OptionSet, Sendable {
@@ -58,7 +52,11 @@ struct JPEGXMPLayout {
         }
     }
 
-    init(_ data: Data, qualifiedWrites: QualifiedWrites = .enabled) throws {
+    package init(_ data: Data) throws {
+        try self.init(data, qualifiedWrites: .enabled)
+    }
+
+    init(_ data: Data, qualifiedWrites: QualifiedWrites) throws {
         guard data.count <= Self.fileLimit else { throw XMPStoreError.jpegTooLarge }
         do {
             self = try data.withUnsafeBytes {
@@ -92,36 +90,28 @@ struct JPEGXMPLayout {
         self.isoPayload = isoPayload
     }
 
-    enum HeaderVersion { case original, bounded }
+    package enum HeaderVersion { case original, bounded }
 
-    static func readHeaderPacket(_ url: URL, version: HeaderVersion = .bounded) throws -> Data? {
-        try readHeader(url, purpose: .xmp, version: version)?.packet
-    }
+    package struct HeaderMetadata {
+        package let packet: Data?
+        package let legacy: XMPMetadata
+        package let legacyCreators: [String]
+        package let hasPhotoshopXMP: Bool
+        package let hasUnreadableLegacyMetadata: Bool
+        package let legacyOwnedDatasets: Set<UInt8>
+        package let legacyUnreadableDatasets: Set<UInt8>
+        package let legacyImageIORecordCounts: [UInt8: Int]
 
-    static func readHeaderExifTIFF(_ url: URL, version: HeaderVersion = .bounded) throws -> Data? {
-        try readHeader(url, purpose: .exif, version: version)?.packet
-    }
-
-    struct HeaderMetadata {
-        let packet: Data?
-        let legacy: XMPMetadata
-        let legacyCreators: [String]
-        let hasPhotoshopXMP: Bool
-        let hasUnreadableLegacyMetadata: Bool
-        let legacyOwnedDatasets: Set<UInt8>
-        let legacyUnreadableDatasets: Set<UInt8>
-        let legacyImageIORecordCounts: [UInt8: Int]
-
-        var legacyEditorial: [IPTCField: IPTCValue] { legacy.iptc }
+        package var legacyEditorial: [IPTCField: IPTCValue] { legacy.iptc }
     }
 
     /// Reads the metadata before the first scan, where JPEG stores its standard XMP and IIM resources.
-    static func readHeaderMetadata(
-        _ url: URL, version: HeaderVersion = .bounded, includesAllLegacyFields: Bool = false,
+    package static func readHeaderMetadata(
+        _ file: any RandomAccessByteSource, version: HeaderVersion = .bounded, includesAllLegacyFields: Bool = false,
         usesAuthoritativeLegacyFields: Bool = false, preservesSupplementalCategoryPositions: Bool = false,
         requiresUnambiguousMetadata: Bool = false
     ) throws -> HeaderMetadata? {
-        guard let header = try readHeader(url, purpose: .xmpAndIPTC, version: version) else { return nil }
+        guard let header = try readHeader(file, purpose: .xmpAndIPTC, version: version) else { return nil }
         let legacy = header.ambiguousIPTC ? nil
             : try? JPEGIPTC.metadata(in: header.photoshop, includesAllMappedFields: includesAllLegacyFields,
                                      usesAuthoritativeLegacyFields: usesAuthoritativeLegacyFields,
@@ -142,22 +132,19 @@ struct JPEGXMPLayout {
                               legacyImageIORecordCounts: legacy?.imageIORecordCounts ?? [:])
     }
 
-    private enum HeaderPurpose { case xmp, xmpAndIPTC, exif }
+    package enum HeaderPurpose { case xmp, xmpAndIPTC, exif }
 
-    private struct HeaderPackets {
-        var packet: Data?
-        var photoshop: [Data] = []
-        var ambiguousIPTC = false
+    package struct HeaderPackets {
+        package var packet: Data?
+        package var photoshop: [Data] = []
+        package var ambiguousIPTC = false
     }
 
-    private static func readHeader(
-        _ url: URL, purpose: HeaderPurpose, version: HeaderVersion
+    package static func readHeader(
+        _ file: any RandomAccessByteSource, purpose: HeaderPurpose, version: HeaderVersion
     ) throws -> HeaderPackets? {
-        guard hasJPEGExtension(url) else { return nil }
-        return try CaptureMetadataFile.withFile(url) { file in
-            var reader = HeaderReader(file: file, limit: min(Int(file.length), version == .original ? headerLimit : fileLimit))
-            return try scanHeader(&reader, purpose: purpose, version: version)
-        }
+        var reader = HeaderReader(file: file, limit: Int(min(file.length, UInt64(version == .original ? headerLimit : fileLimit))))
+        return try scanHeader(&reader, purpose: purpose, version: version)
     }
 
     private static func scanHeader(
@@ -265,12 +252,12 @@ struct JPEGXMPLayout {
     }
 
     private struct HeaderReader {
-        let file: CaptureMetadataFile
+        let file: any RandomAccessByteSource
         let limit: Int
         private var window = Data()
         private var start = 0
 
-        init(file: CaptureMetadataFile, limit: Int) {
+        init(file: any RandomAccessByteSource, limit: Int) {
             self.file = file
             self.limit = limit
         }
@@ -329,7 +316,7 @@ struct JPEGXMPLayout {
         }
     }
 
-    func packet(in jpeg: Data) -> Data? {
+    package func packet(in jpeg: Data) -> Data? {
         if let combinedPacket { return combinedPacket }
         return standardPacket(in: jpeg)
     }
@@ -343,7 +330,7 @@ struct JPEGXMPLayout {
         guard packet.last == 0 else { return 0 }
         guard packet.count > 1, packet[packet.endIndex - 2] == 0 else { return 1 }
         // Some camera JPEGs have multiple trailing NUL bytes after the UTF-8 packet.
-        let content = TIFFCaptureMetadata.removingUTF8Padding(packet)
+        let content = XMPPacket.removingUTF8Padding(packet)
         let count = packet.count - content.count
         guard count > 1, String(data: content, encoding: .utf8) != nil else {
             return 1  // Keep the existing single-terminator behavior for other packets.

@@ -14,7 +14,7 @@ struct EditorialMetadataInspector<Status: View>: View {
     let canEdit: Bool
     let canReorder: Bool
     let isSaving: Bool
-    let apply: () -> Void
+    let apply: ReviewCommandAction
     let discard: () -> Void
     let configure: () -> Void
     let move: ([InspectorField], InspectorField?, InspectorFieldCollection) -> Void
@@ -161,6 +161,7 @@ struct EditorialMetadataInspector<Status: View>: View {
     }
 
     private var footer: some View {
+        let canApply = canEdit && apply.isEnabled
         let clears = draft.checked.count { value(for: $0) == .empty }
         let editing = fieldFocus.wrappedValue != nil || iptcFocus.wrappedValue != nil
         return HStack(spacing: 8) {
@@ -173,11 +174,12 @@ struct EditorialMetadataInspector<Status: View>: View {
             Spacer(minLength: 0)
             Button("Discard", action: discard)
                 .disabled(isSaving || !draft.canDiscard)
-            Button("Apply", action: apply)
+            Button("Apply", action: apply.perform)
                 .buttonStyle(.borderedProminent)
-                .keyboardShortcut(isPaneVisible && !editing && draft.canApply ? .defaultAction : nil)
-                .disabled(!canEdit || !draft.canApply)
-                .help(workspace.shortcutHelp("Apply checked fields to the selected photos", for: .saveMetadata))
+                .keyboardShortcut(isPaneVisible && !editing && canApply ? .defaultAction : nil)
+                .disabled(!canApply)
+                .accessibilityHint(apply.disabledReason ?? "")
+                .help(apply.disabledReason ?? workspace.shortcutHelp("Apply checked fields to the selected photos", for: .saveMetadata))
         }
         .controlSize(.small)
         .padding(8)

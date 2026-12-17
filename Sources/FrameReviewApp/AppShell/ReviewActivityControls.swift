@@ -199,8 +199,8 @@ private struct ReviewProgressPopover: View {
 
     private func saveState(for capture: PhotoCapture) -> String? {
         let id = capture.id
-        if workspace.interruptedSidecarWrites[id] != nil { return InterruptedSidecarWrite.message }
-        if let issues = workspace.metadataEmbeddingIssues[id], !issues.isEmpty {
+        if workspace.metadataSaves.interruptedSidecars[id] != nil { return InterruptedSidecarWrite.message }
+        if let issues = workspace.metadataSaves.embeddingIssues[id], !issues.isEmpty {
             return issues.sorted { $0.key.path < $1.key.path }.map(\.value.message).joined(separator: " ")
         }
         if let error = workspace.marksStore.entry(for: id).error { return error }

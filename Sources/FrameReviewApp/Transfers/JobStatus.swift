@@ -12,7 +12,7 @@ extension JobLogWorkflow {
 
     var usesWorkflowFeedback: Bool {
         switch self {
-        case .copyPhotos, .rename, .export, .captureOneCatalog, .batchMetadata, .printPhotos: true
+        case .copyPhotos, .rename, .export, .captureOneCatalog, .saveMetadata, .batchMetadata, .printPhotos: true
         default: false
         }
     }

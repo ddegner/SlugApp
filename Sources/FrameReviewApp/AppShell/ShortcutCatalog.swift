@@ -199,6 +199,7 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
     case editCustomSorts, makeArrangement, reverseSort
     case toggleFolders, toggleDetails, toggleFilmstrip, filmstripBottom, filmstripLeft, togglePanels, resetLayout
     case previousFrame, nextFrame, toggleTag, tag, untag
+    case openCaptureOne, importPairedJPEG, systemPreview, lightTableRows, lightTableColumns, resetLightTable
     case survey, surveyOnSecondDisplay, removeFromSurvey, untagAll
     case rate0, rate1, rate2, rate3, rate4, rate5
     case colorNone, colorRed, colorOrange, colorYellow, colorGreen, colorBlue, colorPink, colorPurple, colorTrash
@@ -281,13 +282,13 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
     var menuGroup: String {
         switch self {
         case .openFolder, .closeFolder, .recheckFolder, .reconnectFolder, .includeSubfolders, .favoriteFolder,
-             .ingest, .rename, .copyPhotos, .exportPhotos, .printPhotos, .openInEditor, .revealInFinder, .moveToTrash: "File"
+             .ingest, .rename, .copyPhotos, .exportPhotos, .printPhotos, .openInEditor, .revealInFinder, .moveToTrash, .openCaptureOne, .systemPreview: "File"
         case .deselectPhotos, .findByFilename, .findCommands: "Edit"
         case .previousFrame, .nextFrame, .toggleTag, .tag, .untag, .removeFromSurvey, .untagAll,
              .rate0, .rate1, .rate2, .rate3, .rate4, .rate5,
              .colorNone, .colorRed, .colorOrange, .colorYellow, .colorGreen, .colorBlue, .colorPink, .colorPurple, .colorTrash: "Review"
         case .focusCaption, .saveMetadata, .saveAndNext, .saveAndPrevious, .copyMetadata, .pasteMetadata,
-             .batchTemplate, .embedJPEG, .embedDNG, .embedARW, .embedCR3, .embedNEF: "Metadata"
+             .batchTemplate, .importPairedJPEG, .embedJPEG, .embedDNG, .embedARW, .embedCR3, .embedNEF: "Metadata"
         case .showContactSheet, .showPreview, .showLog: "Window"
         case .showShortcutHelp: "Help"
         default: "View"
@@ -343,6 +344,12 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
         case .deselectPhotos: "Deselect Photos"
         case .findByFilename: "Find by Filename…"
         case .findCommands: "Find Commands…"
+        case .systemPreview: "Open in macOS Preview"
+        case .openCaptureOne: "Open Selects in Capture One…"
+        case .importPairedJPEG: "Import Metadata from Paired JPEG…"
+        case .lightTableRows: "Light Table Rows"
+        case .lightTableColumns: "Light Table Columns"
+        case .resetLightTable: "Reset Light Table Groups"
         case .survey: ReviewMode.survey.rawValue
         case .surveyOnSecondDisplay: "\(Self.survey.title) on Second Display"
         case .untagAll: "Untag All"

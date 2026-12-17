@@ -92,13 +92,12 @@ struct PreviewWindowView: View {
                     }
                     ToolbarSpacer(.fixed, placement: .automatic)
                     reviewToolbarItem("preview.one-up", in: colorScheme) {
-                        ReviewToolbarButton(
-                            "1-Up", systemImage: "photo",
-                            help: workspace.shortcutHelp("Show one frame", for: .singlePhoto)
-                        ) {
-                            workspace.setPreviewLayout(.single)
-                        }
-                        .disabled(commandsBlocked || mode != .compare || tab?.canReviewPhotos != true)
+                        let command = workspace.reviewCommandAction(.singlePhoto, surfaceMode: mode)
+                        ReviewToolbarButton("1-Up", systemImage: "photo",
+                                            help: command.disabledReason ?? workspace.shortcutHelp("Show one frame", for: .singlePhoto),
+                                            action: command.perform)
+                            .disabled(!command.isEnabled || command.isChecked)
+                            .accessibilityHint(command.disabledReason ?? "")
                     }
                     reviewToolbarItem("preview.compare", in: colorScheme) {
                         ReviewComparisonMenu(workspace: workspace, window: .preview)
@@ -557,13 +556,13 @@ private struct PreviewContent {
     }
 
     private var framePosition: some View {
-        let index = tab.focus.flatMap { tab.position[$0] }
+        let index = tab.previewFocus.flatMap { tab.previewPosition[$0] }
         let frameNumber = index.map { $0 + 1 } ?? 0
         return ReviewFooterCount(
-            number: frameNumber, total: tab.visible.count, label: "Frame Position",
+            number: frameNumber, total: tab.previewFrames.count, label: "Frame Position",
             explanation: frameNumber > 0
-                ? "Frame \(frameNumber) of \(tab.visible.count) in view"
-                : "No current frame, \(tab.visible.count) in view"
+                ? "Frame \(frameNumber) of \(tab.previewFrames.count) in view"
+                : "No current frame, \(tab.previewFrames.count) in view"
         )
     }
 
@@ -678,7 +677,7 @@ private struct PreviewMarkOverlay: View {
     var body: some View {
         let writable = workspace.canWriteMetadata(for: capture, in: tab)
         let pending = workspace.marksStore.entry(for: capture.id).isPending
-        let canEditMarks = writable && (!pending || workspace.requestedMarks[capture.id] != nil)
+        let canEditMarks = writable && (!pending || workspace.metadataSaves.pendingMarks[capture.id] != nil)
         let labelControls = tagAndColor(canLabel: canEditMarks)
         let ratingControls = stars(canRate: canEditMarks)
         ViewThatFits(in: .horizontal) {

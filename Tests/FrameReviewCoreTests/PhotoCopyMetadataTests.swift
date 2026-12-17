@@ -7,6 +7,7 @@ import SQLite3
 import Testing
 import UniformTypeIdentifiers
 @testable import FrameReviewCore
+@testable import FrameReviewMetadata
 
 struct PhotoCopyMetadataTests {
     @Test(arguments: [true, false])
@@ -252,7 +253,7 @@ struct PhotoCopyMetadataTests {
 
     @Test(arguments: Transfer.allCases, MetadataWritePolicy.allCases.filter(\.writesSidecar))
     func transferTemplateProjectsAuthoredFieldsToRequestedOutputMembers(
-        _ transfer: Transfer, _ policy: MetadataWritePolicy
+        _ transfer: Transfer, _ policy: FrameReviewMetadata.MetadataWritePolicy
     ) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "FrameReviewTransferProjection-\(UUID())")
         let source = root.appending(path: "Source")
@@ -485,7 +486,7 @@ struct PhotoCopyMetadataTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_BACKUP_VOLUME"] != nil),
           arguments: [MetadataWritePolicy.sidecarAndRAW, .sidecarAndJPEG])
     func backupRecoversTheVerifiedTransformedMediaWithoutReapplyingTheNewTemplateSource(
-        _ policy: MetadataWritePolicy
+        _ policy: FrameReviewMetadata.MetadataWritePolicy
     ) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "FrameReviewProjectedBackup-\(UUID())")
         let volume = try #require(ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_BACKUP_VOLUME"])

@@ -5,6 +5,7 @@ import ImageIO
 import Testing
 import UniformTypeIdentifiers
 @testable import FrameReviewCore
+@testable import FrameReviewMetadata
 import os
 
 struct PhotoLibraryTests {
@@ -255,15 +256,16 @@ struct PhotoLibraryTests {
         }
     }
 
-    @Test func canonicalCaptureClockMatchesPublicCanonCameraFixtures() throws {
-        let fixtures = [
-            ("FRAME_REVIEW_TEST_CANON_CR3", "2021-05-10T16:58:14.40+01:00"),
-            ("FRAME_REVIEW_TEST_CANON_CRAW", "2026-01-22T15:41:52.26-08:00")
-        ]
-        for (environment, expected) in fixtures {
-            guard let path = ProcessInfo.processInfo.environment[environment] else { continue }
-            #expect(PhotoLibrary.captureDateCreatedText(for: URL(fileURLWithPath: path)) == expected)
-        }
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_CANON_CR3"] != nil))
+    func canonicalCaptureClockMatchesCanonCR3() throws {
+        let path = try #require(ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_CANON_CR3"])
+        #expect(PhotoLibrary.captureDateCreatedText(for: URL(fileURLWithPath: path)) == "2021-05-10T16:58:14.40+01:00")
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_CANON_CRAW"] != nil))
+    func canonicalCaptureClockMatchesCanonCRAW() throws {
+        let path = try #require(ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_CANON_CRAW"])
+        #expect(PhotoLibrary.captureDateCreatedText(for: URL(fileURLWithPath: path)) == "2026-01-22T15:41:52.26-08:00")
     }
 
     @Test func containerReviewMarksPreserveAnEmbeddedLabelClear() async throws {

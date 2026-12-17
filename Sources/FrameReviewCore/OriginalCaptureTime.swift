@@ -1,4 +1,5 @@
 import Foundation
+import FrameReviewMetadata
 
 extension PhotoLibrary {
     /// The recorded capture clock in ISO form. The camera's offset and fractional
@@ -18,7 +19,7 @@ enum RAFCameraJPEG {
     }
 
     static func readRatingPacket(_ image: URL) -> Data? {
-        guard let packet = readPacket(image, kind: .xmp).map(TIFFCaptureMetadata.removingUTF8Padding),
+        guard let packet = readPacket(image, kind: .xmp).map(XMPPacket.removingUTF8Padding),
               !packet.contains(0), String(data: packet, encoding: .utf8) != nil else { return nil }
         return packet
     }

@@ -23,17 +23,17 @@ struct CaptureStateObservationTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let workspace = testWorkspace(supportDirectory: root)
         let notifications = OSAllocatedUnfairLock(initialState: 0)
-        withObservationTracking { _ = workspace.metadataRecoveryTabIDs } onChange: {
+        withObservationTracking { _ = workspace.metadataSaves.recovering } onChange: {
             notifications.withLock { $0 += 1 }
         }
         let tabID = UUID()
         let task = Task<Void, Never> {}
-        workspace.beginMetadataRecovery(task, in: tabID)
+        workspace.metadataSaves.beginRecovery(task, in: tabID)
         #expect(notifications.withLock { $0 } == 1)
-        #expect(workspace.metadataRecoveryTabIDs == [tabID])
-        workspace.endMetadataRecovery(in: tabID)
-        #expect(workspace.metadataRecoveryTabIDs.isEmpty)
-        #expect(workspace.metadataRecoveryTasks.isEmpty)
+        #expect(workspace.metadataSaves.recovering == [tabID])
+        workspace.metadataSaves.endRecovery(in: tabID)
+        #expect(workspace.metadataSaves.recovering.isEmpty)
+        #expect(workspace.metadataSaves.recoveryTasks.isEmpty)
     }
 
     @Test func idleGestureCancellationDoesNotInvalidateTheViewport() {

@@ -4,6 +4,7 @@ import ImageIO
 import Testing
 import UniformTypeIdentifiers
 @testable import FrameReviewCore
+@testable import FrameReviewMetadata
 
 struct PairedJPEGMetadataImportTests {
     @Test func fillMissingRespectsRawMetadataAndSidecarClears() async throws {

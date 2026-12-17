@@ -737,8 +737,7 @@ struct ReviewToolbarFilterControl: View {
     }
 
     private func apply(_ command: ReviewFilterCommand) {
-        guard let tab, tab.id == workspace.activeID else { return }
-        workspace.applyReviewFilter(command)
+        workspace.filterAction(command, in: tab).perform()
     }
 }
 

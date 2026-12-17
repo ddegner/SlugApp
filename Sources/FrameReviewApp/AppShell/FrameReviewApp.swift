@@ -502,7 +502,7 @@ private struct ReviewScene: ViewModifier {
                     workspace.resolveSelectionMetadataDeparture(departure, decision: .cancel)
                 }
             } message: { departure in
-                if workspace.selectionMetadataScope != departure.session.scope {
+                if !workspace.isCurrentSelectionMetadataSession(departure.session) {
                     Text("The original selection is no longer available.")
                 } else if departure.session.hasInvalidKeywords {
                     Text("Check the keyword quotes before saving.")

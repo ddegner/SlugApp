@@ -24,7 +24,7 @@ struct JPEGEmbeddingTests {
         #expect(capture.isPair == paired)
         tab.choose(capture.id, extending: false, toggling: false)
         workspace.rate(4)
-        let write = try #require(workspace.focusedMetadataWrites[capture.id])
+        let write = try #require(workspace.metadataSaves.writes[capture.id])
         await write.value
         if let flush = workspace.flushPendingSaves() { #expect(await flush.value) }
 
@@ -154,7 +154,7 @@ struct JPEGEmbeddingTests {
         }
         let secondCapture = try #require(tab.captures.last)
         #expect(try await workspace.metadata.readReviewMetadata(for: secondCapture).values.caption == "Preserved caption")
-        #expect(try await workspace.metadataEmbeddingJournal.records(in: tab.lease.url).isEmpty)
+        #expect(try await workspace.metadataSaves.journal.records(in: tab.lease.url).isEmpty)
     }
 
     @Test func emptyJPEGEditVerifiesMetadataWithoutWritingAnImageSidecarOrReceipt() async throws {
@@ -175,7 +175,7 @@ struct JPEGEmbeddingTests {
         #expect(capture.primary.isCurrent())
         #expect(try Data(contentsOf: jpeg) == original)
         #expect(!FileManager.default.fileExists(atPath: capture.sidecar.path))
-        #expect(try await workspace.metadataEmbeddingJournal.records(in: tab.lease.url).isEmpty)
+        #expect(try await workspace.metadataSaves.journal.records(in: tab.lease.url).isEmpty)
     }
 
     @Test(arguments: [false, true])
@@ -224,7 +224,7 @@ struct JPEGEmbeddingTests {
                                              previousSidecarVersion: plan.expectedVersion, expectedImages: [capture.primary],
                                              remaining: pending, imageOnly: true,
                                              editorialDraft: .init(source: draft.source, writtenValue: draft.value))
-        let journal = first.metadataEmbeddingJournal
+        let journal = first.metadataSaves.journal
         if state == "original" {
             try journal.save(record)
         } else {
@@ -239,16 +239,16 @@ struct JPEGEmbeddingTests {
 
         let (reopened, recovered) = try await fixture.open(metadataWriteMode: .jpeg)
         defer { reopened.close(recovered) }
-        await reopened.metadataRecoveryTasks[recovered.id]?.value
+        await reopened.metadataSaves.recoveryTasks[recovered.id]?.value
         if state == "published" {
-            #expect(reopened.interruptedMetadataEmbeddings[record.id] == nil)
-            #expect(try await reopened.metadataEmbeddingJournal.records(in: recovered.lease.url).isEmpty)
+            #expect(reopened.metadataSaves.pendingEmbeddings[record.id] == nil)
+            #expect(try await reopened.metadataSaves.journal.records(in: recovered.lease.url).isEmpty)
             let image = try #require(recovered.captures.first?.primary)
             #expect(try await reopened.metadata.readJPEG(image).metadata.headline == "Journaled headline")
             #expect(reopened.drafts[capture.id]?.isDirty == false)
             #expect(reopened.drafts[capture.id]?.source == image)
         } else {
-            #expect(reopened.interruptedMetadataEmbeddings[record.id]?.canRetry == (state == "original"))
+            #expect(reopened.metadataSaves.pendingEmbeddings[record.id]?.canRetry == (state == "original"))
             #expect(try Data(contentsOf: url) == bytes)
             #expect(reopened.drafts[capture.id]?.isDirty == true)
             if state == "original" {
@@ -256,7 +256,7 @@ struct JPEGEmbeddingTests {
                 let updated = try #require(recovered.byID[capture.id])
                 #expect(try await reopened.metadata.readJPEG(updated.primary).metadata.headline == "Journaled headline")
                 #expect(reopened.drafts[capture.id]?.isDirty == false)
-                #expect(try await reopened.metadataEmbeddingJournal.records(in: recovered.lease.url).isEmpty)
+                #expect(try await reopened.metadataSaves.journal.records(in: recovered.lease.url).isEmpty)
             }
         }
         #expect(!FileManager.default.fileExists(atPath: fixture.sidecar(for: url).path))
@@ -642,7 +642,7 @@ struct JPEGEmbeddingTests {
     }
 
     private func finishBatch(_ execution: BatchTemplateExecution, in workspace: Workspace) async throws -> BatchTemplateResult {
-        await workspace.focusedMetadataWrites[execution.jobID.uuidString]?.value
+        await workspace.metadataSaves.writes[execution.jobID.uuidString]?.value
         return try #require(execution.result)
     }
 
@@ -980,6 +980,36 @@ struct JPEGEmbeddingTests {
         await workspace.focusedMetadataTask?.value
     }
 
+    @Test func undoAndRedoPromoteOnlyTheVerifiedJPEGRevision() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let jpeg = try fixture.makeJPEG("History.jpg")
+        try await fixture.writeSidecar(XMPPatch(rating: .set(5)), for: jpeg)
+        let originalBytes = try Data(contentsOf: jpeg)
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        let before = try #require(tab.captures.first)
+        workspace.select(before.id)
+        let preview = reviewRequest(before, representation: .fit, pixels: 2048, pairedJPEG: true)
+        let pixels = try await workspace.media.image(for: preview, priority: .preview).image
+        workspace.requestMetadataEmbedding(in: .jpeg)
+        let request = try #require(workspace.metadataEmbeddingRequest)
+        try await #require(workspace.embedMetadata(request)).value
+        let embeddedBytes = try Data(contentsOf: jpeg)
+        try #require(embeddedBytes != originalBytes)
+        var previous = try #require(tab.byID[before.id])
+        for direction in [ReviewHistoryDirection.undo, .redo] {
+            workspace.runReviewHistory(direction)
+            try await #require(workspace.reviewUndoTask).value
+            let current = try #require(tab.byID[before.id])
+            #expect(previous.primary.revision != current.primary.revision)
+            #expect(try Data(contentsOf: jpeg) == (direction == .undo ? originalBytes : embeddedBytes))
+            let key = reviewRequest(current, representation: .fit, pixels: 2048, pairedJPEG: true)
+            #expect(workspace.media.peekCachedImage(for: key)?.image === pixels)
+            previous = current
+        }
+    }
+
     @Test(arguments: [(false, false), (true, true), (true, false)])
     func refreshDuringJPEGPublicationKeepsDecodedPixelsAndRefreshesOtherCaptures(
         replaceDuringPublication: Bool, recursive: Bool
@@ -1163,7 +1193,7 @@ struct JPEGEmbeddingTests {
         #expect(workspace.activeTab === other)
         #expect(workspace.metadataEmbeddingProgress == nil)
         #expect(workspace.metadataPending.isEmpty)
-        #expect(workspace.focusedMetadataWrites.isEmpty)
+        #expect(workspace.metadataSaves.writes.isEmpty)
         #expect(workspace.displayedJobStatus?.id == status.id && workspace.displayedJobStatus?.phase == .stopped)
         #expect(workspace.displayedJobStatus?.progressLabel == "1 of 3 files verified" && workspace.notice == nil)
         #expect(workspace.displayedJobStatus?.message == "Embedding stopped. 1 JPEG updated, 0 unchanged, 0 couldn’t be updated. 2 not attempted.")

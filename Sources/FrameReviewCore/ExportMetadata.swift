@@ -1,4 +1,5 @@
 import Foundation
+import FrameReviewMetadata
 
 /// Names in protocol 2. Source paths are never implicit in a file entry.
 public enum ExportMetadataField: String, Codable, Sendable, CaseIterable {

@@ -4,7 +4,7 @@ import SwiftUI
 struct ReviewCommandPalettePresentation: ViewModifier {
     let workspace: Workspace
     let role: ReviewWindow
-    @State private var pendingCommand: (command: ShortcutCommand, tab: UUID?)?
+    @State private var pendingCommand: (command: ShortcutCommand, context: ReviewCommandContext)?
 
     private var isPresented: Binding<Bool> {
         Binding(get: { workspace.commandPaletteWindow == role }, set: { showing in
@@ -16,7 +16,7 @@ struct ReviewCommandPalettePresentation: ViewModifier {
         content
             .sheet(isPresented: isPresented, onDismiss: performPendingCommand) {
                 ReviewCommandPalette(workspace: workspace, role: role) { command in
-                    pendingCommand = (command, workspace.activeID)
+                    pendingCommand = (command, ReviewCommandContext(workspace.activeTab, mode: surfaceMode))
                     workspace.commandPaletteWindow = nil
                 }
                 .onGeometryChange(for: CGSize.self, of: { $0.size }) { size in
@@ -43,7 +43,7 @@ struct ReviewCommandPalettePresentation: ViewModifier {
         guard let request = pendingCommand, let window = workspace.windowRouter.window(for: role),
               window.attachedSheet == nil else { return }
         pendingCommand = nil
-        guard window.isVisible, workspace.activeID == request.tab,
+        guard window.isVisible, request.context.matches(workspace.activeTab, mode: surfaceMode),
               workspace.permitsReviewCommands(in: window) else { return }
         let action = workspace.reviewCommandAction(request.command, surfaceMode: surfaceMode)
         if action.isEnabled { action.perform() }
@@ -161,7 +161,13 @@ private struct ReviewCommandPalette: View {
         }
         .background {
             WindowKeyHandler(isEnabled: true, onKeyDown: { event in
-                guard !isComposing, !matches.isEmpty, let chord = ShortcutChord(event: event), chord.isUnmodified else { return false }
+                guard !isComposing, let chord = ShortcutChord(event: event), chord.isUnmodified else { return false }
+                // The field editor can consume cancelOperation after returning from shortcut editing.
+                if chord.key == "escape" {
+                    dismiss()
+                    return true
+                }
+                guard !matches.isEmpty else { return false }
                 let step: Int
                 switch chord.key {
                 case "upArrow": step = -1
@@ -185,8 +191,9 @@ private struct ReviewCommandPalette: View {
     private func row(_ result: CommandSearch.Result, selected: Bool, chord: ShortcutChord?) -> some View {
         let command = result.command
         let details = command.searchVocabulary
-        let enabled = workspace.reviewCommandAction(command, surfaceMode: surfaceMode).isEnabled
-        let help = ([command.menuPath] + result.synonyms + (enabled ? [] : ["Unavailable in the current view"]))
+        let action = workspace.reviewCommandAction(command, surfaceMode: surfaceMode)
+        let enabled = action.isEnabled
+        let help = ([command.menuPath] + result.synonyms + [action.disabledReason].compactMap { $0 })
             .joined(separator: " · ")
         let highlighted = selected && enabled
         let foreground = highlighted ? Color(nsColor: .alternateSelectedControlTextColor) : Color.primary
@@ -200,6 +207,9 @@ private struct ReviewCommandPalette: View {
                     .foregroundStyle(command.color?.swatchColor.map { Color(nsColor: $0) } ?? foreground)
                     .accessibilityHidden(true)
                 Text(details.title).lineLimit(1)
+                if let reason = action.disabledReason {
+                    Text(reason).font(.caption).lineLimit(1).foregroundStyle(.secondary)
+                }
                 Spacer(minLength: 8)
                 if let chord {
                     Text(chord.displayLabel)

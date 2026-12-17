@@ -20,7 +20,6 @@ extension IPTCValue {
         return text
     }
 }
-import ImageIO
 
 public enum IPTCFieldGroup: String, CaseIterable, Sendable {
     case editorial, location, creatorContact, accessibility, peopleAndArtwork, rightsAndLicensing, media, gettyImages, review
@@ -196,19 +195,12 @@ public enum IPTCField: String, CaseIterable, Codable, CodingKeyRepresentable, Se
         fieldsByGroup[group] ?? []
     }
 
-    static let imageIOFields: [(field: IPTCField, key: String, parentKey: String?, kind: IPTCFieldKind)] =
-        allCases.compactMap { field in
-            let descriptor = field.descriptor
-            guard let key = descriptor.imageIOKey else { return nil }
-            return (field, key, descriptor.imageIOParentKey, descriptor.kind)
-        }
-
     // The catalog is initialized from every case before the first lookup.
-    var descriptor: IPTCFieldDescriptor { Self.descriptors[self]! }
+    package var descriptor: IPTCFieldDescriptor { Self.descriptors[self]! }
 
-    static let jpegRoutingIdentifiers: [Self] = [.source, .jobIdentifier]
+    package static let jpegRoutingIdentifiers: [Self] = [.source, .jobIdentifier]
 
-    func hasSameLiteralValue(_ lhs: IPTCValue?, _ rhs: IPTCValue?) -> Bool {
+    package func hasSameLiteralValue(_ lhs: IPTCValue?, _ rhs: IPTCValue?) -> Bool {
         if Self.jpegRoutingIdentifiers.contains(self), case .text(let left)? = lhs, case .text(let right)? = rhs {
             return left.utf8.elementsEqual(right.utf8)
         }
@@ -219,65 +211,64 @@ public enum IPTCField: String, CaseIterable, Codable, CodingKeyRepresentable, Se
         switch self {
         case .objectTitle:
             .init("Title", .editorial, .localizedText, .dc, "title",
-                  iim: .init(5, 64), imageIO: kCGImagePropertyIPTCObjectName)
+                  iim: .init(5, 64))
         case .captionWriter:
             .init("Caption Writer", .editorial, .text, .photoshop, "CaptionWriter",
-                  iim: .init(122, 32), imageIO: kCGImagePropertyIPTCWriterEditor)
+                  iim: .init(122, 32))
         case .creatorJobTitle:
             .init("Creator Job Title", .editorial, .text, .photoshop, "AuthorsPosition",
-                  iim: .init(85, 32), imageIO: kCGImagePropertyIPTCBylineTitle)
+                  iim: .init(85, 32))
         case .creatorIdentity:
             .init("Creator Identity", .editorial, .orderedList, .photoMechanic, "CreatorIdentity")
         case .source:
             .init("Source", .editorial, .text, .photoshop, "Source",
-                  iim: .init(115, 32), imageIO: kCGImagePropertyIPTCSource)
+                  iim: .init(115, 32))
         case .jobIdentifier:
             .init("Job Identifier", .editorial, .text, .photoshop, "TransmissionReference",
-                  iim: .init(103, 32), imageIO: kCGImagePropertyIPTCOriginalTransmissionReference)
+                  iim: .init(103, 32))
         case .instructions:
             .init("Instructions", .editorial, .multilineText, .photoshop, "Instructions",
-                  iim: .init(40, 256), imageIO: kCGImagePropertyIPTCSpecialInstructions)
+                  iim: .init(40, 256))
         case .editStatus:
             .init("Edit Status", .editorial, .text, .photoMechanic, "EditStatus",
-                  iim: .init(7, 64), imageIO: kCGImagePropertyIPTCEditStatus)
+                  iim: .init(7, 64))
         case .category:
             .init("Category", .editorial, .text, .photoshop, "Category",
-                  iim: .init(15, 3), imageIO: kCGImagePropertyIPTCCategory)
+                  iim: .init(15, 3))
         case .supplementalCategories:
             .init("Supplemental Categories", .editorial, .unorderedList, .photoshop, "SupplementalCategories",
-                  iim: .init(20, 32), imageIO: kCGImagePropertyIPTCSupplementalCategory)
+                  iim: .init(20, 32))
         case .urgency:
             .init("Urgency", .editorial, .integer, .photoshop, "Urgency",
-                  iim: .init(10, 1), imageIO: kCGImagePropertyIPTCUrgency)
+                  iim: .init(10, 1))
         case .sceneCodes:
-            .init("IPTC Scene Codes", .editorial, .unorderedList, .core, "Scene", imageIO: kCGImagePropertyIPTCScene)
+            .init("IPTC Scene Codes", .editorial, .unorderedList, .core, "Scene")
         case .subjectCodes:
             .init("IPTC Subject Codes", .editorial, .unorderedList, .core, "SubjectCode",
-                  iim: .init(12, 236, format: .subjectReference), imageIO: kCGImagePropertyIPTCSubjectReference)
+                  iim: .init(12, 236, format: .subjectReference))
         case .intellectualGenre:
             .init("Intellectual Genre", .editorial, .text, .core, "IntellectualGenre",
-                  iim: .init(4, 68, format: .objectAttribute), imageIO: kCGImagePropertyIPTCObjectAttributeReference)
+                  iim: .init(4, 68, format: .objectAttribute))
         case .event:
             .init("Event", .location, .localizedText, .extensionSchema, "Event")
         case .dateCreated:
             .init("Date Created", .location, .dateTime, .photoshop, "DateCreated",
-                  iim: .init(55, 8, format: .date), secondIIM: .init(60, 11, format: .time),
-                  imageIO: kCGImagePropertyIPTCDateCreated)
+                  iim: .init(55, 8, format: .date), secondIIM: .init(60, 11, format: .time))
         case .city:
             .init("City", .location, .text, .photoshop, "City",
-                  iim: .init(90, 32), imageIO: kCGImagePropertyIPTCCity)
+                  iim: .init(90, 32))
         case .sublocation:
             .init("Sublocation", .location, .text, .core, "Location",
-                  iim: .init(92, 32), imageIO: kCGImagePropertyIPTCSubLocation)
+                  iim: .init(92, 32))
         case .stateOrProvince:
             .init("State or Province", .location, .text, .photoshop, "State",
-                  iim: .init(95, 32), imageIO: kCGImagePropertyIPTCProvinceState)
+                  iim: .init(95, 32))
         case .country:
             .init("Country", .location, .text, .photoshop, "Country",
-                  iim: .init(101, 64), imageIO: kCGImagePropertyIPTCCountryPrimaryLocationName)
+                  iim: .init(101, 64))
         case .countryCode:
             .init("Country Code", .location, .text, .core, "CountryCode",
-                  iim: .init(100, 3), imageIO: kCGImagePropertyIPTCCountryPrimaryLocationCode)
+                  iim: .init(100, 3))
         case .locationCreated:
             .init("Location Created", .location, .unorderedRecords, .extensionSchema, "LocationCreated",
                   fields: .location, limit: 1)
@@ -285,15 +276,15 @@ public enum IPTCField: String, CaseIterable, Codable, CodingKeyRepresentable, Se
             .init("Locations Shown", .location, .unorderedRecords, .extensionSchema, "LocationShown", fields: .location)
         case .locationAttribution:
             .init("Location Data Attribution", .location, .text, .frameReview, "LocationAttribution")
-        case .contactAddress: .contact("Address", .multilineText, "CiAdrExtadr", kCGImagePropertyIPTCContactInfoAddress)
-        case .contactCity: .contact("City", .text, "CiAdrCity", kCGImagePropertyIPTCContactInfoCity)
+        case .contactAddress: .contact("Address", .multilineText, "CiAdrExtadr")
+        case .contactCity: .contact("City", .text, "CiAdrCity")
         case .contactStateOrProvince:
-            .contact("State or Province", .text, "CiAdrRegion", kCGImagePropertyIPTCContactInfoStateProvince)
-        case .contactPostalCode: .contact("Postal Code", .text, "CiAdrPcode", kCGImagePropertyIPTCContactInfoPostalCode)
-        case .contactCountry: .contact("Country", .text, "CiAdrCtry", kCGImagePropertyIPTCContactInfoCountry)
-        case .contactPhone: .contact("Phones", .text, "CiTelWork", kCGImagePropertyIPTCContactInfoPhones)
-        case .contactEmail: .contact("Emails", .text, "CiEmailWork", kCGImagePropertyIPTCContactInfoEmails)
-        case .contactWebsite: .contact("Websites", .text, "CiUrlWork", kCGImagePropertyIPTCContactInfoWebURLs)
+            .contact("State or Province", .text, "CiAdrRegion")
+        case .contactPostalCode: .contact("Postal Code", .text, "CiAdrPcode")
+        case .contactCountry: .contact("Country", .text, "CiAdrCtry")
+        case .contactPhone: .contact("Phones", .text, "CiTelWork")
+        case .contactEmail: .contact("Emails", .text, "CiEmailWork")
+        case .contactWebsite: .contact("Websites", .text, "CiUrlWork")
         case .altText: .init("Alt Text", .accessibility, .localizedText, .core, "AltTextAccessibility")
         case .extendedDescription:
             .init("Extended Description", .accessibility, .localizedText, .core, "ExtDescrAccessibility")
@@ -322,8 +313,7 @@ public enum IPTCField: String, CaseIterable, Codable, CodingKeyRepresentable, Se
                   fields: .artwork)
         case .copyrightURL: .init("Copyright URL", .rightsAndLicensing, .resource, .xmpRights, "WebStatement")
         case .rightsUsageTerms:
-            .init("Rights Usage Terms", .rightsAndLicensing, .localizedText, .xmpRights, "UsageTerms",
-                  imageIO: kCGImagePropertyIPTCRightsUsageTerms)
+            .init("Rights Usage Terms", .rightsAndLicensing, .localizedText, .xmpRights, "UsageTerms")
         case .otherConstraints: .init("Other Constraints", .rightsAndLicensing, .localizedText, .plus, "OtherConstraints")
         case .dataMining: .init("Data Mining", .rightsAndLicensing, .resource, .plus, "DataMining")
         case .imageCreators:
@@ -378,7 +368,7 @@ public enum IPTCRecordField: String, CaseIterable, Codable, CodingKeyRepresentab
 
     public var title: String { descriptor.title }
     public var kind: IPTCFieldKind { descriptor.kind }
-    var property: IPTCXMPName { descriptor.property }
+    package var property: IPTCXMPName { descriptor.property }
     var listContainsResources: Bool { self == .locationIDs || self == .artworkCreatorIDs }
 
     private typealias Descriptor = (title: String, property: IPTCXMPName, kind: IPTCFieldKind)
@@ -481,7 +471,7 @@ enum IPTCXMPNamespace {
     }
 }
 
-struct IPTCXMPName: Equatable, Sendable {
+package struct IPTCXMPName: Equatable, Sendable {
     let prefix: String
     let namespace: String
     let name: String
@@ -496,13 +486,13 @@ struct IPTCXMPName: Equatable, Sendable {
     var qualifiedName: String { "\(prefix):\(name)" }
 }
 
-struct IPTCLegacyDataset: Sendable {
+package struct IPTCLegacyDataset: Sendable {
     enum Format: Sendable {
         case text, date, time, subjectReference, objectAttribute
     }
 
     let record: UInt8 = 2
-    let dataset: UInt8
+    package let dataset: UInt8
     let maximumBytes: Int
     let format: Format
 
@@ -513,23 +503,21 @@ struct IPTCLegacyDataset: Sendable {
     }
 }
 
-struct IPTCFieldDescriptor: Sendable {
+package struct IPTCFieldDescriptor: Sendable {
     let title: String
     let group: IPTCFieldGroup
-    let kind: IPTCFieldKind
-    let property: IPTCXMPName
-    let parent: IPTCXMPName?
-    let legacyDataset: IPTCLegacyDataset?
+    package let kind: IPTCFieldKind
+    package let property: IPTCXMPName
+    package let parent: IPTCXMPName?
+    package let legacyDataset: IPTCLegacyDataset?
     let secondaryLegacyDataset: IPTCLegacyDataset?
-    let imageIOKey: String?
-    let imageIOParentKey: String?
     let recordFields: [IPTCRecordField]
     let maximumRecordCount: Int?
 
     init(
         _ title: String, _ group: IPTCFieldGroup, _ kind: IPTCFieldKind, _ namespace: IPTCXMPNamespace, _ name: String,
         parent: IPTCXMPName? = nil, iim: IPTCLegacyDataset? = nil, secondIIM: IPTCLegacyDataset? = nil,
-        imageIO: CFString? = nil, imageIOParent: CFString? = nil, fields: [IPTCRecordField] = [], limit: Int? = nil
+        fields: [IPTCRecordField] = [], limit: Int? = nil
     ) {
         self.title = title
         self.group = group
@@ -538,14 +526,11 @@ struct IPTCFieldDescriptor: Sendable {
         self.parent = parent
         legacyDataset = iim
         secondaryLegacyDataset = secondIIM
-        imageIOKey = imageIO.map { $0 as String }
-        imageIOParentKey = imageIOParent.map { $0 as String }
         recordFields = fields
         maximumRecordCount = limit
     }
 
-    static func contact(_ title: String, _ kind: IPTCFieldKind, _ name: String, _ imageIOKey: CFString) -> Self {
-        Self(title, .creatorContact, kind, .core, name, parent: .init(.core, "CreatorContactInfo"),
-             imageIO: imageIOKey, imageIOParent: kCGImagePropertyIPTCCreatorContactInfo)
+    static func contact(_ title: String, _ kind: IPTCFieldKind, _ name: String) -> Self {
+        Self(title, .creatorContact, kind, .core, name, parent: .init(.core, "CreatorContactInfo"))
     }
 }

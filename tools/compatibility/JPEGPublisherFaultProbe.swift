@@ -3,6 +3,7 @@ import Darwin
 import Foundation
 import os
 @testable import FrameReviewCore
+@testable import FrameReviewMetadata
 
 /// Link against a testing-enabled core with all JPEG qualification flags. Run from a signed test app
 /// with a standard replacement JPEG followed by qualified JPEG fixture URLs as arguments.

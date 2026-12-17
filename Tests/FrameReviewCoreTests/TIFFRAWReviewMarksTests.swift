@@ -12,10 +12,20 @@ struct TIFFRAWReviewMarksTests {
         }
     }
 
-    @Test(arguments: PublicSample.configured)
-    func cameraRAWLabelClearMasksPairedJPEG(_ sample: PublicSample) async throws {
-        try await checkPair(format: sample.format, hasCameraImage: true) { raw in
-            try FileManager.default.copyItem(at: URL(filePath: sample.path), to: raw)
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_SONY_ARW"] != nil))
+    func cameraARWLabelClearMasksPairedJPEG() async throws {
+        try await checkCameraPair(.arw, variable: "FRAME_REVIEW_TEST_SONY_ARW")
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_DNG"] != nil))
+    func cameraDNGLabelClearMasksPairedJPEG() async throws {
+        try await checkCameraPair(.dng, variable: "FRAME_REVIEW_TEST_DNG")
+    }
+
+    private func checkCameraPair(_ format: Format, variable: String) async throws {
+        let path = try #require(ProcessInfo.processInfo.environment[variable])
+        try await checkPair(format: format, hasCameraImage: true) { raw in
+            try FileManager.default.copyItem(at: URL(filePath: path), to: raw)
             let source = try #require(CGImageSourceCreateWithURL(raw as CFURL, nil))
             try #require(CGImageSourceGetCount(source) > 0)
         }
@@ -133,19 +143,6 @@ struct TIFFRAWReviewMarksTests {
             case .sony: SonyARWFixture().file(packet: SonyARWFixture.reservedPacket)
             case .littleEndianDNG: DNGFixture(order: .little).file()
             case .bigEndianDNG: DNGFixture(order: .big).file()
-            }
-        }
-    }
-
-    struct PublicSample: Sendable {
-        let format: Format
-        let path: String
-
-        static var configured: [Self] {
-            let environment = ProcessInfo.processInfo.environment
-            let fixtures: [(Format, String)] = [(.arw, "FRAME_REVIEW_TEST_SONY_ARW"), (.dng, "FRAME_REVIEW_TEST_DNG")]
-            return fixtures.compactMap { format, key in
-                environment[key].map { Self(format: format, path: $0) }
             }
         }
     }

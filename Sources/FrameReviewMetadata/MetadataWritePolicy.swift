@@ -39,17 +39,11 @@ public enum MetadataWritePolicy: String, Codable, CaseIterable, Sendable {
         }
     }
 
-    public func requestsProjection(of kind: PhotoFile.Kind, extension fileExtension: String) -> Bool {
+    public func requestsProjection(of kind: MediaFileKind, extension fileExtension: String) -> Bool {
         if kind == .raw { return embedsRAW }
-        return embedsJPEG && kind == .raster && PhotoFile.Kind.isJPEGExtension(fileExtension)
+        return embedsJPEG && kind == .raster && MediaFileKind.isJPEGExtension(fileExtension)
     }
 
-    public func projectionTargets(in capture: PhotoCapture) -> [PhotoFile] {
-        guard !capture.hasAmbiguousCompanions else { return [] }
-        return capture.files.filter {
-            requestsProjection(of: $0.kind, extension: $0.url.pathExtension) && MetadataEmbeddingFormat(image: $0) != nil
-        }.sorted { lhs, rhs in lhs.kind == .raw && rhs.kind != .raw }
-    }
 }
 
 public enum MetadataEmbeddingFormat: String, Codable, CaseIterable, Sendable {
@@ -91,13 +85,9 @@ public enum MetadataEmbeddingFormat: String, Codable, CaseIterable, Sendable {
         }
     }
 
-    public init?(image: PhotoFile) {
-        self.init(fileExtension: image.url.pathExtension, kind: image.kind)
-    }
-
-    init?(fileExtension: String, kind: PhotoFile.Kind) {
+    package init?(fileExtension: String, kind: MediaFileKind) {
         switch (kind, fileExtension.lowercased()) {
-        case (.raster, let ext) where PhotoFile.Kind.isJPEGExtension(ext): self = .jpeg
+        case (.raster, let ext) where MediaFileKind.isJPEGExtension(ext): self = .jpeg
         case (.raw, "dng"): self = .dng
         case (.raw, "arw"): self = .arw
         case (.raw, "cr3"): self = .cr3
@@ -110,8 +100,4 @@ public enum MetadataEmbeddingFormat: String, Codable, CaseIterable, Sendable {
         guard isAvailable else { return nil }
     }
 
-    public func member(of capture: PhotoCapture) -> PhotoFile? {
-        let image = self == .jpeg ? capture.raster : capture.primary
-        return image.flatMap { Self(image: $0) == self ? $0 : nil }
-    }
 }

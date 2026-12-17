@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 import Testing
 @testable import FrameReviewCore
+@testable import FrameReviewMetadata
 
 struct QualifiedRAWCompatibilityTests {
     @Test func orfSeparatesPhysicalCaptureClockFromStoredEditorialFields() async throws {

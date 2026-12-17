@@ -4,10 +4,11 @@ import os
 import Testing
 import UniformTypeIdentifiers
 @testable import FrameReviewCore
+@testable import FrameReviewMetadata
 
 struct CaptureMetadataWritingTests {
     @Test(arguments: MetadataWritePolicy.allCases.filter(\.writesSidecar))
-    func projectsOnlyTheResolvedEdit(_ policy: MetadataWritePolicy) async throws {
+    func projectsOnlyTheResolvedEdit(_ policy: FrameReviewMetadata.MetadataWritePolicy) async throws {
         try await withPair { capture in
             let store = XMPStore()
             let raw = capture.primary
@@ -55,7 +56,7 @@ struct CaptureMetadataWritingTests {
     }
 
     @Test(arguments: [MetadataWritePolicy.raw, .rawAndJPEG])
-    func imageOnlyProjectionEditsThePrimaryAndPreservesUnrelatedSidecar(_ policy: MetadataWritePolicy) async throws {
+    func imageOnlyProjectionEditsThePrimaryAndPreservesUnrelatedSidecar(_ policy: FrameReviewMetadata.MetadataWritePolicy) async throws {
         try await withPair { capture in
             let store = XMPStore()
             let xmp = try Data(contentsOf: capture.sidecar)

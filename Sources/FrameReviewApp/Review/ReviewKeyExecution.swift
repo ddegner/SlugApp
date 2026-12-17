@@ -100,11 +100,7 @@ extension Workspace {
                 }
             case .selectAll: selectAll(surfaceMode: mode)
             case .applyCheckedMetadata:
-                if let scope = selectionMetadataScope {
-                    saveSelectionMetadata(in: scope)
-                } else if let capture = activeTab?.focused(in: mode) {
-                    saveMetadata(capture, surfaceMode: mode)
-                }
+                reviewCommandAction(.saveMetadata, surfaceMode: mode).perform()
             case .openPreview: openPreviewFromContactSheet()
             case .closePreview:
                 if mode == .survey, activeTab?.survey.isInspecting == true { restoreSurvey(); return true }
@@ -126,7 +122,7 @@ extension Workspace {
     private func hasPendingMetadataEditor(in mode: ReviewMode) -> Bool {
         guard mode == .grid ? preferences.showInspector : previewSession?.panes.visible.contains(.details) == true
         else { return false }
-        if let scope = selectionMetadataScope { return selectionMetadataSession(for: scope)?.isDirty == true }
+        if let scope = selectionMetadataScope(in: mode) { return selectionMetadataSession(for: scope)?.isDirty == true }
         guard let capture = activeTab?.focused(in: mode) else { return false }
         return editorialPastes[capture.id] != nil
     }

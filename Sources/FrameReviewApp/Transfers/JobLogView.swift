@@ -387,7 +387,7 @@ struct JobLogView: View {
                 .padding(10)
             }
         case .saveMetadata:
-            if let write = workspace.interruptedSidecarWrites.values.first(where: { $0.id == job.id }) {
+            if let write = workspace.metadataSaves.interruptedSidecars.values.first(where: { $0.id == job.id }) {
                 Divider()
                 HStack {
                     Text(verbatim: write.capture.sidecar.path).lineLimit(1).truncationMode(.middle)
@@ -399,7 +399,7 @@ struct JobLogView: View {
                     .disabled(workspace.marksStore.entry(for: write.capture.id).isPending)
                 }
                 .padding(10)
-            } else if let interrupted = workspace.interruptedMetadataEmbeddings[job.id],
+            } else if let interrupted = workspace.metadataSaves.pendingEmbeddings[job.id],
                let target = interrupted.record.remaining.first {
                 Divider()
                 HStack {
