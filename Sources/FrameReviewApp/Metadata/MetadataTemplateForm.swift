@@ -158,7 +158,9 @@ struct MetadataAssignmentField<Content: View>: View {
                 } else if template.isApplied(field) && template.templateKeywordAppends(field) {
                     Text("Append").font(.caption).foregroundStyle(.secondary)
                 }
-                if field != .common(.caption), let sample, sample != template.xmpPatch.ingestDisplayValue(for: field) {
+                if let sample, field != .common(.caption),
+                   !(field == .iptc(.dateCreated) && template.iptcAction(for: .dateCreated) == .captureTime),
+                   sample != template.xmpPatch.ingestDisplayValue(for: field) {
                     Text(verbatim: sample.isEmpty ? "Empty in sample" : sample)
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -249,6 +251,7 @@ struct MetadataTemplateFieldRow: View {
     var placeholder: String? = nil
     var checkboxTint: Color? = nil
     var showsKeywordAppend = true
+    var showsCaptureTimeHelp = true
     var derived = false
     @State private var textInput: String?
 
@@ -340,11 +343,14 @@ struct MetadataTemplateFieldRow: View {
         case .iptc(.supplementalCategories) where editsSupplementalSlots:
             supplementalSlots
         case .iptc(let iptc):
+            let operation = template.iptcAction(for: iptc)
             if iptc == .dateCreated { dateSourcePicker }
-            IPTCFieldsEditor(value: { template.iptcValue(for: $0) },
-                             edit: { template.editTemplateIPTC($1, for: $0) },
-                             templateOperation: template.iptcAction(for: iptc),
-                             visibleField: iptc, showsFieldTitle: false, placeholder: placeholder)
+            if operation != .captureTime || showsCaptureTimeHelp {
+                IPTCFieldsEditor(value: { template.iptcValue(for: $0) },
+                                 edit: { template.editTemplateIPTC($1, for: $0) },
+                                 templateOperation: operation,
+                                 visibleField: iptc, showsFieldTitle: false, placeholder: placeholder)
+            }
         case .rating:
             let choices: [(Int?, String)] = [(nil, "Choose Rating"), (0, "Unrated")]
                 + (1...5).map { (rating: Int) in
