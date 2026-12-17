@@ -225,6 +225,7 @@ private func updateReviewTitlebarSeparator(for window: NSWindow, dark: Bool) {
 private final class ReviewApplicationDelegate: NSObject, NSApplicationDelegate {
     weak var workspace: Workspace?
     private var pendingFolders: [FolderLease] = []
+    private var shouldShowStartupCommandPalette = true
     private var isWaitingToQuit = false
 
     func application(_ application: NSApplication, open urls: [URL]) {
@@ -237,7 +238,17 @@ private final class ReviewApplicationDelegate: NSObject, NSApplicationDelegate {
               !workspace.hasReviewModal, !pendingFolders.isEmpty else { return }
         let folders = pendingFolders
         pendingFolders = []
+        shouldShowStartupCommandPalette = false
+        if workspace.commandPalette == .startup { workspace.commandPalette = nil }
         workspace.openDroppedFolders(folders)
+    }
+
+    func showStartupCommandPaletteIfNeeded() {
+        guard shouldShowStartupCommandPalette, let workspace else { return }
+        shouldShowStartupCommandPalette = false
+        guard workspace.commandPalette == nil, !workspace.isQuitting, let window = workspace.contactSheetWindow,
+              workspace.permitsReviewCommands(in: window) else { return }
+        workspace.commandPalette = .startup
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -560,6 +571,7 @@ private struct ReviewScene: ViewModifier {
             Task { @MainActor in
                 await Task.yield()
                 workspace.restoreFolderBrowserIfNeeded()
+                applicationDelegate.showStartupCommandPaletteIfNeeded()
             }
         }
     }

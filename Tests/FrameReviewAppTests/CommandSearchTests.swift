@@ -83,12 +83,17 @@ struct CommandSearchTests {
         func suggestions(_ mode: ReviewMode?, multiple: Bool = false) -> [ShortcutCommand] {
             CommandSuggestionContext(mode: mode, hasMultipleSelected: multiple).suggestions { _ in true }
         }
-        #expect(suggestions(nil) == [.openFolder, .ingest])
+        #expect(suggestions(nil) == [.openFolder, .ingest, .batchTemplate, .showShortcutHelp])
         #expect(suggestions(.grid) == [.showPreview, .survey, .focusCaption, .exportPhotos])
         #expect(suggestions(.grid, multiple: true) == [.batchTemplate, .exportPhotos, .copyPhotos, .showPreview])
         #expect(suggestions(.preview) == [.zoomToEye, .toggleFit, .compareHorizontally, .focusCaption])
         #expect(suggestions(.compare) == [.linkZoom, .pinReference, .singlePhoto, .showContactSheet])
         #expect(suggestions(.survey) == [.singlePhoto, .focusCaption, .exportPhotos, .showContactSheet])
+    }
+
+    @Test func launchSuggestionsLeadWithFolderAndIngestAboveReviewActions() {
+        let context = CommandSuggestionContext(mode: .grid, hasMultipleSelected: true)
+        #expect(context.suggestions(atLaunch: true) { _ in true } == [.openFolder, .ingest, .batchTemplate, .exportPhotos])
     }
 
     @Test func suggestionsPrioritizeRecoveryAndTagsWithoutDuplicatesOrUnavailableActions() {

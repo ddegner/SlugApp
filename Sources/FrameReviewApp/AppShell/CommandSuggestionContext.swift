@@ -5,10 +5,11 @@ struct CommandSuggestionContext {
     var showingTagged = false
     var filtersHideAll = false
 
-    func suggestions(isEnabled: (ShortcutCommand) -> Bool) -> [ShortcutCommand] {
-        guard let mode else { return [.openFolder, .ingest].filter(isEnabled) }
+    func suggestions(atLaunch: Bool = false, isEnabled: (ShortcutCommand) -> Bool) -> [ShortcutCommand] {
+        let folderActions: [ShortcutCommand] = [.openFolder, .ingest]
+        guard let mode else { return (folderActions + [.batchTemplate, .showShortcutHelp]).filter(isEnabled) }
 
-        var candidates: [ShortcutCommand] = []
+        var candidates = atLaunch ? folderActions : []
         // Light Table already shows the tagged photos, independently of the grid's filters.
         if mode != .survey {
             if filtersHideAll { candidates += [.clearFilters, .findByFilename] }
@@ -31,7 +32,7 @@ struct CommandSuggestionContext {
             candidates += [.singlePhoto, .focusCaption, .exportPhotos, .showContactSheet]
         }
         if mode != .grid { candidates.append(.showContactSheet) }
-        candidates += [.findByFilename, .batchTemplate, .openFolder, .ingest]
+        candidates += [.findByFilename, .batchTemplate] + folderActions
 
         var results: [ShortcutCommand] = []
         for command in candidates where !results.contains(command) && isEnabled(command) {
@@ -44,7 +45,7 @@ struct CommandSuggestionContext {
 
 extension Workspace {
     /// Capture the working context once per presentation so typing never scans a folder.
-    func commandSuggestions(in mode: ReviewMode) -> [ShortcutCommand] {
+    func commandSuggestions(in mode: ReviewMode, atLaunch: Bool = false) -> [ShortcutCommand] {
         var context = CommandSuggestionContext(mode: activeTab == nil ? nil : mode)
         if let tab = activeTab, mode != .survey {
             context.filtersHideAll = !tab.captures.isEmpty && tab.visible.isEmpty && tab.filterSummary != nil
@@ -54,6 +55,6 @@ extension Workspace {
                 context.hasMultipleSelected = tab.visibleSelectionIDs.count > 1
             }
         }
-        return context.suggestions { reviewCommandAction($0, surfaceMode: mode).isEnabled }
+        return context.suggestions(atLaunch: atLaunch) { reviewCommandAction($0, surfaceMode: mode).isEnabled }
     }
 }

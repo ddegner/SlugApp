@@ -1,27 +1,39 @@
 import AppKit
 import SwiftUI
 
+enum CommandPaletteRequest: Equatable {
+    case startup
+    case manual(ReviewWindow)
+
+    var window: ReviewWindow {
+        switch self {
+        case .startup: .contactSheet
+        case .manual(let window): window
+        }
+    }
+}
+
 struct ReviewCommandPalettePresentation: ViewModifier {
     let workspace: Workspace
     let role: ReviewWindow
     @State private var pendingCommand: (command: ShortcutCommand, context: ReviewCommandContext)?
 
     private var isPresented: Binding<Bool> {
-        Binding(get: { workspace.commandPaletteWindow == role }, set: { showing in
-            if !showing, workspace.commandPaletteWindow == role { workspace.commandPaletteWindow = nil }
+        Binding(get: { workspace.commandPalette?.window == role }, set: { showing in
+            if !showing, workspace.commandPalette?.window == role { workspace.commandPalette = nil }
         })
     }
 
     func body(content: Content) -> some View {
         content
             .sheet(isPresented: isPresented, onDismiss: performPendingCommand) {
-                ReviewCommandPalette(workspace: workspace, role: role) { command in
+                ReviewCommandPalette(workspace: workspace, role: role, atLaunch: workspace.commandPalette == .startup) { command in
                     pendingCommand = (command, ReviewCommandContext(workspace.activeTab, mode: surfaceMode))
-                    workspace.commandPaletteWindow = nil
+                    workspace.commandPalette = nil
                 }
                 .onGeometryChange(for: CGSize.self, of: { $0.size }) { size in
                     // Keep the sheet fitted as results appear or disappear during typing.
-                    guard workspace.commandPaletteWindow == role,
+                    guard workspace.commandPalette?.window == role,
                           let sheet = workspace.windowRouter.window(for: role)?.attachedSheet,
                           sheet.contentRect(forFrameRect: sheet.frame).size != size else { return }
                     sheet.setContentSize(size)
@@ -34,7 +46,7 @@ struct ReviewCommandPalettePresentation: ViewModifier {
                 Task { @MainActor in performPendingCommand() }
             }
             .onDisappear {
-                if workspace.commandPaletteWindow == role { workspace.commandPaletteWindow = nil }
+                if workspace.commandPalette?.window == role { workspace.commandPalette = nil }
                 pendingCommand = nil
             }
     }
@@ -61,6 +73,7 @@ private struct ReviewCommandPalette: View {
 
     let workspace: Workspace
     let role: ReviewWindow
+    let atLaunch: Bool
     let run: (ShortcutCommand) -> Void
     @Environment(\.dismiss) private var dismiss
     @FocusState private var searchFocused: Bool
@@ -87,7 +100,7 @@ private struct ReviewCommandPalette: View {
         }
         .frame(width: 552)
         .fixedSize(horizontal: false, vertical: true)
-        .onAppear { suggestions = workspace.commandSuggestions(in: surfaceMode) }
+        .onAppear { suggestions = workspace.commandSuggestions(in: surfaceMode, atLaunch: atLaunch) }
     }
 
     private var hasQuery: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -102,6 +115,8 @@ private struct ReviewCommandPalette: View {
 
     private var search: some View {
         let bindings = workspace.shortcutLibrary.activePreset.bindings
+        let closeChord = bindings[.findCommands]
+        let closeShortcut = closeChord?.displayLabel ?? "Esc"
         let matches = currentMatches
         let selected = matches.first { $0.command == selection } ?? matches.first
 
@@ -127,10 +142,18 @@ private struct ReviewCommandPalette: View {
                     .buttonStyle(.plain)
                     .foregroundStyle(.secondary)
                 }
-                Button("Close Find Commands", systemImage: "xmark") { dismiss() }
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
+                Button { dismiss() } label: {
+                    Text(verbatim: closeShortcut)
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 4)
+                        .background(.quaternary, in: .rect(cornerRadius: 5))
+                }
+                .buttonStyle(.plain)
+                .help("Close Find Commands (\(closeShortcut))")
+                .accessibilityLabel("Close Find Commands")
+                .accessibilityValue(Text(verbatim: closeShortcut))
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 13)
@@ -173,7 +196,12 @@ private struct ReviewCommandPalette: View {
         }
         .background {
             WindowKeyHandler(isEnabled: true, onKeyDown: { event in
-                guard !isComposing, let chord = ShortcutChord(event: event), chord.isUnmodified else { return false }
+                guard let chord = ShortcutChord(event: event) else { return false }
+                if chord == closeChord {
+                    if !event.isARepeat { dismiss() }
+                    return true
+                }
+                guard !isComposing, chord.isUnmodified else { return false }
                 // The field editor can consume cancelOperation after returning from shortcut editing.
                 if chord.key == "escape" {
                     dismiss()

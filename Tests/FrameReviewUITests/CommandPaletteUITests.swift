@@ -2,6 +2,40 @@ import XCTest
 
 @MainActor
 final class CommandPaletteUITests: XCTestCase {
+    func testLaunchShowsOpenFolderAndIngestAndShortcutTogglesPalette() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        let app = fixture.app
+        app.launch()
+
+        let search = app.textFields["commandPaletteSearch"].firstMatch
+        let openFolder = result("openFolder", in: app)
+        let ingest = result("ingest", in: app)
+        let batchTemplate = result("batchTemplate", in: app)
+        let shortcutHelp = result("showShortcutHelp", in: app)
+        let close = app.buttons["Close Find Commands"].firstMatch
+        try await fixture.wait { search.isHittable && openFolder.isHittable && ingest.isHittable }
+        XCTAssertTrue(batchTemplate.isHittable)
+        XCTAssertTrue(shortcutHelp.isHittable)
+        XCTAssertLessThan(openFolder.frame.minY, ingest.frame.minY)
+        XCTAssertLessThan(ingest.frame.minY, batchTemplate.frame.minY)
+        XCTAssertEqual(close.value as? String, "⌘K")
+        XCTAssertGreaterThan(close.frame.minX, search.frame.midX)
+        capturePalette(in: app, named: "Launch Suggestions")
+
+        app.typeKey("k", modifierFlags: .command)
+        try await fixture.wait { !search.exists }
+        _ = try await openPalette(in: fixture)
+        app.typeText("Log")
+        try await fixture.wait { self.result("showLog", in: app).exists }
+        app.typeKey("k", modifierFlags: .command)
+        try await fixture.wait { !search.exists }
+
+        _ = try await openPalette(in: fixture)
+        close.click()
+        try await fixture.wait { !search.exists }
+    }
+
     func testLookUpAndRunPreviewThenCancelBackToThePhoto() async throws {
         let fixture = try ReviewUIFixture()
         defer { fixture.stop() }

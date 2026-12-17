@@ -94,6 +94,7 @@ final class WindowRouter {
         }
         keyChanges = center.publisher(for: NSWindow.didBecomeKeyNotification)
             .merge(with: center.publisher(for: NSWindow.didResignKeyNotification))
+            .merge(with: center.publisher(for: NSWindow.didEndSheetNotification))
             .merge(with: center.publisher(for: NSWindow.didChangeOcclusionStateNotification))
             .merge(with: center.publisher(for: NSWindow.didMiniaturizeNotification))
             .merge(with: center.publisher(for: NSWindow.didDeminiaturizeNotification))

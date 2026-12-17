@@ -305,9 +305,9 @@ extension Workspace {
         guard !hasReviewModal, !transferReconnectIsKey else { return .unavailable }
         let window: ReviewWindow = surfaceMode == .grid ? .contactSheet : .preview
         if command == .findCommands {
-            guard commandPaletteWindow == nil, let owner = windowRouter.keyWindow,
+            guard commandPalette == nil, let owner = windowRouter.keyWindow,
                   windowRouter.window(for: window) === owner, permitsReviewCommands(in: owner) else { return .unavailable }
-            return action { self.commandPaletteWindow = window }
+            return action { self.commandPalette = .manual(window) }
         }
         if command.scope == .preview, window != .preview { return .unavailable }
         if command.scope == .contactSheet, window != .contactSheet { return .unavailable }
