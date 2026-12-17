@@ -57,6 +57,7 @@ struct ReviewCommandPalettePresentation: ViewModifier {
 private struct ReviewCommandPalette: View {
     private static let rowHeight: CGFloat = 34
     private static let commands = ShortcutCommand.allCases.filter { $0 != .findCommands }
+    private static let supportForum = URL(string: "https://github.com/ddegner/SlugApp/discussions")!
 
     let workspace: Workspace
     let role: ReviewWindow
@@ -157,6 +158,17 @@ private struct ReviewCommandPalette: View {
                         if let command { scroll.scrollTo(command) }
                     }
                 }
+            }
+
+            if hasQuery {
+                Divider()
+                Link("Get help or request a feature on GitHub", destination: Self.supportForum)
+                    .font(.callout)
+                    .focusable(interactions: .edit)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .accessibilityIdentifier("commandPaletteSupport")
             }
         }
         .background {

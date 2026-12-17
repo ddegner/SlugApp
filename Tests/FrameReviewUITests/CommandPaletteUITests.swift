@@ -78,6 +78,26 @@ final class CommandPaletteUITests: XCTestCase {
         try await fixture.wait { !search.exists }
     }
 
+    func testCommandSearchOffersGitHubSupportWhenSearching() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        try await fixture.start(openPreview: false)
+        let app = fixture.app
+
+        let search = try await openPalette(in: fixture)
+        let support = app.descendants(matching: .any)["commandPaletteSupport"].firstMatch
+        XCTAssertFalse(support.exists)
+
+        app.typeText("zzzzzzzzzz")
+        try await fixture.wait { app.staticTexts["No matching commands"].exists && support.isHittable }
+        XCTAssertEqual(support.label, "Get help or request a feature on GitHub")
+
+        app.buttons["Clear Search"].click()
+        try await fixture.wait { search.exists && !support.exists }
+        app.typeText("Loupe View")
+        try await fixture.wait { self.result("showPreview", in: app).isHittable && support.isHittable }
+    }
+
     func testRightClickChangesTheShortcutAndRunsWithTheNewKey() async throws {
         let fixture = try ReviewUIFixture()
         defer { fixture.stop() }
