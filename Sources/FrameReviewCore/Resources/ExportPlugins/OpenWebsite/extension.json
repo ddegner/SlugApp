@@ -1,0 +1,17 @@
+{
+  "protocolVersion": 2,
+  "identifier": "org.framereview.open-website",
+  "displayName": "Website Presets",
+  "type": "nativeAction",
+  "action": "openWebsite",
+  "presets": [
+    {
+      "name": "Visura",
+      "url": "https://visura.co/dashboard"
+    },
+    {
+      "name": "PhotoShelter",
+      "url": "https://get.photoshelter.com/profile/lightboxes"
+    }
+  ]
+}

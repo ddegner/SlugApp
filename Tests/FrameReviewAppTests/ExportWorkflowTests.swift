@@ -8,6 +8,71 @@ import Testing
 
 @MainActor
 struct ExportWorkflowTests {
+    @Test func websiteDestinationsOpenOnlyTheirSavedURL() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let (workspace, tab, _) = try await openBatch(in: fixture)
+        defer { workspace.close(tab) }
+        let draft = ExportDraft(source: tab.lease, captures: [])
+        workspace.exports.draft = draft
+        draft.destinations = .load(from: workspace.saved)
+
+        var opened: [String] = []
+        let launch: Workspace.ExportApplicationLauncher = { _, _, _ in
+            Issue.record("A website destination passed files to an application.")
+        }
+        for item in draft.destinations.items where item.nativePlugin == .openWebsite {
+            draft.chooseDestination(item.id)
+            try await workspace.sendToApplication(draft, launch: launch, openWebsite: { url in
+                opened.append(url.absoluteString)
+                return true
+            })
+        }
+        #expect(opened == ["https://visura.co/dashboard", "https://get.photoshelter.com/profile/lightboxes"])
+
+        let custom = "https://example.test/submit?assignment=round%201#images"
+        try draft.destinations.put(.init(name: "Assignment", target: .website(" " + custom + "\n")))
+        try await workspace.sendToApplication(draft, launch: launch, openWebsite: { url in
+            opened.append(url.absoluteString)
+            return true
+        })
+        #expect(opened.last == custom)
+        #expect(workspace.exports.activity == nil && workspace.exports.records.isEmpty)
+        await #expect(throws: HandoffAdmissionError.self) {
+            try await workspace.sendToApplication(draft, launch: launch, openWebsite: { _ in false })
+        }
+
+        for address in ["file:///tmp/upload", "https://user@example.test/submit", "example.test/submit"] {
+            #expect(throws: HandoffAdmissionError.self) {
+                try draft.destinations.put(.init(name: "Invalid", target: .website(address)))
+            }
+        }
+        await workspace.writeTask?.value
+    }
+
+    @Test func legacyDestinationsAddWebsitePresetsOnce() throws {
+        struct LegacyDestinations: Encodable {
+            let items: [ExportDestination]
+            let selection: UUID
+        }
+
+        let editor = NativeExportPlugin.openInApplication.preset(preferences: nil)
+        var saved = SavedWorkspace()
+        let encoded = try JSONEncoder().encode(LegacyDestinations(items: [editor], selection: editor.id))
+        saved.exportDestinations = try JSONDecoder().decode(ExportDestinations.self, from: encoded)
+        var migrated = ExportDestinations.load(from: saved)
+        #expect(migrated.items.map(\.name) == [editor.name, "Visura", "PhotoShelter"])
+        #expect(migrated.selection == editor.id)
+
+        migrated.selection = migrated.items.first { $0.name == "Visura" }?.id
+        migrated.removeSelected()
+        saved.exportDestinations = try JSONDecoder().decode(
+            ExportDestinations.self, from: JSONEncoder().encode(migrated)
+        )
+        #expect(ExportDestinations.load(from: saved) == migrated)
+        #expect(migrated.items.map(\.name) == [editor.name, "PhotoShelter"])
+    }
+
     @Test func editingCopiesOfBothNativePresetsLeavesThePickerUnchanged() async throws {
         _ = NSApplication.shared
         let fixture = try Fixture()
@@ -22,7 +87,7 @@ struct ExportWorkflowTests {
         let folder = FolderLease(fixture.root)
         move.applicationMove = try .init(folder: .init(path: PhotoLibrary.canonicalPath(for: folder.url), bookmark: folder.bookmarkData()),
                                          subfolderPattern: "{folder} Selects")
-        for item in original.items + [move] {
+        for item in original.items.filter({ $0.nativePlugin != .openWebsite }) + [move] {
             let plugin = try #require(item.nativePlugin)
             var copy = original.duplicate(item)
             copy.name = item.name + " · Client 2"
@@ -79,7 +144,7 @@ struct ExportWorkflowTests {
         workspace.select(tab.captures[0].id, surfaceMode: .grid)
         workspace.beginExport()
         let draft = try #require(workspace.exports.draft)
-        #expect(draft.destinations.items.map(\.name) == ["Adobe Photoshop", "Capture One"])
+        #expect(draft.destinations.items.map(\.name) == ["Adobe Photoshop", "Capture One", "Visura", "PhotoShelter"])
         #expect(draft.destinations.moving(by: -1) == draft.destinations.selection)
         draft.chooseDestination(draft.destinations.moving(by: 1))
         #expect(draft.destinations.selected?.target == .editor(.captureOne))

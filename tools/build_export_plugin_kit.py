@@ -20,6 +20,7 @@ TEXT = {"type": "string", "minLength": 1}
 VERSION = {"enum": [1, 2]}
 ID = {"type": "string", "pattern": KEY}
 UUID = {"type": "string", "format": "uuid"}
+HTTPS_LINK = {"type": "string", "format": "uri", "pattern": "^https://"}
 
 
 def array(items, **extra):
@@ -38,6 +39,7 @@ def schemas():
     catalog = obj(dict(preset, location={"const": "currentFolder"}, catalogName=TEXT,
                        behavior={"enum": ["addOrCreate", "ask"]}),
                   "name files location catalogName behavior", additionalProperties=False)
+    website = obj(dict(name=TEXT, url=HTTPS_LINK), "name url", additionalProperties=False)
     options = obj(dict(key=ID, label=TEXT, kind={"enum": ["text", "boolean", "choice", "subfolder"]},
                        choices=array(TEXT, minItems=1, maxItems=128, uniqueItems=True),
                        noShareValue=TEXT, required={"type": "boolean"}, allowsVariables={"type": "boolean"},
@@ -55,7 +57,8 @@ def schemas():
                        action={"const": action}, presets=array(entry, minItems=1, maxItems=32)),
                   "protocolVersion identifier displayName type action presets", additionalProperties=False)
               for action, entry in [("openInApplication", application),
-                                    ("captureOneCatalog", catalog)]]
+                                    ("captureOneCatalog", catalog),
+                                    ("openWebsite", website)]]
     identity = dict(protocolVersion=VERSION, jobID=UUID, extensionIdentifier=ID)
     file = obj(dict(path=TEXT, kind={"enum": KINDS}, byteCount={"type": "integer", "minimum": 0}), "path kind byteCount")
     capture = obj(dict(id=UUID, files=array(file, minItems=1, maxItems=16),
@@ -67,9 +70,8 @@ def schemas():
                    "protocolVersion jobID extensionIdentifier destination options captures")
     outcome = obj(dict(id=UUID, status={"enum": ["accepted", "failed", "pending"]},
                        outputIdentifier={"type": "string"}, message={"type": "string"}), "id status")
-    link = {"type": "string", "format": "uri", "pattern": "^https://"}
-    receipt = obj(dict(identity, captures=array(outcome), shareURL=link,
-                       shareURLs=array(link, minItems=1, uniqueItems=True), galleryURL=link, catalogPath=TEXT, outputIssue=TEXT,
+    receipt = obj(dict(identity, captures=array(outcome), shareURL=HTTPS_LINK,
+                       shareURLs=array(HTTPS_LINK, minItems=1, uniqueItems=True), galleryURL=HTTPS_LINK, catalogPath=TEXT, outputIssue=TEXT,
                        values={"type": "object", "maxProperties": 64, "propertyNames": ID,
                                "additionalProperties": {"type": "string"}}),
                   "protocolVersion jobID extensionIdentifier captures")
@@ -93,7 +95,8 @@ def build(output):
     with tempfile.TemporaryDirectory() as temporary:
         kit = Path(temporary) / "Export Plugin Kit"
         kit.mkdir()
-        for name in ["OpenInApplication", "CaptureOne"]:
+        native_packages = ("OpenInApplication", "CaptureOne", "OpenWebsite")
+        for name in native_packages:
             shutil.copytree(RESOURCES / "ExportPlugins" / name, kit / name)
         for name in ("LocalFolder", "Transmit", "WPMediaUploader", "Nextcloud", "SFTP"):
             shutil.copytree(EXAMPLES / name, kit / name,
@@ -125,9 +128,9 @@ def build(output):
         for test in ("test_kit.py", "test_transmit.py", "test_nextcloud.py"):
             shutil.copy2(EXAMPLES / test, tests / test)
         shutil.copy2(EXAMPLES / "README.md", kit / "Start Here.md")
-        for name in ["ExampleUploader", "CaptureOne", "OpenInApplication", "LocalFolder", "WPMediaUploader", "Transmit", "Nextcloud", "SFTP"]:
+        for name in (*native_packages, "ExampleUploader", "LocalFolder", "WPMediaUploader", "Transmit", "Nextcloud", "SFTP"):
             validate(kit / name)
-        for name in ("CaptureOne", "OpenInApplication", "WPMediaUploader", "Transmit", "Nextcloud", "SFTP"):
+        for name in (*native_packages, "WPMediaUploader", "Transmit", "Nextcloud", "SFTP"):
             pack(kit / name, output / (name + ".zip"))
         pack(kit, output / "Export-Plugin-Kit.zip")
 

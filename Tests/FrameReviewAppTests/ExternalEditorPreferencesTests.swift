@@ -129,7 +129,7 @@ struct ExternalEditorPreferencesTests {
         tab.focus = tab.visible.first?.id
         workspace.beginExport()
         let draft = try #require(workspace.exports.draft)
-        #expect(draft.destinations.items.map(\.nativePlugin) == [.openInApplication, .captureOneCatalog])
+        #expect(draft.destinations.items.prefix(2).map(\.nativePlugin) == [.openInApplication, .captureOneCatalog])
         var client = try ExportDestination.application(app)
         #expect(client.nativePlugin == .openInApplication)
         client.name = "Client A"

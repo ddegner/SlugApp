@@ -6,6 +6,7 @@ Unzip the kit and read **Plugin Guide.md**, or give the folder to an agent and d
 |---|---|
 | CaptureOne | Two editable catalog presets for referenced originals |
 | OpenInApplication | Open photos in place or move them to a folder and open them in a chosen app |
+| OpenWebsite | Visura and PhotoShelter links for uploads completed in your browser |
 | WPMediaUploader | Hands full-resolution JPEGs to WP Media Uploader for review |
 | SFTP | Uploads directly to an SSH server using a password or private key |
 | Transmit | Sends selected files to a saved Transmit 5 SFTP favorite or a subfolder |
@@ -27,6 +28,10 @@ The Capture One package uses **Primary Original**. It chooses either `{folder}` 
 Choose **+ → Open in Application…** and select an app. Give the preset a name, choose **Open in Place** or **Move and Open** and choose which images the app should open. The built-in plugin is ready to use. The optional OpenInApplication package provides editable examples of both actions.
 
 For **Move and Open**, choose a writable APFS folder. Enable **Subfolder** to use a pattern such as `{folder} Selects`. Slug: moves each matching photo with its paired image and companions. Only the chosen images open. Existing names block the move. Use **+ → Duplicate Destination…** to make another preset for the same app.
+
+## Open Website
+
+The Visura and PhotoShelter presets are built into Slug:. In Export, choose **+ → Open Website → Custom Website…** to save another upload page. The editable OpenWebsite package uses a name and an HTTPS URL for each preset. Complete the upload in the browser.
 
 ## WP Media Uploader
 
@@ -71,7 +76,7 @@ The tests use a stand-in for the Transmit handlers and never connect to a server
 From the extracted kit folder run these commands with macOS Command Line Tools installed.
 
 ```sh
-python3 -B validate.py CaptureOne OpenInApplication LocalFolder ExampleUploader WPMediaUploader Transmit Nextcloud SFTP
+python3 -B validate.py CaptureOne OpenInApplication OpenWebsite LocalFolder ExampleUploader WPMediaUploader Transmit Nextcloud SFTP
 python3 -B -m unittest discover -s Tests
 python3 -B -m unittest discover -s LocalFolder
 ```

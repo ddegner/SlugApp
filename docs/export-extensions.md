@@ -4,7 +4,7 @@ Select photos in Contact Sheet or Preview. **File → Export Photos** opens Expo
 
 To set the order, select a destination and choose **… → Move Destination Up** or **Move Destination Down**. For instance, move your editing app to the top and your outlet to the second row. If there is only one preset, the second command opens Export with no destination selected.
 
-**+** adds a destination. Choose **Open in Application…**, **Capture One Catalog…** or an installed plugin. Each named destination saves its own settings. The pencil edits one preset. **−** removes only that preset.
+**+** adds a destination. Choose **Open in Application…**, **Capture One Catalog…**, **Open Website** or an installed plugin. Each named destination saves its own settings. The pencil edits one preset. **−** removes only that preset.
 
 To reuse a destination, select its row and choose **+ → Duplicate Destination…**. Give the copy a new name, check its app or client folder and change any options. Save to add it to the picker. Cancel discards the copy. Editing or removing the copy leaves the first preset intact.
 
@@ -15,6 +15,7 @@ To reuse a destination, select its row and choose **+ → Duplicate Destination�
 | Open in Application | Photoshop · Retouch | Opens RAW originals in Photoshop with **RAW Only**. |
 | Open in Application | Website | Hands existing full-resolution JPEGs to WP Media Uploader. Complete the upload there. |
 | Capture One Catalog | Client A · Selects | Uses the matching catalog or creates it in the review folder when **Add or Create** is selected. |
+| Open Website | Visura, PhotoShelter | Opens the preset’s upload page in your default browser. |
 
 **Open in Application** lets you choose any installed app that accepts the selected format. Photoshop is preconfigured. To add an app, choose **+ → Open in Application…**, select the app, name the destination and choose the images to open. Each preset waits for pending metadata saves.
 
@@ -28,6 +29,12 @@ The move checks all groups for conflicts before copying. It verifies the copies 
 When Capture One is the preferred editor and you have no saved destinations, the picker starts with two Capture One presets using your preferred file selection. For a folder called `Harbor`, **Capture One** uses `Harbor.cocatalog` and **Capture One Selects** uses `Harbor Selects.cocatalog`. Existing presets stay as saved. You can also install the [editable Capture One package](../Sources/FrameReviewCore/Resources/ExportPlugins/CaptureOne/extension.json) and choose **+ → Capture One** to add either preset.
 
 Both plugins save **Primary Original** (RAW in a pair), **RAW Only**, **JPEG Only** or **All Image Originals** per destination. The last choice passes both images in a pair. RAW Only and JPEG Only skip captures that lack a match. These plugins do not render JPEGs from RAW files.
+
+### Open Website
+
+Select **Visura** or **PhotoShelter** in Export and press Return. In Visura, create a Project from your dashboard. The PhotoShelter preset opens **My Lightboxes**. [Visura Site Builder Guide](https://support.visura.co/site-builder-guide) · [PhotoShelter Lightboxes](https://get.photoshelter.com/profile/lightboxes)
+
+Use the pencil to edit a preset’s **Upload URL**, or choose **+ → Open Website → Custom Website…** for another site. Slug: opens the saved URL and you complete the upload in the browser.
 
 ## SFTP
 
@@ -83,7 +90,7 @@ In the Export window, choose **… → Copy Plugin Instructions for an Agent** a
 
 Use **… → Open Plugins Folder…**. On first use, create **Frame Review Exporters** in the application scripts folder that opens. Move a complete package in or out and choose **… → Reload Plugins**. Use **+** to make the first preset. Missing plugins leave their presets visible but unavailable. After a declaration changes, review the settings with the pencil and save again.
 
-Put each exporter in its own folder under `~/Library/Application Scripts/com.degner.framereview/Frame Review Exporters`. A native action package contains only `extension.json` and invokes one of the two built-in actions. A script package adds an executable file named `export`. The signed app reads that folder. Install helpers from sources you trust, since macOS runs user-installed Unix scripts under your account outside the app’s App Sandbox. [Apple’s NSUserUnixTask documentation](https://developer.apple.com/documentation/foundation/nsuserunixtask)
+Put each exporter in its own folder under `~/Library/Application Scripts/com.degner.framereview/Frame Review Exporters`. A native action package contains only `extension.json` and invokes a built-in action. A script package adds an executable file named `export`. The signed app reads that folder. Install helpers from sources you trust, since macOS runs user-installed Unix scripts under your account outside the app’s App Sandbox. [Apple’s NSUserUnixTask documentation](https://developer.apple.com/documentation/foundation/nsuserunixtask)
 
 The independently runnable Local Folder example includes installation commands and tests. It writes to an existing folder with hard-link support. macOS may ask for access when an installed helper opens a protected destination such as Documents. [Local Folder exporter](../Examples/ExportExtensions/LocalFolder/README.md)
 

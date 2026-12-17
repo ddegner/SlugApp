@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+from urllib.parse import urlsplit
 
 BATCH = "presetName folder parentfolder folderPath client".split()
 PHOTO = "original originalPaths capturedate jobid city state country event creator caption headline keywords credit copyright rating label gps".split()
@@ -34,15 +35,24 @@ def validate(directory):
     kind = doc.get("type", "executable")
     if kind == "nativeAction":
         check(version == 2 and not os.path.lexists(script), "Native packages need protocol 2 and no export script")
-        check(doc["action"] in ("captureOneCatalog", "openInApplication"), "Unknown native action")
+        action = doc["action"]
+        check(action in ("captureOneCatalog", "openInApplication", "openWebsite"), "Unknown native action")
         presets = doc["presets"]
         check(isinstance(presets, list) and all(valid_text(item["name"], limit=256) for item in presets), "Invalid preset name")
         names = [preset["name"].strip().casefold() for preset in presets]
         check(1 <= len(names) <= 32 and all(names) and len(names) == len(set(names)), "Invalid or duplicate preset")
         for preset in presets:
+            if action == "openWebsite":
+                check(set(preset) == {"name", "url"}, "Website presets need a name and an upload URL")
+                url = preset["url"]
+                check(valid_text(url) and not re.search(r"\s|%(?![0-9a-fA-F]{2})", url), "Enter a valid HTTPS upload URL")
+                parts = urlsplit(url)
+                check(parts.scheme == "https" and parts.hostname and parts.username is None and parts.password is None,
+                      "Enter a valid HTTPS upload URL")
+                continue
             check(preset["files"] in FILES and preset.get("mixedValues", "ask") in ("ask", "separate"), "Invalid file or grouping setting")
             check(isinstance(preset.get("client", ""), str), "Invalid client")
-            if doc["action"] == "captureOneCatalog":
+            if action == "captureOneCatalog":
                 check("mode" not in preset, "Catalogs cannot move originals")
                 check(preset["location"] == "currentFolder" and preset["behavior"] in ("ask", "addOrCreate"), "Invalid catalog settings")
                 name = preset["catalogName"].strip()

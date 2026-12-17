@@ -23,8 +23,16 @@ class KitTests(unittest.TestCase):
 
     def test_packages_and_invalid_declaration(self):
         validator = [sys.executable, "-B", self.kit / "validate.py"]
-        subprocess.run(validator + ["OpenInApplication", "ExampleUploader", "CaptureOne", "LocalFolder", "Transmit",
-                                    "WPMediaUploader", "Nextcloud", "SFTP"], cwd=self.kit, check=True)
+        subprocess.run(validator + ["OpenInApplication", "OpenWebsite", "ExampleUploader", "CaptureOne",
+                                    "LocalFolder", "Transmit", "WPMediaUploader", "Nextcloud", "SFTP"],
+                       cwd=self.kit, check=True)
+        website = self.root / "Website"
+        shutil.copytree(self.kit / "OpenWebsite", website)
+        declaration = website / "extension.json"
+        browser_package = json.loads(declaration.read_text())
+        browser_package["presets"][0]["url"] = "file:///tmp/submit"
+        declaration.write_text(json.dumps(browser_package))
+        self.assertNotEqual(subprocess.run(validator + [website], capture_output=True).returncode, 0)
         altered = self.root / "Altered"
         shutil.copytree(self.kit / "CaptureOne", altered)
         (altered / "export").write_text("unused")

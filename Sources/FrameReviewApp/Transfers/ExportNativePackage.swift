@@ -17,13 +17,14 @@ enum CatalogBehavior: String, Codable, Sendable {
 struct ExportNativePackage: Codable, Equatable, Identifiable, Sendable {
     struct Preset: Codable, Equatable, Sendable {
         let name: String
-        let files: ExternalEditorFiles
+        let files: ExternalEditorFiles?
         let location: String?
         let catalogName: String?
         let behavior: CatalogBehavior?
         let mixedValues: ExportMixedValues?
         let client: String?
         var mode: ApplicationFileAction?
+        var url: String?
     }
 
     let protocolVersion: Int
@@ -56,14 +57,21 @@ struct ExportNativePackage: Codable, Equatable, Identifiable, Sendable {
             }
             switch action {
             case .captureOneCatalog:
-                guard preset.mode == nil, preset.location == "currentFolder", let pattern = preset.catalogName,
-                      !pattern.isEmpty, preset.behavior != nil else {
+                guard preset.files != nil, preset.url == nil, preset.mode == nil, preset.location == "currentFolder",
+                      let pattern = preset.catalogName, !pattern.isEmpty, preset.behavior != nil else {
                     throw ExportProtocolError.invalidDescriptor("Supply a currentFolder catalog name and behavior.")
                 }
                 try ExportNaming.validateCatalog(pattern)
             case .openInApplication:
-                guard preset.location == nil, preset.catalogName == nil, preset.behavior == nil else {
-                    throw ExportProtocolError.invalidDescriptor("Application presets cannot configure a catalog.")
+                guard preset.files != nil, preset.url == nil, preset.location == nil,
+                      preset.catalogName == nil, preset.behavior == nil else {
+                    throw ExportProtocolError.invalidDescriptor("Application presets need a file selection and use an app you choose.")
+                }
+            case .openWebsite:
+                guard let url = preset.url, ExportProtocol.httpsURL(url) != nil, preset.files == nil,
+                      preset.location == nil, preset.catalogName == nil, preset.behavior == nil,
+                      preset.mixedValues == nil, preset.client == nil, preset.mode == nil else {
+                    throw ExportProtocolError.invalidDescriptor("Website presets need a name and an HTTPS upload URL.")
                 }
             }
         }
@@ -79,6 +87,8 @@ struct ExportNativePackage: Codable, Equatable, Identifiable, Sendable {
             guard let application else { throw HandoffAdmissionError(reason: "Choose an application.") }
             item = try ExportDestination.application(application)
             if preset.mode == .moveAndOpen { item.applicationMove = .init() }
+        case .openWebsite:
+            item = ExportDestination(name: preset.name, target: .website(preset.url ?? ""))
         }
         item.name = preset.name
         item.files = preset.files

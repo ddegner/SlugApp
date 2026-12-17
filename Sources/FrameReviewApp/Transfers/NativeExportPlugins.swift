@@ -1,10 +1,9 @@
 import AppKit
 import FrameReviewCore
 
-/// Native plugins receive original URLs with a live folder grant. Installed
-/// helpers receive private staged copies through the manifest protocol.
+/// Native file handoffs use a live folder grant. A website handoff uses only its saved URL.
 enum NativeExportPlugin: String, CaseIterable, Identifiable, Codable, Sendable {
-    case openInApplication, captureOneCatalog
+    case openInApplication, captureOneCatalog, openWebsite
 
     var id: Self { self }
 
@@ -12,11 +11,17 @@ enum NativeExportPlugin: String, CaseIterable, Identifiable, Codable, Sendable {
         switch self {
         case .openInApplication: "Open in Application"
         case .captureOneCatalog: "Capture One Catalog"
+        case .openWebsite: "Open Website"
         }
     }
 
     func preset(preferences: ExternalEditorPreferences?) -> ExportDestination {
-        let target: ExternalEditorTarget = self == .openInApplication ? .photoshop : .captureOne
+        let target: ExternalEditorTarget
+        switch self {
+        case .openInApplication: target = .photoshop
+        case .captureOneCatalog: target = .captureOne
+        case .openWebsite: return ExportDestination(name: "Website", target: .website(""))
+        }
         return ExportDestination(name: target.title, target: .editor(target),
                                  files: preferences?.files(for: target, customPath: nil) ?? .primaryOriginal)
     }
@@ -29,6 +34,7 @@ extension ExportDestination {
         switch target {
         case .editor(.captureOne): .captureOneCatalog
         case .editor, .application: .openInApplication
+        case .website: .openWebsite
         case .plugin: nil
         }
     }
@@ -77,12 +83,13 @@ extension Workspace {
 
     /// Freeze the preset while metadata saves complete. A closed picker or
     /// a different selection must never cause a delayed launch.
-    func sendToApplication(_ draft: ExportDraft, launch: ExportApplicationLauncher? = nil) async throws {
+    func sendToApplication(_ draft: ExportDraft, launch: ExportApplicationLauncher? = nil,
+                           openWebsite: (@MainActor (URL) -> Bool)? = nil) async throws {
         guard exports.draft === draft, canStartExport, exports.canPerformJobAction,
               let item = draft.destinations.selected, let plugin = item.nativePlugin else {
             throw HandoffAdmissionError(reason: "Finish the current operation first.")
         }
-        if needsDeliveryMetadataWait(for: draft.captures) {
+        if plugin != .openWebsite, needsDeliveryMetadataWait(for: draft.captures) {
             try await awaitMetadataForDelivery(draft.captures)
         }
         try Task.checkCancellation()
@@ -94,14 +101,21 @@ extension Workspace {
                 throw HandoffAdmissionError(reason: "Reload plugins and check this preset.")
             }
         }
-        let files = item.files ?? .primaryOriginal
-        for capture in draft.captures {
-            if let reason = deliveryHandoffBlock(for: capture) {
-                throw HandoffAdmissionError(reason: reason)
+        if plugin != .openWebsite {
+            for capture in draft.captures {
+                if let reason = deliveryHandoffBlock(for: capture) {
+                    throw HandoffAdmissionError(reason: reason)
+                }
             }
         }
         switch plugin {
+        case .openWebsite:
+            let url = try item.websiteURL()
+            guard openWebsite?(url) ?? NSWorkspace.shared.open(url) else {
+                throw HandoffAdmissionError(reason: "Couldn’t open \(item.name) in the default browser.")
+            }
         case .openInApplication:
+            let files = item.files ?? .primaryOriginal
             let url = try item.applicationURL()
             let originals = draft.captures.flatMap(files.files(for:))
             guard !originals.isEmpty else {
@@ -129,6 +143,7 @@ extension Workspace {
             if let launch { try await launch(paths, url, folder) }
             else { try await openExternalFiles(paths, url, folder, afterMove: item.movesOriginals) }
         case .captureOneCatalog:
+            let files = item.files ?? .primaryOriginal
             guard let tab = activeTab, tab.lease === draft.source, tab.canReviewPhotos,
                   tab.canWrite, !tab.isLoading, !transferReconnectIsKey, transferCommitTask == nil else {
                 throw HandoffAdmissionError(reason: "Reopen Export from the original writable folder.")

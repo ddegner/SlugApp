@@ -67,6 +67,7 @@ struct ExportDestination: Codable, Equatable, Identifiable {
     enum Target: Codable, Equatable {
         case editor(ExternalEditorTarget)
         case application(path: String, bookmark: Data)
+        case website(String)
         case plugin(Plugin)
     }
 
@@ -90,12 +91,25 @@ struct ExportDestination: Codable, Equatable, Identifiable {
         case .editor(.photoshop): "paintbrush"
         case .editor(.captureOne): "camera.aperture"
         case .application, .editor: "app"
+        case .website: "globe"
         case .plugin(let settings): settings.descriptor.effectiveDestinationKind == .folder ? "folder" : "arrow.up.circle"
         }
     }
 
     var plugin: Plugin? {
         if case .plugin(let settings) = target { settings } else { nil }
+    }
+
+    var websiteAddress: String? {
+        if case .website(let address) = target { address } else { nil }
+    }
+
+    func websiteURL() throws -> URL {
+        guard let address = websiteAddress?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let url = ExportProtocol.httpsURL(address) else {
+            throw HandoffAdmissionError(reason: "Enter a valid HTTPS upload URL.")
+        }
+        return url
     }
 
     @MainActor func previewTarget(in draft: ExportDraft) -> String? {
@@ -144,6 +158,18 @@ enum ExportDestinationSlot: Int {
 struct ExportDestinations: Codable, Equatable {
     var items: [ExportDestination] = []
     var selection: UUID?
+    private(set) var websitePresetsAdded: Bool? = true
+
+    private static let websitePackage = try? ExportNativePackage.bundled("OpenWebsite")
+
+    static var bundledWebsites: [ExportDestination] {
+        guard let package = websitePackage else { return [] }
+        return package.presets.compactMap { preset in
+            guard var item = try? package.destination(preset) else { return nil }
+            item.nativePackage = nil
+            return item
+        }
+    }
 
     var selected: ExportDestination? { items.first { $0.id == selection } }
 
@@ -166,7 +192,7 @@ struct ExportDestinations: Codable, Equatable {
     }
 
     static func initial(for saved: SavedWorkspace) -> Self {
-        var items = NativeExportPlugin.allCases.map {
+        var items = [NativeExportPlugin.openInApplication, .captureOneCatalog].map {
             $0.preset(preferences: saved.externalEditorPreferences)
         }
         // An existing Capture One preference seeds the two bundled recipes on first use only.
@@ -186,6 +212,7 @@ struct ExportDestinations: Codable, Equatable {
                                             target: .application(path: path, bookmark: bookmark),
                                             files: saved.externalEditorPreferences?.files(for: .other, customPath: path) ?? .primaryOriginal))
         }
+        items += bundledWebsites
         let preferred = saved.externalEditorPreferences?.target ?? .photoshop
         let choice = items.first { item in
             if case .application = item.target { return preferred == .other }
@@ -203,8 +230,16 @@ struct ExportDestinations: Codable, Equatable {
                 presets.items[index].files = saved.externalEditorPreferences?.files(for: target, customPath: nil) ?? .primaryOriginal
             case .application(let path, _):
                 presets.items[index].files = saved.externalEditorPreferences?.files(for: .other, customPath: path) ?? .primaryOriginal
-            case .plugin: break
+            case .plugin, .website: break
             }
+        }
+        // Append once to legacy lists, retaining their order and current selection.
+        if presets.websitePresetsAdded != true {
+            for var item in bundledWebsites {
+                item.name = presets.proposedName(item.name)
+                presets.items.append(item)
+            }
+            presets.websitePresetsAdded = true
         }
         return presets
     }
@@ -229,6 +264,9 @@ struct ExportDestinations: Codable, Equatable {
     mutating func put(_ destination: ExportDestination) throws {
         var item = destination
         item.name = item.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if case .website = item.target {
+            item.target = .website(try item.websiteURL().absoluteString)
+        }
         if item.nativePlugin == .captureOneCatalog, let preferred = item.catalogName {
             let name = preferred.trimmingCharacters(in: .whitespacesAndNewlines)
             if !name.isEmpty, item.catalogBehavior != nil { try ExportNaming.validateCatalog(name) }
