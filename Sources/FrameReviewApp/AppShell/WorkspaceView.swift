@@ -804,7 +804,7 @@ struct SettingsView: View {
                     }
                 }
             }
-            Tab("Creator Defaults", systemImage: "person.text.rectangle", value: .creatorDefaults) {
+            Tab("Creator Details", systemImage: "person.text.rectangle", value: .creatorDefaults) {
                 CreatorDefaultsSettings(workspace: workspace)
             }
             Tab("Keyboard Shortcuts", systemImage: "keyboard", value: .shortcuts) {

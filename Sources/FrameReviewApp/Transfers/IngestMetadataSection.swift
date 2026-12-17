@@ -15,6 +15,7 @@ struct IngestMetadataSection: View {
     @Environment(\.undoManager) private var undoManager
     @MetadataTemplateLayoutPreference private var defaultLayout
     @State private var editingFields = false
+    @State private var showsCreatorDetails = false
     @State private var deletingTemplate = false
     @State private var deletionID: UUID?
     @State private var namingTemplate = false
@@ -27,7 +28,9 @@ struct IngestMetadataSection: View {
         let options = draft.ingestOptions
         let rules = workspace.ingestMetadataRules(for: draft)
         let assignment = rules.assignmentRows(in: options.metadataLayout)
-        let creator = rules.creatorRows(in: workspace.ingestCreatorDefaultsOrder)
+        let creator = workspace.ingestCreatorDefaultsOrder.filter { !assignment.contains($0) }
+        let details = Binding(get: { draft.creatorDetails ?? workspace.ingestCreatorDefaults },
+                              set: { workspace.setCreatorDetails($0, for: draft) })
         let availability = draft.ingestGPSAvailability
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
@@ -37,7 +40,7 @@ struct IngestMetadataSection: View {
                 editFieldsButton
             }
             .ingestStartTarget(.metadata, highlighted: highlightedField)
-            if let invalid = options.metadata.validationError {
+            if let invalid = options.metadata.validationError ?? draft.creatorDetails?.validationError {
                 Text(invalid.localizedDescription).font(.caption).foregroundStyle(.red)
             }
             if let templateError {
@@ -59,9 +62,11 @@ struct IngestMetadataSection: View {
             ) { field in
                 assignmentField(field, rules: rules, availability: availability)
             }
-            CreatorDefaultsSection(workspace: workspace, fields: creator, sample: draft.ingestSample) { field in
+            CreatorDetailsSection(template: details, fields: creator, tabIndexOffset: assignment.count,
+                                  expanded: $showsCreatorDetails, sample: draft.ingestSample) { field in
                 workspace.addIngestAssignmentField(field, in: draft)
             }
+            .id(draft.ingestTemplateRevision)
         }
         .sheet(isPresented: $deletingTemplate) { deleteTemplateSheet }
         .alert("Save as Template", isPresented: $namingTemplate) {

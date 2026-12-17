@@ -434,6 +434,7 @@ private struct ReviewScene: ViewModifier {
     let toolbarLayout: ReviewToolbarLayout
     let applicationDelegate: ReviewApplicationDelegate
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
     @Environment(\.dismissWindow) private var dismissWindow
 
     func body(content: Content) -> some View {
@@ -563,6 +564,7 @@ private struct ReviewScene: ViewModifier {
         workspace.presentPrintLayout = { [openWindow] in openWindow(id: PrintLayoutModel.windowID) }
         workspace.presentJobLogWindow = { [openWindow] in openWindow(id: JobLogView.windowID) }
         workspace.presentShortcutHelp = { [openWindow] in openWindow(id: "shortcut-help") }
+        workspace.presentSettings = { [openSettings] in openSettings() }
         workspace.dismissPreviewWindow = { [dismissWindow] in dismissWindow(id: ReviewWindow.preview.rawValue) }
         workspace.claimPendingNotice(in: role)
         workspace.startReviewMonitoring()

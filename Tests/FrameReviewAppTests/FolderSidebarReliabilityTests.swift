@@ -79,6 +79,40 @@ struct FolderSidebarReliabilityTests {
         try await wait { workspace.folderObservationBudget.activeCount == 0 }
     }
 
+    @Test func starterFoldersOfferDisclosureBeforeAccessAndExpandInPlaceAfterAGrant() async throws {
+        _ = NSApplication.shared
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let desktop = try fixture.folder("Desktop")
+        let documents = try fixture.folder("Documents")
+        _ = try fixture.folder("Desktop/Delivery")
+        _ = try fixture.folder("Documents/Work")
+        let starters = [desktop, documents].map { FolderReference(path: $0.path, bookmark: nil) }
+        let access = FolderAccess(defaults: fixture.defaults, initialFavorites: starters)
+        let workspace = testWorkspace(supportDirectory: fixture.root.appending(path: "Support"),
+                                      defaults: fixture.defaults, folderAccess: access)
+        let current = try fixture.folder("Current")
+        workspace.addTab(FolderLease(current))
+        await workspace.activeTab?.scanTask?.value
+        defer { for tab in workspace.tabs { workspace.close(tab) } }
+        let (host, window) = sidebar(workspace, defaults: fixture.defaults)
+        defer { window.close() }
+        let outline = try await findOutline(in: host)
+        try await wait(host) { outline.numberOfRows == 7 && expandable(outline, at: 5) && expandable(outline, at: 6) }
+        #expect(workspace.folderPicker == nil)
+        #expect(workspace.readingFolderListings.values.allSatisfy { $0 != desktop.path && $0 != documents.path })
+        let recents = workspace.recents
+        access.remember(FolderLease(desktop), asRecent: false)
+        try #require(workspace.favorites.first?.bookmark != nil)
+        workspace.sidebarRoots.setExpanded(true, path: desktop.path, in: "favorite:" + desktop.path)
+        try await wait(host) { outline.numberOfRows == 8 && expandable(outline, at: 7) }
+        outline.collapseItem(outline.item(atRow: 5))
+        try await wait(host) { outline.numberOfRows == 7 && expandable(outline, at: 5) }
+        #expect(workspace.tabs.count == 1)
+        #expect(workspace.recents == recents)
+        #expect(FolderAccess(defaults: fixture.defaults).favorites == workspace.favorites)
+    }
+
     @Test func pathOnlyFavoriteRecoversAfterVolumeReappearsWithoutHidingTheSidebar() async throws {
         _ = NSApplication.shared
         let fixture = try Fixture()

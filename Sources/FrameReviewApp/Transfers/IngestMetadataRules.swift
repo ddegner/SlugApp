@@ -49,13 +49,14 @@ struct IngestMetadataRules {
 extension Workspace {
     func addIngestAssignmentField(_ field: MetadataTemplateField, in draft: IngestDraft) {
         var state = draft.ingestTemplateState
+        let details = draft.creatorDetails ?? ingestCreatorDefaults
         state.layout.setSection(.assignment, for: field)
         state.metadata.keepIncomingInIngest(false, for: field)
         if let location = field.gpsField {
-            state.locations[location] = ingestCreatorDefaults.isApplied(field)
-                ? ingestCreatorDefaults.locationState(for: location) : .followDefault
-        } else if ingestCreatorDefaults.isApplied(field) {
-            state.metadata.copyIngestField(field, from: ingestCreatorDefaults)
+            state.locations[location] = details.isApplied(field)
+                ? details.locationState(for: location) : .followDefault
+        } else if details.isApplied(field) {
+            state.metadata.copyIngestField(field, from: details)
         }
         _ = setIngestTemplateState(state, in: draft)
     }
@@ -65,7 +66,7 @@ extension Workspace {
         state.layout.setSection(nil, for: field)
         state.metadata.removeIngestField(field)
         if let location = field.gpsField {
-            state.locations[location] = ingestCreatorDefaults.isApplied(field) ? .followDefault : .unchanged()
+            state.locations[location] = (draft.creatorDetails ?? ingestCreatorDefaults).isApplied(field) ? .followDefault : .unchanged()
         }
         _ = setIngestTemplateState(state, in: draft)
     }

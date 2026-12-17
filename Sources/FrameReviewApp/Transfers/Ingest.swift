@@ -688,11 +688,11 @@ extension Workspace {
         }
         if ingestHistoryNeedsReview(draft) { return nil }
         guard let firstCapture = draft.incomingIngestSources.lazy.compactMap({ $0.captures.first }).first else { return nil }
-        return ingestOptionsFeedback(options, metadataVariables: ingestMetadataVariables(for: draft), firstCapture: firstCapture)
+        return ingestOptionsFeedback(options, creatorDetails: draft.creatorDetails, metadataVariables: ingestMetadataVariables(for: draft), firstCapture: firstCapture)
     }
 
     private func ingestOptionsFeedback(
-        _ options: IngestOptions, metadataVariables: Set<String>, firstCapture: PhotoCapture
+        _ options: IngestOptions, creatorDetails: CaptionTemplate?, metadataVariables: Set<String>, firstCapture: PhotoCapture
     ) -> IngestStartFeedback? {
         if options.needsSlug(for: metadataVariables), options.slug.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return .init(field: .slug, message: "Enter a slug.")
@@ -708,7 +708,7 @@ extension Workspace {
                                        captureDay: captureDay)
         }
         catch { return .init(field: .fileNames, message: error.localizedDescription) }
-        if let error = options.metadata.validationError {
+        if let error = options.metadata.validationError ?? creatorDetails?.validationError {
             return .init(field: .metadata, message: error.localizedDescription)
         }
         return nil
@@ -753,7 +753,7 @@ extension Workspace {
                 guard draft.isCurrentPreview(request), self.dialog === draft else { return }
                 _ = try Self.skippedIngestReceipts(draft.ingestSources, route: historyRoute)
                 if let first = draft.incomingIngestSources.lazy.compactMap({ $0.captures.first }).first {
-                    if let feedback = self.ingestOptionsFeedback(options, metadataVariables: metadataVariables, firstCapture: first) {
+                    if let feedback = self.ingestOptionsFeedback(options, creatorDetails: draft.creatorDetails, metadataVariables: metadataVariables, firstCapture: first) {
                         if startWhenReady { draft.ingestStartFeedback = feedback }
                         else { draft.error = feedback.message }
                         return
@@ -876,7 +876,12 @@ extension Workspace {
     var ingestCreatorDefaults: CaptionTemplate { saved.creatorDefaults ?? CaptionTemplate() }
 
     func ingestMetadataRules(for draft: IngestDraft) -> IngestMetadataRules {
-        draft.metadataRules(defaults: ingestCreatorDefaults)
+        draft.metadataRules(defaults: draft.creatorDetails ?? ingestCreatorDefaults)
+    }
+
+    func setCreatorDetails(_ details: CaptionTemplate, for draft: IngestDraft) {
+        guard canEditTransferDraft(draft) else { return }
+        editIngestDraft(draft) { draft.creatorDetails = details == ingestCreatorDefaults ? nil : details }
     }
 
     func ingestMetadataVariables(for draft: IngestDraft) -> Set<String> {
@@ -950,6 +955,7 @@ extension Workspace {
             options.metadataLayout = state.layout
             draft.ingestOptions = options
             draft.ingestLocationOverrides = state.locations
+            draft.creatorDetails = state.creatorDetails
             draft.ingestTemplateRevision += 1
         }
         return true

@@ -63,6 +63,7 @@ final class Workspace {
     @ObservationIgnored let reviewShortcutSurfaces = ReviewShortcutSurfaces()
     @ObservationIgnored let windowRouter = WindowRouter()
     @ObservationIgnored var presentShortcutHelp: (() -> Void)?
+    @ObservationIgnored var presentSettings: (() -> Void)?
     var commandPalette: CommandPaletteRequest?
     let exports: ExportWorkflow
     @ObservationIgnored let operations: FileOperations?

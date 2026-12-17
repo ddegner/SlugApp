@@ -159,6 +159,9 @@ extension CommandSearch {
         case .saveMetadata: return entry(.captioning, "square.and.arrow.down", "save caption", "save iptc")
         case .saveAndNext: return entry(.captioning, "arrow.right", "save and next", "save next caption")
         case .saveAndPrevious: return entry(.captioning, "arrow.left", "save and previous", "save previous caption")
+        case .setCreatorDetails:
+            return entry(.captioning, "person.text.rectangle", "creator defaults", "photographer details",
+                         "photographer metadata", "set credit", "caption writer", "byline", "copyright")
         case .batchTemplate:
             return entry(.captioning, "text.badge.plus", "batch caption", "caption a batch", "apply metadata template",
                          "batch metadata", "bulk caption", "caption multiple photos",

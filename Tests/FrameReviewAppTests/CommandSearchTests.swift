@@ -91,6 +91,28 @@ struct CommandSearchTests {
         #expect(suggestions(.survey) == [.singlePhoto, .focusCaption, .exportPhotos, .showContactSheet])
     }
 
+    @Test @MainActor func creatorSetupLeadsOnlyAtLaunchUntilDetailsAreSaved() throws {
+        let workspace = testWorkspace()
+        var presented = false
+        workspace.presentSettings = { presented = true }
+        func startup() -> [ShortcutCommand] { workspace.commandSuggestions(in: .grid, atLaunch: true) }
+        #expect(startup().prefix(3) == [.setCreatorDetails, .openFolder, .ingest])
+        #expect(!workspace.commandSuggestions(in: .grid).contains(.setCreatorDetails))
+        let action = workspace.reviewCommandAction(.setCreatorDetails, surfaceMode: .grid)
+        try #require(action.isEnabled)
+        action.perform()
+        #expect(presented)
+        #expect(workspace.settingsPane == .creatorDefaults)
+        #expect(startup().first == .setCreatorDetails)
+
+        workspace.saveIngestCreatorDefaults(CaptionTemplate(credit: "J. Smith"), fields: [.common(.credit)])
+        #expect(startup().prefix(2) == [.openFolder, .ingest])
+        #expect(!startup().contains(.setCreatorDetails))
+        #expect(search("creator details").first?.command == .setCreatorDetails)
+        workspace.saveIngestCreatorDefaults(CaptionTemplate(), fields: [.common(.credit)])
+        #expect(startup().first == .setCreatorDetails)
+    }
+
     @Test func launchSuggestionsLeadWithFolderAndIngestAboveReviewActions() {
         let context = CommandSuggestionContext(mode: .grid, hasMultipleSelected: true)
         #expect(context.suggestions(atLaunch: true) { _ in true } == [.openFolder, .ingest, .batchTemplate, .exportPhotos])

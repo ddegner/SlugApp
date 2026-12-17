@@ -16,6 +16,12 @@ final class BatchTemplateWindowUITests: XCTestCase {
         try await fixture.wait { picker.value as? String == "Blank Template" }
     }
 
+    private func expandCreatorDetails(in window: XCUIElement) {
+        // The accessibility frame includes the heading. Click the native disclosure arrow.
+        window.disclosureTriangles["Creator Details"].coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
+            .withOffset(CGVector(dx: 26, dy: 0)).click()
+    }
+
     func testFreelanceClientIsReadyInBatchTemplateAndIngest() async throws {
         let fixture = try ReviewUIFixture()
         defer { fixture.stop() }
@@ -43,7 +49,8 @@ final class BatchTemplateWindowUITests: XCTestCase {
             for field in ["Credit", "Caption Writer", "Sublocation"] {
                 XCTAssertFalse(window.checkBoxes["Apply \(field)"].exists, field)
             }
-            XCTAssertTrue(window.buttons["Edit Creator Defaults…"].isHittable)
+            XCTAssertTrue(window.disclosureTriangles["Creator Details"].isHittable)
+            XCTAssertFalse(window.buttons["Edit Creator Details…"].exists)
         }
 
         openTemplate(in: app)
@@ -57,34 +64,44 @@ final class BatchTemplateWindowUITests: XCTestCase {
         let onMount = ingest.checkBoxes["Open Ingest on card insertion"]
         XCTAssertEqual(String(describing: onMount.value ?? ""), "0")
         capture(ingest, "Freelance Client in Ingest")
-        ingest.buttons["Edit Creator Defaults…"].click()
-        let defaults = ingest.sheets.firstMatch
-        try await fixture.wait { defaults.textFields["Credit"].isHittable && defaults.textFields["Caption Writer"].isHittable }
-        capture(ingest, "Creator Defaults")
-        defaults.buttons["Cancel"].click()
+        expandCreatorDetails(in: ingest)
+        let credit = ingest.textFields["Credit"]
+        try await fixture.wait { credit.exists && ingest.textFields["Caption Writer"].exists }
+        XCTAssertFalse(ingest.sheets.firstMatch.exists)
+        XCTAssertFalse(ingest.buttons["Save Details"].exists)
+        credit.click()
+        credit.typeText("One job")
+        capture(ingest, "Creator Details in Ingest")
+        ingest.buttons["Cancel"].click()
+        try await fixture.wait { !ingest.exists }
+        app.typeKey("g", modifierFlags: .command)
+        try await fixture.wait { ingest.disclosureTriangles["Creator Details"].isHittable }
+        expandCreatorDetails(in: ingest)
+        try await fixture.wait { credit.exists }
+        XCTAssertEqual(credit.value as? String, "")
     }
 
-    func testFreelanceClientUsesCreatorDefaultsEditedFromBatch() async throws {
+    func testFreelanceClientUsesCreatorDetailsForOneBatchOnly() async throws {
         let fixture = try ReviewUIFixture()
         defer { fixture.stop() }
         try await fixture.start(openPreview: false)
         openTemplate(in: fixture.app)
         let batch = fixture.app.windows["batch-template"]
-        let edit = batch.buttons["Edit Creator Defaults…"]
-        try await fixture.wait { edit.isHittable }
-        edit.click()
-        let defaults = batch.sheets.firstMatch
-        let credit = defaults.textFields["Credit"]
-        let writer = defaults.textFields["Caption Writer"]
-        try await fixture.wait { credit.isHittable && writer.isHittable }
+        let disclosure = batch.disclosureTriangles["Creator Details"]
+        try await fixture.wait { disclosure.isHittable }
+        expandCreatorDetails(in: batch)
+        let credit = batch.textFields["Credit"]
+        let writer = batch.textFields["Caption Writer"]
+        try await fixture.wait {
+            credit.isHittable && writer.isHittable && writer.frame.maxY < batch.buttons["Apply to 1 Frame"].frame.minY - 40
+        }
+        XCTAssertFalse(batch.sheets.firstMatch.exists)
+        XCTAssertFalse(batch.buttons["Save Details"].exists)
         credit.click()
         credit.typeText("J. Smith")
         writer.click()
         writer.typeText("JS")
-        defaults.buttons["Save Defaults"].click()
-        try await fixture.wait { !defaults.exists && batch.disclosureTriangles["Creator Defaults"].exists }
-        XCTAssertFalse(batch.textFields["Credit"].exists)
-        XCTAssertFalse(batch.textFields["Caption Writer"].exists)
+        capture(batch, "Creator Details in Batch Template")
         let apply = batch.buttons["Apply to 1 Frame"]
         apply.click()
         let sidecar = fixture.root.appending(path: "Frame_000001.xmp")
@@ -92,6 +109,11 @@ final class BatchTemplateWindowUITests: XCTestCase {
         let xml = try String(contentsOf: sidecar, encoding: .utf8)
         XCTAssertTrue(xml.contains("( J. Smith )"))
         XCTAssertTrue(xml.contains("JS"))
+        try await fixture.wait { disclosure.isHittable && !credit.exists }
+        expandCreatorDetails(in: batch)
+        try await fixture.wait { credit.exists && writer.exists }
+        XCTAssertEqual(credit.value as? String, "")
+        XCTAssertEqual(writer.value as? String, "")
         XCTAssertEqual(batch.menuButtons["Template"].value as? String, "Freelance Client")
     }
 

@@ -168,6 +168,7 @@ struct ReviewCommands: Commands {
             item(.importPairedJPEG)
             Divider()
             item(.batchTemplate)
+            item(.setCreatorDetails)
             Menu("Embed Saved Metadata") {
                 ForEach(ShortcutCommand.embedCommands, id: \.self) { item($0) }
             }

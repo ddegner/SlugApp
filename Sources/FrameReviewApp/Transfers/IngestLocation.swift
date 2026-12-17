@@ -11,12 +11,13 @@ struct IngestTemplateState: Equatable {
     var metadata: CaptionTemplate
     var layout: MetadataTemplateLayout
     var locations: TemplateLocations
+    var creatorDetails: CaptionTemplate? = nil
 }
 
 extension IngestDraft {
     var ingestTemplateState: IngestTemplateState {
         .init(choice: ingestOptions.template, metadata: ingestOptions.metadata,
-              layout: ingestOptions.metadataLayout, locations: ingestLocationOverrides)
+              layout: ingestOptions.metadataLayout, locations: ingestLocationOverrides, creatorDetails: creatorDetails)
     }
 }
 

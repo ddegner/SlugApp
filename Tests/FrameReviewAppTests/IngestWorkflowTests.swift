@@ -626,8 +626,58 @@ struct IngestWorkflowTests {
         #expect(custom.creatorFields.isEmpty)
         #expect(custom.templateToApply.credit == "Assignment")
         #expect(custom.templateToApply.iptc[.captionWriter] == nil)
-        let blank = BatchTemplateFields(layout: layout, template: CaptionTemplate(), creatorDefaults: defaults, lookupAllowed: true)
+        let empty = CaptionTemplateEditSession(saved: CaptionTemplate())
+        let blank = BatchTemplateFields(layout: layout, template: empty.draft,
+                                        creatorDefaults: empty.effectiveCreatorDetails(defaults), lookupAllowed: true)
         #expect(blank.checked.isEmpty)
+    }
+
+    @Test func creatorDetailsAreLocalToOneOperationAndTemplateValuesWin() throws {
+        let workspace = testWorkspace()
+        let saved = CaptionTemplate(creator: "Photographer", credit: "Studio", copyright: "Studio copyright",
+                                    iptc: [.captionWriter: .set(.text("Editor"))])
+        workspace.saveIngestCreatorDefaults(saved, fields: IngestMetadataPresets.defaultsFields)
+        var local = saved
+        local.editTemplateText("One job", for: .credit)
+        local.setApplied(false, for: .iptc(.captionWriter))
+
+        let starter = IngestMetadataPresets.freelance
+        let layout = try #require(starter.ingestLayout)
+        var batch = CaptionTemplateEditSession(saved: starter.template, layout: layout)
+        batch.creatorDetails = local
+        #expect(!batch.hasChanges)
+        let fields = BatchTemplateFields(layout: layout, template: batch.draft,
+                                         creatorDefaults: batch.effectiveCreatorDetails(saved), lookupAllowed: true)
+        #expect(fields.templateToApply.credit == "One job")
+        #expect(fields.templateToApply.creator == "Photographer")
+        #expect(fields.templateToApply.copyright == "Studio copyright")
+        #expect(!fields.templateToApply.isApplied(.iptc(.captionWriter)))
+        batch.draft.editTemplateText("Template", for: .credit)
+        let explicit = BatchTemplateFields(layout: layout, template: batch.draft,
+                                           creatorDefaults: batch.effectiveCreatorDetails(saved), lookupAllowed: true)
+        #expect(explicit.templateToApply.credit == "Template")
+        #expect(batch.saved == starter.template)
+
+        workspace.beginIngest()
+        let draft = try #require(workspace.ingestDraft)
+        let options = draft.ingestOptions
+        workspace.setCreatorDetails(local, for: draft)
+        #expect(draft.ingestOptions == options)
+        #expect(workspace.ingestMetadataRules(for: draft).patch?.credit == .set("One job"))
+        #expect(workspace.ingestMetadataRules(for: draft).patch?.iptc[.captionWriter] == nil)
+        var state = draft.ingestTemplateState
+        state.metadata.editTemplateText("Template", for: .credit)
+        try #require(workspace.setIngestTemplateState(state, in: draft))
+        #expect(workspace.ingestMetadataRules(for: draft).patch?.credit == .set("Template"))
+        #expect(workspace.ingestCreatorDefaults == saved)
+        workspace.cancelTransferDraft(draft)
+        workspace.beginIngest()
+        let next = try #require(workspace.ingestDraft)
+        defer { workspace.cancelTransferDraft(next) }
+        #expect(next.creatorDetails == nil)
+        #expect(workspace.ingestMetadataRules(for: next).patch?.credit == .set("Studio"))
+        #expect(workspace.ingestMetadataRules(for: next).patch?.iptc[.captionWriter] == .set(.text("Editor")))
+        #expect(workspace.ingestCreatorDefaults == saved)
     }
 
     @Test func ingestMetadataOverridesApplyOverSavedCreatorDefaults() throws {

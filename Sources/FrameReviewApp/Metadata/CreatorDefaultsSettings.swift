@@ -35,7 +35,7 @@ enum IngestMetadataPresets {
             .common(.headline), .common(.caption), .common(.keywords), .iptc(.city),
             .iptc(.stateOrProvince), .iptc(.country), .iptc(.source), .iptc(.dateCreated)
         ]
-        var preset = Self.preset(freelanceID, "Freelance Client", fields, inheritsCreatorAttribution: true)
+        var preset = Self.preset(freelanceID, "Freelance Client", fields)
         preset.template.editTemplateText(
             "{city:UC}, {state:UC} - {iptcmonthname:UC} {day0}: ShortDescription on {iptcmonthname} {day0}, {iptcyear4} in {city}, {state}. LongDescriptionForAllPhotos. ( {credit} )",
             for: .caption
@@ -53,78 +53,55 @@ enum IngestMetadataPresets {
     }()
 
     private static func preset(
-        _ id: UUID, _ name: String, _ assignment: [MetadataTemplateField], inheritsCreatorAttribution: Bool = false
+        _ id: UUID, _ name: String, _ assignment: [MetadataTemplateField]
     ) -> CaptionTemplatePreset {
         var template = CaptionTemplate()
-        var additional = Array(defaultsFields.prefix(7))
-        if inheritsCreatorAttribution {
-            template.inheritsCreatorAttribution = true
-            additional.removeAll(where: attributionFields.contains)
-        }
         if assignment.contains(.iptc(.dateCreated)) {
             template.setIPTCAction(.captureTime, for: .dateCreated)
         }
         return CaptionTemplatePreset(
             id: id, name: name, template: template,
-            ingestLayout: .init(assignment: assignment, savedDefaults: additional)
+            ingestLayout: .init(assignment: assignment, savedDefaults: [])
         )
     }
 }
 
-struct CreatorDefaultsSection: View {
-    let workspace: Workspace
+/// This binding belongs to the current operation. Only Settings writes the shared values.
+struct CreatorDetailsSection: View {
+    @Binding var template: CaptionTemplate
     let fields: [MetadataTemplateField]
+    let tabIndexOffset: Int
+    @Binding var expanded: Bool
     var sample: IngestSample?
     var setForAssignment: ((MetadataTemplateField) -> Void)?
-    @State private var editingDefaults = false
 
     var body: some View {
-        Group {
-            if fields.isEmpty {
-                Button("Edit Creator Defaults…") { editingDefaults = true }
-                    .buttonStyle(.borderless)
-            } else {
-                DisclosureGroup {
-                    MetadataFieldsGrid(fields) { field in
-                        MetadataAssignmentField(field: field, template: workspace.ingestCreatorDefaults,
-                                                sample: sample?.value(for: field)) {
-                            MetadataTemplateFieldRow(template: .constant(workspace.ingestCreatorDefaults), field: field,
-                                                     checkboxTint: .init(nsColor: .systemGray), showsKeywordAppend: false,
-                                                     showsCaptureTimeHelp: false)
-                                .disabled(true)
-                        }
-                        .contextMenu {
-                            if let setForAssignment {
-                                Button("Set for Assignment") { setForAssignment(field) }
-                            }
-                        }
+        if !fields.isEmpty {
+            DisclosureGroup(isExpanded: $expanded) {
+                MetadataFieldsGrid(fields) { field in
+                    MetadataAssignmentField(field: field, template: template, sample: sample?.value(for: field)) {
+                        MetadataTemplateFieldRow(template: $template, field: field,
+                                                 checkboxTint: .init(nsColor: .systemGray), showsKeywordAppend: false,
+                                                 showsCaptureTimeHelp: false)
                     }
-                } label: {
-                    HStack(spacing: 8) {
-                        ReviewSubsectionHeading("Creator Defaults")
-                        Spacer()
-                        Button("Edit Creator Defaults…", systemImage: "pencil") { editingDefaults = true }
-                            .labelStyle(.iconOnly)
-                            .buttonStyle(.borderless)
-                            .help("Edit Creator Defaults…")
+                    .environment(\.ingestMetadataTabIndex, fields.firstIndex(of: field).map { $0 + tabIndexOffset })
+                    .contextMenu {
+                        if let setForAssignment {
+                            Button("Set for Assignment") { setForAssignment(field) }
+                        }
                     }
                 }
-                .disclosureGroupStyle(InspectorDisclosureStyle(labelInset: 8))
+            } label: {
+                ReviewSubsectionHeading("Creator Details")
             }
-        }
-        .sheet(isPresented: $editingDefaults) {
-            CreatorDefaultsSettings(workspace: workspace, presentedAsSheet: true)
-                .frame(width: 660, height: 515)
-                .modifier(ReviewWindowSurface())
+            .disclosureGroupStyle(InspectorDisclosureStyle(labelInset: 8))
+            .help("Changes apply only to this operation. Set shared values in Settings → Creator Details.")
         }
     }
 }
 
 struct CreatorDefaultsSettings: View {
     @Bindable var workspace: Workspace
-    var presentedAsSheet = false
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.dismiss) private var dismiss
     @State private var template = CaptionTemplate()
     @State private var fields: [MetadataTemplateField] = []
     @State private var editingFields = false
@@ -132,13 +109,13 @@ struct CreatorDefaultsSettings: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("Creator Defaults").font(.headline)
+                Text("Creator Details").font(.headline)
                 Spacer()
                 MetadataFieldEditButton(isEditing: $editingFields, title: "Edit Fields")
             }
             .padding([.horizontal, .top], 16)
-            Form {
-                Section {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
                     MetadataEditableFieldsGrid(
                         fields: fields,
                         isEditing: editingFields,
@@ -152,17 +129,17 @@ struct CreatorDefaultsSettings: View {
                         MetadataTemplateFieldRow(template: $template, field: field)
                     }
                 }
+                .padding(12)
+                .background(.quaternary.opacity(0.45), in: .rect(cornerRadius: 12))
+                .padding(16)
             }
-            .formStyle(.grouped)
-            .scrollContentBackground(colorScheme == .dark ? .hidden : .automatic)
             Divider()
             HStack {
                 if let error = template.validationError {
                     Text(error.localizedDescription).foregroundStyle(.red)
                 }
                 Spacer()
-                if presentedAsSheet { Button("Cancel", role: .cancel) { dismiss() } }
-                Button("Save Defaults", action: save)
+                Button("Save Details", action: save)
                     .buttonStyle(.borderedProminent)
                     .disabled(template.validationError != nil || (template == workspace.ingestCreatorDefaults
                         && fields == workspace.ingestCreatorDefaultsOrder))
@@ -177,7 +154,6 @@ struct CreatorDefaultsSettings: View {
 
     private func save() {
         workspace.saveIngestCreatorDefaults(template, fields: fields)
-        if presentedAsSheet { dismiss() }
     }
 }
 

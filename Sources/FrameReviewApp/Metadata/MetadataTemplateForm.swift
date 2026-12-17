@@ -40,13 +40,32 @@ struct MetadataTemplateForm: View {
     @Binding var layout: MetadataTemplateLayout
     let fields: BatchTemplateFields
     let isEditing: Bool
+    @Binding var creatorDetails: CaptionTemplate
+    let creatorOrder: [MetadataTemplateField]
+    @Binding var showsCreatorDetails: Bool
     @State private var additionalExpanded = false
     @State private var ruleRevision = 0
 
     var body: some View {
+        ScrollViewReader { proxy in
+            form
+                .task(id: showsCreatorDetails) {
+                    guard showsCreatorDetails else { return }
+                    // Native disclosure animates the grid into the document before its
+                    // final scroll range becomes available. Collapsing cancels this task.
+                    do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+                    proxy.scrollTo("creatorDetails", anchor: .top)
+                }
+        }
+    }
+
+    private var form: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 8) {
                 grid(.assignment)
+                CreatorDetailsSection(template: $creatorDetails, fields: creatorRows,
+                                      tabIndexOffset: fields.layout.assignment.count, expanded: $showsCreatorDetails)
+                    .id("creatorDetails")
                 if isEditing || !fields.layout.savedDefaults.isEmpty {
                     DisclosureGroup(isExpanded: $additionalExpanded) {
                         grid(.savedDefaults)
@@ -71,12 +90,16 @@ struct MetadataTemplateForm: View {
         .frame(minHeight: 150, maxHeight: .infinity)
     }
 
+    private var creatorRows: [MetadataTemplateField] {
+        creatorOrder.filter { fields.layout.section(for: $0) == nil && template.ingestPreservedFields?.contains($0) != true }
+    }
+
     private func grid(_ section: MetadataTemplateSection) -> some View {
         MetadataEditableFieldsGrid(
             fields: fields.layout.fields(in: section),
             isEditing: isEditing,
             setsTabIndex: true,
-            tabIndexOffset: section == .assignment ? 0 : fields.layout.assignment.count,
+            tabIndexOffset: section == .assignment ? 0 : fields.layout.assignment.count + creatorRows.count,
             gridID: ruleRevision,
             fixedFields: fields.derived,
             remove: { field in

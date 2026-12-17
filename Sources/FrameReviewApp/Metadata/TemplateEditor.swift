@@ -55,6 +55,7 @@ struct TemplateEditor: View {
     let workspace: Workspace
     @Environment(\.dismiss) private var dismiss
     @State private var editingFields = false
+    @State private var showsCreatorDetails = false
     @State private var tabNavigation = IngestTabNavigation()
     @State private var applyingTo: BatchTemplateSelection?
     @State private var locationWarning: String?
@@ -107,7 +108,11 @@ struct TemplateEditor: View {
                     resetFeedback()
                 }
             }
-            .onDisappear { editingFields = false }
+            .onDisappear {
+                editingFields = false
+                editing.creatorDetails = nil
+                templateFieldsID = UUID()
+            }
     }
 
     private var editorSurface: some View {
@@ -129,6 +134,10 @@ struct TemplateEditor: View {
             }
             .onChange(of: result?.isSuccessful) { _, successful in
                 guard let successful, let result else { return }
+                if successful, editing.creatorDetails != nil {
+                    editing.creatorDetails = nil
+                    templateFieldsID = UUID()
+                }
                 if successful, applyingTo?.scope == BatchTemplateSelection(tab: workspace.activeTab, mode: workspace.activeReviewMode)?.scope {
                     locationWarning = result.review.locationWarning
                 }
@@ -175,8 +184,10 @@ struct TemplateEditor: View {
         let selected = selection?.scope.count ?? 0
         let tab = workspace.activeTab
         let ready = tab?.canWrite == true && tab?.isLoading == false && !workspace.hasReviewModal && !workspace.isQuitting
+        let creatorDetails = Binding(get: { editing.effectiveCreatorDetails(workspace.ingestCreatorDefaults) },
+                                     set: { editing.creatorDetails = $0 })
         let fields = BatchTemplateFields(layout: fieldLayout.wrappedValue, template: editing.draft,
-                                         creatorDefaults: workspace.ingestCreatorDefaults,
+                                         creatorDefaults: creatorDetails.wrappedValue,
                                          lookupAllowed: workspace.preferences.automaticLocationLookupEnabled)
         let preparation = fields.preparation
         let usesSlug = preparation.requiredVariables.contains("slug")
@@ -218,13 +229,12 @@ struct TemplateEditor: View {
                 }
                 .disabled(!canEdit)
             }
-            MetadataTemplateForm(template: $editing.draft, layout: fieldLayout, fields: fields, isEditing: editingFields)
+            MetadataTemplateForm(template: $editing.draft, layout: fieldLayout, fields: fields, isEditing: editingFields,
+                                 creatorDetails: creatorDetails, creatorOrder: workspace.ingestCreatorDefaultsOrder,
+                                 showsCreatorDetails: $showsCreatorDetails)
                 .id(templateFieldsID)
+                .onChange(of: templateFieldsID) { showsCreatorDetails = false }
                 .disabled(!canEdit)
-            if editing.draft.inheritsCreatorAttribution == true {
-                CreatorDefaultsSection(workspace: workspace, fields: fields.creatorFields)
-                    .disabled(!canEdit)
-            }
             if let message = validationError?.localizedDescription ?? preparation.compatibilityIssue {
                 Text(message)
                     .font(.caption)

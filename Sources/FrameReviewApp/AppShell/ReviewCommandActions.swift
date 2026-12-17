@@ -357,6 +357,11 @@ extension Workspace {
                 self.resetSurveyRows()
             }
         case .openFolder: return action { self.openFolder() }
+        case .setCreatorDetails:
+            return action(presentSettings != nil) {
+                self.settingsPane = .creatorDefaults
+                self.presentSettings?()
+            }
         case .folderBack:
             return action(browser.backDestination != nil) { self.navigateFolderBack() }
         case .folderForward:

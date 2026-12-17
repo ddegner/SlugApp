@@ -54,8 +54,6 @@ struct CaptionTemplate: Codable, Equatable {
     }
     private(set) var templateVariableStyle: XMPTemplateVariableStyle?
     var geocodesPhotoMechanicLocations: Bool?
-    // Saved copies of the starter template follow Creator Defaults without storing a byline.
-    var inheritsCreatorAttribution: Bool?
     private(set) var ingestPreservedFields: Set<MetadataTemplateField>?
     private(set) var ingestDisabledGPSFields: Set<IPTCField>?
     private(set) var ingestRequestedGPSFields: Set<IPTCField>?
@@ -1016,6 +1014,13 @@ struct CaptionTemplate: Codable, Equatable {
 }
 
 struct CaptionTemplateEditSession {
+    // Never include per-application edits in the saved template or the unsaved-template prompt.
+    var creatorDetails: CaptionTemplate?
+
+    func effectiveCreatorDetails(_ defaults: CaptionTemplate) -> CaptionTemplate {
+        creatorDetails ?? (saved.hasStoredValues ? defaults : CaptionTemplate())
+    }
+
     private(set) var saved: CaptionTemplate
     var draft: CaptionTemplate
     // Named templates have their own layout. Current uses the shared default field order.

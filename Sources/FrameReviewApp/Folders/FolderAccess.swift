@@ -147,6 +147,11 @@ final class FolderAccess {
     }
 
     private let defaults: UserDefaults
+    private let initialFavorites: [FolderReference]
+
+    func needsInitialAccess(_ reference: FolderReference) -> Bool {
+        reference.bookmark == nil && initialFavorites.contains(reference)
+    }
 
     // Views observe these lists independently. Authorization and edits always read the latest saved grants.
     private(set) var recent: [FolderReference] = []
@@ -165,6 +170,7 @@ final class FolderAccess {
 
     init(defaults: UserDefaults = .standard, initialFavorites: [FolderReference] = []) {
         self.defaults = defaults
+        self.initialFavorites = initialFavorites
         initializeFavorites(initialFavorites)
         recent = load(.reviewFolders)
         favorites = load(.favoriteFolders)
@@ -199,15 +205,13 @@ final class FolderAccess {
             ?? load(.browseFolders).first { $0.path == path }?.bookmark
         let reference = FolderReference(path: path, bookmark: savedBookmark)
         upsert(reference, in: .authorizedFolders, limit: 100)
-        if renewed != nil { replaceSavedReference(at: path, with: reference, in: .browseFolders) }
+        if renewed != nil {
+            replaceSavedReference(at: path, with: reference, in: .browseFolders)
+            replaceSavedReference(at: path, with: reference, in: .favoriteFolders)
+        }
         if asRecent {
             let recentReference = FolderReference(path: path, bookmark: renewed ?? previousRecent ?? savedBookmark)
             upsert(recentReference, in: .reviewFolders, limit: 16)
-            var savedFavorites = load(.favoriteFolders)
-            if renewed != nil, let index = savedFavorites.firstIndex(where: { $0.path == path }) {
-                savedFavorites[index] = reference
-                save(savedFavorites, key: .favoriteFolders)
-            }
         }
     }
 

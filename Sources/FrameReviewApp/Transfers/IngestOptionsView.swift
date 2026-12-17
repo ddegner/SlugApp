@@ -97,7 +97,7 @@ struct IngestOptionsView: View {
     }
 
     private var sampleRequest: SampleRequest {
-        SampleRequest(options: draft.ingestOptions, defaults: workspace.ingestCreatorDefaults,
+        SampleRequest(options: draft.ingestOptions, defaults: draft.creatorDetails ?? workspace.ingestCreatorDefaults,
                       locations: draft.ingestLocationOverrides, gps: draft.ingestGPSResult?.startedAt,
                       capture: draft.incomingIngestSources.lazy.compactMap { $0.captures.first }.first,
                       primary: draft.primary?.url, backup: draft.backup?.url, policy: workspace.preferences.metadataWriteMode)

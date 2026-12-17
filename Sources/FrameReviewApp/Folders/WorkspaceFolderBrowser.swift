@@ -85,8 +85,8 @@ extension Workspace {
         let root = root ?? reference
         guard favorites.contains(where: { $0.path == root.path }),
               reference.url.standardizedFileURL.pathComponents.starts(with: root.url.standardizedFileURL.pathComponents) else { return }
-        if reference == root, FolderAccess.starterFavorites.contains(reference) {
-            reconnectSidebarFavorite(reference)
+        if reference == root, access.needsInitialAccess(reference) {
+            requestSidebarFavoriteAccess(reference)
             return
         }
         requestFolderNavigation(
@@ -174,9 +174,9 @@ extension Workspace {
         }
     }
 
-    func reconnectSidebarFavorite(_ reference: FolderReference) {
+    func requestSidebarFavoriteAccess(_ reference: FolderReference, onExpand: (@MainActor () -> Void)? = nil) {
         guard favorites.contains(where: { $0.path == reference.path }), !hasReviewModal, !isQuitting else { return }
-        let action = FolderAccess.starterFavorites.contains(reference) ? "Open" : "Reconnect"
+        let action = access.needsInitialAccess(reference) ? "Open" : "Reconnect"
         pickFolders("\(action) “\(reference.name)”", prompt: action, startingAt: reference.url,
                     allowingNewFolders: false) { [weak self] urls in
             guard let self, favorites.contains(where: { $0.path == reference.path }),
@@ -186,9 +186,13 @@ extension Workspace {
                 reconnectMovedBrowserFolder(reference, favorite: true)
                 return
             }
-            access.remember(lease, asRecent: true)
-            let renewed = favorites.first { $0.path == reference.path } ?? folderReference(for: lease)
+            access.remember(lease, asRecent: onExpand == nil)
             browseFolderRevision += 1
+            if let onExpand {
+                onExpand()
+                return
+            }
+            let renewed = favorites.first { $0.path == reference.path } ?? folderReference(for: lease)
             requestFolderNavigation(FolderBrowserLocation(reference: renewed, authorization: renewed),
                                     origin: .favorite(rootPath: renewed.path, path: renewed.path),
                                     addRoot: renewed, forceAuthorization: true)

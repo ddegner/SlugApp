@@ -342,8 +342,9 @@ struct FolderSidebarView: View {
         }
         .onKeyPress(.rightArrow, phases: .down) { _ in
             guard !isInteractionBlocked, let selection, visibleIDs.contains(selection),
-                  let node = rows.node(for: selection), let child = node.children.first else { return .ignored }
+                  let node = rows.node(for: selection) else { return .ignored }
             if node.isExpanded {
+                guard let child = node.children.first else { return .ignored }
                 let childID: RowID
                 switch selection.root {
                 case .open(let id): childID = .openChild(parent: id, path: child.id)
@@ -353,6 +354,7 @@ struct FolderSidebarView: View {
                 highlightedRow = childID
                 assignSelection(childID, visibleIDs: visibleIDs)
             } else {
+                guard !node.children.isEmpty || ungrantedFavorite(for: selection) != nil else { return .ignored }
                 highlightedRow = selection
                 setFolderExpanded(true, node: node, row: selection)
             }
@@ -417,6 +419,7 @@ struct FolderSidebarView: View {
                     let source = AnyHashable(FavoriteListingSource(bookmark: reference.bookmark, revision: workspace.browseFolderRevision))
                     FolderSidebarBranch(node: rootNode, source: source,
                                         observesListings: isPaneVisible && favoritesExpanded && !workspace.isQuitting,
+                                        needsInitialAccess: workspace.access.needsInitialAccess(reference),
                                         selected: selection, listFocused: listFocused,
                                         rowID: { favoriteRowID($0, within: reference) }, expand: { node, expanded in
                         setFolderExpanded(expanded, node: node, row: favoriteRowID(node.reference, within: reference))
@@ -665,10 +668,23 @@ struct FolderSidebarView: View {
         }
     }
 
+    private func ungrantedFavorite(for row: RowID) -> FolderReference? {
+        guard case .favorite(let path) = row else { return nil }
+        return workspace.favorites.first { $0.path == path && workspace.access.needsInitialAccess($0) }
+    }
+
     private func setFolderExpanded(_ expanded: Bool, node: FolderSidebarNode, row: RowID) {
         guard !isInteractionBlocked else { return }
+        let key = disclosureKey(for: row)
+        if expanded, let favorite = ungrantedFavorite(for: row) {
+            // Wait for the user's grant before changing disclosure. Cancel leaves the row collapsed.
+            workspace.requestSidebarFavoriteAccess(favorite) {
+                workspace.sidebarRoots.setExpanded(true, path: node.id, in: key)
+            }
+            return
+        }
         node.isExpanded = expanded
-        workspace.sidebarRoots.setExpanded(expanded, path: node.id, in: disclosureKey(for: row))
+        workspace.sidebarRoots.setExpanded(expanded, path: node.id, in: key)
     }
 
     private func favoriteRowID(_ reference: FolderReference, within root: FolderReference) -> RowID {
@@ -812,7 +828,7 @@ struct FolderSidebarView: View {
         moveUp: (() -> Void)?, moveDown: (() -> Void)?
     ) -> some View {
         folderMenuActions(reference, open: open,
-                          reconnect: problem == nil ? nil : { workspace.reconnectSidebarFavorite(reference) })
+                          reconnect: problem == nil ? nil : { workspace.requestSidebarFavoriteAccess(reference) })
         Divider()
         moveMenuItems(up: moveUp, down: moveDown)
         favoriteAction(reference.url, isFavorite: true).menuItem
@@ -863,7 +879,7 @@ struct FolderSidebarView: View {
     }
 
     private func reconnectFavorite(_ reference: FolderReference) -> some View {
-        Button("Reconnect \(reference.name)", systemImage: "link") { workspace.reconnectSidebarFavorite(reference) }
+        Button("Reconnect \(reference.name)", systemImage: "link") { workspace.requestSidebarFavoriteAccess(reference) }
             .help("Reconnect \(reference.path)")
     }
 
