@@ -12,9 +12,6 @@ struct PreviewFilmstrip: View {
     @Environment(\.displayScale) private var displayScale
     @State private var scroll = ScrollPosition(point: .zero)
     @State private var visible = CGRect.zero
-    @State private var aspects: [PhotoFile: CGFloat] = [:]
-    @State private var pendingAspects: [PhotoFile: CGFloat] = [:]
-    @State private var aspectRevision = 0
     @State private var renditionPixels: Int?
     @State private var geometryCache = FilmstripGeometryCache()
     @State private var measuredRevision = 0
@@ -32,7 +29,7 @@ struct PreviewFilmstrip: View {
                 layout: mode == .survey ? tab.survey.layoutGeneration : tab.layoutGeneration, count: captures.count,
                 cross: cross, position: position, revision: measuredRevision
             ) { index in
-                aspects[source(captures[index])]
+                geometryCache.aspect(for: source(captures[index]))
             }
             let padding = Self.endPadding(
                 geometry: geometry, count: captures.count, viewport: proxy.size, position: position)
@@ -65,10 +62,9 @@ struct PreviewFilmstrip: View {
                                         .choosePreviewFrame(opensReference: opensReference, modifiers: modifiers)
                                 },
                                 aspect: { ratio in
-                                    let file = source(capture)
-                                    if let old = aspects[file], abs(old - ratio) <= 0.015 { return }
-                                    pendingAspects[file] = ratio
-                                    aspectRevision += 1
+                                    geometryCache.recordAspect(ratio, for: source(capture)) {
+                                        measuredRevision += 1
+                                    }
                                 }
                             )
                             .equatable()
@@ -131,11 +127,6 @@ struct PreviewFilmstrip: View {
                 self.clickedID = nil
                 if centersFocus, tab.previewFocus == clickedID { center(geometry, viewport: proxy.size) }
             }
-            .onChange(of: workspace.previewPresentation.readyTarget) { _, target in
-                guard let capture = tab.previewFocused, target == PreviewMarkTarget(tab: tab, capture: capture) else { return }
-                centersFocus = true
-                center(geometry, viewport: proxy.size)
-            }
             .onChange(of: position) { _, _ in
                 centersFocus = true
                 center(geometry, viewport: proxy.size)
@@ -192,16 +183,10 @@ struct PreviewFilmstrip: View {
                 guard workspace.activeTab === tab, tab.lease === lease else { return }
                 await workspace.loadViewportReviewMarks(geometry.items(in: viewport).map { captures[$0] }, in: tab)
             }
-            .task(id: aspectRevision) {
-                guard !pendingAspects.isEmpty else { return }
-                do { try await Task.sleep(for: .milliseconds(65)) } catch { return }
-                aspects.merge(pendingAspects) { _, new in new }
-                pendingAspects.removeAll()
-                measuredRevision += 1
-            }
         }
         .background(.black.opacity(0.15))
         .reviewPhotoDrop(workspace: workspace, into: tab.lease.url)
+        .onDisappear { geometryCache.cancelPending() }
     }
 
     private struct VisibleMarks: Equatable {
@@ -259,7 +244,7 @@ struct PreviewFilmstrip: View {
 }
 
 @MainActor
-private final class FilmstripGeometryCache {
+final class FilmstripGeometryCache {
     private struct Key: Equatable {
         let layout: Int
         let count: Int
@@ -271,6 +256,37 @@ private final class FilmstripGeometryCache {
     private var value = OriginalAspectGeometry(
         itemCount: 0, viewportExtent: 0, preferredWidth: 106,
         filmstrip: true, aspectRatioAtIndex: { _ in nil })
+    private var aspects: [PhotoFile: CGFloat] = [:]
+    private var pending: [PhotoFile: CGFloat] = [:]
+    private var flushTask: Task<Void, Never>?
+
+    var hasPendingAspects: Bool { !pending.isEmpty }
+    func aspect(for file: PhotoFile) -> CGFloat? { aspects[file] }
+
+    func recordAspect(_ ratio: CGFloat, for file: PhotoFile, onFlush: @escaping @MainActor () -> Void) {
+        guard ratio.isFinite, ratio > 0 else { return }
+        let clamped = min(3, max(0.5, ratio))
+        let current = pending[file] ?? aspects[file] ?? OriginalAspectGeometry.fallbackRatio
+        guard abs(current - clamped) > 0.015 else { return }
+        pending[file] = clamped
+        flushTask?.cancel()
+        flushTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(65)) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            self.aspects.merge(self.pending) { _, new in new }
+            self.pending.removeAll()
+            self.flushTask = nil
+            onFlush()
+        }
+    }
+
+    func cancelPending() {
+        flushTask?.cancel()
+        flushTask = nil
+        pending.removeAll()
+    }
+
+    isolated deinit { cancelPending() }
 
     func geometry(
         layout: Int, count: Int, cross: CGFloat, position: FilmstripPosition, revision: Int,
@@ -322,14 +338,15 @@ private struct PreviewFilmstripTile: View, Equatable {
         let retained = rendition.flatMap {
             $0.request.url == request.url && $0.request.revision == request.revision ? $0.image : nil
         }
-        let image = cached ?? retained
+        let image = cached ?? retained ?? workspace.media.peekCachedThumbnail(for: request)
+        let entry = workspace.marksStore.entry(for: capture.id)
         ZStack {
             Rectangle().fill(.black.opacity(0.25))
             if let image {
                 Image(decorative: image.image, scale: 1).resizable().scaledToFit()
             }
         }
-        .overlay(alignment: .topTrailing) { badges.padding(6) }
+        .overlay(alignment: .topTrailing) { badges(for: entry).padding(6) }
         .overlay(alignment: .bottomLeading) { filename.padding(3) }
         .overlay {
             if selected {
@@ -367,14 +384,13 @@ private struct PreviewFilmstripTile: View, Equatable {
         .accessibilityLabel(capture.filename)
         .accessibilityValue(PhotoAccessibilityDescription(
             filename: capture.filename, format: capture.formatLabel, selected: selected,
-            tagged: workspace.marksStore.entry(for: capture.id).localMark?.picked == true,
-            rating: workspace.marksStore.entry(for: capture.id).rating,
-            label: workspace.marksStore.entry(for: capture.id).portableLabel
-                ?? workspace.marksStore.entry(for: capture.id).localMark?.label.title ?? "").value)
+            tagged: entry.localMark?.picked == true,
+            rating: entry.rating,
+            label: entry.portableLabel ?? entry.localMark?.label.title ?? "").value)
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { choose(false, []) }
-        .onChange(of: image?.pixelWidth, initial: true) { _, _ in
-            if let image { aspect(CGFloat(image.pixelWidth) / CGFloat(max(1, image.pixelHeight))) }
+        .onChange(of: image.map { CGSize(width: $0.pixelWidth, height: $0.pixelHeight) }, initial: true) { _, size in
+            if let size { aspect(size.width / max(1, size.height)) }
         }
         .task(id: ThumbnailWork(request: loads ? request : nil, lease: ObjectIdentifier(lease))) {
             guard loads else { return }
@@ -385,7 +401,6 @@ private struct PreviewFilmstripTile: View, Equatable {
                 }
             guard let value, !Task.isCancelled, tab.lease === lease, tab.byID[capture.id] == capture else { return }
             rendition = (request, value)
-            aspect(CGFloat(value.pixelWidth) / CGFloat(max(1, value.pixelHeight)))
         }
     }
 
@@ -394,11 +409,11 @@ private struct PreviewFilmstripTile: View, Equatable {
         let lease: ObjectIdentifier
     }
 
-    @ViewBuilder private var badges: some View {
-        let mark = workspace.marksStore.entry(for: capture.id).localMark ?? LocalMark()
-        let rating = workspace.requestedRating(for: capture.id) ?? workspace.marksStore.entry(for: capture.id).rating ?? 0
+    @ViewBuilder private func badges(for entry: ReviewMarksEntry) -> some View {
+        let mark = entry.localMark ?? LocalMark()
+        let rating = workspace.requestedRating(for: capture.id) ?? entry.rating ?? 0
         let color = LocalLabel.swatchColor(
-            for: workspace.marksStore.entry(for: capture.id).portableLabel ?? (mark.label == .none ? "" : mark.label.title))
+            for: entry.portableLabel ?? (mark.label == .none ? "" : mark.label.title))
         if mark.picked || color != nil || rating != 0 {
             HStack(spacing: 3) {
                 if mark.picked { Image(systemName: "tag.fill") }

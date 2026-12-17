@@ -69,7 +69,23 @@ final class PreviewPresentation {
 /// for its pixels, independent of layout in the two windows.
 private final class FitPhotoLayer: CALayer, @unchecked Sendable {
     private static let commits = DispatchQueue(label: "com.degner.framereview.fit", qos: .userInteractive)
-    private let state = Mutex((revision: UInt64(0), committedAt: CFTimeInterval.infinity))
+    private let state: Mutex<(revision: UInt64, committedAt: CFTimeInterval)>
+
+    @MainActor init(initialPixels: CGImage) {
+        state = Mutex((revision: 0, committedAt: CACurrentMediaTime()))
+        super.init()
+        contentsGravity = .resizeAspect
+        minificationFilter = .trilinear
+        autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
+        contents = initialPixels
+    }
+
+    override init(layer: Any) {
+        state = Mutex((revision: 0, committedAt: .infinity))
+        super.init(layer: layer)
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { nil }
 
     @MainActor func display(_ pixels: CGImage) {
         let revision = state.withLock {
@@ -182,13 +198,11 @@ struct PreviewDisplayObserver: NSViewRepresentable {
                 return
             }
             if photo == nil {
-                let photo = FitPhotoLayer()
-                photo.contentsGravity = .resizeAspect
-                photo.minificationFilter = .trilinear
-                photo.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
+                let photo = FitPhotoLayer(initialPixels: pixels)
                 photo.frame = layer.bounds
                 layer.addSublayer(photo)
                 self.photo = photo
+                return
             }
             photo?.display(pixels)
         }
@@ -210,7 +224,10 @@ struct PreviewDisplayObserver: NSViewRepresentable {
                                    capture: workspace.activeTab?.previewFocused?.filename ?? "")
             }
             visibilityChanged()
-            guard presentation.isActive, target != nil, image != nil, presentation.readyTarget != target else { return }
+            guard presentation.isActive, target != nil, image != nil, presentation.readyTarget != target else {
+                link?.isPaused = true
+                return
+            }
             if link == nil {
                 link = displayLink(target: self, selector: #selector(displayed(_:)))
                 link?.add(to: .main, forMode: .common)
@@ -232,7 +249,14 @@ struct PreviewDisplayObserver: NSViewRepresentable {
 
         @objc private func displayed(_ link: CADisplayLink) {
             guard let workspace, window != nil,
-                photo?.hasCommitted(at: link.timestamp) != false,
+                workspace.previewPresentation.isActive,
+                workspace.previewPresentation.owner == owner,
+                workspace.previewPresentation.image != nil
+            else {
+                link.isPaused = true
+                return
+            }
+            guard photo?.hasCommitted(at: link.timestamp) != false,
                 let target = workspace.previewPresentation.acknowledge(
                     owner: owner, generation: generation,
                     at: link.timestamp)

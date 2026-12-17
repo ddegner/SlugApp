@@ -25,18 +25,23 @@ final class PreviewLoader {
     @ObservationIgnored private var fallbackWork: Task<Void, Never>?
     @ObservationIgnored private var generation: UInt64 = 0
 
+    private func setTarget(_ next: Target, lease: FolderLease) {
+        cancelWork()
+        target = next
+        self.lease = lease
+        if rendered?.belongs(to: next.capture) != true || rendered?.leaseID != next.lease { rendered = nil }
+        if quickPreview?.belongs(to: next.capture) != true || quickPreview?.leaseID != next.lease { quickPreview = nil }
+        failure = nil
+        ReviewTrace.record("target_published", id: next.traceID, capture: next.capture.filename, generation: next.navigation)
+    }
+
     /// Called by the model at navigation commitment, before SwiftUI constructs the next body.
     func accept(_ capture: PhotoCapture?, in tab: ReviewTab, using media: MediaPipeline, isSteppingFit: Bool = false) {
         guard let capture else { suspend(); return }
         let next = Target(capture: capture, tabID: tab.id, lease: ObjectIdentifier(tab.lease),
                           navigation: tab.navigationGeneration, traceID: tab.navigationTraceID)
         guard target != next else { return }
-        cancelWork()
-        target = next
-        lease = tab.lease
-        if rendered?.belongs(to: capture) != true || rendered?.leaseID != next.lease { rendered = nil }
-        if quickPreview?.belongs(to: capture) != true || quickPreview?.leaseID != next.lease { quickPreview = nil }
-        failure = nil
+        setTarget(next, lease: tab.lease)
         var original: ReviewImageRequest?
         if demand.wantsOriginal {
             let detail = reviewRequest(capture, representation: .detail, pixels: 8192, pairedJPEG: false)
@@ -44,7 +49,6 @@ final class PreviewLoader {
         }
         let plan = PreviewRequestPlan(capture: capture, demand: demand, knownOriginal: original)
         let request = isSteppingFit ? PreviewRequestPlan.browsingFit(for: plan.fit) : plan.primary
-        ReviewTrace.record("target_published", id: next.traceID, capture: capture.filename, generation: next.navigation)
         ReviewTrace.$interaction.withValue(next.traceID) {
             load(request, quick: plan.quick, using: media, priority: .preview,
                  cachedFit: isSteppingFit ? plan.fit : nil)
@@ -53,13 +57,17 @@ final class PreviewLoader {
 
     func configure(capture: PhotoCapture, in tab: ReviewTab, demand: PreviewRenditionDemand,
                    request: ReviewImageRequest, quick: ReviewImageRequest?, using media: MediaPipeline,
-                   priority: ReviewImagePriority, isReference: Bool, isSteppingFit: Bool = false) {
+                   priority: ReviewImagePriority, isReference: Bool) {
         // An old view update must never replace a target already committed by a newer key event.
         guard tab.byID[capture.id] == capture,
               (isReference ? tab.pinned : tab.previewFocused) == capture else { return }
         self.demand = demand
-        if target?.capture != capture || target?.lease != ObjectIdentifier(tab.lease) || target?.tabID != tab.id {
-            accept(capture, in: tab, using: media, isSteppingFit: isSteppingFit)
+        let leaseID = ObjectIdentifier(tab.lease)
+        if target?.capture != capture || target?.lease != leaseID || target?.tabID != tab.id {
+            setTarget(
+                Target(capture: capture, tabID: tab.id, lease: leaseID,
+                       navigation: tab.navigationGeneration, traceID: tab.navigationTraceID),
+                lease: tab.lease)
         }
         ReviewTrace.$interaction.withValue(target?.traceID ?? 0) {
             load(request, quick: quick, using: media, priority: priority)

@@ -36,12 +36,15 @@ struct PreviewViewport: View {
                 viewport: proxy.size, pixels: pixels, backingScale: displayScale, magnification: .fit)
             let fitLong = max(fit.imageRect.width, fit.imageRect.height)
             let actualLong = max(pixels.width, pixels.height) / max(1, displayScale)
+            let canPan = geometry.documentSize.width > geometry.viewport.width + 0.5
+                || geometry.documentSize.height > geometry.viewport.height + 0.5
             ScrollView([.horizontal, .vertical]) {
                 ZStack(alignment: .topLeading) {
                     if let image, isReference || zoom != .fit {
+                        let nativePixels = zoom == .pixels && originalLongSide == max(image.width, image.height)
                         Image(decorative: image, scale: 1)
                             .resizable()
-                            .interpolation(zoom == .pixels ? .none : .high)
+                            .interpolation(nativePixels ? .none : .high)
                             .frame(width: geometry.imageRect.width, height: geometry.imageRect.height)
                             .offset(x: geometry.imageRect.minX, y: geometry.imageRect.minY)
                     }
@@ -61,24 +64,30 @@ struct PreviewViewport: View {
                 session.moved(isReference: isReference)
             }
             .contentShape(Rectangle())
-            .pointerStyle(zoom == .fit ? .default : dragging ? .grabActive : .grabIdle)
+            .pointerStyle(!canPan ? .default : dragging ? .grabActive : .grabIdle)
             .simultaneousGesture(magnify(geometry: geometry, fitLong: fitLong, actualLong: actualLong))
-            .simultaneousGesture(pan(geometry: geometry, zoom: zoom))
+            .simultaneousGesture(pan(geometry: geometry, canPan: canPan))
             .simultaneousGesture(
                 SpatialTapGesture(count: 2).onEnded { event in
                     guard permitsInteraction else { return }
                     focus.wrappedValue = .canvas
-                    let origin = transform.origin(in: geometry)
-                    let point = geometry.imagePoint(
-                        at: CGPoint(x: origin.x + event.location.x, y: origin.y + event.location.y))
-                    transform.place(
-                        PreviewAnchor(
-                            image: point,
-                            viewport: CGPoint(
-                                x: event.location.x / max(1, proxy.size.width),
-                                y: event.location.y / max(1, proxy.size.height))))
-                    session.moved(isReference: isReference)
-                    session.commit(zoom == .fit ? .pixels : .fit, isReference: isReference)
+                    if zoom == .fit {
+                        let origin = transform.origin(in: geometry)
+                        let point = geometry.imagePoint(
+                            at: CGPoint(x: origin.x + event.location.x, y: origin.y + event.location.y))
+                        transform.place(
+                            PreviewAnchor(
+                                image: point,
+                                viewport: CGPoint(
+                                    x: event.location.x / max(1, proxy.size.width),
+                                    y: event.location.y / max(1, proxy.size.height))))
+                        session.moved(isReference: isReference)
+                        session.commit(.pixels, isReference: isReference)
+                    } else {
+                        transform.place(.center)
+                        session.moved(isReference: isReference)
+                        session.commit(.fit, isReference: isReference)
+                    }
                 }
             )
             .onTapGesture { focus.wrappedValue = .canvas }
@@ -195,9 +204,9 @@ struct PreviewViewport: View {
         }
     }
 
-    private func pan(geometry: PreviewGeometry, zoom: PreviewMagnification) -> some Gesture {
+    private func pan(geometry: PreviewGeometry, canPan: Bool) -> some Gesture {
         DragGesture(minimumDistance: 3).onChanged { value in
-            guard permitsInteraction, zoom != .fit, !pinching else { return }
+            guard permitsInteraction, canPan, !pinching else { return }
             if !dragging {
                 transform.beginDrag(in: geometry)
                 dragging = true

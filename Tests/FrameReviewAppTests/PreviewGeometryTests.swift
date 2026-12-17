@@ -82,22 +82,6 @@ struct PreviewGeometryTests {
         #expect(zoom.pinched(by: 0.5, fitLongSide: 400, actualLongSide: 200) == .beyondPixels(2.25))
     }
 
-    @Test func dragContinuesFromTheUpdatedOriginWhenGeometryChanges() {
-        let initialPointer = CGPoint(x: 500, y: 300)
-        let initialOrigin = CGPoint(x: 200, y: 150)
-        var drag = PreviewDrag(pointer: initialPointer, origin: initialOrigin)
-
-        #expect(drag.origin(at: initialPointer) == initialOrigin)
-        #expect(drag.origin(at: CGPoint(x: 475, y: 320)) == CGPoint(x: 225, y: 170))
-        let lastPointer = CGPoint(x: 455, y: 310)
-        #expect(drag.origin(at: lastPointer) == CGPoint(x: 245, y: 160))
-
-        let updatedOrigin = CGPoint(x: 720, y: 410)
-        drag.rebase(to: updatedOrigin)
-        #expect(drag.origin(at: lastPointer) == updatedOrigin)
-        #expect(drag.origin(at: CGPoint(x: 460, y: 330)) == CGPoint(x: 715, y: 430))
-    }
-
     @Test func fittingAndZoomingPreservePortraitProportions() {
         let viewport = CGSize(width: 800, height: 512)
         let pixels = CGSize(width: 1024, height: 2048)

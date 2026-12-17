@@ -72,7 +72,17 @@ final class PreviewLookahead {
         let priority: ReviewImagePriority = kind == .fit ? .previewFitLookahead : .previewLookahead
         while active.count < workers, !queued.isEmpty {
             let request = queued.removeFirst()
-            guard active[request] == nil, media.peekCachedImage(for: request) == nil else { continue }
+            let isCached =
+                if media.peekCachedImage(for: request) != nil {
+                    true
+                } else if kind == .thumbnail {
+                    media.peekCachedThumbnail(for: request).map {
+                        max($0.pixelWidth, $0.pixelHeight) >= request.maximumPixelSize
+                    } ?? false
+                } else {
+                    false
+                }
+            guard active[request] == nil, !isCached else { continue }
             let id = UUID()
             let task = Task(priority: .utility) { [weak self] in
                 _ = try? await media.image(for: request, priority: priority)

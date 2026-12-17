@@ -185,7 +185,7 @@ private struct SurveyPhoto: View {
             fitPixels: pixels, prefersPairedJPEG: workspace.preferences.preferPairedJPEG))
         let cached = workspace.media.peekCachedImage(for: plan.fit)
         let retained = frame.flatMap { $0.leaseID == ObjectIdentifier(lease) && $0.belongs(to: capture) ? $0.image : nil }
-        let image = cached ?? retained ?? workspace.media.peekCachedGridThumbnail(for: plan.quick)
+        let image = cached ?? retained ?? workspace.media.peekCachedThumbnail(for: plan.quick)
         let rating = workspace.requestedRating(for: capture.id) ?? workspace.marksStore.entry(for: capture.id).rating ?? 0
         ZStack {
             Color(white: 0.12)
@@ -360,7 +360,7 @@ struct SurveyPointerSurface: NSViewRepresentable {
             let plan = PreviewRequestPlan(capture: photo, demand: .init(
                 fitPixels: pixels, prefersPairedJPEG: input.workspace.preferences.preferPairedJPEG))
             let pipeline = input.workspace.media
-            let image = pipeline.peekCachedGridThumbnail(for: plan.quick) ?? pipeline.peekCachedImage(for: plan.fit)
+            let image = pipeline.peekCachedImage(for: plan.fit) ?? pipeline.peekCachedThumbnail(for: plan.quick)
             return image.map { NSImage(cgImage: $0.image, size: .zero) }
         }
 

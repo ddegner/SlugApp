@@ -92,23 +92,13 @@ struct PreviewWindowView: View {
                     }
                     ToolbarSpacer(.fixed, placement: .automatic)
                     reviewToolbarItem("preview.one-up", in: colorScheme) {
-                        let command = workspace.reviewCommandAction(.singlePhoto, surfaceMode: mode)
-                        ReviewToolbarButton("1-Up", systemImage: "photo",
-                                            help: command.disabledReason ?? workspace.shortcutHelp("Show one frame", for: .singlePhoto),
-                                            action: command.perform)
-                            .disabled(!command.isEnabled || command.isChecked)
-                            .accessibilityHint(command.disabledReason ?? "")
+                        PreviewOneUpToolbarButton(workspace: workspace)
                     }
                     reviewToolbarItem("preview.compare", in: colorScheme) {
                         ReviewComparisonMenu(workspace: workspace, window: .preview)
                     }
                     reviewToolbarItem("preview.pin-reference", in: colorScheme) {
-                        ReviewToolbarButton(
-                            "Pin Reference", systemImage: "pin",
-                            help: workspace.shortcutHelp("Use the candidate as the reference", for: .pinReference),
-                            action: workspace.pinReference
-                        )
-                        .disabled(commandsBlocked || mode != .compare || !workspace.canPinComparisonReference)
+                        PreviewPinReferenceToolbarButton(workspace: workspace)
                     }
                     ToolbarSpacer(.fixed, placement: .automatic)
                     reviewToolbarItem("preview.tag", in: colorScheme) {
@@ -176,7 +166,9 @@ struct PreviewWindowView: View {
             }
             .onChange(of: tab?.id) { _, _ in
                 tab?.survey.isInspecting = false
-                previewSession = PreviewSession()
+                previewSession.cancelInteractions()
+                previewSession.updateFitNavigation(nil)
+                previewSession = PreviewSession(panes: previewSession.panes)
                 workspace.previewSession = previewSession
             }
             .task(id: workspace.previewMarkNotice) {
@@ -300,6 +292,35 @@ private struct PreviewWindowCommands: ViewModifier {
                 context.update(actions: current, revealDetails: { details.wrappedValue = true })
                 workspace.setWindowCommands(context, for: .preview)
             }
+    }
+}
+
+private struct PreviewOneUpToolbarButton: View {
+    let workspace: Workspace
+
+    var body: some View {
+        let mode = workspace.activeTab?.previewMode ?? .preview
+        let command = workspace.reviewCommandAction(.singlePhoto, surfaceMode: mode)
+        ReviewToolbarButton("1-Up", systemImage: "photo",
+                            help: command.disabledReason ?? workspace.shortcutHelp("Show one frame", for: .singlePhoto),
+                            action: command.perform)
+            .disabled(!command.isEnabled || command.isChecked)
+            .accessibilityHint(command.disabledReason ?? "")
+    }
+}
+
+private struct PreviewPinReferenceToolbarButton: View {
+    let workspace: Workspace
+
+    var body: some View {
+        let mode = workspace.activeTab?.previewMode ?? .preview
+        let commandsBlocked = workspace.hasReviewModal || workspace.isQuitting
+        ReviewToolbarButton(
+            "Pin Reference", systemImage: "pin",
+            help: workspace.shortcutHelp("Use the candidate as the reference", for: .pinReference),
+            action: workspace.pinReference
+        )
+        .disabled(commandsBlocked || mode != .compare || !workspace.canPinComparisonReference)
     }
 }
 
@@ -655,7 +676,6 @@ private struct PreviewContent {
         switch result {
         case .eye(let point):
             session.focusEye(at: point)
-            session.magnification = .pixels
         case .noEye:
             session.eyeZoomStatus = "No eye found"
         case .unavailable:
@@ -802,6 +822,18 @@ private struct PreviewPane: View {
         let neighbors: [ReviewImageRequest]
     }
 
+    private struct LookaheadKey: Equatable {
+        let tabID: UUID
+        let leaseID: ObjectIdentifier
+        let layout: Int
+        let captureID: PhotoCapture.ID
+        let revision: String
+        let mode: ReviewMode
+        let reference: String?
+        let prefersPairedJPEG: Bool
+        let pixels: Int
+    }
+
     private struct LoadDemand: Equatable {
         let capture: PhotoCapture?
         let request: ReviewImageRequest?
@@ -811,7 +843,6 @@ private struct PreviewPane: View {
         let prefersPairedJPEG: Bool
         let wantsOriginal: Bool
         let allowsBrowsingFit: Bool
-        let isSteppingFit: Bool
     }
 
     let workspace: Workspace
@@ -970,11 +1001,9 @@ private struct PreviewPane: View {
             let quickRequest = capture.map {
                 navigationThumbnail($0, pairedJPEG: pairedJPEG)
             }
-            let nearby =
+            let nearbyKey =
                 workspace.previewPresentation.isActive
-                ? quickRequest.flatMap {
-                    neighborWork(current: $0, pairedJPEG: pairedJPEG, distance: PreviewLookahead.thumbnailDistance)
-                } : nil
+                ? quickRequest.flatMap { lookaheadKey(for: $0, pairedJPEG: pairedJPEG) } : nil
             let draft =
                 (exact ?? fullFallback ?? retained?.image ?? fitFallback) == nil
                 ? quickRequest.flatMap { workspace.media.peekCachedThumbnail(for: $0) }
@@ -991,10 +1020,8 @@ private struct PreviewPane: View {
                 navigation.map { PreviewMarkTarget(tabID: $0.tab.id, lease: lease, capture: capture) }
             }
             let fullRendition = (!wantsOriginal || prepared != nil) && (exact != nil || fullFallback != nil)
-            let fitNeighbors = workspace.previewPresentation.isActive && !workspace.runningTransfer && !isSplitResizing
-                ? browsingFit.flatMap {
-                    neighborWork(current: $0, pairedJPEG: pairedJPEG, distance: PreviewLookahead.fitDistance)
-                } : nil
+            let fitKey = workspace.previewPresentation.isActive && !workspace.runningTransfer && !isSplitResizing
+                ? browsingFit.flatMap { lookaheadKey(for: $0, pairedJPEG: pairedJPEG) } : nil
             let prefetchWork = ScopedWork(
                 request: navigation != nil && !allowsBrowsingFit && fullRendition && !inspecting && !workspace.runningTransfer
                     && workspace.previewPresentation.isActive
@@ -1090,7 +1117,10 @@ private struct PreviewPane: View {
                 }
             }
             .onChange(of: fitPercentage, initial: true) { _, percentage in onFitPercentageChange?(percentage) }
-            .onChange(of: nearby, initial: true) { _, work in
+            .onChange(of: nearbyKey, initial: true) { _, key in
+                let work = key == nil ? nil : quickRequest.flatMap {
+                    neighborWork(current: $0, pairedJPEG: pairedJPEG, distance: PreviewLookahead.thumbnailDistance)
+                }
                 thumbnailLookahead.update(work, using: workspace.media, lease: lease)
             }
             .onDisappear {
@@ -1109,7 +1139,7 @@ private struct PreviewPane: View {
                 capture: capture, request: request, quick: quickWork.request,
                 active: workspace.previewPresentation.isActive, fitPixels: fitBucket,
                 prefersPairedJPEG: pairedJPEG, wantsOriginal: wantsOriginal,
-                allowsBrowsingFit: allowsBrowsingFit, isSteppingFit: isSteppingFit), initial: true) { _, work in
+                allowsBrowsingFit: allowsBrowsingFit), initial: true) { _, work in
                 guard work.active, let capture = work.capture, let request = work.request,
                       let tab = workspace.activeTab, tab.lease === lease else {
                     if acceptsKeys { session.updateFitNavigation(nil) }
@@ -1123,10 +1153,12 @@ private struct PreviewPane: View {
                                  demand: PreviewRenditionDemand(fitPixels: work.fitPixels,
                                      prefersPairedJPEG: work.prefersPairedJPEG, wantsOriginal: work.wantsOriginal),
                                  request: request, quick: work.quick, using: workspace.media,
-                                 priority: acceptsKeys ? .preview : .visible, isReference: !acceptsKeys,
-                                 isSteppingFit: work.isSteppingFit)
+                                 priority: acceptsKeys ? .preview : .visible, isReference: !acceptsKeys)
             }
-            .onChange(of: fitNeighbors, initial: true) { _, work in
+            .onChange(of: fitKey, initial: true) { _, key in
+                let work = key == nil ? nil : browsingFit.flatMap {
+                    neighborWork(current: $0, pairedJPEG: pairedJPEG, distance: PreviewLookahead.fitDistance)
+                }
                 fitLookahead.update(work, using: workspace.media, lease: lease)
             }
             .task(
@@ -1203,6 +1235,18 @@ private struct PreviewPane: View {
             capture, representation: .thumbnail, pixels: PreviewRequestPlan.quickPixels, pairedJPEG: pairedJPEG)
     }
 
+    private func lookaheadKey(for current: ReviewImageRequest, pairedJPEG: Bool) -> LookaheadKey? {
+        guard let (tab, mode) = currentNavigation, let capture, tab.previewPosition[capture.id] != nil else {
+            return nil
+        }
+        return LookaheadKey(
+            tabID: tab.id, leaseID: ObjectIdentifier(lease),
+            layout: mode == .survey ? tab.survey.layoutGeneration : tab.layoutGeneration,
+            captureID: capture.id, revision: current.revision, mode: mode,
+            reference: mode == .compare ? tab.reference : nil,
+            prefersPairedJPEG: pairedJPEG, pixels: current.maximumPixelSize)
+    }
+
     private func neighborWork(current: ReviewImageRequest, pairedJPEG: Bool, distance: Int) -> PreviewLookaheadWork? {
         guard let (tab, mode) = currentNavigation, let capture, let position = tab.previewPosition[capture.id] else {
             return nil
@@ -1219,7 +1263,8 @@ private struct PreviewPane: View {
             return requests
         }
         return PreviewLookaheadWork(
-            scope: .init(tabID: tab.id, leaseID: ObjectIdentifier(lease), layout: tab.layoutGeneration,
+            scope: .init(tabID: tab.id, leaseID: ObjectIdentifier(lease),
+                         layout: mode == .survey ? tab.survey.layoutGeneration : tab.layoutGeneration,
                          mode: mode, prefersPairedJPEG: pairedJPEG, pixels: current.maximumPixelSize),
             position: position, current: current, forward: nearby(by: 1), backward: nearby(by: -1))
     }

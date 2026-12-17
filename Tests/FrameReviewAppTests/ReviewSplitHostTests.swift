@@ -117,12 +117,29 @@ struct ReviewSplitHostTests {
             #expect(layout.dividerHitArea(for: pane, in: fixture.size).width >= 10)
         }
     }
+
+    @Test func replacingPresentationSyncsVisiblePanesWithoutResize() async throws {
+        let shared = ReviewSplitPresentation()
+        let session = PreviewSession(panes: shared)
+        #expect(session.panes === shared)
+
+        let fixture = PreviewSplitFixture()
+        let configuration = ReviewSplitConfiguration(folders: 220, details: 240, filmstrip: 112,
+                                                     position: .bottom, isPreview: true)
+        try await fixture.apply(configuration, size: CGSize(width: 1160, height: 800))
+        #expect(fixture.presentation.visible == [.folders, .details, .filmstripBottom])
+
+        let replacement = ReviewSplitPresentation()
+        fixture.presentation = replacement
+        try await fixture.apply(configuration, size: CGSize(width: 1160, height: 800))
+        #expect(replacement.visible == [.folders, .details, .filmstripBottom])
+    }
 }
 
 @MainActor @Observable
 private final class ContactSheetSplitFixture {
     var configuration = ReviewSplitConfiguration()
-    let presentation = ReviewSplitPresentation()
+    var presentation = ReviewSplitPresentation()
     var appearances: [Int: Int] = [:]
     var savedSizes: [ReviewResizablePane: CGFloat] = [:]
     var size = CGSize(width: 1120, height: 720)
@@ -170,7 +187,7 @@ private struct ContactSheetSplitContents: View {
 @MainActor @Observable
 private final class PreviewSplitFixture {
     var configuration = ReviewSplitConfiguration()
-    let presentation = ReviewSplitPresentation()
+    var presentation = ReviewSplitPresentation()
     var appearances: [Int: Int] = [:]
     var savedSizes: [ReviewResizablePane: CGFloat] = [:]
     var size = CGSize(width: 1160, height: 800)

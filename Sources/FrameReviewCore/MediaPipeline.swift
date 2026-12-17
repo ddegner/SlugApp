@@ -595,10 +595,6 @@ public actor MediaPipeline {
         memory.withLock { $0.promoteRenditions(from: staged.original, to: published) }
     }
 
-    public func cachedThumbnail(for request: ReviewImageRequest) -> ReviewImage? {
-        peekCachedThumbnail(for: request)
-    }
-
     public func discardDecodedImages() {
         let discarded = memory.withLock { cache in
             let entries = cache.entries

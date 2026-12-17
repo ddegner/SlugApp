@@ -63,6 +63,7 @@ struct ReviewPaneLayout: Layout {
 
 struct ReviewPanes<Folders: View, Canvas: View, Details: View, Filmstrip: View>: View {
     private struct LayoutSnapshot: Equatable {
+        let presentation: ObjectIdentifier
         let visible: Set<ReviewResizablePane>
         let folders: CGRect
         let details: CGRect
@@ -103,7 +104,8 @@ struct ReviewPanes<Folders: View, Canvas: View, Details: View, Filmstrip: View>:
             let frames = layout.frames(in: geometry.size)
             let visibleSet = Set(sizes.keys)
             let snapshot = LayoutSnapshot(
-                visible: visibleSet, folders: frames[0], details: frames[2], size: geometry.size
+                presentation: ObjectIdentifier(presentation), visible: visibleSet,
+                folders: frames[0], details: frames[2], size: geometry.size
             )
             let paneEnvironmentVisible: (ReviewResizablePane) -> Bool = { pane in
                 onHidePanes != nil ? presentation.visible.contains(pane) : sizes[pane] != nil

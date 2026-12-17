@@ -68,28 +68,6 @@ enum PreviewMagnification: Equatable {
     }
 }
 
-struct PreviewDrag {
-    private var pointer: CGPoint
-    private var documentOrigin: CGPoint
-
-    init(pointer: CGPoint, origin: CGPoint) {
-        self.pointer = pointer
-        documentOrigin = origin
-    }
-
-    mutating func origin(at pointer: CGPoint) -> CGPoint {
-        // Window coordinates rise upward, while the document is flipped.
-        documentOrigin.x += self.pointer.x - pointer.x
-        documentOrigin.y += pointer.y - self.pointer.y
-        self.pointer = pointer
-        return documentOrigin
-    }
-
-    mutating func rebase(to origin: CGPoint) {
-        documentOrigin = origin
-    }
-}
-
 /// Image and document coordinates both start in the upper-left corner.
 struct PreviewGeometry: Equatable {
     let viewport: CGSize

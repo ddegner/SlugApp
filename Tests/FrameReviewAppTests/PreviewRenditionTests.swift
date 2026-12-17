@@ -1,4 +1,7 @@
 import CoreGraphics
+import Darwin
+import Foundation
+@testable import FrameReviewCore
 import Testing
 @testable import FrameReviewApp
 
@@ -39,5 +42,28 @@ struct PreviewRenditionTests {
         #expect(PreviewRendition.detailPixels(for: CGSize(width: CGFloat.greatestFiniteMagnitude, height: 1), displayScale: 2) == 8192)
         #expect(PreviewRendition.detailPixels(for: CGSize(width: CGFloat.nan, height: 1), displayScale: 2) == 256)
         #expect(PreviewRendition.detailPixels(for: .zero, displayScale: 0) == 256)
+    }
+
+    @MainActor @Test func filmstripGeometryCacheIgnoresDefaultRatioAndCoalescesMeasurements() async throws {
+        let cache = FilmstripGeometryCache()
+        let first = PhotoFile(url: URL(filePath: "/tmp/a.jpg"), kind: .raster, fileState: stat())
+        let second = PhotoFile(url: URL(filePath: "/tmp/b.jpg"), kind: .raster, fileState: stat())
+        let third = PhotoFile(url: URL(filePath: "/tmp/c.jpg"), kind: .raster, fileState: stat())
+        var flushes = 0
+
+        cache.recordAspect(1.5, for: first) { flushes += 1 }
+        #expect(!cache.hasPendingAspects)
+        #expect(flushes == 0)
+        #expect(cache.aspect(for: first) == nil)
+
+        cache.recordAspect(0.75, for: second) { flushes += 1 }
+        cache.recordAspect(2.0, for: third) { flushes += 1 }
+        let deadline = ContinuousClock.now + .seconds(10)
+        while flushes == 0 && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(flushes == 1)
+        #expect(cache.aspect(for: second) == 0.75)
+        #expect(cache.aspect(for: third) == 2.0)
     }
 }

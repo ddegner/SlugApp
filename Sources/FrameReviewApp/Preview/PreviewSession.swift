@@ -101,12 +101,18 @@ final class PreviewSession {
     var referenceMagnification: PreviewMagnification = .fit
     let candidate = PreviewTransform()
     let reference = PreviewTransform()
-    let panes = ReviewSplitPresentation()
+    let panes: ReviewSplitPresentation
     let candidateLoader = PreviewLoader()
     let referenceLoader = PreviewLoader()
     private(set) var isSteppingFit = false
     @ObservationIgnored private var fitNavigationTarget: PreviewMarkTarget?
     @ObservationIgnored private var fitSettleTask: Task<Void, Never>?
+
+    init(panes: ReviewSplitPresentation = ReviewSplitPresentation()) {
+        self.panes = panes
+    }
+
+    isolated deinit { fitSettleTask?.cancel() }
 
     func loader(isReference: Bool) -> PreviewLoader { isReference ? referenceLoader : candidateLoader }
     var focus: PreviewFocus = .canvas
