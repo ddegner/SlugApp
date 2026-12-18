@@ -77,6 +77,48 @@ struct MetadataReliabilityBenchmarks {
         }
     }
 
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["SLUG_CACHE_BENCHMARK"] == "1"))
+    func cacheWorkloads() async throws {
+        let clock = ContinuousClock()
+        func elapsed(_ start: ContinuousClock.Instant) -> Double {
+            let duration = start.duration(to: clock.now).components
+            return Double(duration.seconds) * 1_000 + Double(duration.attoseconds) / 1e15
+        }
+        let workspace = testWorkspace()
+        workspace.saveIngestCreatorDefaults(CaptionTemplate(creator: "Photographer", credit: "Agency", copyright: "Studio"),
+                                             fields: IngestMetadataPresets.defaultsFields)
+        workspace.beginIngest()
+        let draft = try #require(workspace.ingestDraft)
+        defer { workspace.cancelTransferDraft(draft) }
+        draft.ingestOptions = .initialDefaults
+        var matches = 0
+        let ingest = clock.now
+        for index in 0..<500 {
+            draft.ingestOptions.metadata.editTemplateText("Assignment \(index)", for: .headline)
+            for _ in 0..<8 {
+                let rules = workspace.ingestMetadataRules(for: draft)
+                if rules.patch?.credit == .set("Agency") && rules.patch?.headline == .set("Assignment \(index)") {
+                    matches += 1
+                }
+            }
+        }
+        print("CACHE ingest \(elapsed(ingest))")
+        try #require(matches == 4_000)
+        let writer = XMPStore()
+        try await withFrames(count: 1_000, writer: writer) { _, _, frames in
+            let start = clock.now
+            for frame in frames {
+                let plan = try await writer.planCaptureWrite(XMPPatch(rating: .set(4)), to: frame, policy: .sidecarAndJPEG)
+                _ = try await writer.applyCaptureSidecar(plan)
+            }
+            print("CACHE xmp \(elapsed(start))")
+            let reader = XMPStore()
+            for frame in frames {
+                try #require(try await reader.read(frame.sidecar).metadata.rating == 4)
+            }
+        }
+    }
+
     private func withFrames(
         count: Int, writer: XMPStore,
         _ test: (Workspace, ReviewTab, [PhotoCapture]) async throws -> Void

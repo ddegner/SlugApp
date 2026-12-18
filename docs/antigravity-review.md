@@ -387,13 +387,13 @@ The reviewer also raised a date alias concern. Field copying already propagates 
 
 ### Editing coordination
 
-Orchestrator reviewed the working diff leading to `401ce80`. Its findings covered Untag All, blocked writes, changes to the read order during a pending tag, queued corrections and auto-advance after switching tabs. The coordinator registers the original targets before the first read and orders overlapping requests. It keeps unrelated requests independent and leaves image and sidecar work on the existing writers. Queued star and color corrections can replace a waiting request. Toggles keep their sequence. Optimistic values stay separate from verified marks.
+Orchestrator reviewed the working diff leading to `401ce80`. Its findings covered Untag All, blocked writes, changes to the read order during a pending tag, queued corrections and auto-advance after switching tabs. The coordinator registers the original targets before the first read and orders overlapping requests. It keeps unrelated requests independent and leaves image and sidecar work on the existing writers. The initial approach allowed later corrections to replace a waiting rating or color. The follow-up below removes replacement and preserves every accepted edit. Optimistic values stay separate from verified marks.
 
 Untag All reads unknown tags before checking write access and checks only the photos that need changing. An unreadable entry is reported without canceling unrelated drafts. Deferred requests check the lease, file versions, trash, history and draft state. A read under a former priority cannot populate the current tag cache. Auto-advance checks the active tab and original targets. The existing selection departure confirmation remains in control of deferred selection edits.
 
 The first targeted run identified a delay for explicit commands with a known display state. The first full run exposed four tests that assumed a cold tag was already loaded. The warm tests now wait for the reader and the cold tests check pending work and verified results. Reruns passed, including an existing JPEG tag followed by a toggle, a rating and navigation, two toggles before a read, and a deliberately delayed caption with a second photo free to save.
 
-### Release comparison
+### Initial Release comparison
 
 Compared `5e460ec` with the integrated changes on the same Mac. Six alternating baseline and candidate pairs ran the identical opt-in `MetadataReliabilityBenchmarks` test in fresh Release processes with testing enabled. Each process generated 2,000 local 640 × 480 JPEGs, moved focus 500 times, issued 200 alternating star and color commands, then edited 60 captions. All 520 destination checks per run passed. Both the JPEG and the sidecar were reopened for each edited photo.
 
@@ -414,3 +414,40 @@ Compared `5e460ec` with the integrated changes on the same Mac. Six alternating 
 Each cell uses the median across six processes. The largest mark drain increase was 16.4% in pair two. The other five changes ranged from −5.1% to +3.4%. No measure slowed by over 5% in more than one pair. These times cover workspace commands, background saving and peak process memory before readback. Onscreen rendering, physical key latency and external drives remain unmeasured.
 
 To reproduce, use the same test source in both trees. Build each with `swift build -c release --build-tests -Xswiftc -enable-testing` and alternate `SLUG_METADATA_BENCHMARK=1 swift test -c release --skip-build --filter MetadataReliabilityBenchmarks`. The comparison packages retained all production sources and only the benchmark and workspace test helper in the app test target.
+
+### Integration checks
+
+The initial integrated serial `swift test --no-parallel` run passed 205 XCTest cases and 1,413 Swift Testing tests. The runners skipped 12 and 41 respectively, including optional camera, live handoff and opt-in performance cases. The project camera checker confirmed all seven required tests with disposable copies of Sony ARW, Canon CR3, Nikon NEF and Pentax DNG fixtures. The Release comparison above exercises the opt-in workload separately.
+
+The Orchestrator CLI selected `gemini-pro-orchestrator-neon`. It did not accept an explicit effort flag for this model. Each prompt requested Gemini 4 Neon Extra High. The CLI did not independently confirm the planner effort.
+
+### Integration review and ordered edits
+
+Orchestrator reviewed the combined diff through `97d4e41`. It reported truncation in the final documentation. Its overlapping group case reproduced during a blocked caption save. A rating of 4 on photo A, 5 on A and B, and finally 2 on A incorrectly left 5 on both. An intermediate fix limited correction replacement to adjacent requests. David then specified that each accepted mark must be written in order. The final implementation removes both replacement before writing and cancellation of pending image writes for corrections.
+
+A gated test reads the sidecar and JPEG before each of five consecutive image publications. Undo tests restore each prior value and preserve the original group. The first follow-up failed Undo after an intervening group because the earlier command acquired its history position too late. The coordinator now reserves that position when the edit is accepted. Another test caught auto-advance following an earlier view during a correction. Navigation now uses the latest displayed request. A deferred tag refresh also updates the filtered results if no write is required. Showing a provisional tag in the filter could move focus before auto-advance. The badge appears immediately and the filter changes with the resolved operation.
+
+The reviewer suggested that a strict JPEG copy might reject a conflict with an excluded sidecar. The existing planner adds that sidecar to the job. A test proves that a sidecar-first conflict is rejected, while JPEG-first writes the requested edit and copies the unchanged sidecar byte for byte.
+
+Enabling the image publication journal callback in the 42-case matrix exposed four failing image-first orders. During a recoverable image-only save, verification compared the first image against a stale sidecar. Each publication now checks its own embedded fields and the sidecar revision. The complete capture is verified in the planned read order.
+
+### Cache comparison
+
+The opt-in `SLUG_CACHE_BENCHMARK=1` test compares separate Ingest and sidecar workloads in six alternating pairs of Release processes. The uncached build skipped lookup and storage in `TransferDraft.cachedRules` and disabled reuse in `XMPStore.emptyLiteralSidecarCache`. The two test bodies run independently. The Ingest test has no photo writes. The XMP test has no Ingest rule lookups. Both versions validate the same outputs.
+
+| Workload | Without reuse | With reuse | Median reduction |
+| --- | ---: | ---: | ---: |
+| 500 assignment changes with eight form reads each | 3,343.66 ms | 438.88 ms | 86.9% |
+| 1,000 identical four-star edits on absent sidecars, including disk publication | 968.09 ms | 847.80 ms | 12.4% |
+
+Both caches were faster in every pair and remain enabled. The smallest improvements were 86.8% for Ingest and 8.8% for XMP. The sidecar measurement includes projection preparation and excludes JPEG embedding. The test reopens all 1,000 sidecars after timing.
+
+### Follow-up review
+
+Orchestrator reviewed the additional changes for ordered writes, the progress popup, cache measurement and image verification. I checked all three findings against the complete source and tests.
+
+- The diff omitted the existing cleanup in `saveRequestedMarks`. On failure it marks all unfinished requests as failed, settles each queued individual action and leaves the original action to its owner. The failure test verifies that the queued label settles and the group rating remains undoable.
+- The suggested split of explicit tags cannot occur. The independent group path requires `!readsTags`. Both explicit tag values and a toggle set `readsTags` to true. Group tags retain their shared decision and Undo.
+- The rating presentation flag suppresses a second navigation while a previous rating already owns that movement. Every correction updates the displayed mark on acceptance and remains in the write queue. The tests cover the newest requesting view, a filter change, and returning to a frame while an earlier save is still active.
+
+The shared mark reader initially missed a second explicitly supplied raster when its primary was also a JPEG. Both JPEGs now participate in order. The previous test expected an absent label to inherit but an absent rating to stay missing. It now checks that both fields inherit, with explicit clears still stopping fallback.

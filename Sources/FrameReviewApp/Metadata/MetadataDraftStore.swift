@@ -59,7 +59,7 @@ final class MetadataDraftStore {
     @ObservationIgnored let clock: ReviewDebounceClock
     @ObservationIgnored private let persistence: WorkspaceStore?
     // Keep focus changes proportional to pending saves, even after viewing thousands of captures.
-    @ObservationIgnored private(set) var autosaves: [String: MetadataAutosave] = [:]
+    private(set) var autosaves: [String: MetadataAutosave] = [:]
     @ObservationIgnored private var needsCheckpoint = false
     @ObservationIgnored private var checkpointTimer: Task<Void, Never>?
     @ObservationIgnored private var pendingCheckpoint: Task<Bool, Never>?

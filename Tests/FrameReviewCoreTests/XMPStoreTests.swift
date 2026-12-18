@@ -1139,7 +1139,8 @@ final class XMPStoreTests: XCTestCase {
                 sidecar: sidecar, embedded: unlabeled, pairedJPEG: companion
             )
             XCTAssertEqual(companionFallback.label, "Yellow")
-            XCTAssertNil(companionFallback.rating)
+            // Both fields are missing on the primary. Each inherits from the same companion.
+            XCTAssertEqual(companionFallback.rating, 5)
 
             let cleared = try await store.apply(XMPPatch(label: .clear), to: sidecar, expected: original.version)
             XCTAssertTrue(cleared.version.exists)

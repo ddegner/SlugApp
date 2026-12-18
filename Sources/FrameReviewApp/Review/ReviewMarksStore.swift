@@ -30,8 +30,14 @@ final class ReviewMarksEntry {
 
     var isTagged: Bool { pendingTag ?? portableTag ?? localMark?.picked ?? false }
 
-    var displayMark: LocalMark? {
-        guard let tag = queuedTag ?? pendingTag ?? portableTag else { return localMark }
+    var displayMark: LocalMark? { mark(showing: queuedTag ?? pendingTag ?? portableTag) }
+
+    // A speculative toggle can paint the badge immediately. Filtering and
+    // auto-advance must move together once the actual source tag is known.
+    fileprivate var filterMark: LocalMark? { mark(showing: pendingTag ?? portableTag) }
+
+    private func mark(showing value: Bool?) -> LocalMark? {
+        guard let tag = value else { return localMark }
         guard tag || localMark != nil else { return nil }
         var mark = localMark ?? LocalMark()
         mark.picked = tag
@@ -169,6 +175,8 @@ final class ReviewMarksStore {
         if entry.isPending != value { entry.isPending = value; pendingRevision &+= 1 }
     }
 
+    func isWriting(_ id: String) -> Bool { entries[id]?.isPending == true }
+
     var pendingIDs: Set<String> {
         _ = pendingRevision
         return Set(entries.compactMap { $0.value.isPending ? $0.key : nil })
@@ -197,7 +205,7 @@ final class ReviewMarksStore {
     var localSnapshot: [String: LocalMark] { _ = localRevision; return entries.compactMapValues(\.localMark) }
     var displaySnapshot: [String: LocalMark] {
         _ = (localRevision, tagRevision)
-        return entries.compactMapValues(\.displayMark)
+        return entries.compactMapValues(\.filterMark)
     }
     var ratingSnapshot: [String: Int] { _ = ratingRevision; return entries.compactMapValues(\.rating) }
     var labelSnapshot: [String: String] { _ = labelRevision; return entries.compactMapValues(\.portableLabel) }

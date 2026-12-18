@@ -439,20 +439,23 @@ public actor XMPStore {
 
     private func readReviewMetadata(
         for capture: PhotoCapture, requiresExistingSidecar: Bool = true, metadataReaderVersion: ImageMetadataReaderVersion,
-        readOrder: MetadataReadOrder? = nil
+        readOrder: MetadataReadOrder
     ) throws -> XMPReviewMetadata {
         let sources = ReviewMetadataSources(capture, requiresExistingSidecar: requiresExistingSidecar)
         let contents = try reviewSidecarContents(for: sources)
         let (packet, snapshot, sidecarWriteError) = try parseReviewPacket(contents, version: metadataReaderVersion)
         var values: XMPMetadata
         let marks: ReviewMarks
-        if let readOrder, sources.needsOrderedRead(readOrder) {
-            values = try Self.readOrderedValues(from: sources, sidecar: packet, snapshot: snapshot, order: readOrder)
-            marks = try resolveOrderedMarks(from: sources, sidecar: packet, order: readOrder)
+        if sources.needsOrderedRead(readOrder) {
+            values = try Self.readOrderedValues(from: sources, sidecar: packet, snapshot: snapshot,
+                                                order: readOrder, version: metadataReaderVersion)
+            marks = try resolveReviewMarks(from: sources, sidecar: packet, readsLabel: true, readsTag: true,
+                                           order: readOrder, metadataReaderVersion: metadataReaderVersion)
         } else {
             let embedded = try Self.readEmbeddedReviewProjection(sources.primary, metadataReaderVersion: metadataReaderVersion)
             values = packet.overlay(snapshot, on: embedded.values)
             marks = try resolveReviewMarks(from: sources, sidecar: packet, readsLabel: true, readsTag: true,
+                                           order: readOrder,
                                            primaryTIFFPacket: embedded.tiffPacket, primaryNativeImage: embedded.nativeImage,
                                            metadataReaderVersion: metadataReaderVersion)
         }
@@ -598,7 +601,29 @@ public actor XMPStore {
 
         func needsOrderedRead(_ order: MetadataReadOrder) -> Bool {
             // A single original with a sidecar can reuse its already decoded projection.
-            order.sources.first != .sidecar || (pairedRaster != nil && !JPEGXMPLayout.hasJPEGExtension(primary))
+            order.sources.first != .sidecar || pairedRaster != nil
+        }
+
+        enum Layer {
+            case sidecar
+            case image(URL)
+        }
+
+        func layers(in order: MetadataReadOrder) -> [Layer] {
+            var layers: [Layer] = []
+            layers.reserveCapacity(3)
+            for source in order.sources {
+                if source == .sidecar {
+                    layers.append(.sidecar)
+                } else if let image = image(for: source) {
+                    layers.append(.image(image))
+                    // Explicit raster companions follow their primary within the JPEG source.
+                    if source == .jpeg, let pairedRaster, pairedRaster != image {
+                        layers.append(.image(pairedRaster))
+                    }
+                }
+            }
+            return layers
         }
 
         func image(for source: MetadataReadOrder.Source) -> URL? {
@@ -621,19 +646,20 @@ public actor XMPStore {
         if case .append? = patch?.keywords { keywords = true }
         var appends = patch?.iptcAppends ?? [:]
         var positions = patch?.supplementalCategoryEdits.isEmpty == false
-        for source in order.sources {
+        for source in sources.layers(in: order) {
             let packet: XMPPacket
             let layer: XMPSnapshot
-            if source == .sidecar {
+            switch source {
+            case .sidecar:
                 (packet, layer) = (sidecar, snapshot)
-            } else if let image = sources.image(for: source) {
+            case .image(let image):
                 let inheritance = caption || keywords || positions || !appends.isEmpty
                     ? EmbeddedTemplateInheritance(caption: caption, keywords: keywords, editorial: Set(appends.keys),
                                                   creatorIdentityAppend: nil, supplementalCategoryPositions: positions,
                                                   protectedAppends: appends)
                     : nil
                 (packet, layer) = try readEmbeddedSource(image, inheriting: inheritance, version: version)
-            } else { continue }
+            }
             if caption && (packet.owns(.caption) || layer.metadata.caption != nil) { caption = false }
             if keywords && layer.hasExplicitKeywords { keywords = false }
             if positions && (packet.ownsEditorialField(.supplementalCategories) || layer.metadata.iptc[.supplementalCategories] != nil) {
@@ -715,7 +741,7 @@ public actor XMPStore {
     }
 
     private func readReviewMarks(
-        from sources: ReviewMetadataSources, readsLabel: Bool, readOrder: MetadataReadOrder? = nil
+        from sources: ReviewMetadataSources, readsLabel: Bool, readOrder: MetadataReadOrder = .default
     ) throws -> XMPReviewMarks {
         try Task.checkCancellation()
         let data: Data?
@@ -728,12 +754,8 @@ public actor XMPStore {
             throw XMPStoreError.sourceChanged
         }
         let packet = data.flatMap { try? XMPPacket($0) }
-        let marks: ReviewMarks
-        if readsLabel, let readOrder, sources.needsOrderedRead(readOrder) {
-            marks = try resolveOrderedMarks(from: sources, sidecar: packet, order: readOrder)
-        } else {
-            marks = try resolveReviewMarks(from: sources, sidecar: packet, readsLabel: readsLabel, readsTag: readsLabel)
-        }
+        let marks = try resolveReviewMarks(from: sources, sidecar: packet, readsLabel: readsLabel,
+                                           readsTag: readsLabel, order: readOrder)
         return XMPReviewMarks(rating: marks.rating?.integer, label: marks.portableLabel, tagged: marks.tagged)
     }
 
@@ -762,17 +784,24 @@ public actor XMPStore {
         }
     }
 
-    private func resolveOrderedMarks(
-        from sources: ReviewMetadataSources, sidecar: XMPPacket?, order: MetadataReadOrder
+    /// Both the inspector and the lightweight mark reader stop at the first
+    /// owner of each field. Reuse an already decoded primary when available.
+    private func resolveReviewMarks(
+        from sources: ReviewMetadataSources, sidecar: XMPPacket?, readsLabel: Bool, readsTag: Bool = false,
+        order: MetadataReadOrder = .default, primaryTIFFPacket: XMPPacket? = nil,
+        primaryNativeImage: NativeReviewImage? = nil, metadataReaderVersion: ImageMetadataReaderVersion = .current
     ) throws -> ReviewMarks {
+        try Task.checkCancellation()
         var result = ReviewMarks()
-        for source in order.sources {
+        for source in sources.layers(in: order) {
             let needsRating = !result.blocksRatingFallback
-            let needsLabel = !result.blocksLabelFallback
-            let needsTag = result.tagged == nil
+            let needsLabel = readsLabel && !result.blocksLabelFallback
+            let needsTag = readsTag && result.tagged == nil
             guard needsRating || needsLabel || needsTag else { break }
             let marks: ReviewMarks
-            if source == .sidecar, let sidecar {
+            switch source {
+            case .sidecar:
+                guard let sidecar else { continue }
                 let label = needsLabel ? (try? sidecar.labelText()) : nil
                 let ownsLabel = needsLabel && sidecar.owns(.label)
                 marks = ReviewMarks(rating: needsRating ? (try? sidecar.imageRating()) : nil,
@@ -781,11 +810,12 @@ public actor XMPStore {
                                     tagged: needsTag ? sidecar.photoMechanicReviewTag() : nil,
                                     blocksLabelFallback: label != nil || ownsLabel,
                                     blocksRatingFallback: needsRating && sidecar.owns(.rating))
-            } else if let image = sources.image(for: source) {
+            case .image(let image):
                 marks = try readEmbeddedReviewMarks(image, readsRating: needsRating, readsLabel: needsLabel,
-                                                   readsColorClass: needsLabel && result.classLabel == nil, readsTag: needsTag)
-            } else {
-                continue
+                                                   readsColorClass: needsLabel && result.classLabel == nil, readsTag: needsTag,
+                                                   tiffPacket: image == sources.primary ? primaryTIFFPacket : nil,
+                                                   nativeImage: image == sources.primary ? primaryNativeImage : nil,
+                                                   metadataReaderVersion: metadataReaderVersion)
             }
             if needsRating {
                 result.rating = marks.rating
@@ -799,49 +829,6 @@ public actor XMPStore {
             if needsTag { result.tagged = marks.tagged }
         }
         return result
-    }
-
-    private func resolveReviewMarks(
-        from sources: ReviewMetadataSources, sidecar: XMPPacket?, readsLabel: Bool, readsTag: Bool = false,
-        primaryTIFFPacket: XMPPacket? = nil,
-        primaryNativeImage: NativeReviewImage? = nil, metadataReaderVersion: ImageMetadataReaderVersion = .current
-    ) throws -> ReviewMarks {
-        try Task.checkCancellation()
-        var marks = ReviewMarks(rating: try? sidecar?.imageRating())
-        if readsLabel, let sidecar {
-            do { marks.label = try sidecar.labelText() }
-            catch { marks.label = "" }
-            if marks.label == nil { marks.classLabel = sidecar.photoMechanicReviewLabel() }
-        }
-        let needsRating = marks.rating == nil && sidecar?.owns(.rating) != true
-        let needsLabel = readsLabel && marks.label == nil
-        if readsTag { marks.tagged = sidecar?.photoMechanicReviewTag() }
-        let needsPrimaryTag = readsTag && marks.tagged == nil
-        guard needsRating || needsLabel || needsPrimaryTag else { return marks }
-
-        let primary = try readEmbeddedReviewMarks(
-            sources.primary, readsRating: needsRating, readsLabel: needsLabel, readsColorClass: needsLabel,
-            readsTag: needsPrimaryTag,
-            tiffPacket: primaryTIFFPacket, nativeImage: primaryNativeImage, metadataReaderVersion: metadataReaderVersion
-        )
-        if needsRating { marks.rating = primary.rating }
-        marks.label = marks.label ?? primary.label
-        marks.classLabel = marks.classLabel ?? primary.classLabel
-        if needsPrimaryTag { marks.tagged = primary.tagged ?? marks.tagged }
-        let needsPairedLabel = needsLabel && marks.label == nil && !primary.blocksLabelFallback
-        let needsPairedTag = readsTag && marks.tagged == nil
-        if let pairedRaster = sources.pairedRaster, needsPairedLabel || needsPairedTag {
-            let paired = try readEmbeddedReviewMarks(
-                pairedRaster, readsRating: false, readsLabel: needsPairedLabel,
-                readsColorClass: needsPairedLabel && marks.classLabel == nil, readsTag: needsPairedTag,
-                metadataReaderVersion: metadataReaderVersion
-            )
-            if needsPairedLabel { marks.label = paired.label }
-            marks.classLabel = marks.classLabel ?? paired.classLabel
-            if needsPairedTag { marks.tagged = paired.tagged }
-        }
-        try Task.checkCancellation()
-        return marks
     }
 
     private func readEmbeddedReviewMarks(
@@ -2653,13 +2640,13 @@ public actor XMPStore {
                 beforeExchange: recordIntendedImageVersion, verifiesOnDisk: recordIntendedImageVersion != nil,
                 recordingChanges: recordingChanges
             )
-            if recordIntendedImageVersion != nil, image == capture.primary {
-                let updated = capture.replacingFile(image, with: result.image)
-                let review = try readReviewMetadata(for: updated, metadataReaderVersion: recipe.readerVersion)
-                guard review.snapshot.version == projection.sidecarVersion, review.sidecarWriteError == nil else {
-                    throw XMPStoreError.conflict
-                }
-                try MetadataRules.verifyEffectiveEmbedding(recipe, embedded: result.snapshot.metadata, effective: review.values)
+            if recordIntendedImageVersion != nil {
+                // Another requested image may still be waiting for its turn. Check
+                // this publication alone, then verify the full capture in plan order
+                // in readVerifiedImageOnlySave after the last destination finishes.
+                guard try read(projection.sidecar).version == projection.sidecarVersion else { throw XMPStoreError.conflict }
+                let effective = try Self.readEmbeddedForReview(result.image.url, metadataReaderVersion: recipe.readerVersion)
+                try MetadataRules.verifyEffectiveEmbedding(recipe, embedded: result.snapshot.metadata, effective: effective)
             }
             return result.image
         } catch {
@@ -2797,10 +2784,7 @@ public actor XMPStore {
         guard projection.image.url == image.url, capture.files.contains(image),
               capture.reviewSidecar == projection.sidecar, try !PhotoLibrary.captureGroupHasChanged(capture),
               try publishedImageVersion(for: image) == expected else { throw XMPStoreError.sourceChanged }
-        let review = try readReviewMetadata(for: capture, metadataReaderVersion: projection.recipe.readerVersion)
-        guard review.snapshot.version == projection.sidecarVersion, review.sidecarWriteError == nil else {
-            throw XMPStoreError.conflict
-        }
+        guard try read(projection.sidecar).version == projection.sidecarVersion else { throw XMPStoreError.conflict }
         if let format = MetadataEmbeddingFormat(image: image) {
             let embedded = try readImageXMP(image, kind: .init(format), readerVersion: projection.recipe.readerVersion)
             let effective = try Self.readEmbeddedForReview(image.url, metadataReaderVersion: projection.recipe.readerVersion)

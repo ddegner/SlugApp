@@ -344,6 +344,44 @@ struct PhotoCopyMetadataTests {
         }
     }
 
+    @Test func strictJPEGCopyIncludesTheExistingSidecarWhenCheckingPriority() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "StrictCopy-\(UUID())")
+        let source = root.appending(path: "Source")
+        let destination = root.appending(path: "Destination")
+        for folder in [source, destination] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        defer { try? FileManager.default.removeItem(at: root) }
+        let jpeg = source.appending(path: "Frame.jpg")
+        let raw = source.appending(path: "Frame.dng")
+        let sidecar = source.appending(path: "Frame.xmp")
+        try writeImage(raw, format: .tiff, date: nil, offset: nil, subsecond: nil)
+        try writeJPEG(jpeg, date: "2024:02:29 23:40:01")
+        let store = XMPStore()
+        let version = try await store.read(sidecar).version
+        _ = try await store.apply(XMPPatch(caption: .set("Retained")), to: sidecar, expected: version)
+        let capture = PhotoCapture(id: raw.path, files: [
+            try #require(PhotoFile(url: raw, kind: .raw)), try #require(PhotoFile(url: jpeg, kind: .raster)),
+            try #require(PhotoFile(url: sidecar, kind: .xmp))
+        ], directory: source, storageStem: "Frame", hasAmbiguousCompanions: false)
+        let operations = try FileOperations(journalURL: root.appending(path: "jobs.sqlite"))
+        func group(_ order: MetadataReadOrder) -> PhotoCopyGroup {
+            let template = PhotoCopyMetadata(image: raw, sidecar: sidecar, patch: XMPPatch(caption: .set("JPEG edit")),
+                                             writePolicy: .jpeg, readOrder: order)
+            return PhotoCopyGroup(files: [jpeg], metadata: template, reviewedCapture: capture)
+        }
+        do {
+            _ = try await operations.previewPhotoCopy(groups: [group(.default)], destination: destination, conflicts: .fail)
+            Issue.record("The copied sidecar would hide the JPEG edit")
+        } catch FileOperationError.unavailable(_, let reason) {
+            #expect(reason == XMPStoreError.sidecarOverridesEmbeddedMetadata.localizedDescription)
+        }
+        let preview = try await operations.previewPhotoCopy(groups: [group(.jpegSidecarRAW)], destination: destination, conflicts: .fail)
+        #expect(Set(preview.items.map(\.destination.lastPathComponent)) == ["Frame.jpg", "Frame.xmp"])
+        let job = try await operations.confirmPhotoCopy(preview, after: nil)
+        #expect(try await operations.run(jobID: job.id).isComplete)
+        #expect(try await store.readEmbedded(destination.appending(path: "Frame.jpg")).caption == "JPEG edit")
+        #expect(try Data(contentsOf: destination.appending(path: "Frame.xmp")) == Data(contentsOf: sidecar))
+    }
+
     @Test func jpegOnlyCopyUsesThePairedRAWForTemplateInheritanceWithoutCopyingIt() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "FrameReviewJPEGOnlyTemplate-\(UUID())")
         let source = root.appending(path: "Source")

@@ -1724,7 +1724,7 @@ final class Workspace {
 
     func applyResolvedTag(_ picked: Bool, for captures: [PhotoCapture], in tab: ReviewTab,
                           surfaceMode: ReviewMode, clearingFolder: Bool, policy: MetadataWritePolicy,
-                          order: MetadataReadOrder) -> Task<Void, Never>? {
+                          order: MetadataReadOrder, reserved: ReviewHistoryAction? = nil) -> Task<Void, Never>? {
         let targets = order == preferences.metadataReadOrder
             ? captures.filter { marksStore.entry(for: $0.id).isTagged != picked } : captures
         guard let first = targets.first else { return nil }
@@ -1753,9 +1753,11 @@ final class Workspace {
         if stillTargeted { tab.cancelPendingReviewPosition() }
         let task: Task<Void, Never>?
         if targets.count == 1 {
-            task = submitReviewMark(.tag(picked), for: first, in: tab, surfaceMode: mode, policy: policy, order: order)
+            task = submitReviewMark(.tag(picked), for: first, in: tab, surfaceMode: mode,
+                                    owner: reserved.map(ReviewMarkRequest.History.individual), policy: policy, order: order)
         } else {
-            task = submitSelectedReviewMarks(.tag(picked), selection: targets, in: tab, surfaceMode: mode, policy: policy, order: order)
+            task = submitSelectedReviewMarks(.tag(picked), selection: targets, in: tab, surfaceMode: mode,
+                                             policy: policy, order: order, reserved: reserved)
         }
         guard let task else { return nil }
         if mode == .survey, !clearingFolder, !picked {

@@ -70,7 +70,9 @@ struct MetadataDraftRecoveryTests {
         workspace.updateInspectorMetadata(capture, in: tab, surfaceMode: .grid) { $0.caption = "Temporary" }
         let action = try #require(workspace.reviewUndoHistory.next(.undo))
         #expect(workspace.hasScheduledMetadataAutosave(for: capture))
-        #expect(workspace.focusedMetadataActivity(in: .contactSheet) == "A.jpg · Metadata save queued")
+        #expect(workspace.focusedMetadataActivity(in: .contactSheet) == nil)
+        let progress = workspace.jobStatuses(includingBriefMetadataJobs: true).filter { $0.workflow == .saveMetadata }
+        #expect(progress.map(\.message) == ["A.jpg"])
         #expect(InspectorPresentationSnapshot(workspace: workspace, tab: tab).save?.warning == nil)
         workspace.updateInspectorMetadata(capture, in: tab, surfaceMode: .grid) { $0.caption = nil }
         #expect(!workspace.hasScheduledMetadataAutosave(for: capture))

@@ -360,8 +360,12 @@ struct CaptureMetadataWritingTests {
             case .verifyImageOnly: projections = []
             }
             for projection in projections {
-                let file = try await store.applyCaptureProjection(projection, capture: current)
+                let record: (@Sendable (XMPVersion) throws -> Void)? = if policy.writesSidecar { nil } else { { _ in } }
+                let file = try await store.applyCaptureProjection(projection, capture: current, recordIntendedImageVersion: record)
                 current = current.replacingFile(projection.image, with: file)
+            }
+            if !policy.writesSidecar {
+                _ = try await store.readVerifiedImageOnlySave(plan, capture: current, original: capture)
             }
             let after = try await store.readReviewMetadata(for: current, readOrder: order).values
             #expect(after.caption == (before.caption ?? "") + " plus")

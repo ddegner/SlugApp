@@ -494,7 +494,7 @@ extension Workspace {
         let checked = !targets.isEmpty && targets.allSatisfy { capture in
             let entry = marksStore.entry(for: capture.id)
             if let rating = command.rating { return (requestedRating(for: capture.id) ?? entry.rating) == rating }
-            return LocalLabel.effectiveClass(portable: entry.portableLabel, local: entry.localMark?.label ?? .none) == command.color
+            return LocalLabel.effectiveClass(portable: entry.displayedLabel, local: entry.localMark?.label ?? .none) == command.color
         }
         let reason = blocked.map { transferBlock(for: $0) ?? sidecarWriteProblem(for: $0)
             ?? ($0.hasAmbiguousCompanions ? "Check ambiguous companion files." : "Metadata is unavailable for \($0.filename).") }

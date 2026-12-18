@@ -714,7 +714,8 @@ private struct PreviewMarkOverlay: View {
     var body: some View {
         let writable = workspace.canWriteMetadata(for: capture, in: tab)
         let pending = workspace.marksStore.entry(for: capture.id).isPending
-        let canEditMarks = writable && (!pending || workspace.metadataSaves.pendingMarks[capture.id] != nil)
+        let canEditMarks = writable && (!pending || workspace.metadataSaves.pendingMarks[capture.id] != nil
+                                        || workspace.submittedInspectorMetadata[capture.id] != nil)
         let labelControls = tagAndColor(canLabel: canEditMarks)
         let ratingControls = stars(canRate: canEditMarks)
         ViewThatFits(in: .horizontal) {
