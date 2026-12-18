@@ -16,17 +16,27 @@ struct IngestMetadataRules {
         let reserved = Set(locations.explicitFields.map(MetadataTemplateField.iptc))
         var displayed = assignment.populated(with: defaults, excluding: reserved)
         let inherited = defaults.appliedFields.filter { !reserved.contains($0) && !assignment.suppliesField($0) }
-        let collapsed = creatorFields.filter { layout?.section(for: $0) == nil && !reserved.contains($0) }
+        // A field belongs to exactly one editor. Explicit assignment rows and
+        // Keep Incoming rules keep their context menus in the main grid.
+        let collapsed = creatorFields.filter { field in
+            guard !reserved.contains(field), assignment.ingestPreservedFields?.contains(field) != true else { return false }
+            switch layout?.section(for: field) {
+            case .assignment: return false
+            case .savedDefaults: return !assignment.isApplied(field)
+            case nil: return true
+            }
+        }
+        inheritedFields = inherited + collapsed
         if let details {
-            for field in Set(collapsed + inherited) where details.suppliesField(field) {
+            for field in Set(inheritedFields) where details.suppliesField(field) {
+                displayed.keepIncomingInIngest(false, for: field)
                 displayed.copyIngestField(field, from: details)
             }
         }
         form = displayed
         let preserved = displayed.ingestPreservedFields ?? []
         assignmentFields = Set(displayed.appliedFields).union(preserved)
-            .union(locations.authoredFields.map(MetadataTemplateField.iptc))
-        inheritedFields = inherited + collapsed
+            .union(locations.authoredFields.map(MetadataTemplateField.iptc)).subtracting(inheritedFields)
         let changes = displayed.excludingFields(preserved).xmpPatch
         patch = changes == XMPPatch() ? nil : changes
 
@@ -38,7 +48,7 @@ struct IngestMetadataRules {
         preparation = MetadataTemplatePreparation(patch: patch, locationOverrides: effective, gpsFields: effective.gpsFields,
                                                   requestedGPSFields: effective.requestedGPS, preserved: preserved,
                                                   legacyGPSProjection: assignment.geocodesPhotoMechanicLocations == true,
-                                                  locationStyle: assignment.templateVariableStyle)
+                                                  locationStyle: displayed.templateVariableStyle)
     }
 
     func assignmentRows(in layout: MetadataTemplateLayout) -> [MetadataTemplateField] {

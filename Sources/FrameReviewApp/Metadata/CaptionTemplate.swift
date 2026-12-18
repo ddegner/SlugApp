@@ -1072,10 +1072,12 @@ struct CaptionTemplateEditSession {
     mutating func resetCreatorDetails(_ fields: [MetadataTemplateField], defaults: CaptionTemplate) {
         let restored = saved.hasStoredValues ? saved.populated(with: defaults) : saved
         for field in fields {
+            let preserved = restored.ingestPreservedFields?.contains(field) == true
             draft.copyIngestField(field, from: restored)
-            draft.keepIncomingInIngest(restored.ingestPreservedFields?.contains(field) == true, for: field)
+            draft.keepIncomingInIngest(preserved, for: field)
+            baseline.copyIngestField(field, from: restored)
+            baseline.keepIncomingInIngest(preserved, for: field)
         }
-        baseline = restored
     }
 
     mutating func didSave() {

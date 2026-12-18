@@ -1089,7 +1089,9 @@ extension FileOperations {
                 preparedMetadata = try candidate.sidecarVersion == nil ? candidate.plannedOutput() : candidate
             } else {
                 let plan = try candidate.planWithImageProjection()
-                _ = try checkPriority(plan.projection)
+                if let firstImage = try checkPriority(plan.projection) {
+                    _ = try XMPStore.renderMetadataProjection(plan.projection, in: firstImage, verifiesAuthority: true)
+                }
                 preparedMetadata = plan.sidecar
                 if reviewsMetadata, plan.rewritesSidecar, !plan.projection.isEmpty { sidecarWrite = plan.projection }
                 for (source, _) in projectionSources {

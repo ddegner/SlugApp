@@ -139,7 +139,7 @@ struct CreatorSuggestion: Equatable {
         }
     }
 
-    func button(accept: @escaping () -> Void) -> some View {
+    @MainActor func button(accept: @escaping () -> Void) -> some View {
         Button("Use \(title)", action: accept)
             .font(.caption).buttonStyle(.link).lineLimit(1)
             .help("Use \(title) from Creator Details")

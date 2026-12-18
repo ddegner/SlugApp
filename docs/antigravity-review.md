@@ -366,3 +366,51 @@ Orchestrator Gemini 4 Neon Extra High completed **JPEG and RAW Compatibility Rev
 | The current matrix heavily favored older RAW bodies and landscape X3F samples. | Prioritize current Apple ProRAW, Nikon High Efficiency NEF, real ISO-only HDR JPEGs, and portrait Sigma captures. Broaden RAW variance with Fujifilm RAF and Panasonic RW2, and check progressive, restart, Adobe RGB and YCCK JPEGs. |
 
 Neon also flagged stripping zero bytes from UTF-16LE or UTF-32LE packets. JPEG XMP storage specifies UTF-8. The writer scope stays with that specification. Vendor reopening of the four changed CR2, ORF, and PEF originals remains a release gate. [Adobe XMP specification](https://developer.adobe.com/xmp/docs/xmp-specifications/) · [Compatibility evidence](jpeg-raw-compatibility.md) · [Fixture matrix](jpeg-raw-fixture-matrix.md)
+
+## Metadata consistency review, December 17, 2026
+
+The installed Antigravity Orchestrator reviewed the phase diffs and test evidence in read-only planning mode. Reviews used inline diffs without tool permissions. The initial stdin request produced no critique because a command needed permission. The local Swift results below are independent of the reviews.
+
+### Source order and destinations
+
+Orchestrator reviewed the changes in `296d672`. The targeted serial rerun passed 73 core tests and 139 app tests, including all six read orders against seven destination choices. A parallel run had two sidebar assertions in a single Ingest test. The serial run passed both cases.
+
+The review identified an image-first save that could publish a sidecar before proving that the leading image can represent the edit. Review and transfers now check that projection before publication. Location safety now considers unreadable sources through the first stored record and prevents lower-priority sidecars from masking conflicts between embedded locations. Transfer replay passes its stored reader version through ordered reads. Batch uses its recorded read order even when a place report must be obtained during preparation.
+
+The reviewer questioned creator identity validation. Current readers pass this field through the protected append dictionary. Only older reader versions used the separate creator identity argument. Older journals retain their original resolver.
+
+### Creator Details
+
+Orchestrator reviewed `026df0e` after 36 core tests and 199 app tests passed. Its review identified inconsistent lists of editable creator rows and a possible collision with Keep Incoming. The form and edit handler now share the row list. Preserved fields stay with their rule controls. Success resets the Creator Details rows and their baselines without removing unsaved assignment values. A test covers empty credit rows in a legacy layout and an opt-out across save and a Settings change.
+
+The reviewer also raised a date alias concern. Field copying already propagates the variable style to an empty form. When mixing native and imported variables, the form converts the imported capture date alias to `{shot}` before combining them. The regression test checks both meanings of `{date}`.
+
+### Editing coordination
+
+Orchestrator reviewed the working diff leading to `401ce80`. Its findings covered Untag All, blocked writes, changes to the read order during a pending tag, queued corrections and auto-advance after switching tabs. The coordinator registers the original targets before the first read and orders overlapping requests. It keeps unrelated requests independent and leaves image and sidecar work on the existing writers. Queued star and color corrections can replace a waiting request. Toggles keep their sequence. Optimistic values stay separate from verified marks.
+
+Untag All reads unknown tags before checking write access and checks only the photos that need changing. An unreadable entry is reported without canceling unrelated drafts. Deferred requests check the lease, file versions, trash, history and draft state. A read under a former priority cannot populate the current tag cache. Auto-advance checks the active tab and original targets. The existing selection departure confirmation remains in control of deferred selection edits.
+
+The first targeted run identified a delay for explicit commands with a known display state. The first full run exposed four tests that assumed a cold tag was already loaded. The warm tests now wait for the reader and the cold tests check pending work and verified results. Reruns passed, including an existing JPEG tag followed by a toggle, a rating and navigation, two toggles before a read, and a deliberately delayed caption with a second photo free to save.
+
+### Release comparison
+
+Compared `5e460ec` with the integrated changes on the same Mac. Six alternating baseline and candidate pairs ran the identical opt-in `MetadataReliabilityBenchmarks` test in fresh Release processes with testing enabled. Each process generated 2,000 local 640 × 480 JPEGs, moved focus 500 times, issued 200 alternating star and color commands, then edited 60 captions. All 520 destination checks per run passed. Both the JPEG and the sidecar were reopened for each edited photo.
+
+| Measure | Baseline | Candidate | Change |
+| --- | ---: | ---: | ---: |
+| Navigation, median | 0.01154 ms | 0.01104 ms | −4.3% |
+| Mark command, median | 0.04688 ms | 0.04575 ms | −2.4% |
+| Caption edit, median | 0.19092 ms | 0.18546 ms | −2.9% |
+| Navigation, p95 | 0.01613 ms | 0.01600 ms | −0.8% |
+| Mark command, p95 | 0.09340 ms | 0.09292 ms | −0.5% |
+| Caption edit, p95 | 0.29188 ms | 0.29542 ms | +1.2% |
+| Remaining mark saves | 551.98 ms | 562.50 ms | +1.9% |
+| All mark work | 570.09 ms | 580.92 ms | +1.9% |
+| Remaining caption saves | 119.41 ms | 115.31 ms | −3.4% |
+| All caption work | 179.41 ms | 173.34 ms | −3.4% |
+| Peak process RSS | 70.57 MB | 70.79 MB | +0.3% |
+
+Each cell uses the median across six processes. The largest mark drain increase was 16.4% in pair two. The other five changes ranged from −5.1% to +3.4%. No measure slowed by over 5% in more than one pair. These times cover workspace commands, background saving and peak process memory before readback. Onscreen rendering, physical key latency and external drives remain unmeasured.
+
+To reproduce, use the same test source in both trees. Build each with `swift build -c release --build-tests -Xswiftc -enable-testing` and alternate `SLUG_METADATA_BENCHMARK=1 swift test -c release --skip-build --filter MetadataReliabilityBenchmarks`. The comparison packages retained all production sources and only the benchmark and workspace test helper in the app test target.

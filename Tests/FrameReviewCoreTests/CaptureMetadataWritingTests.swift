@@ -371,6 +371,33 @@ struct CaptureMetadataWritingTests {
         }
     }
 
+    @Test func reopenedTransferKeepsTheReviewedOrderAndCompanion() async throws {
+        try await withPair { capture in
+            let jpeg = try #require(capture.raster?.url)
+            let input = PreparedCopyMetadata(
+                image: capture.primary.url, imageVersion: try FileVersion.read(capture.primary.url),
+                sidecar: capture.sidecar, sidecarVersion: try FileVersion.read(capture.sidecar),
+                companion: .init(image: jpeg, version: try FileVersion.read(jpeg)), readOrder: .jpegRAWSidecar,
+                patch: XMPPatch(keywords: .append(["job"])), fixedDateBirthClock: nil,
+                variableCaptureDayFallback: nil, variableCaptureShortDate: nil,
+                readsContainerMetadata: true, metadataReaderVersion: .current
+            )
+            let planned = try #require(try input.plannedOutput())
+            let journal = try JSONEncoder().encode(planned)
+            let reopened = try JSONDecoder().decode(PreparedCopyMetadata.self, from: journal)
+            #expect(reopened.readOrder == .jpegRAWSidecar)
+            #expect(try reopened.render() == planned.render())
+            #expect(try XMPPacket(reopened.render()).snapshot(version: .missing).metadata.keywords == ["jpeg", "job"])
+            var legacy = input
+            legacy.readOrder = nil
+            let original = try JSONDecoder().decode(PreparedCopyMetadata.self, from: JSONEncoder().encode(legacy))
+            #expect(original.readOrder == nil)
+            #expect(try XMPPacket(original.render()).snapshot(version: .missing).metadata.keywords == ["canonical", "job"])
+            try Data("changed".utf8).write(to: jpeg)
+            #expect(throws: FileOperationError.self) { try reopened.render() }
+        }
+    }
+
     @Test func transferUsesSelectedBaseAndKeepsClears() async throws {
         try await withPair { capture in
             let paired = try #require(capture.raster?.url)

@@ -696,6 +696,36 @@ struct IngestWorkflowTests {
         #expect(workspace.ingestCreatorDefaults == saved)
     }
 
+    @Test func emptyCreatorRowsInAnOlderLayoutRemainEditableAndOptOutSurvivesSave() throws {
+        let workspace = testWorkspace()
+        workspace.beginIngest()
+        let draft = try #require(workspace.ingestDraft)
+        defer { workspace.cancelTransferDraft(draft) }
+        draft.ingestOptions = IngestOptions()
+        let credit = MetadataTemplateField.common(.credit)
+        let initial = workspace.ingestMetadataRules(for: draft)
+        #expect(initial.creatorRows(in: workspace.ingestCreatorDefaultsOrder).contains(credit))
+        #expect(!initial.assignmentRows(in: .standard).contains(credit))
+        var form = initial.form
+        form.editTemplateText("Agency", for: .credit)
+        workspace.setCreatorDetails(form, for: draft)
+        #expect(workspace.ingestMetadataRules(for: draft).patch?.credit == .set("Agency"))
+        form.setApplied(false, for: credit)
+        workspace.setCreatorDetails(form, for: draft)
+        try workspace.saveIngestTemplate(named: "Opt out", from: draft)
+        workspace.saveIngestCreatorDefaults(CaptionTemplate(credit: "Studio"), fields: [credit])
+        let rules = workspace.ingestMetadataRules(for: draft)
+        #expect(rules.patch?.credit == nil || rules.patch?.credit == .unchanged)
+        #expect(!rules.form.isTemplateFieldChecked(credit))
+        var preserved = CaptionTemplate()
+        preserved.keepIncomingInIngest(true, for: credit)
+        let keep = IngestMetadataRules(assignment: preserved, defaults: workspace.ingestCreatorDefaults,
+                                       locations: .init(), creatorFields: [credit], layout: .standard)
+        #expect(keep.assignmentRows(in: .standard).contains(credit))
+        #expect(keep.creatorRows(in: [credit]).isEmpty)
+        #expect(keep.patch == nil)
+    }
+
     @Test func creatorSuggestionsRequireAnExplicitEdit() throws {
         let defaults = CaptionTemplate(credit: "Studio", iptc: [.captionWriter: .set(.text("JS"))])
         var value = XMPMetadata()

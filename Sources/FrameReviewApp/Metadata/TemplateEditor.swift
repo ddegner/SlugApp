@@ -110,7 +110,7 @@ struct TemplateEditor: View {
             }
             .onDisappear {
                 editingFields = false
-                editing.resetCreatorDetails(workspace.ingestCreatorDefaultsOrder, defaults: workspace.ingestCreatorDefaults)
+                resetCreatorDetails()
                 templateFieldsID = UUID()
             }
     }
@@ -135,7 +135,7 @@ struct TemplateEditor: View {
             .onChange(of: result?.isSuccessful) { _, successful in
                 guard let successful, let result else { return }
                 if successful {
-                    editing.resetCreatorDetails(workspace.ingestCreatorDefaultsOrder, defaults: workspace.ingestCreatorDefaults)
+                    resetCreatorDetails()
                     templateFieldsID = UUID()
                 }
                 if successful, applyingTo?.scope == BatchTemplateSelection(tab: workspace.activeTab, mode: workspace.activeReviewMode)?.scope {
@@ -279,6 +279,12 @@ struct TemplateEditor: View {
         }
         .font(.callout).foregroundStyle(.secondary)
         .lineLimit(1).truncationMode(.middle)
+    }
+
+    private func resetCreatorDetails() {
+        let layout = fieldLayout.wrappedValue
+        let rows = workspace.ingestCreatorDefaultsOrder.filter { layout.section(for: $0) == nil }
+        editing.resetCreatorDetails(rows, defaults: workspace.ingestCreatorDefaults)
     }
 
     private func resetFeedback() {

@@ -28,7 +28,7 @@ struct IngestMetadataSection: View {
         let options = draft.ingestOptions
         let rules = workspace.ingestMetadataRules(for: draft)
         let assignment = rules.assignmentRows(in: options.metadataLayout)
-        let creator = workspace.ingestCreatorDefaultsOrder.filter { !assignment.contains($0) }
+        let creator = rules.creatorRows(in: workspace.ingestCreatorDefaultsOrder)
         let details = Binding(get: { workspace.ingestMetadataRules(for: draft).form },
                               set: { workspace.setCreatorDetails($0, for: draft) })
         let availability = draft.ingestGPSAvailability

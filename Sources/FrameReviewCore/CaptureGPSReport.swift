@@ -69,13 +69,14 @@ public struct CaptureGPSReport: Sendable, Equatable {
         let readings = images.map(\.gps) + [sidecar?.gps ?? .missing]
         let embedded = images.compactMap { $0.gps.coordinate }.first
         let jpegPrimary = JPEGXMPLayout.hasJPEGExtension(capture.primary.url)
-        let ordered = readOrder.sources.compactMap { source -> GPSMetadata? in
+        func layer(_ source: MetadataReadOrder.Source) -> GPSMetadata? {
             switch source {
             case .sidecar: sidecar
             case .jpeg: jpegPrimary ? primary : paired
             case .raw: jpegPrimary ? nil : primary
             }
         }
+        let ordered = readOrder.sources.compactMap(layer)
         let coordinate = ordered.lazy.compactMap { $0.gps.coordinate }.first
         let availability: CaptureGPSAvailability
         if readings.contains(.conflict) || coordinate.map({ first in
@@ -92,7 +93,8 @@ public struct CaptureGPSReport: Sendable, Equatable {
 
         // Choose the displayed record independently of edit safety. Conflicting
         // embedded records still preclude automatic enrichment.
-        let place = existingPlace(in: capture, images: images, sidecar: sidecar, ordered: ordered)
+        let owner = readOrder.sources.first { layer($0)?.locationCreated != nil }
+        let place = existingPlace(in: capture, images: images, ordered: ordered, sidecarWins: owner == .sidecar)
         var legacy: [IPTCField: String] = [:]
         for source in ordered {
             legacy.merge(source.legacyLocation) { first, _ in first }
@@ -128,13 +130,13 @@ public struct CaptureGPSReport: Sendable, Equatable {
     }
 
     private static func existingPlace(
-        in capture: PhotoCapture, images: [GPSMetadata], sidecar: GPSMetadata?, ordered: [GPSMetadata]
+        in capture: PhotoCapture, images: [GPSMetadata], ordered: [GPSMetadata], sidecarWins: Bool
     ) -> (records: [IPTCRecord]?, conflicting: Bool, readable: Bool) {
         let records = images.compactMap(\.locationCreated)
-        let sidecarRecords = sidecar?.locationCreated
-        let conflicting = sidecarRecords == nil && records.count == 2 && records[0] != records[1]
-        let readable = !capture.hasAmbiguousCompanions && (sidecar?.locationReadable ?? true)
-            && (sidecarRecords != nil || images.allSatisfy(\.locationReadable))
+        let conflicting = !sidecarWins && records.count == 2 && records[0] != records[1]
+        let owner = ordered.firstIndex { $0.locationCreated != nil }
+        let readable = !capture.hasAmbiguousCompanions && ordered.prefix(owner.map { $0 + 1 } ?? ordered.count)
+            .allSatisfy(\.locationReadable)
         return (ordered.lazy.compactMap(\.locationCreated).first, conflicting, readable)
     }
 }
