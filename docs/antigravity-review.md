@@ -451,3 +451,61 @@ Orchestrator reviewed the additional changes for ordered writes, the progress po
 - The rating presentation flag suppresses a second navigation while a previous rating already owns that movement. Every correction updates the displayed mark on acceptance and remains in the write queue. The tests cover the newest requesting view, a filter change, and returning to a frame while an earlier save is still active.
 
 The shared mark reader initially missed a second explicitly supplied raster when its primary was also a JPEG. Both JPEGs now participate in order. The previous test expected an absent label to inherit but an absent rating to stay missing. It now checks that both fields inherit, with explicit clears still stopping fallback.
+
+### Navigation check after ordered publication
+
+I compared `cf6dd0c` with `5e460ec` on the same workload. The first six pairs showed navigation p95 up 6.1%. In six more pairs with the build order reversed, it was up 4.4%. Across all twelve, the median of the run p95s moved from 14.875 to 16.000 microseconds (+7.6%). Median navigation was nearly unchanged (+0.2%). Peak RSS fell 2.8%. Total mark time rose 2.3% and total caption time fell 0.1%.
+
+Each focus move checked the current capture even when no caption timer existed. Observing the entire autosave dictionary also put progress tracking on the path through navigation. The follow-up returns immediately when that dictionary is empty. The progress popup observes a change counter and reads the IDs only when needed. Debounce timing and write order are unchanged.
+
+### Navigation results and label checks
+
+The sixth Orchestrator review found no new ordering or popup issue. It raised a possible fallback from an unreadable sidecar label to an old Photo Mechanic color class. `owns(.label)` is true for an unreadable property, and the resolver returns an empty label in that case. I extended the existing clear test with a malformed label, a stale numeric class and a JPEG with a different embedded label. The lightweight and full readers both returned an empty display label. The inspector reported the sidecar write error. The observer check also confirmed that `isWriting` reads the observable entry’s `isPending`, while changes to the set of writes update the popup counter.
+
+The full serial run passed 205 XCTest and 1,417 Swift Testing tests, with 12 and 42 skipped respectively. The project camera checker verified all seven required tests. I reran the extended sidecar test separately. The AppKit warning about a reentrant table delegate appeared in the folder outline tests. I reproduced it on the unchanged baseline with all four cases of `nativeOutlineDisclosesDeepOpenAndFavoriteTreesWithoutOpeningThem` passing.
+
+I repeated the 2,000-photo Release comparison after the navigation change. The baseline ran first for six pairs, then the candidate ran first for six. All 12,480 file readbacks passed. The values below are medians of the per-process measurements.
+
+| Measure | Baseline | Candidate | Change |
+| --- | ---: | ---: | ---: |
+| Navigation, median | 0.01135 ms | 0.01050 ms | −7.5% |
+| Mark command, median | 0.04100 ms | 0.04273 ms | +4.2% |
+| Caption edit, median | 0.17467 ms | 0.17177 ms | −1.7% |
+| Navigation, p95 | 0.01529 ms | 0.01469 ms | −4.0% |
+| Mark command, p95 | 0.07394 ms | 0.07540 ms | +2.0% |
+| Caption edit, p95 | 0.26150 ms | 0.25271 ms | −3.4% |
+| Remaining mark saves | 441.40 ms | 449.47 ms | +1.8% |
+| All mark work | 457.34 ms | 465.24 ms | +1.7% |
+| Remaining caption saves | 100.78 ms | 97.79 ms | −3.0% |
+| All caption work | 157.14 ms | 153.10 ms | −2.6% |
+| Peak process RSS | 70.26 MB | 68.32 MB | −2.8% |
+
+### Mark command investigation
+
+The median mark command rose by 1.73 microseconds across runs. Comparing within pairs, seven of twelve were over 5% slower. I repeated the twelve pairs with the order reversed. The second set showed median and p95 mark commands up 5.4% and 16.5%. Across all 24 pairs the p95 moved from 73.94 to 80.65 microseconds (+9.1%). Total time to finish the 200 mark saves rose 1.7%.
+
+I traced the main-thread submission path. A mark could read the same pending rating three times, and every surface read the active tab and focus to decide whether Preview should advance. The next change reuses the pending request and the per-photo display entry, checks the view before reading focus and skips clearing a missing error. The FIFO, Undo receipts and immediate badges stay in place.
+
+### Final integration
+
+The seventh Orchestrator review found no reproducible defect in the navigation and mark changes. I checked its assumptions outside the diff. The inspector and command state observe `MetadataEditSession.hasScheduledAutosave` per photo. The popup observes the shared pending IDs. Tag updates mutate the existing mark entry, and clearing an absent error has no side effects. The final serial run passed 1,622 tests with 54 skipped, including a pass for the expanded malformed label test. All seven required camera tests passed again.
+
+Twelve final Release pairs compared the optimized source with `5e460ec` on the same generated 2,000-photo workload. Each build went first six times. The candidate and baseline used identical test sources. Every JPEG and sidecar check passed across 24 processes, totaling 12,480 verified destinations.
+
+| Measure | Baseline | Candidate | Change |
+| --- | ---: | ---: | ---: |
+| Navigation, median | 0.01108 ms | 0.01075 ms | −3.0% |
+| Mark command, median | 0.04567 ms | 0.04377 ms | −4.2% |
+| Caption edit, median | 0.17829 ms | 0.17523 ms | −1.7% |
+| Navigation, p95 | 0.01561 ms | 0.01477 ms | −5.3% |
+| Mark command, p95 | 0.08258 ms | 0.07733 ms | −6.4% |
+| Caption edit, p95 | 0.24885 ms | 0.24442 ms | −1.8% |
+| Remaining mark saves | 460.74 ms | 472.97 ms | +2.7% |
+| All mark work | 478.46 ms | 489.76 ms | +2.4% |
+| Remaining caption saves | 100.92 ms | 98.76 ms | −2.1% |
+| All caption work | 158.36 ms | 154.71 ms | −2.3% |
+| Peak process RSS | 70.52 MB | 68.56 MB | −2.8% |
+
+These are medians across the twelve runs per build. The first pair was slow for both, especially the baseline. Excluding that pair as a sensitivity check, mark command p95 improved 7.3% and total mark time increased 1.1%. No repeatable regression over 5% remained. These tests measure command processing and saving on local storage. They do not measure display rendering, physical keyboard latency or external drives.
+
+Local evidence on the test Mac is under `Build/Benchmarks/metadata-reliability-2026-12-17/`. It includes the per-run measurements, cache trials, full test output and seven review reports.

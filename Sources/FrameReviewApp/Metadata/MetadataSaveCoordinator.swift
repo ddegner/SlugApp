@@ -89,7 +89,7 @@ final class MetadataSaveCoordinator {
     func pendingReviewPhotoIDs(marks: ReviewMarksStore, drafts: MetadataDraftStore) -> Set<String> {
         _ = progressRevision
         var ids = Set(writes.keys.filter { marks.isWriting($0) })
-        ids.formUnion(drafts.autosaves.keys)
+        ids.formUnion(drafts.pendingAutosaveIDs)
         for admission in admissions { ids.formUnion(admission.edit.ids) }
         return ids
     }

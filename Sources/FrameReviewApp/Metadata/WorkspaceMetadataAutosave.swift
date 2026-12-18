@@ -156,6 +156,7 @@ extension Workspace {
     }
 
     func finishMetadataAutosavesLeavingFocus() {
+        guard !draftStore.autosaves.isEmpty else { return }
         let id = focusedCapture?.id
         for (captureID, request) in draftStore.autosaves where captureID != id || request.tab !== activeTab {
             finishMetadataAutosave(for: captureID)

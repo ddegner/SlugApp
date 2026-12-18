@@ -134,7 +134,7 @@ extension Workspace {
             // Show the toggle against the displayed state immediately. Its actual
             // value still comes from the ordered read inside the registered edit.
             let visible = value ?? .tag(targets.contains { !marksStore.entry(for: $0.id).displayedTag })
-            for id in edit.ids { marksStore.showQueuedMark(visible, for: id) }
+            for id in edit.ids { marksStore.showQueuedMark(visible, on: marksStore.entry(for: id)) }
         }
         return metadataSaves.enqueue(edit) {
             var affected = targets[0]
@@ -1137,26 +1137,29 @@ extension Workspace {
         }
         let mode = surfaceMode ?? tab.mode
         let isSelection = if case .selection = owner { true } else { false }
-        let advanceImmediately = activeTab === tab && tab.focus == id && policy.writesSidecar && !isSelection && value.rating != nil && !isRatingWritePending(id)
-            && preferences.autoAdvance && mode == .preview && !tab.hasRatingFilter && tab.sort != .rating
+        let ratingPending = pending?.requestedRating != nil
+        let advanceImmediately = mode == .preview && value.rating != nil && !isSelection && !ratingPending
+            && policy.writesSidecar && preferences.autoAdvance && activeTab === tab && tab.focus == id
+            && !tab.hasRatingFilter && tab.sort != .rating
         let request = ReviewMarkRequest(value: value, surfaceMode: mode, policy: policy,
                                         readOrder: order, isSelection: isSelection,
-                                        presentedRating: advanceImmediately || isRatingWritePending(id), history: owner)
+                                        presentedRating: advanceImmediately || ratingPending, history: owner)
+        let entry = marksStore.entry(for: id)
         if let tag = value.tag { marksStore.setPendingTag(tag, for: id) }
         if let pending {
             pending.queued.append(request)
-            marksStore.showQueuedMark(value, for: id)
+            marksStore.showQueuedMark(value, on: entry)
             if advanceImmediately { showOptimisticRating(request, for: id, in: tab) }
             return metadataSaves.writes[id]
         }
-        let originalRating = marksStore.entry(for: id).rating
+        let originalRating = entry.rating
         if value.tag == nil, !metadataSaves.hasAdmission(for: id) {
-            marksStore.showQueuedMark(value, for: id)
+            marksStore.showQueuedMark(value, on: entry)
         }
         metadataSaves.pendingMarks[id] = ReviewMarkWrite(request)
         beginReviewMetadataWrite()
         metadataSaves.advance(id)
-        marksStore.removeError(for: id)
+        if entry.error != nil { marksStore.removeError(for: id) }
         let known = draft?.source == capture.primary ? draft?.snapshot : nil
         let lease = tab.lease
         let action = owner.action

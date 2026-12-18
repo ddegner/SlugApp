@@ -92,8 +92,7 @@ final class ReviewMarksStore {
         setLocalMark(mark, for: id)
     }
 
-    func showQueuedMark(_ value: ReviewMarkValue, for id: String) {
-        let entry = entry(for: id)
+    func showQueuedMark(_ value: ReviewMarkValue, on entry: ReviewMarksEntry) {
         switch value {
         case .rating(let number): entry.queuedRating = number
         case .label(let label): entry.queuedLabel = label == .none ? "" : label.title
