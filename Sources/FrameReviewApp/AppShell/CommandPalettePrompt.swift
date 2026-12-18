@@ -41,7 +41,6 @@ enum CommandPalettePrompt: Equatable, Sendable {
                 .hint("Tip: Drag and drop to reorder almost anything."),
                 .hint("Right-click a command to edit its keyboard shortcut."),
                 .hint("\"Incremental Ingest\" skips past imported photos."),
-                .command(.printKeyboardShortcuts, detail: "to learn them"),
                 .command(.customizeExportPlugins)
             ]
         case .grid:

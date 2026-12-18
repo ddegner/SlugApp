@@ -38,6 +38,7 @@ struct CommandPalettePromptTests {
                 let width = (text as NSString).size(withAttributes: [.font: font]).width
                 #expect(width <= 400, "\(text) needs \(width) points")
                 guard case let .command(command, _, _) = prompt else { continue }
+                #expect(command != .printKeyboardShortcuts)
                 let title = command.searchVocabulary.title
                 let key = preset.bindings[command].map { " (\($0.displayLabel))" } ?? ""
                 #expect(text.contains(title + key))

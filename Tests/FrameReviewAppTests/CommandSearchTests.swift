@@ -115,7 +115,7 @@ struct CommandSearchTests {
         #expect(startup().first == .setCreatorDetails)
 
         workspace.saveIngestCreatorDefaults(CaptionTemplate(credit: "J. Smith"), fields: [.common(.credit)])
-        #expect(startup().prefix(3) == [.openFolder, .ingest, .printKeyboardShortcuts])
+        #expect(startup().prefix(2) == [.openFolder, .ingest])
         #expect(!startup().contains(.setCreatorDetails))
         #expect(search("creator details").first?.command == .setCreatorDetails)
         workspace.saveIngestCreatorDefaults(CaptionTemplate(), fields: [.common(.credit)])
@@ -126,9 +126,41 @@ struct CommandSearchTests {
         var context = CommandSuggestionContext(mode: .grid, hasMultipleSelected: true)
         #expect(context.suggestions(atLaunch: true) { _ in true } == [.openFolder, .ingest, .batchTemplate, .exportPhotos])
         context.needsCreatorDetails = true
+        #expect(context.suggestions(atLaunch: true) { _ in true } == [.setCreatorDetails, .openFolder, .ingest, .batchTemplate])
+        context.suggestShortcutGuide = true
         #expect(context.suggestions(atLaunch: true) { _ in true } == [.setCreatorDetails, .printKeyboardShortcuts, .openFolder, .ingest])
         #expect(context.suggestions(atLaunch: true) { $0 != .printKeyboardShortcuts } == [.setCreatorDetails, .openFolder, .ingest, .batchTemplate])
+        #expect(context.suggestions { _ in true } == [.batchTemplate, .exportPhotos, .copyPhotos, .printKeyboardShortcuts])
+        context.suggestShortcutGuide = false
         #expect(context.suggestions { _ in true } == [.batchTemplate, .exportPhotos, .copyPhotos, .showPreview])
+    }
+
+    @Test @MainActor func shortcutGuideIsSuggestedForOnlyTwoOpeningsAcrossLaunches() throws {
+        let suite = "CommandPaletteTests.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let workspace = testWorkspace(defaults: defaults)
+        #expect(workspace.commandSuggestions(in: .grid).contains(.printKeyboardShortcuts))
+        let reopenedDefaults = try #require(UserDefaults(suiteName: suite))
+        let reopened = testWorkspace(defaults: reopenedDefaults)
+        reopened.saveIngestCreatorDefaults(CaptionTemplate(credit: "J. Smith"), fields: [.common(.credit)])
+        #expect(reopened.commandSuggestions(in: .grid, atLaunch: true).prefix(3) == [.openFolder, .ingest, .printKeyboardShortcuts])
+        #expect(!reopened.commandSuggestions(in: .preview).contains(.printKeyboardShortcuts))
+        #expect(!workspace.commandSuggestions(in: .grid, atLaunch: true).contains(.printKeyboardShortcuts))
+        #expect(search("print shortcuts").first?.command == .printKeyboardShortcuts)
+        #expect(reopened.reviewCommandAction(.printKeyboardShortcuts, surfaceMode: .grid).isEnabled)
+    }
+
+    @Test @MainActor func openingTheShortcutPDFStopsSuggestionsEvenBeforeTheFirstPalette() {
+        let help = testWorkspace()
+        help.didOpenShortcutGuide()
+        #expect(!help.commandSuggestions(in: .grid, atLaunch: true).contains(.printKeyboardShortcuts))
+
+        let workspace = testWorkspace()
+        #expect(workspace.commandSuggestions(in: .grid, atLaunch: true).contains(.printKeyboardShortcuts))
+        workspace.didOpenShortcutGuide()
+        #expect(!testWorkspace(defaults: workspace.defaults).commandSuggestions(in: .grid).contains(.printKeyboardShortcuts))
+        #expect(workspace.reviewCommandAction(.printKeyboardShortcuts, surfaceMode: .grid).isEnabled)
     }
 
     @Test func suggestionsPrioritizeRecoveryAndTagsWithoutDuplicatesOrUnavailableActions() {

@@ -5,17 +5,29 @@ struct CommandSuggestionContext {
     var showingTagged = false
     var filtersHideAll = false
     var needsCreatorDetails = false
+    var suggestShortcutGuide = false
 
     func suggestions(atLaunch: Bool = false, isEnabled: (ShortcutCommand) -> Bool) -> [ShortcutCommand] {
-        let folderActions: [ShortcutCommand] = [.openFolder, .ingest]
-        var candidates: [ShortcutCommand] = atLaunch && needsCreatorDetails ? [.setCreatorDetails, .printKeyboardShortcuts] : []
-        guard let mode else {
-            candidates += folderActions
-            if atLaunch && !needsCreatorDetails { candidates.append(.printKeyboardShortcuts) }
-            candidates += [.batchTemplate, .showShortcutHelp]
-            return Array(candidates.filter(isEnabled).prefix(4))
+        let showGuide = suggestShortcutGuide && isEnabled(.printKeyboardShortcuts)
+        let limit = showGuide ? 3 : 4
+        var results: [ShortcutCommand] = []
+        for command in candidates(atLaunch: atLaunch) where !results.contains(command) && isEnabled(command) {
+            results.append(command)
+            if results.count == limit { break }
         }
-        if atLaunch { candidates += folderActions }
+        if showGuide {
+            // Keep the setup pair together. In a working view, let the current task lead.
+            let preceding = results.firstIndex(of: .setCreatorDetails) ?? results.firstIndex(of: .ingest)
+            results.insert(.printKeyboardShortcuts, at: preceding.map { $0 + 1 } ?? results.endIndex)
+        }
+        return results
+    }
+
+    private func candidates(atLaunch: Bool) -> [ShortcutCommand] {
+        let folderActions: [ShortcutCommand] = [.openFolder, .ingest]
+        var candidates: [ShortcutCommand] = atLaunch && needsCreatorDetails ? [.setCreatorDetails] : []
+        if atLaunch || mode == nil { candidates += folderActions }
+        guard let mode else { return candidates + [.batchTemplate, .showShortcutHelp] }
         // Light Table already shows the tagged photos, independently of the grid's filters.
         if mode != .survey {
             if filtersHideAll { candidates += [.clearFilters, .findByFilename] }
@@ -40,20 +52,26 @@ struct CommandSuggestionContext {
         if mode != .grid { candidates.append(.showContactSheet) }
         candidates += [.findByFilename, .batchTemplate] + folderActions
 
-        var results: [ShortcutCommand] = []
-        for command in candidates where !results.contains(command) && isEnabled(command) {
-            results.append(command)
-            if results.count == 4 { break }
-        }
-        return results
+        return candidates
     }
 }
 
 extension Workspace {
-    /// Capture the working context once per presentation so typing never scans a folder.
+    private static let shortcutGuideRemainingKey = "commandPalette.shortcutGuideSuggestionsRemaining"
+
+    func didOpenShortcutGuide() {
+        defaults.set(0, forKey: Self.shortcutGuideRemainingKey)
+    }
+
+    /// Called once when the palette appears. Typing reuses the same suggestions.
     func commandSuggestions(in mode: ReviewMode, atLaunch: Bool = false) -> [ShortcutCommand] {
         var context = CommandSuggestionContext(mode: activeTab == nil ? nil : mode)
         context.needsCreatorDetails = atLaunch && !ingestCreatorDefaults.hasStoredValues
+        let remaining = defaults.object(forKey: Self.shortcutGuideRemainingKey) as? Int ?? 2
+        if remaining > 0 {
+            context.suggestShortcutGuide = true
+            defaults.set(remaining - 1, forKey: Self.shortcutGuideRemainingKey)
+        }
         if let tab = activeTab, mode != .survey {
             context.filtersHideAll = !tab.captures.isEmpty && tab.visible.isEmpty && tab.filterSummary != nil
             context.showingTagged = tab.scope == .picks

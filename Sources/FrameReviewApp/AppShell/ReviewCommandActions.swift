@@ -595,11 +595,12 @@ extension Workspace {
             notice = "Preview is unavailable. Open Help → Keyboard Shortcuts to see your current keys."
             return
         }
-        NSWorkspace.shared.open([url], withApplicationAt: preview, configuration: .init()) { [weak self] _, error in
-            if let error {
-                Task { @MainActor in
-                    self?.notice = "Couldn’t open the shortcut PDF in Preview. \(error.localizedDescription)"
-                }
+        Task {
+            do {
+                _ = try await NSWorkspace.shared.open([url], withApplicationAt: preview, configuration: .init())
+                didOpenShortcutGuide()
+            } catch {
+                notice = "Couldn’t open the shortcut PDF in Preview. \(error.localizedDescription)"
             }
         }
     }

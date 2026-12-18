@@ -13,7 +13,6 @@ final class CommandPaletteUITests: XCTestCase {
         let guide = result("printKeyboardShortcuts", in: app)
         let openFolder = result("openFolder", in: app)
         let ingest = result("ingest", in: app)
-        let shortcutHelp = result("showShortcutHelp", in: app)
         let close = app.buttons["Close Find Commands"].firstMatch
         try await fixture.wait { search.isHittable && openFolder.isHittable && ingest.isHittable }
         XCTAssertEqual(search.placeholderValue, "Welcome to Slug:. What’s first?")
@@ -31,41 +30,52 @@ final class CommandPaletteUITests: XCTestCase {
         app.typeKey("k", modifierFlags: .command)
         try await fixture.wait { !search.exists }
         _ = try await openPalette(in: fixture)
-        try await fixture.wait { shortcutHelp.isHittable }
+        try await fixture.wait { guide.isHittable }
         XCTAssertFalse(setup.exists)
         XCTAssertEqual(search.placeholderValue, "Photos in a folder? Open Folder… (⌘O)")
         capturePalette(in: app, named: "Next Opening")
         app.typeText("Log")
         try await fixture.wait { self.result("showLog", in: app).exists }
         app.buttons["Clear Search"].click()
-        try await fixture.wait { shortcutHelp.isHittable }
-        XCTAssertEqual(search.placeholderValue, "Photos in a folder? Open Folder… (⌘O)")
-        app.typeText("print shortcuts")
         try await fixture.wait { guide.isHittable }
+        XCTAssertEqual(search.placeholderValue, "Photos in a folder? Open Folder… (⌘O)")
         app.typeKey("k", modifierFlags: .command)
         try await fixture.wait { !search.exists }
 
         _ = try await openPalette(in: fixture)
+        try await fixture.wait { self.result("showShortcutHelp", in: app).isHittable }
+        XCTAssertFalse(guide.exists)
         XCTAssertEqual(search.placeholderValue, "Tip: Drag and drop to reorder almost anything.")
+        app.typeText("print shortcuts")
+        try await fixture.wait { guide.isHittable }
+        app.buttons["Clear Search"].click()
+        try await fixture.wait { !guide.exists && openFolder.isHittable }
         close.click()
         try await fixture.wait { !search.exists }
     }
 
-    func testLaunchShortcutGuideOpensInMacOSPreview() async throws {
+    func testOpeningShortcutGuideInPreviewStopsSuggestionsButKeepsSearch() async throws {
         let fixture = try ReviewUIFixture()
         defer { fixture.stop() }
         let app = fixture.app
         app.launch()
+        let preview = XCUIApplication(bundleIdentifier: "com.apple.Preview")
+        let document = preview.windows.matching(NSPredicate(format: "title BEGINSWITH %@", "Slug-Photo-Review-Shortcuts")).firstMatch
+        let wasOpen = preview.state != .notRunning && document.exists
         let guide = result("printKeyboardShortcuts", in: app)
         try await fixture.wait { guide.isHittable }
         app.typeKey(.downArrow, modifierFlags: [])
         try await fixture.wait { guide.isSelected }
         app.typeKey(.return, modifierFlags: [])
-        let preview = XCUIApplication(bundleIdentifier: "com.apple.Preview")
-        let document = preview.windows.matching(NSPredicate(format: "title BEGINSWITH %@", "Slug-Photo-Review-Shortcuts")).firstMatch
         try await fixture.wait { preview.state == .runningForeground && document.exists }
         XCTAssertFalse(app.textFields["commandPaletteSearch"].exists)
-        document.buttons[XCUIIdentifierCloseWindow].firstMatch.click()
+        if !wasOpen { document.buttons[XCUIIdentifierCloseWindow].firstMatch.click() }
+        app.activate()
+        _ = try await openPalette(in: fixture)
+        try await fixture.wait { self.result("showShortcutHelp", in: app).isHittable }
+        XCTAssertFalse(guide.exists)
+        app.typeText("print shortcuts")
+        try await fixture.wait { guide.isHittable }
     }
 
     func testLaunchSetupOpensCreatorDetailsAndStopsAfterSaving() async throws {
@@ -97,6 +107,10 @@ final class CommandPaletteUITests: XCTestCase {
         XCTAssertTrue(result("printKeyboardShortcuts", in: app).isHittable)
         XCTAssertLessThan(open.frame.minY, ingest.frame.minY)
         capturePalette(in: app, named: "Launch After Saving Creator Details")
+        app.terminate()
+        app.launch()
+        try await fixture.wait { open.isHittable && ingest.isHittable }
+        XCTAssertFalse(result("printKeyboardShortcuts", in: app).exists)
     }
 
     func testLookUpAndRunPreviewThenCancelBackToThePhoto() async throws {
@@ -136,19 +150,21 @@ final class CommandPaletteUITests: XCTestCase {
     func testToolbarSuggestionsFollowTheWindowAndDistinguishRatingFromFiltering() async throws {
         let fixture = try ReviewUIFixture()
         defer { fixture.stop() }
+        // AppKit stores toolbar customizations outside the fixture’s per-session defaults.
+        fixture.app.launchArguments += ["-NSToolbar Configuration frame-review.contact-sheet", "{}"]
         try await fixture.start(openPreview: false)
         let app = fixture.app
         let commands = app.toolbars.buttons["Find Commands"].firstMatch
         try await fixture.wait { commands.exists && commands.isHittable && commands.isEnabled }
         XCTAssertFalse(app.toolbars.buttons["Find"].firstMatch.exists)
         XCTAssertFalse(app.toolbars.buttons["Ingest"].firstMatch.exists)
-        XCTAssertFalse(app.toolbars.buttons["Export"].firstMatch.exists)
+        XCTAssertFalse(app.toolbars.buttons["Export Photos"].firstMatch.exists)
         commands.click()
         let search = app.textFields["commandPaletteSearch"].firstMatch
         let preview = result("showPreview", in: app)
         try await fixture.wait { search.exists && preview.exists && self.result("focusCaption", in: app).exists }
         XCTAssertTrue(result("survey", in: app).exists)
-        XCTAssertTrue(result("exportPhotos", in: app).exists)
+        XCTAssertTrue(result("printKeyboardShortcuts", in: app).exists)
         XCTAssertFalse(result("moveToTrash", in: app).exists)
         capturePalette(in: app, named: "Contact Sheet Suggestions")
         app.typeText("5 stars")
