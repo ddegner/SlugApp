@@ -509,3 +509,18 @@ Twelve final Release pairs compared the optimized source with `5e460ec` on the s
 These are medians across the twelve runs per build. The first pair was slow for both, especially the baseline. Excluding that pair as a sensitivity check, mark command p95 improved 7.3% and total mark time increased 1.1%. No repeatable regression over 5% remained. These tests measure command processing and saving on local storage. They do not measure display rendering, physical keyboard latency or external drives.
 
 Local evidence on the test Mac is under `Build/Benchmarks/metadata-reliability-2026-12-17/`. It includes the per-run measurements, cache trials, full test output and seven review reports.
+
+## External editor, Copy Photos and Log review, December 17, 2026
+
+The installed Antigravity Orchestrator reviewed the proposed changes with the 172-test results. A second read-only review covered the fixes with 174 focused tests and the Mac interface results. Both reviews used inline diffs. We checked the findings against the full source and exercised the failure cases with disposable files.
+
+| Finding | Result |
+| --- | --- |
+| A focused refresh could hide a save error while choosing an editor. | Reproduced before and during the picker. Check the selected originals before presenting it. A failure reported for a matching photo during the request blocks delivery even if a refresh clears the message. Other photos and later retries remain independent. |
+| A retry with the same error text could go unnoticed. Changing Files to Send could also change the originals mid-request. | Reproduced both in tests. Record each failure and keep the file choice and photos from the original command. A new preference takes effect on the next command. |
+| Return on an unchanged parent path could start Copy. | Reproduced on macOS. Return in the path field confirms the folder. Folder Name takes initial focus so a saved template still works with Return. Tests cover a corrected invalid path and verify the copy against the original. |
+| The editor chooser could attach to the current key window instead of Settings. | Normal cancellation worked before the change. The button now uses its own window. A native test opens, cancels and reopens the Settings sheet. |
+
+The test suite also covers a missing picker window, unavailable editor, replaced original, pending embedded caption, duplicate command and stale picker response. Editor launch tests use a substitute launcher. No photos were sent to a third-party application.
+
+The final serial Swift package run passed 1,630 tests with 54 skips, including optional live integrations and unavailable fixtures. All seven required camera checks passed. The ten selected interface tests passed in Release before the last two editor changes and in Debug on the final source. One skipped test also passed separately with the local macOS test receiver. It decoded all three generated JPEGs in both Open in Place and Move. The test verified the paths, XMP companions and Undo. The debug runner reported a thread priority warning while XCTest queried the macOS Services menu. Its stack went through AppKit data detection and XCTest accessibility inspection.

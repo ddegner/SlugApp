@@ -83,6 +83,7 @@ extension Workspace {
         if let reviewed = transferWorkflow.pendingInlineRename, reviewed.id == id {
             transferWorkflow.pendingInlineRename = update(reviewed)
         }
+        transferWorkflow.editorHandoff?.advanceCapture(id, updating: update)
         copyDraft?.advanceCopyMetadataCapture(id, updating: update)
         exports.draft?.advanceMetadataCapture(id, updating: update)
     }

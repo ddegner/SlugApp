@@ -51,6 +51,7 @@ struct MarkNavigationTests {
                 #expect(lease === tab.lease)
                 opened.append(contentsOf: files)
             }
+            await workspace.transferWorkflow.editorHandoff?.task?.value
             #expect(opened.map(\.lastPathComponent) == ["A.ARW", "B.JPG"])
             #expect(workspace.dialog == nil)
             #expect(workspace.currentJob == nil)
@@ -69,6 +70,7 @@ struct MarkNavigationTests {
             try Data([4, 5]).write(to: captures[1].primary.url, options: .atomic)
 
             workspace.openInEditor { _, _, _ in Issue.record("The replaced source reached the editor.") }
+            await workspace.transferWorkflow.editorHandoff?.task?.value
             #expect(workspace.notice?.contains("The source photo changed") == true)
         }
     }

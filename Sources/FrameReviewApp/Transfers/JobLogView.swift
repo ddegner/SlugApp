@@ -265,6 +265,7 @@ struct JobLogView: View {
                     Text(jobTitle(job)).tag(Optional(job.id))
                 }
             }
+            .accessibilityLabel("Job")
             Picker("Workflow", selection: $query.workflow) {
                 Text("All Workflows").tag(nil as JobLogWorkflow?)
                 ForEach(JobLogWorkflow.allCases) { workflow in

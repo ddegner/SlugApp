@@ -11,6 +11,5 @@ struct ExternalEditorPickerRequest: Identifiable {
     let owner: Owner
     let prompt: String
     let directory: URL
-    let onChoice: (@MainActor (URL) -> Void)?
-    var isPresented = true
+    let onChoice: (@MainActor (URL?) -> Void)?
 }

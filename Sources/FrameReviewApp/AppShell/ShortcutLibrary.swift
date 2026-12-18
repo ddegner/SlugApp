@@ -88,7 +88,9 @@ struct ShortcutPreset: Identifiable, Equatable, Sendable {
         }
 
         return [
-            preset(defaultID, defaultName, overriding: [.showContactSheet: chord("g"), .showPreview: chord("r")]),
+            preset(defaultID, defaultName, overriding: [
+                .showContactSheet: chord("g"), .showPreview: chord("r"), .openInEditor: chord("e"),
+            ]),
             preset("photo-mechanic", "Classic Culling", overriding: classicCulling),
             preset("lightroom-classic", "Lightroom Classic", overriding: lightroom),
             preset("capture-one", "Capture One", overriding: captureOne),

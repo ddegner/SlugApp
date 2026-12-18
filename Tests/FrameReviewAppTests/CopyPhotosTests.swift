@@ -412,6 +412,28 @@ struct CopyPhotosTests {
         #expect(log.entries.map(\.step) == ["Failed"])
     }
 
+    @Test func invalidTypedParentCannotReuseTheLastValidCopyDestination() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try fixture.writeSources(["A.JPG": Data([1])])
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        workspace.selectAll()
+        workspace.beginCopyPhotos()
+        let draft = try #require(workspace.copyDraft)
+        let saved = draft.copyOptions
+        draft.copyParentPath = "Relative/Output"
+        workspace.setCopyParent(draft.copyParentPath, for: draft)
+        #expect(!draft.qualifies && draft.error != nil)
+        #expect(draft.copyParentPath == "Relative/Output")
+        #expect(workspace.submitPhotoTransfer(draft) == nil)
+        #expect(draft.copyOptions == saved && draft.review == nil)
+        workspace.setCopyParent(nil, for: draft)
+        #expect(draft.qualifies && draft.error == nil && draft.enteredCopyPath == nil)
+        #expect(draft.copyDestinationRoot === tab.lease)
+        workspace.cancelTransferDraft(draft)
+    }
+
     @Test func destinationTemplatesRestoreAuthorizedParentsAndCanFollowTheCurrentFolder() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }

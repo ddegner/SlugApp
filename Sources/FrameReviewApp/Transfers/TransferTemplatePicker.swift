@@ -84,6 +84,7 @@ struct TransferNameField<Template: Equatable>: View {
                 editor
                 variables
             }
+            .onAppear { focused = true }
         }
     }
 

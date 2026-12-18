@@ -89,7 +89,12 @@ struct TransferSheet: View {
     }
 
     private func submit() {
-        guard workspace.canEditTransferDraft(draft), draft.qualifies, draft.setupIssue == nil else { return }
+        guard workspace.canEditTransferDraft(draft) else { return }
+        if let copy = draft as? CopyDraft, let path = copy.enteredCopyPath {
+            workspace.setCopyParent(path, for: copy)
+            return
+        }
+        guard draft.qualifies, draft.setupIssue == nil else { return }
         workspace.submitPhotoTransfer(draft)
     }
 

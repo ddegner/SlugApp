@@ -16,6 +16,8 @@ final class ReviewMarksEntry {
     fileprivate(set) var isLoading = false
     fileprivate(set) var isPending = false
     fileprivate(set) var error: String?
+    // A refresh can clear the visible error while a delivery is waiting for the file.
+    @ObservationIgnored fileprivate(set) var lastFailureRevision: UInt64 = 0
 
     init(captureID: String) { self.captureID = captureID }
 
@@ -55,7 +57,7 @@ final class ReviewMarksStore {
     private var tagRevision: UInt64 = 0
     private var ratingRevision: UInt64 = 0
     private var labelRevision: UInt64 = 0
-    private var errorRevision: UInt64 = 0
+    private(set) var errorRevision: UInt64 = 0
     private var pendingRevision: UInt64 = 0
     private var queuedRevision: UInt64 = 0
 
@@ -144,7 +146,11 @@ final class ReviewMarksStore {
 
     func setError(_ value: String?, for id: String) {
         let entry = entry(for: id)
-        if entry.error != value { entry.error = value; errorRevision &+= 1 }
+        // A retry can fail with the same text before the inspector refreshes.
+        guard value != nil || entry.error != nil else { return }
+        errorRevision &+= 1
+        if value != nil { entry.lastFailureRevision = errorRevision }
+        if entry.error != value { entry.error = value }
     }
 
     func setLoading(_ value: Bool, for id: String) {

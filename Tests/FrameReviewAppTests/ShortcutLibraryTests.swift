@@ -28,7 +28,7 @@ struct ShortcutLibraryTests {
             }
             try library.selectPreset(ShortcutPreset.defaultID)
             #expect(standard[.zoomToEye] == chord("e", [.command, .option]))
-            #expect(standard[.openInEditor] == nil)
+            #expect(standard[.openInEditor] == chord("e"))
             #expect(standard[.showPreview] == chord("r"))
             #expect(standard[.showContactSheet] == chord("g"))
             #expect(library.command(for: chord("r", .command), scope: .contactSheet) == nil)
@@ -107,6 +107,22 @@ struct ShortcutLibraryTests {
             try library.setBinding(chord("m", .command), for: .rename, in: custom.id)
             try library.selectPreset(custom.id)
             #expect(ShortcutLibrary(fileURL: url).binding(for: .rename) == chord("m", .command))
+        }
+    }
+
+    @Test func editorShortcutRespectsTextEntryAndSavedCustomBindings() throws {
+        try withLibrary { library, url in
+            let edit = chord("e")
+            #expect(library.command(for: edit, scope: .contactSheet) == .openInEditor)
+            #expect(library.command(for: edit, scope: .preview) == .openInEditor)
+            #expect(library.metadataEditorCommand(for: edit) == nil)
+            let original = library.activePreset
+            try library.changeActiveBinding(edit, for: .showPreview, in: original.id, replacing: [.openInEditor])
+            let saved = ShortcutLibrary(fileURL: url)
+            #expect(saved.command(for: edit, scope: .preview) == .showPreview)
+            #expect(saved.binding(for: .openInEditor) == nil)
+            #expect(saved.binding(for: .exportPhotos) == chord("e", .command))
+            #expect(saved.binding(for: .exportSecondaryDestination) == chord("e", [.command, .shift]))
         }
     }
 

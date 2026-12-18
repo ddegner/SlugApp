@@ -40,8 +40,8 @@ final class ReviewInteractionUITests: XCTestCase {
         app.typeKey("f", modifierFlags: .command)
         let find = app.searchFields["filenameFilter"]
         try await fixture.wait { find.exists }
-        find.typeText("rghv")
-        try await fixture.wait { find.value as? String == "rghv" }
+        find.typeText("rghve")
+        try await fixture.wait { find.value as? String == "rghve" }
         XCTAssertFalse(fixture.preview.exists)
         app.typeKey(.escape, modifierFlags: [])
         try await fixture.wait { !find.exists }
@@ -50,13 +50,12 @@ final class ReviewInteractionUITests: XCTestCase {
         app.typeKey("i", modifierFlags: [])
         let caption = fixture.preview.textViews["Caption"]
         try await fixture.wait { caption.exists && caption.debugDescription.contains("Keyboard Focused") }
-        caption.typeText("rghv")
-        try await fixture.wait { caption.value as? String == "rghv" }
+        caption.typeText("rghve")
+        try await fixture.wait { caption.value as? String == "rghve" }
         XCTAssertFalse(fixture.preview.scrollViews["Reference photo viewer"].exists)
     }
 
     func testJobLogCopiesTheFullReportFromItsToolbar() async throws {
-        guard CGPreflightPostEventAccess() else { throw XCTSkip("Native input permission is required.") }
         let fixture = try ReviewUIFixture()
         defer { fixture.stop() }
         let clipboard = NSPasteboard(name: .init("FrameReviewLogTest-" + UUID().uuidString))
@@ -67,11 +66,11 @@ final class ReviewInteractionUITests: XCTestCase {
         let firstPhoto = fixture.app.buttons.matching(
             NSPredicate(format: "label BEGINSWITH %@", ReviewUIFixture.filename(1))
         ).firstMatch
-        fixture.key(17) // T
+        fixture.app.typeKey("t", modifierFlags: [])
         try await fixture.wait { (firstPhoto.value as? String)?.contains(", Tagged,") == true }
-        fixture.key(6, flags: .maskCommand) // Command-Z
+        fixture.app.typeKey("z", modifierFlags: .command)
         try await fixture.wait { (firstPhoto.value as? String)?.contains(", Untagged,") == true }
-        fixture.key(38, flags: .maskCommand) // Command-J
+        fixture.app.typeKey("j", modifierFlags: .command)
 
         let log = fixture.app.windows["Log"]
         let copy = log.buttons["jobLogCopyFull"]
@@ -89,7 +88,6 @@ final class ReviewInteractionUITests: XCTestCase {
     }
 
     func testJobLogExpandsTheFilesOfAVerifiedCopy() async throws {
-        guard CGPreflightPostEventAccess() else { throw XCTSkip("Native input permission is required.") }
         let fixture = try ReviewUIFixture()
         defer { fixture.stop() }
         try await fixture.start(openPreview: false)
@@ -97,31 +95,38 @@ final class ReviewInteractionUITests: XCTestCase {
         let name = ReviewUIFixture.filename(1)
         let expected = fixture.root.appending(path: "Selects").appending(path: name)
 
-        fixture.key(16, flags: .maskCommand) // Command-Y
+        app.typeKey("y", modifierFlags: .command)
         let copy = app.windows["Copy Photos"]
         let options = copy.textFields["Folder Name"]
         try await fixture.wait { options.exists }
-        fixture.key(19, flags: .maskCommand) // Command-2
+        app.typeKey("2", modifierFlags: .command)
         try await fixture.wait { (options.value as? String)?.contains("Selects") == true }
-        fixture.key(36) // Return
+        app.typeKey(.return, modifierFlags: [])
         try await fixture.wait { !copy.exists && FileManager.default.fileExists(atPath: expected.path) }
 
-        fixture.key(38, flags: .maskCommand) // Command-J
+        app.typeKey("j", modifierFlags: .command)
         let log = app.windows["Log"]
-        let jobs = log.popUpButtons["Job"]
-        try await fixture.wait { jobs.exists && jobs.isHittable }
-        jobs.click()
-        let finished = jobs.menuItems.matching(NSPredicate(format: "label BEGINSWITH %@", "Copy Photos · Selects")).firstMatch
-        try await fixture.wait { finished.exists }
-        finished.click()
-        let files = log.disclosureTriangles.matching(
-            NSPredicate(format: "identifier == %@ OR label == %@", "jobLogTransferFiles", "Transfer Files")
-        ).firstMatch
+        try await fixture.wait { log.exists && log.buttons["jobLogCopyFull"].exists }
+        let activity = log.staticTexts.matching(NSPredicate(format: "value == %@", "Copy Photos · Done")).firstMatch
+        do {
+            try await fixture.wait { activity.exists && activity.isHittable }
+        } catch {
+            add(XCTAttachment(string: log.debugDescription))
+            throw error
+        }
+        activity.click()
+        let files = log.buttons["jobLogTransferFiles"]
         try await fixture.wait { files.exists && files.isHittable }
-        XCTAssertFalse(log.staticTexts[name].exists)
-        files.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
-            .withOffset(CGVector(dx: 8, dy: 0)).click()
-        try await fixture.wait { log.staticTexts[name].exists }
+        let completed = log.descendants(matching: .any).matching(NSPredicate(
+            format: "value CONTAINS %@ OR label CONTAINS %@", name, name)).firstMatch
+        XCTAssertFalse(completed.exists)
+        files.click()
+        do {
+            try await fixture.wait { files.value as? String == "Expanded" && completed.exists }
+        } catch {
+            add(XCTAttachment(string: log.debugDescription))
+            throw error
+        }
     }
 
     func testSidebarContextMenuOpensTheClickedFolder() async throws {

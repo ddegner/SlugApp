@@ -31,6 +31,34 @@ final class TransferTemplateUITests: XCTestCase {
             NSPredicate(format: "label == %@", "Selects")).firstMatch.exists }
     }
 
+    func testReturnInUnchangedParentDoesNotStartCopy() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        try await fixture.start(openPreview: false)
+        let app = fixture.app
+        app.typeKey("y", modifierFlags: .command)
+        let window = app.windows["Copy Photos"]
+        let path = window.textFields["Parent folder"]
+        try await fixture.wait { path.isHittable }
+        window.menuButtons["Choose parent folder"].click()
+        app.menuItems["Enter Path…"].click()
+        app.typeKey(.return, modifierFlags: [])
+        XCTAssertTrue(path.isHittable)
+        XCTAssertTrue(window.buttons["Copy"].isEnabled)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.root.appending(path: "Edit").path))
+
+        path.click()
+        path.typeKey("a", modifierFlags: .command)
+        path.typeText("relative")
+        path.typeKey(.return, modifierFlags: [])
+        XCTAssertFalse(window.buttons["Copy"].isEnabled)
+        path.typeKey("a", modifierFlags: .command)
+        path.typeText(fixture.root.appending(path: "Child").path)
+        path.typeKey(.return, modifierFlags: [])
+        try await fixture.wait { window.buttons["Copy"].isEnabled }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.root.appending(path: "Child/Edit").path))
+    }
+
     func testCopyWithTypedParentAndSavedFolderPattern() async throws {
         let fixture = try ReviewUIFixture()
         defer { fixture.stop() }
@@ -38,11 +66,9 @@ final class TransferTemplateUITests: XCTestCase {
         let app = fixture.app
         app.typeKey("y", modifierFlags: .command)
         let window = app.windows["Copy Photos"]
-        let current = window.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Current Folder")).firstMatch
-        try await fixture.wait { current.exists }
-        current.click()
         let path = window.textFields["Parent folder"]
-        try await fixture.wait { path.exists }
+        try await fixture.wait { path.isHittable }
+        path.click()
         path.typeKey(.rightArrow, modifierFlags: .command)
         path.typeText("/Child")
         let expectedParent = fixture.root.appending(path: "Child").standardizedFileURL.path

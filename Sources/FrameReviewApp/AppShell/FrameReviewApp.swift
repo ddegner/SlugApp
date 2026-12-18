@@ -441,7 +441,6 @@ private struct ReviewScene: ViewModifier {
         discardConfirmation(content)
             .defaultAppStorage(workspace.defaults)
             .focusedSceneValue(\.reviewToolbarWindow, role)
-            .modifier(ExternalEditorFileImporter(workspace: workspace, owner: .review(role)))
             .safeAreaInset(edge: .top, spacing: 0) {
                 if !workspace.workspaceRecoveryNotices.isEmpty || workspace.tagSaveIssue != nil {
                     VStack(spacing: 0) {

@@ -192,15 +192,25 @@ struct JobLogTransferActions: View {
                     ProgressView().controlSize(.small).accessibilityLabel("Loading Transfer")
                 }
             }
-            DisclosureGroup("Transfer Files", isExpanded: $showsFiles) {
+            Button {
+                showsFiles.toggle()
+            } label: {
+                Label("Transfer Files", systemImage: showsFiles ? "chevron.down" : "chevron.right")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 4)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .font(.callout)
+            .accessibilityIdentifier("jobLogTransferFiles")
+            .accessibilityValue(showsFiles ? "Expanded" : "Collapsed")
+            if showsFiles {
                 if let latest {
                     files(latest, running: read.isRunning)
                 } else if displayed != read {
                     ProgressView().controlSize(.small).accessibilityLabel("Loading Transfer Files")
                 }
             }
-            .font(.callout)
-            .accessibilityIdentifier("jobLogTransferFiles")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)

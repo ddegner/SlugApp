@@ -779,8 +779,15 @@ enum WorkspaceSettingsPane {
     }
 }
 
+private struct EditorPickerAnchor: NSViewRepresentable {
+    let view: NSView
+    func makeNSView(context: Context) -> NSView { view }
+    func updateNSView(_ view: NSView, context: Context) {}
+}
+
 struct SettingsView: View {
     @Bindable var workspace: Workspace
+    @State private var editorPickerAnchor = NSView()
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -813,7 +820,6 @@ struct SettingsView: View {
         }
         .frame(width: workspace.settingsPane == .shortcuts || workspace.settingsPane == .creatorDefaults ? 720 : 535,
                height: workspace.settingsPane.height)
-        .modifier(ExternalEditorFileImporter(workspace: workspace, owner: .settings))
     }
 
     private var reviewSettings: some View {
@@ -904,7 +910,8 @@ struct SettingsView: View {
                             }
                             .help(editor.url.path)
                         }
-                        Button(editor == nil ? "Choose…" : "Change…", action: workspace.chooseExternalEditor)
+                        Button(editor == nil ? "Choose…" : "Change…") { workspace.chooseExternalEditor(in: editorPickerAnchor.window) }
+                            .background { EditorPickerAnchor(view: editorPickerAnchor).allowsHitTesting(false) }
                             .fixedSize()
                             .accessibilityLabel(editor == nil ? "Choose External Editor" : "Change External Editor")
                             .disabled(!workspace.canChooseExternalEditor)

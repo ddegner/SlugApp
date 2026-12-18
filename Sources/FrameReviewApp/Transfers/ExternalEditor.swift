@@ -1,5 +1,6 @@
 import AppKit
 import FrameReviewCore
+import UniformTypeIdentifiers
 
 struct ExternalEditorSelection {
     let url: URL
@@ -29,6 +30,30 @@ struct ExternalEditorSelection {
             }
         }
         return url.deletingPathExtension().lastPathComponent
+    }
+}
+
+/// Keep the exact selection from the editor command through the picker and save.
+/// Only verified metadata publications can advance its file snapshots.
+@MainActor
+final class EditorHandoff {
+    private(set) var captures: [PhotoCapture]
+    private let positions: [PhotoCapture.ID: Int]
+    let source: FolderLease
+    let errorRevision: UInt64
+    var task: Task<Void, Never>?
+
+    init(_ captures: [PhotoCapture], source: FolderLease, errorRevision: UInt64) {
+        self.errorRevision = errorRevision
+        self.captures = captures
+        positions = Dictionary(captures.enumerated().map { ($0.element.id, $0.offset) },
+                               uniquingKeysWith: { first, _ in first })
+        self.source = source
+    }
+
+    func advanceCapture(_ id: PhotoCapture.ID, updating update: (PhotoCapture) -> PhotoCapture) {
+        guard let index = positions[id] else { return }
+        captures[index] = update(captures[index])
     }
 }
 
@@ -62,6 +87,7 @@ extension Workspace {
     }
 
     func canOpenInEditor(for captures: [PhotoCapture]) -> Bool {
+        guard transferWorkflow.editorHandoff == nil else { return false }
         if externalEditorTarget == .captureOne { return canBeginCaptureOneCatalog(for: captures) }
         return !hasReviewModal && !isQuitting && captureOneCatalogStatus == nil && !captures.isEmpty
     }
@@ -86,13 +112,11 @@ extension Workspace {
     }
 
     func openInEditor(in mode: ReviewMode) {
-        openInEditor(in: mode, launch: launchExternalEditor)
-    }
-
-    func launchExternalEditor(_ sources: [URL], _ application: URL, _ lease: FolderLease) {
-        Task { [weak self] in
-            do { try await self?.openExternalFiles(sources, application, lease, afterMove: false) }
-            catch { self?.notice = error.localizedDescription }
+        let request = openInEditor(in: mode) { [weak self] files, application, lease in
+            try await self?.openExternalFiles(files, application, lease, afterMove: false)
+        }
+        if let request, case .review(let role) = request.owner {
+            presentExternalEditorPicker(request, in: reviewWindow(for: role))
         }
     }
 
@@ -118,61 +142,157 @@ extension Workspace {
         }
     }
 
-    func openInEditor(in mode: ReviewMode? = nil, launch: @escaping @MainActor ([URL], URL, FolderLease) -> Void) {
+    /// Register the selection before requesting a panel. The window owns presentation.
+    @discardableResult
+    func openInEditor(in mode: ReviewMode? = nil, launch: @escaping ExportApplicationLauncher) -> ExternalEditorPickerRequest? {
         let mode = mode ?? activeReviewMode
-        guard canOpenInEditor(in: mode), let lease = activeTab?.lease else { return }
+        let selected = selection(in: mode)
+        guard canOpenInEditor(for: selected), let lease = activeTab?.lease else { return nil }
         let target = externalEditorTarget
         if target == .captureOne {
             beginCaptureOneCatalog(in: mode)
-            return
+            return nil
         }
 
-        let selected = selection(in: mode)
-        let open: @MainActor (URL) -> Void = { [weak self] application in
-            guard let self, !self.isQuitting else { return }
-            let files = self.externalEditorFiles(for: target)
-            let originals = selected.flatMap(files.files(for:))
-            guard !originals.isEmpty else {
-                self.notice = "There are no files matching \(files.title) in the photos you chose."
-                return
-            }
-            if let changed = originals.first(where: { !$0.isCurrent() }) {
-                self.notice = "The source photo changed (\(changed.url.lastPathComponent)). Refresh the folder and try again."
-                return
-            }
-            launch(originals.map(\.url), application, lease)
-        }
-
-        if let application = externalEditor?.availableURL {
-            open(application)
-        } else if target == .other {
-            pickExternalEditor(owner: .review(keyReviewWindow), prompt: "Open Photos", onChoice: open)
-        } else {
+        let application = externalEditor?.availableURL
+        guard application != nil || target == .other else {
             notice = "\(target.title) is unavailable. Choose an installed app in Settings → External Editor."
+            return nil
+        }
+        // Check before presenting a picker. A focused read can clear this error
+        // before a choice returns or the asynchronous delivery starts.
+        let files = externalEditorFiles(for: target)
+        for capture in selected where !files.files(for: capture).isEmpty {
+            let entry = marksStore.entry(for: capture.id)
+            if !entry.isPending, let error = entry.error {
+                notice = "\(capture.filename). \(error)"
+                return nil
+            }
+        }
+        let handoff = EditorHandoff(selected, source: lease, errorRevision: marksStore.errorRevision)
+        transferWorkflow.editorHandoff = handoff
+        let open: @MainActor (URL?) -> Void = { [weak self, weak handoff] application in
+            guard let self, let handoff, self.transferWorkflow.editorHandoff === handoff else { return }
+            guard let application, !self.isQuitting else {
+                self.transferWorkflow.editorHandoff = nil
+                return
+            }
+            handoff.task = Task {
+                defer { self.transferWorkflow.editorHandoff = nil }
+                do {
+                    try await self.deliverToEditor(handoff, files: files, application: application, launch: launch)
+                } catch is CancellationError {
+                    return
+                } catch {
+                    self.notice = error.localizedDescription
+                }
+            }
+        }
+        if let application {
+            open(application)
+            return nil
+        }
+        let role: ReviewWindow = mode == .grid ? .contactSheet : .preview
+        return requestExternalEditor(owner: .review(role), onChoice: open)
+    }
+
+    private func deliverToEditor(_ handoff: EditorHandoff, files: ExternalEditorFiles, application: URL,
+                                 launch: ExportApplicationLauncher) async throws {
+        let matches: (PhotoCapture) -> Bool = { !files.files(for: $0).isEmpty }
+        let selected = handoff.captures.filter(matches)
+        guard !selected.isEmpty else {
+            throw HandoffAdmissionError(reason: "There are no files matching \(files.title) in the photos you chose.")
+        }
+        if needsDeliveryMetadataWait(for: selected) {
+            try await awaitMetadataForDelivery(selected)
+        }
+        try Task.checkCancellation()
+        guard !isQuitting else { throw CancellationError() }
+        let captures = handoff.captures.filter(matches)
+        let originals = captures.flatMap(files.files(for:))
+        try await Self.validateEditorFiles(originals, application: application)
+        try Task.checkCancellation()
+        guard !isQuitting else { throw CancellationError() }
+        guard captures == handoff.captures.filter(matches) else {
+            throw HandoffAdmissionError(reason: "The photos changed while preparing the editor. Try again.")
+        }
+        for capture in captures {
+            if let reason = deliveryHandoffBlock(for: capture) {
+                throw HandoffAdmissionError(reason: reason)
+            }
+            if marksStore.entry(for: capture.id).lastFailureRevision > handoff.errorRevision {
+                throw HandoffAdmissionError(reason: "Metadata could not be verified for \(capture.filename). Check the photo and try again.")
+            }
+            if files.files(for: capture).contains(where: { PhotoFile.Kind.isJPEGExtension($0.url.pathExtension) }),
+               let reason = jpegDeliveryBlock(for: capture, embedsSavedXMP: false) {
+                throw HandoffAdmissionError(reason: reason)
+            }
+        }
+        try await launch(originals.map(\.url), application, handoff.source)
+    }
+
+    @concurrent nonisolated private static func validateEditorFiles(_ originals: [PhotoFile], application: URL) async throws {
+        for file in originals {
+            try Task.checkCancellation()
+            guard file.isCurrent() else {
+                throw HandoffAdmissionError(reason: "The source photo changed (\(file.url.lastPathComponent)). Refresh the folder and try again.")
+            }
+        }
+        guard ExternalEditorSelection(url: application).availableURL != nil else {
+            throw HandoffAdmissionError(reason: "The editor is unavailable. Choose another app in Settings → Review → External Editor.")
         }
     }
 
-    func chooseExternalEditor() { pickExternalEditor(owner: .settings, prompt: "Choose Editor") }
+    func chooseExternalEditor(in window: NSWindow?) {
+        if let request = requestExternalEditor(owner: .settings) {
+            presentExternalEditorPicker(request, in: window)
+        }
+    }
 
-    private func pickExternalEditor(owner: ExternalEditorPickerRequest.Owner, prompt: String,
-                                    onChoice: (@MainActor (URL) -> Void)? = nil) {
-        guard canChooseExternalEditor else { return }
-        externalEditorPicker = ExternalEditorPickerRequest(
-            owner: owner, prompt: prompt,
+    func requestExternalEditor(owner: ExternalEditorPickerRequest.Owner,
+                               onChoice: (@MainActor (URL?) -> Void)? = nil) -> ExternalEditorPickerRequest? {
+        guard canChooseExternalEditor else { onChoice?(nil); return nil }
+        let request = ExternalEditorPickerRequest(
+            owner: owner, prompt: owner == .settings ? "Choose Editor" : "Open Photos",
             directory: externalEditor?.availableURL?.deletingLastPathComponent()
                 ?? URL(filePath: "/Applications", directoryHint: .isDirectory),
             onChoice: onChoice
         )
+        externalEditorPicker = request
+        return request
+    }
+
+    private func presentExternalEditorPicker(_ request: ExternalEditorPickerRequest, in window: NSWindow?) {
+        guard let window, window.isVisible, window.attachedSheet == nil else {
+            cancelExternalEditorPicker(request)
+            return
+        }
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.applicationBundle]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.canCreateDirectories = false
+        panel.directoryURL = request.directory
+        panel.prompt = request.prompt
+        panel.beginSheetModal(for: window) { [weak self] response in
+            MainActor.assumeIsolated {
+                if response == .OK { self?.finishExternalEditorPicker(request, result: .success(panel.urls)) }
+                else { self?.cancelExternalEditorPicker(request) }
+            }
+        }
     }
 
     func cancelExternalEditorPicker(_ request: ExternalEditorPickerRequest) {
         guard externalEditorPicker?.id == request.id else { return }
         externalEditorPicker = nil
+        request.onChoice?(nil)
     }
 
     func finishExternalEditorPicker(_ request: ExternalEditorPickerRequest, result: Result<[URL], any Error>) {
         guard externalEditorPicker?.id == request.id else { return }
         externalEditorPicker = nil
+        var accepted = false
+        defer { if !accepted { request.onChoice?(nil) } }
         guard !isQuitting else { return }
         let chosen: URL
         do {
@@ -199,6 +319,7 @@ extension Workspace {
             includingResourceValuesForKeys: nil, relativeTo: nil
         )
         saveWorkspace()
+        accepted = true
         request.onChoice?(application)
     }
 }

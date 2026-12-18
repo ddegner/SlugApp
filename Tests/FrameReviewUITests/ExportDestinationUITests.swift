@@ -19,11 +19,34 @@ final class ExportDestinationUITests: XCTestCase {
         }
     }
 
+    func testSettingsEditorSheetCanBeCancelledAndReopened() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        try await fixture.start(openPreview: false)
+        let app = fixture.app
+        app.typeKey(",", modifierFlags: .command)
+        let settings = app.windows.containing(.button, identifier: "Choose External Editor").firstMatch
+        let choose = settings.buttons["Choose External Editor"]
+        try await fixture.wait { choose.isHittable }
+        for _ in 0..<2 {
+            choose.click()
+            try await fixture.wait { settings.sheets.firstMatch.exists && app.buttons["Choose Editor"].firstMatch.exists }
+            app.typeKey(.escape, modifierFlags: [])
+            try await fixture.wait { !settings.sheets.firstMatch.exists && choose.isEnabled }
+        }
+    }
+
     func testKeyboardPickerAndCatalogHandoff() async throws {
         let fixture = try ReviewUIFixture()
         defer { fixture.stop() }
         try await fixture.start(openPreview: false)
         let app = fixture.app
+        app.typeKey("e", modifierFlags: [])
+        let openPhotos = app.buttons["Open Photos"].firstMatch
+        try await fixture.wait { openPhotos.exists }
+        app.typeKey(.escape, modifierFlags: [])
+        try await fixture.wait { !openPhotos.exists }
+
         let window = app.windows["Export"]
         app.typeKey("e", modifierFlags: .command)
         try await fixture.wait { window.exists }

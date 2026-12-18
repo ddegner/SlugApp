@@ -18,6 +18,7 @@ struct CopyPhotoOptionsView: View {
                 TransferNameField(title: "Folder Name", pattern: options.subfolderPattern, templates: templates,
                                   templateName: title, choose: { template in
                     draft.enteredCopyPath = nil
+                    enteringPath = false
                     workspace.setCopyPhotoOptions(template, for: draft, retryDestination: true)
                 })
                 .contextMenu {
@@ -45,7 +46,7 @@ struct CopyPhotoOptionsView: View {
             .toggleStyle(.checkbox)
         }
         .onChange(of: enteringPath) { _, focused in
-            if !focused { submitPath() }
+            if !focused, let path = draft.enteredCopyPath { workspace.setCopyParent(path, for: draft) }
         }
     }
 
@@ -56,36 +57,31 @@ struct CopyPhotoOptionsView: View {
         return template.subfolderPattern
     }
 
+    private var parentMenuTitle: LocalizedStringKey {
+        if draft.copyNeedsDestinationReconnect { return "Reconnect…" }
+        return draft.copyOptions.destination.usesFolderPicker || draft.enteredCopyPath != nil ? "Choose…" : "Current Folder"
+    }
+
     private var pathRow: some View {
         HStack(spacing: 8) {
             HStack(spacing: 8) {
                 Image(systemName: "folder.fill").foregroundStyle(.cyan).accessibilityHidden(true)
-                if !draft.copyOptions.destination.usesFolderPicker && draft.enteredCopyPath == nil {
-                    Button { editPath() } label: {
-                        HStack {
-                            Text("Current Folder").fixedSize()
-                            Spacer(minLength: 4)
-                            Text(verbatim: draft.source?.url.lastPathComponent ?? "")
-                                .foregroundStyle(.secondary).font(.callout)
-                                .lineLimit(1).truncationMode(.middle)
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("Edit the parent path · \(draft.copyParentPath)")
-                } else {
-                    TextField("Parent folder", text: $draft.copyParentPath)
+                TextField("Parent folder", text: $draft.copyParentPath)
                     .textFieldStyle(.plain)
+                    .truncationMode(.middle)
                     .autocorrectionDisabled()
                     .focused($enteringPath)
-                    .onSubmit { submitPath() }
+                    .onSubmit {
+                        if let path = draft.enteredCopyPath { workspace.setCopyParent(path, for: draft) }
+                        if draft.enteredCopyPath == nil { enteringPath = false }
+                    }
                     .submitScope()
-                }
+                    .help(draft.copyParentPath)
             }
             .frame(maxWidth: .infinity, minHeight: 34)
             .padding(.horizontal, 10)
             .transferField()
-            Menu(draft.copyNeedsDestinationReconnect ? "Reconnect…" : "Choose…") {
+            Menu(parentMenuTitle) {
                 Button("Current Folder") { workspace.setCopyParent(nil, for: draft) }
                     .disabled(!draft.canCopyToSource)
                 Divider()
@@ -93,7 +89,7 @@ struct CopyPhotoOptionsView: View {
                     Button(reference.path) { workspace.setCopyParent(reference.path, for: draft) }
                 }
                 Divider()
-                Button("Enter Path…") { editPath() }
+                Button("Enter Path…") { enteringPath = true }
                 Button(draft.copyNeedsDestinationReconnect ? "Reconnect Folder…" : "Other Folder…") {
                     workspace.chooseCopyPhotoFolder(draft)
                 }
@@ -101,16 +97,5 @@ struct CopyPhotoOptionsView: View {
             .fixedSize()
             .accessibilityLabel("Choose parent folder")
         }
-    }
-
-    private func editPath() {
-        draft.enteredCopyPath = draft.copyParentPath
-        enteringPath = true
-    }
-
-    private func submitPath() {
-        guard let path = draft.enteredCopyPath else { return }
-        workspace.setCopyParent(path, for: draft)
-        if draft.enteredCopyPath == nil { enteringPath = false }
     }
 }
