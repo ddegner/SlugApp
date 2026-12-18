@@ -992,7 +992,7 @@ extension FileOperations {
             }
             var patch = metadata.patch
             let companion: CopyMetadataCompanion?
-            if patch.captureTemplateContext?.readsCompanion == true, let raster = group.reviewedCapture?.raster,
+            if let raster = group.reviewedCapture?.raster,
                raster.url != metadata.image {
                 let path = resolveCopyPath(raster.url)
                 guard path.deletingLastPathComponent() == metadataImage.deletingLastPathComponent(),
@@ -1048,21 +1048,29 @@ extension FileOperations {
             }
             let candidate = PreparedCopyMetadata(
                 image: metadataImage, imageVersion: metadataVersion, sidecar: sidecar,
-                sidecarVersion: sidecarVersion, companion: companion, patch: patch,
+                sidecarVersion: sidecarVersion, companion: companion, readOrder: metadata.readOrder, patch: patch,
                 fixedDateBirthClock: fixedDateBirthClock, variableCaptureDayFallback: variableCaptureDayFallback,
                 variableCaptureShortDate: variableCaptureShortDate,
                 readsContainerMetadata: true, metadataReaderVersion: .current
             )
+            func checkPriority(_ recipe: MetadataProjectionRecipe) throws -> URL? {
+                var targets = Set(projectionSources.map { $0.0 })
+                if let deliveryJPEG { targets.insert(deliveryJPEG.path) }
+                let outputPrimary = files.contains(metadataImage) ? metadataImage : image
+                return try XMPStore.validatePriority(
+                    recipe, order: metadata.readOrder, primary: outputPrimary,
+                    paired: companion.flatMap { files.contains($0.image) ? $0.image : nil },
+                    targets: targets, writesSidecar: !strictEmbedding
+                ) { try XMPStore.copySidecarData(at: sidecar) }
+            }
             if strictEmbedding {
                 do {
-                    let plan = try candidate.planWithImageProjection(requiresAuthoritativeEmbedding: true)
+                    let plan = try candidate.planWithImageProjection()
                     if !plan.projection.isEmpty {
-                        guard projectionSources.contains(where: { $0.0 == image }) || deliveryJPEG?.path == image else {
-                            throw XMPStoreError.requiresAuthoritativeEmbedding(image.pathExtension)
-                        }
+                        let firstImage = try checkPriority(plan.projection)
                         for (source, _) in projectionSources {
                             if let bytes = try XMPStore.renderMetadataProjection(plan.projection, in: source,
-                                                                                verifiesAuthority: source == image) {
+                                                                                verifiesAuthority: source == firstImage) {
                                 let proof = PreparedStrictCopyProjection(byteCount: Int64(bytes.count),
                                                                          digest: PreparedCopyMetadata.digest(bytes))
                                 imageMetadata[source] = CopyImageMetadataPlan(prepared: PreparedCopyImageMetadata(
@@ -1076,11 +1084,14 @@ extension FileOperations {
                     throw FileOperationError.unavailable(image, error.localizedDescription)
                 }
                 if sidecarVersion == nil { expectedNoSidecar = sidecar }
-            } else if projectionSources.isEmpty, !reviewsMetadata {
+            } else if projectionSources.isEmpty, !reviewsMetadata, metadata.readOrder.sources.first == .sidecar {
                 // Existing sidecars always contribute a destination. Resolve absent candidates to know whether to add one.
                 preparedMetadata = try candidate.sidecarVersion == nil ? candidate.plannedOutput() : candidate
             } else {
                 let plan = try candidate.planWithImageProjection()
+                if let firstImage = try checkPriority(plan.projection) {
+                    _ = try XMPStore.renderMetadataProjection(plan.projection, in: firstImage, verifiesAuthority: true)
+                }
                 preparedMetadata = plan.sidecar
                 if reviewsMetadata, plan.rewritesSidecar, !plan.projection.isEmpty { sidecarWrite = plan.projection }
                 for (source, _) in projectionSources {

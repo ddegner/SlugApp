@@ -141,6 +141,7 @@ extension Workspace {
         guard dialog === draft, let root = draft.copyDestinationRoot, let source = draft.source else { return nil }
         let options = draft.copyOptions
         let writePolicy = preferences.metadataWriteMode
+        let order = preferences.metadataReadOrder
         let embedsSavedXMP = options.embedSavedXMP ?? writePolicy.embedsJPEG
         let run = MetadataTemplateRun(date: draft.namingDate, timeZone: draft.namingTimeZone, slug: options.slug)
         let templateName: String?
@@ -148,7 +149,8 @@ extension Workspace {
         do {
             if let template = try copyMetadataTemplate(for: options) {
                 if let invalid = template.validationError { throw invalid }
-                let preparation = MetadataTemplatePreparation(template)
+                var preparation = MetadataTemplatePreparation(template)
+                preparation.readOrder = order
                 if let issue = preparation.inputIssue(slug: options.slug) { throw HandoffAdmissionError(reason: issue) }
                 templateName = templateLibrary.captionTemplateName(id: options.captionTemplateID)
                 metadata = preparation.hasWork ? preparation : nil
@@ -191,13 +193,14 @@ extension Workspace {
                 groups: groups, destination: root.url, subfolder: subfolder, conflicts: policy
             )
             guard draft.isCurrentPreview(request), self.dialog === draft, draft.copyOptions == options,
-                  draft.copyDestinationRoot === root, self.preferences.metadataWriteMode == writePolicy else { return }
+                  draft.copyDestinationRoot === root, self.preferences.metadataWriteMode == writePolicy,
+                  self.preferences.metadataReadOrder == order else { return }
             guard draft.matchingCopyCaptures == captures else { throw HandoffAdmissionError(reason: Self.copyMetadataChanged) }
             if let block = copyJPEGDeliveryBlock(captures, options: options, embedsSavedXMP: embedsSavedXMP) {
                 throw HandoffAdmissionError(reason: block)
             }
             draft.review = ReviewedCopy(
-                preview: preview, captures: captures, root: root, options: options, writePolicy: writePolicy,
+                preview: preview, captures: captures, root: root, options: options, writePolicy: writePolicy, readOrder: order,
                 template: .init(name: templateName, hasChanges: groups.contains { $0.metadata != nil }),
                 gpsFields: metadata?.requestedGPSFields ?? [], locationWarning: locationWarning
             )
@@ -243,7 +246,7 @@ extension Workspace {
             return nil
         }
         let preview = review.preview
-        if review.writePolicy != preferences.metadataWriteMode {
+        if review.writePolicy != preferences.metadataWriteMode || review.readOrder != preferences.metadataReadOrder {
             draft.invalidatePlan()
             draft.error = "Metadata settings changed."
             return nil
@@ -287,7 +290,7 @@ extension Workspace {
                         draft.invalidatePlan()
                         throw HandoffAdmissionError(reason: Self.copyOptionsChanged)
                     }
-                    if review.writePolicy != self.preferences.metadataWriteMode {
+                    if review.writePolicy != self.preferences.metadataWriteMode || review.readOrder != self.preferences.metadataReadOrder {
                         draft.invalidatePlan()
                         throw HandoffAdmissionError(reason: "Metadata settings changed.")
                     }
@@ -365,7 +368,8 @@ extension Workspace {
             }
             let urls = members.map(\.url)
             let metadata = patch.map { patch in
-                return PhotoCopyMetadata(image: capture.primary.url, sidecar: capture.sidecar, patch: patch, writePolicy: writePolicy)
+                return PhotoCopyMetadata(image: capture.primary.url, sidecar: capture.sidecar, patch: patch,
+                                         writePolicy: writePolicy, readOrder: metadata?.readOrder ?? .default)
             }
             let hasOutputXMP = metadata != nil || members.contains { $0.kind == .xmp }
             return PhotoCopyGroup(

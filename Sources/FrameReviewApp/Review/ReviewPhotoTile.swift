@@ -161,7 +161,7 @@ final class PhotoTile: NSCollectionViewItem {
             surface.setAccessibilityRole(.button)
         }
         captureID = capture.id
-        let label = workspace.marksStore.entry(for: capture.id).portableLabel ?? (mark.label == .none ? "" : mark.label.title)
+        let label = workspace.marksStore.entry(for: capture.id).displayedLabel ?? (mark.label == .none ? "" : mark.label.title)
         updatePresentation(for: capture, mark: mark, label: label, rating: rating, selected: selected,
                            focused: focused, outlinesImage: outlinesImage)
         guard let request else { return }

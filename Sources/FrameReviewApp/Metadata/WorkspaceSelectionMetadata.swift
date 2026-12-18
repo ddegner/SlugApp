@@ -507,6 +507,7 @@ extension Workspace {
             await load?.value
             guard activeSelectionMetadataSession(in: session.scope) === session, !isQuitting, session.baseline?.writeProblem == nil,
                   session.baseline != nil else { return }
+            await metadataSaves.drainAdmissions(for: session.scope.captureIDs)
             let markWrites = session.scope.captureIDs.compactMap { id in
                 metadataSaves.pendingMarks[id] == nil ? nil : metadataSaves.writes[id]
             }

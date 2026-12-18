@@ -73,11 +73,16 @@ struct CaptureGPSReportTests {
             #expect(paired.availability == .embedded)
             #expect(paired.coordinate == jpegOnly.coordinate)
             #expect(paired.hasConflictingLocations)
-            #expect(paired.existingLocationCreated == nil)
+            #expect(paired.existingLocationCreated == jpegOnly.existingLocationCreated)
+            #expect(paired.editableLocationCreated == nil)
 
             try packet(location("Somerville")).write(to: sidecar)
             let overridden = try report(raw, jpeg, sidecar)
             #expect(!overridden.hasConflictingLocations)
+            let rawFirst = try report(raw, jpeg, sidecar, order: .rawJPEGSidecar)
+            #expect(rawFirst.existingLocationCreated == [IPTCRecord(fields: [.locationCity: .text("Cambridge")])])
+            #expect(rawFirst.hasConflictingLocations)
+            #expect(rawFirst.editableLocationCreated == nil)
             #expect(overridden.existingLocationCreated == [IPTCRecord(fields: [.locationCity: .text("Somerville")])])
 
             try canonRAW(gps: gpsDirectory(latitude: 43)).write(to: raw)
@@ -122,7 +127,7 @@ struct CaptureGPSReportTests {
         }
     }
 
-    private func report(_ urls: URL...) throws -> CaptureGPSReport {
+    private func report(_ urls: URL..., order: MetadataReadOrder = .default) throws -> CaptureGPSReport {
         let files = try urls.map { url in
             let kind = try #require(PhotoFile.Kind.from(extension: url.pathExtension))
             return try #require(PhotoFile(url: url, kind: kind))
@@ -131,7 +136,7 @@ struct CaptureGPSReportTests {
         return try CaptureGPSReport.read(for: PhotoCapture(id: first.path, files: files,
                                                           directory: first.deletingLastPathComponent(),
                                                           storageStem: first.deletingPathExtension().lastPathComponent,
-                                                          hasAmbiguousCompanions: false))
+                                                          hasAmbiguousCompanions: false), includesGPS: true, readOrder: order)
     }
 
     private func withFixture(_ run: (URL) throws -> Void) throws {

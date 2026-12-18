@@ -5,6 +5,27 @@ import Testing
 
 @MainActor
 struct ReviewMarkPublicationTests {
+    @Test func discoveryRefreshesTheTagFilterEvenWhenNoWriteIsNeeded() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (workspace, tab, reader) = (fixture.workspace, fixture.tab, fixture.reader)
+        let first = tab.captures[0]
+        tab.scope = .picks
+        tab.enabledRatings = Set(0...5)
+        workspace.setPicked(false, for: [first], in: tab, surfaceMode: .grid, clearingFolder: true)
+        let batch = try await reader.batch(0)
+        try #require(batch == [first])
+        // A viewport read publishes a tag before the requested read returns.
+        workspace.marksStore.setPortableTag(true, for: first.id)
+        tab.updateVisible(marks: workspace.marksStore.displaySnapshot, ratings: workspace.ratings)
+        #expect(tab.visible == [first])
+        reader.complete(0, values: [.init(rating: nil, label: nil, tagged: false)])
+        await workspace.metadataSaves.drainWrites()
+        #expect(tab.visible.isEmpty)
+        #expect(!workspace.marksStore.entry(for: first.id).isTagged)
+        #expect(!FileManager.default.fileExists(atPath: first.sidecar.path))
+    }
+
     @Test func firstBatchAppearsAndScansQueueOnlyCurrentUnfinishedMarks() async throws {
         let fixture = try await Fixture()
         defer { fixture.close() }

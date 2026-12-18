@@ -698,6 +698,10 @@ struct ReviewWindowTests {
 
     @Test func contactSheetPickTargetsFocusAndComparePickAutoAdvances() async throws {
         try await withReview(sidecarTags: true) { workspace, tab, captures in
+            // Exercise synchronous projection of already displayed tags. The
+            // uncached path is covered by MetadataBackgroundWritesTests.
+            workspace.loadAllReviewMarks(tab)
+            await tab.allRatingsTask?.value
             let first = captures[0]
             let candidate = captures[2]
             tab.reference = captures[1].id
@@ -1680,6 +1684,10 @@ struct ReviewWindowTests {
 
     @Test func hiddenContactSheetAppliesOnlyTheLatestPicksOnRestore() async throws {
         try await withReview(sidecarTags: true) { workspace, tab, captures in
+            // Exercise synchronous projection of already displayed tags. The
+            // uncached path is covered by MetadataBackgroundWritesTests.
+            workspace.loadAllReviewMarks(tab)
+            await tab.allRatingsTask?.value
             workspace.marksStore.replaceLocalMarks(Dictionary(uniqueKeysWithValues: captures.map { ($0.id, LocalMark(picked: true)) }))
             tab.scope = .picks
             tab.updateVisible(marks: workspace.marksStore.localSnapshot, ratings: [:])
@@ -1716,6 +1724,10 @@ struct ReviewWindowTests {
 
     @Test func visibleContactSheetUpdatesForOneDeletionAndForDeletionWithReorder() async throws {
         try await withReview(sidecarTags: true) { workspace, tab, captures in
+            // Exercise synchronous projection of already displayed tags. The
+            // uncached path is covered by MetadataBackgroundWritesTests.
+            workspace.loadAllReviewMarks(tab)
+            await tab.allRatingsTask?.value
             workspace.marksStore.replaceLocalMarks(Dictionary(uniqueKeysWithValues: captures.map { ($0.id, LocalMark(picked: true)) }))
             tab.scope = .picks
             tab.updateVisible(marks: workspace.marksStore.localSnapshot, ratings: [:])

@@ -12,6 +12,14 @@ The Mac app now has a shared command path and one metadata target for the editor
 - [Qualification](../tools/qualification/README.md) checks test discovery and required camera coverage. The [mode matrix](jpeg-raw-compatibility.md#save-mode-matrix) matched the original Release output for all 63 cases on a generated JPEG, Sony A7 III ARW, Nikon Z 6 NEF, Canon EOS R CR3 and Pentax K10D DNG. All nine expected refusals preserved their inputs. A second Nikon and a Ricoh GR III DNG matched too. ExifTool independently confirmed caption and rating for the five initial files and their sidecars. Interrupted RAW intent recovery passed on all four pinned originals. Staging denial, cancellation and replacement before exchange reported no publication. Replacement after exchange reported uncertainty.
 - The Mac checks below cover this extraction. Additional camera variants, special JPEG fixtures and multiple physical volumes have separate qualification requirements. No server, Linux target or transport was added.
 
+### Metadata edits, December 17
+
+A command captures its target photos, read order and destinations before work can suspend. The coordinator keeps accepted edits in order for each photo, including repeated corrections and overlapping groups. Ordinary group ratings and colors can proceed on other photos while one photo is busy. A group toggle needs the current tags to decide whether it sets or clears the group. A destination conflict requires preflight before publishing changes. Caption typing retains the existing 450 ms debounce.
+
+The photo views read the latest displayed marks. Filters use resolved tags so a speculative badge cannot move the selection. The progress popup uses the same set of photo IDs in either window, including accepted reads, active writes and scheduled autosaves. Undo takes its place at acceptance and publishes a receipt after verification. The UI does no file I/O on this path.
+
+The first source that owns each field supplies its value. An explicit clear owns the field. Lightweight and full mark reads use the same resolver. A save checks the proposed fields against higher priority sources and verifies each requested image independently. The final image-only check uses the capture’s original read order after every target finishes. New transfers persist the selected order and reader version. See the [review and measurement log](antigravity-review.md#metadata-consistency-review-december-17-2026).
+
 ### Mac validation record
 
 On macOS 27.2.1, the 92 model and workflow groups reported 1,351 Swift Testing passes and 205 XCTest passes. The run recorded 40 Swift Testing skips and 12 XCTest skips. After retrieving the pinned samples, the skipped RAW intent recovery test passed separately with all four cases. Both folder-change tests that missed deadlines during compilation passed in the full run and in three isolated repeats with the same timeouts.

@@ -321,6 +321,118 @@ struct CaptureMetadataWritingTests {
         }
     }
 
+    @Test(arguments: MetadataReadOrder.allCases)
+    func orderedAppends(order: MetadataReadOrder) async throws {
+        for policy in MetadataWritePolicy.allCases {
+            try await checkOrderedAppend(order: order, policy: policy)
+        }
+    }
+
+    private func checkOrderedAppend(order: MetadataReadOrder, policy: MetadataWritePolicy) async throws {
+        try await withPair(distinctMarks: true) { capture in
+            let store = XMPStore()
+            let before = try await store.readReviewMetadata(for: capture, readOrder: order).values
+            let visible = switch order.sources[0] {
+            case .sidecar: policy.writesSidecar
+            case .jpeg: policy.embedsJPEG
+            case .raw: policy.embedsRAW
+            }
+            let patch = XMPPatch(caption: .set(" plus"), captionPlacement: .append, keywords: .append(["plus"]))
+            let plan: CaptureMetadataWritePlan
+            do {
+                plan = try await store.planCaptureWrite(patch, to: capture, policy: policy, readOrder: order)
+            } catch XMPStoreError.sidecarOverridesEmbeddedMetadata {
+                #expect(!visible && order.sources[0] == .sidecar)
+                return
+            } catch XMPStoreError.metadataSourceOverridesSave(let source) {
+                #expect(!visible && source == order.sources[0].rawValue)
+                return
+            }
+            try #require(visible)
+            var current = capture
+            let projections: [CaptureMetadataProjection]
+            switch plan.mode {
+            case .sidecar:
+                let saved = try await store.applyCaptureSidecar(plan)
+                projections = saved.projections
+                if let file = saved.sidecarFile { current = current.publishingSidecar(file, replacing: saved.previousSidecar) }
+            case .embedImages(let writes): projections = writes
+            case .verifyImageOnly: projections = []
+            }
+            for projection in projections {
+                let record: (@Sendable (XMPVersion) throws -> Void)? = if policy.writesSidecar { nil } else { { _ in } }
+                let file = try await store.applyCaptureProjection(projection, capture: current, recordIntendedImageVersion: record)
+                current = current.replacingFile(projection.image, with: file)
+            }
+            if !policy.writesSidecar {
+                _ = try await store.readVerifiedImageOnlySave(plan, capture: current, original: capture)
+            }
+            let after = try await store.readReviewMetadata(for: current, readOrder: order).values
+            #expect(after.caption == (before.caption ?? "") + " plus")
+            #expect(after.keywords == before.keywords + ["plus"])
+            #expect(after.credit == before.credit)
+            #expect(after.rating == before.rating)
+        }
+    }
+
+    @Test func reopenedTransferKeepsTheReviewedOrderAndCompanion() async throws {
+        try await withPair { capture in
+            let jpeg = try #require(capture.raster?.url)
+            let input = PreparedCopyMetadata(
+                image: capture.primary.url, imageVersion: try FileVersion.read(capture.primary.url),
+                sidecar: capture.sidecar, sidecarVersion: try FileVersion.read(capture.sidecar),
+                companion: .init(image: jpeg, version: try FileVersion.read(jpeg)), readOrder: .jpegRAWSidecar,
+                patch: XMPPatch(keywords: .append(["job"])), fixedDateBirthClock: nil,
+                variableCaptureDayFallback: nil, variableCaptureShortDate: nil,
+                readsContainerMetadata: true, metadataReaderVersion: .current
+            )
+            let planned = try #require(try input.plannedOutput())
+            let journal = try JSONEncoder().encode(planned)
+            let reopened = try JSONDecoder().decode(PreparedCopyMetadata.self, from: journal)
+            #expect(reopened.readOrder == .jpegRAWSidecar)
+            #expect(try reopened.render() == planned.render())
+            #expect(try XMPPacket(reopened.render()).snapshot(version: .missing).metadata.keywords == ["jpeg", "job"])
+            var legacy = input
+            legacy.readOrder = nil
+            let original = try JSONDecoder().decode(PreparedCopyMetadata.self, from: JSONEncoder().encode(legacy))
+            #expect(original.readOrder == nil)
+            #expect(try XMPPacket(original.render()).snapshot(version: .missing).metadata.keywords == ["canonical", "job"])
+            try Data("changed".utf8).write(to: jpeg)
+            #expect(throws: FileOperationError.self) { try reopened.render() }
+        }
+    }
+
+    @Test func transferUsesSelectedBaseAndKeepsClears() async throws {
+        try await withPair { capture in
+            let paired = try #require(capture.raster?.url)
+            let store = XMPStore()
+            func rendered(_ order: MetadataReadOrder) throws -> XMPMetadata {
+                var patch = XMPPatch(caption: .set(" ({credit})"), captionPlacement: .append, keywords: .append(["added"]))
+                patch.templateVariableStyle = .frameReview
+                let result = try XMPStore.renderCopyMetadata(
+                    patch, sourceSidecar: capture.sidecar, sourceImage: capture.primary.url, readOrder: order, companion: paired
+                )
+                return try XMPPacket(result.sidecar).snapshot(version: .missing).metadata
+            }
+            for order in MetadataReadOrder.allCases {
+                let before = try await store.readReviewMetadata(for: capture, readOrder: order).values
+                let after = try rendered(order)
+                #expect(after.caption == (before.caption ?? "") + " (\(before.credit ?? ""))")
+                #expect(after.keywords == before.keywords + ["added"])
+                #expect(after.credit == "Sidecar credit")
+            }
+            let version = try await store.read(capture.sidecar).version
+            _ = try await store.apply(XMPPatch(caption: .set(""), keywords: .replace([])), to: capture.sidecar, expected: version)
+            let cleared = try rendered(.default)
+            #expect(cleared.caption == " (Sidecar credit)")
+            #expect(cleared.keywords == ["added"])
+            try FileManager.default.removeItem(at: capture.sidecar)
+            let missing = try rendered(.default)
+            #expect(missing.caption == "JPEG (JPEG credit)")
+            #expect(missing.keywords == ["jpeg", "added"])
+        }
+    }
+
     private func withPair(distinctMarks: Bool = false, _ check: (PhotoCapture) async throws -> Void) async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

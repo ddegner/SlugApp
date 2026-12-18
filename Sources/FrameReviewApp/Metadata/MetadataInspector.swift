@@ -470,7 +470,7 @@ struct MetadataInspector: View {
                                     case .marks:
                                         markingControls(capture, mark: mark, label: label, rating: rating,
                                                         writable: writable, pending: pending,
-                                                        reviewMarkWritePending: snapshot.reviewMarkWritePending)
+                                                        canQueueMarks: snapshot.canQueueMarks)
                                     case .metadata:
                                         metadataFields(capture, camera: camera,
                                                        editable: writable && snapshot.hasEditableDraft(autosaving: autosaving),
@@ -624,11 +624,11 @@ struct MetadataInspector: View {
 
     private func markingControls(
         _ capture: PhotoCapture, mark: LocalMark, label: String, rating: Int, writable: Bool,
-        pending: Bool, reviewMarkWritePending: Bool
+        pending: Bool, canQueueMarks: Bool
     ) -> some View {
         InspectorMarksSection(workspace: workspace, capture: capture, surfaceMode: surfaceMode,
             picked: mark.picked, label: label, rating: rating, writable: writable,
-            pending: pending, reviewMarkWritePending: reviewMarkWritePending,
+            pending: pending, canQueueMarks: canQueueMarks,
             permitsEditing: { permitsEditing(capture) })
     }
 
@@ -688,6 +688,16 @@ struct MetadataInspector: View {
                         }
                     } else {
                         editor
+                    }
+                    if editable, let draft = editableMetadataDraft(for: capture),
+                       field.selectionValue(in: draft.baseline) == nil, field.selectionValue(in: draft.value) == nil,
+                       let suggestion = CreatorSuggestion(field, state: .empty, defaults: workspace.ingestCreatorDefaults) {
+                        suggestion.button {
+                            guard deferredSnapshot == nil, editableMetadataDraft(for: capture) != nil else { return }
+                            workspace.updateInspectorMetadata(capture, in: tab, surfaceMode: surfaceMode) {
+                                suggestion.apply(to: &$0)
+                            }
+                        }
                     }
                 }
             }

@@ -47,10 +47,9 @@ struct MetadataSavePresentation: Equatable {
         if let keywordWarning { messages.append(keywordWarning) }
         let detail: String? = if !messages.isEmpty {
             messages.joined(separator: "\n")
-        } else if marks.isPending {
-            "Saving metadata…"
-        } else if workspace.hasScheduledMetadataAutosave(for: capture) {
-            "Metadata save queued"
+        } else if marks.isPending || workspace.hasScheduledMetadataAutosave(for: capture) {
+            // The shared progress row owns all pending saves, even after navigation.
+            nil
         } else if paste != nil {
             "Pending metadata paste"
         } else {

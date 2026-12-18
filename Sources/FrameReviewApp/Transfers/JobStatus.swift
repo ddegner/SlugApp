@@ -267,7 +267,19 @@ extension Workspace {
         }
         statuses.append(contentsOf: batchTemplateExecutions.reversed()
             .filter { includingBriefMetadataJobs || visibleMetadataJobs.contains($0.jobID) }.map(\.jobStatus))
-        if let id = reviewMetadataActivity, includingBriefMetadataJobs || visibleMetadataJobs.contains(id) {
+        if includingBriefMetadataJobs {
+            let ids = metadataSaves.pendingReviewPhotoIDs(marks: marksStore, drafts: draftStore)
+            if !ids.isEmpty || reviewMetadataActivity != nil {
+                let message: String?
+                if ids.count == 1, let id = ids.first {
+                    message = tabs.lazy.compactMap { $0.byID[id]?.filename }.first ?? "1 photo pending"
+                } else {
+                    message = ids.isEmpty ? nil : "\(ids.count) photos pending"
+                }
+                statuses.append(JobStatus(id: reviewMetadataActivity ?? metadataSaves.queuedActivityID,
+                                          workflow: .saveMetadata, phase: .running, message: message))
+            }
+        } else if let id = reviewMetadataActivity, visibleMetadataJobs.contains(id) {
             statuses.append(JobStatus(id: id, workflow: .saveMetadata, phase: .running))
         }
         return statuses

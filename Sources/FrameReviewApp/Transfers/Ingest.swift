@@ -361,10 +361,13 @@ extension Workspace {
             guard !needed.isEmpty else { continue }
 
             let reads = needed
+            let order = preferences.metadataReadOrder
             let task = Task { [weak self, weak draft] in
                 let result: Result<IngestSourceEntry, any Error>
                 do {
-                    result = .success(try await Self.readIngestSource(source, reads: reads, didSample: { [weak self, weak draft] sample in
+                    result = .success(try await Self.readIngestSource(source, reads: reads, readGPS: {
+                        try CaptureGPSReport.read(for: $0, includesGPS: true, readOrder: order)
+                    }, didSample: { [weak self, weak draft] sample in
                         guard !Task.isCancelled, let self, let draft, self.dialog === draft,
                               let index = draft.ingestSources.firstIndex(where: { $0.id == source.id }) else { return }
                         draft.ingestSources[index].gpsReports.merge(sample.gpsReports) { _, new in new }
@@ -820,7 +823,7 @@ extension Workspace {
                 }
                 draft.review = ReviewedIngest(
                     preview: preview, sequences: sequenceNumbers, primary: primary, backup: backup,
-                    options: options, writePolicy: writePolicy, overrides: locationOverrides,
+                    options: options, writePolicy: writePolicy, readOrder: rules.preparation.readOrder, overrides: locationOverrides,
                     template: .init(name: metadataName, hasChanges: rules.preparation.hasWork),
                     metadataVariables: metadataVariables, locations: locationSummary
                 )
@@ -876,12 +879,27 @@ extension Workspace {
     var ingestCreatorDefaults: CaptionTemplate { saved.creatorDefaults ?? CaptionTemplate() }
 
     func ingestMetadataRules(for draft: IngestDraft) -> IngestMetadataRules {
-        draft.metadataRules(defaults: draft.creatorDetails ?? ingestCreatorDefaults)
+        var rules = draft.metadataRules(defaults: ingestCreatorDefaults, creatorFields: ingestCreatorDefaultsOrder)
+        rules.preparation.readOrder = preferences.metadataReadOrder
+        return rules
     }
 
     func setCreatorDetails(_ details: CaptionTemplate, for draft: IngestDraft) {
         guard canEditTransferDraft(draft) else { return }
-        editIngestDraft(draft) { draft.creatorDetails = details == ingestCreatorDefaults ? nil : details }
+        let current = ingestMetadataRules(for: draft)
+        let rows = current.creatorRows(in: ingestCreatorDefaultsOrder)
+        var edits = draft.creatorDetails ?? CaptionTemplate()
+        for field in rows {
+            var previous = CaptionTemplate()
+            previous.copyIngestField(field, from: current.form)
+            var next = CaptionTemplate()
+            next.copyIngestField(field, from: details)
+            if previous != next {
+                edits.copyIngestField(field, from: details)
+                if !details.isTemplateFieldChecked(field) { edits.setApplied(false, for: field) }
+            }
+        }
+        editIngestDraft(draft) { draft.creatorDetails = edits }
     }
 
     func ingestMetadataVariables(for draft: IngestDraft) -> Set<String> {
@@ -964,8 +982,11 @@ extension Workspace {
     /// Save the fields as shown, including City, State and Country, as a named template.
     func saveIngestTemplate(named name: String, from draft: IngestDraft) throws {
         guard canEditTransferDraft(draft) else { return }
-        let template = draft.ingestLocationOverrides.storing(in: draft.ingestOptions.metadata)
+        let displayed = ingestMetadataRules(for: draft).form
+        let template = draft.ingestLocationOverrides.storing(in: displayed)
         let preset = try saveNamedCaptionTemplate(template, named: name, ingestLayout: draft.ingestOptions.metadataLayout)
+        draft.ingestOptions.metadata = displayed
+        draft.creatorDetails = nil
         draft.ingestOptions.template = .named(preset.id)
     }
 
@@ -1082,7 +1103,7 @@ extension Workspace {
 
     func commitIngest(_ draft: IngestDraft, operations: FileOperations, activationRevision: UUID) -> Task<Void, Never>? {
         guard dialog === draft, let review = draft.review, !review.preview.items.isEmpty else { return nil }
-        guard review.matches(draft, policy: preferences.metadataWriteMode) else {
+        guard review.matches(draft, policy: preferences.metadataWriteMode, order: preferences.metadataReadOrder) else {
             draft.invalidatePlan()
             draft.error = Self.ingestOptionsChanged
             return nil
@@ -1107,7 +1128,7 @@ extension Workspace {
                 let job = try await confirmPreparedIngest(preview, sources: sources, finish: .openFirst,
                                                          operations: operations) {
                     guard self.dialog === draft, draft.ingestPreview != nil else { throw CancellationError() }
-                    guard review.matches(draft, policy: self.preferences.metadataWriteMode) else {
+                    guard review.matches(draft, policy: self.preferences.metadataWriteMode, order: self.preferences.metadataReadOrder) else {
                         draft.invalidatePlan()
                         throw HandoffAdmissionError(reason: Self.ingestOptionsChanged)
                     }
@@ -1275,7 +1296,8 @@ extension Workspace {
                 groups.append(IngestGroup(
                     files: files, relativeDirectory: folder, outputStem: outputStem,
                     metadata: capturePatch.map {
-                        PhotoCopyMetadata(image: capture.primary.url, sidecar: capture.sidecar, patch: $0, writePolicy: writePolicy)
+                        PhotoCopyMetadata(image: capture.primary.url, sidecar: capture.sidecar, patch: $0,
+                                          writePolicy: writePolicy, readOrder: metadata.readOrder)
                     },
                     expectedNoSidecar: capturePatch == nil && !files.contains(capture.sidecar) ? capture.sidecar : nil,
                     sourceRoot: root, reviewedCapture: capturePatch == nil && gpsLocations == nil ? nil : capture,

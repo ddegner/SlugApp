@@ -35,7 +35,7 @@ struct InspectorMarksSection: View {
     let rating: Int
     let writable: Bool
     let pending: Bool
-    let reviewMarkWritePending: Bool
+    let canQueueMarks: Bool
     let permitsEditing: () -> Bool
 
     private var canMark: Bool { permitsEditing() && workspace.permitsPreviewMark(in: surfaceMode, for: capture) }
@@ -50,12 +50,12 @@ struct InspectorMarksSection: View {
                 guard canMark else { return }
                 workspace.setLabel($0, surfaceMode: surfaceMode)
             }
-            .disabled(!writable || (pending && !reviewMarkWritePending))
+            .disabled(!writable || (pending && !canQueueMarks))
             ReviewMarkRatingButtons(workspace: workspace, rating: rating) {
                 guard canMark else { return }
                 workspace.toggleRating($0, surfaceMode: surfaceMode)
             }
-            .disabled(!writable || (pending && !reviewMarkWritePending))
+            .disabled(!writable || (pending && !canQueueMarks))
         }
         .disabled(!canMarkDisplayedPhoto)
         .controlSize(.small).padding(.horizontal, 8)

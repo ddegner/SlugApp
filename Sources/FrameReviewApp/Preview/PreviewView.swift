@@ -714,7 +714,8 @@ private struct PreviewMarkOverlay: View {
     var body: some View {
         let writable = workspace.canWriteMetadata(for: capture, in: tab)
         let pending = workspace.marksStore.entry(for: capture.id).isPending
-        let canEditMarks = writable && (!pending || workspace.metadataSaves.pendingMarks[capture.id] != nil)
+        let canEditMarks = writable && (!pending || workspace.metadataSaves.pendingMarks[capture.id] != nil
+                                        || workspace.submittedInspectorMetadata[capture.id] != nil)
         let labelControls = tagAndColor(canLabel: canEditMarks)
         let ratingControls = stars(canRate: canEditMarks)
         ViewThatFits(in: .horizontal) {
@@ -741,7 +742,7 @@ private struct PreviewMarkOverlay: View {
 
     private func tagAndColor(canLabel: Bool) -> some View {
         let mark = workspace.marksStore.entry(for: capture.id).displayMark ?? LocalMark()
-        let label = workspace.marksStore.entry(for: capture.id).portableLabel ?? (mark.label == .none ? "" : mark.label.title)
+        let label = workspace.marksStore.entry(for: capture.id).displayedLabel ?? (mark.label == .none ? "" : mark.label.title)
         return HStack(spacing: 8) {
             ReviewMarkTagButton(picked: mark.picked) {
                 guard canMark, workspace.permitsPreviewMark(in: mode, for: capture) else { return }

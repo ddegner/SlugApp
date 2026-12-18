@@ -366,3 +366,146 @@ Orchestrator Gemini 4 Neon Extra High completed **JPEG and RAW Compatibility Rev
 | The current matrix heavily favored older RAW bodies and landscape X3F samples. | Prioritize current Apple ProRAW, Nikon High Efficiency NEF, real ISO-only HDR JPEGs, and portrait Sigma captures. Broaden RAW variance with Fujifilm RAF and Panasonic RW2, and check progressive, restart, Adobe RGB and YCCK JPEGs. |
 
 Neon also flagged stripping zero bytes from UTF-16LE or UTF-32LE packets. JPEG XMP storage specifies UTF-8. The writer scope stays with that specification. Vendor reopening of the four changed CR2, ORF, and PEF originals remains a release gate. [Adobe XMP specification](https://developer.adobe.com/xmp/docs/xmp-specifications/) · [Compatibility evidence](jpeg-raw-compatibility.md) · [Fixture matrix](jpeg-raw-fixture-matrix.md)
+
+## Metadata consistency review, December 17, 2026
+
+The installed Antigravity Orchestrator reviewed the phase diffs and test evidence in read-only planning mode. Reviews used inline diffs without tool permissions. The initial stdin request produced no critique because a command needed permission. The local Swift results below are independent of the reviews.
+
+### Source order and destinations
+
+Orchestrator reviewed the changes in `296d672`. The targeted serial rerun passed 73 core tests and 139 app tests, including all six read orders against seven destination choices. A parallel run had two sidebar assertions in a single Ingest test. The serial run passed both cases.
+
+The review identified an image-first save that could publish a sidecar before proving that the leading image can represent the edit. Review and transfers now check that projection before publication. Location safety now considers unreadable sources through the first stored record and prevents lower-priority sidecars from masking conflicts between embedded locations. Transfer replay passes its stored reader version through ordered reads. Batch uses its recorded read order even when a place report must be obtained during preparation.
+
+The reviewer questioned creator identity validation. Current readers pass this field through the protected append dictionary. Only older reader versions used the separate creator identity argument. Older journals retain their original resolver.
+
+### Creator Details
+
+Orchestrator reviewed `026df0e` after 36 core tests and 199 app tests passed. Its review identified inconsistent lists of editable creator rows and a possible collision with Keep Incoming. The form and edit handler now share the row list. Preserved fields stay with their rule controls. Success resets the Creator Details rows and their baselines without removing unsaved assignment values. A test covers empty credit rows in a legacy layout and an opt-out across save and a Settings change.
+
+The reviewer also raised a date alias concern. Field copying already propagates the variable style to an empty form. When mixing native and imported variables, the form converts the imported capture date alias to `{shot}` before combining them. The regression test checks both meanings of `{date}`.
+
+### Editing coordination
+
+Orchestrator reviewed the working diff leading to `401ce80`. Its findings covered Untag All, blocked writes, changes to the read order during a pending tag, queued corrections and auto-advance after switching tabs. The coordinator registers the original targets before the first read and orders overlapping requests. It keeps unrelated requests independent and leaves image and sidecar work on the existing writers. The initial approach allowed later corrections to replace a waiting rating or color. The follow-up below removes replacement and preserves every accepted edit. Optimistic values stay separate from verified marks.
+
+Untag All reads unknown tags before checking write access and checks only the photos that need changing. An unreadable entry is reported without canceling unrelated drafts. Deferred requests check the lease, file versions, trash, history and draft state. A read under a former priority cannot populate the current tag cache. Auto-advance checks the active tab and original targets. The existing selection departure confirmation remains in control of deferred selection edits.
+
+The first targeted run identified a delay for explicit commands with a known display state. The first full run exposed four tests that assumed a cold tag was already loaded. The warm tests now wait for the reader and the cold tests check pending work and verified results. Reruns passed, including an existing JPEG tag followed by a toggle, a rating and navigation, two toggles before a read, and a deliberately delayed caption with a second photo free to save.
+
+### Initial Release comparison
+
+Compared `5e460ec` with the integrated changes on the same Mac. Six alternating baseline and candidate pairs ran the identical opt-in `MetadataReliabilityBenchmarks` test in fresh Release processes with testing enabled. Each process generated 2,000 local 640 × 480 JPEGs, moved focus 500 times, issued 200 alternating star and color commands, then edited 60 captions. All 520 destination checks per run passed. Both the JPEG and the sidecar were reopened for each edited photo.
+
+| Measure | Baseline | Candidate | Change |
+| --- | ---: | ---: | ---: |
+| Navigation, median | 0.01154 ms | 0.01104 ms | −4.3% |
+| Mark command, median | 0.04688 ms | 0.04575 ms | −2.4% |
+| Caption edit, median | 0.19092 ms | 0.18546 ms | −2.9% |
+| Navigation, p95 | 0.01613 ms | 0.01600 ms | −0.8% |
+| Mark command, p95 | 0.09340 ms | 0.09292 ms | −0.5% |
+| Caption edit, p95 | 0.29188 ms | 0.29542 ms | +1.2% |
+| Remaining mark saves | 551.98 ms | 562.50 ms | +1.9% |
+| All mark work | 570.09 ms | 580.92 ms | +1.9% |
+| Remaining caption saves | 119.41 ms | 115.31 ms | −3.4% |
+| All caption work | 179.41 ms | 173.34 ms | −3.4% |
+| Peak process RSS | 70.57 MB | 70.79 MB | +0.3% |
+
+Each cell uses the median across six processes. The largest mark drain increase was 16.4% in pair two. The other five changes ranged from −5.1% to +3.4%. No measure slowed by over 5% in more than one pair. These times cover workspace commands, background saving and peak process memory before readback. Onscreen rendering, physical key latency and external drives remain unmeasured.
+
+To reproduce, use the same test source in both trees. Build each with `swift build -c release --build-tests -Xswiftc -enable-testing` and alternate `SLUG_METADATA_BENCHMARK=1 swift test -c release --skip-build --filter MetadataReliabilityBenchmarks`. The comparison packages retained all production sources and only the benchmark and workspace test helper in the app test target.
+
+### Integration checks
+
+The initial integrated serial `swift test --no-parallel` run passed 205 XCTest cases and 1,413 Swift Testing tests. The runners skipped 12 and 41 respectively, including optional camera, live handoff and opt-in performance cases. The project camera checker confirmed all seven required tests with disposable copies of Sony ARW, Canon CR3, Nikon NEF and Pentax DNG fixtures. The Release comparison above exercises the opt-in workload separately.
+
+The Orchestrator CLI selected `gemini-pro-orchestrator-neon`. It did not accept an explicit effort flag for this model. Each prompt requested Gemini 4 Neon Extra High. The CLI did not independently confirm the planner effort.
+
+### Integration review and ordered edits
+
+Orchestrator reviewed the combined diff through `97d4e41`. It reported truncation in the final documentation. Its overlapping group case reproduced during a blocked caption save. A rating of 4 on photo A, 5 on A and B, and finally 2 on A incorrectly left 5 on both. An intermediate fix limited correction replacement to adjacent requests. David then specified that each accepted mark must be written in order. The final implementation removes both replacement before writing and cancellation of pending image writes for corrections.
+
+A gated test reads the sidecar and JPEG before each of five consecutive image publications. Undo tests restore each prior value and preserve the original group. The first follow-up failed Undo after an intervening group because the earlier command acquired its history position too late. The coordinator now reserves that position when the edit is accepted. Another test caught auto-advance following an earlier view during a correction. Navigation now uses the latest displayed request. A deferred tag refresh also updates the filtered results if no write is required. Showing a provisional tag in the filter could move focus before auto-advance. The badge appears immediately and the filter changes with the resolved operation.
+
+The reviewer suggested that a strict JPEG copy might reject a conflict with an excluded sidecar. The existing planner adds that sidecar to the job. A test proves that a sidecar-first conflict is rejected, while JPEG-first writes the requested edit and copies the unchanged sidecar byte for byte.
+
+Enabling the image publication journal callback in the 42-case matrix exposed four failing image-first orders. During a recoverable image-only save, verification compared the first image against a stale sidecar. Each publication now checks its own embedded fields and the sidecar revision. The complete capture is verified in the planned read order.
+
+### Cache comparison
+
+The opt-in `SLUG_CACHE_BENCHMARK=1` test compares separate Ingest and sidecar workloads in six alternating pairs of Release processes. The uncached build skipped lookup and storage in `TransferDraft.cachedRules` and disabled reuse in `XMPStore.emptyLiteralSidecarCache`. The two test bodies run independently. The Ingest test has no photo writes. The XMP test has no Ingest rule lookups. Both versions validate the same outputs.
+
+| Workload | Without reuse | With reuse | Median reduction |
+| --- | ---: | ---: | ---: |
+| 500 assignment changes with eight form reads each | 3,343.66 ms | 438.88 ms | 86.9% |
+| 1,000 identical four-star edits on absent sidecars, including disk publication | 968.09 ms | 847.80 ms | 12.4% |
+
+Both caches were faster in every pair and remain enabled. The smallest improvements were 86.8% for Ingest and 8.8% for XMP. The sidecar measurement includes projection preparation and excludes JPEG embedding. The test reopens all 1,000 sidecars after timing.
+
+### Follow-up review
+
+Orchestrator reviewed the additional changes for ordered writes, the progress popup, cache measurement and image verification. I checked all three findings against the complete source and tests.
+
+- The diff omitted the existing cleanup in `saveRequestedMarks`. On failure it marks all unfinished requests as failed, settles each queued individual action and leaves the original action to its owner. The failure test verifies that the queued label settles and the group rating remains undoable.
+- The suggested split of explicit tags cannot occur. The independent group path requires `!readsTags`. Both explicit tag values and a toggle set `readsTags` to true. Group tags retain their shared decision and Undo.
+- The rating presentation flag suppresses a second navigation while a previous rating already owns that movement. Every correction updates the displayed mark on acceptance and remains in the write queue. The tests cover the newest requesting view, a filter change, and returning to a frame while an earlier save is still active.
+
+The shared mark reader initially missed a second explicitly supplied raster when its primary was also a JPEG. Both JPEGs now participate in order. The previous test expected an absent label to inherit but an absent rating to stay missing. It now checks that both fields inherit, with explicit clears still stopping fallback.
+
+### Navigation check after ordered publication
+
+I compared `cf6dd0c` with `5e460ec` on the same workload. The first six pairs showed navigation p95 up 6.1%. In six more pairs with the build order reversed, it was up 4.4%. Across all twelve, the median of the run p95s moved from 14.875 to 16.000 microseconds (+7.6%). Median navigation was nearly unchanged (+0.2%). Peak RSS fell 2.8%. Total mark time rose 2.3% and total caption time fell 0.1%.
+
+Each focus move checked the current capture even when no caption timer existed. Observing the entire autosave dictionary also put progress tracking on the path through navigation. The follow-up returns immediately when that dictionary is empty. The progress popup observes a change counter and reads the IDs only when needed. Debounce timing and write order are unchanged.
+
+### Navigation results and label checks
+
+The sixth Orchestrator review found no new ordering or popup issue. It raised a possible fallback from an unreadable sidecar label to an old Photo Mechanic color class. `owns(.label)` is true for an unreadable property, and the resolver returns an empty label in that case. I extended the existing clear test with a malformed label, a stale numeric class and a JPEG with a different embedded label. The lightweight and full readers both returned an empty display label. The inspector reported the sidecar write error. The observer check also confirmed that `isWriting` reads the observable entry’s `isPending`, while changes to the set of writes update the popup counter.
+
+The full serial run passed 205 XCTest and 1,417 Swift Testing tests, with 12 and 42 skipped respectively. The project camera checker verified all seven required tests. I reran the extended sidecar test separately. The AppKit warning about a reentrant table delegate appeared in the folder outline tests. I reproduced it on the unchanged baseline with all four cases of `nativeOutlineDisclosesDeepOpenAndFavoriteTreesWithoutOpeningThem` passing.
+
+I repeated the 2,000-photo Release comparison after the navigation change. The baseline ran first for six pairs, then the candidate ran first for six. All 12,480 file readbacks passed. The values below are medians of the per-process measurements.
+
+| Measure | Baseline | Candidate | Change |
+| --- | ---: | ---: | ---: |
+| Navigation, median | 0.01135 ms | 0.01050 ms | −7.5% |
+| Mark command, median | 0.04100 ms | 0.04273 ms | +4.2% |
+| Caption edit, median | 0.17467 ms | 0.17177 ms | −1.7% |
+| Navigation, p95 | 0.01529 ms | 0.01469 ms | −4.0% |
+| Mark command, p95 | 0.07394 ms | 0.07540 ms | +2.0% |
+| Caption edit, p95 | 0.26150 ms | 0.25271 ms | −3.4% |
+| Remaining mark saves | 441.40 ms | 449.47 ms | +1.8% |
+| All mark work | 457.34 ms | 465.24 ms | +1.7% |
+| Remaining caption saves | 100.78 ms | 97.79 ms | −3.0% |
+| All caption work | 157.14 ms | 153.10 ms | −2.6% |
+| Peak process RSS | 70.26 MB | 68.32 MB | −2.8% |
+
+### Mark command investigation
+
+The median mark command rose by 1.73 microseconds across runs. Comparing within pairs, seven of twelve were over 5% slower. I repeated the twelve pairs with the order reversed. The second set showed median and p95 mark commands up 5.4% and 16.5%. Across all 24 pairs the p95 moved from 73.94 to 80.65 microseconds (+9.1%). Total time to finish the 200 mark saves rose 1.7%.
+
+I traced the main-thread submission path. A mark could read the same pending rating three times, and every surface read the active tab and focus to decide whether Preview should advance. The next change reuses the pending request and the per-photo display entry, checks the view before reading focus and skips clearing a missing error. The FIFO, Undo receipts and immediate badges stay in place.
+
+### Final integration
+
+The seventh Orchestrator review found no reproducible defect in the navigation and mark changes. I checked its assumptions outside the diff. The inspector and command state observe `MetadataEditSession.hasScheduledAutosave` per photo. The popup observes the shared pending IDs. Tag updates mutate the existing mark entry, and clearing an absent error has no side effects. The final serial run passed 1,622 tests with 54 skipped, including a pass for the expanded malformed label test. All seven required camera tests passed again.
+
+Twelve final Release pairs compared the optimized source with `5e460ec` on the same generated 2,000-photo workload. Each build went first six times. The candidate and baseline used identical test sources. Every JPEG and sidecar check passed across 24 processes, totaling 12,480 verified destinations.
+
+| Measure | Baseline | Candidate | Change |
+| --- | ---: | ---: | ---: |
+| Navigation, median | 0.01108 ms | 0.01075 ms | −3.0% |
+| Mark command, median | 0.04567 ms | 0.04377 ms | −4.2% |
+| Caption edit, median | 0.17829 ms | 0.17523 ms | −1.7% |
+| Navigation, p95 | 0.01561 ms | 0.01477 ms | −5.3% |
+| Mark command, p95 | 0.08258 ms | 0.07733 ms | −6.4% |
+| Caption edit, p95 | 0.24885 ms | 0.24442 ms | −1.8% |
+| Remaining mark saves | 460.74 ms | 472.97 ms | +2.7% |
+| All mark work | 478.46 ms | 489.76 ms | +2.4% |
+| Remaining caption saves | 100.92 ms | 98.76 ms | −2.1% |
+| All caption work | 158.36 ms | 154.71 ms | −2.3% |
+| Peak process RSS | 70.52 MB | 68.56 MB | −2.8% |
+
+These are medians across the twelve runs per build. The first pair was slow for both, especially the baseline. Excluding that pair as a sensitivity check, mark command p95 improved 7.3% and total mark time increased 1.1%. No repeatable regression over 5% remained. These tests measure command processing and saving on local storage. They do not measure display rendering, physical keyboard latency or external drives.
+
+Local evidence on the test Mac is under `Build/Benchmarks/metadata-reliability-2026-12-17/`. It includes the per-run measurements, cache trials, full test output and seven review reports.

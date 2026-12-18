@@ -267,6 +267,8 @@ struct PreparedCopyMetadata: Codable, Sendable {
     let sidecar: URL
     let sidecarVersion: FileVersion?
     let companion: CopyMetadataCompanion?
+    // Absent in older journals. Replay those with the original primary-only resolver.
+    var readOrder: MetadataReadOrder? = nil
     let patch: XMPPatch
     // A reopened job uses the preview's creation clock and day even if the Mac's time zone changed.
     let fixedDateBirthClock: String?
@@ -310,12 +312,12 @@ struct PreparedCopyMetadata: Codable, Sendable {
     private func render(includingUnchangedEmptyPacket: Bool) throws -> Data? {
         try checkSources()
         let reader = metadataReaderVersion ?? (readsContainerMetadata == true ? .containerClocks : .original)
-        let bytes = try XMPStore.renderCopySidecar(patch, sourceSidecar: sidecar, sourceImage: image,
-                                                  fixedDateBirthClock: fixedDateBirthClock,
-                                                  variableCaptureDayFallback: variableCaptureDayFallback,
-                                                  variableCaptureShortDate: variableCaptureShortDate,
-                                                  metadataReaderVersion: reader,
-                                                  includingUnchangedEmptyPacket: includingUnchangedEmptyPacket)
+        let bytes = try XMPStore.renderCopyMetadata(
+            patch, sourceSidecar: sidecar, sourceImage: image, fixedDateBirthClock: fixedDateBirthClock,
+            variableCaptureDayFallback: variableCaptureDayFallback, variableCaptureShortDate: variableCaptureShortDate,
+            metadataReaderVersion: reader, includingUnchangedEmptyPacket: includingUnchangedEmptyPacket,
+            projectsImages: false, readOrder: readOrder, companion: companion?.image
+        ).sidecar
         try checkSources()
         if let plannedDigest {
             guard let bytes, Self.digest(bytes) == plannedDigest else {
@@ -333,7 +335,7 @@ struct PreparedCopyMetadata: Codable, Sendable {
             patch, sourceSidecar: sidecar, sourceImage: image, fixedDateBirthClock: fixedDateBirthClock,
             variableCaptureDayFallback: variableCaptureDayFallback, variableCaptureShortDate: variableCaptureShortDate,
             metadataReaderVersion: metadataReaderVersion ?? .current,
-            requiresAuthoritativeEmbedding: requiresAuthoritativeEmbedding
+            requiresAuthoritativeEmbedding: requiresAuthoritativeEmbedding, readOrder: readOrder, companion: companion?.image
         )
         try checkSources()
         guard let bytes = rendered.sidecar else {

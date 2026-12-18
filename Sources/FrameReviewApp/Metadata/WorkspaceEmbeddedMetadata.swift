@@ -300,12 +300,11 @@ extension Workspace {
 
     func commitCaptureMetadata(
         _ plan: CaptureMetadataWritePlan, for capture: PhotoCapture, in tab: ReviewTab, lease: FolderLease,
-        superseding old: PendingMetadataEmbedding? = nil, writtenDraftValue: XMPMetadata? = nil,
+        writtenDraftValue: XMPMetadata? = nil,
         recordingChanges: MetadataChangeRecorder? = nil
     ) async throws -> (result: CaptureMetadataSidecarResult, pending: PendingMetadataEmbedding?) {
         let folder = lease.url
         let previousVersion = plan.expectedVersion
-        let superseded = old?.receiptIDs
         switch plan.mode {
         case .verifyImageOnly:
             let verified = try await metadata.readVerifiedImageOnlySave(plan, capture: capture, original: capture)
@@ -316,7 +315,7 @@ extension Workspace {
             let record = PendingMetadataEmbedding(id: id, folder: folder, captureID: capture.id,
                                                   previousSidecarVersion: previousVersion,
                                                   expectedImages: images, remaining: projections,
-                                                  supersededReceipts: superseded, imageOnly: true,
+                                                  supersededReceipts: nil, imageOnly: true,
                                                   editorialDraft: writtenDraftValue.map { .init(source: capture.primary, writtenValue: $0) })
             if recordingChanges?.batch == nil { try await metadataSaves.journal.checkpoint(record) }
             let outcome = await embedAcceptedMetadata(record, for: capture, in: tab, lease: lease,
@@ -336,13 +335,13 @@ extension Workspace {
             }
         case .sidecar:
             return try await commitReviewSidecar(
-                for: capture, folder: folder, previousVersion: previousVersion, superseded: superseded,
+                for: capture, folder: folder, previousVersion: previousVersion,
                 writtenDraftValue: writtenDraftValue, recordingChanges: recordingChanges, planning: { _ in plan })
         }
     }
 
     func commitReviewSidecar(
-        for capture: PhotoCapture, folder: URL, previousVersion: XMPVersion, superseded: Set<UUID>? = nil,
+        for capture: PhotoCapture, folder: URL, previousVersion: XMPVersion,
         writtenDraftValue: XMPMetadata?, recordingChanges: MetadataChangeRecorder?,
         planning plan: @Sendable (isolated XMPStore) throws -> CaptureMetadataWritePlan
     ) async throws -> (CaptureMetadataSidecarResult, PendingMetadataEmbedding?) {
@@ -353,7 +352,7 @@ extension Workspace {
             PendingMetadataEmbedding(id: id, folder: folder, captureID: capture.id,
                                      previousSidecarVersion: previousVersion,
                                      expectedImages: images, remaining: projections,
-                                     supersededReceipts: superseded)
+                                     supersededReceipts: nil)
         }
         do {
             let commit = try await metadata.publishSidecar(planning: plan, recorder: recordingChanges,

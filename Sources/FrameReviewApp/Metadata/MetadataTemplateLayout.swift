@@ -127,18 +127,12 @@ struct BatchTemplateFields {
     let derived: Set<MetadataTemplateField>
     let lookupAllowed: Bool
 
-    init(layout: MetadataTemplateLayout, template: CaptionTemplate, creatorDefaults: CaptionTemplate = CaptionTemplate(),
+    init(layout: MetadataTemplateLayout, template: CaptionTemplate, creatorOrder: [MetadataTemplateField] = [],
          lookupAllowed: Bool) {
         self.lookupAllowed = lookupAllowed
-        // Resolve the current photographer's values at apply time. Explicit template fields take precedence.
-        creatorFields = creatorDefaults.appliedFields.filter {
-            layout.section(for: $0) == nil && !template.isApplied($0) &&
-                template.ingestPreservedFields?.contains($0) != true
-        }
-        var resolved = template
-        for field in creatorFields { resolved.copyIngestField(field, from: creatorDefaults) }
-        templateToApply = resolved
-        preparation = MetadataTemplatePreparation(resolved)
+        creatorFields = creatorOrder.filter { layout.section(for: $0) == nil }
+        templateToApply = template
+        preparation = MetadataTemplatePreparation(template)
         let authored = preparation.patch.writtenTemplateFields
         let requestedGPS = lookupAllowed ? preparation.requestedGPSFields : []
         gps = Set(requestedGPS.map(MetadataTemplateField.iptc))

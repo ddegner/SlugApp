@@ -1,7 +1,5 @@
 import Foundation
 
-struct MetadataImageWriteSuperseded: Error {}
-
 @MainActor
 final class MetadataImageWrite<Value: Sendable> {
     let id = UUID()
@@ -62,10 +60,6 @@ final class MetadataImageWriteQueue {
         }
         startNext()
         return write
-    }
-
-    func supersedeIfWaiting(_ id: UUID) {
-        removeWaiting(id)?.fail(MetadataImageWriteSuperseded())
     }
 
     func cancel(_ id: UUID) {

@@ -59,7 +59,17 @@ final class MetadataDraftStore {
     @ObservationIgnored let clock: ReviewDebounceClock
     @ObservationIgnored private let persistence: WorkspaceStore?
     // Keep focus changes proportional to pending saves, even after viewing thousands of captures.
-    @ObservationIgnored private(set) var autosaves: [String: MetadataAutosave] = [:]
+    @ObservationIgnored private(set) var autosaves: [String: MetadataAutosave] = [:] {
+        didSet { autosaveRevision &+= 1 }
+    }
+    private var autosaveRevision: UInt64 = 0
+
+    // The popup observes changes to this list. Navigation can check the timers
+    // without subscribing the current photo to every other photo's saves.
+    var pendingAutosaveIDs: Dictionary<String, MetadataAutosave>.Keys {
+        _ = autosaveRevision
+        return autosaves.keys
+    }
     @ObservationIgnored private var needsCheckpoint = false
     @ObservationIgnored private var checkpointTimer: Task<Void, Never>?
     @ObservationIgnored private var pendingCheckpoint: Task<Bool, Never>?

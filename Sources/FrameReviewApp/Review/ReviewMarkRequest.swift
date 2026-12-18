@@ -25,13 +25,6 @@ enum ReviewMarkValue: Equatable {
         }
     }
 
-    func changesSameField(as other: Self) -> Bool {
-        switch (self, other) {
-        case (.rating, .rating), (.label, .label), (.tag, .tag): true
-        default: false
-        }
-    }
-
     var patch: XMPPatch {
         switch self {
         case .rating(let number): XMPPatch(rating: .set(number))
@@ -50,7 +43,7 @@ struct ReviewMarkRequest {
     let presentedRating: Bool
     let history: History
 
-    /// A correction keeps the original undo owner, even if the selection has changed.
+    /// Each accepted command owns its Undo receipt. Group commands share one receipt.
     enum History {
         case individual(ReviewHistoryAction)
         case selection(ReviewHistoryAction)
@@ -63,7 +56,7 @@ struct ReviewMarkRequest {
     }
 }
 
-/// One writer per capture. Keep at most one pending request per mark field.
+/// Every accepted edit is written in order. Only presentation looks ahead.
 @MainActor @Observable
 final class ReviewMarkWrite {
     var current: ReviewMarkRequest
@@ -72,6 +65,6 @@ final class ReviewMarkWrite {
 
     init(_ current: ReviewMarkRequest) { self.current = current }
 
-    var requestedRating: Int? { current.value.rating ?? queued.lazy.compactMap(\.value.rating).first }
+    var requestedRating: Int? { queued.reversed().lazy.compactMap(\.value.rating).first ?? current.value.rating }
 }
 

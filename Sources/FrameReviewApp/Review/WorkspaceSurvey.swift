@@ -110,18 +110,7 @@ extension Workspace {
 
     func untagAll() {
         guard let tab = activeTab, canUntagAll else { return }
-        let lease = tab.lease
-        let mode = activeReviewMode
-        let request = UUID()
-        loadAllReviewMarks(tab)
-        let task = Task {
-            defer { metadataSaves.tagLookups[request] = nil }
-            await tab.allRatingsTask?.value
-            guard activeTab === tab, tab.lease === lease else { return }
-            let tagged = tab.captures.filter { marksStore.entry(for: $0.id).isTagged }
-            setPicked(false, for: tagged, in: tab, surfaceMode: mode, clearingFolder: true)
-        }
-        metadataSaves.tagLookups[request] = (Set(tab.captures.map(\.id)), task)
+        setPicked(false, for: tab.captures, in: tab, surfaceMode: activeReviewMode, clearingFolder: true)
     }
 
     func removeSurveyPhoto(_ capture: PhotoCapture) {

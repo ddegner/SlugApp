@@ -275,7 +275,7 @@ extension Workspace {
                     templateNumbers[capture.id] = try sequence.number(at: offset)
                 }
             }
-            templatePlaces = try await prepareMetadataTemplatePlaces(preparation, for: captures, retaining: prior?.review.templatePlaces)
+            templatePlaces = try await prepareMetadataTemplatePlaces(preparation, for: captures, retaining: prior?.review.templatePlaces, readOrder: readOrder)
         } else {
             templatePlaces = nil
         }
@@ -299,7 +299,8 @@ extension Workspace {
                 case .pairedJPEGImport(let mode):
                     let result = try await planner.planPairedJPEGMetadataImport(mode, to: capture, policy: policy)
                     targets.append(.init(capture: capture, write: result.write, jpegImport: result))
-                case .template(_, let preparation, let run, _):
+                case .template(_, var preparation, let run, _):
+                    preparation.readOrder = readOrder
                     let prepared = try preparation.prepare(capture, run: run, sequence: templateNumbers[capture.id],
                                                            report: templatePlaces?.reports[capture.id], locations: templatePlaces?.results,
                                                            summary: &locationSummary)

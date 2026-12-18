@@ -92,6 +92,13 @@ struct EditorialMetadataInspector<Status: View>: View {
             editor(field, value: value)
                 .disabled(!canEdit)
                 .opacity(dimmed ? 0.55 : 1)
+            if canEdit, !draft.isPaste, draft.edits[field] == nil,
+               let suggestion = CreatorSuggestion(field, state: value, defaults: workspace.ingestCreatorDefaults) {
+                suggestion.button {
+                    guard self.value(for: field) == .empty else { return }
+                    set(field, suggestion.value)
+                }
+            }
             if field == .metadata(.creator), value != .empty, let creators = draft.clipboard?.snapshot.creators,
                creators.count > 1 {
                 Text("With " + creators.dropFirst().joined(separator: ", "))

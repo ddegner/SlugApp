@@ -176,19 +176,9 @@ struct SurveyMarkFeedback: View {
 
     private var marks: Marks {
         let entry = workspace.marksStore.entry(for: captureID)
-        var value = Marks(rating: entry.rating ?? 0,
-                          label: .effectiveClass(portable: entry.portableLabel, local: entry.localMark?.label ?? .none),
-                          tagged: entry.isTagged)
-        if let pending = workspace.metadataSaves.pendingMarks[captureID] {
-            for request in [pending.current] + pending.queued {
-                switch request.value {
-                case .rating(let rating): value.rating = rating
-                case .label(let label): value.label = label
-                case .tag(let tagged): value.tagged = tagged
-                }
-            }
-        }
-        return value
+        return Marks(rating: entry.displayedRating ?? 0,
+                     label: .effectiveClass(portable: entry.displayedLabel, local: entry.localMark?.label ?? .none),
+                     tagged: entry.displayedTag)
     }
 
     var body: some View {

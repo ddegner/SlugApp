@@ -1023,7 +1023,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         let focused = tab.focus == id
         item.show(
             capture: capture, request: request, mark: entry.displayMark ?? LocalMark(),
-            rating: entry.rating, selected: selected, focused: focused, workspace: workspace, lease: lease,
+            rating: entry.displayedRating, selected: selected, focused: focused, workspace: workspace, lease: lease,
             outlinesImage: selected && focused && hasOtherSelectedPhoto(than: id),
             retainedThumbnail: previewImage?.request == request ? previewImage?.image : nil,
             deferThumbnailUpgrade: { [weak self] in

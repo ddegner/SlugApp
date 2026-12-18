@@ -1139,7 +1139,8 @@ final class XMPStoreTests: XCTestCase {
                 sidecar: sidecar, embedded: unlabeled, pairedJPEG: companion
             )
             XCTAssertEqual(companionFallback.label, "Yellow")
-            XCTAssertNil(companionFallback.rating)
+            // Both fields are missing on the primary. Each inherits from the same companion.
+            XCTAssertEqual(companionFallback.rating, 5)
 
             let cleared = try await store.apply(XMPPatch(label: .clear), to: sidecar, expected: original.version)
             XCTAssertTrue(cleared.version.exists)
@@ -1346,6 +1347,19 @@ final class XMPStoreTests: XCTestCase {
             XCTAssertEqual(clearedFocused.portableLabel, "")
             XCTAssertNil(clearedFocused.values.label)
             XCTAssertTrue(clearedFocused.snapshot.hasExplicitLabel)
+
+            // A malformed label is still owned. Neither the stale numeric class
+            // nor the embedded label should be presented as the current color.
+            let malformed = String(decoding: classPacket("7"), as: UTF8.self).replacingOccurrences(
+                of: "/>", with: "><xmp:Label><rdf:Bag><rdf:li>Red</rdf:li></rdf:Bag></xmp:Label></rdf:Description>"
+            )
+            try Data(malformed.utf8).write(to: sidecar, options: .atomic)
+            let rejected = try await store.readReviewMarks(sidecar: sidecar, embedded: jpeg)
+            let rejectedFocused = try await store.readReviewMetadata(for: capture)
+            XCTAssertEqual(rejected.label, "")
+            XCTAssertEqual(rejectedFocused.portableLabel, "")
+            XCTAssertNil(rejectedFocused.values.label)
+            XCTAssertNotNil(rejectedFocused.sidecarWriteError)
         }
     }
 

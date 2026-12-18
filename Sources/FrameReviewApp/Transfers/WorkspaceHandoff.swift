@@ -37,7 +37,7 @@ extension Workspace {
            tabs.contains(where: { metadataSaves.recovering.contains($0.id) && $0.byID[capture.id] != nil }) {
             return Self.metadataInspectionMessage
         }
-        if marksStore.entry(for: capture.id).isPending { return "Wait for the metadata save for \(capture.filename)." }
+        if metadataSaves.hasAdmission(for: capture.id) || marksStore.entry(for: capture.id).isPending { return "Wait for the metadata save for \(capture.filename)." }
         if metadataSaves.interruptedSidecars[capture.id] != nil { return "\(capture.filename). \(InterruptedSidecarWrite.message)" }
         if let block = imageOnlyRecoveryBlock(for: capture) { return block }
         if draftStore.session(for: capture.id).draft?.isDirty == true { return "Save the metadata draft for \(capture.filename) first." }
@@ -57,10 +57,8 @@ extension Workspace {
     func awaitMetadataForDelivery(_ captures: [PhotoCapture]) async throws {
         try Task.checkCancellation()
         let ids = Set(captures.map(\.id))
-        while let lookup = metadataSaves.tagLookups.values.first(where: { !$0.ids.isDisjoint(with: ids) }) {
-            await lookup.task.value
-            try Task.checkCancellation()
-        }
+        await metadataSaves.drainAdmissions(for: ids)
+        try Task.checkCancellation()
         if !metadataSaves.recoveryTasks.isEmpty {
             for tab in tabs where ids.contains(where: { tab.byID[$0] != nil }) {
                 await metadataSaves.recoveryTasks[tab.id]?.value
@@ -74,13 +72,14 @@ extension Workspace {
 
     func needsDeliveryMetadataWait(for captures: [PhotoCapture]) -> Bool {
         let ids = Set(captures.map(\.id))
-        return metadataSaves.tagLookups.values.contains { !$0.ids.isDisjoint(with: ids) } || captures.contains {
+        return metadataSaves.hasAdmission(for: ids) || captures.contains {
             marksStore.entry(for: $0.id).isPending || draftStore.session(for: $0.id).draft?.isDirty == true
                 || selectionMetadataWriteInProgress(for: $0)
         }
     }
 
     func advanceHandoffMetadataCapture(_ id: String, updating update: (PhotoCapture) -> PhotoCapture) {
+        metadataSaves.advanceAcceptedCapture(id, updating: update)
         if let reviewed = transferWorkflow.pendingInlineRename, reviewed.id == id {
             transferWorkflow.pendingInlineRename = update(reviewed)
         }

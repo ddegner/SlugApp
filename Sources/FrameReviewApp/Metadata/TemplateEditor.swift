@@ -89,10 +89,10 @@ struct TemplateEditor: View {
         let current = workspace.templateLibrary.current
         if current == IngestMetadataPresets.freelance.template {
             let preset = IngestMetadataPresets.freelance
-            _editing = State(initialValue: CaptionTemplateEditSession(saved: preset.template, layout: preset.ingestLayout))
+            _editing = State(initialValue: CaptionTemplateEditSession(saved: preset.template, layout: preset.ingestLayout, details: workspace.ingestCreatorDefaults))
             _draftOrigin = State(initialValue: .detached(preset.name))
         } else {
-            _editing = State(initialValue: CaptionTemplateEditSession(saved: current))
+            _editing = State(initialValue: CaptionTemplateEditSession(saved: current, details: workspace.ingestCreatorDefaults))
         }
     }
 
@@ -110,7 +110,7 @@ struct TemplateEditor: View {
             }
             .onDisappear {
                 editingFields = false
-                editing.creatorDetails = nil
+                resetCreatorDetails()
                 templateFieldsID = UUID()
             }
     }
@@ -134,8 +134,8 @@ struct TemplateEditor: View {
             }
             .onChange(of: result?.isSuccessful) { _, successful in
                 guard let successful, let result else { return }
-                if successful, editing.creatorDetails != nil {
-                    editing.creatorDetails = nil
+                if successful {
+                    resetCreatorDetails()
                     templateFieldsID = UUID()
                 }
                 if successful, applyingTo?.scope == BatchTemplateSelection(tab: workspace.activeTab, mode: workspace.activeReviewMode)?.scope {
@@ -184,10 +184,8 @@ struct TemplateEditor: View {
         let selected = selection?.scope.count ?? 0
         let tab = workspace.activeTab
         let ready = tab?.canWrite == true && tab?.isLoading == false && !workspace.hasReviewModal && !workspace.isQuitting
-        let creatorDetails = Binding(get: { editing.effectiveCreatorDetails(workspace.ingestCreatorDefaults) },
-                                     set: { editing.creatorDetails = $0 })
         let fields = BatchTemplateFields(layout: fieldLayout.wrappedValue, template: editing.draft,
-                                         creatorDefaults: creatorDetails.wrappedValue,
+                                         creatorOrder: workspace.ingestCreatorDefaultsOrder,
                                          lookupAllowed: workspace.preferences.automaticLocationLookupEnabled)
         let preparation = fields.preparation
         let usesSlug = preparation.requiredVariables.contains("slug")
@@ -230,7 +228,6 @@ struct TemplateEditor: View {
                 .disabled(!canEdit)
             }
             MetadataTemplateForm(template: $editing.draft, layout: fieldLayout, fields: fields, isEditing: editingFields,
-                                 creatorDetails: creatorDetails, creatorOrder: workspace.ingestCreatorDefaultsOrder,
                                  showsCreatorDetails: $showsCreatorDetails)
                 .id(templateFieldsID)
                 .onChange(of: templateFieldsID) { showsCreatorDetails = false }
@@ -282,6 +279,12 @@ struct TemplateEditor: View {
         }
         .font(.callout).foregroundStyle(.secondary)
         .lineLimit(1).truncationMode(.middle)
+    }
+
+    private func resetCreatorDetails() {
+        let layout = fieldLayout.wrappedValue
+        let rows = workspace.ingestCreatorDefaultsOrder.filter { layout.section(for: $0) == nil }
+        editing.resetCreatorDetails(rows, defaults: workspace.ingestCreatorDefaults)
     }
 
     private func resetFeedback() {
@@ -536,13 +539,13 @@ struct TemplateEditor: View {
             editing = CaptionTemplateEditSession(saved: CaptionTemplate())
             draftOrigin = .detached(target.name)
         case .current(let template):
-            editing = CaptionTemplateEditSession(saved: template)
+            editing = CaptionTemplateEditSession(saved: template, details: workspace.ingestCreatorDefaults)
             draftOrigin = .current
         case .named(let preset):
-            editing = CaptionTemplateEditSession(saved: preset.template, layout: preset.ingestLayout ?? defaultLayout)
+            editing = CaptionTemplateEditSession(saved: preset.template, layout: preset.ingestLayout ?? defaultLayout, details: workspace.ingestCreatorDefaults)
             draftOrigin = preset.id == IngestMetadataPresets.freelance.id ? .detached(preset.name) : .named(preset.id)
         case .file(let template, _):
-            editing = CaptionTemplateEditSession(saved: template)
+            editing = CaptionTemplateEditSession(saved: template, details: workspace.ingestCreatorDefaults)
             draftOrigin = .detached(target.name)
         }
         editingFields = false

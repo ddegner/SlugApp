@@ -1108,7 +1108,9 @@ struct CaptionAdvanceTests {
             let current = try #require(inspector.capture)
             #expect(inspector.pending)
             #expect(inspector.save?.warning == nil)
-            #expect(workspace.focusedMetadataActivity(in: .contactSheet) == current.filename + " · Saving metadata…")
+            #expect(workspace.focusedMetadataActivity(in: .contactSheet) == nil)
+            let progress = workspace.jobStatuses(includingBriefMetadataJobs: true).filter { $0.workflow == .saveMetadata }
+            #expect(progress.map(\.message) == [current.filename])
             #expect(!workspace.hasScheduledMetadataAutosave(for: current))
             #expect(inspector.hasEditableDraft(autosaving: false))
 

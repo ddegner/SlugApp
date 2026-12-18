@@ -19,10 +19,25 @@ final class ReviewMarksEntry {
 
     init(captureID: String) { self.captureID = captureID }
 
+    // Presentation only. Neither a later toggle nor a file write reads these
+    // provisional values as though they had already been verified.
+    fileprivate(set) var queuedRating: Int?
+    fileprivate(set) var queuedLabel: String?
+    fileprivate(set) var queuedTag: Bool?
+    var displayedRating: Int? { queuedRating ?? rating }
+    var displayedLabel: String? { queuedLabel ?? portableLabel }
+    var displayedTag: Bool { queuedTag ?? isTagged }
+
     var isTagged: Bool { pendingTag ?? portableTag ?? localMark?.picked ?? false }
 
-    var displayMark: LocalMark? {
-        guard let tag = pendingTag ?? portableTag else { return localMark }
+    var displayMark: LocalMark? { mark(showing: queuedTag ?? pendingTag ?? portableTag) }
+
+    // A speculative toggle can paint the badge immediately. Filtering and
+    // auto-advance must move together once the actual source tag is known.
+    fileprivate var filterMark: LocalMark? { mark(showing: pendingTag ?? portableTag) }
+
+    private func mark(showing value: Bool?) -> LocalMark? {
+        guard let tag = value else { return localMark }
         guard tag || localMark != nil else { return nil }
         var mark = localMark ?? LocalMark()
         mark.picked = tag
@@ -42,15 +57,16 @@ final class ReviewMarksStore {
     private var labelRevision: UInt64 = 0
     private var errorRevision: UInt64 = 0
     private var pendingRevision: UInt64 = 0
+    private var queuedRevision: UInt64 = 0
 
     // The Contact Sheet reads individual entries as tiles appear. Observing these
     // counters avoids copying all three dictionaries on every selection change.
     struct TileRevision: Equatable {
-        let marks, tags, ratings, labels: UInt64
+        let marks, tags, ratings, labels, queued: UInt64
     }
 
     var tileRevision: TileRevision {
-        TileRevision(marks: localRevision, tags: tagRevision, ratings: ratingRevision, labels: labelRevision)
+        TileRevision(marks: localRevision, tags: tagRevision, ratings: ratingRevision, labels: labelRevision, queued: queuedRevision)
     }
 
     func hasTags(in photos: [PhotoCapture]) -> Bool {
@@ -74,6 +90,24 @@ final class ReviewMarksStore {
         guard var mark = entry(for: id).localMark else { return }
         edit(&mark)
         setLocalMark(mark, for: id)
+    }
+
+    func showQueuedMark(_ value: ReviewMarkValue, on entry: ReviewMarksEntry) {
+        switch value {
+        case .rating(let number): entry.queuedRating = number
+        case .label(let label): entry.queuedLabel = label == .none ? "" : label.title
+        case .tag(let tag): entry.queuedTag = tag
+        }
+        queuedRevision &+= 1
+    }
+
+    func clearQueuedMarks(for id: String) {
+        let entry = entry(for: id)
+        guard entry.queuedRating != nil || entry.queuedLabel != nil || entry.queuedTag != nil else { return }
+        entry.queuedRating = nil
+        entry.queuedLabel = nil
+        entry.queuedTag = nil
+        queuedRevision &+= 1
     }
 
     func setRating(_ value: Int?, for id: String) {
@@ -140,6 +174,8 @@ final class ReviewMarksStore {
         if entry.isPending != value { entry.isPending = value; pendingRevision &+= 1 }
     }
 
+    func isWriting(_ id: String) -> Bool { entries[id]?.isPending == true }
+
     var pendingIDs: Set<String> {
         _ = pendingRevision
         return Set(entries.compactMap { $0.value.isPending ? $0.key : nil })
@@ -168,7 +204,7 @@ final class ReviewMarksStore {
     var localSnapshot: [String: LocalMark] { _ = localRevision; return entries.compactMapValues(\.localMark) }
     var displaySnapshot: [String: LocalMark] {
         _ = (localRevision, tagRevision)
-        return entries.compactMapValues(\.displayMark)
+        return entries.compactMapValues(\.filterMark)
     }
     var ratingSnapshot: [String: Int] { _ = ratingRevision; return entries.compactMapValues(\.rating) }
     var labelSnapshot: [String: String] { _ = labelRevision; return entries.compactMapValues(\.portableLabel) }
