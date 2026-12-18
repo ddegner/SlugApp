@@ -112,7 +112,7 @@ extension Workspace {
         guard let request = draftStore.autosaves[id], tabID == nil || request.tab.id == tabID else { return }
         request.stopTimer()
         if let history = request.history { reviewUndoHistory.orderAutosaveAfterOverlappingWrites(history) }
-        guard !marksStore.entry(for: id).isPending else { return }
+        guard !marksStore.entry(for: id).isPending, !metadataSaves.hasAdmission(for: id) else { return }
         guard let draft = draftStore.session(for: id).draft, draft.isDirty, draft.invalidKeywordInput == nil,
               marksStore.entry(for: id).error == nil, editorialPastes[id] == nil else {
             cancelMetadataAutosave(for: id)

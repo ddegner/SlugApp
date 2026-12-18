@@ -741,7 +741,7 @@ private struct PreviewMarkOverlay: View {
 
     private func tagAndColor(canLabel: Bool) -> some View {
         let mark = workspace.marksStore.entry(for: capture.id).displayMark ?? LocalMark()
-        let label = workspace.marksStore.entry(for: capture.id).portableLabel ?? (mark.label == .none ? "" : mark.label.title)
+        let label = workspace.marksStore.entry(for: capture.id).displayedLabel ?? (mark.label == .none ? "" : mark.label.title)
         return HStack(spacing: 8) {
             ReviewMarkTagButton(picked: mark.picked) {
                 guard canMark, workspace.permitsPreviewMark(in: mode, for: capture) else { return }

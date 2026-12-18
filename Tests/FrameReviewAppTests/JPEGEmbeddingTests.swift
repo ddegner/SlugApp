@@ -21,8 +21,8 @@ struct JPEGEmbeddingTests {
         let capture = try #require(tab.captures.first)
         tab.choose(capture.id, extending: false, toggling: false)
         workspace.togglePick(surfaceMode: .grid)
-        let write = try #require(workspace.metadataSaves.writes[capture.id])
-        await write.value
+        #expect(workspace.needsDeliveryMetadataWait(for: [capture]))
+        await workspace.metadataSaves.drainWrites()
         if let flush = workspace.flushPendingSaves() { #expect(await flush.value) }
         let sidecar = try await workspace.metadata.read(capture.sidecar)
         #expect(sidecar.metadata.iptc[.photoMechanicTag] == .text("True"))
@@ -30,6 +30,36 @@ struct JPEGEmbeddingTests {
         let embedded = try await workspace.metadata.readJPEG(jpeg)
         #expect(embedded.metadata.iptc[.photoMechanicTag] == (embed ? .text("True") : nil))
         if !embed { #expect(try Data(contentsOf: url) == original) }
+    }
+
+    @Test func pendingToggleReadsAnExistingJPEGTagBeforeRating() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let url = try fixture.makeJPEG("Marked.jpg")
+        _ = try fixture.makeJPEG("Next.jpg")
+        let store = XMPStore()
+        let source = try #require(PhotoFile(url: url, kind: .raster))
+        let original = try await store.readJPEG(source)
+        let tag = XMPPatch(iptc: [.photoMechanicTag: .set(.text("True"))])
+        _ = try await store.embedJPEG(tag, in: source, expected: original.version)
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        workspace.preferences.metadataWriteMode = .sidecarAndJPEG
+        workspace.preferences.autoAdvance = false
+        let first = try #require(tab.captures.first(where: { $0.primary.url == url }))
+        tab.choose(first.id, extending: false, toggling: false)
+        workspace.reviewCommandAction(.toggleTag, surfaceMode: .grid).perform()
+        workspace.reviewCommandAction(.rate4, surfaceMode: .grid).perform()
+        workspace.moveFocus(by: 1, surfaceMode: .grid)
+        await workspace.metadataSaves.drainWrites()
+        let sidecar = try await store.read(first.sidecar)
+        let jpeg = try #require(PhotoFile(url: url, kind: .raster))
+        let embedded = try await store.readJPEG(jpeg)
+        for snapshot in [sidecar, embedded] {
+            #expect(snapshot.metadata.iptc[.photoMechanicTag] == .text("False"))
+            #expect(snapshot.metadata.rating == 4)
+        }
+        #expect(tab.focused?.filename == "Next.jpg")
     }
 
     @Test(arguments: [false, true], ["jpg", "JFIF"])

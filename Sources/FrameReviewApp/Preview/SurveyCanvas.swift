@@ -188,6 +188,9 @@ struct SurveyMarkFeedback: View {
                 }
             }
         }
+        if let number = entry.queuedRating { value.rating = number }
+        if let label = entry.queuedLabel { value.label = .effectiveClass(portable: label, local: .none) }
+        if let tag = entry.queuedTag { value.tagged = tag }
         return value
     }
 

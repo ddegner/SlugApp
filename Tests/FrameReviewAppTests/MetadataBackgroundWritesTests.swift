@@ -751,6 +751,77 @@ struct MetadataBackgroundWritesTests {
         try await test(workspace, tab, frames)
     }
 
+    @Test func coldTagSurvivesImmediateNavigationAndDelivery() async throws {
+        try await withFrames(count: 2, writer: XMPStore()) { workspace, tab, frames in
+            tab.mode = .grid
+            let first = frames[0]
+            tab.choose(first.id, extending: false, toggling: false)
+            workspace.reviewCommandAction(.toggleTag, surfaceMode: .grid).perform()
+            #expect(workspace.needsDeliveryMetadataWait(for: [first]))
+            workspace.moveFocus(by: 1, surfaceMode: .grid)
+            try await workspace.awaitMetadataForDelivery([first])
+            let reader = XMPStore()
+            #expect(try await reader.read(first.sidecar).metadata.iptc[.photoMechanicTag] == .text("True"))
+            #expect(try await reader.readEmbedded(first.primary.url).iptc[.photoMechanicTag] == .text("True"))
+            #expect(!FileManager.default.fileExists(atPath: frames[1].sidecar.path))
+            #expect(tab.focus == frames[1].id)
+        }
+    }
+
+    @Test func pendingCaptionAdmitsAllMarksAndPreservesCorrections() async throws {
+        let gate = EmbeddingGate(pauses: 1)
+        try await withFrames(count: 2, writer: XMPStore(beforePublish: gate.pause)) { workspace, tab, frames in
+            defer { gate.resumeAll() }
+            tab.mode = .grid
+            workspace.preferences.autoAdvance = false
+            let first = frames[0]
+            tab.choose(first.id, extending: false, toggling: false)
+            workspace.loadFocusedMetadata()
+            await workspace.focusedMetadataTask?.value
+            workspace.updateInspectorMetadata(first, in: tab, surfaceMode: .grid) { $0.caption = "Keep this caption" }
+            workspace.finishMetadataAutosave(for: first.id)
+            try await waitUntil { gate.calls == 1 }
+            for command: ShortcutCommand in [.toggleTag, .rate4, .colorRed, .rate2, .toggleTag, .toggleTag] {
+                let action = workspace.reviewCommandAction(command, surfaceMode: .grid)
+                try #require(action.isEnabled)
+                action.perform()
+            }
+            #expect(workspace.marksStore.entry(for: first.id).displayedRating == 2)
+            #expect(workspace.marksStore.entry(for: first.id).displayedLabel == "Red")
+            workspace.moveFocus(by: 1, surfaceMode: .grid)
+            workspace.rate(3, surfaceMode: .grid)
+            try await waitUntil { FileManager.default.fileExists(atPath: frames[1].sidecar.path) }
+            gate.resume()
+            let flush = try #require(workspace.flushPendingSaves())
+            #expect(await flush.value)
+            let reader = XMPStore()
+            for saved in [try await reader.read(first.sidecar).metadata, try await reader.readEmbedded(first.primary.url)] {
+                #expect(saved.caption == "Keep this caption")
+                #expect(saved.rating == 2)
+                #expect(saved.label == "Red")
+                #expect(saved.iptc[.photoMechanicTag] == .text("True"))
+            }
+            #expect(try await reader.read(frames[1].sidecar).metadata.rating == 3)
+            #expect(workspace.marksStore.entry(for: first.id).error == nil)
+        }
+    }
+
+    @Test func coldDoubleToggleAndRatingUseTheSamePhoto() async throws {
+        try await withFrames(count: 2, writer: XMPStore()) { workspace, tab, frames in
+            tab.mode = .grid
+            tab.choose(frames[0].id, extending: false, toggling: false)
+            for command: ShortcutCommand in [.toggleTag, .rate4, .toggleTag] {
+                workspace.reviewCommandAction(command, surfaceMode: .grid).perform()
+            }
+            workspace.moveFocus(by: 1, surfaceMode: .grid)
+            await workspace.metadataSaves.drainWrites()
+            let saved = try await workspace.metadata.read(frames[0].sidecar).metadata
+            #expect(saved.iptc[.photoMechanicTag] == .text("False"))
+            #expect(saved.rating == 4)
+            #expect(!workspace.metadataSaves.hasWork)
+        }
+    }
+
     private func withFrames(
         count: Int, writer: XMPStore,
         _ test: (Workspace, ReviewTab, [PhotoCapture]) async throws -> Void

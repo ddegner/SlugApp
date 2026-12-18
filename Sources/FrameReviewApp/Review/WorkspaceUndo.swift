@@ -217,7 +217,7 @@ extension Workspace {
     private func reviewHistoryAdmissionProblem(
         _ effect: ReviewHistoryEffect, direction: ReviewHistoryDirection, targets: Set<String>
     ) -> String? {
-        for id in targets where marksStore.entry(for: id).isPending
+        for id in targets where metadataSaves.hasAdmission(for: id) || marksStore.entry(for: id).isPending
             || draftStore.session(for: id).draft?.isDirty == true || editorialPastes[id] != nil {
             return "A photo has a newer edit or an ongoing write."
         }

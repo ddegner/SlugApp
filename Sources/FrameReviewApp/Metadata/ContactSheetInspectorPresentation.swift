@@ -26,7 +26,7 @@ struct InspectorPresentationSnapshot: Equatable {
         profileIndex = id.flatMap { tab.position[$0] } ?? -1
         #endif
         mark = id.flatMap { workspace.marksStore.entry(for: $0).displayMark } ?? LocalMark()
-        label = id.flatMap { workspace.marksStore.entry(for: $0).portableLabel } ?? (mark.label == .none ? "" : mark.label.title)
+        label = id.flatMap { workspace.marksStore.entry(for: $0).displayedLabel } ?? (mark.label == .none ? "" : mark.label.title)
         let activeMarkWrite = id.flatMap { workspace.metadataSaves.pendingMarks[$0] }
         reviewMarkWritePending = activeMarkWrite != nil
         ratingWritePending = activeMarkWrite?.current.value.rating != nil

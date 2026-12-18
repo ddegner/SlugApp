@@ -1632,7 +1632,7 @@ final class Workspace {
 
     func togglePick(surfaceMode: ReviewMode? = nil) {
         guard let tab = activeTab, let capture = tab.focused else { return }
-        setPicked(!marksStore.entry(for: capture.id).isTagged, for: [capture], in: tab, surfaceMode: surfaceMode)
+        registerReviewMark(nil, for: [capture], in: tab, mode: surfaceMode ?? tab.mode)
     }
 
     func canToggleReviewTag(surfaceMode: ReviewMode) -> Bool {
@@ -1659,11 +1659,7 @@ final class Workspace {
         guard let tab = activeTab else { return }
         let targets = tab.markingTargets(in: surfaceMode)
         guard !targets.isEmpty else { return }
-        withCurrentReviewTags(for: targets, in: tab, surfaceMode: surfaceMode) { [weak self, weak tab] in
-            guard let self, let tab else { return }
-            let picked = requested ?? targets.contains { !self.marksStore.entry(for: $0.id).isTagged }
-            self.setPicked(picked, for: targets, in: tab, surfaceMode: surfaceMode)
-        }
+        registerReviewMark(requested.map(ReviewMarkValue.tag), for: targets, in: tab, mode: surfaceMode)
     }
 
     private var activeContactSheetGrid: GridController? {
@@ -1723,17 +1719,24 @@ final class Workspace {
 
     func setPicked(_ picked: Bool, for captures: [PhotoCapture], in tab: ReviewTab,
                    surfaceMode: ReviewMode?, clearingFolder: Bool = false) {
-        let targets = captures.filter { marksStore.entry(for: $0.id).isTagged != picked }
-        guard let first = targets.first else { return }
+        registerReviewMark(.tag(picked), for: captures, in: tab, mode: surfaceMode ?? tab.mode, clearingFolder: clearingFolder)
+    }
+
+    func applyResolvedTag(_ picked: Bool, for captures: [PhotoCapture], in tab: ReviewTab,
+                          surfaceMode: ReviewMode, clearingFolder: Bool, policy: MetadataWritePolicy,
+                          order: MetadataReadOrder) -> Task<Void, Never>? {
+        let targets = order == preferences.metadataReadOrder
+            ? captures.filter { marksStore.entry(for: $0.id).isTagged != picked } : captures
+        guard let first = targets.first else { return nil }
         if let blocked = targets.first(where: { capture in
             !canWriteMetadata(for: capture, in: tab) || pendingTrashCaptureIDs.contains(capture.id)
-                || trashingPhotoIDs.contains(capture.id) || selectionMetadataWriteInProgress(for: capture)
+                || trashingPhotoIDs.contains(capture.id) || (selectionMetadataWriteInProgress(for: capture) && !metadataSaves.hasAdmission(for: capture.id))
                 || (marksStore.entry(for: capture.id).isPending && metadataSaves.pendingMarks[capture.id] == nil)
         }) {
             let reason = transferBlock(for: blocked) ?? sidecarWriteProblem(for: blocked)
                 ?? "Tags need a writable folder and a photo without another file operation in progress."
             reportMetadataSaveIssue(reason, at: blocked.primary.url)
-            return
+            return nil
         }
         if selectionMetadataScope != nil {
             var projected = marksStore.displaySnapshot
@@ -1743,22 +1746,26 @@ final class Workspace {
                 resume: { [weak self, weak tab] in
                     guard let tab, self?.activeTab === tab, captures.allSatisfy({ tab.byID[$0.id] == $0 }) else { return }
                     self?.setPicked(picked, for: captures, in: tab, surfaceMode: surfaceMode, clearingFolder: clearingFolder)
-                }) { return }
+                }) { return nil }
         }
-        let mode = surfaceMode ?? tab.mode
-        tab.cancelPendingReviewPosition()
+        let mode = surfaceMode
+        let stillTargeted = activeTab === tab && tab.markingTargets(in: mode).map(\.id) == captures.map(\.id)
+        if stillTargeted { tab.cancelPendingReviewPosition() }
+        let task: Task<Void, Never>?
         if targets.count == 1 {
-            guard submitReviewMark(.tag(picked), for: first, in: tab, surfaceMode: mode) != nil else { return }
+            task = submitReviewMark(.tag(picked), for: first, in: tab, surfaceMode: mode, policy: policy, order: order)
         } else {
-            _ = submitSelectedReviewMarks(.tag(picked), selection: targets, in: tab, surfaceMode: mode)
+            task = submitSelectedReviewMarks(.tag(picked), selection: targets, in: tab, surfaceMode: mode, policy: policy, order: order)
         }
+        guard let task else { return nil }
         if mode == .survey, !clearingFolder, !picked {
             tab.selection.subtract(targets.map(\.id))
         }
-        let advance: MarkAdvance? = if clearingFolder || mode == .survey { nil }
+        let advance: MarkAdvance? = if !stillTargeted || clearingFolder || mode == .survey { nil }
             else if mode == .grid { tab.scope.filtersByTag ? .removedSelection : nil }
             else { .focusedFrame }
         refreshTagProjection(in: tab, surfaceMode: mode, advance: advance)
+        return task
     }
 
     func refreshTagProjection(in tab: ReviewTab, surfaceMode: ReviewMode? = nil, advance: MarkAdvance? = nil) {
