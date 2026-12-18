@@ -250,7 +250,7 @@ private struct ReviewCommandPalette: View {
         let action = workspace.reviewCommandAction(command, surfaceMode: surfaceMode)
         let enabled = action.isEnabled
         let guide: String? = switch command {
-        case .printKeyboardShortcuts: "Opens the Photo Review shortcut card in macOS Preview."
+        case .printKeyboardShortcuts: "Opens a printable card with your current shortcuts and export destinations in macOS Preview."
         case .customizeExportPlugins: "Opens the export plugin source and examples on GitHub."
         default: nil
         }

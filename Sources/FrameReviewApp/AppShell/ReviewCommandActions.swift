@@ -590,13 +590,21 @@ extension Workspace {
         }
     }
 
+    func makeShortcutGuide() throws -> URL {
+        let destinations = exports.draft?.destinations ?? .load(from: saved)
+        return try ShortcutGuidePDF(preset: shortcutLibrary.activePreset, destinations: destinations).render()
+    }
+
     private func openShortcutGuide() {
-        guard let url = AppMetadata.shortcutGuideURL else {
-            notice = "The shortcut PDF is missing. Open Help → Keyboard Shortcuts to see your current keys."
-            return
-        }
         guard let preview = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Preview") else {
             notice = "Preview is unavailable. Open Help → Keyboard Shortcuts to see your current keys."
+            return
+        }
+        let url: URL
+        do {
+            url = try makeShortcutGuide()
+        } catch {
+            notice = "Couldn’t create the shortcut PDF. \(error.localizedDescription) Open Help → Keyboard Shortcuts to see your current keys."
             return
         }
         Task {
@@ -604,6 +612,7 @@ extension Workspace {
                 _ = try await NSWorkspace.shared.open([url], withApplicationAt: preview, configuration: .init())
                 didOpenShortcutGuide()
             } catch {
+                try? FileManager.default.removeItem(at: url)
                 notice = "Couldn’t open the shortcut PDF in Preview. \(error.localizedDescription)"
             }
         }

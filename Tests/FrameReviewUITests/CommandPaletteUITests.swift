@@ -60,22 +60,51 @@ final class CommandPaletteUITests: XCTestCase {
         let app = fixture.app
         app.launch()
         let preview = XCUIApplication(bundleIdentifier: "com.apple.Preview")
-        let document = preview.windows.matching(NSPredicate(format: "title BEGINSWITH %@", "Slug-Photo-Review-Shortcuts")).firstMatch
-        let wasOpen = preview.state != .notRunning && document.exists
+        let cards = preview.windows.matching(NSPredicate(format: "title BEGINSWITH %@", "Slug-Keyboard-Shortcuts-"))
+        let existing = preview.state == .notRunning ? [] : cards.allElementsBoundByIndex.map(\.title)
+        func newCard(excluding titles: [String]) async throws -> XCUIElement {
+            let window = cards.matching(NSPredicate(format: "NOT (title IN %@)", titles)).firstMatch
+            try await fixture.wait { preview.state == .runningForeground && window.exists }
+            let title = window.title
+            let card = preview.windows.matching(NSPredicate(format: "title == %@", title)).firstMatch
+            let capture = XCTAttachment(screenshot: card.screenshot())
+            capture.name = title
+            capture.lifetime = .keepAlways
+            add(capture)
+            return card
+        }
         let guide = result("printKeyboardShortcuts", in: app)
         try await fixture.wait { guide.isHittable }
         app.typeKey(.downArrow, modifierFlags: [])
         try await fixture.wait { guide.isSelected }
         app.typeKey(.return, modifierFlags: [])
-        try await fixture.wait { preview.state == .runningForeground && document.exists }
+        let first = try await newCard(excluding: existing)
+        defer { if first.exists { first.buttons[XCUIIdentifierCloseWindow].firstMatch.click() } }
         XCTAssertFalse(app.textFields["commandPaletteSearch"].exists)
-        if !wasOpen { document.buttons[XCUIIdentifierCloseWindow].firstMatch.click() }
         app.activate()
-        _ = try await openPalette(in: fixture)
+        let search = try await openPalette(in: fixture)
         try await fixture.wait { self.result("showShortcutHelp", in: app).isHittable }
         XCTAssertFalse(guide.exists)
         app.typeText("print shortcuts")
         try await fixture.wait { guide.isHittable }
+
+        app.buttons["Clear Search"].click()
+        app.typeText("Open Folder")
+        let open = result("openFolder", in: app)
+        try await editShortcut(for: open, in: fixture)
+        app.typeKey("b", modifierFlags: [.option, .command])
+        let save = app.buttons["commandPaletteSaveShortcut"]
+        try await fixture.wait { save.isEnabled }
+        save.click()
+        try await fixture.wait { search.exists && open.label.contains("⌥⌘B") }
+        app.typeKey(.escape, modifierFlags: [])
+        try await fixture.wait { !search.exists }
+        app.menuBars.menuBarItems["Help"].click()
+        app.menuItems["Print keyboard shortcuts"].click()
+        let second = try await newCard(excluding: existing + [first.title])
+        defer { if second.exists { second.buttons[XCUIIdentifierCloseWindow].firstMatch.click() } }
+        XCTAssertTrue(first.exists)
+        XCTAssertNotEqual(first.title, second.title)
     }
 
     func testLaunchSetupOpensCreatorDetailsAndStopsAfterSaving() async throws {

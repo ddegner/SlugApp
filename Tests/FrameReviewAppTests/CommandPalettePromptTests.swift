@@ -1,6 +1,4 @@
 import AppKit
-import FrameReviewCore
-import PDFKit
 import Testing
 @testable import FrameReviewApp
 
@@ -61,21 +59,11 @@ struct CommandPalettePromptTests {
         #expect(prompt.text(in: workspace) == "Two landscapes? Compare Vertically")
     }
 
-    @Test @MainActor func shortcutGuideIsTheOnePagePhotoReviewCard() throws {
+    @Test @MainActor func printShortcutGuideIsAvailableInEveryReviewMode() throws {
         let workspace = testWorkspace()
         try workspace.shortcutLibrary.selectPreset("lightroom-classic")
         for mode in ReviewMode.allCases {
             #expect(workspace.reviewCommandAction(.printKeyboardShortcuts, surfaceMode: mode).isEnabled)
         }
-        let url = try #require(AppMetadata.shortcutGuideURL)
-        let guide = try #require(PDFDocument(url: url))
-        #expect(guide.pageCount == 1)
-        #expect(guide.page(at: 0)?.bounds(for: .mediaBox).size == CGSize(width: 612, height: 792))
-        let text = try #require(guide.string).filter { !$0.isWhitespace }
-        #expect(text.hasPrefix("⌘KFindanycommand"))
-        #expect(text.contains("⇧ZZoomtoeye"))
-        #expect(text.contains("⌘RRenameselection"))
-        #expect(text.contains("⇧⌘ECopyphotostoafolder"))
-        #expect(text.hasSuffix("⌘EExport"))
     }
 }
