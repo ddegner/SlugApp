@@ -73,7 +73,8 @@ struct CaptureGPSReportTests {
             #expect(paired.availability == .embedded)
             #expect(paired.coordinate == jpegOnly.coordinate)
             #expect(paired.hasConflictingLocations)
-            #expect(paired.existingLocationCreated == nil)
+            #expect(paired.existingLocationCreated == jpegOnly.existingLocationCreated)
+            #expect(paired.editableLocationCreated == nil)
 
             try packet(location("Somerville")).write(to: sidecar)
             let overridden = try report(raw, jpeg, sidecar)

@@ -27,6 +27,7 @@ struct MetadataTemplateRun: Sendable {
 }
 
 struct MetadataTemplatePreparation: Sendable {
+    var readOrder: MetadataReadOrder = .default
     let patch: XMPPatch
     let allowsGPS: Bool
     let locationFill: LocationFillRules
@@ -91,11 +92,11 @@ struct MetadataTemplatePreparation: Sendable {
         return nil
     }
 
-    static func readReports(_ captures: [PhotoCapture], includesGPS: Bool) async throws -> [String: CaptureGPSReport] {
+    static func readReports(_ captures: [PhotoCapture], includesGPS: Bool, readOrder: MetadataReadOrder = .default) async throws -> [String: CaptureGPSReport] {
         let worker = Task.detached(priority: .utility) {
             var reports: [String: CaptureGPSReport] = [:]
             for capture in captures {
-                reports[capture.id] = try CaptureGPSReport.read(for: capture, includesGPS: includesGPS)
+                reports[capture.id] = try CaptureGPSReport.read(for: capture, includesGPS: includesGPS, readOrder: readOrder)
             }
             return reports
         }
@@ -117,7 +118,7 @@ struct MetadataTemplatePreparation: Sendable {
     ) throws -> (patch: XMPPatch?, unresolved: Set<IPTCField>) {
         var authored = patch.resolvingToday(on: run.date, in: run.timeZone)
         let readsPlace = needsPlace || (locations != nil && !gpsFields.isEmpty)
-        let place = readsPlace ? try report ?? CaptureGPSReport.read(for: capture, includesGPS: false) : nil
+        let place = readsPlace ? try report ?? CaptureGPSReport.read(for: capture, includesGPS: false, readOrder: readOrder) : nil
         var gps: [IPTCField: XMPChange<IPTCValue>] = [:]
         if let locations, let place, !gpsFields.isEmpty {
             let resolution = locations.resolution(for: place)
@@ -154,11 +155,14 @@ struct MetadataTemplatePlaces: Sendable {
 
 extension Workspace {
     func prepareMetadataTemplatePlaces(
-        _ metadata: MetadataTemplatePreparation, for captures: [PhotoCapture], retaining prior: MetadataTemplatePlaces? = nil
+        _ metadata: MetadataTemplatePreparation, for captures: [PhotoCapture], retaining prior: MetadataTemplatePlaces? = nil,
+        readOrder: MetadataReadOrder? = nil
     ) async throws -> MetadataTemplatePlaces {
         let lookupAllowed = prior?.lookupAllowed ?? preferences.automaticLocationLookupEnabled
         let looksUpGPS = lookupAllowed && !metadata.requestedGPSFields.isEmpty
-        let reports = metadata.needsPlace ? try await MetadataTemplatePreparation.readReports(captures, includesGPS: looksUpGPS) : [:]
+        let reports = metadata.needsPlace ? try await MetadataTemplatePreparation.readReports(
+            captures, includesGPS: looksUpGPS, readOrder: readOrder ?? metadata.readOrder
+        ) : [:]
         if let prior {
             if looksUpGPS, captures.contains(where: { reports[$0.id] != prior.reports[$0.id] }) {
                 throw BatchTemplateReviewError("A source location changed. Open Batch Template again to review the current locations.")

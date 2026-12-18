@@ -46,6 +46,14 @@ extension Workspace {
         preferences.metadataReadOrder = order
         savePreferences()
         if !exports.isWorking { exports.draft?.metadataReadOrder = order }
+        if let draft = dialog as? IngestDraft, canEditTransferDraft(draft) {
+            for work in draft.ingestSourceWork.values { work.task.cancel() }
+            draft.ingestSourceWork.removeAll()
+            for index in draft.ingestSources.indices { draft.ingestSources[index].gpsReports.removeAll() }
+            draft.invalidateMetadataPlan()
+            prepareIngestSources(draft)
+            refreshIngestGPSLocations(draft)
+        }
         captionNeighbors.removeAll()
         editorialCopyTask?.cancel()
         for tab in tabs {

@@ -55,7 +55,7 @@ public extension ExportMetadataField {
         }
         if fields.contains(.capturedate) { put(.capturedate, CaptureTemplateDate(capture).day(on: date, timeZone: timeZone)) }
         if !fields.isDisjoint(with: [.city, .state, .country, .gps]) {
-            let report = try CaptureGPSReport.read(for: capture, includesGPS: fields.contains(.gps))
+            let report = try CaptureGPSReport.read(for: capture, includesGPS: fields.contains(.gps), readOrder: readOrder)
             if !report.hasConflictingLocations {
                 put(.city, report.savedPlaceValue(for: .city))
                 put(.state, report.savedPlaceValue(for: .stateOrProvince))

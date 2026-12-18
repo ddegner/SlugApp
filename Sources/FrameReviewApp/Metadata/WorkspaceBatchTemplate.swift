@@ -275,7 +275,7 @@ extension Workspace {
                     templateNumbers[capture.id] = try sequence.number(at: offset)
                 }
             }
-            templatePlaces = try await prepareMetadataTemplatePlaces(preparation, for: captures, retaining: prior?.review.templatePlaces)
+            templatePlaces = try await prepareMetadataTemplatePlaces(preparation, for: captures, retaining: prior?.review.templatePlaces, readOrder: readOrder)
         } else {
             templatePlaces = nil
         }

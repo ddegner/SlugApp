@@ -31,7 +31,7 @@ public struct CaptureGPSReport: Sendable, Equatable {
     /// Structured capture location or usable legacy place text already on the capture.
     public let hasExistingLocation: Bool
     public let hasExistingCity: Bool
-    /// The sidecar's record takes precedence over the primary and paired image records.
+    /// The first explicitly stored record in the selected read order, including an intentional clear.
     public let existingLocationCreated: [IPTCRecord]?
     public let existingLegacyLocation: [IPTCField: String]
     public let hasConflictingLocations: Bool
@@ -57,21 +57,26 @@ public struct CaptureGPSReport: Sendable, Equatable {
     }
 
     /// Reads the editable IPTC Location Created records without extracting GPS coordinates.
-    public static func readEditableLocationCreated(for capture: PhotoCapture) throws -> [IPTCRecord]? {
-        let (primary, paired, sidecar) = try readMetadata(for: capture, includesGPS: false)
-        let place = existingPlace(in: capture, images: [primary, paired].compactMap { $0 }, sidecar: sidecar)
-        guard place.readable, !place.conflicting else { return nil }
-        return place.records ?? []
+    public static func readEditableLocationCreated(for capture: PhotoCapture, readOrder: MetadataReadOrder = .default) throws -> [IPTCRecord]? {
+        try read(for: capture, includesGPS: false, readOrder: readOrder).editableLocationCreated
     }
 
     public static func read(for capture: PhotoCapture) throws -> Self { try read(for: capture, includesGPS: true) }
 
-    public static func read(for capture: PhotoCapture, includesGPS: Bool) throws -> Self {
+    public static func read(for capture: PhotoCapture, includesGPS: Bool, readOrder: MetadataReadOrder = .default) throws -> Self {
         let (primary, paired, sidecar) = try readMetadata(for: capture, includesGPS: includesGPS)
         let images = [primary, paired].compactMap { $0 }
         let readings = images.map(\.gps) + [sidecar?.gps ?? .missing]
         let embedded = images.compactMap { $0.gps.coordinate }.first
-        let coordinate = embedded ?? sidecar?.gps.coordinate
+        let jpegPrimary = JPEGXMPLayout.hasJPEGExtension(capture.primary.url)
+        let ordered = readOrder.sources.compactMap { source -> GPSMetadata? in
+            switch source {
+            case .sidecar: sidecar
+            case .jpeg: jpegPrimary ? primary : paired
+            case .raw: jpegPrimary ? nil : primary
+            }
+        }
+        let coordinate = ordered.lazy.compactMap { $0.gps.coordinate }.first
         let availability: CaptureGPSAvailability
         if readings.contains(.conflict) || coordinate.map({ first in
             readings.compactMap(\.coordinate).contains { !first.agrees(with: $0) }
@@ -85,13 +90,14 @@ public struct CaptureGPSReport: Sendable, Equatable {
             availability = readings.contains(.unavailable) ? .unavailable : .missing
         }
 
-        let place = existingPlace(in: capture, images: images, sidecar: sidecar)
+        // Choose the displayed record independently of edit safety. Conflicting
+        // embedded records still preclude automatic enrichment.
+        let place = existingPlace(in: capture, images: images, sidecar: sidecar, ordered: ordered)
         var legacy: [IPTCField: String] = [:]
-        if sidecar?.locationCreated?.isEmpty != true {
-            if primary.locationCreated?.isEmpty != true { legacy = paired?.legacyLocation ?? [:] }
-            legacy.merge(primary.legacyLocation) { _, primary in primary }
+        for source in ordered {
+            legacy.merge(source.legacyLocation) { first, _ in first }
+            if source.locationCreated?.isEmpty == true { break }
         }
-        legacy.merge(sidecar?.legacyLocation ?? [:]) { _, sidecar in sidecar }
         let hasExistingPlace = IPTCValue.records(place.records ?? []).removingBlankTemplateEntries() != .records([])
             || legacy.values.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         let hasLegacyCity = legacy[.city]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
@@ -102,7 +108,7 @@ public struct CaptureGPSReport: Sendable, Equatable {
 
         return Self(availability: availability, coordinate: availability == .conflict ? nil : coordinate,
                     hasExistingLocation: hasExistingPlace, hasExistingCity: hasLegacyCity || hasStructuredCity,
-                    existingLocationCreated: place.conflicting ? nil : place.records, existingLegacyLocation: legacy,
+                    existingLocationCreated: place.records, existingLegacyLocation: legacy,
                     hasConflictingLocations: place.conflicting, canReadExistingLocation: place.readable)
     }
 
@@ -122,14 +128,14 @@ public struct CaptureGPSReport: Sendable, Equatable {
     }
 
     private static func existingPlace(
-        in capture: PhotoCapture, images: [GPSMetadata], sidecar: GPSMetadata?
+        in capture: PhotoCapture, images: [GPSMetadata], sidecar: GPSMetadata?, ordered: [GPSMetadata]
     ) -> (records: [IPTCRecord]?, conflicting: Bool, readable: Bool) {
         let records = images.compactMap(\.locationCreated)
         let sidecarRecords = sidecar?.locationCreated
         let conflicting = sidecarRecords == nil && records.count == 2 && records[0] != records[1]
         let readable = !capture.hasAmbiguousCompanions && (sidecar?.locationReadable ?? true)
             && (sidecarRecords != nil || images.allSatisfy(\.locationReadable))
-        return (sidecarRecords ?? records.first, conflicting, readable)
+        return (ordered.lazy.compactMap(\.locationCreated).first, conflicting, readable)
     }
 }
 

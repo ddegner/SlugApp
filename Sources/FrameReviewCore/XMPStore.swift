@@ -612,22 +612,41 @@ public actor XMPStore {
     }
 
     private static func readOrderedValues(
-        from sources: ReviewMetadataSources, sidecar: XMPPacket, snapshot: XMPSnapshot, order: MetadataReadOrder
+        from sources: ReviewMetadataSources, sidecar: XMPPacket, snapshot: XMPSnapshot,
+        order: MetadataReadOrder, inheriting patch: XMPPatch? = nil
     ) throws -> XMPMetadata {
-        var values = XMPMetadata()
-        for source in order.sources.reversed() {
+        var layers: [(XMPPacket, XMPSnapshot)] = []
+        var caption = patch?.captionPlacement != nil
+        var keywords = false
+        if case .append? = patch?.keywords { keywords = true }
+        var appends = patch?.iptcAppends ?? [:]
+        var positions = patch?.supplementalCategoryEdits.isEmpty == false
+        for source in order.sources {
+            let packet: XMPPacket
+            let layer: XMPSnapshot
             if source == .sidecar {
-                values = sidecar.overlay(snapshot, on: values)
+                (packet, layer) = (sidecar, snapshot)
             } else if let image = sources.image(for: source) {
-                let embedded = try readEmbeddedSource(image)
-                values = embedded.packet.overlay(embedded.snapshot, on: values)
+                let inheritance = caption || keywords || positions || !appends.isEmpty
+                    ? EmbeddedTemplateInheritance(caption: caption, keywords: keywords, editorial: Set(appends.keys),
+                                                  creatorIdentityAppend: nil, supplementalCategoryPositions: positions,
+                                                  protectedAppends: appends)
+                    : nil
+                (packet, layer) = try readEmbeddedSource(image, inheriting: inheritance)
+            } else { continue }
+            if caption && (packet.owns(.caption) || layer.metadata.caption != nil) { caption = false }
+            if keywords && layer.hasExplicitKeywords { keywords = false }
+            if positions && (packet.ownsEditorialField(.supplementalCategories) || layer.metadata.iptc[.supplementalCategories] != nil) {
+                positions = false
             }
+            appends = appends.filter { !packet.ownsEditorialField($0.key) && layer.metadata.iptc[$0.key] == nil }
+            layers.append((packet, layer))
         }
-        return values
+        return layers.reversed().reduce(XMPMetadata()) { $1.0.overlay($1.1, on: $0) }
     }
 
-    private static func readEmbeddedSource(_ image: URL) throws -> (packet: XMPPacket, snapshot: XMPSnapshot) {
-        let embedded = try readEmbeddedReviewProjection(image)
+    private static func readEmbeddedSource(_ image: URL, inheriting: EmbeddedTemplateInheritance? = nil) throws -> (packet: XMPPacket, snapshot: XMPSnapshot) {
+        let embedded = try readEmbeddedReviewProjection(image, inheriting: inheriting)
         let packet: XMPPacket?
         if let tiff = embedded.tiffPacket {
             packet = tiff
@@ -1118,13 +1137,15 @@ public actor XMPStore {
     }
 
     private static func readEmbeddedReviewProjection(
-        _ image: URL, requiresReadableMetadata: Bool = false, metadataReaderVersion: ImageMetadataReaderVersion = .current
+        _ image: URL, requiresReadableMetadata: Bool = false, metadataReaderVersion: ImageMetadataReaderVersion = .current,
+        inheriting: EmbeddedTemplateInheritance? = nil
     ) throws -> (values: XMPMetadata, tiffPacket: XMPPacket?, nativeImage: NativeReviewImage) {
         try Task.checkCancellation()
         let nativeImage = NativeReviewImage(image)
         if let stored = TIFFCaptureMetadata.readStoredRAWEditorial(from: image) {
             let result = try readStoredRAWEditorial(stored, version: metadataReaderVersion,
-                                                    requiresReadablePacket: requiresReadableMetadata)
+                                                    requiresReadablePacket: requiresReadableMetadata || inheriting?.requiresReadablePacket == true,
+                                                    inheriting: inheriting)
             return (result.values, result.packet, nativeImage)
         }
         let fileExtension = image.pathExtension.lowercased()
@@ -1144,8 +1165,12 @@ public actor XMPStore {
         var result = try Self.readEmbeddedIfAvailable(image, metadataReaderVersion: metadataReaderVersion, requiresStoredJPEGDate: true,
                                                        storedNikonPacket: fileExtension == "nef" ? storedTIFFPacket : nil,
                                                        requiresReadableMetadata: requiresReadableMetadata && storedSnapshot == nil,
-                                                       nativeImage: nativeImage)
+                                                       nativeImage: nativeImage, inheriting: inheriting)
         if let packet = storedTIFFPacket {
+            if let inheriting {
+                try packet.validateJPEGInheritance(caption: inheriting.caption, keywords: inheriting.keywords, editorial: inheriting.editorial)
+                _ = try packet.inheritedEditorialAppends(inheriting.protectedAppends, version: metadataReaderVersion)
+            }
             if let storedSnapshot { result = packet.overlay(storedSnapshot, on: result) }
             if let label = try? packet.labelText() { result.label = label }
             if let colorClass = try? packet.editorialValue(.photoMechanicColorClass),
@@ -1161,15 +1186,17 @@ public actor XMPStore {
     private static func readEmbeddedIfAvailable(
         _ image: URL, metadataReaderVersion: ImageMetadataReaderVersion = .current,
         requiresStoredJPEGDate: Bool = false, storedNikonPacket: XMPPacket? = nil,
-        requiresReadableMetadata: Bool = false, nativeImage: NativeReviewImage? = nil
+        requiresReadableMetadata: Bool = false, nativeImage: NativeReviewImage? = nil,
+        inheriting: EmbeddedTemplateInheritance? = nil
     ) throws -> XMPMetadata {
         do {
             return try Self.readEmbeddedValues(image, metadataReaderVersion: metadataReaderVersion,
                                                requiresStoredJPEGDate: requiresStoredJPEGDate,
                                                storedNikonPacket: storedNikonPacket,
-                                               requiresReadableMetadata: requiresReadableMetadata, nativeImage: nativeImage)
+                                               requiresReadableMetadata: requiresReadableMetadata, inheriting: inheriting, nativeImage: nativeImage)
         } catch XMPStoreError.invalidLocation {
-            if requiresReadableMetadata || (metadataReaderVersion.usesStoredContainerEditorial
+            if requiresReadableMetadata || (inheriting != nil && storedNikonPacket == nil && JPEGXMPLayout.hasJPEGExtension(image))
+                || (metadataReaderVersion.usesStoredContainerEditorial
                 && BMFFCaptureMetadata(image: image, version: metadataReaderVersion) != nil) {
                 throw XMPStoreError.invalidLocation
             }
@@ -1634,7 +1661,8 @@ public actor XMPStore {
         _ patch: XMPPatch, sourceSidecar: URL, sourceImage: URL, fixedDateBirthClock: String? = nil,
         variableCaptureDayFallback: String? = nil, variableCaptureShortDate: String? = nil,
         metadataReaderVersion: ImageMetadataReaderVersion = .current, includingUnchangedEmptyPacket: Bool = false,
-        projectsImages: Bool = true, requiresAuthoritativeEmbedding: Bool = false
+        projectsImages: Bool = true, requiresAuthoritativeEmbedding: Bool = false,
+        readOrder: MetadataReadOrder? = nil, companion: URL? = nil
     ) throws -> (sidecar: Data?, projection: MetadataProjectionRecipe, rewritesSidecar: Bool) {
         let current = try MetadataFileDirectory(sourceSidecar).read()
         let packet = try XMPPacket(current.data, metadataReaderVersion: metadataReaderVersion)
@@ -1645,7 +1673,8 @@ public actor XMPStore {
             fixedDateBirthClock: { fixedDateBirthClock },
             variableCaptureDayFallback: { variableCaptureDayFallback }, variableCaptureShortDate: variableCaptureShortDate,
             metadataReaderVersion: metadataReaderVersion,
-            prefersNikonReviewCaption: metadataReaderVersion.usesCaptureMetadataWritePolicy
+            prefersNikonReviewCaption: metadataReaderVersion.usesCaptureMetadataWritePolicy,
+            ordered: readOrder.map { (ReviewMetadataSources(sidecar: sourceSidecar, primary: sourceImage, pairedRaster: companion), $0) }
         )
         let replacement = try MetadataRenderer.replacementPacket(resolved, packet: packet, before: before, metadataReaderVersion: metadataReaderVersion)
         let sidecar = replacement?.data ?? current.data
@@ -1668,7 +1697,7 @@ public actor XMPStore {
         variableCaptureShortDate: String? = nil,
         metadataReaderVersion: ImageMetadataReaderVersion = .current,
         locale: Locale = .current, calendar: Calendar = .current,
-        prefersNikonReviewCaption: Bool = false
+        prefersNikonReviewCaption: Bool = false, ordered: (ReviewMetadataSources, MetadataReadOrder)? = nil
     ) throws -> XMPPatch {
         let source = sourceImage.map { url in
             TemplateImageSource(
@@ -1684,11 +1713,20 @@ public actor XMPStore {
                 }
             )
         }
+        // Resolve inheritance once against the review sources. The destination packet
+        // remains the unmodified basis for field-level replacement and verification.
+        let base: XMPMetadata?
+        if let (sources, order) = ordered, sources.needsOrderedRead(order), !isSourceIndependentSidecarPatch(patch) {
+            base = try readOrderedValues(from: sources, sidecar: packet, snapshot: packet.snapshot(version: .missing),
+                                         order: order, inheriting: patch)
+        } else {
+            base = nil
+        }
         return try MetadataRules.resolvingTemplateActions(
-            in: patch, packet: packet, before: before, sourceImage: source,
+            in: patch, packet: packet, before: base ?? before, sourceImage: source,
             fixedDateBirthClock: fixedDateBirthClock, variableCaptureDayFallback: variableCaptureDayFallback,
             variableCaptureShortDate: variableCaptureShortDate, metadataReaderVersion: metadataReaderVersion,
-            locale: locale, calendar: calendar, prefersNikonReviewCaption: prefersNikonReviewCaption
+            locale: locale, calendar: calendar, prefersNikonReviewCaption: prefersNikonReviewCaption, hasOrderedBase: base != nil
         )
     }
 
@@ -2072,9 +2110,36 @@ public actor XMPStore {
             includePreview: false, prepareReplacement: literalPaste || checksAuthority,
             creatorSequence: creatorSequence,
             expectedSidecarVersion: expectedSidecarVersion, preparesProjection: !targets.isEmpty || checksAuthority,
-            preservesInheritedCreators: !literalPaste, preservesKeywordEntries: literalPaste
+            preservesInheritedCreators: !literalPaste, preservesKeywordEntries: literalPaste, readOrder: readOrder
         )
         return try captureWritePlan(plan, targets: targets, capture: capture, policy: policy, readOrder: readOrder)
+    }
+
+    static func copySidecarData(at sidecar: URL) throws -> Data? {
+        try MetadataFileDirectory(sidecar).read().data
+    }
+
+    /// Check only sources that would outrank the first actual destination.
+    /// The returned image must be able to represent the change on its own.
+    static func validatePriority(
+        _ recipe: MetadataProjectionRecipe, order: MetadataReadOrder, primary: URL, paired: URL?,
+        targets: Set<URL>, writesSidecar: Bool, sidecarData: () throws -> Data?
+    ) throws -> URL? {
+        guard !recipe.isEmpty else { return nil }
+        let sources = ReviewMetadataSources(sidecar: nil, primary: primary, pairedRaster: paired)
+        for source in order.sources {
+            if source == .sidecar {
+                if writesSidecar { return nil }
+                try MetadataRules.validateEmbeddedAuthority(recipe, sidecar: XMPPacket(sidecarData()))
+            } else if let image = sources.image(for: source) {
+                if targets.contains(image) { return image }
+                let embedded = try readEmbeddedSource(image)
+                if MetadataRules.ownsEditedFields(recipe, packet: embedded.packet, values: embedded.snapshot.metadata) {
+                    throw XMPStoreError.metadataSourceOverridesSave(source.rawValue)
+                }
+            }
+        }
+        throw XMPStoreError.requiresAuthoritativeEmbedding(primary.pathExtension)
     }
 
     private func captureWritePlan(
@@ -2090,29 +2155,17 @@ public actor XMPStore {
         guard policy.writesSidecar || !targets.isEmpty else {
             throw XMPStoreError.requiresAuthoritativeEmbedding(capture.primary.url.pathExtension)
         }
-        let sources = ReviewMetadataSources(capture)
-        var firstImage: PhotoFile?
-        for source in readOrder.sources {
-            if source == .sidecar {
-                if policy.writesSidecar { break }
-                let directory = try Self.reviewedDirectory(for: sidecarWrite)
-                let contents = try directory.checked(sidecarWrite.expectedVersion)
-                try MetadataRules.validateEmbeddedAuthority(recipe, sidecar: XMPPacket(contents.data))
-            } else if let image = sources.image(for: source) {
-                if let target = targets.first(where: { $0.url == image }) {
-                    firstImage = target
-                    break
-                }
-                let embedded = try Self.readEmbeddedSource(image)
-                if MetadataRules.ownsEditedFields(recipe, packet: embedded.packet, values: embedded.snapshot.metadata) {
-                    throw XMPStoreError.metadataSourceOverridesSave(source.rawValue)
-                }
-            }
+        let firstImage = try Self.validatePriority(
+            recipe, order: readOrder, primary: capture.primary.url, paired: capture.isPair ? capture.raster?.url : nil,
+            targets: Set(targets.map(\.url)), writesSidecar: policy.writesSidecar
+        ) {
+            let directory = try Self.reviewedDirectory(for: sidecarWrite)
+            return try directory.checked(sidecarWrite.expectedVersion).data
         }
         if policy.writesSidecar { return sidecarPlan }
         let projections = try targets.map { image in
             _ = try Self.renderMetadataProjection(recipe, in: image.url, requiresWritableTarget: true,
-                                                  verifiesAuthority: image == firstImage)
+                                                  verifiesAuthority: image.url == firstImage)
             return CaptureMetadataProjection(image: image, sidecar: sidecarWrite.sidecar,
                                              sidecarVersion: sidecarWrite.expectedVersion, recipe: recipe)
         }
@@ -2165,7 +2218,8 @@ public actor XMPStore {
         fixedDateTimeZone: TimeZone, locale: Locale, calendar: Calendar, requiresExistingSidecar: Bool,
         validatingCapture: PhotoCapture?, includePreview: Bool, prepareReplacement: Bool, creatorSequence: [String]?,
         expectedSidecarVersion: XMPVersion?, preparesProjection: Bool = false, preservesInheritedCreators: Bool = false,
-        fractionalRating: String? = nil, localized: [SavedLanguageProperty] = [], preservesKeywordEntries: Bool? = nil
+        fractionalRating: String? = nil, localized: [SavedLanguageProperty] = [], preservesKeywordEntries: Bool? = nil,
+        readOrder: MetadataReadOrder? = nil
     ) throws -> XMPSidecarWritePlan {
         try Task.checkCancellation()
         let sources = Self.sidecarSources(sourceFiles, including: image)
@@ -2181,7 +2235,11 @@ public actor XMPStore {
                 throw XMPStoreError.sourceChanged
             }
         }
-        let preparesReplacement = includePreview || prepareReplacement
+        let ordered = validatingCapture.flatMap { capture in
+            readOrder.map { (ReviewMetadataSources(capture), $0) }
+        }
+        let needsBase = ordered.map { $0.0.needsOrderedRead($0.1) && !Self.isSourceIndependentSidecarPatch(patch) } ?? false
+        let preparesReplacement = includePreview || prepareReplacement || needsBase
         let current = try directory.read(keepingData: preparesReplacement)
         if requiresExistingSidecar && !current.version.exists { throw XMPStoreError.sourceChanged }
         if let expectedSidecarVersion, current.version != expectedSidecarVersion { throw XMPStoreError.conflict }
@@ -2206,7 +2264,7 @@ public actor XMPStore {
                 patch, packet: packet, before: before, image: image, timeZone: fixedDateTimeZone,
                 locale: locale, calendar: calendar, creatorSequence: creators,
                 preparesProjection: preparesProjection, preservesKeywordEntries: preservesKeywordEntries ?? (creatorSequence != nil),
-                fractionalRating: fractionalRating, localized: localized
+                fractionalRating: fractionalRating, localized: localized, ordered: needsBase ? ordered : nil
             )
             if let beforeValues {
                 let after = write.replacement?.snapshot ?? before
@@ -2372,13 +2430,14 @@ public actor XMPStore {
 
     private static func resolveSidecarPatch(
         _ patch: XMPPatch, packet: XMPPacket, before: XMPMetadata, image: PhotoFile?, timeZone: TimeZone,
-        locale: Locale = .current, calendar: Calendar = .current
+        locale: Locale = .current, calendar: Calendar = .current,
+        ordered: (ReviewMetadataSources, MetadataReadOrder)? = nil
     ) throws -> XMPPatch {
         try resolvingTemplateActions(
             in: patch, packet: packet, before: before, sourceImage: image?.url,
             fixedDateBirthClock: { image.flatMap { Self.birthClock(in: $0.url, timeZone: timeZone) } },
             variableCaptureDayFallback: { image.flatMap { Self.birthDay(in: $0.url, timeZone: timeZone) } },
-            locale: locale, calendar: calendar, prefersNikonReviewCaption: true
+            locale: locale, calendar: calendar, prefersNikonReviewCaption: true, ordered: ordered
         )
     }
 
@@ -2386,10 +2445,12 @@ public actor XMPStore {
         _ patch: XMPPatch, packet: XMPPacket, before: XMPSnapshot, image: PhotoFile?, timeZone: TimeZone,
         locale: Locale, calendar: Calendar, creatorSequence: [String]? = nil,
         preparesProjection: Bool = false, preservesKeywordEntries: Bool? = nil,
-        fractionalRating: String? = nil, localized: [SavedLanguageProperty] = []
+        fractionalRating: String? = nil, localized: [SavedLanguageProperty] = [],
+        ordered: (ReviewMetadataSources, MetadataReadOrder)? = nil
     ) throws -> PreparedSidecarWrite {
         let resolved = try resolveSidecarPatch(
-            patch, packet: packet, before: before.metadata, image: image, timeZone: timeZone, locale: locale, calendar: calendar
+            patch, packet: packet, before: before.metadata, image: image, timeZone: timeZone,
+            locale: locale, calendar: calendar, ordered: ordered
         )
         let replacement = try MetadataRenderer.replacementPacket(
             resolved, packet: packet, before: before, fractionalRating: fractionalRating,

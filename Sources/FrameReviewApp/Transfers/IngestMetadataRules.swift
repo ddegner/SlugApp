@@ -7,7 +7,7 @@ struct IngestMetadataRules {
     private let inheritedFields: [MetadataTemplateField]
     let patch: XMPPatch?
     var gpsFields: Set<IPTCField> { preparation.gpsFields }
-    let preparation: MetadataTemplatePreparation
+    var preparation: MetadataTemplatePreparation
 
     init(assignment: CaptionTemplate, defaults: CaptionTemplate, locations: TemplateLocations) {
         let preserved = assignment.ingestPreservedFields ?? []

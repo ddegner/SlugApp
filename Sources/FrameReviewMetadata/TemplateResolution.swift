@@ -8,6 +8,16 @@ package struct EmbeddedTemplateInheritance {
     package let supplementalCategoryPositions: Bool
     package let protectedAppends: [IPTCField: IPTCValue]
 
+    package init(caption: Bool, keywords: Bool, editorial: Set<IPTCField>, creatorIdentityAppend: IPTCValue?,
+                 supplementalCategoryPositions: Bool, protectedAppends: [IPTCField: IPTCValue]) {
+        self.caption = caption
+        self.keywords = keywords
+        self.editorial = editorial
+        self.creatorIdentityAppend = creatorIdentityAppend
+        self.supplementalCategoryPositions = supplementalCategoryPositions
+        self.protectedAppends = protectedAppends
+    }
+
     package var requiresReadablePacket: Bool { supplementalCategoryPositions || !protectedAppends.isEmpty }
 }
 
@@ -46,7 +56,7 @@ extension MetadataRules {
         variableCaptureShortDate: String? = nil,
         metadataReaderVersion: ImageMetadataReaderVersion = .current,
         locale: Locale = .current, calendar: Calendar = .current,
-        prefersNikonReviewCaption: Bool = false
+        prefersNikonReviewCaption: Bool = false, hasOrderedBase: Bool = false
     ) throws -> XMPPatch {
         var output = patch
         output.captionPlacement = nil
@@ -63,7 +73,7 @@ extension MetadataRules {
         let usesSidecarOwnership = metadataReaderVersion.usesAuthoritativeSidecarFields
             || (metadataReaderVersion.usesAuthoritativeJPEGFields && sourceImage?.isJPEG == true)
         func canInheritEditorial(_ field: IPTCField) -> Bool {
-            !usesSidecarOwnership || !packet.ownsEditorialField(field)
+            !hasOrderedBase && (!usesSidecarOwnership || !packet.ownsEditorialField(field))
         }
         // A template can ask for both date modes and capture variables. Read the clock at most once.
         var cachedCaptureTime: String??
@@ -108,11 +118,16 @@ extension MetadataRules {
             for (field, value) in appends {
                 let key = XMPProperty(field.descriptor.property)
                 guard replacements[field] == nil else { throw key.unsupported }
-                let previous = try before.iptc[field] ?? packet.editorialValue(field)
+                let previous = try before.iptc[field] ?? (hasOrderedBase ? nil : packet.editorialValue(field))
                 let next = try XMPPacket.mergedEditorialAppend(
                     value, field: field, after: previous, metadataReaderVersion: metadataReaderVersion
                 )
-                if next == previous { appends[field] = nil }
+                if next == previous {
+                    appends[field] = nil
+                } else if hasOrderedBase, let next {
+                    template.iptc[field] = .set(next)
+                    appends[field] = nil
+                }
             }
             template.iptcAppends = appends
         }
@@ -121,11 +136,11 @@ extension MetadataRules {
         }
         let addsCaption: Bool = if case .set(let text) = patch.caption { patch.captionPlacement != nil && !text.isEmpty }
                                else { false }
-        let inheritsCaption = addsCaption && before.caption == nil && (!usesSidecarOwnership || !packet.owns(.caption))
+        let inheritsCaption = !hasOrderedBase && addsCaption && before.caption == nil && (!usesSidecarOwnership || !packet.owns(.caption))
         let inheritsNikonReviewCaption = inheritsCaption && prefersNikonReviewCaption &&
             sourceImage?.isNEF == true
         let inheritsKeywords: Bool
-        if case .append = patch.keywords, sourceImage != nil {
+        if !hasOrderedBase, case .append = patch.keywords, sourceImage != nil {
             inheritsKeywords = try !packet.hasExplicitKeywords()
         } else {
             inheritsKeywords = false
@@ -139,7 +154,8 @@ extension MetadataRules {
             guard metadataReaderVersion.preservesSupplementalCategoryPositions,
                   replacements[supplementalField] == nil, patch.iptcAppends[supplementalField] == nil
             else { throw XMPProperty(supplementalField.descriptor.property).unsupported }
-            currentSupplemental = try packet.editorialValue(supplementalField, forEmbedding: true)
+            currentSupplemental = hasOrderedBase ? before.iptc[supplementalField]
+                : try packet.editorialValue(supplementalField, forEmbedding: true)
         }
         let inheritsSupplemental = !supplementalEdits.isEmpty && currentSupplemental == nil && canInheritEditorial(supplementalField)
         let embedded: XMPMetadata?
@@ -168,7 +184,7 @@ extension MetadataRules {
         let usesExistingCredit = if usesNativeVariables, case .set(let credit) = patch.credit {
             XMPPatch.containsTemplateVariable(credit)
         } else { patch.credit == .unchanged }
-        let inheritsCredit = variables.contains(.credit) && usesExistingCredit && before.credit == nil
+        let inheritsCredit = !hasOrderedBase && variables.contains(.credit) && usesExistingCredit && before.credit == nil
             && (!usesSidecarOwnership || !packet.owns(.credit))
         if let sourceImage, (inheritsCaption && !inheritsNikonReviewCaption) || inheritsKeywords || !inheritedIPTC.isEmpty {
             let protectsCreatorIdentity = metadataReaderVersion.protectsInheritedCreatorIdentityAppend
@@ -273,7 +289,9 @@ extension MetadataRules {
                 output.caption = .set(placement == .prefix ? text + oldCaption : oldCaption + text)
             }
         }
-        if inheritsKeywords, let embedded, case .append(let appendedKeywords) = output.keywords {
+        if hasOrderedBase, case .append(let additions) = output.keywords {
+            output.keywords = .replace(before.keywords + additions)
+        } else if inheritsKeywords, let embedded, case .append(let appendedKeywords) = output.keywords {
             output.keywords = .replace(embedded.keywords + appendedKeywords)
         }
         if let embedded, !inheritedIPTC.isEmpty {
