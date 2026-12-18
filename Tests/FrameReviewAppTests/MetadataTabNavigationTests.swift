@@ -11,12 +11,12 @@ struct MetadataTabNavigationTests {
         _ = NSApplication.shared
         let preset = IngestMetadataPresets.freelance
         let layout = try #require(preset.ingestLayout)
-        let fields = BatchTemplateFields(layout: layout, template: preset.template, lookupAllowed: true)
         let details = CaptionTemplate(credit: "Test Credit", iptc: [.captionWriter: .set(.text("Test Writer"))])
+        let fields = BatchTemplateFields(layout: layout, template: preset.template.populated(with: details),
+                                         creatorOrder: IngestMetadataPresets.defaultsFields, lookupAllowed: true)
         func form(expanded: Bool) -> some View {
-            MetadataTemplateForm(template: .constant(preset.template), layout: .constant(layout), fields: fields,
-                                 isEditing: false, creatorDetails: .constant(details),
-                                 creatorOrder: IngestMetadataPresets.defaultsFields,
+            MetadataTemplateForm(template: .constant(fields.templateToApply), layout: .constant(layout), fields: fields,
+                                 isEditing: false,
                                  showsCreatorDetails: .constant(expanded))
                 .frame(width: 608, height: 383)
         }

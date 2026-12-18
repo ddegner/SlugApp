@@ -689,6 +689,16 @@ struct MetadataInspector: View {
                     } else {
                         editor
                     }
+                    if editable, let draft = editableMetadataDraft(for: capture),
+                       field.selectionValue(in: draft.baseline) == nil, field.selectionValue(in: draft.value) == nil,
+                       let suggestion = CreatorSuggestion(field, state: .empty, defaults: workspace.ingestCreatorDefaults) {
+                        suggestion.button {
+                            guard deferredSnapshot == nil, editableMetadataDraft(for: capture) != nil else { return }
+                            workspace.updateInspectorMetadata(capture, in: tab, surfaceMode: surfaceMode) {
+                                suggestion.apply(to: &$0)
+                            }
+                        }
+                    }
                 }
             }
         }

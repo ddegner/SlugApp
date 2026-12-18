@@ -40,8 +40,6 @@ struct MetadataTemplateForm: View {
     @Binding var layout: MetadataTemplateLayout
     let fields: BatchTemplateFields
     let isEditing: Bool
-    @Binding var creatorDetails: CaptionTemplate
-    let creatorOrder: [MetadataTemplateField]
     @Binding var showsCreatorDetails: Bool
     @State private var additionalExpanded = false
     @State private var ruleRevision = 0
@@ -63,7 +61,7 @@ struct MetadataTemplateForm: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 8) {
                 grid(.assignment)
-                CreatorDetailsSection(template: $creatorDetails, fields: creatorRows,
+                CreatorDetailsSection(template: $template, fields: creatorRows,
                                       tabIndexOffset: fields.layout.assignment.count, expanded: $showsCreatorDetails)
                     .id("creatorDetails")
                 if isEditing || !fields.layout.savedDefaults.isEmpty {
@@ -91,7 +89,7 @@ struct MetadataTemplateForm: View {
     }
 
     private var creatorRows: [MetadataTemplateField] {
-        creatorOrder.filter { fields.layout.section(for: $0) == nil && template.ingestPreservedFields?.contains($0) != true }
+        fields.creatorFields
     }
 
     private func grid(_ section: MetadataTemplateSection) -> some View {

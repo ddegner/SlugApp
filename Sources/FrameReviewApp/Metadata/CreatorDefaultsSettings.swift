@@ -95,8 +95,54 @@ struct CreatorDetailsSection: View {
                 ReviewSubsectionHeading("Creator Details")
             }
             .disclosureGroupStyle(InspectorDisclosureStyle(labelInset: 8))
-            .help("Changes apply only to this operation. Set shared values in Settings → Creator Details.")
+            .help("Checked fields apply to this job and are included when you save the template. Change shared values in Settings → Creator Details.")
         }
+    }
+}
+
+/// A suggestion is never part of the draft until the photographer accepts it.
+struct CreatorSuggestion: Equatable {
+    let field: InspectorField
+    let value: IPTCValue
+    let title: String
+
+    init?(_ field: InspectorField, state: SelectionMetadataFieldState, defaults: CaptionTemplate) {
+        guard state == .empty else { return nil }
+        let candidate: IPTCValue
+        switch field {
+        case .metadata(.credit) where defaults.isApplied(.common(.credit)): candidate = .text(defaults.credit)
+        case .metadata(.creator) where defaults.isApplied(.common(.creator)): candidate = .text(defaults.creator)
+        case .metadata(.copyright) where defaults.isApplied(.common(.copyright)): candidate = .text(defaults.copyright)
+        case .iptc(let key) where defaults.isApplied(.iptc(key)):
+            guard case .set(let entry) = defaults.iptc[key] else { return nil }
+            candidate = entry
+        default: return nil
+        }
+        guard !XMPPatch.containsTemplateVariable(candidate), field.acceptsSelectionValue(candidate) else { return nil }
+        switch candidate {
+        case .text(let text): title = text
+        case .list(let list): title = list.joined(separator: ", ")
+        case .records: return nil
+        }
+        guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        self.field = field
+        value = candidate
+    }
+
+    func apply(to metadata: inout XMPMetadata) {
+        guard field.selectionValue(in: metadata) == nil else { return }
+        switch (field, value) {
+        case (.metadata(let key), .text(let text)):
+            if let path = key.textPath { metadata[keyPath: path] = text }
+        case (.iptc(let key), _): metadata.iptc[key] = value
+        default: break
+        }
+    }
+
+    func button(accept: @escaping () -> Void) -> some View {
+        Button("Use \(title)", action: accept)
+            .font(.caption).buttonStyle(.link).lineLimit(1)
+            .help("Use \(title) from Creator Details")
     }
 }
 

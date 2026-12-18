@@ -29,7 +29,7 @@ struct IngestMetadataSection: View {
         let rules = workspace.ingestMetadataRules(for: draft)
         let assignment = rules.assignmentRows(in: options.metadataLayout)
         let creator = workspace.ingestCreatorDefaultsOrder.filter { !assignment.contains($0) }
-        let details = Binding(get: { draft.creatorDetails ?? workspace.ingestCreatorDefaults },
+        let details = Binding(get: { workspace.ingestMetadataRules(for: draft).form },
                               set: { workspace.setCreatorDetails($0, for: draft) })
         let availability = draft.ingestGPSAvailability
         VStack(alignment: .leading, spacing: 8) {
@@ -40,7 +40,7 @@ struct IngestMetadataSection: View {
                 editFieldsButton
             }
             .ingestStartTarget(.metadata, highlighted: highlightedField)
-            if let invalid = options.metadata.validationError ?? draft.creatorDetails?.validationError {
+            if let invalid = rules.form.validationError {
                 Text(invalid.localizedDescription).font(.caption).foregroundStyle(.red)
             }
             if let templateError {
@@ -129,7 +129,7 @@ struct IngestMetadataSection: View {
     }
 
     private func beginSaveTemplate() {
-        if let invalid = draft.ingestOptions.metadata.validationError {
+        if let invalid = workspace.ingestMetadataRules(for: draft).form.validationError {
             templateError = invalid.localizedDescription
             return
         }

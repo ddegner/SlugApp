@@ -5,20 +5,29 @@ import Foundation
 struct IngestMetadataRules {
     private let assignmentFields: Set<MetadataTemplateField>
     private let inheritedFields: [MetadataTemplateField]
+    let form: CaptionTemplate
     let patch: XMPPatch?
     var gpsFields: Set<IPTCField> { preparation.gpsFields }
     var preparation: MetadataTemplatePreparation
 
-    init(assignment: CaptionTemplate, defaults: CaptionTemplate, locations: TemplateLocations) {
-        let preserved = assignment.ingestPreservedFields ?? []
-        let authored = Set(assignment.appliedFields).union(preserved)
-        assignmentFields = authored.union(locations.authoredFields.map(MetadataTemplateField.iptc))
-        // A disabled location suppresses defaults without forcing a removed row back into the grid.
-        let owned = authored.union(locations.explicitFields.map(MetadataTemplateField.iptc))
-        inheritedFields = defaults.appliedFields.filter { !owned.contains($0) }
-
-        let changes = assignment.excludingFields(preserved).xmpPatch
-            .fillingTemplateFields(from: defaults.excludingFields(owned).xmpPatch)
+    init(assignment: CaptionTemplate, defaults: CaptionTemplate, locations: TemplateLocations,
+         details: CaptionTemplate? = nil, creatorFields: [MetadataTemplateField] = [],
+         layout: MetadataTemplateLayout? = nil) {
+        let reserved = Set(locations.explicitFields.map(MetadataTemplateField.iptc))
+        var displayed = assignment.populated(with: defaults, excluding: reserved)
+        let inherited = defaults.appliedFields.filter { !reserved.contains($0) && !assignment.suppliesField($0) }
+        let collapsed = creatorFields.filter { layout?.section(for: $0) == nil && !reserved.contains($0) }
+        if let details {
+            for field in Set(collapsed + inherited) where details.suppliesField(field) {
+                displayed.copyIngestField(field, from: details)
+            }
+        }
+        form = displayed
+        let preserved = displayed.ingestPreservedFields ?? []
+        assignmentFields = Set(displayed.appliedFields).union(preserved)
+            .union(locations.authoredFields.map(MetadataTemplateField.iptc))
+        inheritedFields = inherited + collapsed
+        let changes = displayed.excludingFields(preserved).xmpPatch
         patch = changes == XMPPatch() ? nil : changes
 
         // MetadataTemplatePreparation already removes preserved and authored fields from GPS.
@@ -49,7 +58,7 @@ struct IngestMetadataRules {
 extension Workspace {
     func addIngestAssignmentField(_ field: MetadataTemplateField, in draft: IngestDraft) {
         var state = draft.ingestTemplateState
-        let details = draft.creatorDetails ?? ingestCreatorDefaults
+        let details = ingestMetadataRules(for: draft).form
         state.layout.setSection(.assignment, for: field)
         state.metadata.keepIncomingInIngest(false, for: field)
         if let location = field.gpsField {

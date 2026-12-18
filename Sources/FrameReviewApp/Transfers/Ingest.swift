@@ -879,14 +879,27 @@ extension Workspace {
     var ingestCreatorDefaults: CaptionTemplate { saved.creatorDefaults ?? CaptionTemplate() }
 
     func ingestMetadataRules(for draft: IngestDraft) -> IngestMetadataRules {
-        var rules = draft.metadataRules(defaults: draft.creatorDetails ?? ingestCreatorDefaults)
+        var rules = draft.metadataRules(defaults: ingestCreatorDefaults, creatorFields: ingestCreatorDefaultsOrder)
         rules.preparation.readOrder = preferences.metadataReadOrder
         return rules
     }
 
     func setCreatorDetails(_ details: CaptionTemplate, for draft: IngestDraft) {
         guard canEditTransferDraft(draft) else { return }
-        editIngestDraft(draft) { draft.creatorDetails = details == ingestCreatorDefaults ? nil : details }
+        let current = ingestMetadataRules(for: draft)
+        let rows = current.creatorRows(in: ingestCreatorDefaultsOrder)
+        var edits = draft.creatorDetails ?? CaptionTemplate()
+        for field in rows {
+            var previous = CaptionTemplate()
+            previous.copyIngestField(field, from: current.form)
+            var next = CaptionTemplate()
+            next.copyIngestField(field, from: details)
+            if previous != next {
+                edits.copyIngestField(field, from: details)
+                if !details.isTemplateFieldChecked(field) { edits.setApplied(false, for: field) }
+            }
+        }
+        editIngestDraft(draft) { draft.creatorDetails = edits }
     }
 
     func ingestMetadataVariables(for draft: IngestDraft) -> Set<String> {
@@ -969,8 +982,11 @@ extension Workspace {
     /// Save the fields as shown, including City, State and Country, as a named template.
     func saveIngestTemplate(named name: String, from draft: IngestDraft) throws {
         guard canEditTransferDraft(draft) else { return }
-        let template = draft.ingestLocationOverrides.storing(in: draft.ingestOptions.metadata)
+        let displayed = ingestMetadataRules(for: draft).form
+        let template = draft.ingestLocationOverrides.storing(in: displayed)
         let preset = try saveNamedCaptionTemplate(template, named: name, ingestLayout: draft.ingestOptions.metadataLayout)
+        draft.ingestOptions.metadata = displayed
+        draft.creatorDetails = nil
         draft.ingestOptions.template = .named(preset.id)
     }
 

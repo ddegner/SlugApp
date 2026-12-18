@@ -323,6 +323,33 @@ struct CaptionTemplate: Codable, Equatable {
         setApplied(true, for: field)
     }
 
+    // An explicit opt-out must survive loading, moving rows and saving again.
+    func suppliesField(_ field: MetadataTemplateField) -> Bool {
+        isTemplateFieldChecked(field) || storedFieldApplication?[field]?.isExcluded == true
+            || ingestPreservedFields?.contains(field) == true
+    }
+
+    func populated(with details: Self, excluding reserved: Set<MetadataTemplateField> = []) -> Self {
+        let fields = details.appliedFields.filter { !reserved.contains($0) && !suppliesField($0) }
+        guard !fields.isEmpty else { return self }
+        // The imported {date} means capture day. Preserve its meaning when a
+        // native field using today's date occupies the same form.
+        let native = templateVariableStyle == .frameReview || details.templateVariableStyle == .frameReview
+        var form = native ? usingNativeDates() : self
+        let source = native ? details.usingNativeDates() : details
+        for field in fields { form.copyIngestField(field, from: source) }
+        return form
+    }
+
+    private func usingNativeDates() -> Self {
+        guard let style = templateVariableStyle, style != .frameReview,
+              let converted = try? CaptionTemplate(importing: interchangePatch.convertingPhotoMechanicDateAlias()) else { return self }
+        var result = self
+        for field in appliedFields { result.copyIngestField(field, from: converted) }
+        result.templateVariableStyle = .frameReview
+        return result
+    }
+
     mutating func copyIngestField(_ field: MetadataTemplateField, from source: Self) {
         switch field {
         case .common(.keywords):
@@ -1014,38 +1041,45 @@ struct CaptionTemplate: Codable, Equatable {
 }
 
 struct CaptionTemplateEditSession {
-    // Never include per-application edits in the saved template or the unsaved-template prompt.
-    var creatorDetails: CaptionTemplate?
-
-    func effectiveCreatorDetails(_ defaults: CaptionTemplate) -> CaptionTemplate {
-        creatorDetails ?? (saved.hasStoredValues ? defaults : CaptionTemplate())
-    }
-
+    // The baseline is the displayed form. Saving freezes its values, including
+    // any checked fields originally populated from Settings.
+    private var baseline: CaptionTemplate
     private(set) var saved: CaptionTemplate
     var draft: CaptionTemplate
     // Named templates have their own layout. Current uses the shared default field order.
     private(set) var savedLayout: MetadataTemplateLayout?
     var layout: MetadataTemplateLayout?
 
-    init(saved: CaptionTemplate, layout: MetadataTemplateLayout? = nil) {
+    init(saved: CaptionTemplate, layout: MetadataTemplateLayout? = nil, details: CaptionTemplate = CaptionTemplate()) {
         self.saved = saved
-        self.draft = saved
+        baseline = saved.hasStoredValues ? saved.populated(with: details) : saved
+        draft = baseline
         self.savedLayout = layout
         self.layout = layout
     }
 
-    var hasChanges: Bool { layout != savedLayout || differs(from: saved) }
+    var hasChanges: Bool { layout != savedLayout || differs(from: baseline) }
 
     func differs(from template: CaptionTemplate) -> Bool {
         draft != template || !CaptionTemplate.sameKeywordSpelling(draft.keywords, template.keywords)
     }
 
     mutating func restoreSaved() {
-        draft = saved
+        draft = baseline
         layout = savedLayout
     }
 
+    mutating func resetCreatorDetails(_ fields: [MetadataTemplateField], defaults: CaptionTemplate) {
+        let restored = saved.hasStoredValues ? saved.populated(with: defaults) : saved
+        for field in fields {
+            draft.copyIngestField(field, from: restored)
+            draft.keepIncomingInIngest(restored.ingestPreservedFields?.contains(field) == true, for: field)
+        }
+        baseline = restored
+    }
+
     mutating func didSave() {
+        baseline = draft
         saved = draft
         savedLayout = layout
     }
