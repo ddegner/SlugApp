@@ -1300,6 +1300,7 @@ struct IngestWorkflowTests {
         let card = try fixture.folder("Card")
         let photo = try fixture.write("Frame.JPG", under: card, contents: "photo")
         let (workspace, _) = try await fixture.open()
+        workspace.preferences.metadataWriteMode = .sidecar
         defer { workspace.tabs.forEach(workspace.close) }
         _ = workspace.templateLibrary.saveCurrentCaptionTemplate(CaptionTemplate(caption: "Current template"))
         let named = try workspace.saveNamedCaptionTemplate(CaptionTemplate(caption: "Reviewed ingest"), named: "Desk")
@@ -1399,6 +1400,7 @@ struct IngestWorkflowTests {
         _ = try fixture.write("Frame.JPG", under: card, contents: "photo with a sidecar")
         _ = try fixture.write("Other.JPG", under: card, contents: "photo without a sidecar")
         let (workspace, _) = try await fixture.open()
+        workspace.preferences.metadataWriteMode = .sidecar
         defer { workspace.tabs.forEach(workspace.close) }
         let named = try workspace.saveNamedCaptionTemplate(CaptionTemplate(caption: "Desk caption"), named: "Desk")
         workspace.beginIngest()
@@ -2363,6 +2365,7 @@ struct IngestWorkflowTests {
         let secondImage = try fixture.write("DCIM/100MEDIA/Frame.JPG", under: right, contents: "right photo")
         _ = try fixture.write("Already Reviewing.JPG", under: fixture.review, contents: "review frame")
         let (workspace, originalTab) = try await fixture.open()
+        workspace.preferences.metadataWriteMode = .sidecar
         defer { workspace.tabs.forEach(workspace.close) }
 
         workspace.beginIngest()

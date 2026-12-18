@@ -11,7 +11,7 @@ Print Layout in Slug. The roll measurements below come from an offline prototype
 3. Give the paper preview the full width beside a narrow layout inspector. The preview starts in **Fit All** for every layout. Show page navigation only for multiple pages. Photo membership and order are read-only here. To change either, return to Review and invoke ⌘P again. Keep the layout choices and build a fresh snapshot. Changing a filter while looking at a layout cannot change the pending job.
 4. Show photo count and sheet count or roll length beside **Print…**. This button opens the macOS Print panel, which also offers PDF output. Canceling the panel returns to the same layout. Prints, Contact Sheet, and Strip each remember their last printer, paper, orientation, and measurements. Choosing a printer keeps the current page type. As Shot is the initial orientation in each type.
 
-This follows the existing [selection rules](../Sources/FrameReviewApp/Review/ReviewTab.swift) and [window design principles](window-design-principles.md). Take the sequence from [Light Table](../Sources/FrameReviewApp/Review/SurveyState.swift). Screen wrapping and zoom have no physical meaning.
+This follows the existing [selection rules](../Sources/FrameReviewApp/Review/ReviewTab.swift) and [window design rules](design-reference.md#interface). Take the sequence from [Light Table](../Sources/FrameReviewApp/Review/SurveyState.swift). Screen wrapping and zoom have no physical meaning.
 
 ## Where each decision belongs
 

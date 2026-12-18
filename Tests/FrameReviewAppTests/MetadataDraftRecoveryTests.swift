@@ -409,7 +409,7 @@ struct MetadataDraftRecoveryTests {
     }
 
     @Test(arguments: ["unchanged", "image changed", "sidecar changed", "unreadable receipt", "embedding fails", "sidecar fallback"])
-    func reopeningResumesOnlyAnUnchangedInterruptedJPEGSave(_ state: String) async throws {
+    func reopeningNeverWritesAnInterruptedJPEGSave(_ state: String) async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         if state == "sidecar fallback" {
@@ -424,6 +424,13 @@ struct MetadataDraftRecoveryTests {
         for try await scan in PhotoLibrary.scan(fixture.photos) where scan.isComplete { captures = scan.captures }
         let capture = try #require(captures.first)
         let writer = XMPStore()
+        if state == "sidecar fallback" {
+            await #expect(throws: (any Error).self) {
+                _ = try await writer.planCaptureWrite(XMPPatch(caption: .set("Recorded caption")), to: capture, policy: .sidecarAndJPEG)
+            }
+            #expect(!FileManager.default.fileExists(atPath: capture.sidecar.path))
+            return
+        }
         let plan = try await writer.planCaptureWrite(XMPPatch(caption: .set("Recorded caption")), to: capture,
                                                      policy: .sidecarAndJPEG)
         let saved = try await writer.applyCaptureSidecar(plan)
@@ -457,37 +464,14 @@ struct MetadataDraftRecoveryTests {
         let (workspace, opened) = try await fixture.open(embeddingWriter: imageWriter)
         defer { if let tab = workspace.activeTab { workspace.close(tab) } }
         #expect(try Data(contentsOf: capture.sidecar) == originalXMP)
-        if state == "unchanged" || state == "sidecar fallback" {
-            if state == "unchanged" {
-                #expect(try await writer.readEmbedded(opened.primary.url).caption == "Recorded caption")
-            } else {
-                #expect(try Data(contentsOf: capture.primary.url) == originalJPEG)
-            }
-            #expect(try await journal.records(in: fixture.photos).isEmpty)
-            #expect(workspace.metadataSaves.pendingEmbeddings[recordID] == nil)
-            await workspace.jobLog.flush()
-            let history = await workspace.jobLog.snapshot()
-            #expect(history.currentErrors(since: .distantPast).isEmpty)
-            #expect(history.entries.contains { $0.jobID == recordID && $0.step == "Resuming embedding" })
-        } else {
-            #expect(try Data(contentsOf: capture.primary.url) == originalJPEG)
-            #expect(try await journal.records(in: fixture.photos).map(\.id) == [recordID])
-            #expect(workspace.metadataSaves.pendingEmbeddings[recordID] != nil)
-        }
-        #expect(attempts.withLock { $0 } == (state == "unchanged" || state == "embedding fails" ? 1 : 0))
-        if state == "embedding fails" {
-            let reason = CocoaError(.fileWriteOutOfSpace).localizedDescription
-            let persisted = try #require(try await journal.records(in: fixture.photos).first)
-            #expect(persisted.lastFailure?.contains(reason) == true)
-            let (reopened, current) = try await fixture.open(embeddingWriter: imageWriter)
-            defer { if let tab = reopened.activeTab { reopened.close(tab) } }
-            #expect(attempts.withLock { $0 } == 1)
-            #expect(reopened.metadataEmbeddingIssue(for: current, format: .jpeg)?.message.contains(reason) == true)
-            #expect(reopened.canRetryMetadataEmbedding(recordID))
-        }
+        #expect(opened.id == capture.id)
+        #expect(try Data(contentsOf: capture.primary.url) == originalJPEG)
+        #expect(try await journal.records(in: fixture.photos).map(\.id) == [recordID])
+        #expect(workspace.metadataSaves.pendingEmbeddings[recordID]?.canRetry == false)
+        #expect(attempts.withLock { $0 } == 0)
     }
 
-    @Test func reopeningRetainsFailedEmbeddingUntilExplicitRetry() async throws {
+    @Test func reopeningRetainsFailedEmbeddingWithoutResubmission() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         var captures: [PhotoCapture] = []
@@ -511,16 +495,14 @@ struct MetadataDraftRecoveryTests {
         let corruptReceipt = fixture.support.appending(path: "MetadataWrites").appending(path: "unreadable.json")
         try Data("damaged journal record".utf8).write(to: corruptReceipt)
         let (workspace, _) = try await fixture.open()
-        try await waitUntil { workspace.canRetryMetadataEmbedding(recordID) }
+        try await waitUntil { workspace.metadataSaves.pendingEmbeddings[recordID] != nil }
         #expect(try Data(contentsOf: capture.primary.url) == sourceBytes)
         #expect(try await journal.records(in: fixture.photos).map(\.id) == [recordID])
         #expect(workspace.jobOutcomes.contains { $0.destination == corruptReceipt.path && $0.phase == .needsAttention })
-        try await #require(workspace.retryMetadataEmbedding(recordID)).value
-        try await flush(workspace)
-
-        #expect(try await writer.readEmbedded(capture.primary.url).caption == "Recorded caption")
+        #expect(workspace.metadataSaves.pendingEmbeddings[recordID]?.canRetry == false)
         #expect(try Data(contentsOf: capture.sidecar) == xmpBytes)
-        #expect(try await journal.records(in: fixture.photos).isEmpty)
+        #expect(try Data(contentsOf: capture.primary.url) == sourceBytes)
+        #expect(try await journal.records(in: fixture.photos).map(\.id) == [recordID])
         #expect(try Data(contentsOf: corruptReceipt) == Data("damaged journal record".utf8))
     }
 

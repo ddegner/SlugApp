@@ -20,11 +20,11 @@ final class CaptureOneDelivery {
     @ObservationIgnored var stage: CaptureOneSubmissionStage = .preflight
     var submitted: Bool { stage == .importSubmitted }
 
-    init(url: URL) {
+    init(url: URL, initial: Result<[UUID: CaptureOneCatalogReceipt], any Error>? = nil) {
         let store = CaptureOneCatalogReceiptStore(url: url)
         self.store = store
         do {
-            receipts = try store.load()
+            receipts = try initial?.get() ?? store.load()
             readError = nil
         } catch {
             receipts = [:]

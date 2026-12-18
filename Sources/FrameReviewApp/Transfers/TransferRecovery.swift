@@ -115,7 +115,6 @@ extension Workspace {
         access.remember(lease, asRecent: false)
         jobLeases[jobID, default: []].removeAll { $0.url == lease.url }
         jobLeases[jobID, default: []].append(lease)
-        let nextStep = canResumeTransfers ? "Finish the rename when ready." : "Finish the rename after the other setup or job finishes."
-        return "Folder access updated. \(nextStep)"
+        return "Folder access updated. Review the files in Finder. The interrupted rename remains stopped."
     }
 }

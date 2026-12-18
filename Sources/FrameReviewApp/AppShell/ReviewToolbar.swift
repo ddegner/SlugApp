@@ -483,7 +483,6 @@ enum ReviewToolbarAction: CaseIterable {
     case rename
     case copyPhotos
     case exportPhotos
-    case externalEditor
     case findFilename
     case findCommands
 
@@ -498,7 +497,6 @@ enum ReviewToolbarAction: CaseIterable {
         case .rename: "rename"
         case .copyPhotos: "copy-photos"
         case .exportPhotos: "export-photos"
-        case .externalEditor: "external-editor"
         case .findFilename: "find-filename"
         case .findCommands: "find-commands"
         }
@@ -511,7 +509,6 @@ enum ReviewToolbarAction: CaseIterable {
         case .rename: .rename
         case .copyPhotos: .copyPhotos
         case .exportPhotos: .exportPhotos
-        case .externalEditor: .openInEditor
         case .findFilename: .findByFilename
         case .findCommands: .findCommands
         }
@@ -538,7 +535,6 @@ struct ReviewToolbarActionButton: View {
         case .rename: ("Rename", "pencil.and.outline", "Rename Selection")
         case .copyPhotos: ("Copy Photos", "document.on.document", "Copy the selected photos in view")
         case .exportPhotos: ("Export Photos", "square.and.arrow.up", "Export the selected photos in view")
-        case .externalEditor: ("Open in Editor", "arrow.up.right.square", "Open in Editor")
         case .findFilename: ("Find", "magnifyingglass", query.map { "Find filter (\($0))" } ?? "Find by Filename")
         case .findCommands: ("Find Commands", "command", "Find Commands")
         }

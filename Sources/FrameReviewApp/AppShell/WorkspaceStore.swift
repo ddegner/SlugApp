@@ -35,6 +35,10 @@ actor WorkspaceStore {
 
     /// Read once during workspace construction, before any checkpoint can be scheduled.
     nonisolated func loadMetadataDrafts() throws -> [String: MetadataDraft] {
+        try Self.readDrafts(at: draftsURL)
+    }
+
+    static func readDrafts(at draftsURL: URL) throws -> [String: MetadataDraft] {
         do {
             return try JSONDecoder().decode([String: MetadataDraft].self, from: Data(contentsOf: draftsURL))
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {

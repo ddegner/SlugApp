@@ -6,33 +6,26 @@ import Testing
 
 @MainActor
 struct MarkNavigationTests {
-    @Test func externalEditorSettingsShowsTheSavedAppEvenIfItGoesMissing() async throws {
-        try await withReview { workspace, tab, _ in
-            #expect(workspace.externalEditor == nil)
+    @Test func exportDetectsUnavailableApplicationsAndRejectsInvalidChoices() async throws {
+        try await withReview { _, tab, _ in
             let parent = tab.lease.url.deletingLastPathComponent()
             let editor = try makeTestEditor(in: parent)
-            workspace.saved.externalEditorPath = editor.path
-
-            let selection = try #require(workspace.externalEditor)
-            #expect(selection.displayName == "Review Editor")
-            #expect(selection.availableURL == editor)
-
-            let moved = editor.deletingLastPathComponent().appending(path: "Moved Editor.app", directoryHint: .isDirectory)
+            var destination = try ExportDestination.application(editor)
+            #expect(destination.name == "Review Editor")
+            #expect(try destination.applicationURL().standardizedFileURL == editor.standardizedFileURL)
+            let moved = parent.appending(path: "Moved Editor.app", directoryHint: .isDirectory)
             try FileManager.default.moveItem(at: editor, to: moved)
-            #expect(workspace.externalEditor?.url == editor)
-            #expect(workspace.externalEditor?.availableURL == nil)
-
+            #expect(throws: HandoffAdmissionError.self) { _ = try destination.applicationURL() }
             let emptyApp = parent.appending(path: "Empty.app", directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: emptyApp, withIntermediateDirectories: false)
             for invalid in [parent, emptyApp, Bundle.main.bundleURL] {
-                workspace.saved.externalEditorPath = invalid.path
-                #expect(workspace.externalEditor?.availableURL == nil)
+                #expect(throws: HandoffAdmissionError.self) { try destination.changeApplication(to: invalid) }
             }
-            workspace.saved.externalEditorPath = moved.path
-            #expect(workspace.externalEditor?.availableURL == moved)
+            try destination.changeApplication(to: moved)
+            #expect(try destination.applicationURL().standardizedFileURL == moved.standardizedFileURL)
             try FileManager.default.setAttributes([.posixPermissions: 0o644],
                                                    ofItemAtPath: moved.appending(path: "Contents/MacOS/TestEditor").path)
-            #expect(workspace.externalEditor?.availableURL == nil)
+            #expect(throws: HandoffAdmissionError.self) { _ = try destination.applicationURL() }
         }
     }
 
@@ -43,15 +36,17 @@ struct MarkNavigationTests {
             tab.choose(captures[1].id, extending: true, toggling: false)
             tab.focus = captures[0].id
             let editor = try makeTestEditor(in: tab.lease.url.deletingLastPathComponent())
-            workspace.saved.externalEditorPath = editor.path
+            let item = try ExportDestination.application(editor)
+            workspace.saved.exportDestinations = .init(items: [item], selection: item.id)
+            workspace.beginExport()
+            let draft = try #require(workspace.exports.draft)
 
             var opened: [URL] = []
-            workspace.openInEditor { files, application, lease in
-                #expect(application == editor)
+            try await workspace.sendToApplication(draft) { files, application, lease in
+                #expect(application.standardizedFileURL == editor.standardizedFileURL)
                 #expect(lease === tab.lease)
                 opened.append(contentsOf: files)
             }
-            await workspace.transferWorkflow.editorHandoff?.task?.value
             #expect(opened.map(\.lastPathComponent) == ["A.ARW", "B.JPG"])
             #expect(workspace.dialog == nil)
             #expect(workspace.currentJob == nil)
@@ -66,12 +61,15 @@ struct MarkNavigationTests {
             tab.replaceCaptures(captures, complete: true, marks: [:], ratings: [:])
             tab.choose(captures[1].id, extending: false, toggling: false)
             let editor = try makeTestEditor(in: tab.lease.url.deletingLastPathComponent())
-            workspace.saved.externalEditorPath = editor.path
+            let item = try ExportDestination.application(editor)
+            workspace.saved.exportDestinations = .init(items: [item], selection: item.id)
+            workspace.beginExport()
+            let draft = try #require(workspace.exports.draft)
             try Data([4, 5]).write(to: captures[1].primary.url, options: .atomic)
 
-            workspace.openInEditor { _, _, _ in Issue.record("The replaced source reached the editor.") }
-            await workspace.transferWorkflow.editorHandoff?.task?.value
-            #expect(workspace.notice?.contains("The source photo changed") == true)
+            await #expect(throws: HandoffAdmissionError.self) {
+                try await workspace.sendToApplication(draft) { _, _, _ in Issue.record("The replaced source reached the editor.") }
+            }
         }
     }
 
@@ -368,6 +366,7 @@ struct MarkNavigationTests {
             tab.focus = focused.id
 
             workspace.setPickedForSelection(false)
+            await workspace.metadataSaves.drainWrites()
 
             #expect(tab.visible == [first, next])
             #expect(tab.focused == next)

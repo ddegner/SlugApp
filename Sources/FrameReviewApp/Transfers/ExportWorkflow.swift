@@ -27,6 +27,8 @@ final class ExportDraft: Identifiable {
     var reviewWindow: ReviewWindow = .contactSheet
     var sourceMode: ReviewMode = .grid
     var destinations = ExportDestinations()
+    @ObservationIgnored var metadataErrorRevision: UInt64?
+    @ObservationIgnored var metadataErrorAtOpen: String?
     var filenamePattern = ""
     let namingDate: Date
     let namingTimeZone: TimeZone
@@ -47,6 +49,7 @@ final class ExportDraft: Identifiable {
     private(set) var destinationSnapshot: IngestDirectorySnapshot?
     var destinationText = ""
     var options: [String: ExportOptionValue] = [:]
+    let defaultEmbedSavedXMP: Bool
     var embedSavedXMP: Bool
     var metadataReadOrder: MetadataReadOrder = .default
     var scope = Scope(includedFiles: 0, omittedFiles: 0, incompatibleCaptures: 0)
@@ -60,6 +63,7 @@ final class ExportDraft: Identifiable {
         self.namingTimeZone = namingTimeZone
         capturePositions = Dictionary(captures.enumerated().map { ($0.element.id, $0.offset) },
                                       uniquingKeysWith: { first, _ in first })
+        self.defaultEmbedSavedXMP = embedSavedXMP
         self.embedSavedXMP = embedSavedXMP
     }
 
@@ -248,6 +252,7 @@ final class ExportWorkflow {
         onFailure: @escaping @MainActor (UUID, String) -> Void = { _, _ in },
         onAccepted: @escaping @MainActor (ExportJobRecord) -> Void = { _ in },
         onOutcome: @escaping @MainActor (ExportJobRecord) -> Void = { _ in },
+        onBatchOutcome: @escaping @MainActor (JobStatus) -> Void = { _ in },
         onLinksCopied: @escaping @MainActor (UUID, Int) -> Void = { _, _ in }
     ) {
         guard canPerformJobAction, self.draft === draft, draft.canStart, let plugin = draft.plugin else { return }
@@ -269,6 +274,8 @@ final class ExportWorkflow {
             guard let self else { return }
             var prepared: [(job: StagedExportJob, folder: IngestDirectorySnapshot?)] = []
             var registered = 0
+            var groupDestinations: [String] = []
+            var batchError: String?
             defer {
                 activity = nil
                 task = nil
@@ -292,7 +299,8 @@ final class ExportWorkflow {
                     throw HandoffAdmissionError(reason: "Some photos have no matching files. Check the file selection.")
                 }
                 let groups = try await naming.groups(captures)
-                let batchID = groups.count > 1 ? UUID() : nil
+                let batchID = groups.count > 1 ? jobID : nil
+                if batchID != nil { groupDestinations = groups.map(\.destination) }
                 let privateDirectory = store.jobsRoot.deletingLastPathComponent().resolvingSymlinksInPath()
                 for group in groups {
                     try plugin.descriptor.validateOptions(group.options)
@@ -309,7 +317,7 @@ final class ExportWorkflow {
                     let disclosure = ExportDisclosure(enabled: naming.enabled, context: group.context, photos: group.metadata)
                     let staged = try await ExportJobStager.prepare(
                         captures: group.captures, descriptor: plugin.descriptor, destination: group.destination,
-                        options: group.options, jobID: index == 0 ? jobID : UUID(), jobsRoot: store.jobsRoot,
+                        options: group.options, jobID: batchID == nil && index == 0 ? jobID : UUID(), jobsRoot: store.jobsRoot,
                         embedSavedJPEG: embedSavedJPEG, filenameStem: group.filenameStem, disclosure: disclosure,
                         batchID: batchID, fileTypes: naming.fileTypes
                     ) { [weak self, count] completed, _ in
@@ -392,13 +400,20 @@ final class ExportWorkflow {
             } catch is CancellationError {
                 self.draft?.error = "Export preparation stopped."
             } catch {
-                onFailure(jobID, error.localizedDescription)
+                if groupDestinations.isEmpty { onFailure(jobID, error.localizedDescription) }
+                else { batchError = error.localizedDescription }
                 if let draft = self.draft {
                     draft.error = error.localizedDescription
                     pickerWindow?.close()
                 } else {
                     jobIssues[jobID]?.message = error.localizedDescription
                 }
+            }
+            if !groupDestinations.isEmpty {
+                let children = prepared.prefix(registered).map { record(for: $0.job.manifest.jobID) }
+                let status = exportBatchStatus(id: jobID, destinations: groupDestinations, children: children,
+                                               stopped: Task.isCancelled || stopRequested, error: batchError)
+                onBatchOutcome(status)
             }
             if registered < prepared.count {
                 let unused = prepared.dropFirst(registered).map(\.job)
@@ -416,6 +431,46 @@ final class ExportWorkflow {
         guard let snapshot, current == snapshot else {
             throw ExportProtocolError.invalidManifest("The destination changed. Choose it again before exporting.")
         }
+    }
+
+    private func exportBatchStatus(id: UUID, destinations: [String], children: [ExportJobRecord?],
+                                   stopped: Bool, error: String?) -> JobStatus {
+        var accepted = 0, failed = 0, uncertain = 0, unsent = 0
+        var reason = error
+        var affected: String?
+        for (index, destination) in destinations.enumerated() {
+            let status: String
+            if index >= children.count || children[index]?.stoppedBeforeLaunch == true {
+                unsent += 1
+                status = "Unsent"
+            } else if let child = children[index], child.failed > 0 || child.refusedBeforeLaunch == true {
+                failed += 1
+                status = "Failed"
+            } else if let child = children[index], JobStatus.exportOutcome(child).phase == .done,
+                      child.expectsShareURL != true || !child.finishedLinks.isEmpty {
+                accepted += 1
+                status = "Accepted"
+            } else {
+                uncertain += 1
+                status = "Unconfirmed"
+            }
+            let child = index < children.count ? children[index] : nil
+            if status != "Accepted", affected == nil {
+                affected = destination
+                reason = reason ?? child?.message
+            }
+            let receipt = child.map { " Receipt \($0.id.uuidString)." } ?? ""
+            jobLog.record(.init(jobID: id, workflow: .export, step: status,
+                                message: "Group \(index + 1) of \(destinations.count).\(receipt)", affectedPath: destination))
+        }
+        let summary = "\(accepted) accepted · \(failed) failed · \(uncertain) unconfirmed · \(unsent) unsent"
+        let phase: JobStatus.Phase
+        if failed > 0 || uncertain > 0 || error != nil { phase = .failed }
+        else if accepted == destinations.count { phase = .done }
+        else { phase = stopped ? .stopped : .failed }
+        return JobStatus(id: id, workflow: .export, phase: phase,
+                         progress: .init(completed: accepted, total: destinations.count), destination: affected,
+                         message: [reason, summary].compactMap { $0 }.joined(separator: "\n"))
     }
 
     private func publishOutcome(id: UUID, handler: (ExportJobRecord) -> Void) {
@@ -517,11 +572,15 @@ extension Workspace {
     var canBeginExport: Bool { canBeginExport(in: activeReviewMode) }
 
     func canBeginExport(in mode: ReviewMode) -> Bool {
-        !isQuitting && !hasReviewModal && captureOneCatalogStatus == nil
-            && (exports.draft != nil || exports.isWorking || deliverySelection(in: mode) != nil)
+        canBeginExport(for: selection(in: mode))
     }
 
-    func beginExport(in mode: ReviewMode? = nil, selecting slot: ExportDestinationSlot = .primary) {
+    func canBeginExport(for captures: [PhotoCapture]) -> Bool {
+        !isQuitting && !hasReviewModal && captureOneCatalogStatus == nil
+            && (exports.draft != nil || exports.isWorking || canDeliver(captures))
+    }
+
+    func beginExport(in mode: ReviewMode? = nil, selecting slot: ExportDestinationSlot = .primary, destinationID: UUID? = nil) {
         let mode = mode ?? activeReviewMode
         guard canBeginExport(in: mode) else { return }
         if let activity = exports.activity {
@@ -530,7 +589,8 @@ extension Workspace {
             return
         }
         if let draft = exports.draft {
-            let selection = draft.destinations.id(at: slot)
+            if let destinationID, !draft.destinations.items.contains(where: { $0.id == destinationID }) { return }
+            let selection = destinationID ?? draft.destinations.id(at: slot)
             if exports.canChangeDestination, exports.pickerWindow?.attachedSheet == nil,
                draft.valuePrompt == nil, draft.destinations.selection != selection {
                 draft.chooseDestination(selection)
@@ -539,13 +599,27 @@ extension Workspace {
             let draft = ExportDraft(source: tab.lease, captures: tab.selectedCaptures(in: mode),
                                     embedSavedXMP: preferences.metadataWriteMode.embedsJPEG)
             draft.sourceMode = mode
+            draft.metadataErrorRevision = marksStore.errorRevision
+            draft.metadataErrorAtOpen = marksStore.deliveryError(for: draft.captures)
             draft.metadataReadOrder = preferences.metadataReadOrder
             draft.reviewWindow = mode == .grid ? .contactSheet : .preview
             draft.destinations = .load(from: saved)
-            draft.destinations.selection = draft.destinations.id(at: slot)
+            if let destinationID, !draft.destinations.items.contains(where: { $0.id == destinationID }) { return }
+            draft.destinations.selection = destinationID ?? draft.destinations.id(at: slot)
             exports.draft = draft
         }
         if exports.draft != nil { presentExportWindow?() }
+    }
+
+    // A refresh can clear a failed save from the inspector while Export is open.
+    // Acknowledge it once for this attempt. A live error still blocks every retry.
+    func checkExportMetadata(_ draft: ExportDraft) throws {
+        if let message = draft.metadataErrorAtOpen
+            ?? marksStore.deliveryError(for: draft.captures, since: draft.metadataErrorRevision) {
+            draft.metadataErrorAtOpen = nil
+            draft.metadataErrorRevision = marksStore.errorRevision
+            throw HandoffAdmissionError(reason: message)
+        }
     }
 
     func startExport(
@@ -561,6 +635,7 @@ extension Workspace {
         let embedsSavedXMP = draft.embedSavedXMP
         let validate = { @MainActor [weak self] in
             guard let self else { throw CancellationError() }
+            try checkExportMetadata(draft)
             if let block = draft.captures.lazy.compactMap({ self.deliveryHandoffBlock(for: $0)
                 ?? (deliversJPEGWithoutXMP ? self.jpegDeliveryBlock(for: $0, embedsSavedXMP: embedsSavedXMP) : nil)
             }).first {
@@ -589,6 +664,8 @@ extension Workspace {
                          affectedPath: record.manifest.destination)
         }, onOutcome: { [weak self] record in
             self?.finishExportJob(record)
+        }, onBatchOutcome: { [weak self] status in
+            self?.showJobOutcome(status)
         }, onLinksCopied: { [weak self] job, count in
             let text = count == 1 ? "Link copied" : "\(count) links copied"
             self?.exports.copiedStatus = (text, job, count == 1)
@@ -602,11 +679,11 @@ extension Workspace {
             guard let issue = issues[capture.id], issue.status == .failed || issue.message != nil else { continue }
             let name = capture.files.first(where: { $0.kind == .raster || $0.kind == .raw })?.path.split(separator: "/").last
             let severity: JobLogSeverity = issue.status == .failed ? .error : .warning
-            recordJobLog(jobID: record.id, workflow: .export, severity: severity, step: "Photo delivery",
+            recordJobLog(jobID: record.batchID ?? record.id, workflow: .export, severity: severity, step: "Photo delivery",
                          message: issue.message ?? "The exporter reported a failure for \(name ?? "a photo").",
                          affectedPath: record.manifest.destination)
         }
-        showJobOutcome(.exportOutcome(record))
+        if record.batchID == nil { showJobOutcome(.exportOutcome(record)) }
     }
 
     var canStartExport: Bool {

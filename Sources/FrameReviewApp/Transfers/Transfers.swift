@@ -47,7 +47,7 @@ struct TransferReservation: Sendable {
     var message: String {
         switch kind {
         case .copy: "Waiting for companion files to finish transferring."
-        case .rename: "Finish renaming the companion files from the Log."
+        case .rename: "Check the incomplete rename in the Log."
         }
     }
 }
@@ -287,10 +287,6 @@ extension Workspace {
               transferCommitTask == nil, captureOneCatalogStatus == nil else { return nil }
         guard draft.hasReview else { return nil }
         if let copy = draft as? CopyDraft { return commitCopyPhotos(copy, operations: operations) }
-        guard metadataPending.isEmpty else {
-            draft.error = "Wait for the current metadata saves to finish, then start the transfer."
-            return nil
-        }
         if let rename = draft as? RenameDraft { return commitRename(rename, operations: operations) }
         guard let ingest = draft as? IngestDraft else { return nil }
         return commitIngest(ingest, operations: operations, activationRevision: revision ?? ingestTabActivationRevision)
@@ -358,7 +354,7 @@ extension Workspace {
             draft.error = block
             return nil
         }
-        let leases = [draft.source, draft.primary, draft.backup].compactMap { $0 } + ((draft as? IngestDraft)?.ingestSources.map(\.lease) ?? [])
+        let leases = [draft.source, draft.primary, draft.backup, copyDestination].compactMap { $0 } + ((draft as? IngestDraft)?.ingestSources.map(\.lease) ?? [])
         if draft.rename { jobLeases[job.id] = leases }
         if let draft = draft as? RenameDraft, draft.inlineRenameStem == nil {
             saved.renamePattern = draft.renamePattern
@@ -506,9 +502,6 @@ extension Workspace {
                         if !jobOutcomes.contains(where: { $0.id == job.id }) {
                             showJobOutcome(JobStatus(id: job.id, workflow: JobLogWorkflow(job.summary), phase: .failed,
                                                      destination: job.items.first?.destination.path, message: reason))
-                        } else if job.wasReversed {
-                            recordJobLog(jobID: job.id, workflow: JobLogWorkflow(job.summary), step: "Undo",
-                                         message: "Reversed changes from the failed operation.")
                         }
                     }
                     if !Task.isCancelled { needsBatchRecovery = false }
@@ -582,8 +575,14 @@ extension Workspace {
             if historyTask == nil { refreshHistory() }
             return transferHistoryBlock
         }
-        guard !transferReservations.isEmpty else { return nil }
+        let pending = metadataPending.union(metadataSaves.pendingReviewPhotoIDs(marks: marksStore, drafts: draftStore))
+        guard !transferReservations.isEmpty || !pending.isEmpty else { return nil }
+        let occupied = Set(tabs.flatMap { tab in pending.compactMap { tab.byID[$0] } }
+            .flatMap { $0.files.map { CopyDestinations.captureID(for: $0.url) } })
         for path in paths {
+            if occupied.contains(CopyDestinations.captureID(for: path)) {
+                return "Wait for the metadata save on \(path.lastPathComponent)."
+            }
             if let message = transferBlock(for: path, in: transferReservations) {
                 return "\(path.lastPathComponent). \(message)"
             }
@@ -668,8 +667,18 @@ extension Workspace {
             ? beginReviewAction(job.items.map(\.group).max() == 0 ? "rename" : "photo renames", leases: leases,
                                 targets: reviewFileTargets(job.items))
             : nil
+        let copies = job.kind == .copy && job.items.allSatisfy { $0.status == .pending }
+            ? beginReviewAction(isIngest ? "Ingest" : "Copy Photos", leases: leases,
+                                targets: Set(job.items.map { CopyDestinations.captureID(for: $0.destination) }))
+            : nil
         let task = Task {
             var ingestSucceeded = false
+            defer {
+                if let copies {
+                    let kept = currentJob.flatMap { $0.id == job.id ? $0 : nil }?.items.contains(where: \.canUndoCopy) == true
+                    reviewUndoHistory.finish(copies, with: kept ? .copies(job.id) : nil)
+                }
+            }
             defer { withExtendedLifetime(leases) {} }
             defer { if let history { reviewUndoHistory.finish(history, with: nil) } }
             defer {
@@ -746,6 +755,7 @@ extension Workspace {
                     }
                 }
             }
+            var originalFiles: [URL: PhotoFile]?
             do {
                 if firstRun {
                     try await operations.persist(job)
@@ -754,7 +764,6 @@ extension Workspace {
                 recordJobLog(jobID: job.id, workflow: logWorkflow, step: "Start",
                              message: "Working on \(jobSummary.totalCount) file actions.",
                              affectedPath: jobSummary.primaryDirectory?.path)
-                var originalFiles: [URL: PhotoFile]?
                 if history != nil {
                     do {
                         originalFiles = try await operations.fileHistorySources(for: job)
@@ -763,8 +772,7 @@ extension Workspace {
                                      step: "Undo history unavailable", message: error.localizedDescription)
                     }
                 }
-                let (latest, destinations) = try await operations.runReportingProgress(jobID: job.id, stopOnCopyFailure: true,
-                                                                                       reverseOnFailure: batch) { update in
+                let (latest, destinations) = try await operations.runReportingProgress(jobID: job.id, stageBeforePublishing: batch) { update in
                     mailbox.append(update)
                     continuation.yield(())
                 }
@@ -774,10 +782,10 @@ extension Workspace {
                 ingestSucceeded = isIngest && latest.isComplete
                 reconcileTransferReservation(for: latest)
                 if job.kind == .rename {
-                    if !latest.isManagedBatch || latest.isComplete {
+                    if latest.completedCount > 0 {
                         updateMarksAfterRename(latest, tabs: renameTabs, selectionTab: renameSelectionTab)
                     }
-                    if let history, latest.isComplete {
+                    if let history, latest.completedCount > 0 {
                         if let originalFiles {
                             do {
                                 try await registerFileHistory(latest, action: history, renameSources: originalFiles)
@@ -795,7 +803,7 @@ extension Workspace {
                     return item.error.map { "\(path) · \($0)" }
                 }
                 let failure = [issue ?? "The operation failed.", latest.items.compactMap(\.stageCleanupIssue).first,
-                               batch ? nil : latest.resultCounts, batch ? nil : latest.freshStartMessage]
+                               latest.resultCounts, latest.freshStartMessage]
                     .compactMap { $0 }.joined(separator: " ")
                 operationMessage = latest.isComplete ? "Operation verified." : failure
                 let skippedEmbeddings = latest.items.filter { $0.status == .complete && $0.metadataIssue?.isSkipped == true }
@@ -809,35 +817,40 @@ extension Workspace {
                                  step: "Embedded metadata skipped", message: "\(summary) \(reason)",
                                  affectedPath: first.destination.path, attention: .untilAcknowledged)
                 }
+                let failed = latest.items.first { $0.status == .failed }
                 showJobOutcome(.transfer(currentJobSummary ?? latest.summary, progress: liveTransferProgress,
                                          phase: latest.isComplete ? .done : .failed,
-                                         message: latest.isComplete ? embeddingSummary : failure, destinations: destinations))
+                                         message: latest.isComplete ? embeddingSummary : failure, destinations: destinations),
+                               context: .init(failure: failed?.failure, role: failed?.role, sourcePath: failed?.source.path))
             } catch {
                 continuation.finish()
                 await listener.value
                 let latestJob = try? await operations.job(id: job.id)
                 if let latest = latestJob {
                     transferWorkflow.currentJob = latest
-                    if job.kind == .rename, !latest.isManagedBatch || latest.isComplete {
+                    if job.kind == .rename, latest.completedCount > 0 {
                         updateMarksAfterRename(latest, tabs: renameTabs, selectionTab: renameSelectionTab)
+                        if let history, let originalFiles {
+                            do {
+                                try await registerFileHistory(latest, action: history, renameSources: originalFiles)
+                            } catch {
+                                recordJobLog(jobID: job.id, workflow: logWorkflow, severity: .warning,
+                                             step: "Undo history unavailable", message: error.localizedDescription)
+                            }
+                        }
                     }
                 }
                 reconcileTransferReservation(for: latestJob ?? job,
                                               keepRenameReservation: latestJob != nil || !firstRun || currentJob?.id == job.id)
                 let stopped = error is CancellationError
-                if batch {
-                    operationMessage = stopped ? "Operation interrupted." : error.localizedDescription
-                    needsBatchRecovery = true
-                } else {
-                    let reason = stopped ? "Stopped. Verified files have been kept." : error.localizedDescription
-                    operationMessage = [reason, (latestJob ?? job).resultCounts, job.freshStartMessage].compactMap { $0 }.joined(separator: " ")
-                }
+                let reason = stopped ? "Stopped. Published files have been kept." : error.localizedDescription
+                operationMessage = [reason, (latestJob ?? job).resultCounts, job.freshStartMessage].compactMap { $0 }.joined(separator: " ")
                 let latest = currentJobSummary.flatMap { $0.id == job.id ? $0 : nil } ?? jobSummary
                 let failure: FileOperationFailure?
                 if case .journal = error as? FileOperationError { failure = .init(stage: .journal, error: error) }
                 else { failure = nil }
                 showJobOutcome(.transfer(latest, progress: liveTransferProgress,
-                                         phase: stopped && !batch ? .stopped : .failed, message: operationMessage),
+                                         phase: stopped ? .stopped : .failed, message: operationMessage),
                                context: .init(failure: failure))
             }
         }

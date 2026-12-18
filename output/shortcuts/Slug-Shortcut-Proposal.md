@@ -18,7 +18,7 @@ The shortcut editor stores one key combination per command and requires Command 
 
 ## Preset coverage
 
-The set covers 114 commands. It gives 82 a direct shortcut and leaves 32 available by name in Find Commands. In this set, R opens Preview, ⌘R renames, ⇧Z zooms to an eye and ⇧⌘E copies photos. Starting with version 0.1.16, H and V work in both Preview and the Contact Sheet.
+In this set, R opens Preview, ⌘R renames, ⇧Z zooms to an eye and ⌘Y copies photos. The four Export shortcuts follow the order of your saved destinations. Starting with version 0.1.16, H and V work in both Preview and the Contact Sheet.
 
 ## Find, switch views and open photos
 
@@ -130,8 +130,11 @@ Tab advances to the next field. Both bracket shortcuts keep the same field activ
 | Keys | Action |
 | :--- | :--- |
 | `⌘R` | Rename Selection |
-| `⇧⌘E` | Copy photos to a folder |
-| `⌘E` | Export Photos |
+| `⌘Y` | Copy photos to a folder |
+| `E` | Select Export destination 1 |
+| `⇧E` | Select Export destination 2 |
+| `⌘E` | Select Export destination 3 |
+| `⇧⌘E` | Select Export destination 4 |
 | `⌘P` | Print |
 | `⇧⌘R` | Reveal Frame in Finder |
 | `⌘Delete` | Move to Trash |
@@ -161,8 +164,6 @@ Each phrase brings the listed command to the top of Find Commands. Availability 
 | `include subfolders` | Include Subfolders |
 | `make arrangement` | Make Arrangement |
 | `manage sorts` | Edit Custom Sorts |
-| `open in editor` | Open in Editor |
-| `open selects` | Open Selects in Capture One |
 | `reconnect folder` | Reconnect Folder |
 | `reset layout` | Reset Layout |
 | `reset light table` | Reset Light Table Groups |

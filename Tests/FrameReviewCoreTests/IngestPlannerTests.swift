@@ -164,7 +164,7 @@ struct IngestPlannerTests {
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_BACKUP_VOLUME"] != nil))
-    func missingCardRecoversTheTemplatedBackupFromItsVerifiedPrimary() async throws {
+    func missingCardLeavesVerifiedPrimaryAndPartialBackupIntact() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let backup = try fixture.makeBackupFolder()
@@ -194,21 +194,16 @@ struct IngestPlannerTests {
         #expect(firstRun.destinations.waitingCaptureIDs == [backupID])
         try FileManager.default.removeItem(at: fixture.first)
 
-        let resumeTrace = TransferProgressTrace()
-        let resumed = try await FileOperations(journalURL: fixture.journal).runReportingProgress(jobID: job.id, progress: resumeTrace.record)
-        let recovered = resumed.job
-        try resumeTrace.expectReplay(from: firstRun.job, through: recovered, destinations: resumed.destinations)
-        #expect(resumeTrace.updates.first?.initialWaitingCaptureIDs == [backupID])
-        #expect(resumeTrace.releases == [backupID])
-        #expect(resumeTrace.updates.flatMap(\.updatedItems).map(\.id) == [failedBackup.id])
-        #expect(recovered.isComplete)
-        let outputs = recovered.items.filter { $0.destination.pathExtension == "xmp" }
-        #expect(outputs.count == 2)
-        #expect(outputs.first?.verifiedSHA256 == outputs.last?.verifiedSHA256)
-        let primary = try #require(outputs.first?.destination)
-        let secondary = try #require(outputs.last?.destination)
-        #expect(try Data(contentsOf: primary) == Data(contentsOf: secondary))
-        #expect(try await XMPStore().read(secondary).metadata.caption == "Studio")
+        let retained = try firstRun.job.items.filter { $0.status == .complete }.map {
+            ($0.destination, try Data(contentsOf: $0.destination))
+        }
+        #expect(retained.count == 3)
+        let reopened = try FileOperations(journalURL: fixture.journal)
+        try await expectSealed(reopened, jobID: job.id)
+        for (url, bytes) in retained { #expect(try Data(contentsOf: url) == bytes) }
+        #expect(!FileManager.default.fileExists(atPath: failedBackup.destination.path))
+        let primaryXMP = try #require(retained.first { $0.0.pathExtension == "xmp" }?.0)
+        #expect(try await XMPStore().read(primaryXMP).metadata.caption == "Studio")
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_BACKUP_VOLUME"] != nil))

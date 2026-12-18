@@ -14,7 +14,7 @@ struct FolderPicker {
 
 extension Workspace {
     func registerTransferPicker(_ picker: NSOpenPanel, for draft: TransferDraft) -> NSWindow? {
-        guard folderPicker == nil, externalEditorPicker == nil, canEditTransferDraft(draft), let window = transferWindow(for: draft),
+        guard folderPicker == nil, canEditTransferDraft(draft), let window = transferWindow(for: draft),
               window.isVisible, window.attachedSheet == nil else { return nil }
         folderPicker = FolderPicker(panel: picker, draftID: draft.id)
         return window
@@ -42,7 +42,7 @@ extension Workspace {
         profile: FolderOpenProfile? = nil, transferDraft: TransferDraft? = nil, onCancel: (@MainActor () -> Void)? = nil,
         onChoice: @escaping @MainActor ([URL]) -> Void
     ) {
-        guard folderPicker == nil, externalEditorPicker == nil else { onCancel?(); return }
+        guard folderPicker == nil else { onCancel?(); return }
         let picker = NSOpenPanel()
         picker.title = title
         picker.prompt = prompt

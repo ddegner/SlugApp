@@ -745,6 +745,7 @@ struct ReviewTabTests {
             #expect(workspace.canSetPickedForSelection(true))
             #expect(!workspace.canSetPickedForSelection(false))
             workspace.setPickedForSelection(true)
+            await workspace.metadataSaves.drainWrites()
             #expect(workspace.marksStore.entry(for: first.id).isTagged)
             #expect(workspace.marksStore.entry(for: first.id).localMark?.label == .red)
             #expect(workspace.marksStore.entry(for: middle.id).isTagged)

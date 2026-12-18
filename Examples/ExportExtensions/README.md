@@ -16,7 +16,7 @@ Unzip the kit and read **Plugin Guide.md**, or give the folder to an agent and d
 
 ## Add a preset
 
-1. In Slug: select photos and press **⌘E**. Choose **… → Open Plugins Folder**. If needed, create **Frame Review Exporters** inside the application scripts folder that opens.
+1. In Slug: select photos and press **E**. Choose **… → Open Plugins Folder**. If needed, create **Frame Review Exporters** inside the application scripts folder that opens.
 2. Put a reviewed package folder there. Its extension.json must be immediately inside that folder. Executable packages run under your account outside the app sandbox.
 3. Choose **… → Reload Plugins**, then **+** and the package name. Save a preset. Duplicate it to change one client's settings. Save again after reviewing a changed declaration.
 4. Use ↑ and ↓ to select a destination and Return to use it. Choose **Window → Log** for delivery receipts.
@@ -43,7 +43,7 @@ For SFTP, Transmit, Nextcloud and Local Folder, choose any combination of **JPEG
 
 ## SFTP
 
-Choose **+ → SFTP** to upload directly to a server with password or private-key sign-in. Open **Window → Log** to review confirmed deliveries and any issues. [SFTP setup and build instructions](SFTP/README.md)
+Choose the **SFTP** starter and press Return to set up the first destination. Use **+ → SFTP** for another server. Open **Window → Log** to review confirmed deliveries and any issues. [SFTP setup and build instructions](SFTP/README.md)
 
 ## Nextcloud
 

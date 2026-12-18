@@ -24,8 +24,9 @@ struct ShortcutPreset: Identifiable, Equatable, Sendable {
             var bindings: [ShortcutCommand: ShortcutChord] = [
                 .openFolder: chord("o", .command), .recheckFolder: chord("/", .command),
                 .ingest: chord("g", .command), .rename: .windowMinimize, .moveToTrash: chord("delete", .command),
-                .copyPhotos: chord("y", .command), .exportPhotos: chord("e", .command),
-                .exportSecondaryDestination: chord("e", [.command, .shift]), .printPhotos: chord("p", .command),
+                .copyPhotos: chord("y", .command), .printPhotos: chord("p", .command),
+                .exportPhotos: chord("e"), .exportSecondaryDestination: chord("e", .shift),
+                .exportThirdDestination: chord("e", .command), .exportFourthDestination: chord("e", [.command, .shift]),
                 .deselectPhotos: chord("d", .command),
                 .findByFilename: chord("f", .command), .findCommands: chord("k", .command), .singlePhoto: chord("o"),
                 .survey: chord("n"), .surveyOnSecondDisplay: chord("n", .shift),
@@ -62,12 +63,12 @@ struct ShortcutPreset: Identifiable, Equatable, Sendable {
         }
 
         var classicCulling: [ShortcutCommand: ShortcutChord?] = [
-            .rename: chord("m"), .openInEditor: chord("e"), .tag: chord("+", .command),
+            .rename: chord("m"), .tag: chord("+", .command),
             .untag: chord("-", .command), .zoomIn: chord("+"), .zoomOut: chord("-"), .pinReference: chord("g"),
         ]
         for (index, command) in ShortcutCommand.ratingCommands.enumerated() { classicCulling[command] = chord("\(index)", .control) }
         let lightroom: [ShortcutCommand: ShortcutChord?] = [
-            .showContactSheet: chord("g"), .showPreview: chord("e"), .compareHorizontally: chord("c"),
+            .showContactSheet: chord("g"), .showPreview: chord("r"), .compareHorizontally: chord("c"),
             .tag: chord("p"), .untag: chord("u"), .colorRed: chord("6"), .colorYellow: chord("7"),
             .colorGreen: chord("8"), .colorBlue: chord("9"), .ingest: chord("i", [.command, .shift]),
             .toggleFolders: chord("m", [.command, .shift]),
@@ -89,7 +90,7 @@ struct ShortcutPreset: Identifiable, Equatable, Sendable {
 
         return [
             preset(defaultID, defaultName, overriding: [
-                .showContactSheet: chord("g"), .showPreview: chord("r"), .openInEditor: chord("e"),
+                .showContactSheet: chord("g"), .showPreview: chord("r"),
             ]),
             preset("photo-mechanic", "Classic Culling", overriding: classicCulling),
             preset("lightroom-classic", "Lightroom Classic", overriding: lightroom),
@@ -149,10 +150,10 @@ final class ShortcutLibrary {
     var activePresetID: String { state.activePresetID }
     var activePreset: ShortcutPreset { preset(id: activePresetID) ?? ShortcutPreset.builtIns[0] }
 
-    init(fileURL: URL) {
+    init(fileURL: URL, initial: Result<Data, any Error>? = nil) {
         self.fileURL = fileURL
         do {
-            let data = try Data(contentsOf: fileURL)
+            let data = try initial?.get() ?? Data(contentsOf: fileURL)
             let stored = try JSONDecoder().decode(StoredShortcutLibrary.self, from: data)
             state = try stored.validatedState()
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
@@ -438,18 +439,21 @@ private struct ShortcutSetDocument: Codable {
         var seen: Set<ShortcutCommand> = []
         var bindings: [ShortcutCommand: ShortcutChord] = [:]
         for item in commands {
-            guard seen.insert(item.command).inserted else { throw ShortcutLibraryError.duplicateCommand(item.command) }
+            // Retired direct editor commands can occur in both saved and imported sets.
+            if item.command == "openInEditor" || item.command == "openCaptureOne" { continue }
+            guard let command = ShortcutCommand(rawValue: item.command) else { throw ShortcutLibraryError.unsupportedFile }
+            guard seen.insert(command).inserted else { throw ShortcutLibraryError.duplicateCommand(command) }
             guard let binding = item.binding else { continue }
             // Resolve the stored pair's original scopes before testing for a conflict.
-            bindings[item.command] = binding
-            if let conflict = try ShortcutLibrary.bindingConflict(for: binding, command: item.command, bindings: bindings) {
+            bindings[command] = binding
+            if let conflict = try ShortcutLibrary.bindingConflict(for: binding, command: command, bindings: bindings) {
                 throw ShortcutLibraryError.conflict(conflict)
             }
         }
         var missing = Set(ShortcutCommand.allCases).subtracting(seen)
         // Earlier exports predate this entire group. They have no bindings to migrate.
         let additionalCommands: Set<ShortcutCommand> = [
-            .systemPreview, .openCaptureOne, .importPairedJPEG, .lightTableRows, .lightTableColumns, .resetLightTable
+            .systemPreview, .importPairedJPEG, .lightTableRows, .lightTableColumns, .resetLightTable
         ]
         if additionalCommands.isSubset(of: missing) { missing.subtract(additionalCommands) }
         let surveyCommands: [ShortcutCommand] = [.survey, .surveyOnSecondDisplay, .untagAll, .removeFromSurvey]
@@ -458,7 +462,9 @@ private struct ShortcutSetDocument: Codable {
             throw ShortcutLibraryError.incompleteSet
         }
         let individualAdditions: [ShortcutCommand] = [
-            .moveToTrash, .findCommands, .printPhotos, .exportSecondaryDestination, .setCreatorDetails,
+            .selectAllPhotos, .undoReview, .redoReview, .editFieldLayout, .openParentFolder, .shortcutSettings,
+            .moveToTrash, .findCommands, .printPhotos, .exportSecondaryDestination, .exportThirdDestination,
+            .exportFourthDestination, .setCreatorDetails,
             .printKeyboardShortcuts, .customizeExportPlugins
         ]
         let legacyMissing = missing.subtracting(individualAdditions).subtracting(surveyCommands)
@@ -480,19 +486,19 @@ private struct ShortcutSetDocument: Codable {
     }
 
     struct CommandBinding: Codable {
-        let command: ShortcutCommand
+        let command: String
         let binding: ShortcutChord?
 
         private enum CodingKeys: String, CodingKey { case command, binding }
 
         init(command: ShortcutCommand, binding: ShortcutChord?) {
-            self.command = command
+            self.command = command.rawValue
             self.binding = binding
         }
 
         init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
-            command = try container.decode(ShortcutCommand.self, forKey: .command)
+            command = try container.decode(String.self, forKey: .command)
             binding = try container.decode(ShortcutChord?.self, forKey: .binding)
         }
 

@@ -39,12 +39,13 @@ final class Workspace {
     @ObservationIgnored var captionNeighbors: [String: CaptionDestinationRead] = [:]
     @ObservationIgnored let ratingReader: XMPStore
     @ObservationIgnored let reviewMarkBatchOverride: ReviewMarkBatchReader?
-    @ObservationIgnored let embeddingMetadataWriter: XMPStore
+    @ObservationIgnored var availableEmbeddingWriters: [XMPStore]
     @ObservationIgnored let batchUndoRoot: URL
     let reviewUndoHistory = ReviewUndoHistory()
     let reviewStatusMessage = ReviewStatusMessage()
     @ObservationIgnored var reviewHistoryStatusID: UUID?
     @ObservationIgnored var reviewUndoTask: Task<Void, Never>?
+    var printJobStatus: JobStatus?
     var reviewUndoProgress: JobStatus?
     @ObservationIgnored var reviewFileReplayID: UUID?
     var submittedInspectorMetadata: [String: XMPMetadata] = [:]
@@ -103,6 +104,7 @@ final class Workspace {
     let legacyTemplateLayout: MetadataTemplateLayout?
     let legacyIngestLayout: MetadataTemplateLayout?
     var preferences: ReviewPreferences
+    var fieldLayoutWindow: ReviewWindow?
     var settingsPane: WorkspaceSettingsPane = .review
     var saved: SavedWorkspace
     @ObservationIgnored let marksStore = ReviewMarksStore()
@@ -115,10 +117,10 @@ final class Workspace {
     var editorialClipboard: EditorialClipboard?
     var editorialPastes: [String: SingleEditorialPaste] = [:]
     private(set) var editorialDiscardRequest: EditorialDiscardRequest?
-    var externalEditorPicker: ExternalEditorPickerRequest?
     var captionFocusRequest: (window: ReviewWindow, token: UUID)?
     var extendedMetadataWindows: Set<ReviewWindow> { preferences.extendedMetadataWindows ?? [] }
     var editorialCopyRequest: UUID?
+    @ObservationIgnored var editorialCopySource: PhotoCapture?
     @ObservationIgnored var editorialCopyTask: Task<Void, Never>?
     var metadataErrors: [String: String] { marksStore.errorSnapshot }
     private(set) var tagSaveIssue: String? {
@@ -256,7 +258,7 @@ final class Workspace {
 
     var hasReviewModal: Bool {
         let hasReviewPicker = folderPicker.map { $0.draftID == nil || $0.draftID != dialog?.id } ?? false
-        return selectionMetadataState.departure != nil || editorialDiscardRequest != nil || externalEditorPicker != nil
+        return selectionMetadataState.departure != nil || editorialDiscardRequest != nil
             || folderRenameInProgress || dialog?.purpose == .rename || noticeWindow != nil || hasReviewPicker
             || metadataEmbeddingRequest != nil || captureOneCatalogRequest != nil || pairedJPEGImport != nil
             || photoTransferConflictAlert != nil || photoTrashRequest != nil || folderActionPrompt != nil
@@ -298,6 +300,7 @@ final class Workspace {
 
     init(
         supportDirectory: URL? = nil,
+        startup: WorkspaceStartup? = nil,
         defaults: UserDefaults = .standard,
         metadataClock: ReviewDebounceClock = .continuous,
         folderScanner: FolderScanner? = nil,
@@ -318,27 +321,25 @@ final class Workspace {
         self.folderScanner = folderScanner ?? { PhotoLibrary.scan($0, previousCaptures: $1, observe: $2) }
         usesTargetedFolderRefresh = folderScanner == nil
         metadata = metadataWriter
-        self.embeddingMetadataWriter = embeddingMetadataWriter
+        self.availableEmbeddingWriters = [embeddingMetadataWriter.independentWriter(), embeddingMetadataWriter]
         self.metadataProgressDelay = metadataProgressDelay
         let ratingReader = XMPStore(qos: .utility)
         self.ratingReader = ratingReader
         reviewMarkBatchOverride = readReviewMarkBatch
         access = folderAccess ?? FolderAccess(defaults: defaults, initialFavorites: FolderAccess.starterFavorites)
         let manager = FileManager.default
-        let support = supportDirectory ?? manager.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Frame Review", isDirectory: true)
+        let startup = startup ?? WorkspaceStartup(directory: supportDirectory, fault: transferFault)
+        let support = startup.support
         let cache = supportDirectory?.appendingPathComponent("Cache", isDirectory: true) ?? manager.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Frame Review", isDirectory: true)
-        let stateFile = WorkspaceStateFile(url: support.appendingPathComponent("Workspace.json"), name: "workspace state")
-        let sessionsFile = WorkspaceStateFile(
-            url: support.appendingPathComponent("ReviewSessions.json"), name: "folder review sessions"
-        )
-        let draftsURL = support.appendingPathComponent("MetadataDrafts.json")
+        let stateFile = startup.stateFile
+        let sessionsFile = startup.sessionsFile
+        let draftsURL = startup.draftsURL
         batchUndoRoot = support.appending(path: "BatchUndo", directoryHint: .isDirectory)
         metadataSaves = MetadataSaveCoordinator(support: support)
-        let restoredState = stateFile.load(default: SavedWorkspace())
+        let restoredState = startup.state
         legacyIngestLayout = restoredState.value.ingestOptions?.metadataLayout
-        let restoredSessions = sessionsFile.load(default: [SavedReviewSession]())
+        let restoredSessions = startup.sessions
         templateLibrary = CaptionTemplateLibrary(current: restoredState.value.template, presets: restoredState.value.captionTemplates)
         var configuration = restoredState.value
         configuration.template = CaptionTemplate()
@@ -351,16 +352,15 @@ final class Workspace {
             workspaceFile: stateFile, reviewSessionsFile: sessionsFile, draftsURL: draftsURL,
             workspaceWriteBlock: restoredState.writeBlock, reviewSessionsWriteBlock: restoredSessions.writeBlock
         )
-        draftStore = MetadataDraftStore(clock: metadataClock, persistence: store)
+        draftStore = MetadataDraftStore(clock: metadataClock, persistence: store, initial: startup.drafts)
         reviewSessions = ReviewSessionStore(restored: restoredSessions.value, folderTabs: folderTabs, persistence: store)
-        shortcutLibrary = ShortcutLibrary(fileURL: support.appendingPathComponent("KeyboardShortcuts.json"))
+        shortcutLibrary = ShortcutLibrary(fileURL: support.appendingPathComponent("KeyboardShortcuts.json"), initial: startup.shortcuts)
         arrangementStore = ReviewArrangementStore(support: support)
         jobLog = JobLog(fileURL: support.appending(path: "Jobs.log"))
         locationPackLibrary = LocationPackLibrary(directory: support.appending(path: "Location Data", directoryHint: .isDirectory))
-        let delivery = CaptureOneDelivery(url: support.appending(path: "CaptureOneCatalogs.json"))
+        let delivery = CaptureOneDelivery(url: support.appending(path: "CaptureOneCatalogs.json"), initial: startup.receipts)
         catalogDelivery = delivery
-        let captureOneSources = delivery.protectedSources
-        reviewActivity = ReviewActivityState(restored: delivery.unverifiedOutcomes)
+        reviewActivity = ReviewActivityState(restored: delivery.unverifiedOutcomes, defaults: defaults)
         exports = ExportWorkflow(root: support.appending(path: "Export", directoryHint: .isDirectory), jobLog: jobLog)
         media = MediaPipeline(cacheDirectory: cache)
         printLayout = PrintLayoutModel(defaults: defaults, media: media)
@@ -371,9 +371,7 @@ final class Workspace {
             preferences = ReviewPreferences()
         }
         do {
-            try manager.createDirectory(at: support, withIntermediateDirectories: true)
-            operations = try FileOperations(journalURL: support.appendingPathComponent("Transfers.sqlite"),
-                                            captureOneProtectedSources: captureOneSources, fault: transferFault)
+            operations = try startup.operations.get()
             operationsError = nil
         } catch {
             operations = nil
@@ -1756,6 +1754,8 @@ final class Workspace {
             task = submitReviewMark(.tag(picked), for: first, in: tab, surfaceMode: mode,
                                     owner: reserved.map(ReviewMarkRequest.History.individual), policy: policy, order: order)
         } else {
+            // Update the filtered selection once, before the first writer can suspend.
+            for target in targets { marksStore.setPendingTag(picked, for: target.id) }
             task = submitSelectedReviewMarks(.tag(picked), selection: targets, in: tab, surfaceMode: mode,
                                              policy: policy, order: order, reserved: reserved)
         }

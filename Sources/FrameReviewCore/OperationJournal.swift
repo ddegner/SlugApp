@@ -217,7 +217,7 @@ final class OperationJournal {
 
     func unfinished(kind: FileJobKind?, batchesOnly: Bool = false) throws -> [FileJob] {
         try ensureSummaryProjection()
-        let publication = batchesOnly ? "IN ('applying','reversing')" : "!= 'reversed'"
+        let publication = batchesOnly ? "IN ('applying','reversing')" : "NOT IN ('reversed','retained')"
         let kindFilter = kind.map { " AND j.kind = '\($0.rawValue)'" } ?? ""
         return try list("""
             SELECT j.id, j.kind, j.created, s.manual_ingest FROM file_job_summaries AS s JOIN file_jobs AS j ON j.id = s.job_id

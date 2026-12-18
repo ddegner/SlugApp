@@ -4,8 +4,19 @@ import Foundation
 import Testing
 import os
 
+func expectSealed(_ service: FileOperations, jobID: UUID) async throws {
+    let before = try #require(try await service.job(id: jobID))
+    do {
+        _ = try await service.run(jobID: jobID)
+        Issue.record("An interrupted command was allowed to resume.")
+    } catch FileOperationError.invalidRecipe {}
+    let after = try #require(try await service.job(id: jobID))
+    #expect(before.items.map(\.status) == after.items.map(\.status))
+    #expect(before.items.map(\.verifiedSHA256) == after.items.map(\.verifiedSHA256))
+}
+
 struct FileOperationsTests {
-    @Test func interruptedRenameOnlyUndoesItsOwnChangesWhenTheSourceReturns() async throws {
+    @Test func interruptedRenamePreservesPublishedChangesWhenTheSourceReturns() async throws {
         let fixture = try OperationFixture()
         defer { fixture.cleanUp() }
         let first = try fixture.makeFile("One.JPG", bytes: Data([1]))
@@ -17,9 +28,9 @@ struct FileOperationsTests {
             throw CocoaError(.fileNoSuchFile)
         }
         let job = try await operations.planRename(groups: [[first], [second]], recipe: .init(prefix: "New"))
-        let failed = try await operations.runReportingProgress(jobID: job.id, reverseOnFailure: true) { _ in }.job
+        let failed = try await operations.runReportingProgress(jobID: job.id, stageBeforePublishing: true) { _ in }.job
         #expect(!failed.isComplete && !failed.wasReversed)
-        #expect(failed.items.contains { $0.stageCleanupIssue != nil })
+        #expect(failed.completedCount == 1)
         #expect(try Data(contentsOf: away.appending(path: "New0001.JPG")) == Data([1]))
         let reopened = try FileOperations(journalURL: fixture.journal)
         do {
@@ -30,16 +41,16 @@ struct FileOperationsTests {
         try manager.createDirectory(at: fixture.source, withIntermediateDirectories: false)
         let other = try fixture.makeFile("New0001.JPG", bytes: Data([9]))
         let blocked = try await reopened.recoverPhotoBatches()
-        #expect(blocked.count == 1 && blocked.first?.wasReversed == false)
+        #expect(blocked.isEmpty)
         #expect(try Data(contentsOf: other) == Data([9]))
         try manager.removeItem(at: other)
         try manager.removeItem(at: fixture.source)
         try manager.moveItem(at: away, to: fixture.source)
         let restored = try await reopened.recoverPhotoBatches()
-        #expect(restored.count == 1 && restored.first?.wasReversed == true)
-        #expect(try Data(contentsOf: first) == Data([1]))
+        #expect(restored.isEmpty)
+        #expect(try Data(contentsOf: fixture.source.appending(path: "New0001.JPG")) == Data([1]))
         #expect(try Data(contentsOf: second) == Data([2]))
-        #expect(try manager.contentsOfDirectory(atPath: fixture.source.path).sorted() == ["One.JPG", "Two.JPG"])
+        #expect(try manager.contentsOfDirectory(atPath: fixture.source.path).sorted() == ["New0001.JPG", "Two.JPG"])
         #expect(try await reopened.recoverPhotoBatches().isEmpty)
         #expect(try await reopened.unfinishedJobs(kind: .rename).isEmpty)
     }
@@ -160,19 +171,17 @@ struct FileOperationsTests {
         }
     }
 
-    @Test func caseOnlyRenameRecoversAndSupportsUndoAndRedoForEveryMember() async throws {
+    @Test func caseOnlyRenameSupportsUndoAndRedoForEveryMember() async throws {
         let fixture = try OperationFixture()
         defer { fixture.cleanUp() }
         let image = try fixture.makeFile("Portrait.JPG", bytes: Data([1]))
         _ = try fixture.makeFile("Portrait.xmp", bytes: Data([2]))
         let capture = try #require(try PhotoLibrary.currentCapture(containing: image))
-        let interrupted = try FileOperations(journalURL: fixture.journal) { _, checkpoint in
-            if case .afterPublish = checkpoint { throw InjectedInterruption.stop }
-        }
+        let interrupted = try FileOperations(journalURL: fixture.journal)
         let preview = try await interrupted.previewRename(captures: [capture], recipe: .init(prefix: "", exactStem: "portrait"))
         let sources = try await interrupted.fileHistorySources(for: preview)
         try await interrupted.confirmRename(preview)
-        #expect(try await !interrupted.run(jobID: preview.id).isComplete)
+        // Verify history for the entire case-only rename in a single submission.
 
         let operations = try FileOperations(journalURL: fixture.journal)
         let renamed = try await operations.run(jobID: preview.id)
@@ -303,7 +312,7 @@ struct FileOperationsTests {
         #expect(try await operations.jobs().isEmpty)
         let plan = try #require(try await operations.confirmPhotoTransfer(preview, choices: [0: .keepBoth, 1: .skip]))
         #expect(plan.items.map(\.destination.lastPathComponent) == ["Frame copy 2.ARW", "Frame copy 2.HIF", "Frame copy 2.xmp"])
-        let written = try await operations.runReportingProgress(jobID: plan.id, stopOnCopyFailure: true) { _ in }.job
+        let written = try await operations.runReportingProgress(jobID: plan.id) { _ in }.job
         #expect(written.isComplete)
         for item in written.items { #expect(try Data(contentsOf: item.destination) == Data(contentsOf: item.source)) }
         #expect(try Data(contentsOf: earlierCopy) == Data([9]))
@@ -341,7 +350,7 @@ struct FileOperationsTests {
         }
         let preview = try await operations.previewPhotoTransfer(groups: [.init(files: [source])], destination: fixture.output)
         let plan = try #require(try await operations.confirmPhotoTransfer(preview, choices: [0: .replace]))
-        let copy = try await operations.runReportingProgress(jobID: plan.id, stopOnCopyFailure: true) { _ in }.job
+        let copy = try await operations.runReportingProgress(jobID: plan.id) { _ in }.job
         #expect(copy.items.map(\.status) == [.failed])
         #expect(try Data(contentsOf: source) == Data([1]))
         #expect(try Data(contentsOf: target) == Data([3]))
@@ -370,7 +379,7 @@ struct FileOperationsTests {
         }
         let preview = try await operations.previewPhotoTransfer(groups: [.init(files: [source, sidecar])], destination: fixture.output)
         let plan = try #require(try await operations.confirmPhotoTransfer(preview, choices: [0: .replace]))
-        let copy = try await operations.runReportingProgress(jobID: plan.id, stopOnCopyFailure: true) { _ in }.job
+        let copy = try await operations.runReportingProgress(jobID: plan.id) { _ in }.job
         #expect(try Data(contentsOf: target) == Data([1]))
         if interrupted {
             #expect(copy.items.map(\.status) == [.failed, .pending])
@@ -446,7 +455,7 @@ struct FileOperationsTests {
         }
 
         let job = try await operations.planCopy(groups: [[raw, jpeg, sidecar], [later]], primary: fixture.output)
-        let result = try await operations.runReportingProgress(jobID: job.id, stopOnCopyFailure: true) { _ in }
+        let result = try await operations.runReportingProgress(jobID: job.id) { _ in }
         #expect(result.job.items.map(\.status) == [.complete, .complete, .failed, .pending])
         let recorded = try #require(try await operations.job(id: job.id))
         #expect(recorded.items.map(\.status) == result.job.items.map(\.status))
@@ -459,6 +468,27 @@ struct FileOperationsTests {
             let output = fixture.output.appendingPathComponent(source.lastPathComponent)
             #expect(try Data(contentsOf: output) == Data(contentsOf: source))
         }
+    }
+
+    @Test func stoppedCopyOnlyOffersVerifiedFilesForUndoAndProtectsLaterEdits() async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let first = try fixture.makeFile("First.JPG", bytes: Data([1]))
+        let second = try fixture.makeFile("Second.JPG", bytes: Data([2]))
+        let operations = try FileOperations(journalURL: fixture.journal) { item, checkpoint in
+            if item.source == second, case .afterPublish = checkpoint { throw InjectedInterruption.stop }
+        }
+        let job = try await operations.planCopy(groups: [[first], [second]], primary: fixture.output)
+        let partial = try await operations.run(jobID: job.id)
+        #expect(partial.items.map(\.status) == [.complete, .failed])
+        let receipts = try await operations.copyLocations(for: job.id)
+        #expect(receipts.map(\.original) == [partial.items[0].destination])
+        try Data([3]).write(to: partial.items[0].destination, options: .atomic)
+        await #expect(throws: FileOperationError.self) {
+            _ = try await operations.reverseLocations(receipts) { _ in Issue.record("Moved an external edit") }
+        }
+        #expect(try Data(contentsOf: partial.items[0].destination) == Data([3]))
+        #expect(try Data(contentsOf: partial.items[1].destination) == Data([2]))
     }
 
     @Test func repeatCopyRejectsAReplacedDestinationBetweenBatches() async throws {
@@ -479,7 +509,7 @@ struct FileOperationsTests {
         #expect(preview.alreadyPresentFileCount == 33)
         let plan = try await operations.confirmPhotoCopy(preview, after: nil)
         let parked = fixture.root.appendingPathComponent("Original Output", isDirectory: true)
-        let result = try await operations.runReportingProgress(jobID: plan.id, stopOnCopyFailure: true) { progress in
+        let result = try await operations.runReportingProgress(jobID: plan.id) { progress in
             guard progress.completedCount == 1, progress.failedCount == 0 else { return }
             #expect(throws: Never.self) {
                 try FileManager.default.moveItem(at: fixture.output, to: parked)
@@ -505,7 +535,7 @@ struct FileOperationsTests {
         }
         let plan = try await operations.planCopy(groups: [[first], [second], [interrupted]], primary: fixture.output)
         let running = Task {
-            try await operations.runReportingProgress(jobID: plan.id, stopOnCopyFailure: true) { _ in }
+            try await operations.runReportingProgress(jobID: plan.id) { _ in }
         }
         await #expect(throws: CancellationError.self) { _ = try await running.value }
 
@@ -531,7 +561,7 @@ struct FileOperationsTests {
             throw InjectedInterruption.stop
         }
         let job = try await operations.planCopy(groups: [[source]], primary: fixture.output)
-        let result = try await operations.runReportingProgress(jobID: job.id, stopOnCopyFailure: true) { _ in }
+        let result = try await operations.runReportingProgress(jobID: job.id) { _ in }
         let item = try #require(result.job.items.first)
         #expect(item.status == .failed)
         let residual = try #require(item.residualStage)
@@ -587,7 +617,7 @@ struct FileOperationsTests {
             groups: [[raw, jpeg, sidecar, aliasJPEG], [other], [tail]], primary: fixture.output
         )
         let ids = plan.items.map { CopyDestinations.captureID(for: $0.destination) }
-        let partialIDs: Set<String> = [ids[0], ids[1]]
+        let partialIDs = Set(ids)
         #expect(ids[0] == ids[2])
         #expect(ids[0] == ids[3])
         #expect(Set(ids).count == 4)
@@ -603,13 +633,11 @@ struct FileOperationsTests {
         let initialReports = reports.withLock { $0 }
         #expect(initialReports.first?.waitingCaptureIDs == Set(ids))
         #expect(initialReports.first?.hasVerifiedPrimaryCapture == false)
-        #expect(initialReports.contains {
-            $0.hasVerifiedPrimaryCapture && $0.waitingCaptureIDs == partialIDs.union([ids[5]])
-        })
+        #expect(!initialReports.contains { $0.hasVerifiedPrimaryCapture })
         #expect(initialReports.last?.waitingCaptureIDs == partialIDs)
         #expect(partialDestinations.waitingCaptureIDs == partialIDs)
-        #expect(partialDestinations.hasVerifiedPrimaryCapture)
-        #expect(partial.items.map(\.status) == [.complete, .complete, .failed, .complete, .complete, .complete])
+        #expect(!partialDestinations.hasVerifiedPrimaryCapture)
+        #expect(partial.items.map(\.status) == [.complete, .complete, .failed, .pending, .pending, .pending])
         let publishedSidecar = partial.items[2]
         #expect(publishedSidecar.verifiedSHA256 != nil)
         #expect(try Data(contentsOf: publishedSidecar.destination) == sidecarData)
@@ -618,16 +646,7 @@ struct FileOperationsTests {
         let relaunched = try FileOperations(journalURL: fixture.journal)
         let persisted = try await relaunched.jobs()
         #expect(persisted.first?.copyDestinations.waitingCaptureIDs == partialIDs)
-        let (recovered, recoveredDestinations) = try await relaunched.runReportingDestinations(jobID: plan.id, progress: observe)
-        let resumedReports = reports.withLock { $0.dropFirst(initialReports.count) }
-        #expect(resumedReports.first?.waitingCaptureIDs == partialIDs)
-        #expect(resumedReports.first?.hasVerifiedPrimaryCapture == true)
-        #expect(resumedReports.last?.waitingCaptureIDs.isEmpty == true)
-        #expect(recoveredDestinations.waitingCaptureIDs.isEmpty)
-        #expect(recoveredDestinations.hasVerifiedPrimaryCapture)
-        #expect(recovered.isComplete)
-        #expect(recovered.copyDestinations.waitingCaptureIDs.isEmpty)
-        #expect(recovered.items[2].verifiedSHA256 == publishedSidecar.verifiedSHA256)
+        try await expectSealed(relaunched, jobID: plan.id)
         #expect(try Data(contentsOf: publishedSidecar.destination) == sidecarData)
     }
 
@@ -648,7 +667,7 @@ struct FileOperationsTests {
         let shared = captureIDs[0]
         #expect(captureIDs[1] == shared)
         #expect(captureIDs[2] == shared)
-        let waiting: Set = [shared, captureIDs[3]]
+        let waiting = Set(captureIDs)
 
         let firstRun = TransferProgressTrace()
         let partial = try await service.runReportingProgress(jobID: plan.id, progress: firstRun.record)
@@ -657,31 +676,19 @@ struct FileOperationsTests {
         #expect(firstReady.primary.completed == 2)
         #expect(firstReady.releasedCaptureIDs.isEmpty)
         #expect(firstReady.newlyVerifiedPrimaryDirectories.isEmpty)
-        #expect(firstRun.updates.flatMap(\.newlyVerifiedPrimaryDirectories) == [fixture.output])
-        #expect(firstRun.releases == [captureIDs[4]])
+        #expect(firstRun.updates.flatMap(\.newlyVerifiedPrimaryDirectories).isEmpty)
+        #expect(firstRun.releases.isEmpty)
         #expect(partial.destinations.waitingCaptureIDs == waiting)
-        #expect(partial.job.items.map(\.status) == [.complete, .complete, .failed, .complete, .complete])
+        #expect(partial.job.items.map(\.status) == [.complete, .complete, .failed, .pending, .pending])
         let published = partial.job.items[2]
         #expect(published.verifiedSHA256 != nil)
         #expect(try Data(contentsOf: published.destination) == Data([3]))
         try FileManager.default.removeItem(at: alias)
 
         let relaunched = try FileOperations(journalURL: fixture.journal)
-        let resume = TransferProgressTrace()
-        let complete = try await relaunched.runReportingProgress(jobID: plan.id, progress: resume.record)
-        try resume.expectReplay(from: partial.job, through: complete.job, destinations: complete.destinations)
-        #expect(resume.updates.first?.initialWaitingCaptureIDs == waiting)
-        #expect(resume.releases == waiting)
-        #expect(resume.updates.flatMap(\.updatedItems).map(\.id) == [published.id])
-        #expect(complete.job.isComplete)
-        #expect(complete.job.items[2].verifiedSHA256 == published.verifiedSHA256)
-
-        let alreadyComplete = TransferProgressTrace()
-        let unchanged = try await relaunched.runReportingProgress(jobID: plan.id, progress: alreadyComplete.record)
-        try alreadyComplete.expectReplay(from: complete.job, through: unchanged.job, destinations: unchanged.destinations)
-        #expect(alreadyComplete.updates.first?.initialWaitingCaptureIDs == [])
-        #expect(alreadyComplete.updates.flatMap(\.updatedItems).isEmpty)
-        #expect(alreadyComplete.updates.flatMap(\.newlyVerifiedPrimaryDirectories) == [fixture.output])
+        try await expectSealed(relaunched, jobID: plan.id)
+        #expect(try Data(contentsOf: published.destination) == Data([3]))
+        #expect(!FileManager.default.fileExists(atPath: plan.items[4].destination.path))
     }
 
     @Test(arguments: [MetadataWritePolicy.sidecarAndRAW, .raw])
@@ -719,7 +726,7 @@ struct FileOperationsTests {
             groups: [IngestGroup(files: [raw], metadata: metadata)], primary: fixture.output, backup: backup
         )
         let plan = try await operations.confirmIngest(preview)
-        let (job, _) = try await operations.runReportingProgress(jobID: plan.id, stopOnCopyFailure: true) { _ in }
+        let (job, _) = try await operations.runReportingProgress(jobID: plan.id) { _ in }
         let images = job.items.filter { $0.destination.pathExtension == "ARW" }
         let digest = SHA256.hash(data: expected).map { String(format: "%02x", $0) }.joined()
 
@@ -734,7 +741,7 @@ struct FileOperationsTests {
         #expect(FileManager.default.fileExists(atPath: fixture.output.appending(path: "Frame.xmp").path) == policy.writesSidecar)
     }
 
-    @Test func ingestSonyRAWUsesTheSidecarForAnUnsupportedLayout() async throws {
+    @Test func ingestSonyRAWStopsForAnUnsupportedLayout() async throws {
         let fixture = try OperationFixture()
         defer { fixture.cleanUp() }
         let original = SonyARWFixture().file(packet: SonyARWFixture.reservedPacket, invalid: .unknownFirmware)
@@ -744,15 +751,9 @@ struct FileOperationsTests {
                                          writePolicy: .sidecarAndRAW)
         let operations = try FileOperations(journalURL: fixture.journal)
         let preview = try await operations.previewIngest(groups: [IngestGroup(files: [raw], metadata: metadata)], primary: fixture.output)
-        let plan = try await operations.confirmIngest(preview)
-        let (job, _) = try await operations.runReportingProgress(jobID: plan.id, stopOnCopyFailure: true) { _ in }
-        let item = try #require(job.items.first { $0.destination.pathExtension == "ARW" })
-        let written = try await XMPStore().read(fixture.output.appending(path: "Frame.xmp"))
-
-        #expect(job.isComplete)
-        #expect(item.metadataIssue?.isSkipped == true)
-        #expect(try Data(contentsOf: item.destination) == original)
-        #expect(written.metadata.headline == "Sidecar fallback")
+        await #expect(throws: FileOperationError.self) { _ = try await operations.confirmIngest(preview) }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.output.path).isEmpty)
+        #expect(try Data(contentsOf: raw) == original)
     }
 
     @Test func ingestChecksumsFullAndPartialBuffersInOrder() async throws {
@@ -767,7 +768,7 @@ struct FileOperationsTests {
         let operations = try FileOperations(journalURL: fixture.journal)
         let preview = try await operations.previewIngest(groups: [IngestGroup(files: [raw])], primary: fixture.output)
         let plan = try await operations.confirmIngest(preview)
-        let (job, _) = try await operations.runReportingProgress(jobID: plan.id, stopOnCopyFailure: true) { _ in }
+        let (job, _) = try await operations.runReportingProgress(jobID: plan.id) { _ in }
         let item = try #require(job.items.first)
         let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
 
@@ -776,7 +777,7 @@ struct FileOperationsTests {
         #expect(try Data(contentsOf: item.destination) == bytes)
     }
 
-    @Test func progressResumesCanceledIngestFromTheLastVerifiedState() async throws {
+    @Test func canceledIngestRetainsVerifiedProgressWithoutResuming() async throws {
         let fixture = try OperationFixture()
         defer { fixture.cleanUp() }
         let raw = try fixture.makeFile("First.ARW", bytes: Data([1]))
@@ -785,7 +786,7 @@ struct FileOperationsTests {
         let last = try fixture.makeFile("Last.JPG", bytes: Data([4]))
         let service = try FileOperations(journalURL: fixture.journal) { item, checkpoint in
             guard case .afterPublish = checkpoint else { return }
-            if item.source == sidecar { throw InjectedInterruption.stop }
+            // Cancellation follows the first fully verified capture.
             if item.source == second { withUnsafeCurrentTask { $0?.cancel() } }
         }
         let preview = try await service.previewIngest(groups: [
@@ -801,26 +802,14 @@ struct FileOperationsTests {
         let relaunched = try FileOperations(journalURL: fixture.journal)
         let persisted = try await relaunched.job(id: plan.id)
         let partial = try #require(persisted)
-        #expect(partial.items.map(\.status) == [.complete, .failed, .complete, .pending])
-        let secondFolder = fixture.output.appendingPathComponent("Second", isDirectory: true)
-        #expect(firstRun.updates.last?.verifiedPrimaryDirectory == secondFolder)
-        #expect(firstRun.updates.flatMap(\.newlyVerifiedPrimaryDirectories) == [secondFolder])
+        #expect(partial.items.map(\.status) == [.complete, .complete, .complete, .pending])
+        let firstFolder = fixture.output.appendingPathComponent("First", isDirectory: true)
+        #expect(firstRun.updates.last?.verifiedPrimaryDirectory == firstFolder)
+        #expect(firstRun.updates.flatMap(\.newlyVerifiedPrimaryDirectories).contains(firstFolder))
         try firstRun.expectReplay(from: plan, through: partial, destinations: partial.copyDestinations)
 
-        let resume = TransferProgressTrace()
-        let complete = try await relaunched.runReportingProgress(jobID: plan.id, progress: resume.record)
-        try resume.expectReplay(from: partial, through: complete.job, destinations: complete.destinations)
-        #expect(resume.updates.first?.verifiedPrimaryDirectory == secondFolder)
-        #expect(resume.updates.first?.primary.completed == 2)
-        #expect(resume.updates.first?.newlyVerifiedPrimaryDirectories == [secondFolder])
-        #expect(resume.updates.flatMap(\.newlyVerifiedPrimaryDirectories) == [
-            secondFolder, fixture.output.appendingPathComponent("First", isDirectory: true),
-            fixture.output.appendingPathComponent("Last", isDirectory: true),
-        ])
-        #expect(resume.updates.first?.failedCount == 1)
-        #expect(resume.updates.last?.verifiedPrimaryDirectory == fixture.output.appendingPathComponent("First", isDirectory: true))
-        #expect(Set(resume.updates.flatMap(\.updatedItems).map(\.id)) == [plan.items[1].id, plan.items[3].id])
-        #expect(complete.job.isComplete)
+        try await expectSealed(relaunched, jobID: plan.id)
+        #expect(!FileManager.default.fileExists(atPath: plan.items[3].destination.path))
     }
 
     @Test func progressReplaysRenameReceiptsWithoutCopyReservations() async throws {
@@ -850,7 +839,7 @@ struct FileOperationsTests {
         #expect(trace.updates.flatMap(\.newlyVerifiedPrimaryDirectories).isEmpty)
     }
 
-    @Test func restartReconcilesVerifiedPublishAndDoesNotNeedSourceAgain() async throws {
+    @Test func restartPreservesUnconfirmedPublishWithoutTheSource() async throws {
         let fixture = try OperationFixture()
         defer { fixture.cleanUp() }
         let data = Data(repeating: 13, count: 100)
@@ -867,12 +856,11 @@ struct FileOperationsTests {
         try FileManager.default.removeItem(at: raw)
 
         let relaunched = try FileOperations(journalURL: fixture.journal)
-        let recovered = try await relaunched.run(jobID: plan.id)
-        #expect(recovered.isComplete)
+        try await expectSealed(relaunched, jobID: plan.id)
         #expect(try Data(contentsOf: item.destination) == data)
     }
 
-    @Test func restartRetriesStagedCopyAfterRestoringItsModificationTime() async throws {
+    @Test func freshCopyAfterFailurePreservesModificationTime() async throws {
         let fixture = try OperationFixture()
         defer { fixture.cleanUp() }
         let contents = Data("staged data".utf8)
@@ -889,8 +877,10 @@ struct FileOperationsTests {
         #expect(!FileManager.default.fileExists(atPath: item.destination.path))
 
         let relaunched = try FileOperations(journalURL: fixture.journal)
-        let recovered = try await relaunched.run(jobID: plan.id)
-        #expect(recovered.isComplete)
+        try await expectSealed(relaunched, jobID: plan.id)
+        let next = try await relaunched.planCopy(groups: [[raw]], primary: fixture.output)
+        #expect(next.id != plan.id)
+        #expect(try await relaunched.run(jobID: next.id).isComplete)
         #expect(try Data(contentsOf: item.destination) == contents)
         #expect(try item.destination.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate == modified)
     }
@@ -908,18 +898,13 @@ struct FileOperationsTests {
         let item = try #require(initial.items.first)
         #expect(item.verifiedSHA256 != nil)
         let stage = fixture.output.appendingPathComponent(".frame-review-\(item.id.uuidString).partial")
-        try FileManager.default.removeItem(at: stage)
-
-        let partialWrite = try FileOperations(journalURL: fixture.journal) { _, checkpoint in
-            if case .afterStageSync = checkpoint {
-                try Data("partial write".utf8).write(to: stage)
-                throw InjectedInterruption.stop
-            }
-        }
-        #expect(try await partialWrite.run(jobID: plan.id).failedCount == 1)
+        #expect(!FileManager.default.fileExists(atPath: stage.path))
+        let replacement = Data("outside file".utf8)
+        try replacement.write(to: stage)
         let relaunched = try FileOperations(journalURL: fixture.journal)
-        #expect(try await relaunched.run(jobID: plan.id).isComplete)
-        #expect(try Data(contentsOf: item.destination) == contents)
+        try await expectSealed(relaunched, jobID: plan.id)
+        #expect(try Data(contentsOf: stage) == replacement)
+        #expect(!FileManager.default.fileExists(atPath: item.destination.path))
     }
 
     @Test func unownedStagingPathIsLeftUntouched() async throws {
@@ -1090,8 +1075,9 @@ struct FileOperationsTests {
         let parked = fixture.root.appendingPathComponent("Original-companion.xmp")
         try FileManager.default.moveItem(at: companion, to: parked)
         let relaunched = try FileOperations(journalURL: fixture.journal)
-        #expect(try await relaunched.run(jobID: plan.id).isComplete)
-        #expect(try Data(contentsOf: destination) == original)
+        try await expectSealed(relaunched, jobID: plan.id)
+        #expect(!FileManager.default.fileExists(atPath: destination.path))
+        #expect(try Data(contentsOf: source) == original)
         #expect(try Data(contentsOf: parked) == foreignMetadata)
     }
 
@@ -1146,10 +1132,10 @@ struct FileOperationsTests {
         #expect(try Data(contentsOf: newcomer) == newcomerData)
 
         let relaunched = try FileOperations(journalURL: fixture.journal)
-        #expect(try await relaunched.run(jobID: plan.id).failedCount == 1)
+        try await expectSealed(relaunched, jobID: plan.id)
         let displaced = fixture.root.appendingPathComponent("Moved.xmp")
         try FileManager.default.moveItem(at: newcomer, to: displaced)
-        #expect(try await relaunched.run(jobID: plan.id).isComplete)
+        try await expectSealed(relaunched, jobID: plan.id)
         #expect(try Data(contentsOf: destination) == original)
         #expect(try Data(contentsOf: displaced) == newcomerData)
     }
@@ -1222,14 +1208,12 @@ struct FileOperationsTests {
         #expect(!FileManager.default.fileExists(atPath: sidecarDestination.path))
 
         let relaunched = try FileOperations(journalURL: fixture.journal)
-        #expect(try await relaunched.run(jobID: plan.id).completedCount == 0)
+        try await expectSealed(relaunched, jobID: plan.id)
         let displaced = fixture.root.appendingPathComponent("Preserved.xmp")
         try FileManager.default.moveItem(at: newcomer, to: displaced)
-        let resumed = try await relaunched.run(jobID: plan.id)
-        #expect(resumed.isComplete)
-        #expect(resumed.renameReservations.isEmpty)
-        #expect(try Data(contentsOf: rawDestination) == rawData)
-        #expect(try Data(contentsOf: jpegDestination) == jpegData)
+        try await expectSealed(relaunched, jobID: plan.id)
+        #expect(!FileManager.default.fileExists(atPath: jpegDestination.path))
+        #expect(try Data(contentsOf: jpeg) == jpegData)
         #expect(try Data(contentsOf: displaced) == newcomerData)
         #expect(!FileManager.default.fileExists(atPath: sidecarDestination.path))
     }
@@ -1253,12 +1237,13 @@ struct FileOperationsTests {
         #expect(try Data(contentsOf: raw) == replacement)
 
         let relaunched = try FileOperations(journalURL: fixture.journal)
-        let held = try await relaunched.run(jobID: plan.id)
+        try await expectSealed(relaunched, jobID: plan.id)
+        let held = try #require(try await relaunched.job(id: plan.id))
         #expect(held.items.first?.error == expected)
         #expect(held.completedCount == 0)
         let parked = fixture.root.appendingPathComponent("Preserved.ARW")
         try FileManager.default.moveItem(at: raw, to: parked)
-        #expect(try await relaunched.run(jobID: plan.id).isComplete)
+        try await expectSealed(relaunched, jobID: plan.id)
         #expect(try Data(contentsOf: destination) == original)
         #expect(try Data(contentsOf: parked) == replacement)
     }
@@ -1294,7 +1279,8 @@ struct FileOperationsTests {
         try newcomerData.write(to: newcomer)
 
         let relaunched = try FileOperations(journalURL: fixture.journal)
-        let held = try await relaunched.run(jobID: plan.id)
+        try await expectSealed(relaunched, jobID: plan.id)
+        let held = try #require(try await relaunched.job(id: plan.id))
         #expect(held.completedCount == 1)
         #expect(try Data(contentsOf: replacesPublishedRAW ? parkedRAW : rawDestination) == original)
         #expect(try Data(contentsOf: newcomer) == newcomerData)
@@ -1304,10 +1290,9 @@ struct FileOperationsTests {
         let displaced = fixture.root.appendingPathComponent(newcomer.lastPathComponent)
         try FileManager.default.moveItem(at: newcomer, to: displaced)
         if replacesPublishedRAW { try FileManager.default.moveItem(at: parkedRAW, to: rawDestination) }
-        let recovered = try await relaunched.run(jobID: plan.id)
-        #expect(recovered.isComplete)
+        try await expectSealed(relaunched, jobID: plan.id)
         #expect(try Data(contentsOf: rawDestination) == original)
-        #expect(try Data(contentsOf: sidecarDestination) == originalMetadata)
+        #expect(!FileManager.default.fileExists(atPath: sidecarDestination.path))
         #expect(try Data(contentsOf: displaced) == newcomerData)
     }
 
@@ -1334,7 +1319,8 @@ struct FileOperationsTests {
         #expect(try Data(contentsOf: item.destination) == newcomer)
 
         let relaunched = try FileOperations(journalURL: fixture.journal)
-        let recovered = try await relaunched.run(jobID: plan.id)
+        try await expectSealed(relaunched, jobID: plan.id)
+        let recovered = try #require(try await relaunched.job(id: plan.id))
         #expect(recovered.failedCount == 1)
         #expect(try Data(contentsOf: item.destination) == newcomer)
         if createsSymbolicLink {
@@ -1392,16 +1378,17 @@ struct FileOperationsTests {
         #expect(try manager.attributesOfItem(atPath: published.path)[.systemFileNumber] as? NSNumber == inode)
 
         let relaunched = try FileOperations(journalURL: fixture.journal)
-        let held = try await relaunched.run(jobID: plan.id)
+        try await expectSealed(relaunched, jobID: plan.id)
+        let held = try #require(try await relaunched.job(id: plan.id))
         #expect(held.items.map(\.status) == [.complete, .failed])
         #expect(!manager.fileExists(atPath: pending.path))
         #expect(try Data(contentsOf: published) == replacement)
 
         try original.write(to: published)
         try manager.setAttributes([.modificationDate: originalDate], ofItemAtPath: published.path)
-        #expect(try await relaunched.run(jobID: plan.id).isComplete)
+        try await expectSealed(relaunched, jobID: plan.id)
         #expect(try Data(contentsOf: published) == original)
-        #expect(try Data(contentsOf: pending) == originalMetadata)
+        #expect(!manager.fileExists(atPath: pending.path))
     }
 
     @Test func changedSourceCannotPublishCopy() async throws {
@@ -1419,7 +1406,7 @@ struct FileOperationsTests {
         #expect(try Data(contentsOf: source) == Data("replacement".utf8))
     }
 
-    @Test func restartCompletesInterruptedCompanionRename() async throws {
+    @Test func restartPreservesInterruptedCompanionRename() async throws {
         let fixture = try OperationFixture()
         defer { fixture.cleanUp() }
         let raw = try fixture.makeFile("DSC0001.ARW", bytes: Data("image".utf8))
@@ -1439,13 +1426,13 @@ struct FileOperationsTests {
 
         let relaunched = try FileOperations(journalURL: fixture.journal)
         #expect(try await relaunched.jobs().first?.renameReservations == reserved)
-        let recovered = try await relaunched.run(jobID: plan.id)
+        try await expectSealed(relaunched, jobID: plan.id)
+        let recovered = try #require(try await relaunched.job(id: plan.id))
         #expect(recovered.items.map(\.destination.lastPathComponent) == ["New_0001.ARW", "New_0001.xmp"])
-        #expect(recovered.isComplete)
-        #expect(recovered.renameReservations.isEmpty)
+        #expect(!recovered.isComplete)
         #expect(try Data(contentsOf: recovered.items[0].destination) == Data("image".utf8))
-        #expect(try Data(contentsOf: recovered.items[1].destination) == Data("sidecar".utf8))
-        #expect(!FileManager.default.fileExists(atPath: sidecar.path))
+        #expect(!FileManager.default.fileExists(atPath: recovered.items[1].destination.path))
+        #expect(try Data(contentsOf: sidecar) == Data("sidecar".utf8))
     }
 
     @Test func adjustedCaptureOneFolderAndSameVolumeBackupAreRejected() async throws {
@@ -1552,7 +1539,8 @@ struct FileOperationsTests {
         #expect(try await relaunched.run(jobID: copy.id).isComplete)
 
         await relaunched.setCaptureOneProtectedSources([])
-        #expect(try await relaunched.run(jobID: accepted.id).isComplete)
+        try await expectSealed(relaunched, jobID: accepted.id)
+        #expect(FileManager.default.fileExists(atPath: source.path))
     }
 
     private func expectCompanionConflict(

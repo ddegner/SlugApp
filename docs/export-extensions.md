@@ -1,8 +1,17 @@
 # Export extensions
 
-Select photos in Contact Sheet or Preview. **File → Export Photos** opens Export with the first destination selected. **File → Export to Second Destination** selects the second. In built-in shortcut sets these commands are **⌘E** and **⇧⌘E**. Use ↑ and ↓ to change the destination, Return to use it, or Escape to cancel. Export uses the photos selected when you opened the window.
+Select photos and open **File → Export Photos**. In every built-in shortcut set, the following keys open Export with one row selected. Press ↑ or ↓ to change the selection, Return to use it or Escape to cancel. Export keeps the photos selected when you opened the window.
 
-To set the order, select a destination and choose **… → Move Destination Up** or **Move Destination Down**. For instance, move your editing app to the top and your outlet to the second row. If there is only one preset, the second command opens Export with no destination selected.
+| Shortcut | Row | New list | What happens on Return |
+|---|---|---|---|
+| E | 1 | Capture One | Choose a catalog for your originals. |
+| ⇧E | 2 | Adobe Photoshop | Open primary originals in place. |
+| ⌘E | 3 | SFTP | Set up the destination on first use. After setup, start an export. |
+| ⇧⌘E | 4 | WordPress | Open existing JPEGs in WP Media Uploader. Complete the upload in the app. |
+
+Saved lists keep their order. Choose **… → Move Destination Up** or **Move Destination Down** to reassign the shortcuts. A shortcut for a missing row leaves the selection empty. If Photoshop or WP Media Uploader is missing, its row offers **Choose Application…**.
+
+The list uses installed application icons. For a website, Slug: requests `/favicon.ico` from its HTTPS origin without cookies or credentials. The request omits the saved path, query and fragment. A globe appears when the site has no usable icon.
 
 **+** adds a destination. Choose **Open in Application…**, **Capture One Catalog…**, **Open Website** or an installed plugin. Each named destination saves its own settings. The pencil edits one preset. **−** removes only that preset.
 
@@ -13,11 +22,11 @@ To reuse a destination, select its row and choose **+ → Duplicate Destination�
 | Plugin | Example preset | What happens on Return |
 |---|---|---|
 | Open in Application | Photoshop · Retouch | Opens RAW originals in Photoshop with **RAW Only**. |
-| Open in Application | Website | Hands existing full-resolution JPEGs to WP Media Uploader. Complete the upload there. |
+| Open in Application | WordPress | Hands existing full-resolution JPEGs to WP Media Uploader. Complete the upload there. |
 | Capture One Catalog | Client A · Selects | Uses the matching catalog or creates it in the review folder when **Add or Create** is selected. |
 | Open Website | Visura, PhotoShelter | Opens the preset’s upload page in your default browser. |
 
-**Open in Application** lets you choose any installed app that accepts the selected format. The first row offers **Choose Application…** if Photoshop is unavailable. Choose a compatible installed app from the menu, or use **Other Application…** to locate one. To add an app, choose **+ → Open in Application…**, select the app, name the destination and choose the images to open. Each preset waits for pending metadata saves.
+**Open in Application** lets you choose any installed app that accepts the selected format. Choose a compatible installed app from the menu, or use **Other Application…** to locate one. To add an app, choose **+ → Open in Application…**, select the app, name the destination and choose the images to open. Each preset waits for pending metadata saves.
 
 - **Open in Place** is the default for existing and new presets. It sends the original paths and leaves the files where they are. WP Media Uploader defaults to **JPEG Only**. Use JPEG embedding if the receiving app needs a caption inside the file.
 - **Move and Open** requires a writable APFS folder. Choose **Move to** and optionally set **Subfolder** to a pattern such as `{folder} Selects` or `{client}/{jobid}`. Slug: keeps filenames, paired originals, XMP, adjustments and audio together. For instance, **JPEG Only** moves a RAW and JPEG pair with its companions, opens only the JPEG and leaves RAW-only captures in place.
@@ -26,7 +35,7 @@ The move checks all groups for conflicts before copying. It verifies the copies 
 
 **Capture One Catalog** keeps originals in place. Set **Catalog action** to **Add or Create** for automatic imports. Return looks for the exact name, adds only missing originals and checks the catalog against their paths. If the name is occupied, ambiguous or awaiting verification, check **Window → Log** and the folder. Close any same-named catalog in another folder. Choose **Ask Every Time** to see the catalog chooser.
 
-When Capture One is the preferred editor and you have no saved destinations, the picker starts with two Capture One presets using your preferred file selection. For a folder called `Harbor`, **Capture One** uses `Harbor.cocatalog` and **Capture One Selects** uses `Harbor Selects.cocatalog`. Existing presets stay as saved. You can also install the [editable Capture One package](../Sources/FrameReviewCore/Resources/ExportPlugins/CaptureOne/extension.json) and choose **+ → Capture One** to add either preset.
+To add more catalog presets, install the [Capture One package](../Sources/FrameReviewCore/Resources/ExportPlugins/CaptureOne/extension.json) and choose **+ → Capture One**. For a folder called `Harbor`, the package’s **Capture One** preset uses `Harbor.cocatalog` and **Capture One Selects** uses `Harbor Selects.cocatalog`.
 
 Both plugins save **Primary Original** (RAW in a pair), **RAW Only**, **JPEG Only** or **All Image Originals** per destination. The last choice passes both images in a pair. RAW Only and JPEG Only skip captures that lack a match. These plugins do not render JPEGs from RAW files.
 
@@ -40,7 +49,9 @@ Use the pencil to edit a preset’s **Upload URL**, or choose **+ → Open Websi
 
 Install **SFTP** from the export kit and choose **+ → SFTP**. Save a server, username, remote folder and SSH host key fingerprint. Use a password or a private key and optionally remember the credential in Keychain. **Window → Log** shows confirmed deliveries and details for stopped or failed transfers. [SFTP setup](../Examples/ExportExtensions/SFTP/README.md)
 
-## WP Media Uploader and Transmit
+## SFTP and WordPress
+
+The SFTP starter uses the [SFTP plugin](../Examples/ExportExtensions/SFTP/extension.json) if installed, or [Transmit SFTP](../Examples/ExportExtensions/Transmit/extension.json) otherwise. With neither installed, choose **Setup Guide…**, follow the [installation instructions](../Examples/ExportExtensions/README.md) and choose **… → Reload Plugins**. Save a destination before sending files. A saved SFTP destination always uses the plugin you configured.
 
 The kit includes [WP Media Uploader](../Examples/ExportExtensions/WPMediaUploader/extension.json) and [Transmit SFTP](../Examples/ExportExtensions/Transmit/extension.json). The former uses an application bookmark and sends existing full-resolution JPEGs to the uploader. Complete the web upload in that app.
 
@@ -48,7 +59,7 @@ The Transmit plugin takes the exact name of a saved SFTP server and an optional 
 
 ## Nextcloud deliveries
 
-Install the [Nextcloud package](../Examples/ExportExtensions/README.md#nextcloud) and save **Outgoing + Link** with **Folder in Outgoing** set to `{folder}`. Choose **Anyone with link, no expiry** under **Sharing**. Press **⌘E**, choose the preset and press Return. On first use grant access in your browser. The plugin checks your account, creates a fresh folder, uploads the staged files and verifies the recipient's view of the folder. This link lets anyone who has it view and download the photos until you revoke it in Nextcloud. Choose a 30-day link in Edit Destination if needed.
+Install the [Nextcloud package](../Examples/ExportExtensions/README.md#nextcloud) and save **Outgoing + Link** with **Folder in Outgoing** set to `{folder}`. Choose **Anyone with link, no expiry** under **Sharing**. Press **E**, choose the preset and press Return. On first use grant access in your browser. The plugin checks your account, creates a fresh folder, uploads the staged files and verifies the recipient's view of the folder. This link lets anyone who has it view and download the photos until you revoke it in Nextcloud. Choose a 30-day link in Edit Destination if needed.
 
 New Nextcloud presets default to **No public link**. Disabling the subfolder resets sharing to private. You can still choose to share individual files in that mode. Existing names block the upload. The Outgoing folder itself stays private.
 

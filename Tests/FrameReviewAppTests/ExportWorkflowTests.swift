@@ -87,7 +87,7 @@ struct ExportWorkflowTests {
         let folder = FolderLease(fixture.root)
         move.applicationMove = try .init(folder: .init(path: PhotoLibrary.canonicalPath(for: folder.url), bookmark: folder.bookmarkData()),
                                          subfolderPattern: "{folder} Selects")
-        for item in original.items.filter({ $0.nativePlugin != .openWebsite }) + [move] {
+        for item in original.items.filter({ $0.nativePlugin != .openWebsite && $0.nativePlugin != nil }) + [move] {
             let plugin = try #require(item.nativePlugin)
             var copy = original.duplicate(item)
             copy.name = item.name + " · Client 2"
@@ -132,15 +132,76 @@ struct ExportWorkflowTests {
         await workspace.writeTask?.value
     }
 
-    @Test func firstExportOffersAnAppChooserWithoutPhotoshop() throws {
-        let saved = SavedWorkspace()
-        let destinations = ExportDestinations.initial(for: saved, photoshopInstalled: false)
+    @Test func defaultRowsKeepTheirPositionsAndFileChoices() throws {
+        let destinations = ExportDestinations.initial(for: SavedWorkspace())
         let first = try #require(destinations.selected)
         #expect(first.id == destinations.id(at: .primary))
-        #expect(first.needsApplication)
-        #expect(first.files == .primaryOriginal)
-        #expect(!first.movesOriginals)
-        #expect(ExportDestinations.initial(for: saved, photoshopInstalled: true).selected?.target == .editor(.photoshop))
+        #expect(destinations.items.prefix(4).map(\.target) == [
+            .editor(.captureOne), .editor(.photoshop), .sftp, .editor(.wordPress)
+        ])
+        #expect(destinations.items.prefix(4).map(\.files) == [.primaryOriginal, .primaryOriginal, nil, .jpegOnly])
+        #expect(!destinations.items.contains { $0.movesOriginals })
+        #expect(ExportDestination(name: "Choose Application…", target: .editor(.other)).needsApplication)
+        let roundTrip = try JSONDecoder().decode(ExportDestinations.self, from: JSONEncoder().encode(destinations))
+        #expect(roundTrip == destinations)
+    }
+
+    @Test func iconsFollowTheActualTargetWithoutSharingWebsiteDetails() throws {
+        var item = ExportDestination(name: "Client", target: .website("https://example.test:8443/private?ticket=123#secret"))
+        let expected = try #require(URL(string: "https://example.test:8443/favicon.ico"))
+        #expect(item.iconSource == .website(expected))
+        item.target = .website("https://user:password@example.test/private")
+        #expect(item.iconSource == nil)
+        item.target = .website("http://example.test/path")
+        #expect(item.iconSource == nil)
+        item.target = .application(path: "/Applications/Client.app", bookmark: Data())
+        #expect(item.iconSource == .application("/Applications/Client.app"))
+        item.target = .sftp
+        #expect(item.iconSource == nil)
+        item.target = .editor(.captureOne)
+        #expect(item.iconSource == .bundle("com.captureone.captureone16"))
+        item.target = .editor(.photoshop)
+        #expect(item.iconSource == .bundle("com.adobe.Photoshop"))
+        item.target = .editor(.wordPress)
+        #expect(item.iconSource == .bundle("com.degner.WordpressMediaUploader"))
+        #expect(ExportFavicon.thumbnail(Data("<html>Not an icon</html>".utf8)) == nil)
+        #expect(ExportFavicon.thumbnail(Data(repeating: 1, count: 512 * 1024 + 1)) == nil)
+        let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 128, pixelsHigh: 128,
+                                                  bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                                                  isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        let png = try #require(bitmap.representation(using: .png, properties: [:]))
+        let icon = try #require(ExportFavicon.thumbnail(png))
+        #expect(icon.width == 40 && icon.height == 40)
+    }
+
+    @Test func sftpRowRequiresSetupAndPinsTheChosenPlugin() throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let draft = ExportDraft(source: FolderLease(fixture.root), captures: [])
+        draft.destinations = .initial(for: .init())
+        draft.chooseDestination(draft.destinations.id(at: .third))
+        let starter = try #require(draft.destinations.selected)
+        #expect(!draft.canEditSelectedDestination && draft.itemForSetup(starter) == nil && !draft.canStart)
+        let transmit = try makeSetupPlugin(in: fixture, folderDestination: false, identifier: "org.framereview.transmit-sftp")
+        draft.plugins = [transmit]
+        #expect(draft.itemForSetup(starter)?.plugin?.descriptor.identifier == transmit.id)
+        let direct = try makeSetupPlugin(in: fixture, folderDestination: false, identifier: "org.framereview.sftp")
+        draft.plugins.append(direct)
+        // A previously selected plugin may override the Settings value for its own exports.
+        draft.embedSavedXMP = true
+        draft.chooseDestination(starter.id)
+        var setup = try #require(draft.itemForSetup(starter))
+        #expect(setup.id == starter.id && setup.plugin?.descriptor.identifier == direct.id)
+        #expect(setup.plugin?.embedSavedXMP == false)
+        #expect(draft.destinations.selected == starter && !draft.canStart && draft.error == nil)
+        var settings = try #require(setup.plugin)
+        settings.destination = "Client"
+        setup.target = .plugin(settings)
+        try draft.destinations.put(setup)
+        draft.plugins = [transmit]
+        draft.chooseDestination(starter.id)
+        #expect(draft.destinations.selected == setup && !draft.canEditSelectedDestination)
+        #expect(draft.error != nil && !draft.canStart)
     }
 
     @Test func savedDestinationsRestoreIndependentPresetsAndNeverFallBackToAnotherPlugin() async throws {
@@ -155,12 +216,12 @@ struct ExportWorkflowTests {
         workspace.select(tab.captures[0].id, surfaceMode: .grid)
         workspace.beginExport()
         let draft = try #require(workspace.exports.draft)
-        #expect(draft.destinations.items.prefix(2).map(\.nativePlugin) == [.openInApplication, .captureOneCatalog])
-        #expect(draft.destinations.items.dropFirst().map(\.name) == ["Capture One", "Visura", "PhotoShelter"])
-        #expect(draft.destinations.selected?.nativePlugin == .openInApplication)
+        #expect(draft.destinations.items.prefix(2).map(\.nativePlugin) == [.captureOneCatalog, .openInApplication])
+        #expect(draft.destinations.items.map(\.name) == ["Capture One", "Adobe Photoshop", "SFTP", "WordPress", "Visura", "PhotoShelter"])
+        #expect(draft.destinations.selected?.nativePlugin == .captureOneCatalog)
         #expect(draft.destinations.moving(by: -1) == draft.destinations.selection)
         draft.chooseDestination(draft.destinations.moving(by: 1))
-        #expect(draft.destinations.selected?.target == .editor(.captureOne))
+        #expect(draft.destinations.selected?.target == .editor(.photoshop))
         draft.plugins = [plugin]
         draft.select(plugin.id)
         draft.destinationText = "Client 1/Finals"
@@ -229,7 +290,8 @@ struct ExportWorkflowTests {
             filenamePattern: "Final_{sequence}"
         )))
         let third = NativeExportPlugin.captureOneCatalog.preset(preferences: nil)
-        workspace.saved.exportDestinations = .init(items: [editor, outlet, third], selection: third.id)
+        let fourth = ExportDestination(name: "Website", target: .website("https://example.com"))
+        workspace.saved.exportDestinations = .init(items: [editor, outlet, third, fourth], selection: fourth.id)
 
         func show(_ command: ShortcutCommand) throws -> ExportDraft {
             let action = workspace.reviewCommandAction(command, surfaceMode: .grid)
@@ -243,6 +305,8 @@ struct ExportWorkflowTests {
         #expect(draft.captures.map(\.id) == [tab.captures[0].id])
         workspace.select(tab.captures[1].id, surfaceMode: .grid)
         draft.plugins = [plugin]
+        #expect(try show(.exportThirdDestination).destinations.selected == third)
+        #expect(try show(.exportFourthDestination).destinations.selected == fourth)
         #expect(try show(.exportSecondaryDestination) === draft)
         #expect(draft.destinations.selected == outlet)
         #expect(draft.destination == "Finals")
@@ -258,7 +322,7 @@ struct ExportWorkflowTests {
 
         draft.destinations.reorderSelection(by: -1)
         workspace.saveDestinations(draft)
-        #expect(workspace.saved.exportDestinations?.items == [outlet, editor, third])
+        #expect(workspace.saved.exportDestinations?.items == [outlet, editor, third, fourth])
         workspace.exports.draft = nil
         #expect(try show(.exportPhotos).destinations.selected == outlet)
         workspace.exports.draft = nil
@@ -266,9 +330,11 @@ struct ExportWorkflowTests {
 
         workspace.exports.draft = nil
         workspace.saved.exportDestinations = .init(items: [editor], selection: editor.id)
-        let missing = try show(.exportSecondaryDestination)
-        #expect(missing.destinations.selection == nil && !missing.canStart)
-        #expect(try show(.exportPhotos).destinations.selected == editor)
+        for command in [ShortcutCommand.exportSecondaryDestination, .exportThirdDestination, .exportFourthDestination] {
+            let missing = try show(command)
+            #expect(missing.destinations.selection == nil && !missing.canStart)
+            #expect(try show(.exportPhotos).destinations.selected == editor)
+        }
         await workspace.writeTask?.value
     }
 
@@ -295,12 +361,12 @@ struct ExportWorkflowTests {
         await workspace.writeTask?.value
     }
 
-    @Test func editorDestinationsKeepFrozenSelectionAndCurrentEditorPreferences() async throws {
+    @Test func editorDestinationsKeepTheOriginalPhotosAndSavedPreset() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let (workspace, tab, _) = try await openBatch(in: fixture)
         defer { workspace.close(tab) }
-        let preferred = workspace.externalEditorTarget
+        let preferred = workspace.saved.exportDestinations
         workspace.select(tab.captures[0].id, surfaceMode: .grid)
         workspace.beginExport()
         let draft = try #require(workspace.exports.draft)
@@ -309,7 +375,7 @@ struct ExportWorkflowTests {
         try await workspace.sendToApplication(draft) { _, _, _ in Issue.record("Capture One requires catalog setup") }
         let request = try #require(workspace.captureOneCatalogRequest)
         #expect(request.reviewedCaptures.map(\.id) == [tab.captures[0].id])
-        #expect(workspace.externalEditorTarget == preferred)
+        #expect(workspace.saved.exportDestinations == preferred)
         workspace.catalogDelivery.request = nil
         await workspace.writeTask?.value
     }
@@ -1231,12 +1297,12 @@ struct ExportWorkflowTests {
 
     private func makeSetupPlugin(
         in fixture: Fixture, folderDestination: Bool, acceptedFileKinds: [ExportFileKind] = [.raster],
-        options: [ExportOptionDefinition] = [], supportsRetry: Bool? = nil
+        options: [ExportOptionDefinition] = [], supportsRetry: Bool? = nil, identifier: String = "example.review-fixture"
     ) throws -> InstalledExportPlugin {
         let directory = fixture.root.appending(path: "Extensions", directoryHint: .isDirectory)
         let package = directory.appending(path: "Fixture", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: package, withIntermediateDirectories: true)
-        let descriptor = ExportPluginDescriptor(identifier: "example.review-fixture", displayName: "Review Fixture",
+        let descriptor = ExportPluginDescriptor(identifier: identifier, displayName: "Review Fixture",
                                                 destinationLabel: "Destination",
                                                 destinationKind: folderDestination ? .folder : nil,
                                                 acceptedFileKinds: acceptedFileKinds, options: options, supportsRetry: supportsRetry)

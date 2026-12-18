@@ -5,6 +5,18 @@ import Testing
 
 @MainActor
 struct ShortcutLibraryTests {
+    @Test func downloadablePhotoReviewSetUsesTheFourDestinationKeys() throws {
+        let url = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appending(path: "output/shortcuts/Slug-Photo-Review.shortcuts.json")
+        try withLibrary { library, _ in
+            let preset = try library.importPreset(Data(contentsOf: url))
+            let standard = ShortcutPreset.builtIns[0].bindings
+            for command in ExportDestinationSlot.allCases.map(\.command) + [.copyPhotos] {
+                #expect(preset.bindings[command] == standard[command])
+            }
+        }
+    }
+
     @Test func builtInsKeepTheAgreedBindingsAndRoundTripWithoutConflicts() throws {
         try withLibrary { library, url in
             let presets = library.presets
@@ -16,19 +28,22 @@ struct ShortcutLibraryTests {
             #expect(standard[.ingest] == chord("g", .command))
             #expect(standard[.copyPhotos] == chord("y", .command))
             for preset in presets {
-                let primary = chord("e", .command)
-                let secondary = chord("e", [.command, .shift])
+                let slots: [(ShortcutCommand, ShortcutChord)] = [
+                    (.exportPhotos, chord("e")), (.exportSecondaryDestination, chord("e", .shift)),
+                    (.exportThirdDestination, chord("e", .command)), (.exportFourthDestination, chord("e", [.command, .shift])),
+                ]
                 try library.selectPreset(preset.id)
-                #expect(preset.bindings[.exportPhotos] == primary)
-                #expect(preset.bindings[.exportSecondaryDestination] == secondary)
-                for scope in [ShortcutScope.contactSheet, .preview] {
-                    #expect(library.command(for: primary, scope: scope) == .exportPhotos)
-                    #expect(library.command(for: secondary, scope: scope) == .exportSecondaryDestination)
+                #expect(ExportDestinationSlot.allCases.map(\.command) == slots.map { $0.0 })
+                for (command, shortcut) in slots {
+                    #expect(preset.bindings[command] == shortcut)
+                    #expect(library.command(for: shortcut, scope: .contactSheet) == command)
+                    #expect(library.command(for: shortcut, scope: .preview) == command)
+                    #expect(library.metadataEditorCommand(for: shortcut) == nil)
                 }
             }
             try library.selectPreset(ShortcutPreset.defaultID)
             #expect(standard[.zoomToEye] == chord("e", [.command, .option]))
-            #expect(standard[.openInEditor] == chord("e"))
+            #expect(ShortcutCommand(rawValue: "openInEditor") == nil)
             #expect(standard[.showPreview] == chord("r"))
             #expect(standard[.showContactSheet] == chord("g"))
             #expect(library.command(for: chord("r", .command), scope: .contactSheet) == nil)
@@ -72,7 +87,7 @@ struct ShortcutLibraryTests {
 
             let lightroom = presets[2].bindings
             #expect(lightroom[.showContactSheet] == chord("g"))
-            #expect(lightroom[.showPreview] == chord("e"))
+            #expect(lightroom[.showPreview] == chord("r"))
             #expect(lightroom[.colorRed] == chord("6"))
             #expect(lightroom[.ingest] == chord("i", [.command, .shift]))
             #expect(lightroom[.toggleFolders] == chord("m", [.command, .shift]))
@@ -110,19 +125,20 @@ struct ShortcutLibraryTests {
         }
     }
 
-    @Test func editorShortcutRespectsTextEntryAndSavedCustomBindings() throws {
+    @Test func exportShortcutsRespectTextEntryAndSavedCustomBindings() throws {
         try withLibrary { library, url in
             let edit = chord("e")
-            #expect(library.command(for: edit, scope: .contactSheet) == .openInEditor)
-            #expect(library.command(for: edit, scope: .preview) == .openInEditor)
+            #expect(library.command(for: edit, scope: .contactSheet) == .exportPhotos)
+            #expect(library.command(for: edit, scope: .preview) == .exportPhotos)
             #expect(library.metadataEditorCommand(for: edit) == nil)
             let original = library.activePreset
-            try library.changeActiveBinding(edit, for: .showPreview, in: original.id, replacing: [.openInEditor])
+            try library.changeActiveBinding(edit, for: .showPreview, in: original.id, replacing: [.exportPhotos])
             let saved = ShortcutLibrary(fileURL: url)
             #expect(saved.command(for: edit, scope: .preview) == .showPreview)
-            #expect(saved.binding(for: .openInEditor) == nil)
-            #expect(saved.binding(for: .exportPhotos) == chord("e", .command))
-            #expect(saved.binding(for: .exportSecondaryDestination) == chord("e", [.command, .shift]))
+            #expect(saved.binding(for: .exportPhotos) == nil)
+            #expect(saved.binding(for: .exportSecondaryDestination) == chord("e", .shift))
+            #expect(saved.binding(for: .exportThirdDestination) == chord("e", .command))
+            #expect(saved.binding(for: .exportFourthDestination) == chord("e", [.command, .shift]))
         }
     }
 
@@ -235,13 +251,13 @@ struct ShortcutLibraryTests {
             let entries = try #require(document["commands"] as? [[String: Any]])
             let secondary = ShortcutCommand.exportSecondaryDestination
             let oldEntries = entries.filter { $0["command"] as? String != secondary.rawValue }
-            let shortcut = chord("e", [.command, .shift])
+            let shortcut = chord("e", .shift)
 
             document["commands"] = oldEntries
             let inherited = try library.importPreset(JSONSerialization.data(withJSONObject: document))
             #expect(inherited.bindings[secondary] == shortcut)
 
-            document["commands"] = replacing(.zoomToEye, in: oldEntries, key: "e", modifiers: ["command", "shift"])
+            document["commands"] = replacing(.zoomToEye, in: oldEntries, key: "e", modifiers: ["shift"])
             let occupied = try library.importPreset(JSONSerialization.data(withJSONObject: document))
             try library.selectPreset(occupied.id)
             let reopened = ShortcutLibrary(fileURL: url)
@@ -252,6 +268,30 @@ struct ShortcutLibraryTests {
             try library.setBinding(nil, for: secondary, in: inherited.id)
             try library.selectPreset(inherited.id)
             #expect(ShortcutLibrary(fileURL: url).binding(for: secondary) == nil)
+        }
+    }
+
+    @Test func retiredEditorCommandsDoNotInvalidateSavedShortcutsOrOverrideCustomExports() throws {
+        try withLibrary { library, url in
+            let data = try library.exportPreset(ShortcutPreset.defaultID)
+            var document = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let entries = try #require(document["commands"] as? [[String: Any]])
+            var old = entries.filter { !["exportThirdDestination", "exportFourthDestination"].contains($0["command"] as? String ?? "") }
+            old = replacing(.exportPhotos, in: old, key: "e", modifiers: ["command"])
+            old = replacing(.exportSecondaryDestination, in: old, key: "e", modifiers: ["command", "shift"])
+            old.append(["command": "openInEditor", "binding": ["key": "e", "modifiers": [String]()]])
+            old.append(["command": "openCaptureOne", "binding": NSNull()])
+            document["commands"] = old
+            let imported = try library.importPreset(JSONSerialization.data(withJSONObject: document))
+            try library.selectPreset(imported.id)
+            let saved = ShortcutLibrary(fileURL: url)
+            #expect(saved.loadError == nil)
+            #expect(saved.binding(for: .exportPhotos) == chord("e", .command))
+            #expect(saved.binding(for: .exportSecondaryDestination) == chord("e", [.command, .shift]))
+            #expect(saved.binding(for: .exportThirdDestination) == nil)
+            #expect(saved.binding(for: .exportFourthDestination) == nil)
+            let current = String(decoding: try saved.exportPreset(imported.id), as: UTF8.self)
+            #expect(!current.contains("openInEditor") && !current.contains("openCaptureOne"))
         }
     }
 
@@ -330,7 +370,7 @@ struct ShortcutLibraryTests {
             var set = try #require(sets.first?["set"] as? [String: Any])
             let commands = try #require(set["commands"] as? [[String: Any]])
             let additions: Set<ShortcutCommand> = [
-                .systemPreview, .openCaptureOne, .importPairedJPEG, .lightTableRows, .lightTableColumns, .resetLightTable,
+                .systemPreview, .importPairedJPEG, .lightTableRows, .lightTableColumns, .resetLightTable,
                 .setCreatorDetails, .printKeyboardShortcuts, .customizeExportPlugins
             ]
             let names = Set(additions.map(\.rawValue))

@@ -442,6 +442,7 @@ struct ReviewSessionTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let photos = try makePhotos(["A.jpg", "B.jpg"], in: root)
         let workspace = testWorkspace(supportDirectory: root.appending(path: "Support", directoryHint: .isDirectory))
+        workspace.preferences.metadataWriteMode = .sidecar
         workspace.refreshHistory()
         await workspace.historyTask?.value
         let tab = try open(photos, in: workspace)

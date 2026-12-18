@@ -136,6 +136,22 @@ struct IngestOptionsView: View {
         if reduceMotion { scroll() }
         else { withAnimation(.easeInOut(duration: 0.18), scroll) }
         if let target { focus = target }
+        if feedback.field == .metadata {
+            let layout = workspace.metadataLayout(for: .ingest)
+            let form = workspace.ingestMetadataRules(for: draft).form
+            let index = layout.shown.firstIndex { field in
+                guard form.isApplied(field) else { return false }
+                var isolated = form
+                for other in form.appliedFields where other != field { isolated.setApplied(false, for: other) }
+                return isolated.validationError != nil
+            }
+            if let index, index >= layout.assignment.count {
+                workspace.expandMetadata(true, at: .ingest, in: .contactSheet)
+                await Task.yield()
+            }
+            guard !Task.isCancelled, draft.ingestStartFeedback?.id == feedback.id else { return }
+            tabNavigation.focusMetadata(at: index)
+        }
         AccessibilityNotification.Announcement(feedback.message).post()
 
         if reduceMotion {

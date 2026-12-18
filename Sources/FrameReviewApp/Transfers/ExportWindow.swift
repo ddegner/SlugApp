@@ -65,7 +65,7 @@ struct ExportWindowView: View {
             }
         }
         .padding(14)
-        .frame(minWidth: 365, idealWidth: 420, maxWidth: 700, minHeight: 196, idealHeight: 298, maxHeight: 600)
+        .frame(minWidth: 365, idealWidth: 420, maxWidth: 700, minHeight: 196, idealHeight: 332, maxHeight: 600)
         .background { ExportWindowRegistration(workflow: workflow).allowsHitTesting(false) }
         .windowFullScreenBehavior(.disabled)
         .windowDismissBehavior(workflow.isPreparing || (openingApp && workflow.draft?.destinations.selected?.movesOriginals == true)
@@ -142,7 +142,7 @@ struct ExportWindowView: View {
                             draft.chooseDestination(item.id)
                         } label: {
                             HStack(spacing: 9) {
-                                Image(systemName: item.icon).frame(width: 18)
+                                ExportDestinationIcon(item: item)
                                 Text(verbatim: item.name).lineLimit(1).truncationMode(.middle)
                                     .layoutPriority(1)
                                 Spacer(minLength: 2)
@@ -164,10 +164,18 @@ struct ExportWindowView: View {
                         .accessibilityIdentifier("export-destination-\(item.id.uuidString)")
                         .id(item.id)
                     }
+                    // A shortcut for an empty slot must clear the previous selection
+                    // even when this picker is already open.
+                    ForEach(ExportDestinationSlot.allCases.dropFirst(draft.destinations.items.count), id: \.self) { slot in
+                        Button("") { draft.chooseDestination(nil) }
+                            .keyboardShortcut(workspace.shortcutLibrary.binding(for: slot.command)?.swiftUIShortcut)
+                            .focusable(false).accessibilityHidden(true).allowsHitTesting(false)
+                            .frame(width: 0, height: 0).clipped()
+                    }
                     if draft.destinations.items.isEmpty {
                         Text("Add a destination with +").foregroundStyle(.secondary)
                     } else if draft.destinations.selection == nil {
-                        Text("Choose a destination or add a second one with +").foregroundStyle(.secondary)
+                        Text("Choose a destination or add one with +").foregroundStyle(.secondary)
                     }
                 }
             }
@@ -215,7 +223,7 @@ struct ExportWindowView: View {
                             .frame(width: 24, height: 24).contentShape(Rectangle())
                     }
                     .disabled(item == nil).help("Remove Destination")
-                    Button { editing = item } label: {
+                    Button { editing = item.flatMap(draft.itemForSetup) } label: {
                         Label("Edit Destination", systemImage: "pencil")
                             .frame(width: 24, height: 24).contentShape(Rectangle())
                     }
@@ -229,12 +237,14 @@ struct ExportWindowView: View {
                 let title = switch item?.nativePlugin {
                 case .openWebsite: "Open Website"
                 case .openInApplication where item?.needsApplication == true: "Choose Application…"
+                case nil where item?.target == .sftp: draft.canEditSelectedDestination ? "Set Up SFTP…" : "Setup Guide…"
                 case nil: "Export"
                 default: item?.movesOriginals == true ? "Move and Open" : "Open"
                 }
                 Button(title) { send(draft) }
                     .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).labelStyle(.titleOnly)
                     .disabled(item == nil || !workflow.canPerformJobAction ||
+                              (item?.target == .sftp && workflow.loadingPlugins) ||
                               (item?.movesOriginals == true && (workflow.loadingPlugins || draft.destinationFolder == nil)) ||
                               (item?.plugin != nil && (workflow.loadingPlugins || !draft.canStart)) ||
                               (item?.nativePackage.map { workflow.loadingPlugins || !draft.nativePackages.contains($0) } ?? false))
@@ -245,7 +255,10 @@ struct ExportWindowView: View {
 
     private func send(_ draft: ExportDraft) {
         guard let item = draft.destinations.selected else { return }
-        if item.needsApplication {
+        if item.target == .sftp {
+            if let setup = draft.itemForSetup(item) { editing = setup }
+            else { workspace.openExportPluginSource() }
+        } else if item.needsApplication {
             editing = item
         } else if item.plugin != nil {
             workspace.saveDestinations(draft)
@@ -291,7 +304,7 @@ struct ExportWindowView: View {
                     }
                 case .captureOneCatalog:
                     Button("\(plugin.title)…") {
-                        var item = plugin.preset(preferences: workspace.saved.externalEditorPreferences)
+                        var item = plugin.preset(preferences: nil)
                         item.catalogName = "{folder}"
                         item.catalogBehavior = .addOrCreate
                         editNewDestination(item, in: draft)
@@ -334,7 +347,9 @@ struct ExportWindowView: View {
             }
             if !draft.plugins.isEmpty || !draft.nativePackages.isEmpty { Divider() }
             Button("Duplicate Destination…") {
-                if let item = draft.destinations.selected { editing = draft.destinations.duplicate(item) }
+                if let item = draft.destinations.selected.flatMap(draft.itemForSetup) {
+                    editing = draft.destinations.duplicate(item)
+                }
             }
             .disabled(!draft.canEditSelectedDestination)
         }

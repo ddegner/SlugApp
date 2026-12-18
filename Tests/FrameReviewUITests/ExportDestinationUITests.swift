@@ -19,74 +19,117 @@ final class ExportDestinationUITests: XCTestCase {
         }
     }
 
-    func testSettingsEditorSheetCanBeCancelledAndReopened() async throws {
+    func testExportOwnsApplicationSettings() async throws {
         let fixture = try ReviewUIFixture()
         defer { fixture.stop() }
         try await fixture.start(openPreview: false)
         let app = fixture.app
         app.typeKey(",", modifierFlags: .command)
-        let settings = app.windows.containing(.button, identifier: "Choose External Editor").firstMatch
-        let choose = settings.buttons["Choose External Editor"]
-        try await fixture.wait { choose.isHittable }
-        for _ in 0..<2 {
-            choose.click()
-            try await fixture.wait { settings.sheets.firstMatch.exists && app.buttons["Choose Editor"].firstMatch.exists }
-            app.typeKey(.escape, modifierFlags: [])
-            try await fixture.wait { !settings.sheets.firstMatch.exists && choose.isEnabled }
-        }
+        let layout = app.windows.descendants(matching: .any)["lightTableLayout"].firstMatch
+        try await fixture.wait { layout.exists }
+        XCTAssertFalse(app.buttons["Choose External Editor"].exists)
+        XCTAssertFalse(app.windows.descendants(matching: .any)["externalEditorApp"].firstMatch.exists)
+        app.typeKey("w", modifierFlags: .command)
+        try await fixture.wait { !layout.exists }
+        app.activate()
+        app.descendants(matching: .any).matching(
+            NSPredicate(format: "label BEGINSWITH %@", ReviewUIFixture.filename(1))).firstMatch.click()
+        app.typeKey("e", modifierFlags: .shift)
+        let window = app.windows["Export"]
+        try await fixture.wait { window.exists && window.buttons["Edit Destination"].isHittable }
+        window.buttons["Edit Destination"].click()
+        let name = app.textFields["exportDestinationName"].firstMatch
+        try await fixture.wait { name.isHittable }
+        name.click()
+        name.typeKey("a", modifierFlags: .command)
+        name.typeText("Editor eE")
+        XCTAssertEqual(name.value as? String, "Editor eE")
+        app.typeKey(.escape, modifierFlags: [])
+        try await fixture.wait { !name.exists && window.exists }
+        app.typeKey(.escape, modifierFlags: [])
+        try await fixture.wait { !window.exists }
     }
 
-    func testKeyboardPickerAndCatalogHandoff() async throws {
+    func testMissingFourthRowCannotExportToPreviouslySelectedDestination() async throws {
         let fixture = try ReviewUIFixture()
         defer { fixture.stop() }
         try await fixture.start(openPreview: false)
         let app = fixture.app
-        app.typeKey("e", modifierFlags: [])
-        let openPhotos = app.buttons["Open Photos"].firstMatch
-        try await fixture.wait { openPhotos.exists }
-        app.typeKey(.escape, modifierFlags: [])
-        try await fixture.wait { !openPhotos.exists }
-
         let window = app.windows["Export"]
-        app.typeKey("e", modifierFlags: .command)
-        try await fixture.wait { window.exists }
+        let rows = window.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "export-destination-"))
+        app.typeKey("e", modifierFlags: [.command, .shift])
+        try await fixture.wait { window.exists && rows.count == 6 }
+        for count in (4...6).reversed() {
+            window.buttons["Remove Destination"].click()
+            let remove = app.buttons["Remove"].firstMatch
+            try await fixture.wait { remove.isHittable }
+            remove.click()
+            try await fixture.wait { rows.count == count - 1 }
+        }
+        app.typeKey("e", modifierFlags: [])
+        try await fixture.wait { rows.element(boundBy: 0).isSelected }
+        app.typeKey("e", modifierFlags: [.command, .shift])
+        try await fixture.wait { !rows.element(boundBy: 0).isSelected && !window.buttons["Export"].isEnabled }
+        app.typeKey(.return, modifierFlags: [])
+        XCTAssertTrue(window.exists)
+        XCTAssertFalse(app.buttons["Create Catalog"].exists)
+    }
+
+    func testFourShortcutsSelectRowsInReviewAndOpenExport() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        try await fixture.start(openPreview: false)
+        let app = fixture.app
+        let window = app.windows["Export"]
         let application = window.buttons.matching(NSPredicate(
             format: "identifier BEGINSWITH %@ AND (label CONTAINS %@ OR label CONTAINS %@)",
             "export-destination-", "Photoshop", "Choose Application"
         )).firstMatch
-        let catalog = window.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Capture One")).firstMatch
-        try await fixture.wait { application.isSelected && catalog.exists }
+        func row(_ name: String) -> XCUIElement {
+            window.buttons.matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch
+        }
+        let catalog = row("Capture One")
+        let sftp = row("SFTP")
+        let wordpress = row("WordPress")
+        func select(_ flags: XCUIElement.KeyModifierFlags, _ destination: XCUIElement) async throws {
+            app.typeKey("e", modifierFlags: flags)
+            try await fixture.wait { window.exists && destination.isSelected }
+            XCTAssertFalse(app.buttons["Create Catalog"].exists)
+        }
+        func close() async throws {
+            app.typeKey(.escape, modifierFlags: [])
+            try await fixture.wait { !window.exists }
+        }
+        try await select([], catalog)
+        app.typeKey(.downArrow, modifierFlags: [])
+        try await fixture.wait { application.isSelected }
+        app.typeKey(.upArrow, modifierFlags: [])
+        try await fixture.wait { catalog.isSelected }
+        try await select(.shift, application)
+        try await select(.command, sftp)
+        try await select([.command, .shift], wordpress)
+        try await select([], catalog)
         let snapshot = XCTAttachment(screenshot: window.screenshot())
         snapshot.name = "Destinations"
         snapshot.lifetime = .keepAlways
         add(snapshot)
-        app.typeKey(.downArrow, modifierFlags: [])
-        try await fixture.wait { catalog.isSelected }
-        app.typeKey(.upArrow, modifierFlags: [])
-        try await fixture.wait { application.isSelected }
-        app.typeKey(.escape, modifierFlags: [])
-        try await fixture.wait { !window.exists }
-        app.typeKey("e", modifierFlags: [.command, .shift])
-        try await fixture.wait { window.exists && catalog.isSelected }
-        app.typeKey("e", modifierFlags: .command)
-        try await fixture.wait { application.isSelected }
-        app.typeKey("e", modifierFlags: [.command, .shift])
-        try await fixture.wait { catalog.isSelected }
+        try await close()
+        try await select(.command, sftp)
+        try await close()
+        try await select([.command, .shift], wordpress)
+        try await close()
+        try await select(.shift, application)
 
         window.menuButtons["export-options"].click()
         app.menuItems["Move Destination Up"].click()
-        try await fixture.wait { catalog.frame.minY < application.frame.minY && catalog.isSelected }
-        app.typeKey(.escape, modifierFlags: [])
-        try await fixture.wait { !window.exists }
-
+        try await fixture.wait { application.frame.minY < catalog.frame.minY && application.isSelected }
+        try await select(.shift, catalog)
+        try await close()
         app.typeKey("r", modifierFlags: [])
         try await fixture.wait { fixture.preview.exists }
-        app.typeKey("e", modifierFlags: [.command, .shift])
-        try await fixture.wait { window.exists && application.isSelected }
-        app.typeKey(.escape, modifierFlags: [])
-        try await fixture.wait { !window.exists }
-        app.typeKey("e", modifierFlags: .command)
-        try await fixture.wait { window.exists && catalog.isSelected }
+        try await select([], application)
+        try await close()
+        try await select(.shift, catalog)
         app.typeKey(.return, modifierFlags: [])
         try await fixture.wait { !window.exists && app.buttons["Create Catalog"].exists }
         app.typeKey(.escape, modifierFlags: [])

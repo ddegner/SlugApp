@@ -16,7 +16,7 @@
     },
     {
       "binding" : {
-        "key" : "\/",
+        "key" : "/",
         "modifiers" : [
           "command"
         ]
@@ -75,9 +75,8 @@
     },
     {
       "binding" : {
-        "key" : "e",
+        "key" : "y",
         "modifiers" : [
-          "shift",
           "command"
         ]
       },
@@ -87,10 +86,38 @@
       "binding" : {
         "key" : "e",
         "modifiers" : [
-          "command"
+
         ]
       },
       "command" : "exportPhotos"
+    },
+    {
+      "binding" : {
+        "key" : "e",
+        "modifiers" : [
+          "shift"
+        ]
+      },
+      "command" : "exportSecondaryDestination"
+    },
+    {
+      "binding" : {
+        "key" : "e",
+        "modifiers" : [
+          "command"
+        ]
+      },
+      "command" : "exportThirdDestination"
+    },
+    {
+      "binding" : {
+        "key" : "e",
+        "modifiers" : [
+          "shift",
+          "command"
+        ]
+      },
+      "command" : "exportFourthDestination"
     },
     {
       "binding" : {
@@ -100,10 +127,6 @@
         ]
       },
       "command" : "printPhotos"
-    },
-    {
-      "binding" : null,
-      "command" : "openInEditor"
     },
     {
       "binding" : {
@@ -560,10 +583,6 @@
     },
     {
       "binding" : null,
-      "command" : "openCaptureOne"
-    },
-    {
-      "binding" : null,
       "command" : "importPairedJPEG"
     },
     {
@@ -612,7 +631,7 @@
     },
     {
       "binding" : {
-        "key" : "\/",
+        "key" : "/",
         "modifiers" : [
 
         ]

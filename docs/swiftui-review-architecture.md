@@ -1,5 +1,7 @@
 # Review architecture
 
+Start with the [design manifesto](design-philosophy.md). See the [design reference](design-reference.md#code) for ownership and dependencies. This document maps those decisions to the Mac implementation.
+
 The review interface remains SwiftUI: the photo viewport, zoom and pan, filmstrip, Details, toolbars, and scenes. AppKit supplies the collection grid, folder outline, editable text responders, window registration, and original-file/file-promise drag boundaries.
 
 ## State and command flow
@@ -28,7 +30,7 @@ The display observer hosts a Core Animation sublayer for the candidate at Fit. A
 
 `MetadataDraftStore.session(for:)` returns a stable edit session shared by inspectors for the same capture. Focus changes examine only active autosaves. A checkpoint writes dirty drafts through `WorkspaceStore` and includes edits that arrive during a write before it finishes. An unreadable recovery file stays intact. The embedding journal records intent before file exchange and serializes recovery updates and receipt retirement.
 
-The caption editor prepares the next and previous editable photos in the visible shortlist. [Save & Next and Previous](save-and-next.md) start the source write and advance independently of verification in all seven modes. The handoff rechecks the active tab, source draft, current selection and on-disk revisions. The focused reader checks the folder lease, focus, revision and write generation before publishing a draft. An earlier clipboard copy still finishes first. Pasted metadata keeps its existing verification step. Undo keeps the submitted edit open through any required embedding. On failure the draft stays with the source photo and the Log control signals the issue without moving focus back.
+The caption editor prepares the next and previous editable photos in the visible shortlist. [Save & Next and Previous](save-and-next.md) start the source write and advance independently of verification in all seven modes. The handoff rechecks the active tab, source draft, current selection and on-disk revisions. The focused reader checks the folder lease, focus, revision and write generation before publishing a draft. An outstanding clipboard read keeps the requested snapshot without blocking navigation. Pasted metadata still requires verification. Undo keeps the submitted edit open through any required embedding. On failure the draft stays with the source photo and the Log control signals the issue without moving focus back.
 
 Each capture has one active mark writer. Corrections replace the requested value for their field and keep its undo owner. The other field can wait behind it with its own owner. A later label failure leaves a verified group rating available to Undo.
 
@@ -60,6 +62,18 @@ Copy and Rename freeze the selected captures in visible order when setup opens. 
 
 Batch Template routes both field menus through `CaptionTemplate.setBatchRule`. Explicitly clearing a field also removes its GPS request. Metadata writes distinguish sidecar publication, verification without changes, and required image embedding.
 
+## Job execution and receipts
+
+The [job rules](design-reference.md#jobs) define completion, stopping, reporting and Undo for every workflow.
+
+The app loads workspace state, review sessions, drafts, shortcut assignments, handoff receipts and the transfer journal on a background task before presenting editable views. Each store retains its own read failure so a failed read cannot cause a checkpoint to overwrite the original data.
+
+Job progress counts verified outputs. A two-destination copy of 220 files requires 440 verified outputs. The same activity presentation drives Contact Sheet and Preview. Each stoppable row has a labeled **Stop** button. The × on a reported failure acknowledges that issue and retains its Job Log entry. Closing either popover has no effect on job execution.
+
+At the first failure or stop request, do not start another item in the affected job. Settle in-flight writes and preserve published changes. Discard only unpublished temporary data owned by the operation. The photographer can use Undo for recorded, reversible changes after Slug verifies that the affected files still match their receipts. Metadata Undo can store large records in bounded, session-local temporary files.
+
+An accepted macOS Open request completes an application handoff. The receiving app or plugin owns subsequent processing. Record each reported group outcome, distinguish unconfirmed groups from unsent groups and never resubmit a handoff automatically.
+
 ## Source groups
 
 | Group | Responsibility |
@@ -71,7 +85,7 @@ Batch Template routes both field menus through `CaptionTemplate.setBatchRule`. E
 | `Folders` | Folder access, outline, tabs, pull-down folder drawer |
 | `Transfers` | Ingest, copy, export, catalog delivery, journals, progress and recovery |
 
-The module identities remain `FrameReviewApp` and `FrameReviewCore`. Source grouping is independent of persistence names and command identities.
+`FrameReviewApp` imports `FrameReviewCore`, which uses `FrameReviewMetadata` and its Adobe bridge. Source grouping is independent of persistence names and command identities.
 
 ## Keyboard and presentation behavior
 

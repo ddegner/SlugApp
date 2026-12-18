@@ -3,7 +3,7 @@ import FrameReviewCore
 import SwiftUI
 
 extension FileJob {
-    var canResumeTransfer: Bool { kind == .rename && !isComplete && !isManagedBatch }
+    var canResumeTransfer: Bool { false }
 
     var freshStartMessage: String? {
         guard kind == .copy else { return nil }
@@ -12,14 +12,14 @@ extension FileJob {
     }
 
     var resultCounts: String? {
-        guard kind == .copy else { return nil }
         let completed = completedCount
         let failed = failedCount
         return "\(completed) verified, \(failed) failed, \(items.count - completed - failed) unfinished."
     }
 
     func canReconnectTransferFolder(_ folder: URL) -> Bool {
-        guard canResumeTransfer else { return false }
+        // Reconnecting authorizes inspection of an interrupted rename only.
+        guard kind == .rename, !isComplete else { return false }
         return unfinishedRenameItems.contains { item in
             item.source.deletingLastPathComponent().path == folder.path
                 || item.destination.deletingLastPathComponent().path == folder.path
@@ -182,12 +182,6 @@ struct JobLogTransferActions: View {
                         workspace.stopTransfer()
                     }
                     .disabled(workspace.transferStopRequested)
-                } else if let latest, latest.canResume {
-                    Button("Finish Rename") {
-                        guard isSelected() else { return }
-                        workspace.resumeLoggedTransfer(latest.job) { message = $0 }
-                    }
-                    .disabled(!workspace.canResumeTransfers)
                 } else if needsRecovery, displayed != read {
                     ProgressView().controlSize(.small).accessibilityLabel("Loading Transfer")
                 }

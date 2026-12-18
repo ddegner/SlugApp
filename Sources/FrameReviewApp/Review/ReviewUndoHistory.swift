@@ -8,6 +8,7 @@ extension ReviewHistoryDirection {
 }
 
 struct ReviewLocalLabelChange {
+    static let byteCost = 256
     let id: String
     let before: LocalLabel
     let after: LocalLabel
@@ -50,15 +51,19 @@ enum ReviewHistoryEffect {
     case arrangement(ReviewArrangementChange)
     case surveyRows(SurveyRowChange)
     case files(ReviewFileHistory)
+    case copies(UUID)
+    case locations([FileLocationReceipt])
     case folders([ReviewFolderHistory])
 
     @MainActor var overhead: Int {
         switch self {
-        case .metadata(_, let labels): labels.count * 256
+        case .metadata(_, let labels): labels.count * ReviewLocalLabelChange.byteCost
         case .arrangement(let change):
             (change.before?.historyByteCount ?? 0) + change.after.historyByteCount + (change.surveyRows?.overhead ?? 0)
         case .surveyRows(let change): change.overhead
         case .files(let change): change.byteCount
+        case .copies: 128
+        case .locations(let receipts): receipts.count * 512
         case .folders(let changes): changes.count * 1_024
         }
     }
@@ -75,7 +80,7 @@ final class ReviewHistoryAction {
     var name: String
     var sequence: UInt64 = 0
     let leases: [FolderLease]
-    let targets: Set<String>
+    var targets: Set<String>
     @ObservationIgnored let recorder: MetadataChangeRecorder
     var effect: ReviewHistoryEffect?
     private(set) var settled = false
@@ -167,11 +172,18 @@ final class ReviewUndoHistory {
         begin(action)
     }
 
+    func reserveMetadataScope(for action: ReviewHistoryAction) {
+        let bytes = action.captureByteCount + action.metadataCaptures.count * ReviewLocalLabelChange.byteCost
+        guard (action.overhead?.count ?? 0) < bytes else { return }
+        action.overhead = nil
+        action.overhead = action.recorder.reserveScope(bytes: bytes) { evictOldestSettled() }
+    }
+
     func finish(_ action: ReviewHistoryAction, with effect: ReviewHistoryEffect?, historyBoundary: Bool = false) {
         guard !action.settled else { return }
         guard effect != nil || historyBoundary else {
             applied.removeAll { $0 === action }
-            action.finish(nil)
+            action.discard()
             return
         }
         // An older disk job may finish after Undo has already run on a later edit.
@@ -182,11 +194,17 @@ final class ReviewUndoHistory {
 
         if let effect {
             let overhead = effect.overhead + action.captureByteCount
-            if overhead + effect.metadataBytes <= budget.limit,
-               let reservation = reserve(overhead) {
-                action.overhead = reservation
-                action.finish(effect)
-                return
+            if overhead + effect.metadataBytes <= budget.limit {
+                if let held = action.overhead, held.count >= overhead {
+                    action.finish(effect)
+                    return
+                }
+                action.overhead = nil
+                if let reservation = reserve(overhead) {
+                    action.overhead = reservation
+                    action.finish(effect)
+                    return
+                }
             }
         }
         let bytesBeforeInvalidation = budget.retainedBytes

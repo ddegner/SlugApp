@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import FrameReviewMetadata
 import os
@@ -10,7 +11,7 @@ public enum ReviewHistoryDirection: String, Codable, Sendable {
 public final class MetadataHistoryBudget: Sendable {
     public final class Reservation: Sendable {
         private let budget: MetadataHistoryBudget
-        private let count: Int
+        public let count: Int
 
         fileprivate init(budget: MetadataHistoryBudget, count: Int) {
             self.budget = budget
@@ -23,7 +24,11 @@ public final class MetadataHistoryBudget: Sendable {
     public let limit: Int
     private let used = OSAllocatedUnfairLock(initialState: 0)
 
-    public init(limit: Int) { self.limit = max(0, limit) }
+    fileprivate let spill: MetadataHistoryBudget?
+    public init(limit: Int, spillLimit: Int = 2 * 1024 * 1024 * 1024) {
+        self.limit = max(0, limit)
+        spill = spillLimit > 0 ? MetadataHistoryBudget(limit: spillLimit, spillLimit: 0) : nil
+    }
 
     public var retainedBytes: Int { used.withLock { $0 } }
 
@@ -69,6 +74,19 @@ public final class MetadataChangeRecorder: Sendable {
     public var changes: [MetadataFileChange] { storage.withLock { $0.changes } }
     public var capacityExceeded: Bool { storage.withLock { $0.capacityExceeded } }
 
+    /// Reserve the capture references and labels before allocating any file deltas.
+    /// If even the scope will not fit, prepareRequired must stop before publication.
+    public func reserveScope(bytes: Int, evictOldest: () -> Bool) -> MetadataHistoryBudget.Reservation? {
+        guard !capacityExceeded else { return nil }
+        if (0...budget.limit).contains(bytes) {
+            repeat {
+                if let held = budget.reserve(bytes) { return held }
+            } while evictOldest()
+        }
+        storage.withLock { $0.capacityExceeded = true }
+        return nil
+    }
+
     public func takeChanges() -> [MetadataFileChange] {
         storage.withLock {
             let changes = $0.changes
@@ -78,19 +96,57 @@ public final class MetadataChangeRecorder: Sendable {
     }
 
     func prepare(from original: Data?, to replacement: Data) -> MetadataByteChanges? {
-        guard !capacityExceeded else { return nil }
-        if let bytes = MetadataByteChanges(from: original ?? Data(), to: replacement, budget: budget) { return bytes }
-        storage.withLock {
-            $0.capacityExceeded = true
-            $0.changes.removeAll()
+        try? prepareRequired(from: original, to: replacement)
+    }
+
+    func prepareRequired(from original: Data?, to replacement: Data) throws -> MetadataByteChanges {
+        guard !capacityExceeded else { throw XMPStoreError.tooLarge }
+        let before = original ?? Data()
+        if let bytes = MetadataByteChanges(from: before, to: replacement, budget: budget) { return bytes }
+        do {
+            guard let spill = budget.spill else { throw XMPStoreError.tooLarge }
+            return try MetadataByteChanges(spilling: before, to: replacement, budget: spill)
+        } catch {
+            // Never discard receipts for earlier publications in this command.
+            storage.withLock { $0.capacityExceeded = true }
+            throw error
         }
-        return nil
     }
 
     func record(_ change: MetadataFileChange) {
-        storage.withLock {
-            if !$0.capacityExceeded { $0.changes.append(change) }
+        storage.withLock { $0.changes.append(change) }
+    }
+}
+
+/// Only the inverse delta is written to the private temporary directory.
+/// Keep it for the lifetime of the Undo or Redo entry and check it before replay.
+private final class StoredMetadataDelta: Sendable {
+    private let url: URL
+    private let digest: Data
+    private let reservation: MetadataHistoryBudget.Reservation
+
+    init(_ data: Data, budget: MetadataHistoryBudget) throws {
+        guard let reservation = budget.reserve(data.count) else { throw XMPStoreError.tooLarge }
+        self.reservation = reservation
+        digest = Data(SHA256.hash(data: data))
+        url = FileManager.default.temporaryDirectory.appending(path: "Slug-Undo-\(UUID().uuidString)")
+        try data.write(to: url, options: .withoutOverwriting)
+        do { _ = try read() }
+        catch {
+            try? FileManager.default.removeItem(at: url)
+            throw error
         }
+    }
+
+    func read() throws -> Data {
+        let data = try Data(contentsOf: url)
+        guard Data(SHA256.hash(data: data)) == digest else { throw XMPStoreError.conflict }
+        return data
+    }
+
+    deinit {
+        let file = url
+        DispatchQueue.global(qos: .utility).async { try? FileManager.default.removeItem(at: file) }
     }
 }
 
@@ -103,7 +159,8 @@ struct MetadataByteChanges: Sendable {
     }
 
     private let blocks: [Block]
-    private let reservation: MetadataHistoryBudget.Reservation
+    private let stored: StoredMetadataDelta?
+    private let reservation: MetadataHistoryBudget.Reservation?
     let byteCount: Int
 
     init?(from before: Data, to after: Data, budget: MetadataHistoryBudget) {
@@ -155,12 +212,26 @@ struct MetadataByteChanges: Sendable {
             budget.release(cost + receiptOverhead)
             return nil
         }
+        stored = nil
         blocks = changes
         byteCount = cost + receiptOverhead
         reservation = MetadataHistoryBudget.Reservation(budget: budget, count: byteCount)
     }
 
-    func archive() throws -> Data { try PropertyListEncoder().encode(blocks) }
+    fileprivate init(spilling before: Data, to after: Data, budget: MetadataHistoryBudget) throws {
+        // Bound the working allocation for a single image while encoding its delta.
+        let scratch = MetadataHistoryBudget(limit: min(budget.limit, MetadataChangeRecorder.byteLimit), spillLimit: 0)
+        guard let delta = MetadataByteChanges(from: before, to: after, budget: scratch) else { throw XMPStoreError.tooLarge }
+        stored = try StoredMetadataDelta(delta.archive(), budget: budget)
+        blocks = []
+        reservation = nil
+        byteCount = 0
+    }
+
+    func archive() throws -> Data {
+        if let stored { return try stored.read() }
+        return try PropertyListEncoder().encode(blocks)
+    }
 
     init(archive: Data) throws {
         let values = try PropertyListDecoder().decode([Block].self, from: archive)
@@ -168,6 +239,7 @@ struct MetadataByteChanges: Sendable {
         guard let receipt = MetadataHistoryBudget(limit: MetadataChangeRecorder.byteLimit).reserve(count) else {
             throw XMPStoreError.tooLarge
         }
+        stored = nil
         blocks = values
         reservation = receipt
         byteCount = count
@@ -175,7 +247,8 @@ struct MetadataByteChanges: Sendable {
 
     func applying(_ direction: ReviewHistoryDirection, to original: Data) throws -> Data {
         var result = original
-        for block in blocks.reversed() {
+        let values = try stored.map { try PropertyListDecoder().decode([Block].self, from: $0.read()) } ?? blocks
+        for block in values.reversed() {
             let expected = direction == .undo ? block.after : block.before
             let replacement = direction == .undo ? block.before : block.after
             guard block.offset >= 0, block.offset <= result.count - expected.count else { throw XMPStoreError.conflict }

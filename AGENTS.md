@@ -1,4 +1,8 @@
-# Slug: versioning
+# Slug: development
+
+Start with the [design manifesto](docs/design-philosophy.md) when deciding how Slug: should work. Keep the governing principles there. Use the [design reference](docs/design-reference.md) for specific behavior, code responsibilities and [verification criteria](docs/design-reference.md#verification). Keep feature details in the reference and tests.
+
+## Versioning
 
 Every time you commit and push a set of changes, increase both `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` in `Config/Version.xcconfig`. Include the increase in the same push. Check both values against the last pushed version so a prepared version bump counts once.
 

@@ -103,6 +103,7 @@ struct ExactReviewFilterWorkflowTests {
         ]
         for filename in Self.allNames { try Data([1]).write(to: photos.appending(path: filename)) }
         let workspace = testWorkspace(supportDirectory: support)
+        workspace.preferences.metadataWriteMode = .sidecar
         for try await batch in PhotoLibrary.scan(photos) where batch.isComplete {
             for (capture, (rating, label)) in zip(batch.captures, metadata) {
                 guard rating != nil || label != nil else { continue }

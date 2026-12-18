@@ -259,7 +259,7 @@ struct ExportV2Tests {
             .environment(\.colorScheme, .dark)
             .background(Color(nsColor: .windowBackgroundColor))
         let host = NSHostingView(rootView: panel)
-        let rect = NSRect(x: 0, y: 0, width: 420, height: 298)
+        let rect = NSRect(x: 0, y: 0, width: 420, height: 332)
         let window = NSWindow(contentRect: rect, styleMask: [.titled], backing: .buffered, defer: false)
         window.appearance = NSAppearance(named: .darkAqua)
         window.isReleasedWhenClosed = false
@@ -706,6 +706,11 @@ struct ExportV2Tests {
         let records = try await workspace.exports.store.recent()
         #expect(records.count == (mode == "pending" || mode == "stop" || mode == "failed" ? 1 : 2))
         #expect(Set(records.compactMap(\.batchID)).count == 1)
+        let parent = try #require(records.first?.batchID)
+        let result = try #require(workspace.jobOutcomes.first { $0.id == parent })
+        #expect(result.phase == (mode == "success" ? .done : (mode == "stop" ? .stopped : .failed)))
+        #expect(result.message?.contains(mode == "success" ? "2 accepted" : "1 unsent") == true)
+        #expect(workspace.jobOutcomes.allSatisfy { status in !records.contains { $0.id == status.id } })
         #expect(records.filter { $0.failed == 1 }.count == (mode == "failed" ? 1 : 0))
         for record in records {
             #expect(record.logJob.destination == "Studio · " + (record.manifest.destination.hasSuffix("Alpha") ? "Alpha" : "Beta"))

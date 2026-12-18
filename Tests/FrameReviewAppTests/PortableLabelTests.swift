@@ -168,6 +168,7 @@ struct PortableLabelTests {
         try #require(tab.visible.count == 4)
         if mode == .survey {
             workspace.setPicked(true, for: tab.visible, in: tab, surfaceMode: .grid)
+            await workspace.metadataSaves.drainWrites()
             workspace.showSurvey()
         }
         let first = tab.visible[0].id

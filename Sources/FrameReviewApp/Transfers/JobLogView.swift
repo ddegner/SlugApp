@@ -406,13 +406,7 @@ struct JobLogView: View {
                 HStack {
                     Text(verbatim: target.image.url.path).lineLimit(1).truncationMode(.middle).help(target.image.url.path)
                     Spacer()
-                    if interrupted.canRetry {
-                        Button("Retry Embedding") {
-                            guard isSelected(job.id, focus: focus) else { return }
-                            workspace.retryMetadataEmbedding(job.id)
-                        }
-                        .disabled(!workspace.canRetryMetadataEmbedding(job.id))
-                    } else if interrupted.canEmbedSavedMetadata {
+                    if interrupted.canEmbedSavedMetadata {
                         Text("Use Metadata → Embed Saved Metadata").foregroundStyle(.secondary)
                     } else {
                         Text("Verify files manually").foregroundStyle(.secondary)

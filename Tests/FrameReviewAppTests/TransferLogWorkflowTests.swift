@@ -36,13 +36,10 @@ struct TransferLogWorkflowTests {
         workspace.refreshHistory()
         await workspace.historyTask?.value
         workspace.retry(second)
-        let run = try #require(workspace.transferTask)
-        #expect(workspace.currentJob?.id == second.id)
-        #expect(workspace.displayedJobStatus?.phase == .running)
-        #expect(workspace.displayedJobStatus?.canStop == true)
+        #expect(workspace.transferTask == nil)
+        #expect(!second.canResumeTransfer)
         #expect(workspace.jobLogRequest.jobID == complete.id)
-        await run.value
-        await workspace.historyTask?.value
+        #expect(try await operations.job(id: second.id)?.completedCount == 0)
         let saved = try #require(try await workspace.readTransferRecovery(jobID: complete.id))
         #expect(saved.job.isComplete)
         #expect(saved.primary.verified == 1 && saved.primary.total == 1)
@@ -152,7 +149,7 @@ struct TransferLogWorkflowTests {
                                                                  for: job, isSelected: { true })
 
         #expect(message?.contains("Folder access updated") == true)
-        #expect(message?.contains("after the other setup or job finishes") == true)
+        #expect(message?.contains("remains stopped") == true)
         #expect(workspace.jobLeases[job.id]?.map(\.url.path) == [fixture.source.path])
         let reopenedAccess = FolderAccess(defaults: fixture.defaults)
         #expect(try reopenedAccess.authorization(for: fixture.source).url.path == fixture.source.path)
@@ -264,7 +261,7 @@ struct TransferLogWorkflowTests {
         #expect(workspace.transferTask == nil)
 
         let renameRecovery = try #require(try await workspace.readTransferRecovery(jobID: rename.id))
-        #expect(renameRecovery.canResume)
+        #expect(!renameRecovery.canResume)
         #expect(renameRecovery.reconnectFolders.map(\.path) == [fixture.source.resolvingSymlinksInPath().path])
         #expect(renameRecovery.job.canReconnectTransferFolder(fixture.source.resolvingSymlinksInPath()))
     }

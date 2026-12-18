@@ -4,7 +4,8 @@ import SwiftUI
 
 @main
 struct FrameReviewApp: App {
-    @State private var workspace: Workspace
+    @State private var workspace: Workspace?
+    private let startup: Task<WorkspaceStartup, Never>
     @NSApplicationDelegateAdaptor(ReviewApplicationDelegate.self) private var applicationDelegate
     @AppStorage(ReviewWindow.contactSheet.toolbarLayoutKey) private var contactSheetToolbarLayout = ReviewToolbarLayout.compact
     @AppStorage(ReviewWindow.preview.toolbarLayoutKey) private var previewToolbarLayout = ReviewToolbarLayout.compact
@@ -17,7 +18,8 @@ struct FrameReviewApp: App {
         let configuration = ReviewLaunchConfiguration.current
         let defaults = configuration.defaults
         ReviewWindow.migrateSavedToolbarLayouts(in: .standard)
-        _workspace = State(initialValue: Workspace(supportDirectory: configuration.supportDirectory, defaults: defaults))
+        let support = configuration.supportDirectory
+        startup = Task.detached(priority: .userInitiated) { WorkspaceStartup(directory: support) }
         _contactSheetToolbarLayout = AppStorage(wrappedValue: .compact, ReviewWindow.contactSheet.toolbarLayoutKey, store: defaults)
         _previewToolbarLayout = AppStorage(wrappedValue: .compact, ReviewWindow.preview.toolbarLayoutKey, store: defaults)
         _contactSheetToolbarSize = AppStorage(wrappedValue: .small, ReviewWindow.contactSheet.toolbarSizeKey, store: defaults)
@@ -29,12 +31,23 @@ struct FrameReviewApp: App {
     var body: some Scene {
         Group {
             Window("Contact Sheet", id: ReviewWindow.contactSheet.rawValue) {
-                WorkspaceView(workspace: workspace)
-                    .frame(minWidth: 680, minHeight: 460)
-                    .environment(\.reviewToolbarSize, contactSheetToolbarSize)
-                    .modifier(ReviewScene(workspace: workspace, role: .contactSheet,
-                                          toolbarLayout: contactSheetToolbarLayout, applicationDelegate: applicationDelegate))
-                    .modifier(PhotoReviewDialogs(workspace: workspace, role: .contactSheet))
+                if let workspace {
+                    WorkspaceView(workspace: workspace)
+                        .frame(minWidth: 680, minHeight: 460)
+                        .environment(\.reviewToolbarSize, contactSheetToolbarSize)
+                        .modifier(ReviewScene(workspace: workspace, role: .contactSheet,
+                                              toolbarLayout: contactSheetToolbarLayout, applicationDelegate: applicationDelegate))
+                        .modifier(PhotoReviewDialogs(workspace: workspace, role: .contactSheet))
+                } else {
+                    Color.clear.frame(minWidth: 680, minHeight: 460)
+                        .task {
+                            let snapshot = await startup.value
+                            guard workspace == nil, !Task.isCancelled else { return }
+                            let configuration = ReviewLaunchConfiguration.current
+                            workspace = Workspace(supportDirectory: configuration.supportDirectory,
+                                                  startup: snapshot, defaults: configuration.defaults)
+                        }
+                }
             }
             .defaultSize(width: 1380, height: 880)
             .windowResizability(.contentMinSize)
@@ -42,22 +55,24 @@ struct FrameReviewApp: App {
             .defaultLaunchBehavior(.presented)
 
             Window("Preview", id: ReviewWindow.preview.rawValue) {
-                PreviewWindowView(workspace: workspace)
-                    .disabled(workspace.hasReviewModal)
-                    .frame(minWidth: 620, minHeight: 440)
-                    .environment(\.reviewToolbarSize, previewToolbarSize)
-                    .modifier(ReviewScene(workspace: workspace, role: .preview,
-                                          toolbarLayout: previewToolbarLayout, applicationDelegate: applicationDelegate))
-                    .modifier(PhotoReviewDialogs(workspace: workspace, role: .preview))
-                    .background {
-                        PreviewWindowFrameRegistration(workspace: workspace)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
-                    }
-                    .ignoresSafeArea(.container, edges: workspace.activeTab?.mode == .survey ? .all : [])
-                    .background {
-                        if workspace.activeTab?.mode == .survey { Color(nsColor: ReviewTheme.canvas).ignoresSafeArea() }
-                    }
+                if let workspace {
+                    PreviewWindowView(workspace: workspace)
+                        .disabled(workspace.hasReviewModal)
+                        .frame(minWidth: 620, minHeight: 440)
+                        .environment(\.reviewToolbarSize, previewToolbarSize)
+                        .modifier(ReviewScene(workspace: workspace, role: .preview,
+                                              toolbarLayout: previewToolbarLayout, applicationDelegate: applicationDelegate))
+                        .modifier(PhotoReviewDialogs(workspace: workspace, role: .preview))
+                        .background {
+                            PreviewWindowFrameRegistration(workspace: workspace)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
+                        .ignoresSafeArea(.container, edges: workspace.activeTab?.mode == .survey ? .all : [])
+                        .background {
+                            if workspace.activeTab?.mode == .survey { Color(nsColor: ReviewTheme.canvas).ignoresSafeArea() }
+                        }
+                }
             }
             .defaultSize(width: 1160, height: 800)
             .windowResizability(.contentMinSize)
@@ -66,19 +81,23 @@ struct FrameReviewApp: App {
             .restorationBehavior(.disabled)
         }
         .commands {
-            ToolbarCommands()
-            ReviewToolbarCommands(
-                workspace: workspace,
-                contactSheetLayout: $contactSheetToolbarLayout, previewLayout: $previewToolbarLayout,
-                contactSheetSize: $contactSheetToolbarSize, previewSize: $previewToolbarSize
-            )
-            ReviewCommands(workspace: workspace, menuFocus: workspace.windowRouter)
+            if let workspace {
+                ToolbarCommands()
+                ReviewToolbarCommands(
+                    workspace: workspace,
+                    contactSheetLayout: $contactSheetToolbarLayout, previewLayout: $previewToolbarLayout,
+                    contactSheetSize: $contactSheetToolbarSize, previewSize: $previewToolbarSize
+                )
+                ReviewCommands(workspace: workspace, menuFocus: workspace.windowRouter)
+            }
         }
 
         Window(TransferPurpose.ingest.rawValue, id: TransferWindow.ingest.rawValue) {
-            TransferWindowScene(workspace: workspace, role: .ingest)
-                .frame(minWidth: 700, minHeight: 600)
-                .modifier(ReviewUtilityWindowTheme(defaults: workspace.defaults))
+            if let workspace {
+                TransferWindowScene(workspace: workspace, role: .ingest)
+                    .frame(minWidth: 700, minHeight: 600)
+                    .modifier(ReviewUtilityWindowTheme(defaults: workspace.defaults))
+            }
         }
         .defaultSize(width: 920, height: 600)
         .defaultLaunchBehavior(.suppressed)
@@ -87,9 +106,11 @@ struct FrameReviewApp: App {
         .commandsRemoved()
 
         Window(TransferPurpose.copyPhotos.rawValue, id: TransferWindow.copyPhotos.rawValue) {
-            TransferWindowScene(workspace: workspace, role: .copyPhotos)
-                .windowResizeAnchor(.top)
-                .modifier(ReviewUtilityWindowTheme(defaults: workspace.defaults))
+            if let workspace {
+                TransferWindowScene(workspace: workspace, role: .copyPhotos)
+                    .windowResizeAnchor(.top)
+                    .modifier(ReviewUtilityWindowTheme(defaults: workspace.defaults))
+            }
         }
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
@@ -97,18 +118,22 @@ struct FrameReviewApp: App {
         .commandsRemoved()
 
         Window("Export", id: "export") {
-            ExportWindowView(workspace: workspace)
-                .modifier(ReviewUtilityWindowTheme(defaults: workspace.defaults))
+            if let workspace {
+                ExportWindowView(workspace: workspace)
+                    .modifier(ReviewUtilityWindowTheme(defaults: workspace.defaults))
+            }
         }
-        .defaultSize(width: 420, height: 298)
+        .defaultSize(width: 420, height: 332)
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
         .windowResizability(.contentSize)
         .commandsRemoved()
 
         Window("Print Layout", id: PrintLayoutModel.windowID) {
-            PrintLayoutView(workspace: workspace)
-                .modifier(ReviewUtilityWindowTheme(defaults: workspace.defaults))
+            if let workspace {
+                PrintLayoutView(workspace: workspace)
+                    .modifier(ReviewUtilityWindowTheme(defaults: workspace.defaults))
+            }
         }
         .defaultSize(width: 1_000, height: 700)
         .defaultLaunchBehavior(.suppressed)
@@ -117,9 +142,11 @@ struct FrameReviewApp: App {
         .commandsRemoved()
 
         Window("Log", id: JobLogView.windowID) {
-            JobLogView(workspace: workspace)
-                .frame(minWidth: 660, minHeight: 350)
-                .modifier(ReviewUtilityWindowTheme(defaults: workspace.defaults))
+            if let workspace {
+                JobLogView(workspace: workspace)
+                    .frame(minWidth: 660, minHeight: 350)
+                    .modifier(ReviewUtilityWindowTheme(defaults: workspace.defaults))
+            }
         }
         .defaultSize(width: 900, height: 540)
         .defaultLaunchBehavior(.suppressed)
@@ -128,27 +155,33 @@ struct FrameReviewApp: App {
         .commandsRemoved()
 
         Window("Keyboard Shortcuts", id: "shortcut-help") {
-            ShortcutHelpView(library: workspace.shortcutLibrary)
-                .frame(minWidth: 560, minHeight: 420)
-                .modifier(ReviewUtilityWindowTheme(defaults: workspace.defaults))
+            if let workspace {
+                ShortcutHelpView(library: workspace.shortcutLibrary)
+                    .frame(minWidth: 560, minHeight: 420)
+                    .modifier(ReviewUtilityWindowTheme(defaults: workspace.defaults))
+            }
         }
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
         .commandsRemoved()
 
         Window(AppMetadata.helpTitle, id: "frame-review-help") {
-            FrameReviewHelpView()
-                .frame(minWidth: 480, minHeight: 340)
-                .modifier(ReviewUtilityWindowTheme(defaults: workspace.defaults))
+            if let workspace {
+                FrameReviewHelpView()
+                    .frame(minWidth: 480, minHeight: 340)
+                    .modifier(ReviewUtilityWindowTheme(defaults: workspace.defaults))
+            }
         }
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
         .commandsRemoved()
 
         Settings {
-            SettingsView(workspace: workspace)
-                .padding(20)
-                .modifier(ReviewUtilityWindowTheme(defaults: workspace.defaults))
+            if let workspace {
+                SettingsView(workspace: workspace)
+                    .padding(20)
+                    .modifier(ReviewUtilityWindowTheme(defaults: workspace.defaults))
+            }
         }
     }
 }
@@ -449,7 +482,6 @@ private struct ReviewScene: ViewModifier {
                                 Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
                                 Text(issue).lineLimit(2).help(issue)
                                 Spacer()
-                                Button("Retry Saving Tags") { workspace.retryTagSave() }
                             }
                             .controlSize(.small)
                             .padding(.horizontal, 12)

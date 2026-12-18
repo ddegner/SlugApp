@@ -69,6 +69,8 @@ struct ExportDestination: Codable, Equatable, Identifiable {
         case application(path: String, bookmark: Data)
         case website(String)
         case plugin(Plugin)
+        // A starter has no host, credentials or executable until the photographer saves setup.
+        case sftp
     }
 
     var id = UUID()
@@ -90,11 +92,15 @@ struct ExportDestination: Codable, Equatable, Identifiable {
         return switch target {
         case .editor(.photoshop): "paintbrush"
         case .editor(.captureOne): "camera.aperture"
+        case .website, .editor(.wordPress): "globe"
         case .application, .editor: "app"
-        case .website: "globe"
+        case .sftp: "server.rack"
+        case .plugin(let settings) where Self.sftpIDs.contains(settings.descriptor.identifier): "server.rack"
         case .plugin(let settings): settings.descriptor.effectiveDestinationKind == .folder ? "folder" : "arrow.up.circle"
         }
     }
+
+    static let sftpIDs = ["org.framereview.sftp", "org.framereview.transmit-sftp"]
 
     var plugin: Plugin? {
         if case .plugin(let settings) = target { settings } else { nil }
@@ -145,14 +151,21 @@ struct ExportDestination: Codable, Equatable, Identifiable {
         }
         let bookmark = try url.bookmarkData(options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess])
         return Self(name: selection.displayName, target: .application(path: url.path, bookmark: bookmark),
-                    files: Bundle(url: url)?.bundleIdentifier == "com.degner.WordpressMediaUploader" ? .jpegOnly : .primaryOriginal)
+                    files: Bundle(url: url)?.bundleIdentifier == ExternalEditorTarget.wordPress.bundleIdentifier ? .jpegOnly : .primaryOriginal)
     }
 }
 
-enum ExportDestinationSlot: Int {
-    case primary, secondary
+enum ExportDestinationSlot: Int, CaseIterable {
+    case primary, secondary, third, fourth
 
-    var command: ShortcutCommand { self == .primary ? .exportPhotos : .exportSecondaryDestination }
+    var command: ShortcutCommand {
+        switch self {
+        case .primary: .exportPhotos
+        case .secondary: .exportSecondaryDestination
+        case .third: .exportThirdDestination
+        case .fourth: .exportFourthDestination
+        }
+    }
 }
 
 struct ExportDestinations: Codable, Equatable {
@@ -191,40 +204,36 @@ struct ExportDestinations: Codable, Equatable {
         items.insert(item, at: selectedIndex + offset)
     }
 
-    static func initial(
-        for saved: SavedWorkspace,
-        photoshopInstalled: Bool = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.adobe.Photoshop") != nil
-    ) -> Self {
-        var items = [NativeExportPlugin.openInApplication, .captureOneCatalog].map {
-            $0.preset(preferences: saved.externalEditorPreferences)
-        }
-        if !photoshopInstalled {
-            items[0] = ExportDestination(name: "Choose Application…", target: .editor(.other), files: .primaryOriginal)
-        }
-        // An existing Capture One preference seeds the two bundled recipes on first use only.
-        if saved.externalEditorPreferences?.target == .captureOne,
+    static func initial(for saved: SavedWorkspace) -> Self {
+        let preferences = saved.externalEditorPreferences
+        var items = [
+            NativeExportPlugin.captureOneCatalog.preset(preferences: preferences),
+            NativeExportPlugin.openInApplication.preset(preferences: preferences),
+            ExportDestination(name: "SFTP", target: .sftp),
+            ExportDestination(name: "WordPress", target: .editor(.wordPress), files: .jpegOnly)
+        ]
+        // Preserve both legacy Capture One recipes without displacing the other shortcuts.
+        if preferences?.target == .captureOne,
            let package = try? ExportNativePackage.bundled("CaptureOne"),
            let starters = try? package.presets.map({ try package.destination($0) }) {
-            items.removeAll { $0.nativePlugin == .captureOneCatalog }
-            items += starters.map { preset in
+            for (index, preset) in starters.enumerated() {
                 var item = preset
-                item.files = saved.externalEditorPreferences?.files(for: .captureOne, customPath: nil) ?? preset.files
+                item.files = preferences?.files(for: .captureOne, customPath: nil) ?? preset.files
                 item.nativePackage = nil
-                return item
+                if index == 0 { items[0] = item } else { items.append(item) }
             }
         }
-        if let path = saved.externalEditorPath, let bookmark = saved.externalEditorBookmark {
-            items.append(ExportDestination(name: URL(filePath: path).deletingPathExtension().lastPathComponent,
-                                            target: .application(path: path, bookmark: bookmark),
-                                            files: saved.externalEditorPreferences?.files(for: .other, customPath: path) ?? .primaryOriginal))
+        // Migrate a former editor only when there is no saved Export order.
+        if let path = saved.externalEditorPath {
+            let url = URL(filePath: path, directoryHint: .isDirectory)
+            if let bookmark = saved.externalEditorBookmark ?? (try? url.bookmarkData(options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess])) {
+                items.append(ExportDestination(name: url.deletingPathExtension().lastPathComponent,
+                                               target: .application(path: path, bookmark: bookmark),
+                                               files: saved.externalEditorPreferences?.files(for: .other, customPath: path) ?? .primaryOriginal))
+            }
         }
         items += bundledWebsites
-        let preferred = saved.externalEditorPreferences?.target ?? .photoshop
-        let choice = items.first { item in
-            if case .application = item.target { return preferred == .other }
-            return preferred != .other && item.target == .editor(preferred)
-        } ?? items.first
-        return Self(items: items, selection: choice?.id)
+        return Self(items: items, selection: items.first?.id)
     }
 
     static func load(from saved: SavedWorkspace) -> Self {
@@ -236,7 +245,7 @@ struct ExportDestinations: Codable, Equatable {
                 presets.items[index].files = saved.externalEditorPreferences?.files(for: target, customPath: nil) ?? .primaryOriginal
             case .application(let path, _):
                 presets.items[index].files = saved.externalEditorPreferences?.files(for: .other, customPath: path) ?? .primaryOriginal
-            case .plugin, .website: break
+            case .plugin, .website, .sftp: break
             }
         }
         // Append once to legacy lists, retaining their order and current selection.
@@ -311,8 +320,26 @@ struct ExportDestinations: Codable, Equatable {
 }
 
 extension ExportDraft {
+    // Only an unconfigured starter may use either installed SFTP plugin. Once
+    // saved, its descriptor and settings follow the normal plugin identity checks.
+    private var sftpPlugin: InstalledExportPlugin? {
+        for id in ExportDestination.sftpIDs {
+            if let plugin = plugins.first(where: { $0.id == id }) { return plugin }
+        }
+        return nil
+    }
+
+    func itemForSetup(_ item: ExportDestination) -> ExportDestination? {
+        guard item.target == .sftp else { return item }
+        guard let sftpPlugin else { return nil }
+        var setup = item
+        setup.target = .plugin(.init(descriptor: sftpPlugin.descriptor, embedSavedXMP: defaultEmbedSavedXMP))
+        return setup
+    }
+
     var canEditSelectedDestination: Bool {
         guard let item = destinations.selected else { return false }
+        if item.target == .sftp { return sftpPlugin != nil }
         if let package = item.nativePackage { return nativePackages.contains { $0.id == package.id && $0.action == item.nativePlugin } }
         guard let settings = item.plugin else { return true }
         return plugins.contains { $0.id == settings.descriptor.identifier }
@@ -324,6 +351,10 @@ extension ExportDraft {
         filenamePattern = ""
         resolution = .init()
         valuePrompt = nil
+        if destinations.selected?.target == .sftp, sftpPlugin == nil {
+            error = "Install the SFTP or Transmit SFTP plugin, then choose Reload Plugins."
+            return
+        }
         if let package = destinations.selected?.nativePackage, !nativePackages.contains(package) {
             error = "Reload \(package.displayName) or review its updated settings."
             return

@@ -137,3 +137,5 @@ struct WorkspaceStateFile {
         }
     }
 }
+
+extension WorkspaceStateFile.Load: Sendable where Value: Sendable {}

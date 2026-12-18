@@ -51,7 +51,7 @@ struct PhotoContextActions {
     enum Action {
         case preview, survey, tag, rate(Int), color(LocalLabel), resetSurveyRows
         case copyMetadata, pasteMetadata, batchTemplate
-        case editor, systemPreview, rename, reveal, trash
+        case export, systemPreview, rename, reveal, trash
     }
 
     struct Item {
@@ -87,6 +87,15 @@ struct PhotoContextActions {
     private let marksSelection: Bool
     private let tagPhotos: Bool
     private let mode: ReviewMode
+    private var markTargetReady: Bool {
+        if marksSelection || mode == .grid { return true }
+        return frozen.isStillFocused(capture, in: window)
+            && (mode != .compare || tab.reference != capture.id)
+            && workspace.previewWindow != nil
+            && workspace.previewPresentation.window === workspace.previewWindow
+            && workspace.previewPresentation.readyTarget == frozen.target
+    }
+
     private var markingTargets: [PhotoCapture] { marksSelection ? captures : [capture] }
 
     init(workspace: Workspace, tab: ReviewTab, capture: PhotoCapture, window: ReviewWindow = .preview) {
@@ -108,8 +117,6 @@ struct PhotoContextActions {
         func item(_ title: String, _ action: Action) -> Item {
             Item(title: title, action: action, command: command(for: action))
         }
-        let editor = workspace.externalEditorTarget
-        let editorName = workspace.externalEditor?.displayName ?? (editor == .other ? "Choose Editor…" : editor.title)
         var layout: [Entry] = [.item(item("Preview", .preview))]
         if window == .contactSheet || tab.mode != .survey {
             layout.append(.item(item(ShortcutCommand.survey.title, .survey)))
@@ -117,7 +124,8 @@ struct PhotoContextActions {
             layout.append(.item(item(workspace.resetLightTableGroupsTitle, .resetSurveyRows)))
         }
         return layout + [
-            .submenu("Open With", [item(editorName, .editor), item("macOS Preview", .systemPreview)]),
+            .item(item(ShortcutCommand.exportPhotos.title, .export)),
+            .item(item(ShortcutCommand.systemPreview.title, .systemPreview)),
             .item(item("Reveal in Finder", .reveal)),
             .separator,
             .item(item(count == 1 ? "Move to Trash" : "Move \(subject) to Trash", .trash)),
@@ -144,14 +152,14 @@ struct PhotoContextActions {
         switch action {
         case .survey: return surveyAction
         case .resetSurveyRows: return workspace.reviewCommandAction(.resetLightTable, surfaceMode: mode)
-        case .editor: enabled = canSelect && workspace.canOpenInEditor(for: captures)
+        case .export: enabled = canSelect && workspace.canBeginExport(for: captures)
         case .rename: enabled = canSelect && workspace.renameProblem(for: captures, in: tab) == nil
         case .copyMetadata: enabled = workspace.canCopyEditorialMetadata(from: capture)
         case .pasteMetadata:
             enabled = canSelect && workspace.editorialClipboard != nil
                 && captures.allSatisfy { workspace.canWriteMetadata(for: $0, in: tab) }
         case .batchTemplate: enabled = canSelect && tab.canWrite && workspace.windowCommands(for: window)?.revealDetails != nil
-        case .tag: enabled = canSelect && markingTargets.allSatisfy { workspace.canWriteMetadata(for: $0, in: tab) }
+        case .tag: enabled = markTargetReady && canSelect && markingTargets.allSatisfy { workspace.canWriteMetadata(for: $0, in: tab) }
         case .preview: enabled = canSelect
         case .trash: enabled = workspace.canMovePhotosToTrash(captures, in: tab)
         case .reveal, .systemPreview: enabled = !captures.isEmpty
@@ -160,7 +168,7 @@ struct PhotoContextActions {
             if case .rate(let rating) = action { command = ShortcutCommand.ratingCommands.first { $0.rating == rating } }
             else if case .color(let label) = action { command = ShortcutCommand.colorCommands.first { $0.color == label } }
             else { command = nil }
-            guard canSelect, let command else { return .unavailable }
+            guard markTargetReady, canSelect, let command else { return .unavailable }
             return workspace.markCommand(command, targets: markingTargets, tab: tab) { execute(action) }
         }
         let reason: String?
@@ -171,7 +179,7 @@ struct PhotoContextActions {
             case .rename: workspace.renameProblem(for: captures, in: tab)
             case .pasteMetadata: workspace.editorialClipboard == nil ? "Copy metadata first." : "Select writable photos."
             case .copyMetadata: "Wait for the photo’s metadata to load."
-            case .editor: "Choose photos available to open in the editor."
+            case .export: "Choose photos available to export."
             case .batchTemplate, .trash: "Select writable photos."
             case .tag: "Tags need a writable folder."
             default: "Unavailable in the current view."
@@ -206,7 +214,7 @@ struct PhotoContextActions {
                 case .pasteMetadata: pasteMetadata()
                 case .batchTemplate:
                     if tab.canWrite { workspace.showBatchTemplate(in: window) }
-                case .editor: workspace.openInEditor(in: mode)
+                case .export: workspace.beginExport(in: mode)
                 case .rename: workspace.beginRename(in: window)
                 case .survey, .copyMetadata, .reveal, .systemPreview, .trash, .resetSurveyRows: break
                 }
@@ -240,7 +248,7 @@ struct PhotoContextActions {
         let opensPin = window == .preview && tab.mode == .compare && tab.reference == capture.id
         switch action {
         case .tag, .rate, .color:
-            guard marksSelection == tab.marksSelection(in: mode) else { return }
+            guard markTargetReady, marksSelection == tab.marksSelection(in: mode) else { return }
             // The current Preview photo can be outside a batch retained for delivery.
             if !marksSelection, !opensPin, frozen.isStillFocused(capture, in: window) {
                 perform()

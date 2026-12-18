@@ -54,6 +54,7 @@ struct ExportDestinationSetup: View {
         VStack(alignment: .leading, spacing: 12) {
             Form {
                 TextField("Name", text: $item.name)
+                    .accessibilityIdentifier("exportDestinationName")
                 switch item.nativePlugin {
                 case .openInApplication:
                     applicationOptions
@@ -135,7 +136,7 @@ struct ExportDestinationSetup: View {
     @ViewBuilder private var applicationOptions: some View {
         @Bindable var options = form
         LabeledContent("App") {
-            Menu(item.applicationName ?? "Choose Application…") {
+            Menu(item.needsApplication ? "Choose Application…" : item.applicationName ?? "Choose Application…") {
                 ForEach(installedApps, id: \.self) { url in
                     Button(ExternalEditorSelection(url: url).displayName) {
                         do {

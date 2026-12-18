@@ -18,12 +18,14 @@ extension Workspace {
     }
 
     func deliverySelection(in mode: ReviewMode) -> [PhotoCapture]? {
-        guard canOpenHandoff else { return nil }
-        let selection = selection(in: mode)
-        guard !selection.isEmpty, selection.allSatisfy({
+        let captures = selection(in: mode)
+        return canDeliver(captures) ? captures : nil
+    }
+
+    func canDeliver(_ captures: [PhotoCapture]) -> Bool {
+        canOpenHandoff && !captures.isEmpty && captures.allSatisfy {
             !$0.hasAmbiguousCompanions && transferBlock(for: $0) == nil
-        }) else { return nil }
-        return selection
+        }
     }
 
     var canOpenHandoff: Bool {
@@ -83,7 +85,6 @@ extension Workspace {
         if let reviewed = transferWorkflow.pendingInlineRename, reviewed.id == id {
             transferWorkflow.pendingInlineRename = update(reviewed)
         }
-        transferWorkflow.editorHandoff?.advanceCapture(id, updating: update)
         copyDraft?.advanceCopyMetadataCapture(id, updating: update)
         exports.draft?.advanceMetadataCapture(id, updating: update)
     }

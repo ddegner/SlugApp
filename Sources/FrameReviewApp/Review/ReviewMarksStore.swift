@@ -76,6 +76,18 @@ final class ReviewMarksStore {
         return photos.contains { entries[$0.id]?.isTagged == true }
     }
 
+    func deliveryError(for captures: [PhotoCapture], since revision: UInt64? = nil) -> String? {
+        guard errorRevision != 0 else { return nil }
+        for capture in captures {
+            guard let entry = entries[capture.id] else { continue }
+            if !entry.isPending, let error = entry.error { return "\(capture.filename). \(error)" }
+            if let revision, entry.lastFailureRevision > revision {
+                return "Metadata could not be verified for \(capture.filename). Check the photo and try again."
+            }
+        }
+        return nil
+    }
+
     func entry(for id: String) -> ReviewMarksEntry {
         if let entry = entries[id] { return entry }
         let entry = ReviewMarksEntry(captureID: id)

@@ -14,7 +14,7 @@ final class CaptureOneCatalogRequest {
     let existingCatalogs: [URL]
     let preferredName: String?
     var name: String
-    /// Set for Command-E exports. The standalone catalog chooser uses its own history.
+    /// Grouped catalog exports share a batch. The interactive chooser keeps individual retry history.
     var batchID: UUID?
     @ObservationIgnored var afterVerification: (@MainActor () -> Void)?
 
@@ -88,35 +88,12 @@ final class CaptureOneCatalogRequest {
 }
 
 extension Workspace {
-    var canBeginCaptureOneCatalog: Bool { canBeginCaptureOneCatalog(in: activeReviewMode) }
-
-    func canBeginCaptureOneCatalog(in mode: ReviewMode) -> Bool {
-        canBeginCaptureOneCatalog(for: selection(in: mode))
-    }
-
-    func canBeginCaptureOneCatalog(for captures: [PhotoCapture]) -> Bool {
-        !isQuitting && !hasReviewModal && !transferReconnectIsKey && transferCommitTask == nil
-            && activeTab?.canWrite == true && canOpenHandoff && !captures.isEmpty
-            && captures.allSatisfy { deliveryHandoffBlock(for: $0) == nil }
-    }
-
-    func beginCaptureOneCatalog() { beginCaptureOneCatalog(in: activeReviewMode) }
-
-    func beginCaptureOneCatalog(in mode: ReviewMode) {
-        guard canBeginCaptureOneCatalog(in: mode), let tab = activeTab else { return }
-        do {
-            try presentCaptureOneCatalog(tab: tab, window: mode == .grid ? .contactSheet : .preview,
-                                         captures: tab.selectedCaptures(in: mode),
-                                         files: externalEditorFiles(for: .captureOne))
-        } catch { notice = error.localizedDescription }
-    }
-
     func presentCaptureOneCatalog(tab: ReviewTab, window: ReviewWindow, captures: [PhotoCapture],
                                   files: ExternalEditorFiles, preferredName: String? = nil) throws {
         let request = CaptureOneCatalogRequest(
             tabID: tab.id, window: window, source: tab.lease, captures: captures, files: files, preferredName: preferredName
         )
-        guard !request.originals.isEmpty else {
+        guard !request.originals.isEmpty, request.unmatchedCount == 0 else {
             throw HandoffAdmissionError(reason: "There are no files matching \(files.title) in the photos you chose.")
         }
         catalogDelivery.request = request
@@ -173,7 +150,7 @@ extension Workspace {
     ) -> Task<Void, Never>? {
         guard !isQuitting, catalogDelivery.status == nil else { return nil }
         guard request.existingCatalogs.contains(catalog), CaptureOneCatalogRequest.isAvailableCatalog(catalog) else {
-            notice = "The selected Capture One catalog is unavailable. Reopen Open Selects in Capture One to choose again."
+            notice = "The selected Capture One catalog is unavailable. Reopen Export to choose again."
             catalogDelivery.request = nil
             return nil
         }
@@ -197,11 +174,15 @@ extension Workspace {
         _ request: CaptureOneCatalogRequest, catalog: URL, addingToExisting: Bool,
         handoff: @escaping @MainActor ([URL], @escaping @Sendable (CaptureOneSubmissionStage) async throws -> Void) async throws -> URL
     ) -> Task<Void, Never>? {
+        guard request.unmatchedCount == 0 else {
+            notice = "Every selected photo must match the Capture One destination."
+            return nil
+        }
         guard dialog == nil, !runningTransfer,
               !exports.isWorking, transferCommitTask == nil, let tab = activeTab,
               tab.id == request.tabID, tab.lease === request.source,
               tab.canReviewPhotos, tab.canWrite, !tab.isLoading else {
-            notice = "The source folder or another job changed. Reopen Open Selects in Capture One to try again."
+            notice = "The source folder or another job changed. Reopen Export to try again."
             catalogDelivery.request = nil
             return nil
         }
@@ -225,8 +206,6 @@ extension Workspace {
             catalogDelivery.request = nil
             return nil
         }
-        let selection = Set(originalURLs.map(CaptureOneCatalog.canonicalPath))
-        let retry = pending.first { Set($0.originals.map(CaptureOneCatalog.canonicalPath)) == selection }
         do {
             try admitHandoff(request.captures)
         } catch {
@@ -236,8 +215,8 @@ extension Workspace {
         }
 
         let destination = catalog.path
-        let jobID = retry?.id ?? UUID()
-        let startedAt = retry?.startedAt ?? .now
+        let jobID = UUID()
+        let startedAt = Date.now
         let groups = request.reviewedCaptures
         catalogDelivery.status = JobStatus(
             id: jobID, workflow: .captureOneCatalog, phase: .running,
@@ -248,21 +227,20 @@ extension Workspace {
         let action = addingToExisting
             ? "Adding \(request.selectionLabel) to “\(catalogName)”."
             : "Creating “\(catalogName)” with \(request.selectionLabel)."
-        recordJobLog(jobID: jobID, workflow: .captureOneCatalog, step: retry == nil ? "Started" : "Retrying",
+        recordJobLog(jobID: jobID, workflow: .captureOneCatalog, step: "Started",
                      message: action, affectedPath: destination)
 
         let lease = request.source
         let count = originals.count
-        let hadPriorReceipt = retry != nil
         catalogDelivery.stage = .preflight
         let folderBookmark = try? lease.bookmarkData(readOnly: true)
         let pendingReceipt = CaptureOneCatalogReceipt(
             id: jobID, catalog: catalog, originals: originalURLs,
-            folderBookmark: retry?.folderBookmark ?? folderBookmark, startedAt: startedAt,
-            allowOtherImages: addingToExisting ? true : nil, batchID: request.batchID ?? retry?.batchID
+            folderBookmark: folderBookmark, startedAt: startedAt,
+            allowOtherImages: addingToExisting ? true : nil, batchID: request.batchID
         )
         let task = Task {
-            let attempt = CaptureOneAttemptState(recorded: hadPriorReceipt)
+            let attempt = CaptureOneAttemptState(recorded: false)
             var verifiedImport = false
             defer {
                 withExtendedLifetime(lease) {}
@@ -317,7 +295,7 @@ extension Workspace {
             } catch {
                 guard !Task.isCancelled else { return }
                 await reportCaptureOneError(error, jobID: jobID, catalog: catalog, duringVerification: false,
-                                            updateReceipt: attempt.recorded, hadPriorReceipt: hadPriorReceipt)
+                                            updateReceipt: attempt.recorded)
             }
         }
         catalogDelivery.task = task

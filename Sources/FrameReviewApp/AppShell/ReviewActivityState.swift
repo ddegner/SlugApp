@@ -1,7 +1,7 @@
 import AppKit
 import Observation
 
-/// Both review windows share one session's outcomes and acknowledgments.
+/// One activity stream for both windows. Acknowledgments belong to the Log, not the window.
 @MainActor @Observable
 final class ReviewActivityState {
     private(set) var outcomes: [JobStatus]
@@ -9,6 +9,12 @@ final class ReviewActivityState {
     private(set) var issueCount = 0
 
     @ObservationIgnored var failureSound: () -> Void = { NSSound.beep() }
+    @ObservationIgnored var ingestChime: () -> Void = {
+        guard let sound = NSSound(named: "Glass")?.copy() as? NSSound else { return }
+        sound.volume = 0.25
+        sound.play()
+    }
+    @ObservationIgnored private var announcedIngests = Set<UUID>()
     @ObservationIgnored private var announcedFailures = Set<UUID>()
     private let openedAt = Date()
     @ObservationIgnored private(set) var expirations: [UUID: Task<Void, Never>] = [:]
@@ -20,7 +26,12 @@ final class ReviewActivityState {
     @ObservationIgnored private var markIssue: JobLogEvent?
     @ObservationIgnored private var acknowledged = Set<UUID>()
 
-    init(restored: [JobStatus] = []) {
+    @ObservationIgnored private let preferences: UserDefaults?
+    private let acknowledgmentKey = "review.activity.acknowledgments"
+
+    init(restored: [JobStatus] = [], defaults: UserDefaults? = nil) {
+        preferences = defaults
+        acknowledged = Set((defaults?.stringArray(forKey: acknowledgmentKey) ?? []).compactMap(UUID.init(uuidString:)))
         outcomes = restored.map(\.terminalOutcome)
         // A pending result restored from a receipt may predate this review session.
         for status in outcomes where status.phase == .failed || status.phase == .awaitingVerification || status.phase == .awaitingResult {
@@ -40,8 +51,8 @@ final class ReviewActivityState {
 
     func monitor(_ jobLog: JobLog) {
         guard monitoring == nil else { return }
-        monitoring = Task { [weak self, openedAt] in
-            for await summary in jobLog.footerSummaries(since: openedAt) {
+        monitoring = Task { [weak self] in
+            for await summary in jobLog.footerSummaries(since: .distantPast) {
                 guard !Task.isCancelled, let self else { return }
                 apply(summary)
             }
@@ -60,8 +71,13 @@ final class ReviewActivityState {
 
     func show(_ status: JobStatus, event: JobLogEvent) {
         let id = status.id
-        if event.severity == .error, status.workflow.usesWorkflowFeedback, announcedFailures.insert(id).inserted {
+        if event.severity == .error, announcedFailures.insert(id).inserted {
             failureSound()
+        }
+        if status.phase == .done, [.ingest, .autoIngest].contains(status.workflow),
+           let progress = status.progress, progress.total > 0, progress.completed == progress.total,
+           announcedIngests.insert(id).inserted {
+            ingestChime()
         }
         expirations.removeValue(forKey: id)?.cancel()
         outcomes = [status] + outcomes.filter { $0.id != id }
@@ -105,6 +121,9 @@ final class ReviewActivityState {
 
     func acknowledge(_ groups: [JobLogIssueGroup]) {
         acknowledged.formUnion(groups.flatMap(\.occurrenceIDs))
+        // Include the stable receipt ID so a restored outcome cannot resurrect this issue.
+        acknowledged.formUnion(groups.compactMap(\.event.jobID))
+        preferences?.set(acknowledged.map(\.uuidString), forKey: acknowledgmentKey)
         refreshIssues()
     }
 
@@ -118,7 +137,7 @@ final class ReviewActivityState {
             }
         }
         occurrences += [storageIssue, tagIssue, markIssue].compactMap { $0 }
-        let groups = JobLogSnapshot.groupIssues(occurrences, excluding: acknowledged)
+        let groups = JobLogSnapshot.groupIssues(occurrences.sorted { $0.timestamp > $1.timestamp }, excluding: acknowledged)
         issues = groups
         // Keep the closed footer icon independent of changes to the details of an issue.
         issueCount = groups.count

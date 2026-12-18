@@ -297,7 +297,7 @@ struct PhotoCopyPlanningTests {
         #expect(try Data(contentsOf: outputJPEG) == Data("edit".utf8))
     }
 
-    @Test func reviewedCopyBatchesPersistUnchangedFilesAroundAChangedOutput() async throws {
+    @Test func reviewedCopyBatchesStopWhenAnOutputChanges() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let names = (0..<40).map { "Frame-\($0).JPG" }
@@ -312,12 +312,12 @@ struct PhotoCopyPlanningTests {
         let changed = outputs[34]
         try Data("edit".utf8).write(to: changed)
         let result = try await service.run(jobID: job.id)
-        #expect(result.completedCount == outputs.count - 1)
+        #expect(result.completedCount == 34)
         #expect(result.failedCount == 1)
         let reopened = try FileOperations(journalURL: fixture.journal)
         let persisted = try #require(try await reopened.job(id: job.id))
         #expect(persisted.items.filter { $0.status == .failed }.map(\.destination) == [changed])
-        #expect(persisted.items.count { $0.status == .complete && $0.verifiedSHA256 != nil } == outputs.count - 1)
+        #expect(persisted.items.count { $0.status == .complete && $0.verifiedSHA256 != nil } == 34)
         #expect(try outputs.map { try String(contentsOf: $0, encoding: .utf8) } == names.indices.map { $0 == 34 ? "edit" : "jpeg" })
 
         let retry = try await reopened.previewPhotoCopy(groups: groups, destination: fixture.output, conflicts: .review)

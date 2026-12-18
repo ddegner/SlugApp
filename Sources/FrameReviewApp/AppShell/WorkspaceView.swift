@@ -206,8 +206,6 @@ struct WorkspaceView: View {
             .defaultCustomization(.hidden)
         reviewToolbarActionItem(.exportPhotos, in: .contactSheet, workspace: workspace, colorScheme: colorScheme)
             .defaultCustomization(.hidden)
-        reviewToolbarActionItem(.externalEditor, in: .contactSheet, workspace: workspace, colorScheme: colorScheme)
-            .defaultCustomization(.hidden)
         reviewToolbarActionItem(.findFilename, in: .contactSheet, workspace: workspace, colorScheme: colorScheme)
             .defaultCustomization(.hidden)
         reviewToolbarActionItem(.findCommands, in: .contactSheet, workspace: workspace, colorScheme: colorScheme)
@@ -774,7 +772,8 @@ enum WorkspaceSettingsPane {
 
     var height: CGFloat {
         switch self {
-        case .review, .creatorDefaults: 530
+        case .review: 330
+        case .creatorDefaults: 530
         case .metadata: 390
         case .locationData: 590
         case .shortcuts: 520
@@ -782,15 +781,8 @@ enum WorkspaceSettingsPane {
     }
 }
 
-private struct EditorPickerAnchor: NSViewRepresentable {
-    let view: NSView
-    func makeNSView(context: Context) -> NSView { view }
-    func updateNSView(_ view: NSView, context: Context) {}
-}
-
 struct SettingsView: View {
     @Bindable var workspace: Workspace
-    @State private var editorPickerAnchor = NSView()
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -845,7 +837,6 @@ struct SettingsView: View {
             Section("Ingest") {
                 Toggle("Open Ingest when a memory card is connected", isOn: $workspace.preferences.opensIngestForMemoryCards)
             }
-            externalEditorSetting
         }
         .formStyle(.grouped)
         .scrollContentBackground(colorScheme == .dark ? .hidden : .automatic)
@@ -888,54 +879,5 @@ struct SettingsView: View {
         .formStyle(.grouped)
         .scrollContentBackground(colorScheme == .dark ? .hidden : .automatic)
         .onChange(of: workspace.preferences) { _, _ in workspace.savePreferences() }
-    }
-
-    private var externalEditorSetting: some View {
-        let target = workspace.externalEditorTarget
-        let editor = workspace.externalEditor
-        return Section("External Editor") {
-            Picker("App", selection: $workspace.externalEditorTarget) {
-                ForEach(ExternalEditorTarget.allCases) { target in
-                    Text(target.title).tag(target)
-                }
-            }
-            .accessibilityIdentifier("externalEditorApp")
-
-            if target == .other {
-                LabeledContent("Other Application") {
-                    HStack(spacing: 10) {
-                        if let editor {
-                            VStack(alignment: .trailing, spacing: 2) {
-                                Text(verbatim: editor.displayName).lineLimit(1).truncationMode(.middle)
-                                if editor.availableURL == nil {
-                                    Text("Unavailable").font(.caption).foregroundStyle(.secondary)
-                                }
-                            }
-                            .help(editor.url.path)
-                        }
-                        Button(editor == nil ? "Choose…" : "Change…") { workspace.chooseExternalEditor(in: editorPickerAnchor.window) }
-                            .background { EditorPickerAnchor(view: editorPickerAnchor).allowsHitTesting(false) }
-                            .fixedSize()
-                            .accessibilityLabel(editor == nil ? "Choose External Editor" : "Change External Editor")
-                            .disabled(!workspace.canChooseExternalEditor)
-                    }
-                }
-            } else if editor?.availableURL == nil {
-                Text("\(target.title) is unavailable.").foregroundStyle(.secondary)
-            }
-
-            Picker("Files to Send", selection: $workspace.externalEditorFiles) {
-                ForEach(ExternalEditorFiles.allCases) { files in
-                    Text(files.title).tag(files)
-                }
-            }
-            .accessibilityIdentifier("externalEditorFiles")
-            .help("Primary Original uses the RAW from a pair. RAW Only and JPEG Only skip photos without a matching file.")
-
-            if target == .captureOne {
-                Text("Selected photos open in a new catalog in the photo folder.")
-                    .foregroundStyle(.secondary)
-            }
-        }
     }
 }

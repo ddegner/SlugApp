@@ -324,9 +324,9 @@ struct FolderDropTests {
                                                           timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: alert.window.windowNumber,
                                                           context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 58))
                 NSApp.sendEvent(option)
-                try #require(alert.buttons[0].title == "Skip")
+                #expect(alert.buttons[0].title == "Keep Both")
             }
-            if choice == nil {
+            if choice == nil || choice == .skip {
                 alert.buttons[1].performClick(nil)
             } else {
                 alert.suppressionButton?.state = .on

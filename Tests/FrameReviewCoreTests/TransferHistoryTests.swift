@@ -5,7 +5,7 @@ import Testing
 @testable import FrameReviewCore
 
 struct TransferHistoryTests {
-    @Test func summaryCountsFollowFailedCompanionAndVerifiedRetry() async throws {
+    @Test func summaryCountsRetainFailedCompanionWithoutReplay() async throws {
         let fixture = try TransferHistoryFixture()
         defer { fixture.remove() }
         let raw = try fixture.photo("Frame.ARW")
@@ -30,12 +30,9 @@ struct TransferHistoryTests {
         #expect(unfinished.first?.items.map(\.status) == [.complete, .failed])
 
         let relaunched = try FileOperations(journalURL: fixture.journal)
-        let retried = try await relaunched.run(jobID: partial.id)
-        #expect(retried.summary.completedCount == 2)
-        #expect(retried.summary.failedCount == 0)
-        #expect(retried.summary.isComplete)
-        #expect(try await relaunched.unfinishedJobs().isEmpty)
-        #expect(try await relaunched.historyReader.jobSummaries() == [retried.summary, completed.summary])
+        await #expect(throws: FileOperationError.self) { _ = try await relaunched.run(jobID: partial.id) }
+        #expect(try await relaunched.unfinishedJobs().map(\.id) == [partial.id])
+        #expect(try await relaunched.historyReader.jobSummaries() == [failed.summary, completed.summary])
     }
 
     @Test func legacyPurposeAndEncodedDestinationNamesSurviveReadOnlyLookupAndMigration() async throws {

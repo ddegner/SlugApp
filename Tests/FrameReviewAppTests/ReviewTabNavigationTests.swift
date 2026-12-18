@@ -120,6 +120,36 @@ struct ReviewTabNavigationTests {
         #expect(coordinator.actualTarget(in: window) == navigationTarget)
     }
 
+    @Test func batchFieldsShareTheWindowCycleAndSkipDisabledControls() throws {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 320, height: 160),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let coordinator = ReviewFocusCoordinator(target: .grid)
+        let batch = IngestTabNavigation()
+        let controls = ["Photos", "Title", "Disabled", "Caption"].map { NSTextField(string: $0) }
+        for (index, field) in controls.enumerated() {
+            field.frame = NSRect(x: 5, y: 30 * index, width: 220, height: 24)
+            window.contentView?.addSubview(field)
+            let owner = UUID()
+            if index == 0 {
+                coordinator.registerPhotoNavigation(owner: owner, focus: {})
+                coordinator.attachPhotoNavigation(field, owner: owner)
+            } else {
+                batch.attach(field, owner: owner, order: [index])
+            }
+        }
+        controls[2].isEnabled = false
+        window.orderBack(nil)
+        try #require(window.makeFirstResponder(controls[0]))
+        for (backwards, index) in [(false, 1), (false, 3), (false, 0), (true, 3), (true, 1), (true, 0)] {
+            let key = try event(in: window, modifiers: backwards ? .shift : [])
+            #expect(coordinator.handleTab(key, in: window, template: batch))
+            #expect(controls[index].currentEditor() === window.firstResponder)
+        }
+    }
+
     private struct Fixture: View {
         let coordinator: ReviewFocusCoordinator
         var fieldsVisible = true

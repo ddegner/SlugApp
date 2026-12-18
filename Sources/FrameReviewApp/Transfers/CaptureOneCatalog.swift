@@ -24,7 +24,7 @@ private final class CaptureOneScriptCancellation: Sendable {
 
 @MainActor
 enum CaptureOneCatalog {
-    private nonisolated static let bundleIdentifier = "com.captureone.captureone16"
+    nonisolated static let bundleIdentifier = "com.captureone.captureone16"
     private nonisolated static let scriptQueue = DispatchQueue(label: "com.degner.framereview.capture-one", qos: .userInitiated)
 
     static func create(name: String, in folder: URL, originals: [URL]) async throws -> URL {

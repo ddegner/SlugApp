@@ -1,5 +1,7 @@
 # SlugApp working notes
 
+Use the [design philosophy](design-philosophy.md) for current decisions. The verification and checkpoint sections below describe earlier builds.
+
 These are the click, keyboard, file, and display behaviors to check in Contact Sheet, Preview, Ingest, Settings, and Log. Try them with a folder that contains enough photos to scroll, some RAW and JPEG pairs, and a mix of ratings and colors.
 
 ## Contact Sheet
@@ -18,7 +20,7 @@ Check grid movement, thumbnail prefetch, and the shelf in `ReviewGrid.swift`, `O
 - Drag the visible selection from Contact Sheet, Filmstrip, or the Preview image at Fit. Dragging the Preview image at other zoom levels pans. Folder rows, the grid, and Filmstrip use the same move and copy rules for file URLs. Drag between folders on the same volume to move. Hold Option to copy, or Command to move photos to another volume. Between volumes, an unmodified drag copies. Folder rows copy whole folders and move them on the same volume. File promises and dragged image data copy. The same name-conflict dialog is used for photo moves and copies. [Apple’s Finder drag rules](https://support.apple.com/en-euro/guide/mac-help/mh26885/27/mac/27)
 - Right-click a selected photo in the Contact Sheet, Preview, or filmstrip and check the group actions and their counts. Right-click an unselected photo and check the single-photo commands. Use **Move to Trash…** and **⌘Delete** on disposable fixtures. Check that Cancel keeps every file and that confirming moves the RAW, JPEG, and sidecar to the Trash.
 - Click the filename on a tile or filmstrip item to edit it in place. The Preview toolbar filename and Contact Sheet toolbar folder name are editable. Return commits and Escape cancels. Rename a pair and verify that the JPEG, RAW, and sidecar still group together and that the tag, selection, and focus follow. Rename a folder and check open tabs, Favorites, Recents, and Browse Folders. If macOS requires it, authorize that folder's parent.
-- Command-E selects the first saved export destination and Command-Shift-E selects the second. Use Up and Down to choose an app or plugin preset, Return to use it and Escape to cancel. Check that only presets with renaming show a filename. File → Open in Editor uses the configured editor directly.
+- E, Shift-E, Command-E and Shift-Command-E select the first four export destinations. Use Up and Down to choose an app or plugin preset, Return to use it and Escape to cancel. Check that only presets with renaming show a filename.
 - Give toolbar and sidebar buttons visible pressed feedback and make the area around the plus clickable. Keep the custom sort presets directly in both Sort menus. Place shortcuts in the native right-aligned column. Give View one Toolbar Layout submenu and switch the toolbar command between Show Toolbar and Hide Toolbar. Check that Customize Toolbar opens and closes. Keep Toggle Tag in Review and Keyboard Shortcuts. In the default shortcut set, Command-I toggles Details, Command-Shift-I toggles Folders, and Command-M renames the selection. Window → Minimize is available from the menu. Apply Metadata Template remains available from Metadata without a default shortcut.
 
 Check `ReviewPhotoDrag.swift`, `ReviewGrid.swift`, `Transfers.swift`, `FileOperations.swift`, `ReviewCommands.swift`, `ReviewToolbar.swift`, and `ExternalEditor.swift`. Rename Selection is available for a writable selection after blocking writes and operations settle. Its toolbar help explains the current block.
@@ -27,7 +29,7 @@ Check `ReviewPhotoDrag.swift`, `ReviewGrid.swift`, `Transfers.swift`, `FileOpera
 
 - Start with Fit to 100% on the footer slider. Trackpad pinch, Command-plus, Command-minus, and the View menu can zoom beyond those endpoints. Pinch continues from the displayed scale when already below Fit or above 100%. Show the actual percentage on the end of the slider when the zoom goes outside its default range. Zoom has finite geometry bounds from one millionth of Fit to 16,384 times actual pixel size. Test Zoom to Eye in View on a recognizable face.
 - Advance while zoomed in. Keep the chosen zoom when the next photo arrives. Use any available rendition for the current photo during rapid arrow navigation, then improve its resolution. Center the current frame in the filmstrip when possible and keep filmstrip work from delaying the main image. Keep filenames at the bottom and ratings at the top of filmstrip photos. A filmstrip pick selects one photo even with Shift or Command held. Escape returns to Contact Sheet.
-- Apply rating, color, tags, and editable metadata to the selected photos. Keep single-photo text autosave quiet. Offer Save, Discard, and Keep Editing before leaving a batch with unsaved text edits. Hold the Details layout steady between photos, remove its duplicate filename, and show stars, color, and tag in the collapsed Marks header.
+- Check the [command targets](design-reference.md#targets) separately for Review marks and batch edits. Keep single-photo text autosave quiet. Offer Save, Discard, and Keep Editing before leaving a batch with unsaved text edits. Hold the Details layout steady between photos, remove its duplicate filename, and show stars, color, and tag in the collapsed Marks header.
 - Give Caption the same field background as the rest of Details. Expand Caption and Headline with their content. Preserve spelling and grammar cues after a typing pause. Tab and Shift-Tab should move between fields without drawing blue focus outlines.
 - Make Edit Metadata and Edit Photo Info resizable with a two-column field list and a reorderable section for selected fields. Keep Camera and File out of these choosers. After adding and reordering a few Photo Info fields, check that Details uses both columns. Drag the edges of Details, Folders, and both filmstrip positions and check that their sizes persist.
 
@@ -35,10 +37,10 @@ Check `PreviewView.swift`, `PreviewGeometry.swift`, `MetadataInspector.swift`, `
 
 ## Footer and Log
 
-- Keep the Log icon at the far left. Highlight it when issues are present. It opens an issues popover with readable system text, copy errors, and a control that opens or closes the full Log window. Keep errors here. Keep Activity next to Log, dim when idle, and reveal active progress after half a second. Activity opens a list of work in progress and recently finished jobs.
+- Check [progress and failure reporting](design-reference.md#show-progress-and-failure-in-one-place) in each window. With two jobs running, stop just one. Close the popover and check the other job. Dismiss a warning and confirm its Log record persists.
 - Click the folder path for the full string. Show it wrapped in a popover if it cannot fit. Right-click to copy the exact path. Keep the path present at narrow widths and for an unavailable active folder. Remove the information and eye icons from the Preview footer and the progress circle from Details.
 - Select multiple rows in Log and copy them with Command-C or the row menu. Copy Errors copies error rows. Save exports the diagnostic log. Clear asks before deleting the diagnostic rows.
-- Save metadata for a JPEG that cannot safely embed it. The verified sidecar is a successful save. Log one informational fallback for that JPEG revision. Failed writes and uncertain file changes must still surface as issues.
+- Require JPEG embedding on a file that cannot safely support it. Check that the edit fails before writing any destination. Then request a separate sidecar-only edit and check its readback.
 
 Check `WorkspaceView.swift`, `JobStatus.swift`, `JobLog.swift`, `JobLogView.swift`, and `WorkspaceEmbeddedMetadata.swift`.
 

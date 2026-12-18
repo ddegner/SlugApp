@@ -41,20 +41,23 @@ enum PrintNative {
     }
 
     static func deliver(
-        _ url: URL, plan: PhotoPrintLayout.Plan, info: NSPrintInfo, roll: PrintRoll?, window: NSWindow
+        _ url: URL, plan: PhotoPrintLayout.Plan, info: NSPrintInfo, roll: PrintRoll?, window: NSWindow,
+        accepted: (_ count: Int, _ total: Int, _ pdf: URL?) -> Void = { _, _, _ in }
     ) async throws {
         #if FRAME_REVIEW_UI_TEST_HOST
         guard info.jobDisposition != .spool else { throw PrintPhotoFailure.couldNotPrint }
         #endif
+        let range = pageRange(info, count: plan.pages.count)
+        if info.jobDisposition == .save {
+            guard let target = info.dictionary()[NSPrintInfo.AttributeKey.jobSavingURL] as? URL else {
+                throw PrintPhotoFailure.couldNotCreatePDF
+            }
+            try await savePDF(url, count: plan.pages.count, range: range, to: target)
+            accepted(1, 1, target)
+            return
+        }
         guard let document = PDFDocument(url: url), document.pageCount == plan.pages.count else {
             throw PrintPhotoFailure.couldNotCreatePDF
-        }
-        let range = pageRange(info, count: document.pageCount)
-        if info.jobDisposition == .save, let target = info.dictionary()[NSPrintInfo.AttributeKey.jobSavingURL] as? URL {
-            let output = range.count == document.pageCount ? document : try extract(range, from: document)
-            guard let data = output.dataRepresentation() else { throw PrintPhotoFailure.couldNotCreatePDF }
-            try data.write(to: target, options: .atomic)
-            return
         }
         if let roll, info.jobDisposition == .spool, range.contains(where: { !sizesMatch(plan.pages[$0].size, info.paperSize) }) {
             // One job handles every uniform roll. Distinct paper lengths require separate native jobs.
@@ -72,12 +75,35 @@ enum PrintNative {
                 segmentInfo.updateFromPMPrintSettings()
                 segments.append((try extract(index..<(index + 1), from: document), segmentInfo))
             }
-            for segment in segments {
+            accepted(0, segments.count, nil)
+            for (index, segment) in segments.enumerated() {
+                try Task.checkCancellation()
                 guard await run(segment.0, info: segment.1, window: window) else { throw PrintPhotoFailure.couldNotPrint }
+                accepted(index + 1, segments.count, nil)
             }
             return
         }
+        try Task.checkCancellation()
+        accepted(0, 1, nil)
         guard await run(document, info: info, window: window) else { throw PrintPhotoFailure.couldNotPrint }
+        accepted(1, 1, nil)
+    }
+
+    @concurrent static func savePDF(_ source: URL, count: Int, range: Range<Int>, to target: URL) async throws {
+        guard !range.isEmpty, range.lowerBound >= 0, range.upperBound <= count,
+              let document = PDFDocument(url: source), document.pageCount == count else {
+            throw PrintPhotoFailure.couldNotCreatePDF
+        }
+        let output = range.count == count ? document : try extract(range, from: document)
+        guard let data = output.dataRepresentation(), PDFDocument(data: data)?.pageCount == range.count else {
+            throw PrintPhotoFailure.couldNotCreatePDF
+        }
+        try Task.checkCancellation()
+        try data.write(to: target, options: .atomic)
+        guard let reopened = PDFDocument(url: target), reopened.pageCount == range.count,
+              try Data(contentsOf: target, options: .mappedIfSafe) == data else {
+            throw HandoffAdmissionError(reason: "Could not verify the saved PDF at \(target.path). Check the file before printing.")
+        }
     }
 
     private static func pageRange(_ info: NSPrintInfo, count: Int) -> Range<Int> {
@@ -88,7 +114,7 @@ enum PrintNative {
         return (first - 1)..<last
     }
 
-    private static func extract(_ range: Range<Int>, from document: PDFDocument) throws -> PDFDocument {
+    nonisolated private static func extract(_ range: Range<Int>, from document: PDFDocument) throws -> PDFDocument {
         let result = PDFDocument()
         for index in range {
             guard let page = document.page(at: index)?.copy() as? PDFPage else { throw PrintPhotoFailure.couldNotCreatePDF }

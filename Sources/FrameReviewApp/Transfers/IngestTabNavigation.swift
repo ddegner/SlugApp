@@ -29,26 +29,38 @@ final class IngestTabNavigation {
         }
     }
 
-    private func owns(_ responder: NSView, in control: NSView) -> Bool {
+    func owns(_ responder: NSView, in control: NSView) -> Bool {
         responder === control || (control as? NSTextField)?.currentEditor() === responder || responder.isDescendant(of: control)
     }
 
-    func advance(in window: NSWindow, backwards: Bool, focus: FocusState<IngestFocus?>.Binding?) -> Bool {
+    func orderedControls(in window: NSWindow) -> [(order: [Int], control: NSView)] {
         var seen = Set<ObjectIdentifier>()
+        return stops.values.sorted {
+            $0.order.lexicographicallyPrecedes($1.order)
+        }.compactMap { stop in
+            guard let control = stop.control, control.window === window, !control.isHiddenOrHasHiddenAncestor,
+                  control.acceptsFirstResponder, (control as? NSControl)?.isEnabled != false,
+                  seen.insert(ObjectIdentifier(control)).inserted else { return nil }
+            return (stop.order, control)
+        }
+    }
+
+    func focusMetadata(at index: Int?) {
+        guard let window = stops.values.compactMap({ $0.control?.window }).first(where: \.isKeyWindow) else { return }
+        let controls = orderedControls(in: window).filter { $0.order.first == IngestTabSection.metadata.rawValue }
+        let match = controls.filter { $0.order.dropFirst().first == index }
+        let target = match.first(where: { $0.control is NSTextField }) ?? match.first ?? controls.first
+        if let target, window.makeFirstResponder(target.control) { target.control.scrollToVisible(target.control.bounds) }
+    }
+
+    func advance(in window: NSWindow, backwards: Bool, focus: FocusState<IngestFocus?>.Binding?) -> Bool {
         // SwiftUI owns both lists. Their key views can change or be proxies as rows load.
         typealias Target = (order: [Int], control: NSView?, list: IngestFocus?)
         let lists: [Target] = focus == nil ? [] : [
             ([IngestTabSection.source.rawValue], nil, .sources),
             ([IngestTabSection.destination.rawValue], nil, .destinations)
         ]
-        let ordered = lists + stops.values.sorted {
-            $0.order.lexicographicallyPrecedes($1.order)
-        }.compactMap { stop in
-            guard let control = stop.control, control.window === window, !control.isHiddenOrHasHiddenAncestor,
-                  control.acceptsFirstResponder, (control as? NSControl)?.isEnabled != false,
-                  seen.insert(ObjectIdentifier(control)).inserted else { return nil }
-            return (stop.order, control, nil)
-        }
+        let ordered: [Target] = lists + orderedControls(in: window).map { ($0.order, $0.control, nil) }
 
         guard !ordered.isEmpty else { return false }
         let index = (window.firstResponder as? NSView).flatMap { current in

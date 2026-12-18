@@ -96,6 +96,8 @@ extension Workspace {
                     throw HandoffAdmissionError(reason: block)
                 }
                 trashingPhotoIDs.formUnion(captureIDs)
+                let history = beginReviewAction("Move to Trash", leases: [request.lease], targets: captureIDs)
+                defer { if !history.settled { reviewUndoHistory.finish(history, with: nil) } }
                 let result: PhotoTrashResult = if let trashPhotos {
                     try await trashPhotos(request.captures, request.lease.url, request.rootIdentity)
                 } else {
@@ -103,6 +105,11 @@ extension Workspace {
                         request.captures, under: request.lease.url, expectedRoot: request.rootIdentity
                     )
                 }
+                for receipt in result.receipts {
+                    recordJobLog(jobID: request.id, workflow: .application, step: "Moved to Trash",
+                                 message: receipt.original.path, affectedPath: receipt.trash?.path)
+                }
+                if !result.receipts.isEmpty { reviewUndoHistory.finish(history, with: .locations(result.receipts)) }
                 // The worker trashes files in capture order and stops at the first failure.
                 var remaining = result.movedFileCount
                 var removedMark = false

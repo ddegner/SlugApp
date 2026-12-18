@@ -99,7 +99,7 @@ final class SelectionMetadataSession {
     }
     var canEdit: Bool { acceptsEdits && (draft.isPaste || baseline != nil) }
     var canSave: Bool { canEdit && draft.canApply }
-    var canRetry: Bool { isReady && saveError == nil && execution?.result?.retryableIDs.isEmpty == false }
+    var canRetry: Bool { false }
     var canStagePaste: Bool { acceptsEdits && !isDirty }
     private var acceptsEdits: Bool {
         canWrite && !isSaving && execution == nil && readError == nil && baseline?.writeProblem == nil
@@ -184,7 +184,7 @@ extension Workspace {
 
     func canSaveSelectionMetadataDeparture(_ departure: SelectionMetadataDeparture) -> Bool {
         selectionMetadataScope(in: departure.session.origin) == departure.session.scope
-            && (departure.session.canRetry || (departure.session.canSave && !needsHiddenReview(departure.session.draft)))
+            && departure.session.canSave && !needsHiddenReview(departure.session.draft)
     }
 
     func selectionMetadataScopeChanges(
@@ -231,8 +231,7 @@ extension Workspace {
             departure.resume()
         case .save:
             guard canSaveSelectionMetadataDeparture(departure) else { return }
-            if session.canRetry { retrySelectionMetadata(in: session.scope) }
-            else { saveSelectionMetadata(in: session.scope) }
+            saveSelectionMetadata(in: session.scope)
             guard let save = session.saveTask else {
                 state.departure = nil
                 return
@@ -281,6 +280,8 @@ extension Workspace {
 
     func reloadSelectionMetadata(in expectedScope: SelectionMetadataScope? = nil) {
         guard let session = activeSelectionMetadataSession(in: expectedScope), !session.isSaving else { return }
+        // Keep the edited fields but obtain a fresh baseline for every original target.
+        session.execution = nil
         loadSelectionMetadata(session, captures: selection(in: session.origin))
     }
 

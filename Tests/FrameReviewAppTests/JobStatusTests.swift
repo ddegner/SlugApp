@@ -206,6 +206,41 @@ struct JobStatusTests {
         await workspace.historyTask?.value
     }
 
+    @Test func acknowledgmentSurvivesRelaunchAndOnlyClosesTheDisplayedJob() throws {
+        let suite = "StatusTests.\(UUID())"
+        let preferences = try #require(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let activity = ReviewActivityState(defaults: preferences)
+        var alerts = 0
+        var chimes = 0
+        activity.failureSound = { alerts += 1 }
+        activity.ingestChime = { chimes += 1 }
+        let jobs = (0..<2).map { _ in JobStatus(id: UUID(), workflow: .ingest, phase: .failed) }
+        let errors = jobs.map { JobLogEvent(jobID: $0.id, workflow: .ingest, severity: .error,
+                                            step: "Write", message: "Disk full", affectedPath: "/Backup/A.jpg") }
+        for (status, event) in zip(jobs, errors) {
+            activity.show(status, event: event)
+            activity.show(status, event: event)
+        }
+        #expect(alerts == 2)
+        let snapshot = JobLogFooterSummary(occurrences: errors, storageError: nil)
+        activity.apply(snapshot)
+        #expect(activity.issueCount == 2)
+        let first = try #require(activity.issues.first)
+        activity.acknowledge([first])
+        let reopened = ReviewActivityState(defaults: preferences)
+        reopened.failureSound = { alerts += 1 }
+        reopened.apply(snapshot)
+        #expect(reopened.issueCount == 1)
+        #expect(reopened.issues.first?.id != first.id)
+        #expect(alerts == 2)
+        let done = JobStatus(id: UUID(), workflow: .ingest, phase: .done, progress: .init(completed: 440, total: 440))
+        let event = JobLogEvent(jobID: done.id, workflow: .ingest, step: "Done", message: "Verified")
+        activity.show(done, event: event)
+        activity.show(done, event: event)
+        #expect(chimes == 1)
+    }
+
     private func makeWorkspace() -> (Workspace, URL) {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         return (testWorkspace(supportDirectory: root), root)

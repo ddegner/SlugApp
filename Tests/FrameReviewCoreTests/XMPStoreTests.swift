@@ -898,7 +898,7 @@ final class XMPStoreTests: XCTestCase {
         }
     }
 
-    func testExhaustedSharedHistoryBudgetStillSavesSidecarAndJPEG() async throws {
+    func testExhaustedSharedHistoryBudgetStoresSidecarAndJPEGReceiptsOnDisk() async throws {
         try await withFixture { sidecar in
             let jpeg = sidecar.deletingPathExtension().appendingPathExtension("jpg")
             try writeJPEG(jpeg, properties: [:] as CFDictionary)
@@ -934,8 +934,14 @@ final class XMPStoreTests: XCTestCase {
                 let packet = try await writer.read(sidecar)
                 XCTAssertEqual(native.metadata.caption, "Saved at capacity")
                 XCTAssertEqual(packet.metadata.caption, "Saved at capacity")
-                XCTAssertTrue(sidecarRecorder.capacityExceeded && sidecarRecorder.changes.isEmpty)
-                XCTAssertTrue(embeddingRecorder.capacityExceeded && embeddingRecorder.changes.isEmpty)
+                XCTAssertFalse(sidecarRecorder.capacityExceeded || embeddingRecorder.capacityExceeded)
+                let diskSidecar = try XCTUnwrap(sidecarRecorder.changes.first)
+                let diskImage = try XCTUnwrap(embeddingRecorder.changes.first)
+                XCTAssertEqual(diskSidecar.byteCount + diskImage.byteCount, 0)
+                _ = try await writer.restoreHistoryChange(diskImage, direction: .undo)
+                _ = try await writer.restoreHistoryChange(diskSidecar, direction: .undo)
+                let restored = try await writer.read(sidecar)
+                XCTAssertEqual(restored.metadata.caption, "Earlier caption")
                 XCTAssertEqual(budget.retainedBytes, budget.limit)
             }
             XCTAssertEqual(budget.retainedBytes, firstCost)

@@ -176,13 +176,15 @@ struct JobLogSnapshot: Sendable {
         }
         var groups: [JobLogIssueGroup] = []
         var indexByIssue: [Key: Int] = [:]
+        var indexByJob: [UUID: Int] = [:]
         for event in occurrences where !acknowledged.contains(event.id) {
             let key = Key(workflow: event.workflow, severity: event.severity, path: event.affectedPath,
                           step: event.step, message: event.message)
-            if let index = indexByIssue[key] {
+            if let index = event.jobID.flatMap({ indexByJob[$0] }) ?? (event.jobID == nil ? indexByIssue[key] : nil) {
                 groups[index].occurrenceIDs.append(event.id)
             } else {
-                indexByIssue[key] = groups.count
+                if let id = event.jobID { indexByJob[id] = groups.count }
+                else { indexByIssue[key] = groups.count }
                 groups.append(JobLogIssueGroup(event: event, occurrenceIDs: [event.id]))
             }
         }

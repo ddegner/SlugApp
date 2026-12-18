@@ -95,7 +95,7 @@ public enum FileJobStatus: String, Codable, Sendable {
     case pending, complete, failed
 }
 
-enum BatchPublication: String, Codable { case applying, reversing, reversed }
+enum BatchPublication: String, Codable { case applying, reversing, reversed, retained }
 
 public struct FileJobItem: Identifiable, Codable, Sendable {
     public let id: UUID
@@ -103,6 +103,7 @@ public struct FileJobItem: Identifiable, Codable, Sendable {
     public let source: URL
     public let destination: URL
     public let role: FileJobRole
+    public internal(set) var trashLocation: URL?
     public internal(set) var status: FileJobStatus = .pending
     public internal(set) var error: String?
     public internal(set) var failure: FileOperationFailure?
@@ -125,6 +126,7 @@ public struct FileJobItem: Identifiable, Codable, Sendable {
     var verifiedOutputByteCount: Int64?
     // The first item carries the transaction marker in the existing durable journal.
     var batchPublication: BatchPublication?
+    var started: Bool?
     var batchStageVersion: FileVersion?
     var createdCopyFolder: Bool?
     var manualPhotoCopy: Bool?
@@ -585,7 +587,7 @@ public struct FileJob: Identifiable, Sendable {
     public var wasReversed: Bool { items.first?.batchPublication == .reversed }
 
     public var unfinishedRenameItems: [FileJobItem] {
-        guard kind == .rename, !wasReversed else { return [] }
+        guard kind == .rename, !wasReversed, items.first?.batchPublication != .retained else { return [] }
         if isManagedBatch, !isComplete { return items }
         let incompleteGroups = Set(items.lazy.filter { $0.status != .complete }.map(\.group))
         return items.filter { incompleteGroups.contains($0.group) }
@@ -850,6 +852,7 @@ public enum FileOperationCheckpoint: Sendable {
 public struct PhotoTrashResult: Sendable {
     public let movedFileCount: Int
     public let failure: String?
+    public internal(set) var receipts: [FileLocationReceipt] = []
 }
 
 public struct FileOperationFailure: Codable, Hashable, Sendable {

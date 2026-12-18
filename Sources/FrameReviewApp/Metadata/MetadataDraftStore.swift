@@ -77,12 +77,13 @@ final class MetadataDraftStore {
     @ObservationIgnored var recoveredIDs: Set<String> = []
     private(set) var checkpointError: String?
 
-    init(clock: ReviewDebounceClock = .continuous, persistence: WorkspaceStore? = nil) {
+    init(clock: ReviewDebounceClock = .continuous, persistence: WorkspaceStore? = nil,
+         initial: Result<[String: MetadataDraft], any Error>? = nil) {
         self.clock = clock
         self.persistence = persistence
         let restored: [String: MetadataDraft]
         do {
-            restored = try persistence?.loadMetadataDrafts() ?? [:]
+            restored = try initial?.get() ?? persistence?.loadMetadataDrafts() ?? [:]
             recoveryReadError = nil
         } catch {
             recoveryReadError = "Local caption drafts could not be opened. \(error.localizedDescription)"

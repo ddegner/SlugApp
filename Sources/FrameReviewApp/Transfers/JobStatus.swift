@@ -10,13 +10,6 @@ extension JobLogWorkflow {
         else { self = .ingest }
     }
 
-    var usesWorkflowFeedback: Bool {
-        switch self {
-        case .copyPhotos, .rename, .export, .captureOneCatalog, .saveMetadata, .batchMetadata, .printPhotos: true
-        default: false
-        }
-    }
-
     var runningTitle: String {
         switch self {
         case .ingest, .autoIngest: "Ingesting"
@@ -77,6 +70,7 @@ struct JobStatus: Equatable, Identifiable {
     var message: String?
     var failedCount: Int?
     var canStop = false
+    var isQueued = false
     var titleOverride: String?
     // The provider receipt stays available for duplicate prevention and read-only verification.
     var terminalOutcome: JobStatus {
@@ -105,7 +99,7 @@ struct JobStatus: Equatable, Identifiable {
         case .export: singular ? "photo prepared" : "photos prepared"
         case .ingest where phase == .preparing: singular ? "capture checked" : "captures checked"
         case .batchMetadata:
-            "\(singular ? "frame" : "frames") \(phase == .checking ? "checked" : phase == .running ? "processed" : "verified")"
+            "\(singular ? "photo" : "photos") \(phase == .checking ? "checked" : "verified")"
         default: singular ? "file verified" : "files verified"
         }
         return "\(progress.completed) of \(progress.total) \(units)"
@@ -132,7 +126,7 @@ struct JobStatus: Equatable, Identifiable {
             primary: primary, backup: backup,
             destination: summary.primaryDirectory?.path, backupDestination: summary.backupDirectory?.path,
             message: message, failedCount: live?.failedCount ?? summary.failedCount,
-            canStop: phase == .running && [.ingest, .copyPhotos, .rename].contains(workflow)
+            canStop: phase == .running && [.ingest, .autoIngest, .copyPhotos, .rename].contains(workflow)
         )
     }
 
@@ -237,6 +231,7 @@ extension Workspace {
             JobStatus(id: $0.key, workflow: .application, phase: .running,
                       destination: $0.value, titleOverride: "Reading subfolders")
         }
+        if let printJobStatus { statuses.append(printJobStatus) }
         if let dropJobStatus { statuses.append(dropJobStatus) }
         if let status = reviewUndoProgress, includingBriefMetadataJobs || visibleMetadataJobs.contains(status.id) {
             statuses.append(status)
@@ -268,8 +263,12 @@ extension Workspace {
         statuses.append(contentsOf: batchTemplateExecutions.reversed()
             .filter { includingBriefMetadataJobs || visibleMetadataJobs.contains($0.jobID) }.map(\.jobStatus))
         if includingBriefMetadataJobs {
+            for (id, description) in metadataSaves.queuedEdits {
+                statuses.append(JobStatus(id: id, workflow: .saveMetadata, phase: .preparing,
+                                          message: description, isQueued: true))
+            }
             let ids = metadataSaves.pendingReviewPhotoIDs(marks: marksStore, drafts: draftStore)
-            if !ids.isEmpty || reviewMetadataActivity != nil {
+            if reviewMetadataActivity != nil || (!ids.isEmpty && metadataSaves.queuedEdits.isEmpty) {
                 let message: String?
                 if ids.count == 1, let id = ids.first {
                     message = tabs.lazy.compactMap { $0.byID[id]?.filename }.first ?? "1 photo pending"
@@ -357,9 +356,11 @@ extension Workspace {
         switch current.workflow {
         case .export:
             Task { await exports.stop(jobID: current.id) }
+        case .batchMetadata:
+            batchTemplateExecutions.first { $0.jobID == current.id }?.stopRequested = true
         case .embedMetadata:
             stopMetadataEmbedding(jobID: status.id)
-        case .ingest, .copyPhotos, .rename:
+        case .ingest, .autoIngest, .copyPhotos, .rename:
             stopTransfer()
         default:
             break

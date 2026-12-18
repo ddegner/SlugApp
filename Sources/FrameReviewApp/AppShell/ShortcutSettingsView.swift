@@ -435,27 +435,35 @@ struct ShortcutHelpView: View {
             }
             Text("Tab moves through Folders, photos and editable Details fields. Shift-Tab goes back. In Folders, use ↑ and ↓ to highlight a folder and Return to open it. Escape leaves metadata editing and keeps your edits. Composition, completion and dialogs handle Escape first.")
                 .font(.callout).foregroundStyle(.secondary)
-            TextField("Search commands or shortcuts", text: $search)
+            TextField("Search commands, gestures or shortcuts", text: $search)
                 .textFieldStyle(.roundedBorder)
                 .accessibilityLabel("Search keyboard shortcuts")
 
             let groups = ShortcutCommandGroup.matching(search, in: preset, assignedOnly: true)
-            if groups.isEmpty {
+            let gestures = CommandSearch.instructions(for: search, includeAll: true).compactMap(\.instruction)
+            if groups.isEmpty && gestures.isEmpty {
                 ContentUnavailableView.search(text: search)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                List(groups) { group in
-                    Section(group.title) {
-                        ForEach(group.commands, id: \.self) { command in
-                            HStack(alignment: .firstTextBaseline) {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(command.searchVocabulary.title)
-                                    Text(command.shortcutScopeTitle(in: preset.bindings))
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
+                List {
+                    if !gestures.isEmpty {
+                        Section("Gestures") {
+                            ForEach(gestures, id: \.self) { Text($0) }
+                        }
+                    }
+                    ForEach(groups) { group in
+                        Section(group.title) {
+                            ForEach(group.commands, id: \.self) { command in
+                                HStack(alignment: .firstTextBaseline) {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(command.searchVocabulary.title)
+                                        Text(command.shortcutScopeTitle(in: preset.bindings))
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    ShortcutBindingLabel(chord: command.nativeChord ?? preset.bindings[command])
                                 }
-                                Spacer()
-                                ShortcutBindingLabel(chord: preset.bindings[command])
                             }
                         }
                     }
@@ -563,7 +571,9 @@ private struct ShortcutCommandGroup: Identifiable {
     var id: String { title }
 
     static func matching(_ search: String, in preset: ShortcutPreset, assignedOnly: Bool = false) -> [Self] {
-        let candidates = ShortcutCommand.configurableCommands.filter { !assignedOnly || preset.bindings[$0] != nil }
+        let candidates = assignedOnly
+            ? ShortcutCommand.allCases.filter { $0.nativeChord != nil || preset.bindings[$0] != nil }
+            : ShortcutCommand.configurableCommands
         let commands = CommandSearch.results(for: search, among: candidates, bindings: preset.bindings).map(\.command)
         let grouped = Dictionary(grouping: commands, by: \.menuGroup)
         let menuOrder = ["File", "Edit", "View", "Review", "Metadata", "Window", "Help"]

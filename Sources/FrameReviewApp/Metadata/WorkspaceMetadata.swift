@@ -86,9 +86,10 @@ extension Workspace {
         let policy = preferences.metadataWriteMode
         let order = preferences.metadataReadOrder
         let readsTags = value == nil || value?.tag != nil
-        let preflight = targets.count > 1 && (!policy.writesSidecar || order.sources.first != .sidecar)
+        let preflight = targets.count > 1 || clearingFolder
         func needsTag(_ capture: PhotoCapture) -> Bool {
             guard readsTags else { return false }
+            if clearingFolder { return true }
             let marks = marksStore.entry(for: capture.id)
             // An explicit change to the displayed state needs no toggle lookup.
             if let picked = value?.tag, marks.isTagged != picked { return false }
@@ -99,11 +100,6 @@ extension Workspace {
             let id = capture.id
             return metadataSaves.hasAdmission(for: id) || needsTag(capture)
                 || (metadataSaves.writes[id] != nil && metadataSaves.pendingMarks[id] == nil)
-        }
-        if waits, !preflight, !readsTags, targets.count > 1, let value {
-            // A busy member of an ordinary selection cannot hold up its neighbors.
-            return submitSelectedReviewMarks(value, selection: targets, in: tab, surfaceMode: mode,
-                                             policy: policy, order: order, registerIndividually: true)
         }
         func resolve(_ photos: [PhotoCapture]) -> ReviewMarkValue {
             value ?? .tag(photos.contains { !marksStore.entry(for: $0.id).isTagged })
@@ -164,14 +160,12 @@ extension Workspace {
             do {
                 let unread = edit.captures.filter(needsTag)
                 var known: [String: Bool] = [:]
-                var skipped = Set<String>()
                 if !unread.isEmpty {
                     let results = try await self.readReviewMarkBatch(unread, order: edit.order)
                     guard results.count == unread.count else { throw XMPStoreError.sourceChanged }
                     for (photo, marks) in zip(unread, results) {
                         affected = photo
                         guard let marks, tab.byID[photo.id] == photo else {
-                            if clearingFolder { skipped.insert(photo.id); continue }
                             throw HandoffAdmissionError(reason: "Couldn’t read the photo’s tag. Refresh the folder and try again.")
                         }
                         let entry = self.marksStore.entry(for: photo.id)
@@ -182,23 +176,20 @@ extension Workspace {
                         }
                     }
                 }
-                if !skipped.isEmpty {
-                    self.reportMetadataSaveIssue("Couldn’t read tags on \(skipped.count) photos. Their tags were left unchanged.",
-                                                 at: edit.lease.url)
-                }
                 @MainActor func tagged(_ photo: PhotoCapture) -> Bool {
                     known[photo.id] ?? self.marksStore.entry(for: photo.id).isTagged
                 }
                 let mark = edit.value ?? .tag(edit.captures.contains { !tagged($0) })
                 let photos = edit.captures.filter { photo in
-                    !skipped.contains(photo.id) && (mark.tag.map { $0 != tagged(photo) } ?? true)
+                    mark.tag.map { $0 != tagged(photo) } ?? true
                 }
                 guard !photos.isEmpty else { return }
                 try validate(photos)
                 if preflight {
                     for photo in photos {
                         affected = photo
-                        _ = try await self.metadata.planCaptureWrite(mark.patch, to: photo, policy: edit.policy, readOrder: edit.order)
+                        let plan = try await self.metadata.planCaptureWrite(mark.patch, to: photo, policy: edit.policy, readOrder: edit.order)
+                        try await self.metadata.validate(plan)
                     }
                     try validate(photos)
                 }
@@ -864,7 +855,7 @@ extension Workspace {
         let readOrder = preferences.metadataReadOrder
         // Copy reads a versioned snapshot of the current draft. Let an already requested copy
         // finish before our own save changes that version (autosave uses this same write path).
-        let pendingEditorialCopy = editorialCopyTask
+        let pendingEditorialCopy = editorialCopySource == capture ? editorialCopyTask : nil
         beginReviewMetadataWrite()
         metadataSaves.advance(id)
         marksStore.removeError(for: id)
@@ -890,7 +881,6 @@ extension Workspace {
                 finishFocusedMetadataWrite(id, in: tab)
                 endReviewMetadataWrite()
             }
-            await pendingEditorialCopy?.value
             @MainActor func stillFocused() -> Bool {
                 advance && activeTab === tab && tab.lease === lease && tab.focused(in: sourceMode)?.id == id
             }
@@ -921,6 +911,7 @@ extension Workspace {
                 onAdvance?(next)
             }
             @MainActor func commitDraft() async throws -> (CaptureMetadataSidecarResult, PendingMetadataEmbedding?) {
+                await pendingEditorialCopy?.value
                 if policy.writesSidecar, paste == nil {
                     let version = draft.snapshot.version
                     return try await commitReviewSidecar(
@@ -1076,26 +1067,37 @@ extension Workspace {
 
     func submitSelectedReviewMarks(
         _ value: ReviewMarkValue, selection: [PhotoCapture], in tab: ReviewTab, surfaceMode: ReviewMode?,
-        policy: MetadataWritePolicy, order: MetadataReadOrder, registerIndividually: Bool = false,
+        policy: MetadataWritePolicy, order: MetadataReadOrder,
         reserved: ReviewHistoryAction? = nil
     ) -> Task<Void, Never> {
         let history = reserved ?? beginMetadataReviewAction("\(value.fieldName) changes on \(selection.count) photos",
                                                             captures: selection, lease: tab.lease)
-        var writes: [Task<Void, Never>] = []
-        for capture in selection {
-            let task = registerIndividually
-                ? registerReviewMark(value, for: [capture], in: tab, mode: surfaceMode ?? tab.mode, group: history)
-                : submitReviewMark(value, for: capture, in: tab, surfaceMode: surfaceMode,
-                                   owner: .selection(history), policy: policy, order: order)
-            guard let write = task else {
-                history.writeFailed = true
-                break
-            }
-            writes.append(write)
-        }
         return Task {
-            for write in writes { await write.value }
-            finishMetadataReviewAction(history, succeeded: !history.writeFailed)
+            var job = JobCoordinator(JobPlan(id: history.id, targets: selection))
+            while let capture = job.next() {
+                guard let write = submitReviewMark(value, for: capture, in: tab, surfaceMode: surfaceMode,
+                                                   owner: .selection(history), policy: policy, order: order) else {
+                    history.writeFailed = true
+                    job.record(.failed)
+                    reportMetadataSaveIssue(notice ?? "Unable to save the requested mark.", at: capture.primary.url,
+                                            jobID: job.result.id)
+                    break
+                }
+                await write.value
+                job.record(history.writeFailed ? .failed : .verified)
+            }
+            finishMetadataReviewAction(history, succeeded: job.result.complete)
+            if !job.result.complete {
+                if value.tag != nil {
+                    for capture in selection.dropFirst(job.result.verified) {
+                        marksStore.setPendingTag(nil, for: capture.id)
+                    }
+                    refreshTagProjection(in: tab, surfaceMode: surfaceMode)
+                }
+                recordJobLog(jobID: job.result.id, workflow: .saveMetadata, severity: .warning,
+                             step: "Stopped", message: "\(job.result.verified) verified · \(job.result.untouched) untouched",
+                             affectedPath: tab.lease.url.path)
+            }
         }
     }
 

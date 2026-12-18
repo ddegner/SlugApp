@@ -18,7 +18,11 @@ enum CommandSearch {
         let command: ShortcutCommand
         let alias: Alias?
 
+        var destinationID: UUID?
+        var destinationName: String?
+        var instruction: String?
         var id: ShortcutCommand { command }
+        var rowID: String { destinationID?.uuidString ?? instruction ?? command.rawValue }
 
         var synonyms: [String] {
             let names = command.searchVocabulary.aliases.map(\.title)
@@ -62,7 +66,8 @@ enum CommandSearch {
         typealias Match = (result: Result, score: Int, preference: Int, offset: Int)
         return commands.enumerated().compactMap { offset, command -> Match? in
             guard let entry = catalog[command] else { return nil }
-            let chord = bindings[command]
+            if command == .deselectPhotos, words == "select all" || words.hasPrefix("select all ") { return nil }
+            let chord = command.nativeChord ?? bindings[command]
             // A bare rating or color also names a filter. List the setter first and show both verbs.
             let menuWeight = command.rating != nil || command.color != nil ? 101 : 100
             let titleScore = max(score(words, in: entry.title, exact: 100),
@@ -93,6 +98,49 @@ enum CommandSearch {
             if lhs.preference != rhs.preference { return lhs.preference < rhs.preference }
             return lhs.offset < rhs.offset
         }.map(\.result)
+    }
+
+    private static let gestures = [
+        "Pinch to resize thumbnails in the Contact Sheet.",
+        "Pinch to zoom in or out in Preview.",
+        "In Preview, double-click a detail to see it at 100%.",
+        "Drag a zoomed photo to pan in Preview.",
+        "Double-click the filename in Preview to rename a photo.",
+        "Option-click a star filter to show only that rating.",
+        "Drag across star filters to change several at once.",
+        "Double-click a folder title to rename it.",
+        "Drag field names to reorder fields in Details.",
+        "Right-click a command to edit its shortcut."
+    ].map { (text: $0, terms: normalizedWords("gestures " + $0)) }
+
+    static func instructions(for input: String, includeAll: Bool = false) -> [Result] {
+        let query = normalizedWords(input)
+        guard query.count >= 3 || (includeAll && input.isEmpty) else { return [] }
+        let words = query.split(separator: " ")
+        return gestures.compactMap { item in
+            guard words.allSatisfy({ item.terms.contains($0) }) else { return nil }
+            return Result(command: .showShortcutHelp, alias: nil, instruction: item.text)
+        }
+    }
+
+    static func destinations(for input: String, in items: [ExportDestination]) -> [Result] {
+        let query = normalizedWords(input)
+        guard query.count >= 2 else { return [] }
+        return items.enumerated().compactMap { index, item in
+            let service: String
+            switch item.target {
+            case .editor(let editor): service = editor.title
+            case .application(let path, _): service = URL(filePath: path).deletingPathExtension().lastPathComponent
+            case .sftp: service = "SFTP FTP"
+            case .plugin(let settings):
+                service = settings.descriptor.displayName + " " + settings.descriptor.identifier
+            case .website(let url): service = (URL(string: url)?.host ?? "") + " website"
+            }
+            let terms = normalizedWords("Export \(item.name) \(service)")
+            guard query.split(separator: " ").allSatisfy({ terms.contains($0) }) else { return nil }
+            return Result(command: ExportDestinationSlot(rawValue: index)?.command ?? .exportPhotos,
+                          alias: nil, destinationID: item.id, destinationName: item.name)
+        }
     }
 
     private static func normalizedWords(_ text: String) -> String {

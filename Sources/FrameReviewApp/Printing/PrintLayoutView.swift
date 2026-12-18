@@ -76,10 +76,29 @@ struct PrintLayoutView: View {
 
     private func submit() {
         Task {
-            await model.printPhotos { issue in
-                workspace.showJobOutcome(JobStatus(id: UUID(), workflow: .printPhotos,
-                                                   phase: .failed, message: issue))
+            let id = UUID()
+            defer {
+                if workspace.printJobStatus?.id == id { workspace.printJobStatus = nil }
             }
+            var receipt = ""
+            await model.printPhotos(progress: { count, total, pdf in
+                let status = JobStatus(id: id, workflow: .printPhotos, phase: total == 0 ? .preparing : .running,
+                                       progress: total == 0 ? nil : .init(completed: count, total: total))
+                workspace.printJobStatus = status
+                guard total > 0 else { return }
+                receipt = pdf == nil ? "\(count) of \(total) print segments accepted." : "PDF saved and verified."
+                if count > 0 {
+                    workspace.recordJobLog(jobID: id, workflow: .printPhotos, step: pdf == nil ? "Accepted" : "Verified",
+                                           message: receipt, affectedPath: pdf?.path)
+                }
+                if count == total {
+                    workspace.showJobOutcome(JobStatus(id: id, workflow: .printPhotos, phase: .done,
+                                                       progress: status.progress, destination: pdf?.path, message: receipt))
+                }
+            }, onFailure: { issue in
+                workspace.showJobOutcome(JobStatus(id: id, workflow: .printPhotos, phase: .failed,
+                                                   message: receipt.isEmpty ? issue : "\(receipt) \(issue)"))
+            })
         }
     }
 

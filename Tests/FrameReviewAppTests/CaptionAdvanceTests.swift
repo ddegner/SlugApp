@@ -1183,6 +1183,56 @@ struct CaptionAdvanceTests {
         }
     }
 
+    @Test func metadataScopeSurvivesWhenEveryFileReceiptSpillsToDisk() async throws {
+        try await withShortlist(mode: .grid) { workspace, tab, captures in
+            let capture = captures[0]
+            let history = ReviewUndoHistory(byteLimit: 1_024)
+            let recorder = MetadataChangeRecorder(budget: history.budget)
+            let action = ReviewHistoryAction(name: "Caption", leases: [tab.lease],
+                                             targets: [capture.id], recorder: recorder)
+            history.begin(action)
+            action.metadataCaptures = [capture]
+            history.reserveMetadataScope(for: action)
+            #expect(history.budget.retainedBytes == history.budget.limit)
+            let plan = try await workspace.metadata.planCaptureWrite(
+                .init(caption: .set("Press box")), to: capture, policy: .sidecar
+            )
+            _ = try await workspace.metadata.applyCaptureSidecar(plan, recordingChanges: recorder)
+            let change = try #require(recorder.takeChanges().first)
+            #expect(change.byteCount == 0)
+            history.finish(action, with: .metadata(files: [change], labels: []))
+            #expect(history.next(.undo) === action)
+            #expect(action.effect != nil)
+            _ = try await workspace.metadata.restoreHistoryChange(change, direction: .undo)
+            #expect(!FileManager.default.fileExists(atPath: capture.sidecar.path))
+        }
+    }
+
+    @Test func oversizedCaptureScopeRejectsTheFirstWriteBeforePublication() async throws {
+        try await withShortlist(mode: .grid) { workspace, tab, captures in
+            let capture = captures[0]
+            let history = ReviewUndoHistory(byteLimit: 128)
+            let recorder = MetadataChangeRecorder(budget: history.budget)
+            let action = ReviewHistoryAction(name: "Caption", leases: [tab.lease],
+                                             targets: [capture.id], recorder: recorder)
+            history.begin(action)
+            action.metadataCaptures = [capture]
+            history.reserveMetadataScope(for: action)
+            #expect(recorder.capacityExceeded)
+            let plan = try await workspace.metadata.planCaptureWrite(
+                .init(caption: .set("Press box")), to: capture, policy: .sidecar
+            )
+            do {
+                _ = try await workspace.metadata.applyCaptureSidecar(plan, recordingChanges: recorder)
+                Issue.record("The sidecar was written without room for the Undo entry.")
+            } catch let failure as XMPSidecarWriteFailure {
+                #expect(failure.publication == .notPublished)
+                #expect(failure.underlyingError as? XMPStoreError == .tooLarge)
+            }
+            #expect(!FileManager.default.fileExists(atPath: capture.sidecar.path))
+        }
+    }
+
     @Test func historyBudgetDropsDependentEntriesWhenAnActionIsTooLarge() async throws {
         try await withShortlist(mode: .grid) { _, tab, captures in
             let affected = ReviewLocalLabelChange(id: captures[0].id, before: .red, after: .none)
@@ -1214,7 +1264,7 @@ struct CaptionAdvanceTests {
                                             recorder: MetadataChangeRecorder(budget: history.budget))
             history.begin(older)
             history.finish(older, with: .metadata(files: [], labels: [.init(id: olderCapture.id, before: .red, after: .none)]))
-            let recorder = MetadataChangeRecorder(budget: history.budget)
+            let recorder = MetadataChangeRecorder(budget: .init(limit: 0, spillLimit: 0))
             let skipped = ReviewHistoryAction(name: "Caption", leases: [tab.lease], targets: [captures[1].id], recorder: recorder)
             history.begin(skipped)
             let bytes = Data([1, 2, 3])

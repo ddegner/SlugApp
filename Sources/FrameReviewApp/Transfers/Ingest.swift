@@ -643,10 +643,6 @@ extension Workspace {
             draft.error = operationsError ?? "The transfer journal is unavailable."
             return nil
         }
-        guard metadataPending.isEmpty else {
-            draft.error = "Wait for the current metadata saves to finish, then start the transfer."
-            return nil
-        }
         let needsHistory = ingestHistoryNeedsReview(draft)
         let hasIncoming = draft.incomingIngestSources.contains { !$0.captures.isEmpty }
         guard let task = previewIngest(draft, operations: operations, startWhenReady: true) else { return nil }

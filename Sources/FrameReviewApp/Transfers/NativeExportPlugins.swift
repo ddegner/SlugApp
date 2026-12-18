@@ -35,15 +35,19 @@ extension ExportDestination {
         case .editor(.captureOne): .captureOneCatalog
         case .editor, .application: .openInApplication
         case .website: .openWebsite
-        case .plugin: nil
+        case .plugin, .sftp: nil
         }
     }
 
-    var needsApplication: Bool { target == .editor(.other) }
+    var needsApplication: Bool {
+        guard case .editor(let app) = target, nativePlugin == .openInApplication else { return false }
+        guard let identifier = app.bundleIdentifier else { return true }
+        return NSWorkspace.shared.urlForApplication(withBundleIdentifier: identifier) == nil
+    }
 
     var applicationName: String? {
         switch target {
-        case .editor(.photoshop): ExternalEditorTarget.photoshop.title
+        case .editor(let app) where app != .other: app.title
         case .application(let path, _): URL(filePath: path).deletingPathExtension().lastPathComponent
         default: nil
         }
@@ -52,7 +56,8 @@ extension ExportDestination {
     mutating func changeApplication(to url: URL) throws {
         guard nativePlugin == .openInApplication else { return }
         let replacement = try Self.application(url)
-        if name == applicationName || (needsApplication && name == "Choose Application…") { name = replacement.name }
+        if name == applicationName || (target == .editor(.wordPress) && name == "WordPress")
+            || (needsApplication && name == "Choose Application…") { name = replacement.name }
         target = replacement.target
         files = replacement.files
     }
@@ -60,8 +65,8 @@ extension ExportDestination {
     func applicationURL() throws -> URL {
         let url: URL?
         switch target {
-        case .editor(.photoshop):
-            url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.adobe.Photoshop")
+        case .editor(let app) where nativePlugin == .openInApplication:
+            url = app.bundleIdentifier.flatMap { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }
         case let .application(path, bookmark):
             var stale = false
             let resolved = try? URL(resolvingBookmarkData: bookmark, options: [.withSecurityScope, .withoutUI],
@@ -83,6 +88,18 @@ extension ExportDestination {
 extension Workspace {
     typealias ExportApplicationLauncher = @MainActor ([URL], URL, FolderLease) async throws -> Void
 
+    @concurrent nonisolated private static func validatedApplication(
+        _ item: ExportDestination, for originals: [PhotoFile]
+    ) async throws -> URL {
+        for file in originals {
+            try Task.checkCancellation()
+            guard file.isCurrent() else {
+                throw HandoffAdmissionError(reason: "\(file.url.lastPathComponent) changed. Refresh the folder.")
+            }
+        }
+        return try item.applicationURL()
+    }
+
     /// Freeze the preset while metadata saves complete. A closed picker or
     /// a different selection must never cause a delayed launch.
     func sendToApplication(_ draft: ExportDraft, launch: ExportApplicationLauncher? = nil,
@@ -103,11 +120,19 @@ extension Workspace {
                 throw HandoffAdmissionError(reason: "Reload plugins and check this preset.")
             }
         }
-        if plugin != .openWebsite {
+        func validateDelivery() throws {
+            try checkExportMetadata(draft)
             for capture in draft.captures {
                 if let reason = deliveryHandoffBlock(for: capture) {
                     throw HandoffAdmissionError(reason: reason)
                 }
+            }
+        }
+        if plugin != .openWebsite {
+            let files = item.files ?? .primaryOriginal
+            let rejected = draft.captures.filter { files.files(for: $0).isEmpty }
+            guard rejected.isEmpty else {
+                throw HandoffAdmissionError(reason: "\(files.title) is unavailable for \(rejected.map(\.filename).joined(separator: ", ")).")
             }
         }
         switch plugin {
@@ -118,20 +143,22 @@ extension Workspace {
             }
         case .openInApplication:
             let files = item.files ?? .primaryOriginal
-            let url = try item.applicationURL()
-            let originals = draft.captures.flatMap(files.files(for:))
+            let captures = draft.captures
+            let originals = captures.flatMap(files.files(for:))
             guard !originals.isEmpty else {
                 throw HandoffAdmissionError(reason: "No photos match \(files.title).")
             }
-            for capture in draft.captures where files.files(for: capture).contains(where: {
+            let url = try await Self.validatedApplication(item, for: originals)
+            try Task.checkCancellation()
+            guard exports.draft === draft, draft.destinations.selected == item, draft.captures == captures,
+                  canStartExport, exports.canPerformJobAction else { throw CancellationError() }
+            try validateDelivery()
+            for capture in captures where files.files(for: capture).contains(where: {
                 $0.kind == .raster && PhotoFile.Kind.isJPEGExtension($0.url.pathExtension)
             }) {
                 if let reason = jpegDeliveryBlock(for: capture, embedsSavedXMP: false) {
                     throw HandoffAdmissionError(reason: reason)
                 }
-            }
-            if let changed = originals.first(where: { !$0.isCurrent() }) {
-                throw HandoffAdmissionError(reason: "\(changed.url.lastPathComponent) changed. Refresh the folder.")
             }
             let paths: [URL]
             let folder: FolderLease
@@ -145,6 +172,7 @@ extension Workspace {
             if let launch { try await launch(paths, url, folder) }
             else { try await openExternalFiles(paths, url, folder, afterMove: item.movesOriginals) }
         case .captureOneCatalog:
+            try validateDelivery()
             let files = item.files ?? .primaryOriginal
             guard let tab = activeTab, tab.lease === draft.source, tab.canReviewPhotos,
                   tab.canWrite, !tab.isLoading, !transferReconnectIsKey, transferCommitTask == nil else {
@@ -170,11 +198,11 @@ extension Workspace {
                 guard exports.draft === draft, draft.destinations.selected == item,
                       tab === activeTab, canStartExport, exports.canPerformJobAction,
                       matches.allSatisfy({ tab.byID[$0.id] == $0 }) else { throw CancellationError() }
+                try validateDelivery()
                 try startCatalogGroup(CatalogExportQueue(plan))
             } else {
                 try presentCaptureOneCatalog(tab: tab, window: draft.reviewWindow, captures: draft.captures,
                                              files: files, preferredName: item.catalogName)
-                catalogDelivery.request?.batchID = UUID()
             }
         }
     }

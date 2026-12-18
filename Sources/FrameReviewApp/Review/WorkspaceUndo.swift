@@ -84,16 +84,28 @@ extension Workspace {
 
     func finishMetadataReviewAction(_ action: ReviewHistoryAction, succeeded: Bool) {
         guard !action.settled else { return }
-        if action.recorder.capacityExceeded {
+        if action.recorder.capacityExceeded && action.recorder.changes.isEmpty {
             reviewUndoHistory.finish(action, with: nil, historyBoundary: true)
             return
         }
-        let changes = succeeded ? action.recorder.takeChanges() : []
+        // Failed commands still own their verified publication receipts. Only an
+        // explicit Undo may consume them. Unverified or later changes fail validation.
+        let changes = action.recorder.takeChanges()
         let labels = action.previousLabels.compactMap { id, prior -> ReviewLocalLabelChange? in
             let current = marksStore.entry(for: id).localMark?.label ?? .none
             return prior == current ? nil : ReviewLocalLabelChange(id: id, before: prior, after: current)
         }
-        reviewUndoHistory.finish(action, with: succeeded && (!changes.isEmpty || !labels.isEmpty)
+        if !succeeded {
+            // An unreadable, untouched capture must not prevent undoing verified writes.
+            let written = Set(changes.map(\.url))
+            let changedLabels = Set(labels.map(\.id))
+            action.metadataCaptures = action.metadataCaptures.filter { capture in
+                written.contains(capture.sidecar) || changedLabels.contains(capture.id)
+                    || capture.files.contains { written.contains($0.url) }
+            }
+            action.targets = Set(action.metadataCaptures.map(\.id)).union(changedLabels)
+        }
+        reviewUndoHistory.finish(action, with: !changes.isEmpty || (succeeded && !labels.isEmpty)
             ? .metadata(files: changes, labels: labels) : nil)
     }
 
@@ -105,6 +117,7 @@ extension Workspace {
 
     func prepareMetadataReviewAction(_ action: ReviewHistoryAction, captures: [PhotoCapture]) {
         action.metadataCaptures = captures
+        reviewUndoHistory.reserveMetadataScope(for: action)
         action.previousLabels = Dictionary(captures.map { ($0.id, marksStore.entry(for: $0.id).localMark?.label ?? .none) },
                                            uniquingKeysWith: { first, _ in first })
     }
@@ -202,7 +215,6 @@ extension Workspace {
                 reviewUndoHistory.discardFailedReplay(action)
                 invalidateNativeMetadataRedo(for: action.targets)
                 reviewStatusMessage.dismiss(reviewHistoryStatusID)
-                NSSound.beep()
                 let message = "Couldn’t \(direction.rawValue) \(action.name). \(error.localizedDescription)"
                 showJobOutcome(JobStatus(id: job, workflow: .application, phase: .failed,
                                          message: message, titleOverride: "\(direction.name) Failed"),
@@ -229,7 +241,7 @@ extension Workspace {
             if let reason = transferBlock(for: capture) { return reason }
         }
         switch effect {
-        case .files:
+        case .files, .locations, .copies:
             return canAcceptFolderTransfer && transferCommitTask == nil ? nil : "Wait for the current file operation to finish."
         case .folders(let changes):
             guard canAcceptFolderTransfer && transferCommitTask == nil else {
@@ -254,6 +266,23 @@ extension Workspace {
             change.surveyRows?.apply(direction)
         case .surveyRows(let change):
             change.apply(direction)
+        case .copies, .locations:
+            guard let operations else { throw FileOperationError.invalidRecipe }
+            reviewFileReplayID = jobID
+            defer {
+                reviewFileReplayID = nil
+                for tab in tabs where action.leases.contains(where: { $0.url == tab.lease.url }) { scan(tab) }
+            }
+            let locations: [FileLocationReceipt]
+            if case .copies(let id) = effect { locations = try await operations.copyLocations(for: id) }
+            else if case .locations(let current) = effect { locations = current }
+            else { throw FileOperationError.invalidRecipe }
+            let log = jobLog
+            let result = try await operations.reverseLocations(locations) { receipt in
+                log.record(.init(jobID: jobID, workflow: .application, step: direction.name,
+                                 message: receipt.original.path, affectedPath: (receipt.trash ?? receipt.original).path))
+            }
+            action.effect = .locations(result)
         case .files(let change):
             try await replayHistoryFiles(change, direction: direction, jobID: jobID)
         case .folders(let changes):

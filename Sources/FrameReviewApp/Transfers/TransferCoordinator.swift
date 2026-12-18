@@ -6,7 +6,6 @@ import Observation
 final class TransferCoordinator {
     @ObservationIgnored var ingestVolumes = IngestVolumeDiscovery()
     var pendingInlineRename: PhotoCapture?
-    var editorHandoff: EditorHandoff?
     var draft: TransferDraft? {
         didSet {
             guard oldValue !== draft else { return }

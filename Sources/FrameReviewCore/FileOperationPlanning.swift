@@ -59,10 +59,28 @@ extension FileOperations {
         )
     }
 
+    /// Validate each distinct projection once before creating any output folders.
+    /// The writer still checks the source version and rendered bytes at publication.
+    private func validateRequiredCopyMetadata(_ job: FileJob) throws {
+        var checked = Set<URL>()
+        for item in job.items {
+            try Task.checkCancellation()
+            if let issue = item.metadataIssue {
+                throw FileOperationError.unavailable(item.source, issue.reason)
+            }
+            guard let plan = item.copyImageMetadata, plan.strictProjection == nil,
+                  plan.savedJPEG == nil, checked.insert(item.source).inserted else { continue }
+            if let issue = try item.renderTransformedCopy().issue {
+                throw FileOperationError.unavailable(item.source, issue.reason)
+            }
+        }
+    }
+
     /// Binds the reviewed paths to an actual directory at commit. Persist and run the returned job normally.
     public func materializePhotoCopy(_ preview: PhotoCopyPreview) throws -> FileJob {
         if let conflict = preview.nameConflicts.first { throw conflict.reason }
         var job = preview.job
+        try validateRequiredCopyMetadata(job)
         guard !job.items.isEmpty else { throw FileOperationError.noFiles }
         let root = try JobDirectory(url: preview.root, writable: true)
         guard root.url.path == preview.root.path,
@@ -474,6 +492,7 @@ extension FileOperations {
         _ preview: IngestPreview, after finish: IngestFinishAction? = nil, autoIngestRuleID: UUID? = nil
     ) throws -> FileJob {
         var job = preview.job
+        try validateRequiredCopyMetadata(job)
         for proof in preview.proofs { try proof.revalidate() }
         for receipt in preview.skippedSourceReceipts { try receipt.revalidate(verifyContents: true) }
         try checkAbsentSidecars(preview.absentSidecars)
@@ -870,7 +889,7 @@ extension FileOperations {
             if let issue = rendered.issue { item.metadataIssue = issue }
             return nil
         }
-        // Keep a successful projection tied to the reviewed output. A known skip copies the original instead.
+        // Keep a successful projection tied to the reviewed output.
         item.copyImageMetadata?.strictProjection = PreparedStrictCopyProjection(byteCount: Int64(bytes.count),
                                                                                 digest: PreparedCopyMetadata.digest(bytes))
         return projection

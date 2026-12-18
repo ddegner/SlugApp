@@ -767,7 +767,7 @@ struct FolderRefreshTests {
         await workspace.writeTask?.value
     }
 
-    @Test func resumedRenameHoldsTheFirstScanThroughASymlinkedAncestor() async throws {
+    @Test func interruptedRenameNeverRestartsDuringTheFirstScanThroughASymlinkedAncestor() async throws {
         let root = try makeFolder()
         let manager = FileManager.default
         defer { try? manager.removeItem(at: root) }
@@ -799,27 +799,14 @@ struct FolderRefreshTests {
         #expect(tab.isLoading)
         #expect(tab.captures.isEmpty)
         workspace.retry(persisted)
-        let transfer = try #require(workspace.transferTask)
-        #expect(tab.isRenaming)
-        #expect(initial.isCancelled)
-
+        #expect(workspace.transferTask == nil)
+        #expect(!tab.isRenaming && !initial.isCancelled)
         feed.requests[0].stream.yield(previous)
         feed.requests[0].stream.finish()
         await initial.value
-        #expect(tab.captures.isEmpty)
-        await transfer.value
-        try #require(await eventually { feed.requests.count == 2 })
-        #expect(!tab.isRenaming)
-        #expect(feed.requests[1].previous == nil)
-
-        let refreshed = try #require(try await snapshots(in: alias).last)
-        let capture = try #require(refreshed.captures.first)
-        #expect(capture.filename == "Renamed_0001.jpg")
-        let followUp = try #require(tab.scanTask)
-        feed.requests[1].stream.yield(refreshed)
-        feed.requests[1].stream.finish()
-        await followUp.value
-        #expect(tab.visible == [capture])
+        #expect(feed.requests.count == 1)
+        #expect(FileManager.default.fileExists(atPath: original.path))
+        #expect(!FileManager.default.fileExists(atPath: item.destination.path))
         #expect(!tab.isLoading)
         await workspace.historyTask?.value
         await workspace.writeTask?.value

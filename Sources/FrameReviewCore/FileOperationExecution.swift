@@ -207,8 +207,8 @@ extension FileOperations {
                 job.items[index].metadataIssue = metadataIssue
                 if sourceItem.transformsCopy { job.items[index].verifiedOutputByteCount = synchronized.byteCount }
                 job.items[index].stageVerified = true
+                if let metadataIssue { throw FileOperationError.unavailable(sourceItem.source, metadataIssue.reason) }
                 if job.isManagedBatch {
-                    if let metadataIssue { throw FileOperationError.unavailable(sourceItem.source, metadataIssue.reason) }
                     job.items[index].batchStageVersion = staged.version
                     try journal.update(job.items[index], jobID: job.id)
                     writers[index] = nil
@@ -394,7 +394,7 @@ extension FileOperations {
                 try markComplete(index, in: &job, reporter: &reporter)
             } catch {
                 try recordFailure(error, stage: .rename, at: index, in: &job, reporter: &reporter, reportLegacy: false)
-                // Stop the group here. The enclosing batch reverses any published members.
+                // Retain previously published members. Only explicit Undo may reverse them.
                 break
             }
         }

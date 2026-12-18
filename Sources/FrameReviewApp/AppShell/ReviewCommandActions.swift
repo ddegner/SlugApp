@@ -203,7 +203,7 @@ extension ShortcutCommand {
         if scope == .application { return true }
         switch self {
         case .findByFilename, .findCommands, .recheckFolder, .rename, .untagAll,
-             .copyPhotos, .exportPhotos, .exportSecondaryDestination, .printPhotos, .openInEditor,
+             .copyPhotos, .exportPhotos, .exportSecondaryDestination, .exportThirdDestination, .exportFourthDestination, .printPhotos,
              .batchTemplate, .toggleFolders, .toggleDetails, .togglePanels, .folderBack, .folderForward:
             return true
         default:
@@ -347,9 +347,11 @@ extension Workspace {
             }
         }
 
+        if let slot = ExportDestinationSlot.allCases.first(where: { $0.command == command }) {
+            return action(canBeginExport(in: surfaceMode)) { self.beginExport(in: surfaceMode, selecting: slot) }
+        }
+
         switch command {
-        case .openCaptureOne:
-            return action(canBeginCaptureOneCatalog(in: surfaceMode)) { self.beginCaptureOneCatalog(in: surfaceMode) }
         case .systemPreview:
             guard let tab, tab.hasSelection(in: surfaceMode) else { return .unavailable }
             return action { self.openPhotosInPreview(tab.selectedCaptures(in: surfaceMode), lease: tab.lease) }
@@ -392,14 +394,8 @@ extension Workspace {
             return action(renameSelectionProblem(in: surfaceMode) == nil) { self.beginRename(in: window) }
         case .copyPhotos:
             return action(canBeginCopyPhotos(in: surfaceMode)) { self.beginCopyPhotos(in: surfaceMode) }
-        case .exportPhotos:
-            return action(canBeginExport(in: surfaceMode)) { self.beginExport(in: surfaceMode, selecting: .primary) }
-        case .exportSecondaryDestination:
-            return action(canBeginExport(in: surfaceMode)) { self.beginExport(in: surfaceMode, selecting: .secondary) }
         case .printPhotos:
             return action(canBeginPrintLayout(in: surfaceMode)) { self.beginPrintLayout(in: surfaceMode) }
-        case .openInEditor:
-            return action(canOpenInEditor(in: surfaceMode)) { self.openInEditor(in: surfaceMode) }
         case .revealInFinder:
             guard let capture, canReview else { return .unavailable }
             return action { NSWorkspace.shared.activateFileViewerSelecting([capture.primary.url]) }
@@ -408,6 +404,24 @@ extension Workspace {
             let photos = photoTrashTargets(in: surfaceMode)
             return action(canMovePhotosToTrash(photos, in: tab)) {
                 self.requestPhotoTrash(photos, in: tab, window: window)
+            }
+        case .selectAllPhotos:
+            return action(canReview && tab?.visible.isEmpty == false) { self.selectAll(surfaceMode: surfaceMode) }
+        case .undoReview, .redoReview:
+            let direction: ReviewHistoryDirection = command == .undoReview ? .undo : .redo
+            return action(reviewUndoTask == nil && reviewUndoHistory.next(direction) != nil) {
+                self.runReviewHistory(direction)
+            }
+        case .openParentFolder:
+            guard let root = tab?.lease.url else { return .unavailable }
+            let parent = root.deletingLastPathComponent()
+            return action(parent.path != root.path) { self.navigateFolderAncestor(parent, from: window) }
+        case .editFieldLayout:
+            return action(canReview) { self.fieldLayoutWindow = window }
+        case .shortcutSettings:
+            return action(presentSettings != nil) {
+                self.settingsPane = .shortcuts
+                self.presentSettings?()
             }
         case .deselectPhotos:
             return action(canReview && tab?.selectionSize != .empty) { self.clearSelection(surfaceMode: surfaceMode) }
@@ -542,20 +556,16 @@ extension Workspace {
             guard displayed == nil, advance == nil, let session = selectionMetadataSession(for: scope) else {
                 return .unavailable
             }
-            let retry = session.canRetry
-            if !retry && needsHiddenReview(session.draft) { return .init(isEnabled: false, reason: "Review hidden changes.") {} }
-            var action = ReviewCommandAction(
-                isEnabled: session.canSave || retry,
+            if needsHiddenReview(session.draft) { return .init(isEnabled: false, reason: "Review hidden changes.") {} }
+            return ReviewCommandAction(
+                isEnabled: session.canSave,
                 reason: session.hasInvalidKeywords ? "Check keyword quotes." : session.message
                     ?? (session.isSaving ? "A save is in progress." : "Check a field to apply.")
             ) {
                 guard self.selectionMetadataScope(in: mode) == scope,
                       self.selectionMetadataSession(for: scope) === session else { return }
-                if retry { self.retrySelectionMetadata(in: scope) }
-                else { self.saveSelectionMetadata(in: scope) }
+                self.saveSelectionMetadata(in: scope)
             }
-            if retry { action.title = "Retry Save" }
-            return action
         }
         guard let tab = activeTab, let photo = tab.focused(in: mode),
               displayed == nil || displayed == photo else { return .unavailable }
@@ -600,14 +610,16 @@ extension Workspace {
             notice = "Preview is unavailable. Open Help → Keyboard Shortcuts to see your current keys."
             return
         }
-        let url: URL
-        do {
-            url = try makeShortcutGuide()
-        } catch {
-            notice = "Couldn’t create the shortcut PDF. \(error.localizedDescription) Open Help → Keyboard Shortcuts to see your current keys."
-            return
-        }
+        let snapshot = ShortcutGuidePDF(preset: shortcutLibrary.activePreset,
+                                        destinations: exports.draft?.destinations ?? .load(from: saved))
         Task {
+            let url: URL
+            do {
+                url = try await Task.detached(priority: .userInitiated) { try snapshot.render() }.value
+            } catch {
+                notice = "Couldn’t create the shortcut PDF. \(error.localizedDescription) Open Help → Keyboard Shortcuts to see your current keys."
+                return
+            }
             do {
                 _ = try await NSWorkspace.shared.open([url], withApplicationAt: preview, configuration: .init())
                 didOpenShortcutGuide()

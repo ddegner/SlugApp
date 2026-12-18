@@ -15,6 +15,7 @@ final class MetadataExchange: Sendable {
 /// verified publications by this workspace can advance their file revisions.
 @MainActor
 final class PendingMetadataEdit {
+    let id = UUID()
     let ids: Set<String>
     let value: ReviewMarkValue?
     private(set) var captures: [PhotoCapture]
@@ -94,6 +95,17 @@ final class MetadataSaveCoordinator {
         return ids
     }
 
+    var queuedEdits: [(UUID, String)] {
+        _ = progressRevision
+        return admissions.compactMap { entry in
+            let edit = entry.edit
+            guard waiting.contains(edit.id) else { return nil }
+            return (edit.id, edit.captures.count == 1 ? edit.captures[0].filename : "\(edit.ids.count) photos")
+        }
+    }
+
+    private var waiting = Set<UUID>()
+
     func hasAdmission(for id: String) -> Bool {
         !admissions.isEmpty && admissions.contains { $0.edit.ids.contains(id) }
     }
@@ -110,6 +122,7 @@ final class MetadataSaveCoordinator {
         finished: @escaping @MainActor (String) -> Void
     ) -> Task<Void, Never> {
         let predecessors = admissions.filter { !$0.edit.ids.isDisjoint(with: edit.ids) }.map(\.task)
+        waiting.insert(edit.id)
         let task = Task {
             defer {
                 admissions.removeAll { $0.edit === edit }
@@ -117,6 +130,7 @@ final class MetadataSaveCoordinator {
             }
             for predecessor in predecessors { await predecessor.value }
             while let write = edit.ids.lazy.compactMap({ self.writes[$0] }).first { await write.value }
+            waiting.remove(edit.id)
             await perform()
         }
         admissions.append((edit, task))

@@ -2,6 +2,8 @@
 
 **Mac implementation · 16 December 2026 · baseline `c9cb975`**
 
+This plan records the Mac refactor and its measurements. The [design manifesto](design-philosophy.md) governs new decisions. See the design reference for [code responsibilities](design-reference.md#code), [command targets](design-reference.md#targets) and [job recovery](design-reference.md#jobs).
+
 The Mac app now has a shared command path and one metadata target for the editor and transfers. The Contact Sheet and Light Table can select two groups of the same size with different members. Save and Embed use the photos in the originating view. Filtering drops newly hidden photos. The default remains Sidecar + JPEG.
 
 ## Implementation and checks
@@ -87,7 +89,7 @@ These are baseline observations from temporary Mac programs. The links point to 
 
 ### Fix the three reproduced failures
 
-Keep one selection in `ReviewTab`. Derive focus, ordered visible IDs and selection scope for a specific review window and mode. Feed that same information to the inspector snapshot, editable draft, group loader, save, retry, discard and departure checks. Keep one draft for the same tab, lease and member IDs, with the editing window recorded separately. Background inspectors must never acquire a different window's dirty draft by becoming visible.
+Keep one selection in `ReviewTab`. Derive focus, ordered visible IDs and selection scope for a specific review window and mode. Feed that same information to the inspector snapshot, editable draft, group loader, save, discard and departure checks. Keep one draft for the same tab, lease and member IDs, with the editing window recorded separately. Background inspectors must never acquire a different window's dirty draft by becoming visible.
 
 Use the same projection logic for predicting a change and applying it. Start with the proposed selection. Remove photos that were visible on the sheet and just became hidden. Preserve a separate Light Table pick already outside the sheet filter. Intersect the result with the editing view's projected membership, including proposed tag changes for Light Table. Compare that set with the dirty session's actual IDs. A sort alone must leave the draft intact. Replacing only the right side of the current comparison with `activeReviewMode` would still compare two different views.
 
@@ -99,17 +101,17 @@ Extend `ReviewCommandAction` and `ReviewCommandState` with a derived `ReviewComm
 
 | Command | Target rule |
 | --- | --- |
-| Rating, color, selection edits and selection workflows | Selected photographs visible in the originating view, in that view's order. |
+| Rating, tag and color | Use the [marking scope for the originating view](design-reference.md#targets). Preserve explicit groups for file commands. |
 | T in Contact Sheet or Light Table | Toggle the sheet's visible selection or untag the selected Light Table frames. |
-| T in Preview or Compare | The selected, focused candidate, as documented. Keep the pinned reference protected. |
+| T in Preview or Compare | Only the displayed candidate. Keep the pinned reference protected. |
 | Photo context actions | Preserve explicit scope. A selected photo can represent its visible group, an unselected click can target one photo, and Copy Metadata reads the clicked photo. Preserve the distinction between revealing the focused photo and revealing a contextual group. Opening Light Table keeps selection intact. |
 | Untag All | Every tagged photo in the active folder, including filtered photos. |
 
-Route the menu, toolbar, keys, Find Commands, all photo context actions and inspector controls through that decision. Start with Save and Apply across the inspector button, editor shortcut override, `ReviewCommandActions` and `ReviewKeyExecution`. Cover single drafts, paste, groups, retry and navigation. Test invalid keywords, ambiguous companions, pending writes, read-only folders, transfer reservations and mixed marks. Keep workflow admission checks at execution. Distinguish opening Batch Template from applying it to writable targets.
+Route the menu, toolbar, keys, Find Commands, all photo context actions and inspector controls through that decision. Start with Save and Apply across the inspector button, editor shortcut override, `ReviewCommandActions` and `ReviewKeyExecution`. Cover single drafts, paste, groups and navigation. Test invalid keywords, ambiguous companions, pending writes, read-only folders, transfer reservations and mixed marks. Keep workflow admission checks at execution. Distinguish opening Batch Template from applying it to writable targets.
 
 Use one disabled reason in existing Find Commands results, hover help and accessibility descriptions. Keep the normal layout unchanged. Reuse the 108 existing command IDs. Give fixed actions such as paired JPEG import, Capture One, macOS Preview and Light Table layout or reset a searchable entry where applicable. Leave new shortcuts unassigned. Pass saved sort presets as parameters so user-created names never become persisted command IDs.
 
-**Target lifetime** — Keep `FrozenMenuTarget` and validate it after prompts. Preserve the command's originating mode and targets across Find Commands dismissal. Batch Template follows the last active review window until Apply, then freezes the displayed selection. Copy, Rename and Export keep their existing setup snapshots. Move and Open rechecks the original view's selection, folder, destination and reservations after suspension. Reject stale requests. Only verified writes by the same workflow may advance expected companion revisions.
+**Target lifetime** — Keep `FrozenMenuTarget` and validate it after prompts. Preserve the command's originating mode and targets across Find Commands dismissal. Batch Template follows the last active review window until Apply, then freezes the displayed selection. Copy, Rename and Export keep their existing setup snapshots. Move and Open rechecks the frozen files, folder, destination and reservations after suspension. Reject stale requests. Only verified writes by the same workflow may advance expected companion revisions.
 
 **Exit check** — Exercise the A/B versus A/C case through each applicable surface, including keyboard and right-click. Assert the exact files affected, title, checkmark, reason, Undo group and unchanged bystanders. Test utility focus, stale menus, same-count substitutions, closed windows and a save in progress.
 
@@ -159,10 +161,10 @@ Checks indicate requested destinations on an eligible pair. Run each mode on dis
 
 These safeguards apply from the first change. Keep the final cleanup in independent changes so a regression can be isolated.
 
-- **Publication.** Keep fresh planning, journal callbacks and sidecar application in one uninterrupted `isolated XMPStore` turn. Preserve the batch recorder path. Core keeps pinned directories, APFS and permission checks, manifest protection, file versions, link checks and cancellation. Sync and reread the stage, check its digest and run any required `verifyStaged` before exchange. Retain the pre-exchange callback, exclusive create or swap, displaced-version check, verified swap-back, final readback and directory sync. Preserve recoverable data on uncertainty. Retry only verified unwritten work.
+- **Publication.** Keep fresh planning, journal callbacks and sidecar application in one uninterrupted `isolated XMPStore` turn. Preserve the batch recorder path. Core keeps pinned directories, APFS and permission checks, manifest protection, file versions, link checks and cancellation. Sync and reread the stage, check its digest and run any required `verifyStaged` before exchange. Retain the pre-exchange callback, exclusive create or swap, displaced-version check, verified swap-back, final readback and directory sync. Preserve uncertain outputs and report their state. An interrupted job remains stopped.
 - **Save coordination.** Extract a focused `@MainActor MetadataSaveCoordinator` for write generations, pending marks, autosave scheduling, embedding receipts, refresh suppression, recovery and quit drainage. Keep the focused reader, rating reader, sidecar writer, embedding writer and image queue independent. Preserve per-item observation, immediate write registration, the single yield before Save & Next advances, the 65 ms background inspector delay and synchronous preview cache lookup.
 - **Preview and Undo.** Retain the staged file identity from `willExchange` through folder-event reconciliation and verified cache promotion. `WorkspaceUndo` updates file revisions but omits that hook. Measure decodes and check displayed pixels during Undo and Redo. Reuse cached pixels only for a proven metadata-only exchange with matching revisions. Keep normal invalidation for every uncertain case.
-- **Transfers.** Split planning, execution, verification and recovery inside the same mutating `FileOperations` actor. Preserve the separate history reader, journal schema, cancellation and rollback rules. Ingest keeps verified files. Copy, Rename and Batch Template retain their existing reversal and recovery behavior. Defer broader transfer coordination and any redesign of shared busy state until separately justified.
+- **Transfers.** Split planning, execution, verification and receipt inspection inside the same mutating `FileOperations` actor. Keep the history reader separate. Use one [stop and Undo policy](design-reference.md#stop-at-the-first-failure) for file transfers and metadata edits.
 
 **Exit check** — Inject conflicts, interrupted writes, failed sync, quit during save, rapid edits and delayed folder events. Check final bytes, pending receipts, reservations, Undo and visible pixels. Follow the [Mac performance protocol](../tools/qualification/README.md) with at least three alternating Release pairs on 2,000 photos. Report first visible grid, warm Preview and Save & Next p95, peak memory and transfer throughput in absolute units and percentages. For this refactor, use a 5% threshold to investigate repeatable regressions beyond measurement noise. Measure in-place RAW memory directly.
 

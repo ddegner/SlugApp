@@ -216,9 +216,9 @@ extension FileOperations {
     public func fileHistoryReceipt(for completed: FileJob, groups: Set<Int>? = nil,
                                    renameSources: [URL: PhotoFile] = [:],
                                    opening: Set<URL> = []) throws -> ReviewFileHistoryReceipt {
-        guard completed.isComplete else { throw FileOperationError.invalidRecipe }
+        guard completed.isComplete || completed.kind == .rename else { throw FileOperationError.invalidRecipe }
         let isRename = completed.kind == .rename
-        let items = completed.items.filter { (groups?.contains($0.group) ?? true) && $0.source != $0.destination }
+        let items = completed.items.filter { $0.status == .complete && (groups?.contains($0.group) ?? true) && $0.source != $0.destination }
         let members = try items.map { item -> ReviewFileHistoryReceipt.Member in
             guard let kind = PhotoFile.Kind.from(extension: item.source.pathExtension),
                   let moved = PhotoFile(url: item.destination, kind: kind),
@@ -270,7 +270,7 @@ extension FileOperations {
         var latest = plan
         do {
             latest = try run(jobID: plan.id, callback: .updates(progress),
-                             stopOnCopyFailure: true, historyReplay: true).job
+                             historyReplay: true).job
             guard latest.isComplete else {
                 let item = latest.items.first { $0.status == .failed }
                 throw FileOperationError.unavailable(item?.source ?? plan.items[0].source,
@@ -496,18 +496,21 @@ extension FileOperations {
         }
 
         var movedFileCount = 0
+        var receipts: [FileLocationReceipt] = []
         for (file, folder, source) in reviewed {
             do {
                 try Task.checkCancellation()
                 try checkTrashSource(file, in: folder)
-                try FileManager.default.trashItem(at: source, resultingItemURL: nil)
+                let version = try FileVersion.read(source, matching: file)
+                let receipt = try FileLocationReceipt(original: source, folder: folder, version: version).moveToTrash()
+                receipts.append(receipt)
                 movedFileCount += 1
             } catch {
                 return PhotoTrashResult(movedFileCount: movedFileCount,
-                                        failure: "\(file.url.lastPathComponent). \(error.localizedDescription)")
+                                        failure: "\(file.url.lastPathComponent). \(error.localizedDescription)", receipts: receipts)
             }
         }
-        return PhotoTrashResult(movedFileCount: movedFileCount, failure: nil)
+        return PhotoTrashResult(movedFileCount: movedFileCount, failure: nil, receipts: receipts)
     }
 
     func checkTrashSource(_ file: PhotoFile, in folder: JobDirectory) throws {
@@ -559,9 +562,11 @@ extension FileOperations {
             try Task.checkCancellation()
             try copy.revalidate()
             try item.checkPhotoCopySourceVersion()
-            try FileManager.default.trashItem(at: item.source, resultingItemURL: nil)
-            guard try FileVersion.readIfPresent(item.source) == nil else { throw FileOperationError.changed(item.source) }
-            didRetire?(item)
+            let source = try JobDirectory(url: item.source.deletingLastPathComponent(), writable: true)
+            let receipt = try FileLocationReceipt(original: item.source, folder: source, version: item.sourceVersion).moveToTrash()
+            var retired = item
+            retired.trashLocation = receipt.trash
+            didRetire?(retired)
         }
         for copy in outputs { try copy.revalidate() }
     }

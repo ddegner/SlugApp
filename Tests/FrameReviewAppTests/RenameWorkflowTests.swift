@@ -34,7 +34,7 @@ struct RenameWorkflowTests {
         #expect(workspace.saved.renamePattern == draft.renamePattern)
     }
 
-    @Test func batchFailureReversesPublishedRenamesAndSignalsOnce() async throws {
+    @Test func batchFailureRetainsPublishedRenamesAndSignalsOnce() async throws {
         let fixture = try RenameFixture(transferFault: { item, checkpoint in
             if case .afterPublish = checkpoint, item.group == 1 { throw CocoaError(.fileWriteUnknown) }
         })
@@ -51,9 +51,12 @@ struct RenameWorkflowTests {
         try await #require(workspace.submitPhotoTransfer(draft)).value
         await workspace.transferTask?.value
         let job = try #require(workspace.currentJob)
-        #expect(!job.isComplete && job.wasReversed && !job.canResumeTransfer)
-        #expect(files.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
-        #expect(job.items.allSatisfy { !FileManager.default.fileExists(atPath: $0.destination.path) })
+        #expect(!job.isComplete && !job.wasReversed && !job.canResumeTransfer)
+        #expect(job.items.map(\.status) == [.complete, .failed, .pending])
+        for (index, file) in files.enumerated() {
+            #expect(FileManager.default.fileExists(atPath: file.path) == (index == 2))
+            #expect(FileManager.default.fileExists(atPath: job.items[index].destination.path) == (index < 2))
+        }
         #expect(sounds == 1 && workspace.reviewActivity.issueCount == 1)
         #expect(try await workspace.operations?.unfinishedJobs(kind: .rename).isEmpty == true)
     }
@@ -601,6 +604,7 @@ struct RenameWorkflowTests {
         let jpeg = try fixture.photo("Wait.JPG")
         let tab = await fixture.open()
         let workspace = fixture.workspace
+        workspace.preferences.metadataWriteMode = .sidecar
         let capture = try #require(tab.captures.first)
         tab.choose(capture.id, extending: false, toggling: false)
 

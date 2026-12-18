@@ -32,5 +32,6 @@ func testWorkspace(
         metadataProgressDelay: metadataProgressDelay
     )
     workspace.reviewActivity.failureSound = {}
+    workspace.reviewActivity.ingestChime = {}
     return workspace
 }

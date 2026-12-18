@@ -46,6 +46,21 @@ struct ReviewKeyRouterTests {
         }
     }
 
+    @Test func exportLettersOnlyActOnPhotosAndNeverRepeat() {
+        let keys: [(ShortcutChord, ShortcutCommand)] = [
+            (.init(key: "e"), .exportPhotos), (.init(key: "e", modifiers: .shift), .exportSecondaryDestination),
+        ]
+        for (chord, command) in keys {
+            for surface in [ReviewKeySurface.grid, .canvas, .filmstrip] {
+                #expect(ReviewKeyRouter.route(.init(chord: chord), in: context(surface)) == .intent(.command(command)))
+                #expect(ReviewKeyRouter.route(.init(chord: chord, repeating: true), in: context(surface)) == .consumed)
+            }
+            for surface in [ReviewKeySurface.metadata, .find, .folders, .toolbar] {
+                #expect(ReviewKeyRouter.route(.init(chord: chord), in: context(surface)) == .ignored)
+            }
+        }
+    }
+
     @Test func reviewViewKeysUseTheActiveSetOnPhotoSurfacesOnly() {
         for surface in [ReviewKeySurface.grid, .canvas, .filmstrip] {
             var keys = context(surface)

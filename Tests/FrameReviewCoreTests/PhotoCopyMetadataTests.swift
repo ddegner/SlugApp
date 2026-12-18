@@ -113,7 +113,7 @@ struct PhotoCopyMetadataTests {
     }
 
     @Test(arguments: [false, true])
-    func protectedJPEGDeliveryCopiesTheSavedSidecar(applyTemplate: Bool) async throws {
+    func protectedJPEGDeliveryRequiresExplicitSidecarOnlyPolicy(applyTemplate: Bool) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "FrameReviewProtectedCopy-\(UUID())")
         let source = root.appending(path: "Source")
         let destination = root.appending(path: "Delivery")
@@ -149,13 +149,9 @@ struct PhotoCopyMetadataTests {
         #expect(!previewJPEG.embedsMetadata)
         #expect(previewJPEG.metadataIssue?.isSkipped == true)
         #expect(previewJPEG.metadataIssue?.reason == XMPStoreError.protectedJPEG.localizedDescription)
-        let approved = try await operations.confirmPhotoCopy(preview, after: nil)
-        #expect(try await operations.run(jobID: approved.id).isComplete)
+        await #expect(throws: FileOperationError.self) { _ = try await operations.confirmPhotoCopy(preview, after: nil) }
         #expect(try Data(contentsOf: jpeg) == protectedJPEG)
-        #expect(try Data(contentsOf: destination.appending(path: "Frame.jpg")) == protectedJPEG)
-        let delivered = try await store.read(destination.appending(path: "Frame.xmp")).metadata
-        #expect(delivered.rating == 4)
-        #expect(delivered.caption == (applyTemplate ? "Delivery caption" : "Saved caption"))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: destination.path).isEmpty)
     }
 
     @Test func standaloneCopyAndExportEmbedSavedEditorialMetadataInBothRecords() async throws {
@@ -417,7 +413,7 @@ struct PhotoCopyMetadataTests {
     }
 
     @Test(arguments: ["raf", "dng"])
-    func unsupportedRAWLayoutCopiesTheOriginalAndReportsTheSkippedEmbedding(fileExtension: String) async throws {
+    func unsupportedRAWLayoutStopsIngestBeforePublishing(fileExtension: String) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "FrameReviewCopyUnsupported-\(UUID())")
         let source = root.appending(path: "Source")
         let destination = root.appending(path: "Destination")
@@ -436,14 +432,13 @@ struct PhotoCopyMetadataTests {
             groups: [IngestGroup(files: [raw], metadata: metadata, sourceRoot: source)], primary: destination
         )
         #expect((preview.items.first?.metadataIssue?.isSkipped == true) == (fileExtension == "raf"))
-        let job = try await service.confirmIngest(preview)
-        let copied = try await service.run(jobID: job.id)
-        #expect(copied.isComplete && copied.items.first?.metadataIssue?.isSkipped == true)
-        #expect(try Data(contentsOf: destination.appending(path: raw.lastPathComponent)) == original)
-        #expect(try await XMPStore().read(destination.appending(path: "Frame.xmp")).metadata.caption == "Assigned")
+        await #expect(throws: FileOperationError.self) { _ = try await service.confirmIngest(preview) }
+        #expect(try Data(contentsOf: raw) == original)
+        #expect(!FileManager.default.fileExists(atPath: destination.appending(path: raw.lastPathComponent).path))
+        #expect(!FileManager.default.fileExists(atPath: destination.appending(path: "Frame.xmp").path))
     }
 
-    @Test func copyReviewShowsTheSidecarWriteWhenAnOtherwiseSupportedImageCannotEmbed() async throws {
+    @Test func copyReviewBlocksPartialDeliveryWhenAnImageCannotEmbed() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "FrameReviewCopyReviewFallback-\(UUID())")
         let source = root.appending(path: "Source")
         let destination = root.appending(path: "Destination")
@@ -467,12 +462,9 @@ struct PhotoCopyMetadataTests {
         #expect(xmpItem.metadataWrite?.patch.caption == .set("For the desk"))
         #expect(try FileManager.default.contentsOfDirectory(atPath: destination.path).isEmpty)
 
-        let job = try await operations.confirmPhotoCopy(preview, after: nil)
-        let output = try await operations.run(jobID: job.id)
-        #expect(output.isComplete)
-        #expect(output.items.first { $0.id == rawItem.id }?.metadataIssue?.reason == rawItem.metadataIssue?.reason)
-        #expect(try Data(contentsOf: rawItem.destination) == original)
-        #expect(try await XMPStore().read(xmpItem.destination).metadata.caption == "For the desk")
+        await #expect(throws: FileOperationError.self) { _ = try await operations.confirmPhotoCopy(preview, after: nil) }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: destination.path).isEmpty)
+        #expect(try Data(contentsOf: raw) == original)
     }
 
     @Test(arguments: [false, true])
@@ -523,7 +515,7 @@ struct PhotoCopyMetadataTests {
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_BACKUP_VOLUME"] != nil),
           arguments: [MetadataWritePolicy.sidecarAndRAW, .sidecarAndJPEG])
-    func backupRecoversTheVerifiedTransformedMediaWithoutReapplyingTheNewTemplateSource(
+    func backupFailureKeepsPublishedMediaAndDoesNotResumeAfterSourceChanges(
         _ policy: FrameReviewMetadata.MetadataWritePolicy
     ) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "FrameReviewProjectedBackup-\(UUID())")
@@ -559,29 +551,37 @@ struct PhotoCopyMetadataTests {
             groups: [IngestGroup(files: [raw, jpeg], metadata: metadata, sourceRoot: source)], primary: primary, backup: backup
         )
         let job = try await interrupted.confirmIngest(preview)
-        #expect(try await interrupted.run(jobID: job.id).failedCount == 1)
+        let stopped = try await interrupted.run(jobID: job.id)
+        #expect(stopped.failedCount == 1)
+        let failed = try #require(stopped.items.first { $0.status == .failed })
+        #expect(failed.role == .backup && failed.destination.pathExtension == projectedExtension)
+        let published = try stopped.items.filter { $0.status == .complete }.map {
+            ($0.destination, try Data(contentsOf: $0.destination))
+        }
         let approvedRAW = try Data(contentsOf: primary.appending(path: raw.lastPathComponent))
-        let approvedJPEG = try Data(contentsOf: primary.appending(path: jpeg.lastPathComponent))
-        #expect((approvedRAW != originalRAW) == (policy == .sidecarAndRAW))
-        #expect((approvedJPEG != originalJPEG) == (policy == .sidecarAndJPEG))
+        if policy == .sidecarAndRAW {
+            #expect(approvedRAW != originalRAW)
+            #expect(!FileManager.default.fileExists(atPath: primary.appending(path: jpeg.lastPathComponent).path))
+        } else {
+            #expect(approvedRAW == originalRAW)
+            #expect(try Data(contentsOf: backup.appending(path: raw.lastPathComponent)) == originalRAW)
+            #expect(try Data(contentsOf: primary.appending(path: jpeg.lastPathComponent)) != originalJPEG)
+        }
         let store = XMPStore()
         _ = try await store.apply(XMPPatch(caption: .set("Later edit")), to: sidecar, expected: store.read(sidecar).version)
 
         let reopened = try FileOperations(journalURL: journal)
-        let recovered = try await reopened.run(jobID: job.id)
-        #expect(recovered.isComplete)
-        #expect(try Data(contentsOf: backup.appending(path: raw.lastPathComponent)) == approvedRAW)
-        #expect(try Data(contentsOf: backup.appending(path: jpeg.lastPathComponent)) == approvedJPEG)
-        let primarySidecar = primary.appending(path: sidecar.lastPathComponent)
-        let backupSidecar = backup.appending(path: sidecar.lastPathComponent)
-        #expect(try Data(contentsOf: primarySidecar) == Data(contentsOf: backupSidecar))
-        #expect(try await store.read(backupSidecar).metadata.caption == "Approved")
+        try await expectSealed(reopened, jobID: job.id)
+        for (url, bytes) in published { #expect(try Data(contentsOf: url) == bytes) }
+        for item in stopped.items where item.status != .complete {
+            #expect(!FileManager.default.fileExists(atPath: item.destination.path))
+        }
         #expect(try Data(contentsOf: raw) == originalRAW)
         #expect(try Data(contentsOf: jpeg) == originalJPEG)
         #expect(try await store.read(sidecar).metadata.caption == "Later edit")
     }
 
-    @Test func generatedSidecarRecoversAfterPublicationAndKeepsOriginals() async throws {
+    @Test func generatedSidecarStaysPublishedWithoutResumingAndKeepsOriginals() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("FrameReviewCopyTemplate-\(UUID())")
         let source = root.appendingPathComponent("source")
         let destination = root.appendingPathComponent("destination")
@@ -618,9 +618,9 @@ struct PhotoCopyMetadataTests {
         let alreadyPublished = try Data(contentsOf: outputXMP)
         #expect(alreadyPublished != originalSidecar)
 
-        let recovered = try await FileOperations(journalURL: journal).run(jobID: job.id)
-        #expect(recovered.isComplete)
-        #expect(recovered.copyFinishAction == .open)
+        let reopened = try FileOperations(journalURL: journal)
+        await #expect(throws: FileOperationError.self) { _ = try await reopened.run(jobID: job.id) }
+        #expect(try await reopened.job(id: job.id)?.isComplete == false)
         #expect(try Data(contentsOf: outputXMP) == alreadyPublished)
         #expect(try Data(contentsOf: sidecar) == originalSidecar)
         #expect(try Data(contentsOf: destination.appendingPathComponent("Deliver.jpg")) == bytes)
@@ -631,7 +631,7 @@ struct PhotoCopyMetadataTests {
     }
 
     @Test(arguments: Transfer.allCases)
-    func supplementalSlotsReplayWithTheReviewedSidecarBytes(_ transfer: Transfer) async throws {
+    func supplementalSlotsRemainAsPublishedWithoutReplay(_ transfer: Transfer) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "FrameReviewSupplemental-\(UUID())")
         let source = root.appending(path: "Source", directoryHint: .isDirectory)
         let destination = root.appending(path: "Destination", directoryHint: .isDirectory)
@@ -672,8 +672,8 @@ struct PhotoCopyMetadataTests {
         let writtenSidecar = destination.appending(path: "Frame.xmp")
         let published = try Data(contentsOf: writtenSidecar)
 
-        let resumed = try await FileOperations(journalURL: journal).run(jobID: job.id)
-        #expect(resumed.isComplete)
+        let reopened = try FileOperations(journalURL: journal)
+        await #expect(throws: FileOperationError.self) { _ = try await reopened.run(jobID: job.id) }
         #expect(try Data(contentsOf: writtenSidecar) == published)
         let result = try await store.read(writtenSidecar)
         #expect(result.metadata.iptc[.supplementalCategories] == .list(["New First", "Second", " ", "Extra"]))
@@ -880,7 +880,7 @@ struct PhotoCopyMetadataTests {
     }
 
     @Test(arguments: Transfer.allCases)
-    func todayKeepsOneLocalDayFromPreviewThroughResumedTransfer(_ transfer: Transfer) async throws {
+    func todayKeepsOneLocalDayFromPreviewThroughReopenedTransfer(_ transfer: Transfer) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "FrameReviewToday-\(UUID())")
         let source = root.appending(path: "Source", directoryHint: .isDirectory)
         let destination = root.appending(path: "Destination", directoryHint: .isDirectory)
@@ -923,22 +923,12 @@ struct PhotoCopyMetadataTests {
         }
         let patch = XMPPatch(headline: .set("Daily delivery"), dateCreatedSource: .today)
         let journal = root.appending(path: "jobs.sqlite")
-        let firstProcess = try FileOperations(journalURL: journal, templateClock: templateClock) { item, checkpoint in
-            if item.destination.lastPathComponent == "Birth.xmp", checkpoint == .afterStageSync {
-                throw CocoaError(.fileWriteUnknown)
-            }
-        }
+        let firstProcess = try FileOperations(journalURL: journal, templateClock: templateClock)
         let preview = try await previewTemplatedTransfer(
             transfer, images: images, from: source, to: destination, using: firstProcess, patch: patch
         )
         #expect(preview.names == ["Editorial.jpg", "Editorial.xmp", "Camera.jpg", "Camera.xmp", "Birth.jpg", "Birth.xmp"])
         let job = try await preview.confirm()
-        let interrupted = try await firstProcess.run(jobID: job.id)
-        #expect(interrupted.completedCount == 5)
-        #expect(interrupted.failedCount == 1)
-        let pending = try #require(interrupted.items.first { $0.destination.lastPathComponent == "Birth.xmp" })
-        #expect(pending.verifiedSHA256 == nil)
-
         let reopened = try FileOperations(journalURL: journal, templateClock: templateClock)
         let recovered = try await reopened.run(jobID: job.id)
         #expect(recovered.isComplete)
@@ -968,7 +958,7 @@ struct PhotoCopyMetadataTests {
     }
 
     @Test(arguments: Transfer.allCases)
-    func templateVariablesUseEachSourceAndKeepThePreviewCreationDayOnResume(_ transfer: Transfer) async throws {
+    func templateVariablesUseEachSourceAndKeepThePreviewCreationDayOnReopen(_ transfer: Transfer) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "FrameReviewVariables-\(UUID())")
         let source = root.appending(path: "Source", directoryHint: .isDirectory)
         let destination = root.appending(path: "Destination", directoryHint: .isDirectory)
@@ -1023,22 +1013,12 @@ struct PhotoCopyMetadataTests {
             templateVariableStyle: .photoMechanic
         )
         let journal = root.appending(path: "jobs.sqlite")
-        let firstProcess = try FileOperations(journalURL: journal, templateClock: templateClock) { item, checkpoint in
-            if item.destination.lastPathComponent == "Birth.xmp", checkpoint == .afterStageSync {
-                throw CocoaError(.fileWriteUnknown)
-            }
-        }
+        let firstProcess = try FileOperations(journalURL: journal, templateClock: templateClock)
         let preview = try await previewTemplatedTransfer(
             transfer, images: images, from: source, to: destination, using: firstProcess, patch: patch
         )
         #expect(preview.names == ["Camera.jpg", "Camera.xmp", "Birth.jpg", "Birth.xmp"])
         let job = try await preview.confirm()
-        let interrupted = try await firstProcess.run(jobID: job.id)
-        #expect(interrupted.completedCount == 3)
-        #expect(interrupted.failedCount == 1)
-        let failed = try #require(interrupted.items.first { $0.destination.lastPathComponent == "Birth.xmp" })
-        #expect(failed.verifiedSHA256 == nil)
-
         let reopened = try FileOperations(journalURL: journal, templateClock: templateClock)
         let persisted = try #require(try await reopened.jobs().first { $0.id == job.id })
         let savedPlan = try #require(persisted.items.first { $0.destination.lastPathComponent == "Birth.xmp" })
@@ -1191,8 +1171,9 @@ struct PhotoCopyMetadataTests {
         }
         let result = try await reopened.run(jobID: job.id)
         #expect(result.completedCount == 0)
-        #expect(result.failedCount == (paired ? 2 : 1))
-        #expect(result.items.allSatisfy { $0.error == FileOperationError.changed(sidecar).localizedDescription })
+        #expect(result.failedCount == 1)
+        #expect(result.items.first?.error == FileOperationError.changed(sidecar).localizedDescription)
+        #expect(result.items.dropFirst().allSatisfy { $0.status == .pending })
         #expect(try FileManager.default.contentsOfDirectory(atPath: destination.path).allSatisfy { $0.hasPrefix(".") })
         #expect(try Data(contentsOf: sidecar) == lateBytes)
     }
@@ -1239,13 +1220,14 @@ struct PhotoCopyMetadataTests {
         let interrupted = try FileOperations(journalURL: journal) { _, checkpoint in
             if checkpoint == .beforePublish { try lateBytes.write(to: sidecar) }
         }
-        let staged = try await interrupted.run(jobID: job.id)
+        await #expect(throws: FileOperationError.self) { _ = try await interrupted.run(jobID: job.id) }
+        let fresh = try await previewTemplatedTransfer(transfer, images: [photo], from: source, to: destination, using: interrupted)
+        let staged = try await interrupted.run(jobID: fresh.confirm().id)
         #expect(staged.failedCount == 1)
-        #expect(staged.items.first?.verifiedSHA256 != nil)
         #expect(!FileManager.default.fileExists(atPath: destination.appending(path: "Frame.jpg").path))
-
         try FileManager.default.removeItem(at: sidecar)
-        let resumed = try await reopened.run(jobID: job.id)
+        let last = try await previewTemplatedTransfer(transfer, images: [photo], from: source, to: destination, using: reopened)
+        let resumed = try await reopened.run(jobID: last.confirm().id)
         #expect(resumed.isComplete)
         #expect(resumed.completedCount == 1)
         #expect(try Data(contentsOf: destination.appending(path: "Frame.jpg")) == Data(contentsOf: photo))

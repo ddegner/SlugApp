@@ -90,8 +90,8 @@ struct SurveyTests {
         let actions = PhotoContextActions(workspace: workspace, tab: tab, capture: frames[1], window: .contactSheet)
         _ = NSApplication.shared
         let menu = NSHostingMenu(rootView: PhotoContextMenu(actions: actions))
-        #expect(menu.items.prefix(7).map(\.title) == [
-            "Preview", "Light Table", "Open With", "Reveal in Finder", "", "Move 2 Photos to Trash", "",
+        #expect(menu.items.prefix(8).map(\.title) == [
+            "Preview", "Light Table", "Export Photos…", "Open in macOS Preview", "Reveal in Finder", "", "Move 2 Photos to Trash", "",
         ])
         let trash = try #require(menu.item(withTitle: "Move 2 Photos to Trash"))
         #expect(trash.image != nil && trash.preferredImageVisibility == .visible)
@@ -127,8 +127,8 @@ struct SurveyTests {
         #expect(workspace.currentSelection == portraits)
         #expect(tab.selectedCaptures(in: .survey) == portraits)
         #expect(fixture.key("5", mode: .grid))
-        #expect(workspace.metadataSaves.writes.count == 2)
-        for write in workspace.metadataSaves.writes.values { await write.value }
+        #expect(workspace.metadataSaves.hasAdmission(for: ids))
+        await workspace.metadataSaves.drainWrites()
         for (i, photo) in frames.enumerated() {
             let snapshot = try await workspace.metadata.read(photo.sidecar)
             #expect((snapshot.metadata.rating ?? 0) == (i < 2 ? 5 : 0))
@@ -335,9 +335,9 @@ struct SurveyTests {
         let expected = inspecting ? [c] : [a, c]
         #expect(tab.markingTargets(in: .survey) == expected)
         #expect(fixture.key("4", mode: .survey))
-        for task in workspace.metadataSaves.writes.values { await task.value }
+        await workspace.metadataSaves.drainWrites()
         workspace.reviewCommandAction(.colorRed, surfaceMode: .survey).perform()
-        for task in workspace.metadataSaves.writes.values { await task.value }
+        await workspace.metadataSaves.drainWrites()
         for frame in frames {
             if expected.contains(frame) {
                 let saved = try await workspace.metadata.read(frame.sidecar)

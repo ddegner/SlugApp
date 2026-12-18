@@ -1,30 +1,22 @@
 # SlugApp implementation plan
 
+Start with the **[Slug: design philosophy](design-philosophy.md)**. It governs product and engineering decisions. This plan describes the implementation, examples and rollout.
+
 Build a local Apple silicon macOS app that opens folders in place, culls and compares images, edits IPTC/XMP, ingests and renames with an optional verified APFS backup, and copies selected photos on request. The [workflow research](workflow-research/README.md) covers field formats and photographer workflows.
 
-## Design decisions
+## Implementation constraints
 
 1. **SwiftUI and AppKit**. Use SwiftUI for the workspace, inspectors, settings, and dialogs. Keep the high-volume grid in an AppKit collection view with reuse and cancellable prefetch. Use SwiftUI for the filmstrip, photo viewport, zoom, pan, and pinned comparison, with narrow native bridges for responders, original-file dragging, and display acknowledgment. Keep persistence, selection, file identities, and transient viewport state separate.
 2. **Progressive review**. Deliver a small initial folder batch before finishing the scan. Request existing RAW camera previews through ImageIO, downsample ordinary images to screen size, and use Core Image for RAW detail and preview fallback. Show a matching decoded draft immediately when available, then upgrade it in place. Prioritize the active frame, visible thumbnails, and adjacent fit prefetch, in that order. Bound decoded cache and pending work.
-3. **Portable metadata**. Store color labels, ratings, captions, and other saved editorial metadata with the image. Use standard IPTC/XMP fields and a shared XMP sidecar for an unambiguous RAW+JPEG pair. Preserve existing data, verify write versions and readback, and hold drafts on conflict. Accept rapid rating corrections and advance after the latest rating is confirmed. Keep selection, focus, and filters as review state.
-4. **Recoverable file operations**. Cull files in place. **Copy Photos** copies only the explicitly reviewed selection after the user commits. **Ingest** is a separate source intake operation. Freeze affected files, names, versions, and destinations. Stage, flush, reread, verify SHA-256, and publish exclusively on APFS. Journaling records each destination independently and reconstructs interrupted work. Review can use verified primary captures as they appear. Sidecar writes and handoff wait for that capture’s verified companions. In-place rename protects folders with Capture One adjustments.
-5. **Local deployment**. Target macOS 27 and arm64. Use a sandboxed Xcode build with user-selected folder access. Ingest destinations and in-place writes require local APFS. Watched ingest, JPEG delivery, uploaders, and persistent archival search are future work.
+3. **Portable metadata**. Store color labels, ratings, captions, and other saved editorial metadata with the image. Use standard IPTC/XMP fields and a shared XMP sidecar for an unambiguous RAW+JPEG pair. Preserve existing data, verify write versions and readback, and hold drafts on conflict. Keep rapid rating corrections attached to their original targets. Follow the [Auto-advance rule](design-reference.md#keep-the-keyboard-with-the-work) independently of verification. Keep selection, focus, and filters as review state.
+4. **Recoverable file operations**. Cull files in place. **Copy Photos** copies only the explicitly reviewed selection after the user commits. **Ingest** is a separate source intake operation. Freeze affected files, names, versions, and destinations. Stage, flush, reread, verify SHA-256, and publish exclusively on APFS. The journal records each destination independently so the app can report interrupted work without resuming it. Review can use verified primary captures as they appear. Sidecar writes and handoff wait for that capture’s verified companions. In-place rename protects folders with Capture One adjustments.
+5. **Local deployment**. Target macOS 27 and arm64. Use a sandboxed Xcode build with user-selected folder access. Ingest destinations and in-place writes require local APFS. External deliveries use the [export extension interface](export-extensions.md).
 
 When a HEIF grid cell has no exact cache hit, reuse the smallest primary-image rendition already decoded for the same file revision if its long edge covers the request. Accept up to twice the requested size and at most 768 pixels. The tile and its prefetch use the same lookup. Fit and disk cache requests keep exact rendition keys.
 
 ## Revised window and workflow design
 
-David’s revised specification governs how linked review windows, job setup, progress, and logging work. The performance, metadata, transfer-safety, and sorting requirements elsewhere in this plan also apply.
-
-### The philosophy
-
-The Contact Sheet is where you make a quick overview of the files in a folder and their order and their relationships to each other. Preview is where you focus on whether a photo is a keeper or not and quickly tag or not and go to the next photo. Ingest, Copy Photos, and Export do work that can carry on while you review. The app should keep your place in the photos, show what work is running, and make it easy to find out what went wrong.
-
-- **Change the view in place** when the task stays the same. Compare adds a reference to Preview so you can judge two frames from a burst.
-- **Open a linked window** when seeing both views helps. Put the Contact Sheet on one display and Preview on another. Both follow the same folder and current photo.
-- **Give a workflow its own window** when it has its own inputs or needs to be available independently. Ingest has a card, destinations, and a plan. The Log can show a job from yesterday while you work on today's photos.
-
-For decisions about what belongs in the first view, use the [Ingest design principles and window rollout](window-design-principles.md).
+Use the [window rules](design-reference.md#choose-the-window-by-the-task) to choose between a change of view, a linked review window and an independent workflow. The [window examples](window-design-principles.md) show how to evaluate the layout on a working assignment.
 
 Apple's macOS guidance treats separate windows as a way to preserve context and support multitasking. Keep the ingest destination available for review while the copy continues in the background. [Apple's window guidance](https://developer.apple.com/design/human-interface-guidelines/windows) · [Camera Bits' Ingest guide](https://docs.camerabits.com/support/solutions/articles/48000207409-ingesting-photos-with-photo-mechanic)
 
@@ -48,7 +40,7 @@ In Compare, keep the reference pinned while the arrows advance the candidate. Sw
 The **Light Table** keeps tagged candidates in sight while the photographer compares and arranges them. For example, gather six portraits, put the three expressions from each setup in a row, check the eyes at 100%, then select the strongest frame in each row and give both five stars. The other four remain available for a second look.
 
 - **Tags keep the candidates together.** Use all tagged photos in the active folder, in folder order. Changing a search or clicking another photo leaves them on the table. Untagging a photo takes it off the table without changing its rating.
-- **Selection controls edits.** Read one selection from the active tab. Keyboard focus determines which view the arrows navigate. Ratings and labels apply to the visible selection in the originating window. Filtering drops newly hidden selections. A separate Light Table pick outside an existing filter survives unrelated refreshes.
+- **Selection controls edits.** Read one selection from the active tab. Keyboard focus determines which view the arrows navigate. Marks apply to the selected Light Table photos, or just the photo under individual inspection. Filtering drops newly hidden selections. A separate Light Table pick outside an existing filter survives unrelated refreshes.
 - **Rows support comparison.** Fit whole photos to the screen on opening. Spread shorter rows across the width and center a lone photo. During a drag, show the proposed layout at its final size with the moving photos’ places outlined. Let the pointer cross a gap quickly or linger to open a row. Resizing a row under the pointer must never reverse a move on its own. Release to commit one edit or press Escape to restore the starting layout. Preserve groups through inspection, panel changes and window switches. Reset Light Table Rows or reopen to fit again.
 - **Arrangement keeps the sequence.** Read across each row, top to bottom. When that order changes, save it in the tagged photos’ existing slots and keep every other photo in place. Moving only a row break changes the current view. Make both gestures undoable.
 
@@ -69,11 +61,9 @@ Use the confirmed primary output folder from the plan. A nested job can write it
 
 ### 3. One place to check progress
 
-Use the same bottom-bar control in Contact Sheet and Preview. Show a job name and a compact bar, such as **Ingesting · 48 of 220 files verified**. Clicking it opens a small detail panel with the current step, destination, counts, and **View Log**. Show separate primary and backup counts when applicable. Offer **Stop** where the job supports a safe stop. Closing the panel or browsing another folder leaves the job running. [Apple's progress guidance](https://developer.apple.com/design/human-interface-guidelines/progress-indicators) · [Apple's popover guidance](https://developer.apple.com/design/human-interface-guidelines/popovers)
+Use the [progress and failure rules](design-reference.md#show-progress-and-failure-in-one-place) in both review windows. Feed the [shared footer](../Sources/FrameReviewApp/AppShell/WorkspaceView.swift) with job IDs so overlapping operations keep their own Stop and Log actions. Show the 40 × 4 pt bar in a 48 × 26 pt click target. Keep the primary job visible and scroll additional jobs when space runs out.
 
-Build this into the existing shared footer. Read status from the transfer and export workflows using their job IDs. Use real counts and label the units. A transfer counts verified files, including sidecars where applicable. Export can count prepared photos and use an indeterminate bar during delivery when the exporter gives no reliable count. Show **Done** briefly after verified completion or a validated successful export receipt. Keep **Stopped**, **Awaiting export result**, and **Needs attention** distinct. An error stays visible in the footer with a short reason and a link to the job's log. [Shared footer](../Sources/FrameReviewApp/AppShell/WorkspaceView.swift#L625) · [Export receipts](../Sources/FrameReviewApp/Transfers/ExportJobStore.swift#L6)
-
-Batch Metadata counts checked frames during validation and verified sidecar results during writing. Embed Saved Metadata counts verified image files, including unchanged files. If jobs overlap, keep their status, Stop, and View Log actions available in the same footer popover. A successful job expires independently after showing Done. Unresolved outcomes stay available in the current session until the job's status changes or the photographer dismisses them.
+Label preparation, verification and handoff separately. Batch Metadata counts checked photos during validation and fully verified photos during writing. Embed Saved Metadata counts verified image files, including unchanged files. Export can count prepared photos, then show indeterminate progress if the exporter supplies no reliable delivery count. Keep [individual receipts](../Sources/FrameReviewApp/Transfers/ExportJobStore.swift) under the grouped result. [Apple’s progress guidance](https://developer.apple.com/design/human-interface-guidelines/progress-indicators) · [Apple’s popover guidance](https://developer.apple.com/design/human-interface-guidelines/popovers)
 
 ### 4. One log for finding out what happened
 
@@ -81,7 +71,7 @@ Provide a persistent, readable log file and a single **Window → Log** window. 
 
 Write timestamped events under the existing application-support directory. Include job ID, workflow, severity, step, and message. Record job starts, meaningful changes, per-file failures, and outcomes. Use one background writer with bounded retention so logging stays responsive. Use the transfer journal and export receipts to verify what was delivered. Use the Log to explain failures. [App support paths](../Sources/FrameReviewApp/AppShell/Workspace.swift#L321) · [Apple's logging guidance](https://developer.apple.com/documentation/os/generating-log-messages-from-your-code)
 
-Use the Log for job details. Populate its Job menu from the transfer journal and recent export records as well as diagnostic events, so a saved job remains available after its events have aged out. Load a selected job's file details on demand. Show primary and backup counts and file errors. A failed Copy, Rename, Export, Print or Batch Template sounds once and shows the yellow warning at the right edge of the footer. A complete external handoff ends the job. Preserve receipts for verification and never replay an unconfirmed send. [Transfer recovery](../Sources/FrameReviewApp/Transfers/JobLogTransferActions.swift) · [Export receipt checks](../Sources/FrameReviewApp/Transfers/ExportWorkflow.swift)
+Use the Log for job details. Populate its Job menu from the transfer journal and recent export records as well as diagnostic events, so a saved job remains available after its events have aged out. Load a selected job's file details on demand. Show primary and backup counts and file errors. Use the [completion criteria for each destination](design-reference.md#define-exactly-where-responsibility-ends). [Transfer recovery](../Sources/FrameReviewApp/Transfers/JobLogTransferActions.swift) · [Export receipt checks](../Sources/FrameReviewApp/Transfers/ExportWorkflow.swift)
 
 ### Verify the whole workflow
 
@@ -107,15 +97,15 @@ Freeze the visible selection and source when the window opens. Keep the parent f
 
 Edit the entire filename stem in one field. The Variables menu inserts date, original name, slug or sequence at the caret. Support existing prefix templates by appending the sequence variable when loading them. Advance once per photo and preserve extension spelling for every companion. Validate the complete plan internally before the first rename.
 
-## Open in Editor
+## Export to an editor
 
-**⌘E** selects the first export destination and **⇧⌘E** selects the second in both review windows. Choose another application or plugin preset with the arrow keys and press Return. **File → Open in Editor** sends the selection directly to the configured editor. Primary Original uses the RAW member of a paired capture. Hold the source folder authorization while Launch Services opens the file, and recheck the source revision after the chooser closes. [Camera Bits launching preferences](https://docs.camerabits.com/support/solutions/articles/48001145596-launching-preferences)
+**E**, **⇧E**, **⌘E** and **⇧⌘E** select the first four export destinations in order. Use the arrow keys to choose a different preset and Return to confirm. Manage editors in Export. Primary Original uses the RAW member of a paired capture. Hold the source folder authorization while Launch Services opens the file, and recheck the source revision after the chooser closes. [Camera Bits launching preferences](https://docs.camerabits.com/support/solutions/articles/48001145596-launching-preferences)
 
 ## Metadata compatibility
 
 See the [JPEG and RAW qualification matrix](jpeg-raw-compatibility.md) for supported layouts, verification results, and release gates.
 
-Use `xmp:Label`, `xmp:Rating`, and standard IPTC/XMP fields. Read embedded and sidecar metadata. Save review and caption edits to sidecars during culling so a mark or caption does not require rewriting the image. Match color label text to the receiving application, preserve unknown label values and editorial fields, and keep IPTC Urgency independent. An explicit empty label takes precedence over an older embedded value. Migrate saved local colors where no portable label exists, and retire the local value after verified readback. Keep the binary pick independent. [Adobe XMP fields](https://developer.adobe.com/xmp/docs/xmp-namespaces/xmp/) · [Camera Bits color compatibility](https://docs.camerabits.com/support/solutions/articles/48000223643-star-ratings-color-classes-between-software) · [Capture One RAW+JPEG sidecars](https://support.captureone.com/hc/en-us/articles/30110560619165-Pairing-RAW-and-JPG-files-in-Capture-One)
+Use `xmp:Label`, `xmp:Rating`, and standard IPTC/XMP fields. Read embedded and sidecar metadata. Apply the configured read order and required write destinations to every review mark and caption. A sidecar-only save requires a sidecar-only choice. Match color label text to the receiving application, preserve unknown label values and editorial fields, and keep IPTC Urgency independent. An explicit empty label takes precedence over an older embedded value. Migrate saved local colors where no portable label exists, and retire the local value after verified readback. Keep the binary pick independent. [Adobe XMP fields](https://developer.adobe.com/xmp/docs/xmp-namespaces/xmp/) · [Camera Bits color compatibility](https://docs.camerabits.com/support/solutions/articles/48000223643-star-ratings-color-classes-between-software) · [Capture One RAW+JPEG sidecars](https://support.captureone.com/hc/en-us/articles/30110560619165-Pairing-RAW-and-JPG-files-in-Capture-One)
 
 Frame Details and the template editors share the [IPTC and XMP field inventory](workflow-research/04-iptc-field-parity.md). Keep the common caption fields immediately available. Group the remaining fields by purpose, and give lists and structured records their own controls. Keep simple and structured locations independent. Preserve other languages, unknown namespaces and untouched record members. An explicit sidecar clear suppresses an older embedded value.
 
@@ -199,7 +189,7 @@ Use native dividers for Folders and Details, with preferred widths per review wi
 
 The Contact Sheet opens dropped Finder folders in place through the same authorization and reconnect path as Open Folder. Accept multiple directories in their delivered order. Reuse the existing tab when the same folder is already open.
 
-Treat an unavailable rating or label read as retryable. Keep previous marks while a folder is unavailable and let readable neighbors update. Review results must still match the current folder lease and capture. Reopening the folder retries unresolved marks and the inspector even when the scan still describes the same files.
+Keep previous marks while a folder is unavailable and let readable neighbors update. On reopen, read unknown fields from the current capture and folder lease. A refresh never authorizes another write.
 
 When conflicting filenames make companion ownership ambiguous, show each image’s embedded ratings, labels, and other metadata. Use the sidecar again once the scan can assign it to one capture. Keep shared metadata edits and transfers blocked while the conflict is present.
 
@@ -213,9 +203,9 @@ Firsthand workflows informed the priorities below. Deadline sports needs a fast 
 
 ### Implementation order
 
-1. **Marking and batch scope.** Use **T** for the local **Tag** command and **Tagged** for the review filter. Keep local tags, portable color labels, and XMP star ratings independent. Use [independent rating and color buckets](#folders-filters-and-settings). Distinguish focus from selection visually. Both windows share the selection. Filters deselect excluded photos. Each window acts on selected photos in its own results. In a filtered pass, untagging or lowering a rating should continue to the next eligible frame when auto-advance is on. The mockup reproduced a jump to the first tagged frame when removing a middle frame.
+1. **Marking and batch scope.** Use **T** for **Tag** and **Tagged** for the review filter. Keep tags, color labels and XMP star ratings independent. Use [independent rating and color buckets](#folders-filters-and-settings). Distinguish focus from selection visually. Follow the [target rules](design-reference.md#targets). Test Auto-advance with a filter that removes the marked photo and a rating sort that moves it. Advance immediately to the next photo in the order visible at the keystroke. Verify that delayed results never cause a second step.
 2. **Focus inspection.** Extend the existing viewer so Fit and 100% support a quick check of an off-center detail. Anchor zoom to the point under the pointer, allow panning, and link the pan position in Compare when Link Zoom is on. Keep the reference pinned and retain the current preview quality and fallback behavior.
-3. **Captioning and transfer status.** Keep inline Details for the focused frame and surface the existing batch metadata template with an explicit target count. Save & Next follows the current visible review order. If the current frame belongs to a multi-selection, advance within its visible members. Skip transfer-protected captures, ambiguous companions, and captures with a pending metadata write. After a verified save, keep the same field ready on the next eligible frame. If none follows and the saved frame remains visible, keep its focus. On a failed write, retain the draft and focus. Keep verified transfer progress and errors visible alongside selection counts so review can continue.
+3. **Captioning and transfer status.** Keep inline Details for the focused frame and surface the existing batch metadata template with an explicit target count. Save & Next follows the current visible review order. If the current frame belongs to a multi-selection, advance within its visible members. Skip transfer-protected captures, ambiguous companions, and captures with a pending metadata write. After capturing the draft, focus the same field on the next eligible frame immediately. If none follows and the source remains visible, keep its focus. A failed save retains the source draft and leaves the new field alone. Keep verified transfer progress and errors visible alongside selection counts so review can continue.
 
 ### Customizable toolbars
 
@@ -243,7 +233,7 @@ For photo arrival, use the FSEvents file names to reread affected top-level capt
 
 ### Transfer failures
 
-Use the resizable [Log](#4-one-log-for-finding-out-what-happened) to inspect a selected transfer's recorded destinations, verified counts, and file issues. Keep Contact Sheet and Preview available during transfers. Start a fresh Copy Photos or Ingest job after failure. Export records the result of its single attempt. Copy Photos checks whether existing destination files match the new plan. Choose a fresh Ingest job folder if the original destination has conflicting files. When an interrupted batch becomes accessible, check the recorded directory and file identities before reversing any outstanding changes.
+Use the resizable [Log](#4-one-log-for-finding-out-what-happened) to inspect a selected transfer's recorded destinations, verified counts, and file issues. Keep Contact Sheet and Preview available during transfers. Start a fresh Copy Photos or Ingest job after failure. Export records the result of its single attempt. Copy Photos checks whether existing destination files match the new plan. Choose a fresh Ingest job folder if the original destination has conflicting files. When the drive returns, reconcile the receipts without changing files. Only an explicit Undo may reverse verified changes.
 
 Read lightweight job summaries and load file details for the selected job on a separate read-only SQLite connection. Startup loads unfinished renames for companion protection. Stopped and failed copies remain in history. SQLite records durable progress. The worker verifies the photo files and preserves completed copies when a transfer stops or a volume becomes unavailable.
 
@@ -303,7 +293,7 @@ Direct batch corrections and reusable templates use the same Batch Edit layout. 
 
 Open Batch Template in the Details sidebar from Contact Sheet or Preview. Support preparing a template without a selection. Resolve overlapping corrections before writing. Follow the visible selection until the photographer chooses **Apply to N Frames**. Freeze the visible selection, folder access, resolved calendar context, source and companion revisions, and sidecar versions for every target. Validate the full batch before the first write. Check each capture and its companions again at publication and use the frozen sidecar version in the guarded writer. Show progress during the write and log failures. After success, keep the draft ready to use on another selection. Applying and saving a reusable template are separate actions.
 
-Record inverse changes before each sidecar or embedded write. Fail the whole job if any write fails. Reverse only verified changes, preserve outside edits and retain the journal when a drive disappears.
+Record inverse changes before each sidecar or embedded write. Retain the journal when a drive disappears. Apply the [shared failure and Undo rules](design-reference.md#stop-at-the-first-failure).
 
 Test changed inputs, interruption after publication, and a failed append. Verify original image and sidecar bytes, the editor state, a single failure signal and recovery from a fresh process.
 

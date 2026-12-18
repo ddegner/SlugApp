@@ -89,13 +89,10 @@ final class ReviewFocusCoordinator {
         guard event.keyCode == 48, modifiers.isEmpty || modifiers == .shift,
               (event.window ?? window) === window, window.attachedSheet == nil, NSApp.modalWindow == nil,
               (window.firstResponder as? NSTextView)?.hasMarkedText() != true else { return false }
-        if let template, template.containsResponder(in: window) {
-            return template.advance(in: window, backwards: modifiers == .shift, focus: nil)
-        }
-        return advanceField(backwards: modifiers == .shift, in: window)
+        return advanceField(backwards: modifiers == .shift, in: window, template: template)
     }
 
-    func advanceField(backwards: Bool, in window: NSWindow) -> Bool {
+    func advanceField(backwards: Bool, in window: NSWindow, template: IngestTabNavigation? = nil) -> Bool {
         let folders = availableFolders(in: window)
         var current = actualTarget(in: window)
         var ordered = fields.filter { isAvailable($0.value, in: window) }
@@ -112,16 +109,27 @@ final class ReviewFocusCoordinator {
         if let folders {
             ordered.insert((.folders, folders, {}), at: 0)
         }
-        guard !ordered.isEmpty else {
+        // Batch Edit contributes its visible text controls to the owning window’s
+        // traversal. The native field editor identifies the current batch field.
+        let batch = template?.orderedControls(in: window).map(\.control) ?? []
+        let count = ordered.count + batch.count
+        guard count > 0 else {
             if window.makeFirstResponder(nil) {
                 record(photoTarget)
                 focusPhoto?()
             }
             return true
         }
-        let index = ordered.firstIndex { $0.target == current }
-        let nextIndex = index.map { ($0 + (backwards ? -1 : 1) + ordered.count) % ordered.count }
-            ?? (backwards ? ordered.count - 1 : 0)
+        let batchIndex = (window.firstResponder as? NSView).flatMap { responder in
+            batch.firstIndex { template?.owns(responder, in: $0) == true }
+        }
+        let index = batchIndex.map { ordered.count + $0 } ?? ordered.firstIndex { $0.target == current }
+        let nextIndex = index.map { ($0 + (backwards ? -1 : 1) + count) % count } ?? (backwards ? count - 1 : 0)
+        if nextIndex >= ordered.count {
+            let control = batch[nextIndex - ordered.count]
+            if window.makeFirstResponder(control) { control.scrollToVisible(control.bounds) }
+            return true
+        }
         let next = ordered[nextIndex]
         guard window.makeFirstResponder(next.control) else { return true }
         next.focus()

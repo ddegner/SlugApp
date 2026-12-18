@@ -112,24 +112,35 @@ private struct ReviewProgressPopover: View {
 
     var body: some View {
         let statuses = workspace.jobStatuses(includingBriefMetadataJobs: true)
-        let active = statuses.filter { $0.phase.active }
+        let active = statuses.filter { $0.phase.active && !$0.isQueued }
+        let queued = statuses.filter(\.isQueued)
         let first = active.first { $0.workflow == .ingest } ?? active.first
         let stopped = statuses.first { $0.phase == .stopped && $0.id == workspace.currentJobSummary?.id }
         let additional = active.filter { $0.id != first?.id }
         let focused = workspace.focusedMetadataActivity(in: window)
 
-        ReviewPopoverSurface(owner: workspace.reviewWindow(for: window), width: 330) { cap in
+        ReviewPopoverSurface(owner: workspace.reviewWindow(for: window), width: 374) { cap in
             if let main = first ?? stopped {
                 jobRow(main)
-            } else if focused == nil {
+            } else if focused == nil && queued.isEmpty {
                 Text("No activity").font(.callout).foregroundStyle(.secondary)
             }
-            if !additional.isEmpty || (first != nil && stopped != nil) || focused != nil {
+            if !queued.isEmpty || !additional.isEmpty || (first != nil && stopped != nil) || focused != nil {
                 if first != nil || stopped != nil { Divider() }
                 ReviewPopoverScroll(cap: cap, fitsContent: true) {
                     VStack(alignment: .leading, spacing: 9) {
                         if let stopped, first != nil { jobRow(stopped) }
                         ForEach(additional) { jobRow($0) }
+                        if !queued.isEmpty {
+                            Text("Queued").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                            ForEach(queued) { status in
+                                HStack {
+                                    Text(status.workflow.rawValue)
+                                    Spacer()
+                                    Text(status.message ?? "").foregroundStyle(.secondary)
+                                }.font(.callout)
+                            }
+                        }
                         if let focused {
                             Text(focused)
                                 .font(.caption)
@@ -140,6 +151,7 @@ private struct ReviewProgressPopover: View {
                     }
                 }
             }
+            Button("Open Log") { openLog(nil) }.buttonStyle(.link)
         }
     }
 
@@ -150,30 +162,54 @@ private struct ReviewProgressPopover: View {
                     .font(.headline)
                     .lineLimit(1)
                 Spacer()
-                if status.canStop {
-                    ReviewActivityIcon(glyph: "xmark.circle.fill", label: "Stop " + status.workflow.rawValue,
-                                       help: stopHelp(status), tint: Color(nsColor: .systemRed), size: 18) {
-                        workspace.stopJob(status)
-                    }
-                    .accessibilityIdentifier("reviewFooterStopJob")
+                if status.canStop || status.phase == .stopping {
+                    Button("Stop") { workspace.stopJob(status) }
+                        .controlSize(.small)
+                        .buttonStyle(.bordered)
+                        .disabled(!status.canStop || status.phase == .stopping)
+                        .help(stopHelp(status))
+                        .accessibilityLabel("Stop " + status.workflow.rawValue)
+                        .accessibilityIdentifier("reviewFooterStopJob")
                 } else if status.phase == .stopped {
                     ReviewActivityIcon(glyph: "book", label: "Open " + status.workflow.rawValue + " Log",
                                        help: "Show the completed and remaining work") { openLog(status.id) }
                 }
             }
-            if status.phase.active {
-                ReviewActivityBar(status: status, height: 7)
-                    .accessibilityHidden(true)
-            }
-            if let line = statusLine(status) {
-                Text(line)
-                    .font(.callout.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .help(status.message ?? line)
-                    .accessibilityIdentifier("reviewFooterProgressStatus")
+            if status.phase == .running, let primary = status.primary {
+                destinationRow(primary, path: status.destination, fallback: "Primary")
+                if let backup = status.backup {
+                    destinationRow(backup, path: status.backupDestination, fallback: "Backup")
+                }
+            } else {
+                if status.phase.active {
+                    ReviewActivityBar(status: status, height: 6).accessibilityHidden(true)
+                }
+                if let line = statusLine(status) {
+                    Text(line).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                        .lineLimit(2).help(status.message ?? line)
+                        .accessibilityIdentifier("reviewFooterProgressStatus")
+                }
             }
         }
+    }
+
+    private func destinationRow(_ count: JobStatus.Count, path: String?, fallback: String) -> some View {
+        let name = path.map { path in
+            let components = URL(fileURLWithPath: path).pathComponents
+            if components.count > 2 && components[1] == "Volumes" { return components[2] }
+            return components.last ?? fallback
+        } ?? fallback
+        return VStack(spacing: 4) {
+            HStack {
+                Text(name).lineLimit(1).truncationMode(.middle).help(path ?? fallback)
+                Spacer()
+                Text("\(count.completed) of \(count.total) \(count.total == 1 ? "file" : "files") verified")
+                    .monospacedDigit().fixedSize(horizontal: true, vertical: false)
+            }.font(.callout).accessibilityElement(children: .combine)
+            ProgressView(value: Double(count.completed), total: Double(count.total))
+                .progressViewStyle(.linear).accessibilityHidden(true)
+        }
+        .accessibilityIdentifier("reviewFooterProgressStatus")
     }
 
     private func statusLine(_ status: JobStatus) -> String? {
@@ -188,11 +224,7 @@ private struct ReviewProgressPopover: View {
     }
 
     private func stopHelp(_ status: JobStatus) -> String {
-        switch status.workflow {
-        case .ingest, .copyPhotos: "Stop at a safe checkpoint. Verified copies are kept."
-        case .rename: "Stop renaming. Use Log to finish an interrupted rename."
-        default: "Request a stop for " + status.workflow.rawValue
-        }
+        "Stop \(status.workflow.rawValue). Published changes are kept."
     }
 }
 

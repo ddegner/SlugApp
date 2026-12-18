@@ -40,8 +40,8 @@ final class ReviewInteractionUITests: XCTestCase {
         app.typeKey("f", modifierFlags: .command)
         let find = app.searchFields["filenameFilter"]
         try await fixture.wait { find.exists }
-        find.typeText("rghve")
-        try await fixture.wait { find.value as? String == "rghve" }
+        find.typeText("rghveE")
+        try await fixture.wait { find.value as? String == "rghveE" }
         XCTAssertFalse(fixture.preview.exists)
         app.typeKey(.escape, modifierFlags: [])
         try await fixture.wait { !find.exists }
@@ -50,8 +50,8 @@ final class ReviewInteractionUITests: XCTestCase {
         app.typeKey("i", modifierFlags: [])
         let caption = fixture.preview.textViews["Caption"]
         try await fixture.wait { caption.exists && caption.debugDescription.contains("Keyboard Focused") }
-        caption.typeText("rghve")
-        try await fixture.wait { caption.value as? String == "rghve" }
+        caption.typeText("rghveE")
+        try await fixture.wait { caption.value as? String == "rghveE" }
         XCTAssertFalse(fixture.preview.scrollViews["Reference photo viewer"].exists)
     }
 

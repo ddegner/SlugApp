@@ -62,7 +62,7 @@ struct JobLogTests {
             await log.flush()
             let snapshot = await log.snapshot()
             #expect(snapshot.entries.count == 6)
-            #expect(snapshot.currentErrors(since: start).compactMap(\.affectedPath) == ["B.jpg", "A.jpg"])
+            #expect(snapshot.currentErrors(since: start).compactMap(\.affectedPath) == ["B.jpg", "A.jpg", "A.jpg"])
         }
     }
 

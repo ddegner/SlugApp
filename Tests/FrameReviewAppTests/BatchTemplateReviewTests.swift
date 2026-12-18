@@ -651,7 +651,7 @@ struct BatchTemplateReviewTests {
             let execution = try await workspace.startBatchTemplate(template)
             #expect(workspace.displayedJobStatus == nil)
             #expect(execution.jobStatus.phase == .checking)
-            #expect(execution.jobStatus.progressLabel == "0 of 5 frames checked")
+            #expect(execution.jobStatus.progressLabel == "0 of 5 photos checked")
             let result = try await waitForResult(execution, in: workspace)
 
             #expect(execution.total == approvedIDs.count)
@@ -701,7 +701,7 @@ struct BatchTemplateReviewTests {
             #expect(try folderBytes(tab) == beforeApply)
             #expect(try await external.read(drifted.sidecar) == latest)
             #expect(workspace.displayedJobStatus?.phase == .failed)
-            #expect(workspace.displayedJobStatus?.progressLabel == "0 of 5 frames verified")
+            #expect(workspace.displayedJobStatus?.progressLabel == "0 of 5 photos verified")
             #expect(workspace.notice == nil)
             await workspace.jobLog.flush()
             let errors = await workspace.jobLog.snapshot(matching: .init(jobID: execution.jobID, errorsOnly: true, order: .oldestFirst))
@@ -710,7 +710,7 @@ struct BatchTemplateReviewTests {
         }
     }
 
-    @Test func failedBatchRestoresAllPreviousSidecarsAndDoesNotRetry() async throws {
+    @Test func failedBatchKeepsVerifiedSidecarsAndAllowsExplicitUndo() async throws {
         try await withFrames(corruptSidecarAt: 1) { workspace, tab, frames in
             let original = try folderBytes(tab)
             var sounds = 0
@@ -720,7 +720,14 @@ struct BatchTemplateReviewTests {
 
             #expect(!result.isSuccessful)
             #expect(result.retryableIDs.isEmpty)
-            #expect(result.outcomes.map(\.status) == [.unwritten, .failed, .unwritten, .unwritten, .unwritten])
+            #expect(result.outcomes.map(\.status) == [.saved, .failed, .unwritten, .unwritten, .unwritten])
+            let retained = try folderBytes(tab)
+            let filename = frames[0].sidecar.lastPathComponent
+            #expect(retained[filename] != original[filename])
+            #expect(retained.filter { $0.key != filename } == original.filter { $0.key != filename })
+            #expect(workspace.reviewUndoHistory.next(.undo) != nil)
+            workspace.runReviewHistory(.undo)
+            await workspace.reviewUndoTask?.value
             #expect(try folderBytes(tab) == original)
             #expect(sounds == 1)
             #expect(workspace.displayedJobStatus?.phase == .failed)

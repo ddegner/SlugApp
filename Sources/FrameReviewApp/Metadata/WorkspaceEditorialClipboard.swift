@@ -72,6 +72,7 @@ extension Workspace {
         editorialCopyTask?.cancel()
         let request = UUID()
         editorialCopyRequest = request
+        editorialCopySource = capture
         let task = Task { [weak self] in
             guard let self else { return }
             defer {
@@ -79,6 +80,7 @@ extension Workspace {
                 if editorialCopyRequest == request {
                     editorialCopyRequest = nil
                     editorialCopyTask = nil
+                    editorialCopySource = nil
                 }
             }
             do {

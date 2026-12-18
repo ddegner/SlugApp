@@ -7,11 +7,19 @@ struct ReviewIssueControl: View {
 
     var body: some View {
         let count = activity.issueCount
-        ReviewActivityIcon(glyph: count == 0 ? "book.closed" : "exclamationmark.triangle.fill",
-                           label: "Issues and Log", help: "Show current warnings and errors",
-                           tint: count == 0 ? .secondary : warningColor(in: colorScheme), action: showDetails)
-            .accessibilityValue(count == 0 ? "No current issues" : "\(count) current \(count == 1 ? "issue" : "issues")")
-            .accessibilityIdentifier("reviewFooterLog")
+        Button(action: showDetails) {
+            HStack(spacing: 4) {
+                Image(systemName: "book")
+                if count > 0 { Text("\(count)").monospacedDigit() }
+            }
+            .font(.system(size: 14, weight: .medium))
+            .foregroundStyle(count == 0 ? Color.secondary : warningColor(in: colorScheme))
+            .frame(minWidth: 28, minHeight: 26).contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless).help("Show warnings and Log")
+        .accessibilityLabel("Issues and Log")
+        .accessibilityValue(count == 0 ? "No current issues" : "\(count) current \(count == 1 ? "issue" : "issues")")
+        .accessibilityIdentifier("reviewFooterLog")
     }
 }
 
@@ -23,51 +31,38 @@ struct ReviewIssuesPopover: View {
     var body: some View {
         let issues = workspace.reviewActivity.issues
         ReviewPopoverSurface(owner: workspace.reviewWindow(for: window), width: 374) { cap in
-            HStack {
-                Text(issues.isEmpty ? "No current issues" : "\(issues.count) \(issues.count == 1 ? "issue" : "issues")")
-                    .font(.headline)
-                    .accessibilityAddTraits(.isHeader)
-                    .accessibilityIdentifier("reviewFooterIssueCount")
-                Spacer()
-                ReviewActivityIcon(glyph: "document.on.document", label: "Copy All Current Issues",
-                                   help: "Copy current warnings and errors (⇧⌘C)",
-                                   shortcut: KeyboardShortcut("c", modifiers: [.command, .shift])) {
-                    copy(issues.map(\.event))
-                }
-                    .accessibilityIdentifier("reviewFooterCopyIssues")
-                    .disabled(issues.isEmpty)
-            }
-            if !issues.isEmpty {
-                Divider()
+            if issues.isEmpty {
+                Text("No current issues").font(.headline)
+            } else {
                 ReviewPopoverScroll(cap: cap, fitsContent: issues.count < 7) {
-                    if issues.count < 7 {
-                        VStack(spacing: 0) { issueRows(issues) }
-                    } else {
-                        LazyVStack(spacing: 0) { issueRows(issues) }
+                    LazyVStack(alignment: .leading, spacing: 8) {
+                        ForEach(issues) { issue in
+                            ReviewIssueRow(issue: issue, copy: { copy([issue.event]) },
+                                           openLog: openLog, acknowledge: {
+                                workspace.reviewActivity.acknowledge([issue])
+                            })
+                            if issue.id != issues.last?.id { Divider() }
+                        }
                     }
                 }
             }
-            Divider()
-            HStack {
-                ReviewActivityIcon(glyph: "book", label: "Open Full Log",
-                                   help: workspace.shortcutHelp("Open Full Log", for: .showLog),
-                                   tint: .primary) { openLog(nil) }
-                    .accessibilityIdentifier("reviewFooterOpenLog")
-                Spacer()
-                ReviewActivityIcon(glyph: "checkmark.circle", label: "Clear Current Errors",
-                                   help: "Acknowledge current warnings and errors. Full Log is kept.",
-                                   tint: .primary, size: 17) { workspace.reviewActivity.acknowledge(issues) }
-                    .accessibilityIdentifier("reviewFooterClearIssues")
-                    .disabled(issues.isEmpty)
+            if issues.count != 1 {
+                Divider()
+                HStack {
+                    Button("Open Full Log") { openLog(nil) }
+                        .buttonStyle(.link).accessibilityIdentifier("reviewFooterOpenLog")
+                    Spacer()
+                    if !issues.isEmpty {
+                        Text("\(issues.count) issues").font(.caption)
+                            .accessibilityIdentifier("reviewFooterIssueCount")
+                        ReviewActivityIcon(glyph: "document.on.document", label: "Copy All Current Issues",
+                                           help: "Copy current warnings and errors (⇧⌘C)",
+                                           shortcut: KeyboardShortcut("c", modifiers: [.command, .shift])) {
+                            copy(issues.map(\.event))
+                        }.accessibilityIdentifier("reviewFooterCopyIssues")
+                    }
+                }
             }
-        }
-    }
-
-    @ViewBuilder
-    private func issueRows(_ issues: [JobLogIssueGroup]) -> some View {
-        ForEach(issues) { issue in
-            ReviewIssueRow(event: issue.event, copy: { copy([issue.event]) }, openLog: openLog)
-            if issue.id != issues.last?.id { Divider() }
         }
     }
 
@@ -80,81 +75,59 @@ struct ReviewIssuesPopover: View {
 }
 
 private struct ReviewIssueRow: View {
-    let event: JobLogEvent
+    let issue: JobLogIssueGroup
     let copy: () -> Void
     let openLog: (UUID?) -> Void
-    @State private var expanded = false
+    let acknowledge: () -> Void
     @Environment(\.colorScheme) private var colorScheme
 
-    private var filename: String? {
-        event.affectedPath?.split(separator: "/").last.map(String.init)
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Button {
-                expanded.toggle()
-            } label: {
-                HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: event.severity == .error ? "exclamationmark.circle.fill" : "exclamationmark.triangle.fill")
-                        .foregroundStyle(event.severity == .error ? Color(nsColor: .systemRed) : warningColor(in: colorScheme))
-                        .frame(width: 15)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(filename ?? event.step)
-                            .font(.callout.weight(.semibold))
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        Text(event.message)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 18, height: 17)
-                }
-                .padding(.vertical, 6)
-                .contentShape(Rectangle())
+        let event = issue.event
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(warningColor(in: colorScheme))
+                Text(event.workflow.rawValue + (event.severity == .error ? " failed" : " warning"))
+                    .font(.headline).accessibilityAddTraits(.isHeader)
+                Spacer()
+                ReviewActivityIcon(glyph: "xmark.circle.fill", label: "Acknowledge " + event.workflow.rawValue,
+                                   help: "Acknowledge this issue. The Log entry is kept.", size: 18,
+                                   action: acknowledge)
+                    .accessibilityIdentifier("reviewFooterClearIssues")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel([event.severity.rawValue, filename ?? event.step, event.message].joined(separator: ", "))
-            .accessibilityValue(expanded ? "Details shown" : "Details hidden")
-            .accessibilityIdentifier("reviewFooterIssueDetails")
-            .help(expanded ? "Hide details" : "Show full issue details")
-
-            if expanded {
-                HStack {
-                    Text(event.workflow.rawValue + " · " + event.step)
-                        .font(.caption.weight(.semibold))
-                    Spacer()
-                    ReviewActivityIcon(glyph: "document.on.document", label: "Copy Issue",
-                                       help: "Copy this issue and its full path", action: copy)
-                        .accessibilityIdentifier("reviewFooterCopyIssue")
-                    if let jobID = event.jobID {
-                        ReviewActivityIcon(glyph: "book", label: "Open Job Log",
-                                           help: "Show this job in Log") { openLog(jobID) }
-                    }
+            VStack(alignment: .leading, spacing: 4) {
+                if let failure = event.context?.failure {
+                    Text(failure.stage.logTitle).fontWeight(.medium)
+                } else if !["Failed", "Needs attention"].contains(event.step) {
+                    Text(event.step).fontWeight(.medium)
                 }
-                .padding(.leading, 23)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(event.message)
-                    if let path = event.affectedPath {
-                        Text(verbatim: path)
-                            .monospaced()
-                            .foregroundStyle(.secondary)
-                            .accessibilityIdentifier("reviewFooterIssuePath")
-                    }
+                Text(event.message).accessibilityIdentifier("reviewFooterIssueDetails")
+                if let path = event.affectedPath {
+                    Text(verbatim: path).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("reviewFooterIssuePath")
                 }
-                .font(.caption)
-                .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
-                .padding(.leading, 23)
-                .padding(.bottom, 6)
+            }.font(.callout).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            if let result = event.context?.transfer {
+                Divider()
+                countRow("Primary", result.primary)
+                if let backup = result.backup { countRow("Backup", backup) }
+            }
+            HStack {
+                Button("Show in Log") { openLog(event.jobID) }
+                    .accessibilityIdentifier("reviewFooterOpenLog")
+                Spacer()
+                ReviewActivityIcon(glyph: "document.on.document", label: "Copy Issue",
+                                   help: "Copy this issue and its full path", action: copy)
+                    .accessibilityIdentifier("reviewFooterCopyIssue")
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func countRow(_ label: String, _ count: JobStatus.Count) -> some View {
+        HStack {
+            Text(label)
+            Spacer()
+            Text("\(count.completed) of \(count.total) files verified").monospacedDigit()
+        }.font(.callout)
     }
 }
 

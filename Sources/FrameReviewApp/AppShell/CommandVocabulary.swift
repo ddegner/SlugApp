@@ -116,7 +116,6 @@ extension CommandSearch {
             return entry(.browsing, "doc.text", "print shortcuts", "print hotkeys", "print cheat sheet",
                          "shortcut card", "shortcut pdf", "keyboard shortcuts pdf", "photo review shortcuts", "print key bindings")
         case .systemPreview: return entry(.browsing, "macwindow", "system preview")
-        case .openCaptureOne: return entry(.browsing, "arrow.up.forward.app", "open selects")
         case .importPairedJPEG: return entry(.captioning, "photo.stack", "import paired metadata")
         case .lightTableRows, .lightTableColumns: return entry(.browsing, "rectangle.grid.2x2", "light table layout")
         case .resetLightTable: return entry(.browsing, "arrow.counterclockwise", "reset rows", "reset columns")
@@ -132,6 +131,12 @@ extension CommandSearch {
         case .untagAll: return entry(.culling, "tag.slash", "clear all tags", "remove all picks")
         case .clearFilters: return entry(.culling, "line.3.horizontal.decrease.circle", "reset filters", "remove filters",
                                         "clear all filters", "show all photos", "where did my photos go")
+        case .selectAllPhotos: return entry(.culling, "square.grid.3x3", "select all", "select all images", "command a")
+        case .undoReview: return entry(.browsing, "arrow.uturn.backward", "undo last change", "command z")
+        case .redoReview: return entry(.browsing, "arrow.uturn.forward", "redo last change", "shift command z")
+        case .openParentFolder: return entry(.browsing, "arrow.up.folder", "up one folder", "enclosing folder", "go up")
+        case .shortcutSettings: return entry(.browsing, "keyboard", "edit shortcuts", "remap keys", "assign shortcut", "key bindings")
+        case .editFieldLayout: return entry(.captioning, "slider.horizontal.3", "edit layout", "hidden fields", "show hidden fields", "reorder fields", "customize iptc")
         case .deselectPhotos: return entry(.culling, "square.dashed", "select none", "clear selection", "deselect all")
 
         case .singlePhoto: return entry(.comparing, "photo", "one up", "1 up", "single view", "exit compare")
@@ -180,14 +185,17 @@ extension CommandSearch {
         case .revealInFinder: return entry(.organizing, "folder", "show in finder", "locate file")
         case .moveToTrash: return entry(.organizing, "trash")
 
-        case .openInEditor:
-            return entry(.delivering, "arrow.up.right.square", "external editor",
-                         aliases: [Alias(captureOne, "Open With"), Alias(cameraBits, "Edit in Default Editor")])
         case .copyPhotos: return entry(.delivering, "document.on.document", "copy files", "copy originals")
         case .exportPhotos: return entry(.delivering, "square.and.arrow.up", "export selection", "export selected photos",
-                                        "export images", "deliver photos", "export jpeg", "primary export", "first export destination")
+                                        "export images", "deliver photos", "export jpeg", "primary export", "first export destination",
+                                        "open in editor", "external editor", "Photoshop", "FTP", "SFTP", "Nextcloud", "open selects", "capture one", "export 1",
+                                        aliases: [Alias(captureOne, "Open With"), Alias(cameraBits, "Edit in Default Editor")])
         case .exportSecondaryDestination:
-            return entry(.delivering, "square.and.arrow.up", "secondary export", "second export destination")
+            return entry(.delivering, "square.and.arrow.up", "secondary export", "second export destination", "export 2")
+        case .exportThirdDestination:
+            return entry(.delivering, "square.and.arrow.up", "third export", "third export destination", "export 3")
+        case .exportFourthDestination:
+            return entry(.delivering, "square.and.arrow.up", "fourth export", "fourth export destination", "export 4")
         case .customizeExportPlugins:
             return entry(.delivering, "arrow.up.right.square", "export plugins", "create export plugin", "plugin source",
                          "plugin examples", "export extensions", "plugins", "github", "ai")
@@ -237,7 +245,7 @@ extension CommandSearch {
             let colors = label.title == label.rawValue ? [label.title] : [label.title, label.rawValue]
             phrases = colors.flatMap { color in
                 filtering ? ["show \(color) labels", "filter \(color)", "filter by \(color)", "find \(color)", "\(color) filter"]
-                          : ["\(color) label", "label \(color)", "color \(color)", "set \(color)", "mark \(color)"]
+                          : ["\(color) label", "label \(color)", "color class \(color)", "\(color) color class", "color \(color)", "set \(color)", "mark \(color)"]
             }
         }
         return Vocabulary(workflow: .culling, symbol: filtering ? filterSymbol : "circle.fill", title: title,

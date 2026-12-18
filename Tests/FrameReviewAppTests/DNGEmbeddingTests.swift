@@ -8,7 +8,7 @@ import UniformTypeIdentifiers
 
 @MainActor
 struct DNGEmbeddingTests {
-    @Test func mixedSelectionEmbedsOnlySupportedDNGAndKeepsSidecarsAndReviewIdentity() async throws {
+    @Test func mixedSelectionPreflightsAllDNGsBeforeWritingAndKeepsReviewIdentity() async throws {
         let root = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
             .appending(path: "frame-review-dng-embedding-" + UUID().uuidString, directoryHint: .isDirectory)
         let photos = root.appending(path: "Photos", directoryHint: .isDirectory)
@@ -65,10 +65,16 @@ struct DNGEmbeddingTests {
 
         #expect(workspace.metadataPending.isEmpty)
         #expect(workspace.metadataEmbeddingProgress == nil)
-        #expect(workspace.displayedJobStatus?.message?.contains("1 DNG updated") == true)
+        #expect(workspace.displayedJobStatus?.phase == .needsAttention)
         #expect(workspace.displayedJobStatus?.message?.contains("D.DNG") == true)
         #expect(tab.captures.map(\.id) == request.selectionIDs)
         #expect(tab.selection == Set(request.selectionIDs))
+        #expect(try Data(contentsOf: dng) == originalDNG)
+        #expect(try untouched.map { try Data(contentsOf: $0) } == untouchedBytes)
+        tab.choose(originalPair.id, extending: false, toggling: false)
+        workspace.requestMetadataEmbedding(in: .dng)
+        let fresh = try #require(workspace.metadataEmbeddingRequest)
+        try await #require(workspace.embedMetadata(fresh)).value
         let refreshed = try #require(tab.byID[originalPair.id])
         #expect(tab.focused == refreshed)
         #expect(refreshed.primary.revision != originalPair.primary.revision)

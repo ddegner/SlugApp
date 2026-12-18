@@ -17,7 +17,10 @@ extension Workspace {
         }
         let files = item.files ?? .primaryOriginal
         let selection = draft.captures
-        let matches = selection.filter { !files.files(for: $0).isEmpty }
+        guard selection.allSatisfy({ !files.files(for: $0).isEmpty }) else {
+            throw HandoffAdmissionError(reason: "Every selected photo must match the destination.")
+        }
+        let matches = selection
         let naming = draft.exportNaming(for: item)
         func checkSelection() throws {
             try Task.checkCancellation()
@@ -25,8 +28,7 @@ extension Workspace {
                   draft.destinationFolder === folder, draft.exportNaming() == naming,
                   tab === activeTab, tab.lease === draft.source, tab.scanRootIdentity == identity,
                   tab.canReviewPhotos, tab.canWrite, !tab.isLoading, draft.captures == selection,
-                  reviewMode(for: draft.reviewWindow) == draft.sourceMode,
-                  tab.selectedCaptures(in: draft.sourceMode) == selection, canStartExport, exports.canPerformJobAction,
+                  selection.allSatisfy({ tab.byID[$0.id] == $0 }), canStartExport, exports.canPerformJobAction,
                   dropTransferTask == nil, reviewUndoTask == nil, handoffAdmissionCaptureIDs.isEmpty else {
                 throw HandoffAdmissionError(reason: "The selection or folder changed. Reopen Export to move photos.")
             }
@@ -100,22 +102,29 @@ extension Workspace {
                                   progress: .init(completed: 0, total: plan.items.count),
                                   destination: folder.url.path, titleOverride: "Moving Photos")
         try await operations.persist(plan)
-        let (copy, _) = try await operations.runReportingProgress(jobID: id, reverseOnFailure: true) { [weak self] result in
-            Task { @MainActor [weak self] in
-                guard self?.dropJobStatus?.id == id else { return }
-                self?.dropJobStatus?.progress = .init(completed: result.completedCount, total: result.totalCount)
+        let copy: FileJob
+        do {
+            copy = try await operations.runReportingProgress(jobID: id, stageBeforePublishing: true) { [weak self] result in
+                Task { @MainActor [weak self] in
+                    guard self?.dropJobStatus?.id == id else { return }
+                    self?.dropJobStatus?.progress = .init(completed: result.completedCount, total: result.totalCount)
+                }
+            }.job
+            guard copy.isComplete else {
+                throw HandoffAdmissionError(reason: copy.items.first { $0.status == .failed }?.error ?? "The copy could not be verified.")
             }
-        }
-        guard copy.isComplete else {
-            let failure = copy.items.first { $0.status == .failed }?.error ?? "The copy could not be verified."
-            throw HandoffAdmissionError(reason: "Originals stayed in place. \(failure)")
+        } catch {
+            if let saved = try? await operations.job(id: id), saved.items.contains(where: \.canUndoCopy) {
+                reviewUndoHistory.finish(history, with: .copies(id))
+            }
+            throw HandoffAdmissionError(reason: "Originals stayed in place. Check the copies in \(folder.url.path). \(error.localizedDescription)")
         }
         let receipt = try await operations.fileHistoryReceipt(for: copy, opening: opening)
         let log = jobLog
         do {
             try await operations.trashVerifiedCopySources(copy) { member in
                 log.record(.init(jobID: id, workflow: .application, severity: .info, step: "Moved original to Trash",
-                                 message: member.source.lastPathComponent, affectedPath: member.source.path))
+                                 message: member.source.path, affectedPath: member.trashLocation?.path ?? member.source.path))
             }
         } catch {
             throw HandoffAdmissionError(reason: "Check the copies in \(folder.url.path) and the source folder. \(error.localizedDescription)")

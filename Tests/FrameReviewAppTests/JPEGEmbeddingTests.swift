@@ -91,7 +91,7 @@ struct JPEGEmbeddingTests {
         }
     }
 
-    @Test func unsupportedJPEGUsesTheSidecarAndLogsOnceAcrossEdits() async throws {
+    @Test func unsupportedJPEGRequiresExplicitSidecarOnlyEdits() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let url = try fixture.makeJPEG("Multi-picture JPEG.jpg")
@@ -108,13 +108,16 @@ struct JPEGEmbeddingTests {
             try await #require(workspace.rate(rating)).value
         }
         let sidecar = try await workspace.metadata.read(capture.sidecar)
-        #expect(sidecar.metadata.rating == 4)
+        #expect(sidecar.metadata.rating == nil)
         #expect(try Data(contentsOf: url) == multiPicture)
         await workspace.jobLog.flush()
         let rows = await workspace.jobLog.snapshot(matching: .init(workflow: .saveMetadata)).entries
-        #expect(rows.count { $0.step == "Saved in XMP" } == 1)
-        #expect(rows.contains { $0.step == "Saved in XMP" && $0.message.contains("Multi-Picture Format (MPF) index") })
-        #expect(rows.allSatisfy { $0.severity != .error })
+        #expect(rows.contains { $0.severity == .error && $0.message.contains("Multi-Picture Format (MPF) index") })
+        #expect(!rows.contains { $0.step == "Saved in XMP" })
+        workspace.preferences.metadataWriteMode = .sidecar
+        try await #require(workspace.rate(4)).value
+        #expect(try await workspace.metadata.read(capture.sidecar).metadata.rating == 4)
+        #expect(try Data(contentsOf: url) == multiPicture)
     }
 
     enum JPEGSidecarRefusal: CaseIterable {
@@ -162,11 +165,12 @@ struct JPEGEmbeddingTests {
     }
 
     @Test(arguments: JPEGSidecarRefusal.allCases)
-    func jpegLayoutRefusalLeavesTheOriginalAndAllowsTheNextBatchImage(_ refusal: JPEGSidecarRefusal) async throws {
+    func jpegLayoutRefusalRejectsTheWholeBatchBeforeWriting(_ refusal: JPEGSidecarRefusal) async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let refusedURL = try fixture.makeJPEG("A layout.jpg")
         let healthyURL = try fixture.makeJPEG("B healthy.jpg")
+        let healthyBefore = try Data(contentsOf: healthyURL)
         let original = try refusal.replacing(Data(contentsOf: refusedURL))
         try original.write(to: refusedURL)
         let (workspace, tab) = try await fixture.open()
@@ -175,15 +179,12 @@ struct JPEGEmbeddingTests {
         try await #require(workspace.rate(4)).value
 
         #expect(try Data(contentsOf: refusedURL) == original)
-        #expect(try await workspace.metadata.read(fixture.sidecar(for: refusedURL)).metadata.rating == 4)
-        let healthy = try #require(PhotoFile(url: healthyURL, kind: .raster))
-        #expect(try await workspace.metadata.readJPEG(healthy).metadata.rating == 4)
+        #expect(!FileManager.default.fileExists(atPath: fixture.sidecar(for: refusedURL).path))
+        #expect(!FileManager.default.fileExists(atPath: fixture.sidecar(for: healthyURL).path))
+        #expect(try Data(contentsOf: healthyURL) == healthyBefore)
         await workspace.jobLog.flush()
         let rows = await workspace.jobLog.snapshot(matching: .init(workflow: .saveMetadata)).entries
-        let fallback = rows.filter { $0.step == "Saved in XMP" }
-        #expect(fallback.count == 1)
-        #expect(fallback.first?.message.contains(refusal.message) == true)
-        #expect(rows.allSatisfy { $0.severity != .error })
+        #expect(rows.contains { $0.severity == .error && $0.message.contains(refusal.message) })
     }
 
     @Test func strictJPEGEditsPersistWithoutAnXMPAndKeepUnrelatedSidecarFields() async throws {
@@ -298,16 +299,10 @@ struct JPEGEmbeddingTests {
             #expect(reopened.drafts[capture.id]?.isDirty == false)
             #expect(reopened.drafts[capture.id]?.source == image)
         } else {
-            #expect(reopened.metadataSaves.pendingEmbeddings[record.id]?.canRetry == (state == "original"))
+            #expect(reopened.metadataSaves.pendingEmbeddings[record.id]?.canRetry == false)
             #expect(try Data(contentsOf: url) == bytes)
             #expect(reopened.drafts[capture.id]?.isDirty == true)
-            if state == "original" {
-                try await #require(reopened.retryMetadataEmbedding(record.id)).value
-                let updated = try #require(recovered.byID[capture.id])
-                #expect(try await reopened.metadata.readJPEG(updated.primary).metadata.headline == "Journaled headline")
-                #expect(reopened.drafts[capture.id]?.isDirty == false)
-                #expect(try await reopened.metadataSaves.journal.records(in: recovered.lease.url).isEmpty)
-            }
+            #expect(try await reopened.metadataSaves.journal.records(in: recovered.lease.url).map(\.id) == [record.id])
         }
         #expect(!FileManager.default.fileExists(atPath: fixture.sidecar(for: url).path))
     }
@@ -967,7 +962,7 @@ struct JPEGEmbeddingTests {
         #expect(workspace.displayedJobStatus?.progressLabel == "0 of 2 files verified" && workspace.notice == nil)
         await workspace.jobLog.flush()
         let log = await workspace.jobLog.snapshot(matching: .init(jobID: jobID, errorsOnly: true, order: .oldestFirst))
-        #expect(log.entries.map(\.step) == ["Embed JPEG", "Needs attention"])
+        #expect(log.entries.map(\.step) == ["Check JPEG", "Needs attention"])
         #expect(log.entries.first?.affectedPath == request.captures.first?.primary.url.path)
         #expect(log.entries.first?.message.contains(error) == true)
         #expect(workspace.metadataPending.isEmpty)

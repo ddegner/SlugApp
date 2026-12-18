@@ -500,7 +500,7 @@ extension Workspace {
                 originalGroupCount = groups.count
                 groups += photoCopyGroups(for: received.stagedFiles, excluding: destinationURL, failures: &failures)
             }
-            if move, !failures.isEmpty { throw HandoffAdmissionError(reason: failures.joined(separator: "\n")) }
+            if !failures.isEmpty { throw HandoffAdmissionError(reason: failures.joined(separator: "\n")) }
             guard !groups.isEmpty else {
                 if !failures.isEmpty { throw HandoffAdmissionError(reason: failures.joined(separator: "\n")) }
                 return
@@ -514,7 +514,7 @@ extension Workspace {
                 group.files.first?.deletingLastPathComponent().resolvingSymlinksInPath().path == destinationURL.path
             }
             let choices: [Int: PhotoTransferConflictChoice]? = if duplicate { keepBothChoices(for: preview) } else {
-                await choosePhotoTransferConflicts(preview, allowsSkip: groups.count > 1)
+                await choosePhotoTransferConflicts(preview, allowsSkip: false)
             }
             guard let choices,
                   !isQuitting, !hasReviewModal, !runningTransfer else { return }
@@ -537,14 +537,15 @@ extension Workspace {
                 history = beginReviewAction(movedGroups.count == 1 ? "photo move" : "move of \(movedGroups.count) photos",
                                             leases: leases, targets: reviewFileTargets(members))
             } else {
-                history = nil
+                history = beginReviewAction("Copy Photos", leases: [lease],
+                                            targets: Set(plan.items.map { CopyDestinations.captureID(for: $0.destination) }))
             }
-            defer { if let history { reviewUndoHistory.finish(history, with: nil) } }
+            defer { if let history, !history.settled { reviewUndoHistory.finish(history, with: nil) } }
             dropJobStatus = JobStatus(id: id, workflow: .application, phase: .running,
                                       progress: .init(completed: 0, total: plan.items.count),
                                       destination: lease.url.path, titleOverride: move ? "Moving Photos" : "Copying Photos")
             failureStage = .writeCopy
-            let (copy, destinations) = try await operations.runReportingProgress(jobID: plan.id, stopOnCopyFailure: move) { [weak self] result in
+            let (copy, destinations) = try await operations.runReportingProgress(jobID: plan.id) { [weak self] result in
                 Task { @MainActor [weak self] in
                     guard self?.dropJobStatus?.id == id else { return }
                     self?.dropJobStatus?.progress = .init(completed: result.completedCount, total: result.totalCount)
@@ -552,6 +553,9 @@ extension Workspace {
             }
             diagnostic.transfer = .init(primary: .init(completed: destinations.primary.completed, total: destinations.primary.total),
                                         backup: nil, backupPath: nil)
+            if movedGroups.isEmpty, let history, copy.items.contains(where: \.canUndoCopy) {
+                reviewUndoHistory.finish(history, with: .copies(copy.id))
+            }
             guard copy.isComplete else {
                 let failed = copy.items.first { $0.status == .failed }
                 diagnostic.failure = failed?.failure
@@ -559,15 +563,15 @@ extension Workspace {
                 diagnostic.sourcePath = failed?.source.path
                 throw HandoffAdmissionError(reason: failed?.error ?? "Some files could not be copied.")
             }
-            if let history {
+            if !movedGroups.isEmpty, let history {
                 failureStage = .verifyMove
                 let receipt = try await operations.fileHistoryReceipt(for: copy, groups: movedGroups)
                 let log = jobLog
                 failureStage = .retireSource
                 try await operations.trashVerifiedCopySources(copy, groups: movedGroups) { member in
                     log.record(.init(jobID: id, workflow: .application, severity: .info,
-                                     step: "Verified move source retired", message: member.source.lastPathComponent,
-                                     affectedPath: member.source.path))
+                                     step: "Verified move source retired", message: member.source.path,
+                                     affectedPath: member.trashLocation?.path ?? member.source.path))
                 }
                 updateMarksAfterRename(copy, tabs: tabs, selectionTab: nil, movedGroups: receipt.relocatedCaptureGroups)
                 reviewUndoHistory.finish(history, with: .files(ReviewFileHistory(receipt)))

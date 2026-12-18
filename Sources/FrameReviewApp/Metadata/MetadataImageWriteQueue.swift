@@ -21,8 +21,7 @@ final class MetadataImageWrite<Value: Sendable> {
     }
 }
 
-/// Holds image exchanges back from competing with each other while sidecars can
-/// continue to save on their own executor.
+/// Limit expensive image writes. A blocked capture cannot occupy both slots.
 @MainActor
 final class MetadataImageWriteQueue {
     enum Priority {
@@ -32,19 +31,20 @@ final class MetadataImageWriteQueue {
 
     private struct Entry {
         let id: UUID
+        let captureID: String
         let run: @MainActor () async -> Void
         let fail: @MainActor (any Error) -> Void
     }
 
     private var interactive: [Entry] = []
     private var batch: [Entry] = []
-    private var active: (id: UUID, task: Task<Void, Never>)?
+    private var active: [UUID: (captureID: String, task: Task<Void, Never>)] = [:]
 
     func submit<Value: Sendable>(
-        priority: Priority, operation: @escaping @MainActor () async throws -> Value
+        priority: Priority, captureID: String = "serial", operation: @escaping @MainActor () async throws -> Value
     ) -> MetadataImageWrite<Value> {
         let write = MetadataImageWrite<Value>()
-        let entry = Entry(id: write.id) {
+        let entry = Entry(id: write.id, captureID: captureID) {
             do {
                 try Task.checkCancellation()
                 write.finish(.success(try await operation()))
@@ -63,8 +63,8 @@ final class MetadataImageWriteQueue {
     }
 
     func cancel(_ id: UUID) {
-        if active?.id == id {
-            active?.task.cancel()
+        if let entry = active[id] {
+            entry.task.cancel()
         } else {
             removeWaiting(id)?.fail(CancellationError())
         }
@@ -81,19 +81,19 @@ final class MetadataImageWriteQueue {
     }
 
     private func startNext() {
-        guard active == nil else { return }
-        let entry: Entry
-        if !interactive.isEmpty {
-            entry = interactive.removeFirst()
-        } else if !batch.isEmpty {
-            entry = batch.removeFirst()
-        } else {
-            return
+        while active.count < 2 {
+            let occupied = Set(active.values.map(\.captureID))
+            let entry: Entry
+            if let index = interactive.firstIndex(where: { !occupied.contains($0.captureID) }) {
+                entry = interactive.remove(at: index)
+            } else if let index = batch.firstIndex(where: { !occupied.contains($0.captureID) }) {
+                entry = batch.remove(at: index)
+            } else { return }
+            active[entry.id] = (entry.captureID, Task(priority: .utility) {
+                await entry.run()
+                active[entry.id] = nil
+                startNext()
+            })
         }
-        active = (entry.id, Task(priority: .utility) {
-            await entry.run()
-            active = nil
-            startNext()
-        })
     }
 }

@@ -299,13 +299,7 @@ struct MetadataInspector: View {
         if let execution = session.execution, let result = execution.result, !result.isSuccessful {
             BatchTemplateIssuesView(result: result)
         }
-        if session.canRetry {
-            Button("Retry") {
-                let mode = surfaceMode ?? workspace.activeReviewMode
-                guard workspace.selectionMetadataScope(in: mode) == session.scope else { return }
-                workspace.metadataSaveAction(in: mode).perform()
-            }
-        } else if session.message != nil, !session.isSaving {
+        if (session.message != nil || session.execution?.result?.isSuccessful == false), !session.isSaving {
             Button("Reload") { workspace.reloadSelectionMetadata(in: session.scope) }
         }
     }
@@ -753,7 +747,7 @@ struct MetadataInspector: View {
         if canApply || keywordWarning != nil {
             HStack(spacing: 6) {
                 if canApply {
-                    Button(snapshot.save?.metadataError == nil ? "Apply Draft" : "Retry Save") {
+                    Button("Apply Draft") {
                         saveCurrentMetadata(capture)
                     }
                     .help(workspace.shortcutHelp("Save metadata", for: .saveMetadata))

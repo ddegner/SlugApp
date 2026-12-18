@@ -314,46 +314,45 @@ public actor FileOperations {
     /// Delivers the starting summary, coalesced item changes, and a final summary on successful return.
     /// Reports updates without retaining the full job between callbacks.
     public func runReportingProgress(
-        jobID: UUID, stopOnCopyFailure: Bool = false, reverseOnFailure: Bool = false,
+        jobID: UUID, stageBeforePublishing: Bool = false,
         progress: @escaping @Sendable (TransferProgressUpdate) -> Void
     ) throws -> (job: FileJob, destinations: CopyDestinations) {
-        try run(jobID: jobID, callback: .updates(progress), stopOnCopyFailure: stopOnCopyFailure, reverseOnFailure: reverseOnFailure)
+        try run(jobID: jobID, callback: .updates(progress), stageBeforePublishing: stageBeforePublishing)
     }
 
     typealias VerifiedCopyCompletion = (index: Int, digest: String)
 
     func run(
-        jobID: UUID, callback: ProgressReporter.Callback, stopOnCopyFailure: Bool = false, historyReplay: Bool = false,
-        reverseOnFailure: Bool = false
+        jobID: UUID, callback: ProgressReporter.Callback, historyReplay: Bool = false,
+        stageBeforePublishing: Bool = false
     ) throws -> (job: FileJob, destinations: CopyDestinations) {
         let lease = try journal.acquireExecutionLease()
         defer { withExtendedLifetime(lease) {} }
         guard var job = try journal.load(jobID) else { throw FileOperationError.unknownJob(jobID) }
-        guard job.isHistoryReplay == historyReplay, !job.isManagedBatch else { throw FileOperationError.invalidRecipe }
-        if reverseOnFailure {
+        guard job.isHistoryReplay == historyReplay, !job.isManagedBatch, !job.items.isEmpty,
+              job.items[0].started != true, job.items.allSatisfy({ $0.status == .pending }) else {
+            throw FileOperationError.invalidRecipe
+        }
+        if stageBeforePublishing {
             guard !historyReplay, (job.isPhotoCopy || job.kind == .rename),
-                  job.items.allSatisfy({ $0.reviewedReplacement == nil && $0.status == .pending }) else {
-                throw FileOperationError.invalidRecipe
-            }
+                  job.items.allSatisfy({ $0.reviewedReplacement == nil }) else { throw FileOperationError.invalidRecipe }
             job.items[0].batchPublication = .applying
-            try journal.update(job.items[0], jobID: jobID)
         }
+        job.items[0].started = true
+        try journal.update(job.items[0], jobID: jobID)
         do {
-            let result = try execute(&job, callback: callback, stopOnCopyFailure: stopOnCopyFailure || reverseOnFailure,
-                                     historyReplay: historyReplay)
-            guard reverseOnFailure, !job.isComplete else { return result }
+            let result = try execute(&job, callback: callback)
+            guard !job.isComplete else { return result }
         } catch {
-            guard reverseOnFailure else { throw error }
-            if !job.items.contains(where: { $0.error != nil }) {
-                job.items[0].error = error is CancellationError ? "Operation interrupted." : error.localizedDescription
-            }
+            try sealInterruptedBatch(&job)
+            throw error
         }
-        try reverseBatch(&job)
+        try sealInterruptedBatch(&job)
         return (job, job.copyDestinations)
     }
 
     func execute(
-        _ job: inout FileJob, callback: ProgressReporter.Callback, stopOnCopyFailure: Bool, historyReplay: Bool
+        _ job: inout FileJob, callback: ProgressReporter.Callback
     ) throws -> (job: FileJob, destinations: CopyDestinations) {
         var reporter = ProgressReporter(job: job, callback: callback)
         reporter.report(job, force: true)
@@ -375,12 +374,13 @@ public actor FileOperations {
             var publishedCompletions: [VerifiedCopyCompletion] = []
             var nextCompletionFlush = ContinuousClock.now.advanced(by: .milliseconds(150))
             do {
-                for (position, indexes) in inputs.enumerated() {
+                var command = JobCoordinator(JobPlan(id: job.id, targets: inputs))
+                while let indexes = command.next() {
+                    let position = command.result.verified
                     try Task.checkCancellation()
                     let index = indexes[0]
                     let item = job.items[index]
                     if indexes.count == 1, let reviewed = item.reviewedCopyOutput {
-                        guard item.status != .complete else { continue }
                         try finishCopyCompletions(&publishedCompletions, in: &job, reporter: &reporter)
                         do {
                             let folder = try validatedCopyDirectory(for: item, using: &copyDirectories)
@@ -388,9 +388,10 @@ public actor FileOperations {
                         } catch {
                             try finishReviewedCopies(&reviewedCompletions, in: &job, reporter: &reporter)
                             try recordFailure(error, stage: .verifyCopy, at: index, in: &job, reporter: &reporter, reportLegacy: false)
-                            if stopOnCopyFailure { break }
-                            continue
+                            command.record(.failed)
+                            break
                         }
+                        command.record(.verified)
                         reviewedCompletions.append((index, reviewed.digest))
                         if reviewedCompletions.count == 32 {
                             try finishReviewedCopies(&reviewedCompletions, in: &job, reporter: &reporter)
@@ -403,9 +404,9 @@ public actor FileOperations {
                     let nextInput = job.isIngest ? inputs.dropFirst(position + 1).prefix(2)
                         .map { job.items[$0[0]] }.first { !$0.isIngestTemplateSidecar } : nil
                     try runCopies(indexes, in: &job, captures: &captures, reporter: &reporter,
-                                  stopOnFailure: stopOnCopyFailure, publishedCompletions: &publishedCompletions,
+                                  stopOnFailure: true, publishedCompletions: &publishedCompletions,
                                   nextInput: nextInput)
-                    if stopOnCopyFailure, indexes.contains(where: { job.items[$0].status == .failed }) { break }
+                    command.record(indexes.contains { job.items[$0].status == .failed } ? .failed : .verified)
                     // Commit a newly cullable ingest folder before starting the next input.
                     if publishedCompletions.count >= 32 || ContinuousClock.now >= nextCompletionFlush
                         || (job.isIngest && reporter.completesNewPrimaryDirectory(publishedCompletions.map(\.index))) {
@@ -414,6 +415,7 @@ public actor FileOperations {
                     }
                 }
                 try finishReviewedCopies(&reviewedCompletions, in: &job, reporter: &reporter)
+                try Task.checkCancellation()
                 // Manual Copy verifies every hidden stage before publishing the first new file.
                 if job.isManagedBatch && job.failedCount == 0 {
                     for (index, item) in job.items.enumerated() {
@@ -459,13 +461,14 @@ public actor FileOperations {
         case .rename:
             let groups = Dictionary(grouping: job.items.indices, by: { job.items[$0].group })
             var captureOneCatalogs: [URL: Bool] = [:]
-            for key in groups.keys.sorted() {
+            var command = JobCoordinator(JobPlan(id: job.id, targets: groups.keys.sorted().compactMap { groups[$0] }))
+            while let indexes = command.next() {
                 try Task.checkCancellation()
-                guard let indexes = groups[key] else { continue }
                 try runRenames(indexes, in: &job, captures: &captures, reporter: &reporter,
                                captureOneCatalogs: &captureOneCatalogs)
-                if historyReplay || job.isManagedBatch, indexes.contains(where: { job.items[$0].status == .failed }) { break }
+                command.record(indexes.contains { job.items[$0].status == .failed } ? .failed : .verified)
             }
+            if command.result.interruption == .stopped { throw CancellationError() }
         }
         return (job, reporter.finish(job))
     }

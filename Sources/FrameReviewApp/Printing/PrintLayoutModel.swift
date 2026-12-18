@@ -216,7 +216,8 @@ final class PrintLayoutModel {
         }
     }
 
-    func printPhotos(onFailure: (String) -> Void) async {
+    func printPhotos(progress: (_ count: Int, _ total: Int, _ pdf: URL?) -> Void = { _, _, _ in },
+                     onFailure: (String) -> Void) async {
         guard canPrint, let selection, let window, let first = plan.pages.first else { return }
         let approved = plan
         let printRoll = roll
@@ -245,11 +246,12 @@ final class PrintLayoutModel {
         let deliveryRoll = roll
 
         activity = .rendering
+        progress(0, 0, nil)
         do {
             let url = try await PrintPhotoPDF.render(plan: approved, photos: selection.photos, sources: sources, media: media)
             defer { try? FileManager.default.removeItem(at: url) }
             activity = .sending
-            try await PrintNative.deliver(url, plan: approved, info: info, roll: deliveryRoll, window: window)
+            try await PrintNative.deliver(url, plan: approved, info: info, roll: deliveryRoll, window: window, accepted: progress)
         } catch let failure as PrintPhotoFailure {
             if case .unavailable(let index, _) = failure, sources.indices.contains(index) {
                 sources[index] = .init(pixels: nil, filename: sources[index].filename)

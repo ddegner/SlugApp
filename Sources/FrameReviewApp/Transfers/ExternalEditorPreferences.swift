@@ -2,7 +2,16 @@ import Foundation
 import FrameReviewCore
 
 enum ExternalEditorTarget: String, Codable, CaseIterable, Identifiable, Sendable {
-    case photoshop, captureOne, other
+    case photoshop, captureOne, wordPress, other
+
+    var bundleIdentifier: String? {
+        switch self {
+        case .photoshop: "com.adobe.Photoshop"
+        case .captureOne: CaptureOneCatalog.bundleIdentifier
+        case .wordPress: "com.degner.WordpressMediaUploader"
+        case .other: nil
+        }
+    }
 
     var id: Self { self }
 
@@ -10,6 +19,7 @@ enum ExternalEditorTarget: String, Codable, CaseIterable, Identifiable, Sendable
         switch self {
         case .photoshop: "Adobe Photoshop"
         case .captureOne: "Capture One"
+        case .wordPress: "WP Media Uploader"
         case .other: "Other App"
         }
     }

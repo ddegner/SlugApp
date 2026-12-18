@@ -3,7 +3,7 @@ import CoreGraphics
 import CoreText
 
 /// A snapshot of the keys and the four export slots at the time the command runs.
-struct ShortcutGuidePDF {
+struct ShortcutGuidePDF: Sendable {
     private let preset: ShortcutPreset
     private let destinationNames: [String]
 

@@ -187,8 +187,10 @@ enum ShortcutScope: String, CaseIterable, Sendable {
 enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
     case openFolder, closeFolder, recheckFolder, reconnectFolder, includeSubfolders, favoriteFolder
     case folderBack, folderForward
-    case ingest, rename, copyPhotos, exportPhotos, exportSecondaryDestination, printPhotos, openInEditor, revealInFinder, moveToTrash
-    case deselectPhotos, findByFilename, findCommands
+    case ingest, rename, copyPhotos, exportPhotos, exportSecondaryDestination, exportThirdDestination, exportFourthDestination
+    case printPhotos, revealInFinder, moveToTrash
+    case selectAllPhotos, deselectPhotos, findByFilename, findCommands
+    case undoReview, redoReview, editFieldLayout, openParentFolder, shortcutSettings
     case singlePhoto, compareHorizontally, compareVertically, zoomIn, zoomOut, toggleFit, zoomToEye
     case fit, actualSize, linkZoom, pinReference
     case showAll, showSelected, showTagged, showUntagged
@@ -199,7 +201,7 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
     case editCustomSorts, makeArrangement, reverseSort
     case toggleFolders, toggleDetails, toggleFilmstrip, filmstripBottom, filmstripLeft, togglePanels, resetLayout
     case previousFrame, nextFrame, toggleTag, tag, untag
-    case openCaptureOne, importPairedJPEG, systemPreview, lightTableRows, lightTableColumns, resetLightTable
+    case importPairedJPEG, systemPreview, lightTableRows, lightTableColumns, resetLightTable
     case survey, surveyOnSecondDisplay, removeFromSurvey, untagAll
     case rate0, rate1, rate2, rate3, rate4, rate5
     case colorNone, colorRed, colorOrange, colorYellow, colorGreen, colorBlue, colorPink, colorPurple, colorTrash
@@ -209,7 +211,18 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
 
     var id: String { rawValue }
 
-    static let configurableCommands = allCases.filter { $0 != .tag && $0 != .untag }
+    var nativeChord: ShortcutChord? {
+        switch self {
+        case .selectAllPhotos: ShortcutChord(key: "a", modifiers: .command)
+        case .undoReview: ShortcutChord(key: "z", modifiers: .command)
+        case .redoReview: ShortcutChord(key: "z", modifiers: [.command, .shift])
+        default: nil
+        }
+    }
+
+    static let configurableCommands = allCases.filter {
+        ![Self.tag, .untag, .selectAllPhotos, .undoReview, .redoReview].contains($0)
+    }
 
     static let ratingCommands: [Self] = [.rate0, .rate1, .rate2, .rate3, .rate4, .rate5]
     static let colorCommands: [Self] = [.colorNone, .colorRed, .colorOrange, .colorYellow, .colorGreen,
@@ -262,7 +275,7 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
 
     var scope: ShortcutScope {
         switch self {
-        case .openFolder, .ingest, .setCreatorDetails, .showContactSheet, .showPreview, .showLog,
+        case .openFolder, .ingest, .shortcutSettings, .setCreatorDetails, .showContactSheet, .showPreview, .showLog,
              .showShortcutHelp, .printKeyboardShortcuts, .customizeExportPlugins: .application
         case .editCustomSorts: .contactSheet
         case .singlePhoto, .toggleFit, .zoomToEye, .fit, .actualSize,
@@ -290,9 +303,12 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
     var menuGroup: String {
         switch self {
         case .openFolder, .closeFolder, .recheckFolder, .reconnectFolder, .includeSubfolders, .favoriteFolder,
-             .ingest, .rename, .copyPhotos, .exportPhotos, .exportSecondaryDestination, .printPhotos, .openInEditor,
-             .revealInFinder, .moveToTrash, .openCaptureOne, .systemPreview: "File"
-        case .deselectPhotos, .findByFilename, .findCommands: "Edit"
+             .ingest, .rename, .copyPhotos, .exportPhotos, .exportSecondaryDestination, .exportThirdDestination, .exportFourthDestination, .printPhotos,
+             .revealInFinder, .moveToTrash, .systemPreview: "File"
+        case .selectAllPhotos, .deselectPhotos, .findByFilename, .findCommands, .undoReview, .redoReview: "Edit"
+        case .openParentFolder: "File"
+        case .shortcutSettings: "Settings"
+        case .editFieldLayout: "Details"
         case .previousFrame, .nextFrame, .toggleTag, .tag, .untag, .removeFromSurvey, .untagAll,
              .rate0, .rate1, .rate2, .rate3, .rate4, .rate5,
              .colorNone, .colorRed, .colorOrange, .colorYellow, .colorGreen, .colorBlue, .colorPink, .colorPurple, .colorTrash: "Review"
@@ -347,15 +363,21 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
         case .copyPhotos: "Copy Photos…"
         case .exportPhotos: "Export Photos…"
         case .exportSecondaryDestination: "Export to Second Destination…"
+        case .exportThirdDestination: "Export to Third Destination…"
+        case .exportFourthDestination: "Export to Fourth Destination…"
         case .printPhotos: "Print…"
-        case .openInEditor: "Open in Editor"
         case .revealInFinder: "Reveal Frame in Finder"
         case .moveToTrash: "Move to Trash…"
+        case .selectAllPhotos: "Select All Photos"
+        case .undoReview: "Undo"
+        case .redoReview: "Redo"
+        case .editFieldLayout: "Edit Metadata Field Layout…"
+        case .openParentFolder: "Open Parent Folder"
+        case .shortcutSettings: "Keyboard Shortcut Settings…"
         case .deselectPhotos: "Deselect Photos"
         case .findByFilename: "Find by Filename…"
         case .findCommands: "Find Commands…"
         case .systemPreview: "Open in macOS Preview"
-        case .openCaptureOne: "Open Selects in Capture One…"
         case .importPairedJPEG: "Import Metadata from Paired JPEG…"
         case .lightTableRows: "Light Table Rows"
         case .lightTableColumns: "Light Table Columns"

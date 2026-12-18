@@ -34,41 +34,29 @@ struct ExternalEditorPreferencesTests {
         #expect(names(.jpegOnly, heicOnly).isEmpty)
     }
 
-    @Test func olderCustomEditorAndPerAppSettingsSurviveReload() async throws {
+    @Test func legacyEditorBecomesAnExportPresetWithoutReorderingExistingDestinations() throws {
         let fixture = try Fixture([])
         defer { fixture.remove() }
         let editor = try fixture.makeEditor()
-        try FileManager.default.createDirectory(at: fixture.support, withIntermediateDirectories: true)
-        let stateURL = fixture.support.appending(path: "Workspace.json")
-        let legacy = try JSONEncoder().encode(SavedWorkspace(externalEditorPath: editor.path))
-        let wire = try #require(JSONSerialization.jsonObject(with: legacy) as? [String: Any])
-        #expect(wire["externalEditorPreferences"] == nil)
-        try legacy.write(to: stateURL)
+        var saved = SavedWorkspace(externalEditorPath: editor.path)
+        var legacy = ExternalEditorPreferences()
+        legacy.setFiles(.jpegOnly, for: .other, customPath: editor.path)
+        saved.externalEditorPreferences = legacy
+        let decoded = try JSONDecoder().decode(SavedWorkspace.self, from: JSONEncoder().encode(saved))
+        let migrated = ExportDestinations.load(from: decoded)
+        let app = try #require(migrated.items.first(where: { if case .application = $0.target { true } else { false } }))
+        #expect(app.files == .jpegOnly && migrated.selected?.target == .editor(.captureOne))
+        #expect(try app.applicationURL().path == editor.path)
 
-        let workspace = try fixture.workspace()
-        #expect(workspace.externalEditorTarget == .other)
-        #expect(workspace.externalEditorFiles == .primaryOriginal)
-        #expect(workspace.externalEditor?.availableURL == editor)
-        workspace.externalEditorFiles = .jpegOnly
-
-        workspace.externalEditorTarget = .photoshop
-        #expect(workspace.externalEditorFiles == .primaryOriginal)
-        workspace.externalEditorFiles = .allImageOriginals
-
-        workspace.externalEditorTarget = .captureOne
-        workspace.externalEditorFiles = .rawOnly
-        let save = try #require(workspace.flushPendingSaves())
-        #expect(await save.value)
-
-        let reopened = try fixture.workspace()
-        #expect(reopened.externalEditorTarget == .captureOne)
-        #expect(reopened.externalEditorFiles == .rawOnly)
-        reopened.externalEditorTarget = .photoshop
-        #expect(reopened.externalEditorFiles == .allImageOriginals)
-        reopened.externalEditorTarget = .other
-        #expect(reopened.externalEditorFiles == .jpegOnly)
-        #expect(reopened.externalEditor?.availableURL == editor)
-        await reopened.writeTask?.value
+        var existing = migrated
+        existing.selection = app.id
+        existing.reorderSelection(by: -3)
+        saved.exportDestinations = existing
+        legacy.target = .captureOne
+        saved.externalEditorPreferences = legacy
+        let reopened = ExportDestinations.load(from: saved)
+        #expect(reopened == existing)
+        #expect(reopened.id(at: .secondary) == app.id)
     }
 
     @Test func differentCustomApplicationsKeepSeparateFileChoices() {
@@ -92,37 +80,37 @@ struct ExternalEditorPreferencesTests {
         let jpeg = try #require(tab.visible.first { $0.filename == "C.JPG" })
         tab.selection = [jpeg.id, raw.id, pair.id]
         tab.focus = pair.id
-        workspace.saved.externalEditorPath = editor.path
-        workspace.externalEditorTarget = .other
-        workspace.externalEditorFiles = .allImageOriginals
-
-        var launches: [[String]] = []
-        let launch: @MainActor ([URL], URL, FolderLease) -> Void = { files, app, lease in
-            #expect(app == editor)
-            #expect(lease === tab.lease)
+        var item = try ExportDestination.application(editor)
+        item.files = .allImageOriginals
+        workspace.saved.exportDestinations = .init(items: [item], selection: item.id)
+        workspace.beginExport()
+        let draft = try #require(workspace.exports.draft)
+        var launches = [[String]]()
+        let launch: Workspace.ExportApplicationLauncher = { files, app, lease in
+            #expect(app == editor && lease === tab.lease)
             launches.append(files.map(\.lastPathComponent))
         }
-        workspace.openInEditor(launch: launch)
-        await workspace.transferWorkflow.editorHandoff?.task?.value
-        workspace.externalEditorFiles = .jpegOnly
-        workspace.openInEditor(launch: launch)
-        await workspace.transferWorkflow.editorHandoff?.task?.value
-        #expect(launches == [["A.ARW", "A.JPG", "B.NEF", "C.JPG"], ["A.JPG", "C.JPG"]])
-        #expect(workspace.currentJob == nil)
-        #expect(workspace.dialog == nil)
+        try await workspace.sendToApplication(draft, launch: launch)
+        item.files = .jpegOnly
+        try draft.destinations.put(item)
+        await #expect(throws: HandoffAdmissionError.self) { try await workspace.sendToApplication(draft, launch: launch) }
+        #expect(launches == [["A.ARW", "A.JPG", "B.NEF", "C.JPG"]])
+        #expect(workspace.currentJob == nil && workspace.dialog == nil)
 
+        workspace.exports.draft = nil
         tab.selection = [raw.id]
         tab.focus = raw.id
-        workspace.openInEditor(launch: launch)
-        await workspace.transferWorkflow.editorHandoff?.task?.value
-        #expect(launches.count == 2)
-        #expect(workspace.notice?.contains("no files matching") == true)
+        workspace.beginExport()
+        let noMatch = try #require(workspace.exports.draft)
+        try noMatch.destinations.put(item)
+        await #expect(throws: HandoffAdmissionError.self) { try await workspace.sendToApplication(noMatch, launch: launch) }
+        #expect(launches.count == 1)
         workspace.close(tab)
         await workspace.writeTask?.value
     }
 
     @Test func twoClientPresetsForOneApplicationKeepIndependentFileChoicesAfterReload() async throws {
-        let fixture = try Fixture(["A.ARW", "A.JPG", "B.NEF", "C.JPG"])
+        let fixture = try Fixture(["A.ARW", "A.JPG", "B.NEF", "B.JPG"])
         defer { fixture.remove() }
         try await fixture.saveCaption()
         let app = try fixture.makeEditor()
@@ -132,7 +120,7 @@ struct ExternalEditorPreferencesTests {
         tab.focus = tab.visible.first?.id
         workspace.beginExport()
         let draft = try #require(workspace.exports.draft)
-        #expect(draft.destinations.items.prefix(2).map(\.nativePlugin) == [.openInApplication, .captureOneCatalog])
+        #expect(draft.destinations.items.prefix(2).map(\.nativePlugin) == [.captureOneCatalog, .openInApplication])
         var client = try ExportDestination.application(app)
         #expect(client.nativePlugin == .openInApplication)
         client.name = "Client A"
@@ -160,26 +148,28 @@ struct ExternalEditorPreferencesTests {
                 sends.append(urls.map(\.lastPathComponent))
             }
         }
-        #expect(sends == [["A.ARW", "B.NEF"], ["A.JPG", "C.JPG"]])
+        #expect(sends == [["A.ARW", "B.NEF"], ["A.JPG", "B.JPG"]])
         draft.destinations.removeSelected()
         #expect(draft.destinations.items.contains(client))
         #expect(workspace.exports.records.isEmpty)
         await workspace.writeTask?.value
     }
 
-    @Test func choosingAnInstalledEditorReplacesTheFirstSlotInPlace() throws {
+    @Test func choosingAnInstalledEditorReplacesThePhotoshopSlotInPlace() throws {
         let fixture = try Fixture([])
         defer { fixture.remove() }
         let editor = try fixture.makeEditor()
         var saved = SavedWorkspace()
-        var destinations = ExportDestinations.initial(for: saved, photoshopInstalled: false)
+        var destinations = ExportDestinations.initial(for: saved)
+        destinations.selection = destinations.id(at: .secondary)
         let original = try #require(destinations.selected)
         var choice = original
         try choice.changeApplication(to: editor)
         try destinations.put(choice)
         saved.exportDestinations = destinations
         let reopened = ExportDestinations.load(from: saved)
-        let first = try #require(reopened.items.first)
+        let first = try #require(reopened.selected)
+        #expect(first.id == reopened.id(at: .secondary))
         #expect(first.id == original.id)
         #expect(first.name == ExternalEditorSelection(url: editor).displayName)
         #expect(!first.needsApplication && !first.movesOriginals && first.files == .primaryOriginal)
@@ -209,8 +199,7 @@ struct ExternalEditorPreferencesTests {
         #expect(item == restored.selected)
     }
 
-    @Test(arguments: [false, true])
-    func editorHandoffsWaitForPendingEmbeddedCaption(direct: Bool) async throws {
+    @Test func editorHandoffsWaitForPendingEmbeddedCaption() async throws {
         let fixture = try Fixture(["Lead.JPG"])
         defer { fixture.remove() }
         let image = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 12, pixelsHigh: 8,
@@ -227,7 +216,6 @@ struct ExternalEditorPreferencesTests {
         workspace.select(capture.id, surfaceMode: .grid)
         await workspace.focusedMetadataTask?.value
         try #require(workspace.inspectorDraft(for: capture) != nil)
-        workspace.saved.externalEditorPath = app.path
         let caption = "Saved before opening the application"
         workspace.updateInspectorMetadata(capture, in: tab, surfaceMode: .grid) { $0.caption = caption }
         #expect(workspace.hasScheduledMetadataAutosave(for: capture))
@@ -237,19 +225,12 @@ struct ExternalEditorPreferencesTests {
             do { try FileManager.default.copyItem(at: original, to: snapshot) }
             catch { Issue.record(error) }
         }
-        if direct {
-            workspace.openInEditor(launch: recordLaunch)
-            let handoff = try #require(workspace.transferWorkflow.editorHandoff?.task)
-            workspace.openInEditor(launch: recordLaunch)
-            await handoff.value
-        } else {
-            workspace.beginExport()
-            let draft = try #require(workspace.exports.draft)
-            let preset = try ExportDestination.application(app)
-            try draft.destinations.put(preset)
-            draft.chooseDestination(preset.id)
-            try await workspace.sendToApplication(draft, launch: recordLaunch)
-        }
+        workspace.beginExport()
+        let draft = try #require(workspace.exports.draft)
+        let preset = try ExportDestination.application(app)
+        try draft.destinations.put(preset)
+        draft.chooseDestination(preset.id)
+        try await workspace.sendToApplication(draft, launch: recordLaunch)
         try #require(FileManager.default.fileExists(atPath: snapshot.path))
         let embedded = try await XMPStore().readEmbedded(snapshot)
         #expect(embedded.caption == caption)
@@ -263,8 +244,8 @@ struct ExternalEditorPreferencesTests {
         let app = try fixture.makeEditor(identifier: "com.degner.WordpressMediaUploader")
         let (workspace, tab) = try await fixture.open()
         defer { workspace.close(tab) }
-        let batch = tab.visible.filter { ["A.ARW", "B.NEF", "C.JPG"].contains($0.filename) }
-        try #require(batch.count == 3)
+        let batch = tab.visible.filter { ["A.ARW", "C.JPG"].contains($0.filename) }
+        try #require(batch.count == 2)
         tab.selection = Set(batch.map(\.id))
         tab.focus = batch.first?.id
         workspace.beginExport()
@@ -313,200 +294,106 @@ struct ExternalEditorPreferencesTests {
         #expect(tab.captures.allSatisfy { $0.primary.isCurrent() })
     }
 
-    @Test func captureOneCommandUsesItsOwnFileChoice() async throws {
-        let fixture = try Fixture(["A.ARW", "A.JPG", "B.NEF", "C.JPG", "D.JPG"])
+    @Test func captureOneDestinationUsesItsOwnFileChoice() async throws {
+        let fixture = try Fixture(["A.ARW", "A.JPG", "B.NEF", "C.JPG"])
         defer { fixture.remove() }
         let (workspace, tab) = try await fixture.open()
-        let pair = try #require(tab.visible.first { $0.filename == "A.ARW" })
-        let raw = try #require(tab.visible.first { $0.filename == "B.NEF" })
-        let jpeg = try #require(tab.visible.first { $0.filename == "C.JPG" })
-        tab.selection = [jpeg.id, raw.id, pair.id]
-        tab.focus = pair.id
-
-        workspace.externalEditorTarget = .captureOne
-        workspace.externalEditorFiles = .jpegOnly
-        workspace.openInEditor { _, _, _ in Issue.record("Capture One must use its catalog workflow.") }
+        defer { workspace.close(tab) }
+        tab.selection = Set(tab.visible.filter { $0.filename != "B.NEF" }.map(\.id))
+        var catalog = NativeExportPlugin.captureOneCatalog.preset(preferences: nil)
+        catalog.files = .jpegOnly
+        workspace.saved.exportDestinations = .init(items: [catalog], selection: catalog.id)
+        workspace.beginExport()
+        let draft = try #require(workspace.exports.draft)
+        try await workspace.sendToApplication(draft) { _, _, _ in Issue.record("Expected catalog setup.") }
         let request = try #require(workspace.captureOneCatalogRequest)
         #expect(request.source === tab.lease)
         #expect(request.originals.map(\.url.lastPathComponent) == ["A.JPG", "C.JPG"])
-        #expect(request.unmatchedCount == 1)
+        #expect(request.unmatchedCount == 0)
         workspace.catalogDelivery.dismissRequest()
-
-        workspace.externalEditorTarget = .photoshop
-        workspace.externalEditorFiles = .rawOnly
-        workspace.beginCaptureOneCatalog()
-        let catalogRequest = try #require(workspace.captureOneCatalogRequest)
-        #expect(catalogRequest.originals.map(\.url.lastPathComponent) == ["A.JPG", "C.JPG"])
-        workspace.catalogDelivery.dismissRequest()
-        workspace.close(tab)
-        await workspace.writeTask?.value
     }
 
     private func names(_ choice: ExternalEditorFiles, _ capture: PhotoCapture) -> [String] {
         choice.files(for: capture).map(\.url.lastPathComponent)
     }
 
-    @Test func missingPickerWindowReleasesBothSettingsAndReview() async throws {
+    @Test func cancelledExportCannotLaunchAfterReopeningOrIfEditorDisappears() async throws {
         let fixture = try Fixture(["A.JPG"])
         defer { fixture.remove() }
-        let (workspace, tab) = try await fixture.open()
-        defer { workspace.close(tab) }
-        let capture = try #require(tab.visible.first)
-        tab.choose(capture.id, extending: false, toggling: false)
-        try #require(workspace.contactSheetWindow == nil && workspace.externalEditor == nil)
-        workspace.openInEditor(in: .grid)
-        #expect(workspace.externalEditorPicker == nil)
-        #expect(workspace.transferWorkflow.editorHandoff == nil)
-        #expect(workspace.canOpenInEditor(in: .grid))
-        workspace.chooseExternalEditor(in: nil)
-        #expect(workspace.canChooseExternalEditor)
-        #expect(!workspace.hasReviewModal)
-    }
-
-    @Test func cancelledEditorChoiceAllowsRetryAndRejectsLateResults() async throws {
-        let fixture = try Fixture(["A.JPG"])
-        defer { fixture.remove() }
-        let (workspace, tab) = try await fixture.open()
-        defer { workspace.close(tab) }
-        let capture = try #require(tab.visible.first)
-        tab.choose(capture.id, extending: false, toggling: false)
         let editor = try fixture.makeEditor()
-        var launches = 0
-        let record: Workspace.ExportApplicationLauncher = { _, _, _ in launches += 1 }
-        let first = try #require(workspace.openInEditor(in: .grid, launch: record))
-        workspace.cancelExternalEditorPicker(first)
-        #expect(workspace.transferWorkflow.editorHandoff == nil && workspace.externalEditorPicker == nil)
-        let retry = try #require(workspace.openInEditor(in: .grid, launch: record))
-        workspace.finishExternalEditorPicker(first, result: .success([editor]))
-        #expect(workspace.externalEditorPicker?.id == retry.id && launches == 0)
-        workspace.finishExternalEditorPicker(retry, result: .success([editor]))
-        await workspace.transferWorkflow.editorHandoff?.task?.value
-        #expect(launches == 1 && workspace.transferWorkflow.editorHandoff == nil)
-        await workspace.writeTask?.value
-    }
-
-    @Test func editorUnavailableAfterAcceptanceDoesNotLaunch() async throws {
-        let fixture = try Fixture(["A.JPG"])
-        defer { fixture.remove() }
         let (workspace, tab) = try await fixture.open()
         defer { workspace.close(tab) }
-        let editor = try fixture.makeEditor()
-        workspace.saved.externalEditorPath = editor.path
-        let capture = try #require(tab.visible.first)
-        tab.choose(capture.id, extending: false, toggling: false)
-        workspace.openInEditor { _, _, _ in Issue.record("A missing editor received a handoff.") }
-        let task = try #require(workspace.transferWorkflow.editorHandoff?.task)
-        try FileManager.default.moveItem(at: editor, to: fixture.root.appending(path: "Moved.app"))
-        await task.value
-        #expect(workspace.transferWorkflow.editorHandoff == nil)
-        #expect(workspace.notice?.contains("unavailable") == true)
-    }
-
-    @Test func failedSaveBlocksEditorBeforeFirstPicker() async throws {
-        let fixture = try Fixture(["A.JPG"])
-        defer { fixture.remove() }
-        let (workspace, tab) = try await fixture.open()
-        defer { workspace.close(tab) }
-        let capture = try #require(tab.visible.first)
-        tab.selection = [capture.id]
-        tab.focus = capture.id
-        workspace.marksStore.setError("Unverified metadata", for: capture.id)
-        let request = workspace.openInEditor { _, _, _ in Issue.record("Launched despite a failed save") }
-        #expect(request == nil)
-        #expect(workspace.notice?.contains("Unverified metadata") == true)
-        #expect(workspace.transferWorkflow.editorHandoff == nil)
-        if let request { workspace.cancelExternalEditorPicker(request) }
+        workspace.selectAll()
+        let preset = try ExportDestination.application(editor)
+        workspace.saved.exportDestinations = .init(items: [preset], selection: preset.id)
+        workspace.beginExport()
+        let cancelled = try #require(workspace.exports.draft)
+        workspace.exports.draft = nil
+        workspace.beginExport()
+        let current = try #require(workspace.exports.draft)
+        let launch: Workspace.ExportApplicationLauncher = { _, _, _ in Issue.record("Invalid launch") }
+        await #expect(throws: HandoffAdmissionError.self) { try await workspace.sendToApplication(cancelled, launch: launch) }
+        try FileManager.default.removeItem(at: editor)
+        await #expect(throws: HandoffAdmissionError.self) { try await workspace.sendToApplication(current, launch: launch) }
+        #expect(workspace.exports.draft === current)
     }
 
     @Test(arguments: [false, true])
-    func refreshedSaveErrorDuringEditorChoiceStillBlocksTheAffectedPhoto(repeated: Bool) async throws {
+    func refreshedSaveErrorDuringExportStillBlocksTheAffectedPhoto(repeated: Bool) async throws {
         let fixture = try Fixture(["A.JPG", "B.JPG"])
         defer { fixture.remove() }
-        let editor = try fixture.makeEditor()
         let (workspace, tab) = try await fixture.open()
         defer { workspace.close(tab) }
         let capture = try #require(tab.visible.first)
         tab.selection = [capture.id]
         tab.focus = capture.id
+        let preset = try ExportDestination.application(fixture.makeEditor())
+        workspace.saved.exportDestinations = .init(items: [preset], selection: preset.id)
         var launches = 0
         let launch: Workspace.ExportApplicationLauncher = { _, _, _ in launches += 1 }
         if repeated {
             workspace.marksStore.setError("Unverified metadata", for: capture.id)
             workspace.marksStore.beginWrite(capture.id)
         }
-        let request = try #require(workspace.openInEditor(launch: launch))
+        workspace.beginExport()
+        let draft = try #require(workspace.exports.draft)
         workspace.marksStore.setError("Unverified metadata", for: capture.id)
         if repeated { workspace.marksStore.endWrite(capture.id) }
         workspace.marksStore.removeError(for: capture.id)
-        workspace.finishExternalEditorPicker(request, result: .success([editor]))
-        await workspace.transferWorkflow.editorHandoff?.task?.value
-        #expect(launches == 0 && workspace.transferWorkflow.editorHandoff == nil)
-        #expect(workspace.notice?.contains(capture.filename) == true)
-
-        workspace.openInEditor(launch: launch)
+        await #expect(throws: HandoffAdmissionError.self) { try await workspace.sendToApplication(draft, launch: launch) }
+        #expect(launches == 0)
         let other = try #require(tab.visible.last)
         workspace.marksStore.setError("Other photo", for: other.id)
-        await workspace.transferWorkflow.editorHandoff?.task?.value
-        #expect(launches == 1 && workspace.transferWorkflow.editorHandoff == nil)
+        try await workspace.sendToApplication(draft, launch: launch)
+        #expect(launches == 1)
     }
 
-    @Test func unsuccessfulMetadataSaveBlocksEditorAndAllowsRetry() async throws {
+    @Test func unsuccessfulMetadataSaveBlocksExportAndAllowsRetry() async throws {
         let fixture = try Fixture(["A.JPG", "B.JPG"])
         defer { fixture.remove() }
         let (workspace, tab) = try await fixture.open()
         defer { workspace.close(tab) }
-        workspace.saved.externalEditorPath = try fixture.makeEditor().path
         let capture = try #require(tab.visible.first)
-        tab.selection = Set(tab.visible.map(\.id))
-        tab.focus = capture.id
+        workspace.selectAll()
+        let preset = try ExportDestination.application(fixture.makeEditor())
+        workspace.saved.exportDestinations = .init(items: [preset], selection: preset.id)
         workspace.marksStore.setError("Unverified metadata", for: capture.id)
+        workspace.beginExport()
+        let draft = try #require(workspace.exports.draft)
         var launches = 0
         let launch: Workspace.ExportApplicationLauncher = { urls, _, _ in
             #expect(urls.count == 2)
             launches += 1
         }
-        workspace.openInEditor(launch: launch)
-        await workspace.transferWorkflow.editorHandoff?.task?.value
-        #expect(workspace.notice?.contains("Unverified metadata") == true)
-        #expect(launches == 0 && workspace.transferWorkflow.editorHandoff == nil)
+        await #expect(throws: HandoffAdmissionError.self) { try await workspace.sendToApplication(draft, launch: launch) }
+        #expect(launches == 0)
         workspace.marksStore.removeError(for: capture.id)
-        workspace.openInEditor(launch: launch)
-        await workspace.transferWorkflow.editorHandoff?.task?.value
-        #expect(launches == 1 && workspace.transferWorkflow.editorHandoff == nil)
-    }
-
-    @Test func editorPickerCancelsWithoutChangesAndIgnoresAnObsoleteResult() async throws {
-        let fixture = try Fixture([])
-        defer { fixture.remove() }
-        let editor = try fixture.makeEditor()
-        let workspace = try fixture.workspace()
-        let canceled = try #require(workspace.requestExternalEditor(owner: .settings))
-        #expect(canceled.owner == .settings && canceled.prompt == "Choose Editor")
-        #expect(workspace.hasReviewModal && !workspace.canChooseExternalEditor)
-        #expect(workspace.saved.externalEditorPath == nil)
-        var canceledFolderPicker = false
-        workspace.pickFolders("Folder", prompt: "Choose", onCancel: { canceledFolderPicker = true }) { _ in
-            Issue.record("An editor picker must exclude other file pickers.")
-        }
-        #expect(canceledFolderPicker && workspace.folderPicker == nil)
-
-        workspace.cancelExternalEditorPicker(canceled)
-        #expect(!workspace.hasReviewModal && workspace.canChooseExternalEditor)
-        #expect(workspace.saved.externalEditorPath == nil)
-        let accepted = try #require(workspace.requestExternalEditor(owner: .settings))
-        workspace.finishExternalEditorPicker(canceled, result: .success([editor]))
-        #expect(workspace.externalEditorPicker?.id == accepted.id)
-        #expect(workspace.saved.externalEditorPath == nil)
-        workspace.finishExternalEditorPicker(accepted, result: .success([editor]))
-        #expect(workspace.externalEditorPicker == nil && !workspace.hasReviewModal)
-        #expect(workspace.saved.externalEditorPath == editor.path)
-        await workspace.writeTask?.value
-        let reopened = try fixture.workspace()
-        #expect(reopened.externalEditor?.availableURL == editor)
+        try await workspace.sendToApplication(draft, launch: launch)
+        #expect(launches == 1)
     }
 
     @Test(arguments: [false, true])
-    func editorPickerKeepsTheOriginalSelectionAndRechecksItsFiles(sourceChanged: Bool) async throws {
+    func exportKeepsTheOriginalSelectionAndRechecksItsFiles(sourceChanged: Bool) async throws {
         let fixture = try Fixture(["A.ARW", "A.JPG", "B.JPG"])
         defer { fixture.remove() }
         let editor = try fixture.makeEditor()
@@ -516,37 +403,26 @@ struct ExternalEditorPreferencesTests {
         let other = try #require(tab.visible.first { $0.filename == "B.JPG" })
         tab.selection = [pair.id]
         tab.focus = pair.id
-        workspace.externalEditorFiles = .allImageOriginals
-        var launches: [[String]] = []
-        workspace.openInEditor { files, app, lease in
+        var preset = try ExportDestination.application(editor)
+        preset.files = .allImageOriginals
+        workspace.saved.exportDestinations = .init(items: [preset], selection: preset.id)
+        workspace.beginExport()
+        let draft = try #require(workspace.exports.draft)
+        var launches = [[String]]()
+        let launch: Workspace.ExportApplicationLauncher = { files, app, lease in
             #expect(app == editor && lease === tab.lease)
             launches.append(files.map(\.lastPathComponent))
         }
-        let request = try #require(workspace.externalEditorPicker)
-        #expect(request.owner == .review(.contactSheet) && request.prompt == "Open Photos")
-        #expect(launches.isEmpty)
         tab.selection = [other.id]
-        workspace.externalEditorFiles = .jpegOnly
-        if sourceChanged { try Data("Replacement".utf8).write(to: pair.primary.url) }
-        workspace.finishExternalEditorPicker(request, result: .success([editor]))
-        await workspace.transferWorkflow.editorHandoff?.task?.value
-        #expect(launches == (sourceChanged ? [] : [["A.ARW", "A.JPG"]]))
-        #expect(workspace.externalEditorFiles == .jpegOnly)
-        if sourceChanged { #expect(workspace.notice?.contains("source photo changed") == true) }
-        await workspace.writeTask?.value
-    }
-
-    @Test func editorPickerRejectsNonApplicationsAndTreatsCancellationAsSilent() throws {
-        let fixture = try Fixture([])
-        defer { fixture.remove() }
-        let workspace = try fixture.workspace()
-        let canceled = try #require(workspace.requestExternalEditor(owner: .settings))
-        workspace.finishExternalEditorPicker(canceled, result: .failure(CancellationError()))
-        #expect(workspace.notice == nil && workspace.saved.externalEditorPath == nil)
-        let invalid = try #require(workspace.requestExternalEditor(owner: .settings))
-        workspace.finishExternalEditorPicker(invalid, result: .success([fixture.photos]))
-        #expect(workspace.externalEditorPicker == nil && workspace.saved.externalEditorPath == nil)
-        #expect(workspace.notice == "Choose another installed application.")
+        workspace.saved.exportDestinations?.items[0].files = .jpegOnly
+        if sourceChanged {
+            try Data("Replacement".utf8).write(to: pair.primary.url)
+            await #expect(throws: HandoffAdmissionError.self) { try await workspace.sendToApplication(draft, launch: launch) }
+            #expect(launches.isEmpty)
+        } else {
+            try await workspace.sendToApplication(draft, launch: launch)
+            #expect(launches == [["A.ARW", "A.JPG"]])
+        }
     }
 
     @Test func applicationPackageOpensInPlaceOrMovesCompanionsAndSupportsUndo() async throws {
@@ -565,7 +441,8 @@ struct ExternalEditorPreferencesTests {
         let app = try fixture.makeEditor()
         let (workspace, tab) = try await fixture.open()
         defer { workspace.close(tab) }
-        workspace.selectAll()
+        let included = try #require(tab.visible.first { $0.filename != "Unmatched.NEF" })
+        tab.choose(included.id, extending: false, toggling: false)
         workspace.beginExport()
         let draft = try #require(workspace.exports.draft)
         let package = try ExportNativePackage.bundled("OpenInApplication")
@@ -599,6 +476,7 @@ struct ExternalEditorPreferencesTests {
         #expect(item.previewTarget(in: draft) == "Photos Selects")
         #expect(draft.destinations.items.contains(original))
         #expect(draft.destinations.duplicate(item).applicationMove == item.applicationMove)
+        tab.selection.removeAll() // Export owns the original selection even after focus changes.
         try await workspace.sendToApplication(draft, launch: launch)
         await tab.scanTask?.value
         let output = fixture.root.appending(path: "Photos Selects")
@@ -651,7 +529,7 @@ struct ExternalEditorPreferencesTests {
         await workspace.writeTask?.value
     }
 
-    @Test(arguments: ["conflict", "companion", "missingFolder", "changedFolder", "staleSource", "protected", "selection", "writeFailure", "appGone"])
+    @Test(arguments: ["conflict", "companion", "missingFolder", "changedFolder", "staleSource", "protected", "writeFailure", "appGone"])
     func movePreflightsTheWholeSelectionAndNeverLaunchesOnFailure(_ problem: String) async throws {
         let stem = "FrameReviewBlocked-\(UUID())"
         let names = [stem + "A.JPG", stem + "B.JPG"]
@@ -686,7 +564,6 @@ struct ExternalEditorPreferencesTests {
             try manager.createDirectory(at: output, withIntermediateDirectories: true)
         case "staleSource": try Data("Different".utf8).write(to: second)
         case "protected": await workspace.operations?.setCaptureOneProtectedSources([second])
-        case "selection": tab.selection.removeAll()
         case "appGone": try manager.removeItem(at: app)
         default: break
         }
@@ -696,7 +573,7 @@ struct ExternalEditorPreferencesTests {
             try await workspace.sendToApplication(draft) { _, _, _ in sent = true }
             Issue.record("A blocked move was accepted.")
         } catch {
-            if problem == "writeFailure" { #expect(error.localizedDescription.contains("Originals stayed in place")) }
+            if problem == "writeFailure" { #expect(error.localizedDescription.contains("Originals stayed in place"), "\(error)") }
             #expect(!sent)
         }
         await tab.scanTask?.value
@@ -704,7 +581,12 @@ struct ExternalEditorPreferencesTests {
         if problem == "conflict" || problem == "companion" {
             #expect(try Data(contentsOf: collision) == Data("Existing".utf8))
         }
-        #expect(!manager.fileExists(atPath: output.appending(path: names[0]).path))
+        if problem == "writeFailure" {
+            #expect(try Data(contentsOf: output.appending(path: names[0])) == before[0])
+            #expect(!manager.fileExists(atPath: output.appending(path: names[1]).path))
+        } else {
+            #expect(!manager.fileExists(atPath: output.appending(path: names[0]).path))
+        }
         #expect(workspace.handoffAdmissionCaptureIDs.isEmpty && !workspace.runningTransfer && workspace.dropJobStatus == nil)
         await workspace.writeTask?.value
     }

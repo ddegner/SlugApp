@@ -146,7 +146,7 @@ struct SonyExpandedARWLayoutTests {
         let operations = try FileOperations(journalURL: work.appending(path: "Transfers.sqlite"))
         let preview = try await operations.previewIngest(groups: groups, primary: destination)
         let accepted = try await operations.confirmIngest(preview)
-        let (result, _) = try await operations.runReportingProgress(jobID: accepted.id, stopOnCopyFailure: true) { _ in }
+        let (result, _) = try await operations.runReportingProgress(jobID: accepted.id) { _ in }
         try #require(result.isComplete)
         #expect(result.items.allSatisfy { $0.metadataIssue == nil })
 

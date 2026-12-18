@@ -29,7 +29,7 @@ struct ReviewWindowTests {
         try await withReview { workspace, _, _ in
             let toolbars = [
                 (AnyView(WorkspaceView(workspace: workspace)), ReviewWindow.contactSheet, "contact-sheet.preview"),
-                (AnyView(PreviewWindowView(workspace: workspace)), ReviewWindow.preview, "preview.external-editor")
+                (AnyView(PreviewWindowView(workspace: workspace)), ReviewWindow.preview, "preview.export-photos")
             ]
             for (view, role, expectedCommand) in toolbars {
                 let content = view.background {
@@ -106,8 +106,9 @@ struct ReviewWindowTests {
                 #expect(commands.contains(role.toolbarTitleIdentifier))
                 #expect(Set(filters).isSubset(of: Set(commands)))
                 #expect(!commands.contains(.init("\(prefix).filter")))
+                #expect(!commands.contains(.init("\(prefix).external-editor")))
                 let sharedCommands = ["folders", "open-folder", "ingest", "sort", "compare", "tag",
-                                      "rename", "copy-photos", "export-photos", "external-editor", "find-filename", "find-commands", "details"]
+                                      "rename", "copy-photos", "export-photos", "find-filename", "find-commands", "details"]
                 #expect(Set(sharedCommands.map { NSToolbarItem.Identifier("\(prefix).\($0)") }).isSubset(of: Set(commands)))
                 // AppKit aborts palette presentation when a command identifier appears twice.
                 #expect(Set(commands).count == commands.count)
@@ -726,6 +727,7 @@ struct ReviewWindowTests {
     @Test(arguments: [true, false])
     func queuedRatingUsesTheSurfaceThatRequestedTheLatestValue(_ finishesInCompare: Bool) async throws {
         try await withReview { workspace, tab, captures in
+            workspace.preferences.metadataWriteMode = .sidecar
             let focus = captures[1]
             let reference = captures[2]
             let next = captures[3]
@@ -1109,7 +1111,7 @@ struct ReviewWindowTests {
         }
     }
 
-    @Test func previewFilmstripClickChoosesOnePhotoAndMenuMarksOnlyTheClickedPhoto() async throws {
+    @Test func previewFilmstripClickChoosesOnePhotoAndMenuCannotMarkAnUndisplayedPhoto() async throws {
         try await withReview(sidecarTags: true) { workspace, tab, captures in
             let batch: Set<String> = [captures[0].id, captures[1].id]
             tab.mode = .preview; tab.focus = captures[0].id; tab.selection = batch
@@ -1127,15 +1129,15 @@ struct ReviewWindowTests {
             #expect(context.handle(ShortcutChord(key: "rightArrow", modifiers: .shift), workspace: workspace, filmstrip: true))
             #expect(tab.focus == captures[1].id && tab.selection == [captures[1].id])
             tab.focus = captures[0].id; tab.selection = batch
-            // File operations retain the group. A mark belongs to the clicked frame.
+            // File operations retain the group. Marks require a displayed candidate.
             let menu = PhotoContextActions(workspace: workspace, tab: tab, capture: captures[1])
             #expect(menu.captures == Array(captures.prefix(2)))
             #expect(tab.selection == batch)
             menu.perform(.tag)
             await workspace.metadataSaves.drainWrites()
-            #expect(tab.focus == captures[1].id && tab.selection == batch)
+            #expect(tab.focus == captures[0].id && tab.selection == batch)
             #expect(workspace.marksStore.entry(for: captures[0].id).isTagged != true)
-            #expect(workspace.marksStore.entry(for: captures[1].id).isTagged == true)
+            #expect(workspace.marksStore.entry(for: captures[1].id).isTagged != true)
             let third = FrozenMenuTarget(workspace: workspace, tab: tab, capture: captures[2])
             third.choosePreviewFrame(modifiers: .command)
             #expect(tab.visibleSelectionIDs == batch.union([captures[2].id]))
@@ -1182,7 +1184,11 @@ struct ReviewWindowTests {
             }
             if filmstrip {
                 let menu = PhotoContextActions(workspace: workspace, tab: tab, capture: reference)
-                try await verify { menu.perform(.tag) }
+                menu.perform(.tag)
+                await workspace.metadataSaves.drainWrites()
+                #expect(workspace.selectionMetadataState.departure == nil)
+                #expect(tab.focus == candidate.id && tab.selection == batch && draft.isDirty)
+                #expect(workspace.marksStore.entry(for: reference.id).isTagged != true)
             } else {
                 try await withPinchGrid(workspace, tab) { controller, _, _, _ in
                     controller.surfaceMode = .grid
@@ -1213,9 +1219,9 @@ struct ReviewWindowTests {
             #expect(tab.focused == candidate && tab.selection == [candidate.id])
             PhotoContextActions(workspace: workspace, tab: tab, capture: reference).perform(.tag)
             await workspace.metadataSaves.drainWrites()
-            #expect(tab.mode == .preview)
-            #expect(tab.focused?.id == reference.id && tab.selection == [reference.id])
-            #expect(workspace.marksStore.entry(for: reference.id).isTagged == true)
+            #expect(tab.mode == .compare)
+            #expect(tab.focused?.id == candidate.id && tab.selection == [candidate.id])
+            #expect(workspace.marksStore.entry(for: reference.id).isTagged != true)
             #expect(workspace.marksStore.entry(for: candidate.id).isTagged != true)
             workspace.setPreviewLayout(.horizontal)
             #expect(tab.focused == candidate)
@@ -1338,6 +1344,7 @@ struct ReviewWindowTests {
 
     @Test func commandOneAppliesRedInContactSheetAndPreview() async throws {
         try await withReview { workspace, tab, captures in
+            workspace.preferences.metadataWriteMode = .sidecar
             workspace.preferences.autoAdvance = false
             let commandOne = try keyEvent(18, characters: "1", modifiers: .command)
             let optionCommandOne = try keyEvent(18, characters: "1", modifiers: [.command, .option])

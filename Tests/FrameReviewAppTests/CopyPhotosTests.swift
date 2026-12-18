@@ -300,7 +300,7 @@ struct CopyPhotosTests {
             workspace.transferWorkflow.reservations?[UUID()] = TransferReservation(
                 captureIDs: [CopyDestinations.captureID(for: output)], kind: .rename, holdsIngestReview: false
             )
-            error = "companion files"
+            error = "incomplete rename"
         }
         releaseHolder.signal()
         try #require(try await holding.value.isComplete)
@@ -610,6 +610,7 @@ struct CopyPhotosTests {
         defer { fixture.remove() }
         try fixture.writeSources(["Frame.JPG": Data("photo".utf8)])
         let (workspace, tab) = try await fixture.open()
+        workspace.preferences.metadataWriteMode = .sidecar
         defer { workspace.close(tab) }
         var template = CaptionTemplate()
         template.editTemplateText("{ingestdate} {iseq}", for: .headline)
@@ -680,7 +681,7 @@ struct CopyPhotosTests {
         #expect(draft.copyPreview?.destination.path == folder.resolvingSymlinksInPath().appending(path: "Edit").path)
     }
 
-    @Test func aFreshCopyAfterRelaunchStartsWithNoFilesFromTheFailedBatch() async throws {
+    @Test func aFreshCopyAfterRelaunchRecognizesRetainedFilesFromTheFailedBatch() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let originals = ["First.JPG": try jpeg(.red), "Second.JPG": try jpeg(.green), "Third.JPG": try jpeg(.blue)]
@@ -709,12 +710,12 @@ struct CopyPhotosTests {
             let job = try #require(try await operations.jobs().first)
             stoppedJob = job.id
             #expect(!job.isComplete)
-            #expect(job.wasReversed)
-            #expect(job.completedCount == 0)
-            #expect(!FileManager.default.fileExists(atPath: firstOutput.path))
-            #expect(!FileManager.default.fileExists(atPath: output.appending(path: "Second.JPG").path))
+            #expect(!job.wasReversed)
+            #expect(job.completedCount == 1)
+            #expect(try Data(contentsOf: firstOutput) == originals["First.JPG"])
+            #expect(try Data(contentsOf: output.appending(path: "Second.JPG")) == originals["Second.JPG"])
             #expect(!FileManager.default.fileExists(atPath: output.appending(path: "Third.JPG").path))
-            #expect(!FileManager.default.fileExists(atPath: output.path))
+            #expect(workspace.reviewUndoHistory.next(.undo) != nil)
         }
 
         let (reopened, tab) = try await fixture.open()
@@ -729,7 +730,7 @@ struct CopyPhotosTests {
         try await #require(reopened.previewTransfer(repeatCopy)).value
         let preview = try #require(repeatCopy.copyPreview)
         #expect(preview.nameConflicts.isEmpty)
-        #expect(preview.alreadyPresentFileCount == 0)
+        #expect(preview.alreadyPresentFileCount == 2)
 
         try await #require(reopened.commitTransfer(repeatCopy)).value
         await reopened.transferTask?.value
@@ -767,13 +768,13 @@ struct CopyPhotosTests {
         #expect(!failed.isComplete)
         #expect(!failed.canResumeTransfer)
         #expect(sounds == 1)
-        #expect(try fixture.contents(of: output) == ["Second.JPG": external])
+        #expect(try fixture.contents(of: output) == ["First.JPG": try #require(originals["First.JPG"]), "Second.JPG": external])
         for (name, data) in originals {
             #expect(try Data(contentsOf: fixture.photos.appending(path: name)) == data)
         }
         let operations = try #require(workspace.operations)
         _ = try await operations.recoverPhotoBatches()
-        #expect(try fixture.contents(of: output) == ["Second.JPG": external])
+        #expect(try fixture.contents(of: output) == ["First.JPG": try #require(originals["First.JPG"]), "Second.JPG": external])
     }
 
     @Test func matchingCopiesWithNoTransferHistoryLeaveAllExistingFilesInPlace() async throws {
@@ -1088,7 +1089,7 @@ struct CopyPhotosTests {
         #expect(try await holding.value.isComplete)
         #expect(workspace.transferCommitTask == nil)
         #expect(workspace.transferTask == nil)
-        #expect(workspace.displayedJobStatus?.phase == .failed)
+        #expect(workspace.displayedJobStatus?.phase == .stopped)
         #expect(!FileManager.default.fileExists(atPath: published.path))
 
         let (reopened, reopenedTab) = try await fixture.open()

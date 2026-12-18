@@ -4,7 +4,11 @@ import Testing
 
 struct CommandSearchTests {
     @Test(arguments: [
-        ("download card", ShortcutCommand.ingest), ("import from card", .ingest),
+        ("select all", ShortcutCommand.selectAllPhotos), ("deselect all", .deselectPhotos),
+        ("color class red", .colorRed), ("hidden fields", .editFieldLayout), ("edit layout", .editFieldLayout),
+        ("undo", .undoReview), ("redo", .redoReview), ("up one folder", .openParentFolder),
+        ("edit shortcuts", .shortcutSettings), ("Photoshop", .exportPhotos), ("FTP", .exportPhotos),
+        ("download card", .ingest), ("import from card", .ingest),
         ("offload card", .ingest), ("download memory card", .ingest),
         ("loupe", .showPreview), ("rescan", .recheckFolder), ("hide sidebars", .togglePanels),
         ("details drawer", .toggleDetails), ("folders drawer", .toggleFolders),
@@ -35,6 +39,26 @@ struct CommandSearchTests {
         ("clear filters", .clearFilters), ("reset filters", .clearFilters), ("show all photos", .clearFilters),
     ]) func taskPhrasesFindTheIntendedCommand(query: String, command: ShortcutCommand) {
         #expect(search(query).first?.command == command)
+    }
+
+    @Test func destinationsMatchNamesApplicationsAndProtocolsWithoutReusingRowIDs() {
+        let items = [ExportDestination(name: "Sports Desk", target: .editor(.photoshop)),
+                     ExportDestination(name: "Sports Wire", target: .sftp)]
+        #expect(CommandSearch.destinations(for: "sports", in: items).map(\.rowID) == items.map { $0.id.uuidString })
+        #expect(CommandSearch.destinations(for: "Photoshop", in: items).first?.destinationID == items[0].id)
+        #expect(CommandSearch.destinations(for: "FTP", in: items).first?.destinationID == items[1].id)
+        #expect(!search("select all").contains { $0.command == .deselectPhotos })
+    }
+
+    @Test func gestureResultsTeachTheInteractionAndOpenTheSharedReference() {
+        let matches = CommandSearch.instructions(for: "pinch")
+        #expect(matches.count == 2)
+        #expect(Set(matches.map(\.rowID)).count == matches.count)
+        #expect(matches.allSatisfy { $0.command == .showShortcutHelp && $0.instruction != nil })
+        #expect(CommandSearch.instructions(for: "reorder fields").count == 1)
+        #expect(CommandSearch.instructions(for: "").isEmpty)
+        #expect(search("⌘z").first?.command == .undoReview)
+        #expect(search("⇧⌘z").first?.command == .redoReview)
     }
 
     @Test func ratingAndColorFamiliesKeepChangesSeparateFromFilters() {
@@ -213,7 +237,7 @@ struct CommandSearchTests {
         #expect(search("cmd+r", in: lightroom).isEmpty)
         #expect(search("cmd+right arrow", in: lightroom).first?.command == .nextFrame)
         #expect(search("command+option+1", in: ShortcutPreset.builtIns[1]).first?.command == .showContactSheet)
-        #expect(search("E", in: lightroom).first?.command == .showPreview)
+        #expect(search("E", in: lightroom).first?.command == .exportPhotos)
         #expect(search("⌘/", in: standard).first?.command == .recheckFolder)
         #expect(search("Preview").first?.command == .showPreview)
         #expect(search("Preview").first?.alias == nil)

@@ -103,7 +103,6 @@ struct PreviewWindowView: View {
                     reviewToolbarItem("preview.tag", in: colorScheme) {
                         PreviewTagToolbarButton(workspace: workspace)
                     }
-                    reviewToolbarActionItem(.externalEditor, in: .preview, workspace: workspace, colorScheme: colorScheme)
                     fileActions
                     reviewToolbarItem("preview.details", in: colorScheme) {
                         ReviewSidePaneToggle(workspace: workspace, pane: .details, isOn: details)
