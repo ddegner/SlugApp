@@ -144,7 +144,8 @@ struct InlineNameEditorTests {
         let forms: [AnyView] = [
             AnyView(IngestFormHost(workspace: workspace, draft: draft).frame(width: 680)),
             AnyView(CreatorDefaultsSettings(workspace: workspace).frame(width: 660, height: 515)),
-            AnyView(TemplateEditor(workspace: workspace))
+            AnyView(TemplateEditor(workspace: workspace)),
+            AnyView(MetadataFieldsLayoutSheet(workspace: workspace, location: .batch))
         ]
         for form in forms {
             let host = NSHostingView(rootView: form.modifier(ReviewWindowSurface()))

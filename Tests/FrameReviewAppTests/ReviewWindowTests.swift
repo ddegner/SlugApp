@@ -1471,7 +1471,7 @@ struct ReviewWindowTests {
         }
     }
 
-    @Test func batchTemplateUsesItsOwnWindowAndLeavesReviewAvailable() async throws {
+    @Test func batchTemplateFollowsTheCommandIntoEitherSidebarAndLeavesReviewAvailable() async throws {
         try await withReview { workspace, tab, captures in
             let preview = NSWindow()
             let grid = NSWindow()
@@ -1479,11 +1479,16 @@ struct ReviewWindowTests {
             workspace.windowRouter.register(grid, as: .contactSheet)
             workspace.windowRouter.register(preview, as: .preview)
             var openings = 0
-            workspace.presentBatchTemplateWindow = { openings += 1 }
+            let context = ReviewWindowCommandContext()
+            context.update(actions: [:]) { openings += 1 }
+            workspace.setWindowCommands(context, for: .contactSheet)
+            workspace.setWindowCommands(context, for: .preview)
+            defer { withExtendedLifetime(context) {} }
             for mode in [ReviewMode.grid, .preview] {
                 let action = workspace.reviewCommandAction(.batchTemplate, surfaceMode: mode)
                 #expect(action.isEnabled)
                 action.perform()
+                #expect(workspace.batchEditor.window == (mode == .preview ? .preview : .contactSheet))
                 #expect(!workspace.hasReviewModal)
                 #expect(workspace.permitsReviewCommands(in: preview))
                 #expect(workspace.permitsReviewCommands(in: grid))
@@ -2696,7 +2701,11 @@ struct ReviewWindowTests {
     @Test func commandSuggestionsUseTheCurrentViewAndTheVisibleSelection() async throws {
         try await withReview { workspace, tab, captures in
             tab.mode = .grid
-            workspace.presentBatchTemplateWindow = {}
+            let context = ReviewWindowCommandContext()
+            context.update(actions: [:]) {}
+            workspace.setWindowCommands(context, for: .contactSheet)
+            workspace.setWindowCommands(context, for: .preview)
+            defer { withExtendedLifetime(context) {} }
             tab.focus = captures[0].id
             tab.selection = [captures[0].id, captures[1].id]
             #expect(workspace.commandSuggestions(in: .grid).first == .batchTemplate)

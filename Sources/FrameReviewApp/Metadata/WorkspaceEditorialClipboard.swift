@@ -109,6 +109,7 @@ extension Workspace {
         }
         captionFocusRequest = nil
         let role: ReviewWindow = mode == .grid ? .contactSheet : .preview
+        if batchEditor.window == role { batchEditor.window = nil }
         if let window = windowRouter.window(for: role), window === NSApp?.keyWindow {
             focusCoordinator(for: role).returnToPhoto(in: window)
         }

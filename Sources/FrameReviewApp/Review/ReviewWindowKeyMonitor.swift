@@ -55,6 +55,7 @@ extension Workspace {
     func handleReviewTab(_ event: NSEvent, in window: NSWindow, role: ReviewWindow) -> Bool {
         guard window === windowRouter.window(for: role), !isQuitting,
               permitsReviewInteraction(in: window) else { return false }
-        return focusCoordinator(for: role).handleTab(event, in: window)
+        let template = batchEditor.window == role ? batchEditor.tabNavigation : nil
+        return focusCoordinator(for: role).handleTab(event, in: window, template: template)
     }
 }

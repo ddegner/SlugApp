@@ -5,6 +5,7 @@ import SwiftUI
 /// starting point for the same controls, including when there is just one photo.
 struct EditorialMetadataInspector<Status: View>: View {
     let workspace: Workspace
+    let mode: ReviewMode
     let session: SelectionMetadataSession?
     let draft: EditorialMetadataDraft
     let layout: InspectorLayout
@@ -25,10 +26,21 @@ struct EditorialMetadataInspector<Status: View>: View {
     var body: some View {
         let available = draft.availableFields
         VStack(spacing: 0) {
-            header(available)
+            header(available.intersection(layout.visibleMetadataFields(includingExtended: true)))
+            if !draft.isPaste {
+                TemplateEditor(workspace: workspace, mode: mode, direct: draft)
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+            }
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     status()
+                    let changes = workspace.hiddenChanges(for: draft)
+                    HiddenMetadataReview(changes: changes, accepted: draft.acceptedHiddenChanges) {
+                        draft.acceptedHiddenChanges = changes
+                    } omit: { field in
+                        if let key = field.inspectorField { draft.setChecked(false, for: key) }
+                    }
+                    .disabled(!canEdit)
                     InspectorMetadataFields(layout: layout, isExtendedExpanded: $extendedMetadataExpanded,
                                             editorialOnly: true, checkedFields: draft.checked,
                                             canReorder: canReorder, move: move) { field, title in
@@ -49,17 +61,17 @@ struct EditorialMetadataInspector<Status: View>: View {
     }
 
     private func header(_ available: Set<InspectorField>) -> some View {
-        let allChecked = !available.isEmpty && draft.checked == available
+        let allChecked = !draft.checked.isEmpty && available.isSubset(of: draft.checked)
         return HStack(spacing: 4) {
             Text("Metadata").font(SidebarTypography.sectionHeading)
             Spacer()
             Button(allChecked ? "Uncheck All" : "Check All") {
-                draft.setAll(!allChecked)
+                draft.setAll(!allChecked, within: available)
             }
             .font(.caption)
             .buttonStyle(.borderless)
             .foregroundStyle(.secondary)
-            .disabled(!canEdit || available.isEmpty)
+            .disabled(!canEdit || (available.isEmpty && draft.checked.isEmpty))
             .help(draft.isPaste ? "Toggle all copied fields, including empty fields in Extended Metadata"
                                 : "Toggle the fields you edited for this selection")
             InspectorEditButton(title: "Choose fields for Metadata", action: configure)
@@ -181,7 +193,8 @@ struct EditorialMetadataInspector<Status: View>: View {
             Spacer(minLength: 0)
             Button("Discard", action: discard)
                 .disabled(isSaving || !draft.canDiscard)
-            Button("Apply", action: apply.perform)
+            let count = session?.scope.count ?? 1
+            Button(draft.isPaste ? "Apply" : "Apply to \(count.formatted()) Frames", action: apply.perform)
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(isPaneVisible && !editing && canApply ? .defaultAction : nil)
                 .disabled(!canApply)

@@ -84,11 +84,14 @@ final class ReviewFocusCoordinator {
         return target
     }
 
-    func handleTab(_ event: NSEvent, in window: NSWindow) -> Bool {
+    func handleTab(_ event: NSEvent, in window: NSWindow, template: IngestTabNavigation? = nil) -> Bool {
         let modifiers = event.modifierFlags.intersection([.shift, .command, .control, .option])
         guard event.keyCode == 48, modifiers.isEmpty || modifiers == .shift,
               (event.window ?? window) === window, window.attachedSheet == nil, NSApp.modalWindow == nil,
               (window.firstResponder as? NSTextView)?.hasMarkedText() != true else { return false }
+        if let template, template.containsResponder(in: window) {
+            return template.advance(in: window, backwards: modifiers == .shift, focus: nil)
+        }
         return advanceField(backwards: modifiers == .shift, in: window)
     }
 

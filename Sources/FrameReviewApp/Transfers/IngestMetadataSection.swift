@@ -13,31 +13,26 @@ struct IngestMetadataSection: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.undoManager) private var undoManager
-    @MetadataTemplateLayoutPreference private var defaultLayout
     @State private var editingFields = false
-    @State private var showsCreatorDetails = false
     @State private var deletingTemplate = false
     @State private var deletionID: UUID?
     @State private var namingTemplate = false
     @State private var templateName = ""
     @State private var templateError: String?
 
-    private let checkboxTint = Color(nsColor: .systemGray)
-
     var body: some View {
-        let options = draft.ingestOptions
+        let layout = workspace.metadataLayout(for: .ingest)
         let rules = workspace.ingestMetadataRules(for: draft)
-        let assignment = rules.assignmentRows(in: options.metadataLayout)
-        let creator = rules.creatorRows(in: workspace.ingestCreatorDefaultsOrder)
-        let details = Binding(get: { workspace.ingestMetadataRules(for: draft).form },
-                              set: { workspace.setCreatorDetails($0, for: draft) })
+        let creator = rules.creatorFields
+        let changes = workspace.hiddenIngestChanges(draft)
+        let checked = rules.preparation.patch.writtenTemplateFields.union(rules.gpsFields.map(MetadataTemplateField.iptc))
         let availability = draft.ingestGPSAvailability
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 IngestHeading("Metadata")
                 templateMenu
                 Spacer(minLength: 4)
-                editFieldsButton
+                InspectorEditButton(title: "Edit Metadata Fields") { editingFields = true }
             }
             .ingestStartTarget(.metadata, highlighted: highlightedField)
             if let invalid = rules.form.validationError {
@@ -46,27 +41,29 @@ struct IngestMetadataSection: View {
             if let templateError {
                 Text(templateError).font(.caption).foregroundStyle(.red)
             }
-            if let sample = draft.ingestSample, sample.patch != nil, !assignment.isEmpty {
+            if let sample = draft.ingestSample, sample.patch != nil, !layout.shown.isEmpty {
                 Text("Sample from \(sample.sourceName)")
                     .font(.caption)
                     .foregroundStyle(ReviewTheme.secondaryText(in: colorScheme))
             }
-            MetadataEditableFieldsGrid(
-                fields: assignment,
-                isEditing: editingFields,
-                setsTabIndex: true,
-                gridID: draft.ingestTemplateRevision,
-                remove: { workspace.removeIngestAssignmentField($0, in: draft) },
-                reorder: reorderFields,
-                add: { workspace.addIngestAssignmentField($0, in: draft) }
-            ) { field in
-                assignmentField(field, rules: rules, availability: availability)
+            HiddenMetadataReview(changes: changes, accepted: draft.acceptedHiddenChanges) {
+                draft.acceptedHiddenChanges = changes
+            } omit: { field in
+                if let place = field.gpsField {
+                    workspace.editIngestLocation(place, .keepIncoming, in: draft)
+                } else {
+                    var value = binding(forCreator: creator.contains(field)).wrappedValue
+                    value.setTemplateFieldChecked(false, for: field)
+                    binding(forCreator: creator.contains(field)).wrappedValue = value
+                }
             }
-            CreatorDetailsSection(template: details, fields: creator, tabIndexOffset: assignment.count,
-                                  expanded: $showsCreatorDetails, sample: draft.ingestSample) { field in
-                workspace.addIngestAssignmentField(field, in: draft)
+            TemplateFieldSections(workspace: workspace, location: .ingest, layout: layout, checked: checked) { field in
+                assignmentField(field, rules: rules, availability: availability, creator: creator.contains(field))
             }
             .id(draft.ingestTemplateRevision)
+        }
+        .sheet(isPresented: $editingFields) {
+            MetadataFieldsLayoutSheet(workspace: workspace, location: .ingest)
         }
         .sheet(isPresented: $deletingTemplate) { deleteTemplateSheet }
         .alert("Save as Template", isPresented: $namingTemplate) {
@@ -78,7 +75,7 @@ struct IngestMetadataSection: View {
             if replacesNamedTemplate {
                 Text("Replace the fields and values in \(trimmedTemplateName)?")
             } else {
-                Text("Save the assignment’s fields, order, values, and automatic rules.")
+                Text("Save the assignment’s values and automatic rules.")
             }
         }
     }
@@ -111,16 +108,7 @@ struct IngestMetadataSection: View {
                               placeholder: "Choose Template…")
         .frame(maxWidth: 192, alignment: .leading)
         .fixedSize()
-        .help("Show a template’s fields and fill them with its values")
-    }
-
-    private var editFieldsButton: some View {
-        MetadataFieldEditButton(
-            isEditing: $editingFields,
-            title: "Edit Metadata Fields",
-            showsEditingTint: true,
-            reportsEditingStatus: true
-        )
+        .help("Load a template’s values and rules")
     }
 
     private var selectedNamedTemplate: CaptionTemplatePreset? {
@@ -167,7 +155,7 @@ struct IngestMetadataSection: View {
     private func load(_ choice: IngestTemplateChoice) {
         let before = draft.ingestTemplateState
         templateError = nil
-        guard workspace.loadIngestTemplate(choice, defaultLayout: defaultLayout, in: draft) else { return }
+        guard workspace.loadIngestTemplate(choice, in: draft) else { return }
         Self.registerUndo(restoring: before, workspace: workspace, draft: draft, undoManager: undoManager)
     }
 
@@ -203,8 +191,12 @@ struct IngestMetadataSection: View {
 
     // MARK: Fields
 
-    private var metadata: Binding<CaptionTemplate> {
-        Binding(get: { draft.ingestOptions.metadata }, set: { template in
+    private func binding(forCreator creator: Bool) -> Binding<CaptionTemplate> {
+        if creator {
+            return Binding(get: { workspace.ingestMetadataRules(for: draft).form },
+                           set: { workspace.setCreatorDetails($0, for: draft) })
+        }
+        return Binding(get: { draft.ingestOptions.metadata }, set: { template in
             guard template != draft.ingestOptions.metadata else { return }
             var options = draft.ingestOptions
             options.metadata = template
@@ -212,15 +204,9 @@ struct IngestMetadataSection: View {
         })
     }
 
-    private func reorderFields(_ fields: [MetadataTemplateField]) {
-        var options = draft.ingestOptions
-        options.metadataLayout = .init(assignment: fields, savedDefaults: options.metadataLayout.fields(in: .savedDefaults))
-        workspace.setIngestOptions(options, in: draft)
-    }
-
     @ViewBuilder
     private func assignmentField(_ field: MetadataTemplateField, rules: IngestMetadataRules,
-                                 availability: IngestGPSAvailability) -> some View {
+                                 availability: IngestGPSAvailability, creator: Bool) -> some View {
         if let place = field.gpsField {
             let result = draft.ingestGPSResult
             let row = MetadataLocationField(
@@ -234,32 +220,11 @@ struct IngestMetadataSection: View {
             ) { workspace.editIngestLocation(place, $0, in: draft) }
             row.contextMenu { row.actions }
         } else {
-            let keepsIncoming = draft.ingestOptions.metadata.ingestPreservedFields?.contains(field) == true
-            MetadataAssignmentField(field: field, template: draft.ingestOptions.metadata,
-                                    sample: draft.ingestSample?.value(for: field)) {
-                MetadataTemplateFieldRow(template: metadata, field: field, checkboxTint: checkboxTint,
-                                         showsKeywordAppend: false, showsCaptureTimeHelp: false)
-            }
-            .contextMenu {
-                if keepsIncoming {
-                    Button("Use Assignment Value") { changeRule(for: field, keepingIncoming: false) }
-                } else {
-                    Button("Keep Incoming") { changeRule(for: field, keepingIncoming: true) }
-                }
-                Button("Clear") { changeRule(for: field, keepingIncoming: false, clear: true) }
-            }
+            MetadataRuleRow(template: binding(forCreator: creator), field: field,
+                            inherited: creator && workspace.ingestCreatorDefaults.isApplied(field)
+                                && draft.creatorDetails?.suppliesField(field) != true
+                                && !draft.ingestOptions.metadata.suppliesField(field),
+                            sample: draft.ingestSample?.value(for: field))
         }
-    }
-
-    private func changeRule(for field: MetadataTemplateField, keepingIncoming: Bool, clear: Bool = false) {
-        var state = draft.ingestTemplateState
-        state.metadata.keepIncomingInIngest(keepingIncoming, for: field)
-        state.layout.setSection(.assignment, for: field)
-        if clear {
-            state.metadata.clearIngestField(field)
-        } else if !keepingIncoming {
-            state.metadata.setApplied(true, for: field)
-        }
-        _ = workspace.setIngestTemplateState(state, in: draft)
     }
 }

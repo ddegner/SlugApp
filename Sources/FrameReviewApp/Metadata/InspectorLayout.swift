@@ -109,12 +109,25 @@ struct InspectorLayout: Codable, Equatable {
     ].map(InspectorField.capture)
     private(set) var metadataFields: [InspectorField] = [.metadata(.caption), .metadata(.headline), .metadata(.keywords)]
     private(set) var summaryFields: [InspectorField] = [.capture(.captureDate), .capture(.captureTime)]
-    private var extendedMetadataOrder: [InspectorField] = Self.editableMetadataFields
+    private var extendedMetadataOrder: [InspectorField] = Self.shortList
 
-    private static let editableMetadataFields = InspectorMetadataField.allCases.map(InspectorField.metadata)
+    private static let shortList = MetadataLocation.details.initial.savedDefaults.compactMap(\.inspectorField)
+    private static let legacyCatalog = InspectorMetadataField.allCases.map(InspectorField.metadata)
         + IPTCField.allCases.filter { $0.group != .review }.map(InspectorField.iptc)
 
-    /// Main fields keep their existing configuration; the remaining editable fields live below them.
+    /// Read a pre-library sidebar once as a starting layout. Photo Info is independent.
+    var editorLayout: MetadataTemplateLayout {
+        MetadataLocation.details.adapting(.init(assignment: metadataFields.compactMap(MetadataTemplateField.init),
+            savedDefaults: extendedMetadataFields.compactMap(MetadataTemplateField.init)))
+    }
+
+    func displaying(_ layout: MetadataTemplateLayout) -> Self {
+        var result = self
+        result.metadataFields = layout.assignment.compactMap(\.inspectorField)
+        result.extendedMetadataOrder = layout.savedDefaults.compactMap(\.inspectorField)
+        return result
+    }
+
     var extendedMetadataFields: [InspectorField] {
         extendedMetadataOrder.filter { !metadataFields.contains($0) }
     }
@@ -140,10 +153,22 @@ struct InspectorLayout: Codable, Equatable {
         metadataFields = Self.unique(try values.decodeIfPresent([InspectorField].self, forKey: .metadataFields) ?? metadataFields)
         let savedSummary = try values.decodeIfPresent([InspectorField].self, forKey: .summaryFields) ?? summaryFields
         summaryFields = Array(Self.unique(savedSummary).filter(photoInfoFields.contains).prefix(Self.maximumSummaryFields))
-        let saved = try values.decodeIfPresent([InspectorField].self, forKey: .extendedMetadataOrder) ?? []
-        var seen: Set<InspectorField> = []
-        extendedMetadataOrder = (saved + Self.editableMetadataFields).filter {
-            Self.editableMetadataFields.contains($0) && seen.insert($0).inserted
+        let saved = Self.unique(try values.decodeIfPresent([InspectorField].self, forKey: .extendedMetadataOrder) ?? [])
+        // Older builds serialized the entire catalog, including the primary fields.
+        // Keep explicitly reordered extras, but don't perpetuate the automatic tail.
+        let catalog = Self.legacyCatalog
+        let missing = MetadataLocation.details.initial.assignment.compactMap(\.inspectorField).filter { !metadataFields.contains($0) }
+        if saved.isEmpty || saved == catalog {
+            extendedMetadataOrder = missing + Self.shortList
+        } else if saved.count > catalog.count / 2 {
+            let moved = saved.difference(from: catalog).insertions.compactMap { change -> InspectorField? in
+                if case .insert(_, let field, _) = change { return field }
+                return nil
+            }
+            let retain = Set(Self.shortList + missing + moved)
+            extendedMetadataOrder = Self.unique(saved.filter(retain.contains) + missing + Self.shortList)
+        } else {
+            extendedMetadataOrder = Self.unique(missing + saved)
         }
     }
 
@@ -178,6 +203,7 @@ struct InspectorLayout: Codable, Equatable {
             if !shown { summaryFields.removeAll { $0 == field } }
         case .metadata:
             Self.setMembership(shown, field, in: &metadataFields)
+            if !shown, !extendedMetadataOrder.contains(field) { extendedMetadataOrder.insert(field, at: 0) }
         default:
             break
         }

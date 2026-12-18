@@ -7,18 +7,49 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct MetadataTabNavigationTests {
-    @Test func expandingCreatorDetailsRevealsCreditAndWriterInACompactBatchWindow() async throws {
+    @Test func templateSidebarUsesTheReviewWindowsOwnTabRoute() async throws {
+        _ = NSApplication.shared
+        let workspace = testWorkspace()
+        workspace.showBatchTemplate(in: .contactSheet)
+        workspace.batchEditor.load(CaptionTemplate(caption: "Photo story", headline: "Desk"),
+                                   origin: .detached("Story"), details: CaptionTemplate())
+        let host = NSHostingView(rootView: TemplateEditor(workspace: workspace).frame(width: 330, height: 550))
+        let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 330, height: 550),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        workspace.windowRouter.register(window, as: .contactSheet)
+        window.makeKeyAndOrderFront(nil)
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(75))
+        let inputs = descendants(host).compactMap { $0 as? NSTextField }
+        let caption = try #require(inputs.first { $0.stringValue == "Photo story" })
+        let headline = try #require(inputs.first { $0.stringValue == "Desk" })
+        try #require(window.makeFirstResponder(caption))
+        let next = try tabEvent(in: window, backwards: false)
+        let previous = try tabEvent(in: window, backwards: true)
+        #expect(workspace.handleReviewTab(next, in: window, role: .contactSheet))
+        #expect(ownsFocus(headline, in: window))
+        #expect(workspace.handleReviewTab(previous, in: window, role: .contactSheet))
+        #expect(ownsFocus(caption, in: window))
+        #expect(!workspace.batchEditor.editing.hasChanges)
+    }
+
+    @Test func expandingExtendedMetadataRevealsCreditAndWriterInACompactBatchSidebar() async throws {
         _ = NSApplication.shared
         let preset = IngestMetadataPresets.freelance
-        let layout = try #require(preset.ingestLayout)
+        let workspace = testWorkspace()
+        let layout = workspace.metadataLayout(for: .batch)
         let details = CaptionTemplate(credit: "Test Credit", iptc: [.captionWriter: .set(.text("Test Writer"))])
         let fields = BatchTemplateFields(layout: layout, template: preset.template.populated(with: details),
-                                         creatorOrder: IngestMetadataPresets.defaultsFields, lookupAllowed: true)
+                                         lookupAllowed: true)
         func form(expanded: Bool) -> some View {
-            MetadataTemplateForm(template: .constant(fields.templateToApply), layout: .constant(layout), fields: fields,
-                                 isEditing: false,
-                                 showsCreatorDetails: .constant(expanded))
-                .frame(width: 608, height: 383)
+            workspace.expandMetadata(expanded, at: .batch, in: .contactSheet)
+            return ScrollView {
+                MetadataTemplateForm(workspace: workspace, window: .contactSheet, template: .constant(fields.templateToApply),
+                                     fields: fields, inherited: [.common(.credit), .iptc(.captionWriter)])
+            }.frame(width: 340, height: 383)
         }
         let host = NSHostingView(rootView: form(expanded: false))
         let window = NSWindow(contentRect: NSRect(x: -2200, y: -2200, width: 608, height: 383),
@@ -39,12 +70,12 @@ struct MetadataTabNavigationTests {
         repeat {
             try await Task.sleep(for: .milliseconds(25))
             host.layoutSubtreeIfNeeded()
-            let visible = inputs().filter { $0.visibleRect.height >= $0.bounds.height - 1 }
-            if visible.count == 2 { return }
+            if inputs().count == 2 { break }
         } while ContinuousClock.now < deadline
         let editors = inputs()
         #expect(editors.count == 2)
         for input in editors {
+            input.scrollToVisible(input.bounds)
             #expect(input.visibleRect.height >= input.bounds.height - 1)
         }
     }

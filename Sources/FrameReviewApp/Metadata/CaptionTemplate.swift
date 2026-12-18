@@ -329,6 +329,13 @@ struct CaptionTemplate: Codable, Equatable {
             || ingestPreservedFields?.contains(field) == true
     }
 
+    /// An empty creator row can receive a one-job override. Keep Incoming
+    /// remains an assignment rule until explicitly switched off.
+    func jobCreatorFields(from details: Self, excluding reserved: Set<MetadataTemplateField> = []) -> Set<MetadataTemplateField> {
+        Set(IngestMetadataPresets.defaultsFields).union(details.appliedFields)
+            .filter { !reserved.contains($0) && ingestPreservedFields?.contains($0) != true }
+    }
+
     func populated(with details: Self, excluding reserved: Set<MetadataTemplateField> = []) -> Self {
         let fields = details.appliedFields.filter { !reserved.contains($0) && !suppliesField($0) }
         guard !fields.isEmpty else { return self }
@@ -1046,19 +1053,14 @@ struct CaptionTemplateEditSession {
     private var baseline: CaptionTemplate
     private(set) var saved: CaptionTemplate
     var draft: CaptionTemplate
-    // Named templates have their own layout. Current uses the shared default field order.
-    private(set) var savedLayout: MetadataTemplateLayout?
-    var layout: MetadataTemplateLayout?
 
-    init(saved: CaptionTemplate, layout: MetadataTemplateLayout? = nil, details: CaptionTemplate = CaptionTemplate()) {
+    init(saved: CaptionTemplate, details: CaptionTemplate = CaptionTemplate()) {
         self.saved = saved
         baseline = saved.hasStoredValues ? saved.populated(with: details) : saved
         draft = baseline
-        self.savedLayout = layout
-        self.layout = layout
     }
 
-    var hasChanges: Bool { layout != savedLayout || differs(from: baseline) }
+    var hasChanges: Bool { differs(from: baseline) }
 
     func differs(from template: CaptionTemplate) -> Bool {
         draft != template || !CaptionTemplate.sameKeywordSpelling(draft.keywords, template.keywords)
@@ -1066,11 +1068,11 @@ struct CaptionTemplateEditSession {
 
     mutating func restoreSaved() {
         draft = baseline
-        layout = savedLayout
     }
 
     mutating func resetCreatorDetails(_ fields: [MetadataTemplateField], defaults: CaptionTemplate) {
         let restored = saved.hasStoredValues ? saved.populated(with: defaults) : saved
+        guard draft != restored || baseline != restored else { return }
         for field in fields {
             let preserved = restored.ingestPreservedFields?.contains(field) == true
             draft.copyIngestField(field, from: restored)
@@ -1083,6 +1085,5 @@ struct CaptionTemplateEditSession {
     mutating func didSave() {
         baseline = draft
         saved = draft
-        savedLayout = layout
     }
 }

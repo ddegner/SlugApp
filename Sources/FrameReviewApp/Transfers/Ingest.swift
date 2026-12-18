@@ -634,6 +634,10 @@ extension Workspace {
             draft.ingestStartFeedback = feedback
             return nil
         }
+        guard !hiddenIngestChanges(draft).requiresReview(draft.acceptedHiddenChanges) else {
+            draft.ingestStartFeedback = .init(field: .metadata, message: "Review the hidden metadata changes before starting.")
+            return nil
+        }
         guard draft.qualifies else { return nil }
         guard let operations else {
             draft.error = operationsError ?? "The transfer journal is unavailable."
@@ -879,7 +883,7 @@ extension Workspace {
     var ingestCreatorDefaults: CaptionTemplate { saved.creatorDefaults ?? CaptionTemplate() }
 
     func ingestMetadataRules(for draft: IngestDraft) -> IngestMetadataRules {
-        var rules = draft.metadataRules(defaults: ingestCreatorDefaults, creatorFields: ingestCreatorDefaultsOrder)
+        var rules = draft.metadataRules(defaults: ingestCreatorDefaults)
         rules.preparation.readOrder = preferences.metadataReadOrder
         return rules
     }
@@ -887,15 +891,16 @@ extension Workspace {
     func setCreatorDetails(_ details: CaptionTemplate, for draft: IngestDraft) {
         guard canEditTransferDraft(draft) else { return }
         let current = ingestMetadataRules(for: draft)
-        let rows = current.creatorRows(in: ingestCreatorDefaultsOrder)
         var edits = draft.creatorDetails ?? CaptionTemplate()
-        for field in rows {
+        for field in current.creatorFields {
             var previous = CaptionTemplate()
             previous.copyIngestField(field, from: current.form)
             var next = CaptionTemplate()
             next.copyIngestField(field, from: details)
-            if previous != next {
+            let keep = details.ingestPreservedFields?.contains(field) == true
+            if previous != next || (current.form.ingestPreservedFields?.contains(field) == true) != keep {
                 edits.copyIngestField(field, from: details)
+                edits.keepIncomingInIngest(keep, for: field)
                 if !details.isTemplateFieldChecked(field) { edits.setApplied(false, for: field) }
             }
         }
@@ -948,18 +953,15 @@ extension Workspace {
         ingestTemplate(choice)?.name
     }
 
-    /// Show a template's fields and fill them with its values. Its City, State and Country
-    /// go to the location fields, which apply to every photo in the ingest.
+    /// Replace operations, leaving the photographer’s field layout alone.
     @discardableResult
-    func loadIngestTemplate(
-        _ choice: IngestTemplateChoice, defaultLayout: MetadataTemplateLayout, in draft: IngestDraft
-    ) -> Bool {
+    func loadIngestTemplate(_ choice: IngestTemplateChoice, in draft: IngestDraft) -> Bool {
         guard let preset = ingestTemplate(choice) else { return false }
         var options = draft.ingestOptions
-        options.load(preset, choice: choice, defaultLayout: defaultLayout)
+        options.load(preset, choice: choice)
         let locations = TemplateLocations.extract(from: &options.metadata)
         return setIngestTemplateState(
-            .init(choice: choice, metadata: options.metadata, layout: options.metadataLayout, locations: locations), in: draft
+            .init(choice: choice, metadata: options.metadata, locations: locations), in: draft
         )
     }
 
@@ -970,7 +972,7 @@ extension Workspace {
             var options = draft.ingestOptions
             options.template = state.choice
             options.metadata = state.metadata
-            options.metadataLayout = state.layout
+            draft.acceptedHiddenChanges = nil
             draft.ingestOptions = options
             draft.ingestLocationOverrides = state.locations
             draft.creatorDetails = state.creatorDetails
@@ -984,7 +986,7 @@ extension Workspace {
         guard canEditTransferDraft(draft) else { return }
         let displayed = ingestMetadataRules(for: draft).form
         let template = draft.ingestLocationOverrides.storing(in: displayed)
-        let preset = try saveNamedCaptionTemplate(template, named: name, ingestLayout: draft.ingestOptions.metadataLayout)
+        let preset = try saveNamedCaptionTemplate(template, named: name, ingestLayout: metadataLayout(for: .ingest))
         draft.ingestOptions.metadata = displayed
         draft.creatorDetails = nil
         draft.ingestOptions.template = .named(preset.id)
@@ -1103,6 +1105,11 @@ extension Workspace {
 
     func commitIngest(_ draft: IngestDraft, operations: FileOperations, activationRevision: UUID) -> Task<Void, Never>? {
         guard dialog === draft, let review = draft.review, !review.preview.items.isEmpty else { return nil }
+        guard !hiddenIngestChanges(draft).requiresReview(draft.acceptedHiddenChanges) else {
+            draft.invalidatePlan()
+            draft.ingestStartFeedback = .init(field: .metadata, message: "Review the hidden metadata changes before starting.")
+            return nil
+        }
         guard review.matches(draft, policy: preferences.metadataWriteMode, order: preferences.metadataReadOrder) else {
             draft.invalidatePlan()
             draft.error = Self.ingestOptionsChanged

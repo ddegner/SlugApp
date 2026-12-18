@@ -251,6 +251,7 @@ extension Workspace {
         let owningWindow = role == .contactSheet ? contactSheetWindow : previewWindow
         guard window === owningWindow, permitsReviewInteraction(in: window),
               (window.firstResponder as? NSTextView)?.hasMarkedText() != true,
+              batchEditor.window != role || batchEditor.tabNavigation.containsResponder(in: window),
               reviewShortcutSurfaces.acceptsMetadataTextShortcuts(in: role, owner: owner),
               let chord = ShortcutChord(event: event)
         else { return false }
@@ -467,6 +468,7 @@ extension Workspace {
                   let revealDetails = windowCommands(for: window)?.revealDetails
             else { return .unavailable }
             return action {
+                if self.batchEditor.window == window { self.batchEditor.window = nil }
                 revealDetails()
                 self.captionFocusRequest = (window, UUID())
             }
@@ -482,7 +484,7 @@ extension Workspace {
         case .saveMetadata:
             return metadataSaveAction(in: surfaceMode)
         case .batchTemplate:
-            return action(presentBatchTemplateWindow != nil) { self.presentBatchTemplateWindow?() }
+            return action(windowCommands(for: window)?.revealDetails != nil) { self.showBatchTemplate(in: window) }
         default:
             return .unavailable
         }
@@ -541,6 +543,7 @@ extension Workspace {
                 return .unavailable
             }
             let retry = session.canRetry
+            if !retry && needsHiddenReview(session.draft) { return .init(isEnabled: false, reason: "Review hidden changes.") {} }
             var action = ReviewCommandAction(
                 isEnabled: session.canSave || retry,
                 reason: session.hasInvalidKeywords ? "Check keyword quotes." : session.message
@@ -561,7 +564,8 @@ extension Workspace {
         let paste = editorialPastes[photo.id]
         let canAdvance = advance != nil && paste == nil && draft != nil && marks.error == nil
         let problem: String?
-        if draft?.invalidKeywordInput != nil { problem = "Check keyword quotes." }
+        if let paste, needsHiddenReview(paste.draft) { problem = "Review hidden changes." }
+        else if draft?.invalidKeywordInput != nil { problem = "Check keyword quotes." }
         else if photo.hasAmbiguousCompanions { problem = "Check ambiguous companion files." }
         else if !canWriteMetadata(for: photo, in: tab) {
             problem = transferBlock(for: photo) ?? sidecarWriteProblem(for: photo) ?? "Metadata needs a writable folder."

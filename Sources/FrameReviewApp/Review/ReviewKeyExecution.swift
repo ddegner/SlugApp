@@ -32,7 +32,8 @@ extension Workspace {
         case .filmstrip: panes.contains(.filmstripBottom) || panes.contains(.filmstripLeft)
         default: false
         }
-        guard moves, window.makeFirstResponder(nil) else { return }
+        let hidesTemplate = panes.contains(.details) && batchEditor.window == role && batchEditor.tabNavigation.containsResponder(in: window)
+        guard moves || hidesTemplate, window.makeFirstResponder(nil) else { return }
         coordinator.record(role == .contactSheet ? .grid : .canvas)
         focusPhoto(in: role)
     }

@@ -150,7 +150,7 @@ struct PhotoContextActions {
         case .pasteMetadata:
             enabled = canSelect && workspace.editorialClipboard != nil
                 && captures.allSatisfy { workspace.canWriteMetadata(for: $0, in: tab) }
-        case .batchTemplate: enabled = canSelect && tab.canWrite && workspace.presentBatchTemplateWindow != nil
+        case .batchTemplate: enabled = canSelect && tab.canWrite && workspace.windowCommands(for: window)?.revealDetails != nil
         case .tag: enabled = canSelect && markingTargets.allSatisfy { workspace.canWriteMetadata(for: $0, in: tab) }
         case .preview: enabled = canSelect
         case .trash: enabled = workspace.canMovePhotosToTrash(captures, in: tab)
@@ -205,7 +205,7 @@ struct PhotoContextActions {
                 case .color(let label): workspace.setLabel(label, surfaceMode: workspace.reviewMode(for: window))
                 case .pasteMetadata: pasteMetadata()
                 case .batchTemplate:
-                    if tab.canWrite { workspace.presentBatchTemplateWindow?() }
+                    if tab.canWrite { workspace.showBatchTemplate(in: window) }
                 case .editor: workspace.openInEditor(in: mode)
                 case .rename: workspace.beginRename(in: window)
                 case .survey, .copyMetadata, .reveal, .systemPreview, .trash, .resetSurveyRows: break

@@ -96,16 +96,6 @@ struct FrameReviewApp: App {
         .windowResizability(.contentSize)
         .commandsRemoved()
 
-        Window("Batch Template", id: TemplateEditor.windowID) {
-            TemplateEditor(workspace: workspace)
-                .modifier(ReviewUtilityWindowTheme(defaults: workspace.defaults))
-        }
-        .defaultSize(width: 640, height: 532)
-        .defaultLaunchBehavior(.suppressed)
-        .restorationBehavior(.disabled)
-        .windowResizability(.contentMinSize)
-        .commandsRemoved()
-
         Window("Export", id: "export") {
             ExportWindowView(workspace: workspace)
                 .modifier(ReviewUtilityWindowTheme(defaults: workspace.defaults))
@@ -264,6 +254,13 @@ private final class ReviewApplicationDelegate: NSObject, NSApplicationDelegate {
                                                 isRename: workspace.currentJob?.kind == .rename)
             },
             confirmCaptureOne: Self.confirmLeavingCaptureOne,
+            confirmDiscardTemplate: {
+                let alert = NSAlert()
+                alert.messageText = "Discard unsaved template changes and quit?"
+                alert.addButton(withTitle: "Keep Editing").keyEquivalent = "\u{1b}"
+                alert.addButton(withTitle: "Discard and Quit").hasDestructiveAction = true
+                return alert.runModal() == .alertSecondButtonReturn
+            },
             confirmDiscardEditorialEdits: Self.confirmDiscardingEditorialEdits,
             confirmUnsavedReviewState: Self.confirmQuittingWithUnsavedReviewState,
             confirmStop: { Self.confirmStoppingTransfer(isRename: workspace.currentJob?.kind == .rename) }
@@ -558,7 +555,6 @@ private struct ReviewScene: ViewModifier {
         applicationDelegate.workspace = workspace
         workspace.presentReviewWindow = { [openWindow] in openWindow(id: $0.rawValue) }
         workspace.presentTransferWindow = { [openWindow] in openWindow(id: $0.rawValue) }
-        workspace.presentBatchTemplateWindow = { [openWindow] in openWindow(id: TemplateEditor.windowID) }
         workspace.presentExportWindow = { [openWindow] in openWindow(id: "export") }
         workspace.presentPrintLayout = { [openWindow] in openWindow(id: PrintLayoutModel.windowID) }
         workspace.presentJobLogWindow = { [openWindow] in openWindow(id: JobLogView.windowID) }

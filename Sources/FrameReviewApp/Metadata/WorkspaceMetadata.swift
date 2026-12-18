@@ -827,7 +827,7 @@ extension Workspace {
     ) {
         let paste = editorialPastes[capture.id]
         guard canWriteMetadata(for: capture, in: tab), let draft = draftStore.session(for: capture.id).draft,
-              draft.invalidKeywordInput == nil, paste?.draft.canApply != false else { return }
+              draft.invalidKeywordInput == nil, paste?.draft.canApply != false, paste.map({ !needsHiddenReview($0.draft) }) != false else { return }
         guard draft.source == capture.primary else {
             marksStore.setError(XMPStoreError.sourceChanged.localizedDescription, for: capture.id)
             return

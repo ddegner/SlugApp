@@ -314,10 +314,13 @@ private struct ContactSheetPaneContents: View {
 
     private var detailsPane: some View {
         ReviewDetailsPane {
-            if input.presentation.visible.contains(.details), workspace.windowRouter.isPresented(.contactSheet),
-               let tab = workspace.activeTab, tab.canReviewPhotos {
-                MetadataInspector(workspace: workspace, tab: tab, surfaceMode: .grid,
-                                  coalescesBackgroundPresentation: input.fastContactInspector)
+            if input.presentation.visible.contains(.details), workspace.windowRouter.isPresented(.contactSheet) {
+                if workspace.batchEditor.window == .contactSheet {
+                    TemplateEditor(workspace: workspace, mode: .grid)
+                } else if let tab = workspace.activeTab, tab.canReviewPhotos {
+                    MetadataInspector(workspace: workspace, tab: tab, surfaceMode: .grid,
+                                      coalescesBackgroundPresentation: input.fastContactInspector)
+                }
             }
         }
     }

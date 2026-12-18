@@ -1,22 +1,6 @@
 import FrameReviewCore
 import SwiftUI
 
-@propertyWrapper
-struct MetadataTemplateLayoutPreference: DynamicProperty {
-    @AppStorage("metadataTemplateFieldLayout") private var data = Data()
-
-    var wrappedValue: MetadataTemplateLayout {
-        get { (try? JSONDecoder().decode(MetadataTemplateLayout.self, from: data)) ?? .standard }
-        nonmutating set {
-            if let encoded = try? JSONEncoder().encode(newValue) { data = encoded }
-        }
-    }
-
-    var projectedValue: Binding<MetadataTemplateLayout> {
-        Binding(get: { wrappedValue }, set: { wrappedValue = $0 })
-    }
-}
-
 struct MetadataTemplateSelector<Commands: View>: View {
     let name: String
     let edited: Bool
@@ -36,125 +20,65 @@ struct MetadataTemplateSelector<Commands: View>: View {
 }
 
 struct MetadataTemplateForm: View {
+    let workspace: Workspace
+    let window: ReviewWindow
     @Binding var template: CaptionTemplate
-    @Binding var layout: MetadataTemplateLayout
     let fields: BatchTemplateFields
-    let isEditing: Bool
-    @Binding var showsCreatorDetails: Bool
-    @State private var additionalExpanded = false
-    @State private var ruleRevision = 0
+    let inherited: Set<MetadataTemplateField>
 
     var body: some View {
-        ScrollViewReader { proxy in
-            form
-                .task(id: showsCreatorDetails) {
-                    guard showsCreatorDetails else { return }
-                    // Native disclosure animates the grid into the document before its
-                    // final scroll range becomes available. Collapsing cancels this task.
-                    do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
-                    proxy.scrollTo("creatorDetails", anchor: .top)
-                }
-        }
-    }
-
-    private var form: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 8) {
-                grid(.assignment)
-                CreatorDetailsSection(template: $template, fields: creatorRows,
-                                      tabIndexOffset: fields.layout.assignment.count, expanded: $showsCreatorDetails)
-                    .id("creatorDetails")
-                if isEditing || !fields.layout.savedDefaults.isEmpty {
-                    DisclosureGroup(isExpanded: $additionalExpanded) {
-                        grid(.savedDefaults)
-                    } label: {
-                        HStack(spacing: 8) {
-                            ReviewSubsectionHeading("Additional Fields")
-                            let count = fields.layout.savedDefaults.count(where: fields.checked.contains)
-                            if !additionalExpanded && count > 0 {
-                                Text("\(count) to apply").font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.vertical, 4)
-        }
-        .disclosureGroupStyle(InspectorDisclosureStyle(labelInset: 8))
-        .scrollBounceBehavior(.basedOnSize)
-        .contentMargins(.horizontal, 6, for: .scrollContent)
-        .padding(.horizontal, -6)
-        .frame(minHeight: 150, maxHeight: .infinity)
-    }
-
-    private var creatorRows: [MetadataTemplateField] {
-        fields.creatorFields
-    }
-
-    private func grid(_ section: MetadataTemplateSection) -> some View {
-        MetadataEditableFieldsGrid(
-            fields: fields.layout.fields(in: section),
-            isEditing: isEditing,
-            setsTabIndex: true,
-            tabIndexOffset: section == .assignment ? 0 : fields.layout.assignment.count + creatorRows.count,
-            gridID: ruleRevision,
-            fixedFields: fields.derived,
-            remove: { field in
-                template.removeBatchField(field)
-                layout.setSection(nil, for: field)
-            },
-            reorder: { layout.reorder($0, in: section, derived: fields.derived) },
-            add: { layout.setSection(section, for: $0) }
-        ) { field in
+        TemplateFieldSections(workspace: workspace, location: .batch, window: window,
+                              layout: fields.layout, checked: fields.checked) { field in
             if field == .iptc(.locationAttribution), fields.derived.contains(field) {
                 LabeledContent(field.title) { Text("From location rules").foregroundStyle(.secondary) }
                     .font(.caption)
-                    .padding(.vertical, 3)
             } else if let location = field.gpsField {
                 let row = MetadataLocationField(
                     field: location, state: template.locationState(for: location), lookupEnabled: fields.lookupAllowed,
                     allowsGPS: template.allowsBatchGPS, keepsIncoming: template.ingestPreservedFields?.contains(field) == true
                 ) { template.editLocation(location, $0) }
-                row.contextMenu {
-                    row.actions
-                    moveAction(field, in: section)
-                }
+                row.contextMenu { row.actions }
             } else {
-                MetadataAssignmentField(field: field, template: template) {
-                    MetadataTemplateFieldRow(template: $template, field: field, checkboxTint: .init(nsColor: .systemGray),
-                                             showsKeywordAppend: false, derived: fields.derived.contains(field))
-                }
-                .contextMenu {
-                    let kept = template.ingestPreservedFields?.contains(field) == true
-                    Button(kept ? "Use Assignment Value" : "Keep Incoming") {
-                        template.setBatchRule(kept ? .useAssignmentValue : .keepIncoming, for: field)
-                        ruleRevision += 1
-                    }
-                    Button("Clear") {
-                        template.setBatchRule(.clear, for: field)
-                        ruleRevision += 1
-                    }
-                    if !kept && (field == .common(.keywords) || field == .iptc(.hierarchicalKeywords)) {
-                        Toggle("Append", isOn: Binding(
-                            get: { template.templateKeywordAppends(field) },
-                            set: { template.setTemplateKeywordAppend($0, for: field) }
-                        ))
-                    }
-                    moveAction(field, in: section)
-                }
+                MetadataRuleRow(template: $template, field: field, inherited: inherited.contains(field),
+                                derived: fields.derived.contains(field))
             }
         }
     }
+}
 
-    @ViewBuilder
-    private func moveAction(_ field: MetadataTemplateField, in section: MetadataTemplateSection) -> some View {
-        if isEditing && !fields.derived.contains(field) {
-            Divider()
-            let other: MetadataTemplateSection = section == .assignment ? .savedDefaults : .assignment
-            Button("Move to \(other.title)") {
-                layout.setSection(other, for: field)
-                if other == .savedDefaults { additionalExpanded = true }
+/// Keep entry controls and rule menus identical wherever a template is edited.
+struct MetadataRuleRow: View {
+    @Binding var template: CaptionTemplate
+    let field: MetadataTemplateField
+    var inherited = false
+    var derived = false
+    var sample: String?
+    @State private var revision = 0
+
+    var body: some View {
+        MetadataAssignmentField(field: field, template: template, sample: sample) {
+            MetadataTemplateFieldRow(template: $template, field: field, checkboxTint: .init(nsColor: .systemGray),
+                                     showsKeywordAppend: false, derived: derived)
+                .id(revision)
+            if inherited {
+                Text("Creator Details").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .contextMenu {
+            let kept = template.ingestPreservedFields?.contains(field) == true
+            Button(kept ? "Use Assignment Value" : "Keep Incoming") {
+                template.setBatchRule(kept ? .useAssignmentValue : .keepIncoming, for: field)
+                revision += 1
+            }
+            Button("Clear") {
+                template.setBatchRule(.clear, for: field)
+                revision += 1
+            }
+            if !kept && (field == .common(.keywords) || field == .iptc(.hierarchicalKeywords)) {
+                Toggle("Append", isOn: Binding(
+                    get: { template.templateKeywordAppends(field) },
+                    set: { template.setTemplateKeywordAppend($0, for: field) }
+                ))
             }
         }
     }
@@ -195,14 +119,11 @@ struct MetadataAssignmentField<Content: View>: View {
 /// A single collection keeps field identity and Tab order intact as the grid reflows.
 struct MetadataFieldsGrid<Row: View>: View {
     let fields: [MetadataTemplateField]
-    let reorder: (([MetadataTemplateField], MetadataTemplateField?) -> Void)?
     @ViewBuilder let row: (MetadataTemplateField) -> Row
 
     init(_ fields: [MetadataTemplateField],
-         reorder: (([MetadataTemplateField], MetadataTemplateField?) -> Void)? = nil,
          @ViewBuilder row: @escaping (MetadataTemplateField) -> Row) {
         self.fields = fields
-        self.reorder = reorder
         self.row = row
     }
 
@@ -211,14 +132,6 @@ struct MetadataFieldsGrid<Row: View>: View {
             ForEach(fields) { field in
                 row(field).frame(maxWidth: .infinity, alignment: .leading)
             }
-            .reorderable()
-        }
-        .reorderContainer(for: MetadataTemplateField.self, isEnabled: reorder != nil) { difference in
-            let target: MetadataTemplateField? = switch difference.destination.position {
-            case .before(let field): field
-            case .end: nil
-            }
-            reorder?(difference.sources, target)
         }
     }
 }
@@ -330,30 +243,39 @@ struct MetadataTemplateFieldRow: View {
         }
     }
 
+    // AppKit can send the displayed text back to the binding on focus loss.
+    // A Tab press must never check a dormant rule or turn a placeholder into a clear.
+    private var textBinding: Binding<String> {
+        func displayed() -> String {
+            if let textInput { return textInput }
+            if template.isExplicitClear(field) { return "" }
+            switch field {
+            case .common(.keywords): return template.keywords.joined(separator: ", ")
+            case .common(let common): return template[keyPath: common.text]
+            case .xmpLabel:
+                if case .set(let value) = template.xmpLabel { return value }
+                return ""
+            default: return ""
+            }
+        }
+        return Binding(get: displayed, set: { text in
+            guard text != displayed() else { return }
+            textInput = text
+            if case .common(let common) = field { template.editTemplateText(text, for: common) }
+            else { template.editTemplateXMPLabel(text) }
+        })
+    }
+
     @ViewBuilder
     private var fieldInput: some View {
         switch field {
         case .common(.keywords):
-            TextField(field.title, text: Binding(
-                get: {
-                    textInput ?? (template.isExplicitClear(field) ? "" : template.keywords.joined(separator: ", "))
-                },
-                set: {
-                    textInput = $0
-                    template.editTemplateText($0, for: .keywords)
-                }
-            ), prompt: Text(verbatim: placeholder ?? "Separate keywords with commas"), axis: .vertical)
+            TextField(field.title, text: textBinding, prompt: Text(verbatim: placeholder ?? "Separate keywords with commas"), axis: .vertical)
                 .lineLimit(1...3)
                 .metadataTemplateTextFieldStyle()
                 .accessibilityLabel(field.title)
         case .common(let common):
-            TextField(field.title, text: Binding(
-                get: { textInput ?? (template.isExplicitClear(field) ? "" : template[keyPath: common.text]) },
-                set: {
-                    textInput = $0
-                    template.editTemplateText($0, for: common)
-                }
-            ), prompt: Text(verbatim: placeholder ?? ""), axis: common == .caption ? .vertical : .horizontal)
+            TextField(field.title, text: textBinding, prompt: Text(verbatim: placeholder ?? ""), axis: common == .caption ? .vertical : .horizontal)
                 .lineLimit(common == .caption ? (2...) : (1...))
                 .metadataTemplateTextFieldStyle()
                 .accessibilityLabel(field.title)
@@ -383,14 +305,7 @@ struct MetadataTemplateFieldRow: View {
                                  choices: choices)
             .labelsHidden()
         case .xmpLabel:
-            TextField(field.title, text: Binding(get: {
-                if let textInput { return textInput }
-                if case .set(let value) = template.xmpLabel { return value }
-                return ""
-            }, set: {
-                textInput = $0
-                template.editTemplateXMPLabel($0)
-            }), prompt: Text(""))
+            TextField(field.title, text: textBinding, prompt: Text(""))
                 .metadataTemplateTextFieldStyle()
         }
     }
@@ -453,22 +368,13 @@ struct MetadataTemplateApplySummary: View {
     @State private var showingSummary = false
 
     var body: some View {
-        let applied = MetadataTemplateSection.allCases.flatMap { fields.layout.fields(in: $0) }.filter(fields.applied.contains)
+        let applied = MetadataTemplateField.allCases.filter(fields.applied.contains)
         Button {
             showingSummary.toggle()
         } label: {
             let clears = CaptionTemplateSummary(template.xmpPatch).clearedTemplateFields.count
-            HStack(spacing: 4) {
-                Image(systemName: "checklist")
-                if !fields.checked.isEmpty {
-                    Text("\(fields.checked.count) \(fields.checked.count == 1 ? "field" : "fields")")
-                    if clears > 0 {
-                        Text("· \(clears) to clear").foregroundStyle(.orange)
-                    }
-                }
-            }
-            .font(.callout)
-            .fixedSize()
+            Image(systemName: "checklist")
+                .foregroundStyle(clears > 0 ? Color.orange : Color.secondary)
         }
         .buttonStyle(.borderless)
         .accessibilityLabel("Fields to Apply")
@@ -546,8 +452,15 @@ extension MetadataTemplateField {
         case .common(.copyright): "rights notice copyright holder"
         case .common(.credit): "credit line"
         case .iptc(.objectTitle): "title object name"
+        case .iptc(.personsShown): "people person in image names"
+        case .iptc(.sublocation): "venue"
+        case .iptc(.dateCreated): "IPTC date taken"
+        case .iptc(.jobIdentifier): "job id transmission reference"
+        case .iptc(.instructions): "special instructions"
+        case .common(.caption): "description"
+        case .common(.keywords): "tags"
         default: ""
         }
-        return "\(title) \(aliases) \(catalogGroup.title)"
+        return "\(displayTitle) \(aliases) \(catalogGroup.title)"
     }
 }

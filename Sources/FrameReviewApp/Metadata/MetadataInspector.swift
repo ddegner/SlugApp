@@ -241,8 +241,13 @@ struct MetadataInspector: View {
             }
         }
         .sheet(item: $configuredSection) { section in
-            InspectorFieldChooser(section: section, layout: layoutBinding, editorialOnly: editor != nil)
-                .modifier(ReviewWindowSurface())
+            if section == .metadata {
+                MetadataFieldsLayoutSheet(workspace: workspace, location: editorLocation)
+                    .modifier(ReviewWindowSurface())
+                    .onDisappear { revealsCaption = false }
+            } else {
+                InspectorFieldChooser(layout: layoutBinding).modifier(ReviewWindowSurface())
+            }
         }
         .environment(\.reviewFocusCoordinator, workspace.focusCoordinator(for: reviewWindow))
     }
@@ -267,7 +272,7 @@ struct MetadataInspector: View {
             save = workspace.metadataSaveAction(in: mode, displayed: photo)
         } else { save = .unavailable }
         return EditorialMetadataInspector(
-            workspace: workspace, session: session, draft: draft, layout: layout,
+            workspace: workspace, mode: mode, session: session, draft: draft, layout: layout,
             extendedMetadataExpanded: extendedMetadataExpanded,
             fieldFocus: $focusedGroupField, iptcFocus: $focusedGroupIPTC,
             canEdit: canEdit, canReorder: permitsFieldReordering, isSaving: session?.isSaving ?? snapshot.pending,
@@ -381,8 +386,17 @@ struct MetadataInspector: View {
         return workspace.inspectorDraft(for: current)
     }
 
+    private var editorLocation: MetadataLocation {
+        if let scope = workspace.selectionMetadataScope(in: surfaceMode ?? workspace.activeReviewMode) {
+            return workspace.selectionMetadataSession(for: scope)?.draft.isPaste == true ? .paste : .batch
+        }
+        if let capture = displayedCapture, workspace.editorialPastes[capture.id] != nil { return .paste }
+        return .details
+    }
+
     private var layout: InspectorLayout {
-        var layout = workspace.preferences.inspectorLayout ?? InspectorLayout()
+        var layout = (workspace.preferences.inspectorLayout ?? InspectorLayout())
+            .displaying(workspace.metadataLayout(for: editorLocation))
         if revealsCaption {
             layout.setShown(true, field: .metadata(.caption), section: .metadata)
             layout.setExpanded(true, section: .metadata)
@@ -394,10 +408,6 @@ struct MetadataInspector: View {
         Binding(get: { workspace.preferences.inspectorLayout ?? InspectorLayout() }, set: { value in
             let saved = workspace.preferences.inspectorLayout ?? InspectorLayout()
             guard value != saved else { return }
-            // Reordering a field must not close an editor temporarily opened with I.
-            if saved.metadataFields.contains(.metadata(.caption)), !value.metadataFields.contains(.metadata(.caption)) {
-                revealsCaption = false
-            }
             workspace.preferences.inspectorLayout = value
             workspace.savePreferences()
         })
@@ -655,13 +665,18 @@ struct MetadataInspector: View {
 
     private func moveFields(_ fields: [InspectorField], before target: InspectorField?, in collection: InspectorFieldCollection) {
         guard permitsFieldReordering else { return }
-        layoutBinding.wrappedValue.moveFields(fields, before: target, in: collection)
+        if collection == .photoInfo {
+            layoutBinding.wrappedValue.moveFields(fields, before: target, in: collection)
+        } else {
+            workspace.moveMetadataRows(fields, before: target, section: collection == .metadata ? .assignment : .savedDefaults,
+                                       location: editorLocation)
+        }
     }
 
     private var extendedMetadataExpanded: Binding<Bool> {
         Binding(
-            get: { workspace.extendedMetadataWindows.contains(reviewWindow) },
-            set: { workspace.setExtendedMetadataExpanded($0, in: reviewWindow) }
+            get: { workspace.metadataExpanded(editorLocation, in: reviewWindow) },
+            set: { workspace.expandMetadata($0, at: editorLocation, in: reviewWindow) }
         )
     }
 

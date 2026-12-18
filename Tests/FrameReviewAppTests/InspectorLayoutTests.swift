@@ -276,12 +276,12 @@ struct InspectorLayoutTests {
         #expect(restored.inspectorLayout?.fields(in: section) == layout.fields(in: section))
     }
 
-    @MainActor @Test(arguments: [InspectorSection.photoInfo, .metadata])
-    func fieldChooserRendersNativeReorderableListAtCompactRowDensity(section: InspectorSection) async throws {
+    @MainActor @Test func photoInfoChooserRendersNativeReorderableListAtCompactRowDensity() async throws {
+        let section = InspectorSection.photoInfo
         _ = NSApplication.shared
         var layout = InspectorLayout()
         let binding = Binding(get: { layout }, set: { layout = $0 })
-        let host = NSHostingController(rootView: InspectorFieldChooser(section: section, layout: binding))
+        let host = NSHostingController(rootView: InspectorFieldChooser(layout: binding))
         let window = NSWindow(contentViewController: host)
         window.isReleasedWhenClosed = false
         window.setContentSize(NSSize(width: 720, height: 640))

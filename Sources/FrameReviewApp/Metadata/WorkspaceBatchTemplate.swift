@@ -147,7 +147,7 @@ struct BatchTemplateReviewError: LocalizedError {
     var errorDescription: String? { message }
 }
 
-/// The window follows the visible selection until Apply. A tab or lease change must
+/// The sidebar follows the visible selection until Apply. A tab or lease change must
 /// invalidate the click even when the replacement selection contains as many photos.
 struct BatchTemplateSelection: Equatable {
     let scope: SelectionMetadataScope
@@ -168,16 +168,17 @@ extension Workspace {
         _ template: CaptionTemplate, slug: String = "", sequenceStart: Int = 1,
         matching selection: BatchTemplateSelection? = nil
     ) async throws -> BatchTemplateExecution {
-        func checkWindowSelection() throws {
+        func checkSelection() throws {
             guard let selection else { return }
             guard !hasReviewModal, selection.scope == BatchTemplateSelection(tab: activeTab, mode: selection.mode)?.scope else {
                 throw BatchTemplateReviewError("Check the visible selection and apply the template again.")
             }
+            if let conflict = batchTemplateConflict(for: selection) { throw BatchTemplateReviewError(conflict) }
         }
-        try checkWindowSelection()
+        try checkSelection()
         let review = try await prepareBatchTemplate(template, slug: slug, sequenceStart: sequenceStart, surfaceMode: selection?.mode)
         try Task.checkCancellation()
-        try checkWindowSelection()
+        try checkSelection()
         return try applyBatchTemplate(review)
     }
 

@@ -8,7 +8,7 @@ import UniformTypeIdentifiers
 
 @MainActor
 struct BatchTemplateReviewTests {
-    @Test func batchLayoutIncludesActiveAndDerivedFieldsOmittedByTheSavedLayout() {
+    @Test func batchLayoutStaysFixedAndRequiresReviewOfHiddenOperations() {
         var template = CaptionTemplate(caption: "Assignment", headline: "Dormant", keywordText: "desk")
         template.setApplied(false, for: .common(.headline))
         template.clearIngestField(.iptc(.rightsUsageTerms))
@@ -22,15 +22,14 @@ struct BatchTemplateReviewTests {
         #expect(fields.applied == [.common(.caption), .common(.keywords), .iptc(.rightsUsageTerms), .iptc(.city),
                                    .iptc(.country), .iptc(.countryCode), .iptc(.locationCreated), .iptc(.locationAttribution)])
         #expect(fields.derived == [.iptc(.countryCode), .iptc(.locationCreated), .iptc(.locationAttribution)])
-        #expect(Set(fields.layout.fields(in: .savedDefaults)) == fields.applied.subtracting([.common(.caption)]))
-        #expect(fields.layout.section(for: .common(.headline)) == nil)
-        #expect(layout.fields(in: .savedDefaults).isEmpty)
-
-        let reset = MetadataTemplateLayout.standard.including(fields.required)
-        #expect(fields.applied.allSatisfy { reset.section(for: $0) != nil })
+        #expect(fields.layout == layout)
+        let hidden = HiddenMetadataChanges(layout: layout, patch: fields.preparation.patch, gps: fields.preparation.requestedGPSFields)
+        #expect(Set(hidden.items.map(\.id)) == fields.checked.subtracting([.common(.caption)]))
+        #expect(hidden.requiresReview(nil))
+        #expect(!hidden.requiresReview(hidden))
 
         let lookupOff = BatchTemplateFields(layout: layout, template: template, lookupAllowed: false)
-        #expect(lookupOff.layout.section(for: .iptc(.city)) == .savedDefaults)
+        #expect(lookupOff.layout == layout)
         #expect(!lookupOff.applied.contains(.iptc(.city)) && !lookupOff.applied.contains(.iptc(.locationAttribution)))
         #expect(!lookupOff.checked.contains(.iptc(.city)))
     }
@@ -397,6 +396,11 @@ struct BatchTemplateReviewTests {
             workspace.editSelectionMetadata(field, value: .records(rows), in: session.scope)
             #expect(session.draft.checked == [field])
             workspace.saveSelectionMetadata(in: session.scope)
+            #expect(session.saveTask == nil)
+            let hidden = workspace.hiddenChanges(for: session.draft)
+            #expect(hidden.items.map(\.id) == [.iptc(.locationsShown)])
+            session.draft.acceptedHiddenChanges = hidden
+            workspace.saveSelectionMetadata(in: session.scope)
             try await #require(session.saveTask).value
             for frame in selected {
                 let readback = try await workspace.metadata.read(frame.sidecar)
@@ -491,6 +495,32 @@ struct BatchTemplateReviewTests {
             workspace.discardSelectionMetadataEdits()
             #expect(!session.draft.isPaste && workspace.preferences.metadataPasteFields == checked)
             #expect(try folderBytes(tab) == saved)
+        }
+    }
+
+    @Test func rememberedHiddenPasteRequiresReviewEvenFromTheSaveShortcut() async throws {
+        try await withFrames { workspace, tab, frames in
+            let source = frames[0], target = frames[1]
+            tab.selection = [target.id]
+            tab.focus = target.id
+            workspace.loadFocusedMetadata()
+            await workspace.focusedMetadataTask?.value
+            try await #require(workspace.copyEditorialMetadata(from: source)).value
+            workspace.rememberMetadataPasteFields([.iptc(.altText), .metadata(.caption)])
+            workspace.pasteEditorialMetadata()
+            let paste = try #require(workspace.editorialPastes[target.id]?.draft)
+            let hidden = workspace.hiddenChanges(for: paste)
+            #expect(hidden.items.map(\.id) == [.iptc(.altText)])
+            #expect(!workspace.metadataSaveAction(in: .grid, displayed: target).isEnabled)
+            workspace.saveMetadata(target)
+            #expect(workspace.metadataSaves.writes[target.id] == nil)
+            #expect(try await workspace.metadata.read(target.sidecar).metadata.caption == caption(for: target.primary.url))
+            paste.setChecked(false, for: .iptc(.altText))
+            #expect(!workspace.needsHiddenReview(paste))
+            workspace.saveMetadata(target)
+            try await #require(workspace.metadataSaves.writes[target.id]).value
+            #expect(try await workspace.metadata.read(target.sidecar).metadata.caption == caption(for: source.primary.url))
+            #expect(workspace.preferences.metadataPasteFields == [.metadata(.caption)])
         }
     }
 
@@ -735,6 +765,99 @@ struct BatchTemplateReviewTests {
             await #expect(throws: XMPStoreError.sourceChanged) { try await other.reverseBatch(batch) }
             #expect(try await other.read(sidecar) == external)
             #expect(try await other.pendingBatches(root: workspace.batchUndoRoot, folder: tab.lease.url).count == 1)
+        }
+    }
+
+    @Test func sidebarTemplateSurvivesEmptySelectionAndAppliesOnlyToReviewedFrames() async throws {
+        try await withFrames { workspace, tab, frames in
+            tab.selection = []
+            workspace.showBatchTemplate(in: .contactSheet)
+            let editor = workspace.batchEditor
+            var template = CaptionTemplate()
+            template.editTemplateText("{slug} {seqn}", for: .headline)
+            template.editTemplateIPTC(.text("Accessible description"), for: .altText)
+            editor.load(template, origin: .detached("Race"), details: CaptionTemplate())
+            editor.slug = "Race"
+            editor.sequence = "17"
+            let layout = workspace.metadataLayout(for: .batch)
+            let fields = BatchTemplateFields(layout: layout, template: editor.editing.draft,
+                                             lookupAllowed: workspace.preferences.automaticLocationLookupEnabled)
+            #expect(!editor.canApply(fields, to: BatchTemplateSelection(tab: tab), in: workspace))
+            tab.selection = [frames[0].id]
+            let first = try #require(BatchTemplateSelection(tab: tab))
+            #expect(!editor.canApply(fields, to: first, in: workspace))
+            editor.accepted = editor.hidden(fields, for: first)
+            #expect(editor.canApply(fields, to: first, in: workspace))
+            tab.selection = [frames[1].id]
+            editor.apply(fields, to: first, in: workspace)
+            #expect(editor.preparation == nil)
+            #expect(!editor.canApply(fields, to: BatchTemplateSelection(tab: tab), in: workspace))
+            tab.selection = [frames[0].id]
+            editor.apply(fields, to: first, in: workspace)
+            try await #require(editor.preparation).value
+            #expect(editor.issues == nil && editor.status == nil)
+            #expect(try await workspace.metadata.read(frames[0].sidecar).metadata.headline == "Race 00017")
+            #expect(try await workspace.metadata.read(frames[0].sidecar).metadata.iptc[.altText] == .text("Accessible description"))
+            editor.window = nil
+            tab.selection = []
+            workspace.showBatchTemplate(in: .preview)
+            #expect(editor.editing.draft == template)
+            #expect(editor.slug == "Race" && editor.sequence == "17")
+            tab.selection = [frames[1].id, frames[2].id]
+            let group = try #require(BatchTemplateSelection(tab: tab, mode: .preview))
+            editor.editing.draft.setTemplateFieldChecked(false, for: .iptc(.altText))
+            let omitted = BatchTemplateFields(layout: layout, template: editor.editing.draft, lookupAllowed: fields.lookupAllowed)
+            editor.apply(omitted, to: group, in: workspace)
+            try await #require(editor.preparation).value
+            let second = try await workspace.metadata.read(frames[2].sidecar).metadata
+            #expect(second.headline == "Race 00018")
+            #expect(second.iptc[.altText] == nil)
+            #expect(try await workspace.metadata.read(frames[3].sidecar).metadata.headline == nil)
+            #expect(workspace.metadataLayout(for: .batch) == layout)
+        }
+    }
+
+    @Test func aTemplateCannotOverwriteAnOverlappingCorrectionStartedInAnotherWindow() async throws {
+        try await withFrames { workspace, tab, frames in
+            tab.selection = [frames[0].id, frames[1].id]
+            workspace.showBatchTemplate(in: .preview)
+            let editor = workspace.batchEditor
+            var template = CaptionTemplate()
+            template.editTemplateText("Template value", for: .headline)
+            editor.load(template, origin: .current, details: CaptionTemplate())
+            let fields = BatchTemplateFields(layout: workspace.metadataLayout(for: .batch), template: template,
+                                             lookupAllowed: workspace.preferences.automaticLocationLookupEnabled)
+            let target = try #require(BatchTemplateSelection(tab: tab, mode: .preview))
+            #expect(editor.canApply(fields, to: target, in: workspace))
+            let session = try await readySelection(in: workspace)
+            workspace.editSelectionMetadata(.metadata(.headline), value: .text("Correction"), in: session.scope)
+            #expect(!editor.canApply(fields, to: target, in: workspace))
+            let before = try folderBytes(tab)
+            await #expect(throws: BatchTemplateReviewError.self) {
+                _ = try await workspace.startBatchTemplate(template, matching: target)
+            }
+            #expect(try folderBytes(tab) == before)
+            #expect(session.isDirty)
+            workspace.discardSelectionMetadataEdits(in: session.scope)
+            #expect(editor.canApply(fields, to: target, in: workspace))
+        }
+    }
+
+    @Test func switchingFromDirectEditsToATemplateRequiresResolvingTheOriginalSelection() async throws {
+        try await withFrames { workspace, tab, frames in
+            tab.selection = [frames[0].id, frames[1].id]
+            let session = try await readySelection(in: workspace)
+            workspace.editSelectionMetadata(.metadata(.headline), value: .text("Unfinished"), in: session.scope)
+            workspace.showBatchTemplate(in: .contactSheet)
+            let first = try #require(workspace.selectionMetadataState.departure)
+            workspace.resolveSelectionMetadataDeparture(first, decision: .cancel)
+            #expect(session.isDirty && workspace.batchEditor.window == nil)
+            workspace.showBatchTemplate(in: .contactSheet)
+            let second = try #require(workspace.selectionMetadataState.departure)
+            workspace.resolveSelectionMetadataDeparture(second, decision: .discard)
+            await waitForDeparture(in: workspace)
+            #expect(workspace.batchEditor.window == .contactSheet)
+            #expect(try await workspace.metadata.read(frames[0].sidecar).metadata.headline == nil)
         }
     }
 

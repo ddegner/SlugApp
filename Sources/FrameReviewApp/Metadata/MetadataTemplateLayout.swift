@@ -1,15 +1,10 @@
-import AppKit
-import Darwin
 import Foundation
 import FrameReviewCore
-import Observation
-import OSLog
 
 enum MetadataTemplateSection: String, CaseIterable, Codable, Identifiable {
     case assignment, savedDefaults
 
     var id: Self { self }
-    var title: String { self == .assignment ? "Assignment" : "Additional Fields" }
 }
 
 enum MetadataTemplateField: Hashable, Codable, Identifiable, CaseIterable {
@@ -79,27 +74,10 @@ struct MetadataTemplateLayout: Codable, Equatable {
         MetadataTemplateSection.allCases.first { fields(in: $0).contains(field) }
     }
 
-    func including(_ required: Set<MetadataTemplateField>) -> Self {
-        let additional = MetadataTemplateField.allCases.filter { required.contains($0) && section(for: $0) == nil }
-        return Self(assignment: assignment, savedDefaults: savedDefaults + additional)
-    }
-
-    mutating func setSection(_ section: MetadataTemplateSection?, for field: MetadataTemplateField) {
-        guard self.section(for: field) != section else { return }
-        assignment.removeAll { $0 == field }
-        savedDefaults.removeAll { $0 == field }
-        if let section { self[keyPath: Self.fieldsKeyPath(for: section)].append(field) }
-    }
-
-    mutating func reorder(_ fields: [MetadataTemplateField], in section: MetadataTemplateSection,
-                          derived: Set<MetadataTemplateField> = []) {
-        // Derived fields can appear just for this draft. Don't turn those into permanent rows.
+    mutating func reorder(_ fields: [MetadataTemplateField], in section: MetadataTemplateSection) {
         let key = Self.fieldsKeyPath(for: section)
-        let existing = Set(self[keyPath: key])
-        let ordered = fields.filter { existing.contains($0) || !derived.contains($0) }
-        guard Set(ordered).count == ordered.count, existing.isSubset(of: ordered),
-              ordered.allSatisfy({ self.section(for: $0) == nil || existing.contains($0) }) else { return }
-        self[keyPath: key] = ordered
+        guard fields.count == self[keyPath: key].count, Set(fields) == Set(self[keyPath: key]) else { return }
+        self[keyPath: key] = fields
     }
 
     mutating func move(_ field: MetadataTemplateField, by offset: Int) {
@@ -118,19 +96,15 @@ struct MetadataTemplateLayout: Codable, Equatable {
 struct BatchTemplateFields {
     let templateToApply: CaptionTemplate
     let preparation: MetadataTemplatePreparation
-    let creatorFields: [MetadataTemplateField]
     let layout: MetadataTemplateLayout
-    let required: Set<MetadataTemplateField>
     let checked: Set<MetadataTemplateField>
     let applied: Set<MetadataTemplateField>
     let gps: Set<MetadataTemplateField>
     let derived: Set<MetadataTemplateField>
     let lookupAllowed: Bool
 
-    init(layout: MetadataTemplateLayout, template: CaptionTemplate, creatorOrder: [MetadataTemplateField] = [],
-         lookupAllowed: Bool) {
+    init(layout: MetadataTemplateLayout, template: CaptionTemplate, lookupAllowed: Bool) {
         self.lookupAllowed = lookupAllowed
-        creatorFields = creatorOrder.filter { layout.section(for: $0) == nil }
         templateToApply = template
         preparation = MetadataTemplatePreparation(template)
         let authored = preparation.patch.writtenTemplateFields
@@ -141,8 +115,7 @@ struct BatchTemplateFields {
         checked = authored.union(gps).union(template.checkedPlaceholders)
         derived = Set(location.union(gpsOutput).map(MetadataTemplateField.iptc)).subtracting(checked)
         applied = authored.union(gps).union(derived)
-        required = applied.union(checked).union(template.requestedGPSFields.map(MetadataTemplateField.iptc))
-        self.layout = layout.including(required.subtracting(creatorFields))
+        self.layout = layout
     }
 }
 

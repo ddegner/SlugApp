@@ -319,9 +319,7 @@ struct InspectorLongText: View {
 }
 
 struct InspectorFieldChooser: View {
-    let section: InspectorSection
     @Binding var layout: InspectorLayout
-    var editorialOnly = false
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @State private var availableHeight: CGFloat = 720
@@ -329,14 +327,10 @@ struct InspectorFieldChooser: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text(section == .photoInfo ? "Edit Photo Info" : "Choose Metadata Fields").font(.headline)
+                Text("Edit Photo Info").font(.headline)
                 Spacer()
                 Button("Done") { dismiss() }
                     .keyboardShortcut(.defaultAction)
-            }
-            if section == .metadata {
-                Text("Choose the main fields. Other editable fields are available in Extended Metadata.")
-                    .font(.callout).foregroundStyle(.secondary)
             }
             if !shown.isEmpty {
                 Text("Shown Fields").font(.subheadline.weight(.semibold))
@@ -348,7 +342,7 @@ struct InspectorFieldChooser: View {
                             .listRowBackground(Color.clear)
                     }
                     .onMove { offsets, destination in
-                        layout.moveFields(fromOffsets: offsets, toOffset: destination, in: section, editorialOnly: editorialOnly)
+                        layout.moveFields(fromOffsets: offsets, toOffset: destination, in: .photoInfo)
                     }
                 }
                 .listStyle(.plain)
@@ -362,6 +356,7 @@ struct InspectorFieldChooser: View {
                 .textFieldStyle(.roundedBorder)
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
+                    availableGroup("Camera & File", fields: CaptureInfoField.allCases.map(InspectorField.capture))
                     availableGroup("Caption & Credits", fields: InspectorMetadataField.allCases.map(InspectorField.metadata))
                     ForEach(IPTCFieldGroup.allCases, id: \.self) { group in
                         availableGroup(group.title, fields: IPTCField.fields(in: group).map(InspectorField.iptc))
@@ -377,7 +372,7 @@ struct InspectorFieldChooser: View {
         .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { availableHeight = $0 }
     }
 
-    private var shown: [InspectorField] { layout.fields(in: section, editorialOnly: editorialOnly) }
+    private var shown: [InspectorField] { layout.photoInfoFields }
 
     private var shownHeight: CGFloat {
         let rowHeight: CGFloat = 27
@@ -394,7 +389,7 @@ struct InspectorFieldChooser: View {
                 .accessibilityHidden(true)
             Text(field.title)
             Spacer()
-            if section == .photoInfo {
+            Group {
                 Toggle("Summary", isOn: Binding(
                     get: { layout.summaryFields.contains(field) },
                     set: { layout.setPinned($0, field: field) }
@@ -404,7 +399,7 @@ struct InspectorFieldChooser: View {
                 .accessibilityLabel("Show \(field.title) when collapsed")
             }
             Button("Remove \(field.title)", systemImage: "minus.circle") {
-                layout.setShown(false, field: field, section: section)
+                layout.setShown(false, field: field, section: .photoInfo)
             }
             .labelStyle(.iconOnly)
             .buttonStyle(.borderless)
@@ -420,13 +415,13 @@ struct InspectorFieldChooser: View {
         if let index = order.firstIndex(of: field) {
             if index > 0 {
                 Button("Move Up", systemImage: "chevron.up") {
-                    layout.moveField(field, before: order[index - 1], in: section)
+                    layout.moveField(field, before: order[index - 1], in: .photoInfo)
                 }
             }
             if index + 1 < order.count {
                 Button("Move Down", systemImage: "chevron.down") {
                     let next = index + 2
-                    layout.moveField(field, before: order.indices.contains(next) ? order[next] : nil, in: section)
+                    layout.moveField(field, before: order.indices.contains(next) ? order[next] : nil, in: .photoInfo)
                 }
             }
         }
@@ -435,7 +430,7 @@ struct InspectorFieldChooser: View {
     @ViewBuilder
     private func availableGroup(_ title: String, fields: [InspectorField]) -> some View {
         let matches = fields.filter {
-            (!editorialOnly || $0.isEditorialSnapshotField) && (query.isEmpty || $0.title.localizedStandardContains(query))
+            query.isEmpty || $0.title.localizedStandardContains(query)
         }
         if !matches.isEmpty {
             Text(title)
@@ -445,7 +440,7 @@ struct InspectorFieldChooser: View {
                 ForEach(matches) { field in
                     Toggle(field.title, isOn: Binding(
                         get: { shown.contains(field) },
-                        set: { layout.setShown($0, field: field, section: section) }
+                        set: { layout.setShown($0, field: field, section: .photoInfo) }
                     ))
                     .toggleStyle(.checkbox)
                 }

@@ -437,10 +437,13 @@ private struct PreviewPaneContents: View {
 
     private func previewDetails(_ content: PreviewContent?) -> some View {
         ReviewDetailsPane {
-            if splitPresentation.visible.contains(.details), workspace.windowRouter.isPresented(.preview), let content {
-                MetadataInspector(
-                    workspace: workspace, tab: content.tab, surfaceMode: content.mode
-                ).id(content.tab.id)
+            if splitPresentation.visible.contains(.details), workspace.windowRouter.isPresented(.preview) {
+                if workspace.batchEditor.window == .preview {
+                    TemplateEditor(workspace: workspace, mode: workspace.reviewMode(for: .preview))
+                } else if let content {
+                    MetadataInspector(workspace: workspace, tab: content.tab, surfaceMode: content.mode)
+                        .id(content.tab.id)
+                }
             }
         }
     }

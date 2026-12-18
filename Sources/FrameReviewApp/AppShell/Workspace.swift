@@ -100,6 +100,8 @@ final class Workspace {
     var browseFolderRevision = 0
     let folderObservationBudget = FolderObservationBudget()
     var folderReconnectProblems: [String: String] = [:]
+    let legacyTemplateLayout: MetadataTemplateLayout?
+    let legacyIngestLayout: MetadataTemplateLayout?
     var preferences: ReviewPreferences
     var settingsPane: WorkspaceSettingsPane = .review
     var saved: SavedWorkspace
@@ -186,7 +188,7 @@ final class Workspace {
     @ObservationIgnored var knownLabelIDs: Set<String> = []
     @ObservationIgnored var presentReviewWindow: ((ReviewWindow) -> Void)?
     @ObservationIgnored var presentTransferWindow: ((TransferWindow) -> Void)?
-    @ObservationIgnored var presentBatchTemplateWindow: (() -> Void)?
+    let batchEditor = BatchTemplateSession()
     @ObservationIgnored var presentExportWindow: (() -> Void)?
     @ObservationIgnored var presentPrintLayout: (() -> Void)?
     @ObservationIgnored var presentJobLogWindow: (() -> Void)?
@@ -307,6 +309,10 @@ final class Workspace {
         metadataProgressDelay: Duration = .milliseconds(500)
     ) {
         self.defaults = defaults
+        let legacy = defaults.data(forKey: "metadataTemplateFieldLayout").flatMap {
+            try? JSONDecoder().decode(MetadataTemplateLayout.self, from: $0)
+        }
+        legacyTemplateLayout = legacy == .standard ? nil : legacy
         sidebarRoots = SidebarRootStore(defaults: defaults)
         browser = FolderBrowserState(defaults: defaults)
         self.folderScanner = folderScanner ?? { PhotoLibrary.scan($0, previousCaptures: $1, observe: $2) }
@@ -331,6 +337,7 @@ final class Workspace {
         batchUndoRoot = support.appending(path: "BatchUndo", directoryHint: .isDirectory)
         metadataSaves = MetadataSaveCoordinator(support: support)
         let restoredState = stateFile.load(default: SavedWorkspace())
+        legacyIngestLayout = restoredState.value.ingestOptions?.metadataLayout
         let restoredSessions = sessionsFile.load(default: [SavedReviewSession]())
         templateLibrary = CaptionTemplateLibrary(current: restoredState.value.template, presets: restoredState.value.captionTemplates)
         var configuration = restoredState.value
@@ -490,13 +497,15 @@ final class Workspace {
     func prepareToQuit(
         confirmExport: @escaping @MainActor (_ includesTransfer: Bool) -> Bool = { _ in true },
         confirmCaptureOne: @escaping @MainActor () -> Bool = { true },
+        confirmDiscardTemplate: @escaping @MainActor () -> Bool = { false },
         confirmDiscardEditorialEdits: (@MainActor () -> Bool)? = nil,
         confirmUnsavedReviewState: (@MainActor (String) -> Bool)? = nil,
         confirmStop: @escaping @MainActor () -> Bool
     ) -> Task<Bool, Never> {
         quitPhase = .confirming
         return Task {
-            guard editorialDiscardRequest == nil, !hasUncommittedSelectionMetadata(),
+            guard !batchEditor.busy, (!batchEditor.editing.hasChanges || confirmDiscardTemplate()),
+                  editorialDiscardRequest == nil, !hasUncommittedSelectionMetadata(),
                   !hasPendingEditorialPastes() || confirmDiscardEditorialEdits?() == true else {
                 resumeAfterCancelledQuit()
                 return false
@@ -1525,15 +1534,6 @@ final class Workspace {
         if transferReconnectRequest != nil { transferReconnectKeyRevision += 1 }
         if window === contactSheetWindow { claimPendingNotice(in: .contactSheet) }
         else if window === previewWindow { claimPendingNotice(in: .preview) }
-    }
-
-    func setExtendedMetadataExpanded(_ expanded: Bool, in window: ReviewWindow) {
-        var windows = extendedMetadataWindows
-        guard windows.contains(window) != expanded else { return }
-        if expanded { windows.insert(window) }
-        else { windows.remove(window) }
-        preferences.extendedMetadataWindows = windows
-        savePreferences()
     }
 
     func reviewWindowDidClose(_ role: ReviewWindow) {

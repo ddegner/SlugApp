@@ -31,7 +31,8 @@ struct IngestOptions: Codable, Equatable {
     var incremental = false
     var template: IngestTemplateChoice?
     var metadata = CaptionTemplate()
-    var metadataLayout = MetadataTemplateLayout.standard
+    /// Decoded only to migrate an older installation’s custom layout.
+    var metadataLayout: MetadataTemplateLayout?
 
     /// Destination checks depend on routing and rendered names. A metadata edit must
     /// neither cancel an outstanding capacity check nor discard its result.
@@ -39,7 +40,7 @@ struct IngestOptions: Codable, Equatable {
         var options = self
         options.template = nil
         options.metadata = CaptionTemplate()
-        options.metadataLayout = .standard
+        options.metadataLayout = nil
         return options
     }
 
@@ -49,15 +50,13 @@ struct IngestOptions: Codable, Equatable {
             sequenceDigits: 5, incremental: true
         )
         let freelance = IngestMetadataPresets.freelance
-        options.load(freelance, choice: .named(freelance.id), defaultLayout: .standard)
+        options.load(freelance, choice: .named(freelance.id))
         return options
     }
 
-    /// Show a template's fields and fill them with its values.
-    mutating func load(_ preset: CaptionTemplatePreset, choice: IngestTemplateChoice, defaultLayout: MetadataTemplateLayout) {
+    mutating func load(_ preset: CaptionTemplatePreset, choice: IngestTemplateChoice) {
         template = choice
         metadata = preset.template
-        metadataLayout = preset.ingestLayout ?? defaultLayout
     }
 
     private static let captureDateVariables = ["capturedate", "datesortdash", "dtsd", "datesort", "dats", "year4", "yr4", "month0", "mn0", "day0"]

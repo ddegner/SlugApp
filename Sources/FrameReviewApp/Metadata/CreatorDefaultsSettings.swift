@@ -66,40 +66,6 @@ enum IngestMetadataPresets {
     }
 }
 
-/// This binding belongs to the current operation. Only Settings writes the shared values.
-struct CreatorDetailsSection: View {
-    @Binding var template: CaptionTemplate
-    let fields: [MetadataTemplateField]
-    let tabIndexOffset: Int
-    @Binding var expanded: Bool
-    var sample: IngestSample?
-    var setForAssignment: ((MetadataTemplateField) -> Void)?
-
-    var body: some View {
-        if !fields.isEmpty {
-            DisclosureGroup(isExpanded: $expanded) {
-                MetadataFieldsGrid(fields) { field in
-                    MetadataAssignmentField(field: field, template: template, sample: sample?.value(for: field)) {
-                        MetadataTemplateFieldRow(template: $template, field: field,
-                                                 checkboxTint: .init(nsColor: .systemGray), showsKeywordAppend: false,
-                                                 showsCaptureTimeHelp: false)
-                    }
-                    .environment(\.ingestMetadataTabIndex, fields.firstIndex(of: field).map { $0 + tabIndexOffset })
-                    .contextMenu {
-                        if let setForAssignment {
-                            Button("Set for Assignment") { setForAssignment(field) }
-                        }
-                    }
-                }
-            } label: {
-                ReviewSubsectionHeading("Creator Details")
-            }
-            .disclosureGroupStyle(InspectorDisclosureStyle(labelInset: 8))
-            .help("Checked fields apply to this job and are included when you save the template. Change shared values in Settings → Creator Details.")
-        }
-    }
-}
-
 /// A suggestion is never part of the draft until the photographer accepts it.
 struct CreatorSuggestion: Equatable {
     let field: InspectorField
@@ -149,7 +115,6 @@ struct CreatorSuggestion: Equatable {
 struct CreatorDefaultsSettings: View {
     @Bindable var workspace: Workspace
     @State private var template = CaptionTemplate()
-    @State private var fields: [MetadataTemplateField] = []
     @State private var editingFields = false
 
     var body: some View {
@@ -157,21 +122,12 @@ struct CreatorDefaultsSettings: View {
             HStack {
                 Text("Creator Details").font(.headline)
                 Spacer()
-                MetadataFieldEditButton(isEditing: $editingFields, title: "Edit Fields")
+                InspectorEditButton(title: "Edit Fields") { editingFields = true }
             }
             .padding([.horizontal, .top], 16)
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
-                    MetadataEditableFieldsGrid(
-                        fields: fields,
-                        isEditing: editingFields,
-                        remove: { field in
-                            template.removeIngestField(field)
-                            fields.removeAll { $0 == field }
-                        },
-                        reorder: { fields = $0 },
-                        add: { fields.append($0) }
-                    ) { field in
+                    MetadataFieldsGrid(workspace.metadataLayout(for: .creator).assignment) { field in
                         MetadataTemplateFieldRow(template: $template, field: field)
                     }
                 }
@@ -187,29 +143,22 @@ struct CreatorDefaultsSettings: View {
                 Spacer()
                 Button("Save Details", action: save)
                     .buttonStyle(.borderedProminent)
-                    .disabled(template.validationError != nil || (template == workspace.ingestCreatorDefaults
-                        && fields == workspace.ingestCreatorDefaultsOrder))
+                    .disabled(template.validationError != nil || template == workspace.ingestCreatorDefaults)
             }
             .padding(12)
         }
-        .onAppear {
-            template = workspace.ingestCreatorDefaults
-            fields = workspace.ingestCreatorDefaultsOrder
+        .sheet(isPresented: $editingFields) {
+            MetadataFieldsLayoutSheet(workspace: workspace, location: .creator)
         }
+        .onAppear { template = workspace.ingestCreatorDefaults }
     }
 
     private func save() {
-        workspace.saveIngestCreatorDefaults(template, fields: fields)
+        workspace.saveIngestCreatorDefaults(template, fields: workspace.metadataLayout(for: .creator).assignment)
     }
 }
 
 extension Workspace {
-    var ingestCreatorDefaultsOrder: [MetadataTemplateField] {
-        var seen = Set<MetadataTemplateField>()
-        return ((saved.creatorDefaultsOrder ?? IngestMetadataPresets.defaultsFields) + ingestCreatorDefaults.appliedFields)
-            .filter { seen.insert($0).inserted }
-    }
-
     func saveIngestCreatorDefaults(_ template: CaptionTemplate, fields: [MetadataTemplateField]) {
         if let draft = ingestDraft, canEditTransferDraft(draft) {
             editIngestDraft(draft) { saved.creatorDefaults = template }

@@ -4,12 +4,6 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct TemplateEditor: View {
-    static let windowID = "batch-template"
-
-    private enum DraftOrigin {
-        case current, named(UUID), detached(String)
-    }
-
     private enum TemplateToLoad {
         case blank
         case current(CaptionTemplate)
@@ -53,105 +47,52 @@ struct TemplateEditor: View {
     }
 
     let workspace: Workspace
-    @Environment(\.dismiss) private var dismiss
+    let mode: ReviewMode
+    let direct: EditorialMetadataDraft?
+    @Bindable private var session: BatchTemplateSession
     @State private var editingFields = false
-    @State private var showsCreatorDetails = false
-    @State private var tabNavigation = IngestTabNavigation()
-    @State private var applyingTo: BatchTemplateSelection?
-    @State private var locationWarning: String?
-    @State private var editing: CaptionTemplateEditSession
-    @State private var draftOrigin = DraftOrigin.current
     @State private var templateName = ""
-    @State private var slug = ""
-    @State private var sequence = "00001"
-    @State private var preparation: Task<Void, Never>?
-    @State private var execution: BatchTemplateExecution?
     @State private var prompt: Prompt?
     @State private var fileDialogs = TemplateEditorFileDialogs()
     @State private var fileReadTask: Task<Void, Never>?
-    @State private var fileStatus: String?
-    @State private var templateFieldsID = UUID()
-    @MetadataTemplateLayoutPreference private var defaultLayout
 
-    private var fieldLayout: Binding<MetadataTemplateLayout> {
-        Binding(get: { editing.layout ?? defaultLayout }, set: { layout in
-            if editing.layout == nil { defaultLayout = layout }
-            else { editing.layout = layout }
-        })
-    }
+    private var window: ReviewWindow { mode == .grid ? .contactSheet : .preview }
+    private var isFileOperationActive: Bool { fileDialogs.isActive || fileReadTask != nil }
 
-    private var isFileOperationActive: Bool {
-        fileDialogs.isActive || fileReadTask != nil
-    }
-
-    init(workspace: Workspace) {
+    init(workspace: Workspace, mode: ReviewMode = .grid, direct: EditorialMetadataDraft? = nil) {
         self.workspace = workspace
-        let current = workspace.templateLibrary.current
-        if current == IngestMetadataPresets.freelance.template {
-            let preset = IngestMetadataPresets.freelance
-            _editing = State(initialValue: CaptionTemplateEditSession(saved: preset.template, layout: preset.ingestLayout, details: workspace.ingestCreatorDefaults))
-            _draftOrigin = State(initialValue: .detached(preset.name))
-        } else {
-            _editing = State(initialValue: CaptionTemplateEditSession(saved: current, details: workspace.ingestCreatorDefaults))
-        }
+        self.mode = mode
+        self.direct = direct
+        self.session = workspace.batchEditor
     }
 
     var body: some View {
-        attachFileDialogs(editorSurface)
-            .windowDismissBehavior(isApplying || isFileOperationActive ? .disabled : .automatic)
-            .dismissalConfirmationDialog("Discard Template Changes?", shouldPresent: editing.hasChanges) {
-                Button("Keep Editing", role: .cancel) {}
-                Button("Discard Changes", role: .destructive) {
-                    editing.restoreSaved()
-                    // A closed Window can retain its field editors, including uncommitted text.
-                    templateFieldsID = UUID()
-                    resetFeedback()
-                }
+        attachFileDialogs(content)
+            .sheet(isPresented: $editingFields) {
+                MetadataFieldsLayoutSheet(workspace: workspace, location: .batch)
             }
-            .onDisappear {
-                editingFields = false
-                resetCreatorDetails()
-                templateFieldsID = UUID()
-            }
-    }
-
-    private var editorSurface: some View {
-        editor
-            .environment(\.ingestTabNavigation, tabNavigation)
-            .background {
-                IngestTabKeyMonitor(navigation: tabNavigation)
-                    .disabled(!canEdit || isFileOperationActive || prompt != nil)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
-            .padding(16)
-            .frame(minWidth: 470, minHeight: 440)
-            .disabled(isFileOperationActive)
-            .onDisappear {
-                preparation?.cancel()
-                fileReadTask?.cancel()
-                fileReadTask = nil
-            }
-            .onChange(of: result?.isSuccessful) { _, successful in
-                guard let successful, let result else { return }
-                if successful {
-                    resetCreatorDetails()
-                    templateFieldsID = UUID()
-                }
-                if successful, applyingTo?.scope == BatchTemplateSelection(tab: workspace.activeTab, mode: workspace.activeReviewMode)?.scope {
-                    locationWarning = result.review.locationWarning
-                }
-                applyingTo = nil
-                execution = nil
-            }
-            .onChange(of: editing.draft) { resetFeedback() }
-            .onChange(of: slug) { resetFeedback() }
-            .onChange(of: sequence) { resetFeedback() }
             .alert(prompt?.title ?? "", item: $prompt) { prompt in
                 promptActions(prompt)
             } message: { prompt in
                 promptMessage(prompt)
             }
+            .onDisappear { fileReadTask?.cancel() }
+    }
+
+    @ViewBuilder private var content: some View {
+        if direct == nil {
+            editor.environment(\.ingestTabNavigation, session.tabNavigation)
+        } else {
+            selector
+        }
+    }
+
+    private var selector: some View {
+        HStack(spacing: 8) {
+            Text("Template").font(.callout).foregroundStyle(.secondary)
+            savedTemplatesMenu
+        }
+        .disabled(session.busy || isFileOperationActive)
     }
 
     private func attachFileDialogs<Content: View>(_ view: Content) -> some View {
@@ -175,125 +116,111 @@ struct TemplateEditor: View {
             .fileDialogMessage("Export XMP Metadata Template")
     }
 
-    private var result: BatchTemplateResult? { execution?.result }
-    private var isApplying: Bool { preparation != nil || (execution != nil && result == nil) }
-    private var canEdit: Bool { !isApplying && result == nil }
-
     private var editor: some View {
-        let selection = BatchTemplateSelection(tab: workspace.activeTab, mode: workspace.activeReviewMode)
-        let selected = selection?.scope.count ?? 0
-        let tab = workspace.activeTab
-        let ready = tab?.canWrite == true && tab?.isLoading == false && !workspace.hasReviewModal && !workspace.isQuitting
-        let fields = BatchTemplateFields(layout: fieldLayout.wrappedValue, template: editing.draft,
-                                         creatorOrder: workspace.ingestCreatorDefaultsOrder,
+        let selection = BatchTemplateSelection(tab: workspace.activeTab, mode: mode)
+        let fields = BatchTemplateFields(layout: workspace.metadataLayout(for: .batch), template: session.editing.draft,
                                          lookupAllowed: workspace.preferences.automaticLocationLookupEnabled)
-        let preparation = fields.preparation
-        let usesSlug = preparation.requiredVariables.contains("slug")
-        let usesSequence = preparation.requiredVariables.contains("sequence")
-        let validationError = fields.templateToApply.validationError
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 12) {
-                savedTemplatesMenu
-                    .frame(maxWidth: 285, alignment: .leading)
-                    .disabled(!canEdit)
-                Spacer(minLength: 0)
-                MetadataFieldEditButton(isEditing: $editingFields, title: "Edit Metadata Fields",
-                                        showsEditingTint: true, reportsEditingStatus: true)
-                    .disabled(!canEdit)
-                    .contextMenu {
-                        Button("Restore Default Fields") { fieldLayout.wrappedValue = .standard }
+        let hidden = session.hidden(fields, for: selection)
+        let count = (session.applyingTo ?? selection)?.scope.count ?? 0
+        let enabled = session.canApply(fields, to: selection, in: workspace) && !isFileOperationActive && !editingFields && prompt == nil
+        let apply = ReviewCommandAction(isEnabled: enabled) {
+            session.apply(fields, to: selection, in: workspace)
+        }
+        return VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("Metadata").font(SidebarTypography.sectionHeading)
+                    Spacer()
+                    MetadataTemplateApplySummary(template: session.editing.draft, fields: fields)
+                    InspectorEditButton(title: "Choose fields for Metadata") { editingFields = true }
+                        .disabled(session.busy || isFileOperationActive)
+                }
+                selector
+            }
+            .padding(8)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    HiddenMetadataReview(changes: hidden, accepted: session.accepted) {
+                        session.accepted = hidden
+                    } omit: { field in
+                        session.editing.draft.setTemplateFieldChecked(false, for: field)
                     }
-            }
-            if usesSlug {
-                LabeledContent("Slug") {
-                    TextField("Slug", text: $slug)
-                        .labelsHidden()
-                        .textFieldStyle(.roundedBorder)
-                        .ingestMetadataTabStop()
-                        .environment(\.ingestMetadataTabIndex, -2)
-                        .help("Fills {slug} in the template fields.")
+                    if fields.preparation.requiredVariables.contains("slug") {
+                        LabeledContent("Slug") {
+                            TextField("Slug", text: $session.slug)
+                                .labelsHidden().textFieldStyle(.roundedBorder)
+                                .ingestMetadataTabStop().environment(\.ingestMetadataTabIndex, -2)
+                                .help("Fills {slug} in the template fields.")
+                        }
+                    }
+                    if fields.preparation.requiredVariables.contains("sequence") {
+                        LabeledContent("Starting Sequence") {
+                            TextField("Starting Sequence", text: $session.sequence)
+                                .labelsHidden().monospacedDigit().textFieldStyle(.roundedBorder)
+                                .ingestMetadataTabStop().environment(\.ingestMetadataTabIndex, -1)
+                                .help("Numbers the selected frames in Contact Sheet order for {sequence}.")
+                        }
+                    }
+                    MetadataTemplateForm(workspace: workspace, window: window, template: $session.editing.draft,
+                                         fields: fields, inherited: session.inherited(from: workspace.ingestCreatorDefaults))
+                        .id(session.revision)
+                    if let issues = session.issues { BatchTemplateIssuesView(result: issues) }
                 }
-                .disabled(!canEdit)
-            }
-            if usesSequence {
-                LabeledContent("Starting Sequence") {
-                    TextField("Starting Sequence", text: $sequence)
-                        .labelsHidden()
-                        .monospacedDigit()
-                        .textFieldStyle(.roundedBorder)
-                        .ingestMetadataTabStop()
-                        .environment(\.ingestMetadataTabIndex, -1)
-                        .help("Numbers the selected frames in Contact Sheet order for {sequence}.")
-                }
-                .disabled(!canEdit)
-            }
-            MetadataTemplateForm(template: $editing.draft, layout: fieldLayout, fields: fields, isEditing: editingFields,
-                                 showsCreatorDetails: $showsCreatorDetails)
-                .id(templateFieldsID)
-                .onChange(of: templateFieldsID) { showsCreatorDetails = false }
-                .disabled(!canEdit)
-            if let message = validationError?.localizedDescription ?? preparation.compatibilityIssue {
-                Text(message)
-                    .font(.caption)
-                    .foregroundStyle(.red)
-            }
-            if let warning = result?.review.locationWarning ?? locationWarning {
-                Text(warning).font(.caption).foregroundStyle(.orange)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 8).padding(.vertical, 4)
+                .disabled(session.busy || isFileOperationActive)
             }
             Divider()
-            HStack(spacing: 8) {
-                targetLabel(applyingTo ?? selection)
-                Spacer(minLength: 0)
-                if isFileOperationActive || isApplying {
-                    ProgressView().controlSize(.small)
-                        .accessibilityLabel(isApplying ? "Applying template" : "Template file operation")
+            VStack(alignment: .leading, spacing: 5) {
+                if let message = fields.templateToApply.validationError?.localizedDescription
+                    ?? fields.preparation.inputIssue(slug: session.slug)
+                    ?? workspace.batchTemplateConflict(for: selection) {
+                    Text(message).font(.caption).foregroundStyle(.red)
+                } else if fields.preparation.requiredVariables.contains("sequence"), session.sequenceStart == nil {
+                    Text("Enter a valid starting sequence.").font(.caption).foregroundStyle(.red)
+                } else if let warning = session.locationWarning {
+                    Text(warning).font(.caption).foregroundStyle(.orange)
+                } else if let status = session.status {
+                    Text(verbatim: status).font(.caption).foregroundStyle(.secondary)
                 }
-                Button("Close") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                    .disabled(isApplying)
-                let count = applyingTo?.scope.count ?? selected
-                Button(count == 0 ? "Apply" : frameAction("Apply to", count: count)) {
-                    startApply(fields.templateToApply, to: selection)
-                }
-                .keyboardShortcut(.defaultAction)
-                .buttonStyle(.borderedProminent)
-                .disabled(!ready || isApplying || validationError != nil || fields.checked.isEmpty || selected == 0
-                          || preparation.inputIssue(slug: slug) != nil || (usesSequence && sequenceStart == nil))
-            }
-            .onChange(of: selection?.scope) { resetFeedback() }
+                HStack {
+                    Button("Revert") {
+                        session.editing.restoreSaved()
+                        session.reset()
+                    }.disabled(!session.editing.hasChanges || session.busy || isFileOperationActive)
+                    Spacer(minLength: 0)
+                    if session.busy || isFileOperationActive {
+                        ProgressView().accessibilityLabel(session.busy ? "Applying template" : "Template file operation")
+                    }
+                    Button(count == 0 ? "Apply" : "Apply to \(count.formatted()) \(count == 1 ? "Frame" : "Frames")",
+                           action: apply.perform)
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!enabled)
+                        .help(selection?.folder.path ?? "Select photos to apply this template")
+                }.controlSize(.small)
+            }.padding(8)
         }
-    }
-
-    @ViewBuilder private func targetLabel(_ selection: BatchTemplateSelection?) -> some View {
-        HStack(spacing: 5) {
-            if let selection {
-                if let fileStatus {
-                    Text(verbatim: fileStatus).help(fileStatus)
-                }
-                Image(systemName: "folder").accessibilityHidden(true)
-                Text(verbatim: selection.folder.lastPathComponent).help(selection.folder.path)
-                if applyingTo == nil && workspace.activeTab?.canWrite == false { Text("· Read-only") }
-            } else {
-                Text("No selection")
-            }
+        .font(SidebarTypography.item)
+        .background {
+            ReviewShortcutRegistration(workspace: workspace, window: window,
+                actions: [.saveMetadata: apply, .saveAndNext: .unavailable, .saveAndPrevious: .unavailable],
+                acceptsTextEditingShortcuts: true)
+                .allowsHitTesting(false).accessibilityHidden(true)
         }
-        .font(.callout).foregroundStyle(.secondary)
-        .lineLimit(1).truncationMode(.middle)
-    }
-
-    private func resetCreatorDetails() {
-        let layout = fieldLayout.wrappedValue
-        let rows = workspace.ingestCreatorDefaultsOrder.filter { layout.section(for: $0) == nil }
-        editing.resetCreatorDetails(rows, defaults: workspace.ingestCreatorDefaults)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("batch-template-editor")
+        .onSubmit { apply.perform() }
+        .onExitCommand { workspace.focusPhoto(in: window) }
+        .onChange(of: selection?.scope) { resetFeedback(); session.accepted = nil }
+        .onChange(of: session.editing.draft) { resetFeedback() }
+        .onChange(of: session.slug) { resetFeedback() }
+        .onChange(of: session.sequence) { resetFeedback() }
     }
 
     private func resetFeedback() {
-        locationWarning = nil
-        fileStatus = nil
-    }
-
-    private func frameAction(_ action: String, count: Int) -> String {
-        "\(action) \(count.formatted()) \(count == 1 ? "Frame" : "Frames")"
+        session.locationWarning = nil
+        session.status = nil
+        session.issues = nil
     }
 
     @ViewBuilder
@@ -336,8 +263,15 @@ struct TemplateEditor: View {
 
     private var savedTemplatesMenu: some View {
         let presets = workspace.templateLibrary.namedPresets
-        let valid = editing.draft.validationError == nil
-        return MetadataTemplateSelector(name: draftName, edited: editing.hasChanges) {
+        let valid = session.editing.draft.validationError == nil
+        return MetadataTemplateSelector(name: direct == nil ? draftName : "None",
+                                        edited: direct == nil && session.editing.hasChanges) {
+            Button("None (Selected Photos)") { session.window = nil }
+                .disabled(direct != nil)
+            if direct != nil && session.initialized {
+                Button("Resume \(draftName)") { workspace.showBatchTemplate(in: window) }
+            }
+            Divider()
             Button("Blank Template") { requestLoad(.blank) }
             Button(IngestMetadataPresets.freelance.name) {
                 requestLoad(.named(IngestMetadataPresets.freelance))
@@ -352,18 +286,20 @@ struct TemplateEditor: View {
                 Button(preset.name) { requestLoad(.named(preset)) }
             }
             Divider()
-            Button("Save as Current", action: saveCurrentTemplate)
-                .help("Save the default used by Batch Template and Ingest")
-                .disabled(!differsFromCurrent || !valid)
+            if direct == nil {
+                Button("Save as Current", action: saveCurrentTemplate)
+                    .help("Save the default used by Batch Edit and Ingest")
+                    .disabled(!differsFromCurrent || !valid)
+            }
             Button("Save As…") {
-                if case .named(let id) = draftOrigin {
+                if direct == nil, case .named(let id) = session.origin {
                     templateName = presets.first { $0.id == id }?.name ?? ""
                 } else {
                     templateName = ""
                 }
                 prompt = .saveNamed
             }
-            .disabled(!valid)
+            .disabled(direct.map { !$0.canApply || workspace.needsHiddenReview($0) } ?? !valid)
             if !presets.isEmpty {
                 Menu("Rename Template") {
                     ForEach(presets, id: \.id) { preset in
@@ -382,14 +318,16 @@ struct TemplateEditor: View {
             Divider()
             Button("Open XMP…", systemImage: "folder", action: openTemplateFile)
                 .help("Load a batch metadata template from an XMP file")
-            Button("Export XMP…", systemImage: "square.and.arrow.up", action: exportTemplateFile)
-                .help("Export the active template fields to an XMP file")
-                .disabled(!editing.draft.hasContent)
+            if direct == nil {
+                Button("Export XMP…", systemImage: "square.and.arrow.up", action: exportTemplateFile)
+                    .help("Export the active template fields to an XMP file")
+                    .disabled(!session.editing.draft.hasContent)
+            }
         }
     }
 
     private var draftName: String {
-        switch draftOrigin {
+        switch session.origin {
         case .current: "Current Template"
         case .named(let id): workspace.templateLibrary.captionTemplateName(id: id)
         case .detached(let name): name
@@ -403,24 +341,30 @@ struct TemplateEditor: View {
     }
 
     private var differsFromCurrent: Bool {
-        editing.differs(from: workspace.templateLibrary.current) || fieldLayout.wrappedValue != defaultLayout
+        session.editing.differs(from: workspace.templateLibrary.current)
     }
 
     private func saveCurrentTemplate() {
-        guard differsFromCurrent, workspace.saveCurrentCaptionTemplate(editing.draft) else { return }
-        defaultLayout = fieldLayout.wrappedValue
-        editing = CaptionTemplateEditSession(saved: editing.draft)
-        draftOrigin = .current
-        fileStatus = "Saved as Current Template"
+        guard differsFromCurrent, workspace.saveCurrentCaptionTemplate(session.editing.draft) else { return }
+        session.editing.didSave()
+        session.origin = .current
+        session.status = "Saved as Current Template"
     }
 
     private func saveNamedTemplate() {
         do {
-            let preset = try workspace.saveNamedCaptionTemplate(editing.draft, named: trimmedTemplateName,
-                                                               ingestLayout: fieldLayout.wrappedValue)
-            editing = CaptionTemplateEditSession(saved: preset.template, layout: preset.ingestLayout)
-            draftOrigin = .named(preset.id)
-            fileStatus = "Saved \(preset.name)"
+            let value: CaptionTemplate
+            if let direct {
+                guard direct.canApply, !workspace.needsHiddenReview(direct) else { return }
+                value = try CaptionTemplate(importing: direct.patch)
+            } else { value = session.editing.draft }
+            let preset = try workspace.saveNamedCaptionTemplate(value, named: trimmedTemplateName,
+                                                               ingestLayout: workspace.metadataLayout(for: .batch))
+            if direct == nil {
+                session.editing.didSave()
+                session.origin = .named(preset.id)
+                session.status = "Saved \(preset.name)"
+            }
         } catch {
             reportNamedTemplateError("Could Not Save Template", error)
         }
@@ -429,7 +373,7 @@ struct TemplateEditor: View {
     private func renameTemplate(_ preset: CaptionTemplatePreset) {
         do {
             let renamed = try workspace.renameNamedCaptionTemplate(preset.id, to: trimmedTemplateName)
-            fileStatus = "Renamed to \(renamed.name)"
+            session.status = "Renamed to \(renamed.name)"
         } catch {
             reportNamedTemplateError("Could Not Rename Template", error)
         }
@@ -438,8 +382,8 @@ struct TemplateEditor: View {
     private func deleteTemplate(_ preset: CaptionTemplatePreset) {
         do {
             try workspace.deleteNamedCaptionTemplate(preset.id)
-            if case .named(let id) = draftOrigin, id == preset.id { draftOrigin = .detached(preset.name) }
-            fileStatus = "Deleted \(preset.name)"
+            if case .named(let id) = session.origin, id == preset.id { session.origin = .detached(preset.name) }
+            session.status = "Deleted \(preset.name)"
         } catch {
             reportNamedTemplateError("Could Not Delete Template", error)
         }
@@ -450,40 +394,15 @@ struct TemplateEditor: View {
         Task { @MainActor in prompt = .error(title: title, message: message) }
     }
 
-    private func startApply(_ template: CaptionTemplate, to selection: BatchTemplateSelection?) {
-        guard !isApplying, let selection else { return }
-        resetFeedback()
-        applyingTo = selection
-        let start = sequenceStart ?? 1
-        preparation = Task {
-            defer { preparation = nil }
-            do {
-                execution = try await workspace.startBatchTemplate(template, slug: slug, sequenceStart: start,
-                                                                   matching: selection)
-            } catch is CancellationError {
-                // Dismissing the editor cancels checks before any write is accepted.
-            } catch {
-                applyingTo = nil
-                workspace.showJobOutcome(JobStatus(id: UUID(), workflow: .batchMetadata, phase: .failed,
-                                                   destination: selection.folder.path, message: error.localizedDescription))
-            }
-        }
-    }
-
-    private var sequenceStart: Int? {
-        guard !sequence.isEmpty, sequence.utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
-        return Int(sequence)
-    }
-
     private func openTemplateFile() {
         guard !isFileOperationActive else { return }
         fileDialogs.beginOpen()
     }
 
     private func exportTemplateFile() {
-        guard !isFileOperationActive, editing.draft.hasContent else { return }
+        guard !isFileOperationActive, session.editing.draft.hasContent else { return }
         do {
-            try fileDialogs.beginExport(for: editing.draft)
+            try fileDialogs.beginExport(for: session.editing.draft)
         } catch {
             prompt = .error(title: "Could Not Export Template", message: error.localizedDescription)
         }
@@ -517,7 +436,7 @@ struct TemplateEditor: View {
     private func handleExportTemplate(_ result: Result<URL, any Error>) {
         switch fileDialogs.finishExport(result) {
         case .exported(let status):
-            fileStatus = status
+            session.status = status
         case .failed(let message):
             prompt = .error(title: "Could Not Export Template", message: message)
         case nil:
@@ -526,7 +445,7 @@ struct TemplateEditor: View {
     }
 
     private func requestLoad(_ target: TemplateToLoad) {
-        if editing.hasChanges, editing.differs(from: target.template) || editing.layout != editing.savedLayout {
+        if session.editing.hasChanges && (direct != nil || session.editing.differs(from: target.template)) {
             prompt = .replaceDraft(target)
         } else {
             stage(target)
@@ -534,23 +453,18 @@ struct TemplateEditor: View {
     }
 
     private func stage(_ target: TemplateToLoad) {
+        let origin: BatchTemplateSession.Origin
         switch target {
-        case .blank:
-            editing = CaptionTemplateEditSession(saved: CaptionTemplate())
-            draftOrigin = .detached(target.name)
-        case .current(let template):
-            editing = CaptionTemplateEditSession(saved: template, details: workspace.ingestCreatorDefaults)
-            draftOrigin = .current
+        case .blank, .file: origin = .detached(target.name)
+        case .current: origin = .current
         case .named(let preset):
-            editing = CaptionTemplateEditSession(saved: preset.template, layout: preset.ingestLayout ?? defaultLayout, details: workspace.ingestCreatorDefaults)
-            draftOrigin = preset.id == IngestMetadataPresets.freelance.id ? .detached(preset.name) : .named(preset.id)
-        case .file(let template, _):
-            editing = CaptionTemplateEditSession(saved: template, details: workspace.ingestCreatorDefaults)
-            draftOrigin = .detached(target.name)
+            origin = preset.id == IngestMetadataPresets.freelance.id ? .detached(preset.name) : .named(preset.id)
         }
-        editingFields = false
-        templateFieldsID = UUID()
-        resetFeedback()
+        let load: @MainActor @Sendable () -> Void = { [workspace] in
+            workspace.batchEditor.load(target.template, origin: origin, details: workspace.ingestCreatorDefaults)
+        }
+        if direct == nil { load() }
+        else { workspace.showBatchTemplate(in: window, loading: load) }
     }
 }
 

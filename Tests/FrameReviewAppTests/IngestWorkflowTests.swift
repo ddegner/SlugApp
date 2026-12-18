@@ -216,7 +216,7 @@ struct IngestWorkflowTests {
         workspace.beginIngest()
         let ingest = try #require(workspace.ingestDraft)
         ingest.primary = FolderLease(fixture.destination)
-        #expect(workspace.loadIngestTemplate(.named(preset.id), defaultLayout: .standard, in: ingest))
+        #expect(workspace.loadIngestTemplate(.named(preset.id), in: ingest))
         workspace.addIngestFolders([FolderLease(fixture.review)], to: ingest)
         for scan in ingest.ingestScans.values { await scan.value }
         await (try #require(workspace.startIngest(ingest))).value
@@ -309,9 +309,8 @@ struct IngestWorkflowTests {
             ingestNumber: 12, filenamePattern: usesSlugInNames ? "{slug}_{sequence}" : "",
             sequenceStart: 42
         )
-        #expect(workspace.loadIngestTemplate(.named(preset.id), defaultLayout: .standard, in: draft))
-        #expect(workspace.ingestMetadataRules(for: draft).assignmentRows(in: draft.ingestOptions.metadataLayout)
-            .contains(.iptc(.instructions)))
+        #expect(workspace.loadIngestTemplate(.named(preset.id), in: draft))
+        #expect(workspace.metadataLayout(for: .ingest).shown.contains(.iptc(.instructions)))
         workspace.addIngestFolders([FolderLease(card)], to: draft)
         for scan in draft.ingestScans.values { await scan.value }
 
@@ -534,7 +533,7 @@ struct IngestWorkflowTests {
         let freelance = IngestMetadataPresets.freelance
         #expect(options.template == .named(freelance.id))
         #expect(options.metadata == freelance.template)
-        #expect(options.metadataLayout == freelance.ingestLayout)
+        #expect(options.metadataLayout == nil)
         #expect(options.usesSlug)
         options.slug = "Desk"
         let day = try Date.ISO8601FormatStyle().parse("2026-11-29T12:00:00Z")
@@ -561,7 +560,6 @@ struct IngestWorkflowTests {
         #expect(fields.layout.assignment == expected)
         #expect(workspace.ingestTemplate(.current)?.ingestLayout?.assignment == expected)
         #expect(!template.isTemplateFieldChecked(.iptc(.sublocation)))
-        #expect(fields.creatorFields.isEmpty)
         #expect(template.requestedGPSFields == [.city, .stateOrProvince, .country])
         #expect(template.xmpPatch.dateCreatedSource == .captureTime)
         #expect(template.xmpPatch.headline == .unchanged)
@@ -573,16 +571,16 @@ struct IngestWorkflowTests {
 
         let defaults = CaptionTemplate(credit: "J. Smith", iptc: [.captionWriter: .set(.text("JS"))])
         let attribution: [MetadataTemplateField] = [.common(.credit), .iptc(.captionWriter)]
-        let resolved = BatchTemplateFields(layout: layout, template: template.populated(with: defaults), creatorOrder: attribution, lookupAllowed: true)
-        #expect(resolved.creatorFields == attribution)
+        let resolved = BatchTemplateFields(layout: layout, template: template.populated(with: defaults), lookupAllowed: true)
+        #expect(Set(attribution).isSubset(of: resolved.applied))
         #expect(resolved.layout.assignment == expected)
         #expect(attribution.allSatisfy { resolved.layout.section(for: $0) == nil })
         var batch = resolved.templateToApply
         var assignment = template
         let locations = TemplateLocations.extract(from: &assignment)
         let rules = IngestMetadataRules(assignment: assignment, defaults: defaults, locations: locations)
-        #expect(rules.assignmentRows(in: layout) == expected)
-        #expect(rules.creatorRows(in: workspace.ingestCreatorDefaultsOrder) == attribution)
+        #expect(workspace.metadataLayout(for: .ingest).assignment == MetadataLocation.ingest.initial.assignment)
+        #expect(Set(attribution).isSubset(of: rules.creatorFields))
         #expect(rules.patch == batch.xmpPatch)
         #expect(resolved.preparation.patch == rules.preparation.patch)
         batch.editTemplateKeywords(["First"])
@@ -623,7 +621,6 @@ struct IngestWorkflowTests {
         draft.editTemplateText("Assignment", for: .credit)
         draft.setBatchRule(.keepIncoming, for: .iptc(.captionWriter))
         let custom = BatchTemplateFields(layout: layout, template: draft.populated(with: defaults), lookupAllowed: true)
-        #expect(custom.creatorFields.isEmpty)
         #expect(custom.templateToApply.credit == "Assignment")
         #expect(custom.templateToApply.iptc[.captionWriter] == nil)
         let empty = CaptionTemplateEditSession(saved: CaptionTemplate(), details: defaults)
@@ -643,7 +640,7 @@ struct IngestWorkflowTests {
 
         let starter = IngestMetadataPresets.freelance
         let layout = try #require(starter.ingestLayout)
-        var batch = CaptionTemplateEditSession(saved: starter.template, layout: layout, details: saved)
+        var batch = CaptionTemplateEditSession(saved: starter.template, details: saved)
         #expect(!batch.hasChanges)
         batch.draft.editTemplateText("One job", for: .credit)
         batch.draft.setApplied(false, for: .iptc(.captionWriter))
@@ -658,7 +655,7 @@ struct IngestWorkflowTests {
         #expect(batch.saved.credit == "One job")
         #expect(!batch.hasChanges)
         let updated = CaptionTemplate(credit: "New studio", iptc: [.captionWriter: .set(.text("Writer"))])
-        var reloaded = CaptionTemplateEditSession(saved: batch.saved, layout: layout, details: updated)
+        var reloaded = CaptionTemplateEditSession(saved: batch.saved, details: updated)
         #expect(reloaded.draft.credit == "One job")
         #expect(reloaded.draft.xmpPatch.iptc[.captionWriter] == nil)
         reloaded.draft.editTemplateText("Staff", for: .credit)
@@ -704,8 +701,8 @@ struct IngestWorkflowTests {
         draft.ingestOptions = IngestOptions()
         let credit = MetadataTemplateField.common(.credit)
         let initial = workspace.ingestMetadataRules(for: draft)
-        #expect(initial.creatorRows(in: workspace.ingestCreatorDefaultsOrder).contains(credit))
-        #expect(!initial.assignmentRows(in: .standard).contains(credit))
+        #expect(initial.creatorFields.contains(credit))
+        #expect(workspace.metadataLayout(for: .ingest).shown.filter { $0 == credit }.count == 1)
         var form = initial.form
         form.editTemplateText("Agency", for: .credit)
         workspace.setCreatorDetails(form, for: draft)
@@ -720,9 +717,9 @@ struct IngestWorkflowTests {
         var preserved = CaptionTemplate()
         preserved.keepIncomingInIngest(true, for: credit)
         let keep = IngestMetadataRules(assignment: preserved, defaults: workspace.ingestCreatorDefaults,
-                                       locations: .init(), creatorFields: [credit], layout: .standard)
-        #expect(keep.assignmentRows(in: .standard).contains(credit))
-        #expect(keep.creatorRows(in: [credit]).isEmpty)
+                                       locations: .init())
+        #expect(keep.form.ingestPreservedFields?.contains(credit) == true)
+        #expect(!keep.creatorFields.contains(credit))
         #expect(keep.patch == nil)
     }
 
@@ -778,12 +775,13 @@ struct IngestWorkflowTests {
         #expect(patch.iptc[.source] == .set(.text("Assignment Source")))
         #expect(patch.iptc[.contactEmail] == .set(.list(["mail@example.test"])))
 
-        let creatorOrder = workspace.ingestCreatorDefaultsOrder
-        #expect(rules.assignmentRows(in: options.metadataLayout).contains(.common(.credit)))
-        #expect(!rules.creatorRows(in: creatorOrder).contains(.common(.credit)))
-        workspace.removeIngestAssignmentField(.common(.credit), in: draft)
-        #expect(workspace.ingestMetadataRules(for: draft).creatorRows(in: creatorOrder).contains(.common(.credit)))
-        workspace.addIngestAssignmentField(.common(.credit), in: draft)
+        #expect(rules.form.credit == "Assignment Credit")
+        var layout = MetadataLayoutDraft(location: .ingest, layouts: workspace.metadataLayouts)
+        layout.update { $0.place(.common(.credit), in: nil) }
+        workspace.saveMetadataLayouts(layout)
+        #expect(workspace.ingestMetadataRules(for: draft).patch == patch)
+        draft.ingestOptions.metadata.removeIngestField(.common(.credit))
+        #expect(workspace.ingestMetadataRules(for: draft).creatorFields.contains(.common(.credit)))
         draft.ingestOptions.metadata.editTemplateText("Pool Credit", for: .credit)
         draft.ingestOptions.metadata.keepIncomingInIngest(true, for: .iptc(.source))
         draft.ingestOptions.metadata.clearIngestField(.common(.keywords))
@@ -1312,9 +1310,9 @@ struct IngestWorkflowTests {
         workspace.addIngestFolders([FolderLease(card)], to: draft)
         for scan in draft.ingestScans.values { await scan.value }
 
-        #expect(!workspace.loadIngestTemplate(.named(UUID()), defaultLayout: .standard, in: draft))
+        #expect(!workspace.loadIngestTemplate(.named(UUID()), in: draft))
         #expect(draft.ingestOptions.template == nil)
-        #expect(workspace.loadIngestTemplate(.named(named.id), defaultLayout: .standard, in: draft))
+        #expect(workspace.loadIngestTemplate(.named(named.id), in: draft))
         #expect(draft.ingestOptions.template == .named(named.id))
         #expect(draft.ingestOptions.metadata.caption == "Reviewed ingest")
         let planning = try #require(workspace.previewTransfer(draft))
@@ -1348,9 +1346,9 @@ struct IngestWorkflowTests {
         let opened = draft.ingestTemplateState
         let commercial = try #require(IngestMetadataPresets.templates.first { $0.name == "Commercial" })
 
-        #expect(workspace.loadIngestTemplate(.named(commercial.id), defaultLayout: .standard, in: draft))
+        #expect(workspace.loadIngestTemplate(.named(commercial.id), in: draft))
         #expect(draft.ingestOptions.template == .named(commercial.id))
-        #expect(draft.ingestOptions.metadataLayout == commercial.ingestLayout)
+        #expect(workspace.metadataLayout(for: .ingest) == MetadataLocation.ingest.initial)
         var edited = draft.ingestOptions
         edited.metadata.editTemplateText("Edited caption", for: .caption)
         workspace.setIngestOptions(edited, in: draft)
@@ -1358,7 +1356,7 @@ struct IngestWorkflowTests {
         #expect(draft.ingestOptions.metadata.caption == "Edited caption")
 
         // Choosing the template shown again puts back its values.
-        #expect(workspace.loadIngestTemplate(.named(commercial.id), defaultLayout: .standard, in: draft))
+        #expect(workspace.loadIngestTemplate(.named(commercial.id), in: draft))
         #expect(draft.ingestOptions.metadata == commercial.template)
         #expect(workspace.setIngestTemplateState(opened, in: draft))
         #expect(draft.ingestTemplateState == opened)
@@ -1368,7 +1366,7 @@ struct IngestWorkflowTests {
         located.editTemplateIPTC(.text("Lyon"), for: .city)
         located.editTemplateIPTC(.text("France"), for: .country)
         let lyon = try workspace.saveNamedCaptionTemplate(located, named: "Lyon")
-        #expect(workspace.loadIngestTemplate(.named(lyon.id), defaultLayout: .standard, in: draft))
+        #expect(workspace.loadIngestTemplate(.named(lyon.id), in: draft))
         #expect(draft.ingestLocationOverrides == TemplateLocations(city: "Lyon", country: "France"))
         #expect(!draft.ingestOptions.metadata.isApplied(.iptc(.city)))
         let patch = try #require(workspace.ingestMetadataRules(for: draft).patch)
@@ -1410,7 +1408,7 @@ struct IngestWorkflowTests {
         for scan in draft.ingestScans.values { await scan.value }
 
         workspace.setIngestOptions(IngestOptions(), in: draft)
-        #expect(workspace.loadIngestTemplate(.named(named.id), defaultLayout: .standard, in: draft))
+        #expect(workspace.loadIngestTemplate(.named(named.id), in: draft))
         await (try #require(workspace.previewTransfer(draft))).value
         #expect(draft.review?.template.name == "Desk")
         var options = draft.ingestOptions
@@ -1467,7 +1465,7 @@ struct IngestWorkflowTests {
         for scan in draft.ingestScans.values { await scan.value }
         workspace.setIngestOptions(IngestOptions(), in: draft)
         let choice: IngestTemplateChoice = named.map { .named($0.id) } ?? .current
-        #expect(workspace.loadIngestTemplate(choice, defaultLayout: .standard, in: draft))
+        #expect(workspace.loadIngestTemplate(choice, in: draft))
         #expect(workspace.ingestMetadataRules(for: draft).patch == nil)
 
         let planning = try #require(workspace.previewTransfer(draft))
@@ -2395,6 +2393,9 @@ struct IngestWorkflowTests {
         #expect(Set(photos.map(\.lastPathComponent)) == ["Frame_0001.JPG", "Frame_0002.JPG"])
         #expect(outputs.allSatisfy { $0.deletingLastPathComponent().path == root.path })
 
+        let hidden = workspace.hiddenIngestChanges(draft)
+        #expect(hidden.items.map(\.id) == [.iptc(.locationCreated)])
+        draft.acceptedHiddenChanges = hidden
         let commit = try #require(workspace.commitTransfer(draft))
         await commit.value
         await workspace.transferTask?.value
@@ -2678,7 +2679,9 @@ struct IngestWorkflowTests {
         #expect(sample.relativeName == "Anchor.JPG")
         #expect(sample.value(for: .common(.caption)) == "Portrait in Cambridge, Massachusetts")
         #expect(sample.value(for: .iptc(.city)) == "Cambridge")
-        draft.ingestOptions.metadataLayout = .init(assignment: [.iptc(.city), .common(.caption)], savedDefaults: [])
+        var layout = MetadataLayoutDraft(location: .ingest, layouts: workspace.metadataLayouts)
+        layout.update { $0.place(.iptc(.city), in: .assignment, before: .common(.caption)) }
+        workspace.saveMetadataLayouts(layout)
         #expect(try await workspace.previewIngestSample(draft)?.patch == sample.patch)
 
         await (try #require(workspace.startIngest(draft))).value
@@ -2758,16 +2761,16 @@ struct IngestWorkflowTests {
         workspace.beginIngest()
         let draft = try #require(workspace.ingestDraft)
         draft.primary = FolderLease(fixture.destination)
-        let rows = workspace.ingestMetadataRules(for: draft).assignmentRows(in: draft.ingestOptions.metadataLayout)
+        let rows = workspace.metadataLayout(for: .ingest).shown
         workspace.editIngestLocation(.country, .automatic(false), in: draft)
         workspace.editIngestLocation(.city, .text("Boston"), in: draft)
         workspace.editIngestLocation(.stateOrProvince, .automatic(true), in: draft)
-        #expect(workspace.ingestMetadataRules(for: draft).assignmentRows(in: draft.ingestOptions.metadataLayout) == rows)
+        #expect(workspace.metadataLayout(for: .ingest).shown == rows)
         try workspace.saveIngestTemplate(named: "One globe", from: draft)
         let choice = try #require(draft.ingestOptions.template)
-        #expect(workspace.loadIngestTemplate(choice, defaultLayout: .standard, in: draft))
+        #expect(workspace.loadIngestTemplate(choice, in: draft))
         #expect(workspace.ingestMetadataRules(for: draft).gpsFields == [.stateOrProvince])
-        #expect(workspace.ingestMetadataRules(for: draft).assignmentRows(in: draft.ingestOptions.metadataLayout) == rows)
+        #expect(workspace.metadataLayout(for: .ingest).shown == rows)
         workspace.addIngestFolders([FolderLease(card)], to: draft)
         for scan in draft.ingestScans.values { await scan.value }
         await draft.ingestGPSLookup?.value
@@ -2979,14 +2982,14 @@ struct IngestWorkflowTests {
         #expect(preset.template.xmpPatch.iptc[.country] == .clear)
         #expect(preset.template.xmpPatch.iptc[.stateOrProvince] == nil)
         #expect(preset.template.iptcValue(for: .stateOrProvince) == nil)
-        #expect(workspace.loadIngestTemplate(.named(preset.id), defaultLayout: .standard, in: draft))
+        #expect(workspace.loadIngestTemplate(.named(preset.id), in: draft))
         #expect(draft.ingestLocationOverrides[.city].change == .clear)
         #expect(draft.ingestLocationOverrides[.country].change == .clear)
         #expect(draft.ingestLocationOverrides[.stateOrProvince] == .unchanged())
         #expect(draft.ingestOptions.metadata.xmpPatch.iptc[.city] == nil)
         #expect(workspace.setIngestTemplateState(beforeLoad, in: draft))
         #expect(draft.ingestLocationOverrides == overrides)
-        #expect(workspace.loadIngestTemplate(.named(preset.id), defaultLayout: .standard, in: draft))
+        #expect(workspace.loadIngestTemplate(.named(preset.id), in: draft))
 
         draft.primary = FolderLease(fixture.destination)
         workspace.addIngestFolders([FolderLease(card)], to: draft)
@@ -3274,13 +3277,13 @@ struct IngestWorkflowTests {
                                                             ingestReverseGeocodesGPS: false)
         workspace.beginIngest()
         let draft = try #require(workspace.ingestDraft)
-        #expect(workspace.loadIngestTemplate(.named(imported.id), defaultLayout: .standard, in: draft))
+        #expect(workspace.loadIngestTemplate(.named(imported.id), in: draft))
         #expect(!draft.reverseGeocodesGPS)
-        #expect(workspace.loadIngestTemplate(.named(old.id), defaultLayout: .standard, in: draft))
+        #expect(workspace.loadIngestTemplate(.named(old.id), in: draft))
         #expect(!draft.reverseGeocodesGPS)
-        #expect(workspace.loadIngestTemplate(.named(noLookup.id), defaultLayout: .standard, in: draft))
+        #expect(workspace.loadIngestTemplate(.named(noLookup.id), in: draft))
         #expect(!draft.reverseGeocodesGPS)
-        #expect(workspace.loadIngestTemplate(.named(imported.id), defaultLayout: .standard, in: draft))
+        #expect(workspace.loadIngestTemplate(.named(imported.id), in: draft))
         #expect(!draft.reverseGeocodesGPS)
         #expect(draft.ingestOptions.template == .named(imported.id))
         // The template's place fills the location fields, which apply to every photo.
@@ -3342,6 +3345,8 @@ struct IngestWorkflowTests {
         if useTemplate {
             #expect(!workspace.wantsIngestLocationLookup(draft))
             #expect(draft.ingestSources.first?.gpsReports.isEmpty == true)
+            #expect(workspace.startIngest(draft) == nil)
+            draft.acceptedHiddenChanges = workspace.hiddenIngestChanges(draft)
         } else {
             #expect(draft.ingestSources.first?.gpsReports.values.first?.hasExistingLocation == true)
         }

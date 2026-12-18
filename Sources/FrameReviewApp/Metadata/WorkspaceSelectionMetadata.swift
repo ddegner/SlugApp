@@ -184,7 +184,7 @@ extension Workspace {
 
     func canSaveSelectionMetadataDeparture(_ departure: SelectionMetadataDeparture) -> Bool {
         selectionMetadataScope(in: departure.session.origin) == departure.session.scope
-            && (departure.session.canSave || departure.session.canRetry)
+            && (departure.session.canRetry || (departure.session.canSave && !needsHiddenReview(departure.session.draft)))
     }
 
     func selectionMetadataScopeChanges(
@@ -299,6 +299,14 @@ extension Workspace {
         }
     }
 
+    // A template can remain open in Preview while a correction starts in the contact sheet.
+    func batchTemplateConflict(for selection: BatchTemplateSelection?) -> String? {
+        guard let selection, selectionMetadataState.sessions.contains(where: { scope, session in
+            session.isDirty && !scope.captureIDs.isDisjoint(with: selection.scope.captureIDs)
+        }) else { return nil }
+        return "Apply or discard the selected photos’ pending edits before applying a template."
+    }
+
     func uncommittedSelectionMetadataScope(in folder: URL) -> SelectionMetadataScope? {
         selectionMetadataState.sessions.values.first { session in
             session.isDirty && session.scope.captureIDs.contains { PhotoLibrary.captureID($0, isWithin: folder) }
@@ -407,7 +415,7 @@ extension Workspace {
     }
 
     func saveSelectionMetadata(in expectedScope: SelectionMetadataScope? = nil) {
-        guard let session = activeSelectionMetadataSession(in: expectedScope), session.canSave else { return }
+        guard let session = activeSelectionMetadataSession(in: expectedScope), session.canSave, !needsHiddenReview(session.draft) else { return }
         performSelectionMetadataSave(session, retrying: nil)
     }
 

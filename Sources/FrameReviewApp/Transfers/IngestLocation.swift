@@ -9,7 +9,6 @@ enum IngestGPSAvailability: Equatable {
 struct IngestTemplateState: Equatable {
     var choice: IngestTemplateChoice?
     var metadata: CaptionTemplate
-    var layout: MetadataTemplateLayout
     var locations: TemplateLocations
     var creatorDetails: CaptionTemplate? = nil
 }
@@ -17,7 +16,7 @@ struct IngestTemplateState: Equatable {
 extension IngestDraft {
     var ingestTemplateState: IngestTemplateState {
         .init(choice: ingestOptions.template, metadata: ingestOptions.metadata,
-              layout: ingestOptions.metadataLayout, locations: ingestLocationOverrides, creatorDetails: creatorDetails)
+              locations: ingestLocationOverrides, creatorDetails: creatorDetails)
     }
 }
 
@@ -60,11 +59,6 @@ extension Workspace {
         overrides.update(field, action)
         if case .text = action, overrides == draft.ingestLocationOverrides { return }
         var options = draft.ingestOptions
-        // Default GPS rows are implicit. Keep their current order when switching one off.
-        if !options.metadataLayout.assignment.contains(.iptc(field)) {
-            let visible = ingestMetadataRules(for: draft).assignmentRows(in: options.metadataLayout)
-            options.metadataLayout = .init(assignment: visible, savedDefaults: options.metadataLayout.savedDefaults)
-        }
         let keepIncoming = if case .keepIncoming = action { true } else { false }
         options.metadata.keepIncomingInIngest(keepIncoming, for: .iptc(field))
         setIngestLocationOverrides(overrides, in: draft, options: options)

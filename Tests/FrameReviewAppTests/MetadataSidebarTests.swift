@@ -12,16 +12,21 @@ struct MetadataSidebarTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let defaults = testDefaults(for: root)
         let first = testWorkspace(supportDirectory: root.appending(path: "First"), defaults: defaults)
-        #expect(first.extendedMetadataWindows.isEmpty)
+        #expect(!first.metadataExpanded(.details, in: .contactSheet))
         first.rememberMetadataPasteFields([.iptc(.city)])
-        first.setExtendedMetadataExpanded(true, in: .contactSheet)
+        first.expandMetadata(true, at: .details, in: .contactSheet)
         first.reviewWindowDidClose(.contactSheet)
         let second = testWorkspace(supportDirectory: root.appending(path: "Second"), defaults: defaults)
-        #expect(second.extendedMetadataWindows == [.contactSheet])
-        second.setExtendedMetadataExpanded(true, in: .preview)
-        second.setExtendedMetadataExpanded(false, in: .contactSheet)
+        #expect(second.metadataExpanded(.details, in: .contactSheet))
+        #expect(!second.metadataExpanded(.batch, in: .contactSheet))
+        second.expandMetadata(true, at: .details, in: .preview)
+        second.expandMetadata(true, at: .batch, in: .contactSheet)
+        second.expandMetadata(false, at: .details, in: .contactSheet)
         let third = testWorkspace(supportDirectory: root.appending(path: "Third"), defaults: defaults)
-        #expect(third.extendedMetadataWindows == [.preview])
+        #expect(third.metadataExpanded(.details, in: .preview))
+        #expect(!third.metadataExpanded(.details, in: .contactSheet))
+        #expect(third.metadataExpanded(.batch, in: .contactSheet))
+        #expect(!third.metadataExpanded(.paste, in: .contactSheet))
         #expect(third.preferences.metadataPasteFields == [.iptc(.city)])
     }
 
@@ -37,13 +42,15 @@ struct MetadataSidebarTests {
         #expect(restored.metadataFields == original.metadataFields)
         #expect(restored.photoInfoFields == original.photoInfoFields)
         #expect(restored.visibleMetadataFields(includingExtended: false) == original.metadataFields)
-        #expect(restored.extendedMetadataFields.count > 50)
+        #expect(restored.extendedMetadataFields.count == 6)
         #expect(!restored.extendedMetadataFields.contains(.metadata(.creator)))
         #expect(!restored.extendedMetadataFields.contains(.iptc(.city)))
-        #expect(restored.extendedMetadataFields.contains(.iptc(.licensors)))
-        #expect(restored.extendedMetadataFields.contains(.iptc(.digitalSourceType)))
+        #expect(!restored.extendedMetadataFields.contains(.iptc(.licensors)))
+        #expect(!restored.extendedMetadataFields.contains(.iptc(.digitalSourceType)))
         #expect(!restored.extendedMetadataFields.contains(.iptc(.photoMechanicTag)))
 
+        restored.setShown(false, field: .iptc(.altText), section: .metadata)
+        restored.setShown(false, field: .iptc(.contactEmail), section: .metadata)
         restored.moveFields([.iptc(.altText), .iptc(.contactEmail)], before: restored.extendedMetadataFields.first,
                             in: .extendedMetadata)
         let roundTrip = try JSONDecoder().decode(InspectorLayout.self, from: JSONEncoder().encode(restored))
@@ -83,8 +90,7 @@ struct MetadataSidebarTests {
         await workspace.historyTask?.value
         var layout = InspectorLayout()
         layout.setExpanded(true, section: .metadata)
-        layout.moveFields([.iptc(.city)], before: .metadata(.creator), in: .extendedMetadata)
-        layout.moveFields([.iptc(.altText)], before: .iptc(.city), in: .extendedMetadata)
+        layout.setShown(false, field: .iptc(.altText), section: .metadata)
         workspace.preferences.inspectorLayout = layout
         workspace.addTab(FolderLease(photos))
         let tab = try #require(workspace.activeTab)
@@ -166,10 +172,11 @@ struct MetadataSidebarTests {
         layout.moveFields([.metadata(.caption)], before: .metadata(.headline), in: .metadata)
 
         workspace.preferences.inspectorLayout = layout
-        workspace.setExtendedMetadataExpanded(true, in: .preview)
+        let location: MetadataLocation = paste ? .paste : batch ? .batch : .details
+        workspace.expandMetadata(true, at: location, in: .preview)
         await settle(host)
         #expect(editor("Osaka", in: host) == nil)
-        workspace.setExtendedMetadataExpanded(true, in: .contactSheet)
+        workspace.expandMetadata(true, at: location, in: .contactSheet)
         await settle(host)
         let city = try #require(editor("Osaka", in: host))
         let keywords = try #require(editor("Keyword", in: host))
@@ -210,11 +217,14 @@ struct MetadataSidebarTests {
         if paste {
             await workspace.selectionMetadataLoadTask?.value
             await settle(host)
+            #expect(editor("Kyoto", in: host) == nil)
+            workspace.expandMetadata(true, at: batch ? .batch : .details, in: .contactSheet)
+            await settle(host)
             #expect(editor("Kyoto", in: host) != nil)
             #expect(workspace.preferences.metadataPasteFields == [.iptc(.city)])
             return
         }
-        workspace.setExtendedMetadataExpanded(false, in: .contactSheet)
+        workspace.expandMetadata(false, at: location, in: .contactSheet)
         await settle(host)
         #expect(editor("Kyoto", in: host) == nil)
         window.setContentSize(NSSize(width: 320, height: 900))

@@ -6,6 +6,7 @@ import Observation
 @MainActor @Observable
 final class EditorialMetadataDraft {
     let clipboard: EditorialClipboard?
+    var acceptedHiddenChanges: HiddenMetadataChanges?
     private(set) var checked: Set<InspectorField>
     private(set) var edits: [InspectorField: SelectionMetadataFieldEdit] = [:]
     private(set) var keywordInput: String?
@@ -55,8 +56,9 @@ final class EditorialMetadataDraft {
         }
     }
 
-    func setAll(_ enabled: Bool) {
-        checked = enabled ? availableFields : []
+    func setAll(_ enabled: Bool, within shown: Set<InspectorField>? = nil) {
+        if enabled { checked.formUnion(availableFields.intersection(shown ?? availableFields)) }
+        else { checked.removeAll() }
     }
 
     func reset(_ field: InspectorField) {

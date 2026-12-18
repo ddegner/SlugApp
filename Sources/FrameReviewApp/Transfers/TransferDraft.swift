@@ -285,21 +285,20 @@ class TransferDraft: Identifiable {
     var ingestLocationOverrides = TemplateLocations()
     // This belongs to one job. IngestOptions is remembered for the next job.
     var creatorDetails: CaptionTemplate?
+    var acceptedHiddenChanges: HiddenMetadataChanges?
     @ObservationIgnored private var cachedRules: (assignment: CaptionTemplate, defaults: CaptionTemplate,
-        details: CaptionTemplate?, creatorFields: [MetadataTemplateField], layout: MetadataTemplateLayout,
+        details: CaptionTemplate?,
         locations: TemplateLocations, rules: IngestMetadataRules)?
 
     /// Form, preview, save and transfer use the same checked fields.
-    func metadataRules(defaults: CaptionTemplate, creatorFields: [MetadataTemplateField] = []) -> IngestMetadataRules {
+    func metadataRules(defaults: CaptionTemplate) -> IngestMetadataRules {
         let assignment = ingestOptions.metadata
-        let layout = ingestOptions.metadataLayout
         let locations = ingestLocationOverrides
         if let cachedRules, cachedRules.assignment == assignment, cachedRules.defaults == defaults,
-           cachedRules.details == creatorDetails, cachedRules.creatorFields == creatorFields,
-           cachedRules.layout == layout, cachedRules.locations == locations { return cachedRules.rules }
+           cachedRules.details == creatorDetails, cachedRules.locations == locations { return cachedRules.rules }
         let rules = IngestMetadataRules(assignment: assignment, defaults: defaults, locations: locations,
-                                        details: creatorDetails, creatorFields: creatorFields, layout: layout)
-        cachedRules = (assignment, defaults, creatorDetails, creatorFields, layout, locations, rules)
+                                        details: creatorDetails)
+        cachedRules = (assignment, defaults, creatorDetails, locations, rules)
         return rules
     }
 

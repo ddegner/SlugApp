@@ -21,6 +21,18 @@ final class IngestTabNavigation {
 
     func remove(_ owner: UUID) { stops[owner] = nil }
 
+    func containsResponder(in window: NSWindow) -> Bool {
+        guard let current = window.firstResponder as? NSView else { return false }
+        return stops.values.contains { entry in
+            guard let control = entry.control, control.window === window else { return false }
+            return owns(current, in: control)
+        }
+    }
+
+    private func owns(_ responder: NSView, in control: NSView) -> Bool {
+        responder === control || (control as? NSTextField)?.currentEditor() === responder || responder.isDescendant(of: control)
+    }
+
     func advance(in window: NSWindow, backwards: Bool, focus: FocusState<IngestFocus?>.Binding?) -> Bool {
         var seen = Set<ObjectIdentifier>()
         // SwiftUI owns both lists. Their key views can change or be proxies as rows load.
@@ -42,8 +54,7 @@ final class IngestTabNavigation {
         let index = (window.firstResponder as? NSView).flatMap { current in
             ordered.firstIndex { _, control, _ in
                 guard let control else { return false }
-                return current === control || (control as? NSTextField)?.currentEditor() === current
-                    || current.isDescendant(of: control)
+                return owns(current, in: control)
             }
         } ?? lists.firstIndex { $0.list == focus?.wrappedValue }
         let next: Int
@@ -68,7 +79,6 @@ final class IngestTabNavigation {
 
 struct IngestTabKeyMonitor: NSViewRepresentable {
     let navigation: IngestTabNavigation
-    // Batch Template uses the same field loop without the Ingest lists.
     var focus: FocusState<IngestFocus?>.Binding? = nil
     @Environment(\.isEnabled) private var enabled
 

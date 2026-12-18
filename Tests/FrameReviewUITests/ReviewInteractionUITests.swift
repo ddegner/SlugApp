@@ -554,9 +554,9 @@ final class ReviewInteractionUITests: XCTestCase {
         try await fixture.wait { title("Headline").frame.minX < title("Caption").frame.minX }
         XCTAssertFalse(preview.textFields["Credit"].exists)
         toggleSection("Extended Metadata")
-        try await fixture.wait { title("Credit").exists && title("Copyright").exists }
-        move("Copyright", before: "Credit")
-        try await fixture.wait { title("Copyright").frame.minY < title("Credit").frame.minY }
+        try await fixture.wait { title("Credit").exists && title("City").exists }
+        move("Credit", before: "City")
+        try await fixture.wait { title("Credit").frame.minY < title("Country").frame.minY }
         fixture.app.typeKey("c", modifierFlags: [.command, .shift])
         fixture.app.menuBars.menuBarItems["Metadata"].click()
         try await fixture.wait { fixture.app.menuItems["Paste Metadata"].isEnabled }
@@ -564,14 +564,15 @@ final class ReviewInteractionUITests: XCTestCase {
         fixture.app.typeKey("v", modifierFlags: [.command, .shift])
         try await fixture.wait { preview.buttons["Discard"].exists && title("Credit").exists }
         XCTAssertTrue(preview.buttons["Choose fields for Metadata"].exists)
-        XCTAssertLessThan(title("Headline").frame.minX, title("Caption").frame.minX)
-        XCTAssertLessThan(title("Copyright").frame.minY, title("Credit").frame.minY)
+        XCTAssertLessThan(title("Caption").frame.minX, title("Headline").frame.minX)
         XCTAssertFalse(title("XMP Label").exists)
-        move("Caption", before: "Headline")
-        try await fixture.wait { title("Caption").frame.minX < title("Headline").frame.minX }
+        XCTAssertFalse(title("City").exists)
+        move("Headline", before: "Caption")
+        try await fixture.wait { title("Headline").frame.minX < title("Caption").frame.minX }
         preview.buttons["Discard"].click()
         try await fixture.wait { caption.exists && title("Credit").exists }
-        XCTAssertLessThan(title("Caption").frame.minX, title("Headline").frame.minX)
+        XCTAssertLessThan(title("Headline").frame.minX, title("Caption").frame.minX)
+        XCTAssertLessThan(title("Credit").frame.minY, title("Country").frame.minY)
         toggleSection("Extended Metadata")
         try await fixture.wait { !preview.textFields["Credit"].exists }
         toggleSection("Photo Info")
@@ -765,7 +766,7 @@ final class ReviewInteractionUITests: XCTestCase {
         }
         // The same editor stays open on the selection with the photos' own values.
         let headline = review.textViews["selection-headline"]
-        let batchApply = review.buttons["Apply"]
+        let batchApply = review.buttons["Apply to 2 Frames"]
         let checkHeadline = review.checkBoxes["include-metadata-Headline"]
         try await fixture.wait {
             headline.exists && batchApply.exists && !batchApply.isEnabled
@@ -793,6 +794,10 @@ final class ReviewInteractionUITests: XCTestCase {
         let fourth = grid.descendants(matching: .any).matching(
             NSPredicate(format: "label BEGINSWITH %@", ReviewUIFixture.filename(4))).firstMatch
         fourth.click()
+        try await fixture.wait { !batchApply.exists && !review.textViews["selection-caption"].exists }
+        // The I shortcut in Preview temporarily revealed its own Caption editor.
+        // Reveal it here as well if the contact sheet started with Metadata collapsed.
+        if !review.textViews["Caption"].exists { fixture.app.typeKey("i", modifierFlags: []) }
         try await fixture.wait { review.textViews["Caption"].exists }
         fixture.app.typeKey("v", modifierFlags: [.command, .shift])
         fixture.app.typeKey(.return, modifierFlags: [])
@@ -804,7 +809,7 @@ final class ReviewInteractionUITests: XCTestCase {
         try await fixture.wait { review.buttons["Check All"].exists }
         review.buttons["Check All"].click()
         try await fixture.wait { review.buttons["Uncheck All"].exists && review.staticTexts["Will clear"].firstMatch.exists }
-        XCTAssertFalse(review.checkBoxes["include-metadata-Credit"].exists)
+        XCTAssertTrue(review.checkBoxes["include-metadata-Credit"].exists)
         review.buttons["Uncheck All"].click()
         try await fixture.wait { !review.buttons["Apply"].isEnabled }
         let edited = review.textViews["selection-caption"]
