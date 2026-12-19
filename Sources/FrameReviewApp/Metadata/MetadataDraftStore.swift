@@ -97,6 +97,8 @@ final class MetadataDraftStore {
 
     var hasUncheckpointedChanges: Bool { needsCheckpoint || pendingCheckpoint != nil }
 
+    func hasDraft(for id: String) -> Bool { sessions[id]?.draft != nil }
+
     func session(for id: String) -> MetadataEditSession {
         if let session = sessions[id] { return session }
         let session = MetadataEditSession(captureID: id)

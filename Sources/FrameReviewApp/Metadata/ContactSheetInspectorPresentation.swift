@@ -12,7 +12,6 @@ struct InspectorPresentationSnapshot: Equatable {
     private let ratingWritePending: Bool
     let draft: MetadataDraft?
     let availableDraft: MetadataDraft?
-    let isLoadingDraft: Bool
     let save: MetadataSavePresentation?
     let transferBlock: String?
     #if FRAME_REVIEW_PROFILE_PREVIEW
@@ -35,7 +34,6 @@ struct InspectorPresentationSnapshot: Equatable {
         draft = id.flatMap { workspace.draftStore.session(for: $0).draft }
         let verifiedDraft = capture.flatMap { workspace.inspectorDraft(for: $0) }
         availableDraft = verifiedDraft
-        isLoadingDraft = id.map { workspace.focusedMetadataRequest?.captureID == $0 && verifiedDraft == nil } ?? false
         save = capture.map { MetadataSavePresentation(workspace: workspace, capture: $0, draft: verifiedDraft) }
         transferBlock = capture.flatMap { workspace.transferBlock(for: $0) }
     }

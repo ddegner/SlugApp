@@ -15,7 +15,7 @@ func reviewRequest(
     )
 }
 
-private func reviewSource(_ capture: PhotoCapture, pairedJPEG: Bool) -> PhotoFile {
+func reviewSource(_ capture: PhotoCapture, pairedJPEG: Bool) -> PhotoFile {
     pairedJPEG ? capture.raster ?? capture.primary : capture.primary
 }
 

@@ -11,8 +11,11 @@ import os
 
 public enum ReviewImageRepresentation: String, Hashable, Sendable {
     case thumbnail
+    case browsingFit
     case fit
     case detail
+
+    public var isFit: Bool { self == .fit || self == .browsingFit }
 }
 
 public enum ReviewImagePriority: Int, Comparable, Sendable {
@@ -80,6 +83,9 @@ fileprivate struct ReviewPixelDimensions: Hashable, Sendable {
 }
 
 public struct ReviewImageRequest: Hashable, Sendable {
+    public static let browsingFallbackPixels = 1280
+    public static let maximumCameraPreviewPixels = 2048
+
     public let url: URL
     public let revision: String
     public let isRAW: Bool
@@ -158,8 +164,14 @@ public struct ReviewImageRequest: Hashable, Sendable {
 
     public var inspectedLongSide: Int? { inspectedDimensions?.longSide }
 
+    // Reserve and key the native upper bound separately from settled Fit.
+    // A miss still costs only the original browsing decode.
+    fileprivate var decodePixelSize: Int {
+        representation == .browsingFit ? min(Self.browsingFallbackPixels, maximumPixelSize) : maximumPixelSize
+    }
+
     fileprivate var supportsPreparedFit: Bool {
-        representation == .fit && maximumPixelSize <= MediaPipeline.maximumPreparedFitPixelSize
+        representation.isFit && maximumPixelSize <= MediaPipeline.maximumPreparedFitPixelSize
     }
 
     fileprivate var reservation: Int {
@@ -175,18 +187,35 @@ public struct ReviewImage: Sendable {
     public let source: ReviewImageSource
     /// True when a detail decode matches the verified source dimensions.
     public let isNativeResolution: Bool
+    /// Normalized camera frame within an uncropped RAW inspection image.
+    public let cameraFrame: CGRect?
     fileprivate let decoderBuild: String?
     fileprivate let skipsDiskCache: Bool
 
     fileprivate init(
         image: CGImage, source: ReviewImageSource, isNativeResolution: Bool = false, decoderBuild: String? = nil,
-        skipsDiskCache: Bool = false
+        skipsDiskCache: Bool = false, cameraFrame: CGRect? = nil
     ) {
+        self.cameraFrame = cameraFrame
         self.image = image
         self.source = source
         self.isNativeResolution = isNativeResolution
         self.decoderBuild = decoderBuild
         self.skipsDiskCache = skipsDiskCache
+    }
+
+    /// Apply camera framing once at decode. Cached pixels already have it.
+    /// Inspection keeps the entire RAW and uses the crop only to locate the zoom target.
+    fileprivate init(decoded image: CGImage, for request: ReviewImageRequest, source: ReviewImageSource,
+                     isNativeResolution: Bool = false, skipsDiskCache: Bool = false) {
+        let crop = CameraPreview.crop(in: image, for: request)
+        let inspecting = request.representation == .detail
+        let pixels = inspecting ? image : crop.flatMap { image.cropping(to: $0) } ?? image
+        let frame = inspecting ? crop?.applying(
+            CGAffineTransform(scaleX: 1 / CGFloat(image.width), y: 1 / CGFloat(image.height))
+        ) : nil
+        self.init(image: pixels, source: source, isNativeResolution: isNativeResolution,
+                  skipsDiskCache: skipsDiskCache, cameraFrame: frame)
     }
 
     public var pixelWidth: Int { image.width }
@@ -233,11 +262,11 @@ private enum FitDecodeProfile {
     private static let logger = Logger(subsystem: "com.degner.framereview", category: "ReviewLatencyProfile")
 
     static func start(_ request: ReviewImageRequest) -> UInt64? {
-        request.representation == .fit ? DispatchTime.now().uptimeNanoseconds : nil
+        request.representation.isFit ? DispatchTime.now().uptimeNanoseconds : nil
     }
 
     static func record(_ phase: Phase, _ request: ReviewImageRequest, startedAt: UInt64? = nil, count: Int = 0) {
-        guard request.representation == .fit else { return }
+        guard request.representation.isFit else { return }
         let time = DispatchTime.now().uptimeNanoseconds
         let duration = startedAt.map { time - $0 } ?? 0
         logger.notice("{\"phase\":\(phase.rawValue, privacy: .public),\"timeNS\":\(time, privacy: .public),\"key\":\(request.hashValue, privacy: .public),\"durationNS\":\(duration, privacy: .public),\"count\":\(count, privacy: .public)}")
@@ -921,11 +950,15 @@ public actor MediaPipeline {
             let startedAt = FitDecodeProfile.start(request)
             defer { FitDecodeProfile.record(.sourceDecode, request, startedAt: startedAt, count: 0) }
             #endif
+            if let image = CameraPreview.image(for: request, interested: interested) {
+                return .image(ReviewImage(decoded: image, for: request, source: provenance), fromDisk: false)
+            }
+            guard interested() else { return .failed(.imageUnavailable) }
             guard let source = CGImageSourceCreateWithURL(
                 request.url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary
             ), CGImageSourceGetCount(source) > 0 else {
                 if request.isRAW, request.representation != .detail, supportsRawPreviewFallback(request.url) {
-                    return .continueIn(request.representation == .fit ? .raw : .rawPreviewFallback)
+                    return .continueIn(request.representation.isFit ? .raw : .rawPreviewFallback)
                 }
                 return .failed(.imageUnavailable)
             }
@@ -940,7 +973,7 @@ public actor MediaPipeline {
                 kCGImageSourceCreateThumbnailFromImageAlways: !request.isRAW,
                 kCGImageSourceCreateThumbnailWithTransform: true,
                 kCGImageSourceShouldCacheImmediately: true,
-                kCGImageSourceThumbnailMaxPixelSize: request.maximumPixelSize
+                kCGImageSourceThumbnailMaxPixelSize: request.decodePixelSize
             ]
             if let decoded = CGImageSourceCreateThumbnailAtIndex(
                 source, index, options as CFDictionary
@@ -970,11 +1003,11 @@ public actor MediaPipeline {
                     guard file.isCurrent() else { return .failed(.imageUnavailable) }
                 }
                 let isNative = !request.isRAW && nativeDimensions?.matches(image) == true
-                return .image(ReviewImage(image: image, source: provenance, isNativeResolution: isNative,
-                                          skipsDiskCache: highDepthJPEG), fromDisk: false)
+                return .image(ReviewImage(decoded: image, for: request, source: provenance,
+                                          isNativeResolution: isNative, skipsDiskCache: highDepthJPEG), fromDisk: false)
             }
             if request.isRAW {
-                if request.representation == .fit { return .continueIn(.raw) }
+                if request.representation.isFit { return .continueIn(.raw) }
                 if request.representation != .detail, supportsRawPreviewFallback(request.url) {
                     return .continueIn(.rawPreviewFallback)
                 }
@@ -1016,7 +1049,7 @@ public actor MediaPipeline {
             do {
                 return .image(try rawRenderer.image(for: request), fromDisk: false)
             } catch {
-                if request.representation == .fit && supportsRawPreviewFallback(request.url) {
+                if request.representation.isFit && supportsRawPreviewFallback(request.url) {
                     return .continueIn(.rawPreviewFallback)
                 }
                 return .failed(error)
@@ -1034,7 +1067,7 @@ private final class ReviewRAWRenderer: @unchecked Sendable {
         expectedDimensions: (width: Int, height: Int)? = nil
     ) -> CGImage? {
         RawPreviewService.decodeJPEG(
-            data, fallbackOrientation: orientation, maximumPixelSize: request.maximumPixelSize,
+            data, fallbackOrientation: orientation, maximumPixelSize: request.decodePixelSize,
             expectedDimensions: expectedDimensions, context: context
         )
     }
@@ -1049,7 +1082,7 @@ private final class ReviewRAWRenderer: @unchecked Sendable {
            nativeDimensions.map({ $0.reservation <= inspected.reservation }) != true {
             throw .imageExceedsBudget
         }
-        let pixelSize = CGFloat(request.maximumPixelSize)
+        let pixelSize = CGFloat(request.decodePixelSize)
 
         filter.scaleFactor = Float(min(1, pixelSize / nativeSide))
         filter.isDraftModeEnabled = request.representation != .detail
@@ -1077,7 +1110,7 @@ private final class ReviewRAWRenderer: @unchecked Sendable {
               let image = context.createCGImage(output, from: bounds, format: .RGBA8, colorSpace: colorSpace)
         else { throw .rawRenderUnavailable }
         let isNative = request.representation == .detail && nativeDimensions?.matches(image) == true
-        return ReviewImage(image: image, source: .renderedRAW, isNativeResolution: isNative)
+        return ReviewImage(decoded: image, for: request, source: .renderedRAW, isNativeResolution: isNative)
     }
 }
 
@@ -1151,7 +1184,7 @@ private final class ReviewPreviewDiskCache: @unchecked Sendable {
 
         // ImageIO may leave a disk PNG lazy. Let the worker decode its pixels before
         // the Fit image can reach Core Animation. Budget for both pixel buffers.
-        if request.representation == .fit,
+        if request.representation.isFit,
            let type = CGImageSourceGetType(decoder), CFEqual(type, UTType.png.identifier as CFString),
            let bitmap = Self.materializedBitmap(image, maximumBytes: min(16 * 1024 * 1024, request.reservation / 2)) {
             return ReviewImage(image: bitmap, source: source, decoderBuild: decoderBuild)
@@ -1213,7 +1246,7 @@ private final class ReviewPreviewDiskCache: @unchecked Sendable {
         guard let encoder = CGImageDestinationCreateWithData(
             data, type.identifier as CFString, 1, nil
         ) else { return }
-        // Browsing Fit is resized and oriented already. An uncompressed SDR preview avoids
+        // Browsing Fit is already oriented and ready to display. An uncompressed SDR preview avoids
         // paying the camera JPEG or PNG decode cost again on a disk hit.
         let properties = format == .tiff
             ? [kCGImagePropertyTIFFDictionary: [kCGImagePropertyTIFFCompression: 1]] as CFDictionary : nil
@@ -1265,6 +1298,9 @@ private final class ReviewPreviewDiskCache: @unchecked Sendable {
             request.url.path, request.revision, request.representation.rawValue,
             String(request.maximumPixelSize), source.rawValue, ProcessInfo.processInfo.operatingSystemVersionString
         ]
+        if request.representation == .thumbnail || (request.isRAW && request.url.pathExtension.lowercased() == "rw2") {
+            fields.append("camera-1")
+        }
         if let decoderBuild { fields.append(decoderBuild) }
         let digest = SHA256.hash(data: Data(fields.joined(separator: "\u{0}").utf8))
         let hex = digest.map { String(format: "%02x", $0) }.joined()

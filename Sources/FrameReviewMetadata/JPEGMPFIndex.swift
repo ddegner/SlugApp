@@ -3,6 +3,7 @@ import Foundation
 /// The MP Index describes the primary JPEG and its appended JPEG previews.
 struct JPEGMPFIndex {
     struct Preview {
+        let type: UInt32
         let range: Range<Int>
         let offsetField: Range<Int>
     }
@@ -16,11 +17,15 @@ struct JPEGMPFIndex {
     let hasUnindexedTrailerBytes: Bool
     let hasOpaquePayload: Bool
 
-    init(_ bytes: UnsafeRawBufferPointer, payload: Range<Int>, primaryEnd: Int, hasHDRGainMap: Bool) throws {
+    init(_ bytes: UnsafeRawBufferPointer, payload: Range<Int>, primaryEnd: Int?, hasHDRGainMap: Bool,
+         fileLength: Int? = nil) throws {
+        // A read-only preview lookup has just the index. Metadata writes still
+        // verify against the independently scanned end of the primary image.
+        let fileLength = fileLength ?? bytes.count
         let base = payload.lowerBound + 4 // Offsets are relative to the TIFF byte order marker after MPF\0.
         let limit = payload.upperBound
         let unsupported = XMPStoreError.multiPictureJPEG
-        guard limit - base >= 8 else { throw unsupported }
+        guard limit <= bytes.count, limit - base >= 8 else { throw unsupported }
         let order: TIFFByteOrder
         switch (bytes[base], bytes[base + 1]) {
         case (0x49, 0x49): order = .little
@@ -79,11 +84,12 @@ struct JPEGMPFIndex {
         let primaryEntry = table.lowerBound
         let primaryAttributes = order.uint32(bytes, at: primaryEntry)
         let primarySize = Int(order.uint32(bytes, at: primaryEntry + 4))
-        guard primaryAttributes & 0x07ff_ffff == 0x0003_0000,
+        let primaryEnd = primaryEnd ?? primarySize
+        guard primaryEnd <= fileLength, primaryAttributes & 0x07ff_ffff == 0x0003_0000,
               order.uint32(bytes, at: primaryEntry + 8) == 0,
               primarySize >= limit, primarySize <= primaryEnd else { throw unsupported }
         if imageCount == 1 {
-            guard primarySize == primaryEnd, primaryEnd == bytes.count else { throw unsupported }
+            guard primarySize == primaryEnd, primaryEnd == fileLength else { throw unsupported }
         }
         if hasHDRGainMap {
             guard imageCount == 2, !hasOpaquePayload, primaryAttributes & 0xd800_0000 == 0,
@@ -101,10 +107,10 @@ struct JPEGMPFIndex {
             let permittedType = hasHDRGainMap ? type == 0 || type == 0x0005_0000 : (0x0001_0001...0x0001_0004).contains(type)
             guard permittedType,
                   !hasHDRGainMap || (attributes == type && order.uint32(bytes, at: entry + 12) == 0),
-                  start >= primaryEnd, start <= bytes.count, length >= 4, length <= bytes.count - start
+                  start >= primaryEnd, start <= fileLength, length >= 4, length <= fileLength - start
             else { throw unsupported }
             let end = start + length
-            previews.append(Preview(range: start..<end, offsetField: (entry + 8)..<(entry + 12)))
+            previews.append(Preview(type: type, range: start..<end, offsetField: (entry + 8)..<(entry + 12)))
         }
         var cursor = primaryEnd
         var unindexed = false
@@ -114,7 +120,7 @@ struct JPEGMPFIndex {
             cursor = preview.range.upperBound
         }
         if hasHDRGainMap {
-            guard !unindexed, cursor == bytes.count else { throw unsupported }
+            guard !unindexed, cursor == fileLength else { throw unsupported }
         }
 
         self.base = base
@@ -123,7 +129,7 @@ struct JPEGMPFIndex {
         primarySizeField = (primaryEntry + 4)..<(primaryEntry + 8)
         self.previews = previews
         self.order = order
-        hasUnindexedTrailerBytes = unindexed || cursor != bytes.count
+        hasUnindexedTrailerBytes = unindexed || cursor != fileLength
         self.hasOpaquePayload = hasOpaquePayload
     }
 

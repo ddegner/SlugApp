@@ -11,6 +11,7 @@ enum ReviewTheme {
     static let inputBorder = gray(0x3B)
     static let selectedTile = gray(0x23)
     static let brackets = gray(0xD0)
+    static let lightModeSheetBrackets = gray(0x40)
     static let zoom = gray(0x89)
     static let inactiveText = gray(0xC8)
     static let activeText = gray(0xF8)

@@ -78,15 +78,16 @@ final class PreviewLoader {
                       using media: MediaPipeline, priority: ReviewImagePriority, cachedFit: ReviewImageRequest? = nil) {
         guard let target, let lease else { return }
         let alreadyLoaded = rendered?.request == preferred && rendered?.captureID == target.capture.id
-        let exact = alreadyLoaded ? nil : media.peekCachedImage(for: preferred)
-        let fallback: (request: ReviewImageRequest, image: ReviewImage)? = if !alreadyLoaded, exact == nil,
-            let cachedFit, cachedFit != preferred, let full = media.peekCachedImage(for: cachedFit) {
-            (cachedFit, full)
+        // A return visit can show the full Fit immediately without starting a larger decode.
+        let request: ReviewImageRequest
+        let cached: ReviewImage?
+        if !alreadyLoaded, let cachedFit, cachedFit != preferred, let full = media.peekCachedImage(for: cachedFit) {
+            request = cachedFit
+            cached = full
         } else {
-            nil
+            request = preferred
+            cached = alreadyLoaded ? nil : media.peekCachedImage(for: preferred)
         }
-        let request = fallback?.request ?? preferred
-        let cached = exact ?? fallback?.image
         if let cached {
             ReviewTrace.record("loader_memory_hit", id: target.traceID, capture: target.capture.filename)
             rendered = PreviewLoadedFrame(captureID: target.capture.id, request: request,

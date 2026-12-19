@@ -93,9 +93,13 @@ Escape first belongs to composition, completion, or an active dialog. An unclaim
 
 Each review window starts in Folders when visible. Tab moves from the outline to photo navigation and through the editable Details fields in display order, then wraps. Shift-Tab reverses that order. Hiding a pane transfers focus only when that pane owns the responder. Ownership is checked before conditional content disappears. Arrow keys and type-ahead move the folder highlight. Return and mouse clicks open the chosen folder through the shared browser.
 
+The Preview session moves the filmstrip with the current target. The strip keeps visible tiles and one neighbor at each edge. Pointer scrolling preserves the leading tile until the next navigation. Repeated Fit moves suspend offscreen requests and reuse thumbnails from the same file revision. Single steps retain ordinary prefetch and Details behavior.
+
 Filmstrip selection and loading start on release. For a click on a different photo, only scrolling to the center waits for the system double-click interval. This keeps the filename under the pointer for inline renaming. Keyboard navigation to a different photo cancels the pending scroll. A press cannot replay after a newer navigation, capture replacement, lease change, modal, or window deactivation. The native original-file drag adapter retains its five-point threshold and freezes the original batch membership.
 
 Pulling down at the top of the Contact Sheet reveals a SwiftUI drawer spanning the photo section, with an Up One Folder icon and subfolder icons. The drawer has its own listing lifecycle and keeps the native collection host alive while opening and closing.
+
+The histogram owns its own thumbnail request and result. It shares the Fit settling interval with camera facts. The active Details editor stays bound to the current capture while these readouts wait. Collapsed Metadata skips field layout. Expanded Metadata shares its layout with camera fact selection.
 
 Hidden Details panes and hidden/minimized window inspectors are unmounted. Drafts, saves, conflicts, customization, and departure decisions live outside inspector presentation. Four stable layout slots keep the filmstrip in its own slot when Details disappears.
 

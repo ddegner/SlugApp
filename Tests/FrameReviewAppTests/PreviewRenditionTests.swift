@@ -6,6 +6,42 @@ import Testing
 @testable import FrameReviewApp
 
 struct PreviewRenditionTests {
+    @MainActor @Test func previewUsesThePairedJPEGWhenAvailableAndRespectsTheRAWPreference() {
+        let folder = URL(filePath: "/tmp", directoryHint: .isDirectory)
+        let raw = PhotoFile(url: folder.appending(path: "Frame.NEF"), kind: .raw, fileState: stat())
+        let jpeg = PhotoFile(url: folder.appending(path: "Frame.JPG"), kind: .raster, fileState: stat())
+        for (files, preferJPEG, source) in [([raw, jpeg], true, jpeg), ([raw], true, raw), ([raw, jpeg], false, raw)] {
+            let capture = PhotoCapture(id: "Frame", files: files, directory: folder, storageStem: "Frame",
+                                       hasAmbiguousCompanions: false)
+            let plan = PreviewRequestPlan(capture: capture, demand: .init(prefersPairedJPEG: preferJPEG))
+            for request in [plan.quick, PreviewRequestPlan.browsingFit(for: plan.fit), plan.fit] {
+                #expect(request.url == source.url)
+                #expect(request.revision == source.revision)
+                #expect(request.isRAW == (source.kind == .raw))
+            }
+            #expect(reviewRequest(capture, representation: .detail, pixels: 8192, pairedJPEG: preferJPEG).url == raw.url)
+        }
+    }
+
+    @Test func returningToFitRestoresTheCameraRenderingEvenForASingleRAW() {
+        func request(_ kind: ReviewImageRepresentation, _ pixels: Int) -> ReviewImageRequest {
+            ReviewImageRequest(url: URL(filePath: "/tmp/frame.NEF"), revision: "1", isRAW: true,
+                               representation: kind, maximumPixelSize: pixels)
+        }
+        let fit = request(.fit, 2048)
+        let browsing = PreviewRequestPlan.browsingFit(for: fit)
+        let detail = request(.detail, 8192)
+        #expect(browsing.representation == .browsingFit)
+        #expect(browsing.maximumPixelSize == 2048)
+        #expect(PreviewRequestPlan.canReuse(fit, for: browsing))
+        #expect(!PreviewRequestPlan.canReuse(browsing, for: fit))
+        #expect(!PreviewRequestPlan.canReuse(detail, for: fit))
+        #expect(!PreviewRequestPlan.canReuse(detail, for: browsing))
+        #expect(!PreviewRequestPlan.canReuse(fit, for: detail))
+        let small = request(.fit, 1024)
+        #expect(PreviewRequestPlan.browsingFit(for: small) == small)
+    }
+
     @Test func filmstripCentersTheCurrentPhotoIncludingBothEnds() {
         let viewport = CGSize(width: 900, height: 112)
         let geometry = OriginalAspectGeometry(itemCount: 2000, viewportExtent: 112, preferredWidth: 106,
@@ -23,6 +59,39 @@ struct PreviewRenditionTests {
         let origin = PreviewFilmstrip.centeredPoint(for: portrait, viewport: CGSize(width: 144, height: 700), position: .left)
         #expect(portrait.midY - origin.y == 350)
         #expect(origin.x == 0)
+    }
+
+    @Test(arguments: FilmstripPosition.allCases)
+    func filmstripOnlyPromotesVisibleTilesAndWarmsOneNeighborPerEdge(_ position: FilmstripPosition) throws {
+        let count = 2_000
+        let size = position == .bottom ? CGSize(width: 919, height: 112) : CGSize(width: 112, height: 612)
+        let geometry = OriginalAspectGeometry(itemCount: count, viewportExtent: position.crossAxisExtent(of: size),
+                                              preferredWidth: 106, filmstrip: true, filmstripPosition: position) {
+            [0.5, 1.5, 3.0][$0 % 3]
+        }
+
+        for index in [0, 1, 987, 988, 987, count - 1] {
+            let frame = try #require(geometry.frame(at: index))
+            let origin = PreviewFilmstrip.centeredPoint(for: frame, viewport: size, position: position)
+            let viewport = CGRect(origin: origin, size: size)
+            let window = FilmstripWindow(geometry: geometry, viewport: viewport, count: count)
+            let visible = geometry.frames.indices.filter { geometry.frame(at: $0)?.intersects(viewport) == true }
+            #expect(window.visible == visible)
+            #expect(window.priority(at: index) == .visible)
+            #expect(visible.allSatisfy { window.priority(at: $0) == .visible })
+            let first = try #require(visible.first)
+            let last = try #require(visible.last)
+            let neighbors = [first - 1, last + 1].filter { (0..<count).contains($0) }
+            #expect(window.mounted.filter { !visible.contains($0) } == neighbors)
+            #expect(neighbors.allSatisfy { window.priority(at: $0) == .prefetch })
+            #expect(neighbors.allSatisfy { window.priority(at: $0, repeating: true) == nil })
+            #expect(visible.allSatisfy { window.priority(at: $0, repeating: true) == .visible })
+            #expect(window.priority(at: first - 2) == nil)
+            #expect(window.priority(at: last + 2) == nil)
+        }
+        let empty = FilmstripWindow(geometry: geometry, viewport: .zero, count: count)
+        #expect(empty.mounted.isEmpty)
+        #expect(empty.priority(at: 0) == nil)
     }
 
     @Test func detailTracksDisplayedPhysicalSizeIn256PixelBuckets() {

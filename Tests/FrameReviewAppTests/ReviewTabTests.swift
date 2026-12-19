@@ -36,6 +36,87 @@ struct ReviewTabTests {
         }
     }
 
+    @Test(arguments: FilmstripPosition.allCases)
+    func filmstripFollowsNavigationBeforeLayoutWithoutReplayingClicks(_ position: FilmstripPosition) async throws {
+        try await withFolder { root in
+            let captures = try await scan(root)
+            let workspace = testWorkspace(supportDirectory: root.appendingPathComponent("Support"))
+            let tab = ReviewTab(lease: FolderLease(root))
+            workspace.folderTabs.append(tab)
+            workspace.folderTabs.activate(tab.id)
+            defer { workspace.close(tab) }
+            tab.mode = .preview
+            tab.isLoading = false
+            tab.replaceCaptures(captures, complete: true, marks: [:], ratings: [:])
+            let session = PreviewSession()
+            workspace.previewSession = session
+            workspace.previewPresentation.isActive = true
+            let strip = session.filmstrip
+            let size = position == .bottom ? CGSize(width: 919, height: 112) : CGSize(width: 112, height: 612)
+            let geometry = OriginalAspectGeometry(itemCount: captures.count, viewportExtent: 112, preferredWidth: 106,
+                                                  filmstrip: true, filmstripPosition: position) { [1.5, 0.75, 2][$0] }
+            let padding = PreviewFilmstrip.endPadding(geometry: geometry, count: captures.count, viewport: size, position: position)
+            let layout = FilmstripViewport.Layout(frames: FilmstripFrames(tab), size: size, position: position,
+                                                  revision: 0, leading: padding.leading, geometry: geometry)
+            let first = tab.visible[0], second = tab.visible[1], last = tab.visible[2]
+            tab.choose(first.id, extending: false, toggling: false)
+            strip.update(layout, in: tab)
+            let start = strip.origin
+            strip.clickedID = second.id
+            tab.choose(second.id, extending: false, toggling: false)
+            workspace.publishPreviewTargets()
+            #expect(strip.origin == start)
+            workspace.moveFocus(by: 1, surfaceMode: .preview)
+            #expect(tab.previewFocus == last.id)
+            #expect(strip.clickedID == nil)
+            let finalRect = layout.contentRect(at: strip.origin)
+            let finalTile = try #require(geometry.frame(at: 2))
+            #expect(abs(finalTile.midX - finalRect.midX) < 0.001)
+            #expect(abs(finalTile.midY - finalRect.midY) < 0.001)
+            strip.finishClick(second.id, in: tab)
+            #expect(layout.contentRect(at: strip.origin) == finalRect)
+
+            // Neither a repeated publication nor a layout pass undoes a manual scroll.
+            let manual = position == .bottom ? CGPoint(x: 40, y: 0) : CGPoint(x: 0, y: 40)
+            strip.userScrolled(to: manual, in: tab)
+            workspace.publishPreviewTargets()
+            strip.update(layout, in: tab)
+            #expect(strip.origin == manual)
+            workspace.moveFocus(by: -1, surfaceMode: .preview)
+            #expect(tab.previewFocus == second.id)
+            #expect(strip.origin != manual)
+            strip.update(nil, in: tab)
+            let hidden = strip.origin
+            workspace.moveFocus(by: -1, surfaceMode: .preview)
+            #expect(strip.origin == hidden)
+            strip.update(layout, in: tab)
+            #expect(strip.origin == start)
+        }
+    }
+
+    @Test func filmstripDiscardsFolderGeometryWhenSurveyUsesTheSameNumberOfFrames() async throws {
+        try await withFolder { root in
+            let photos = try await scan(root)
+            let tab = ReviewTab(lease: FolderLease(root))
+            tab.mode = .preview
+            tab.isLoading = false
+            tab.replaceCaptures(photos, complete: true, marks: [:], ratings: [:])
+            let cache = FilmstripGeometryCache()
+            let folder = FilmstripFrames(tab)
+            let original = cache.geometry(frames: folder, cross: 112, position: .bottom, revision: 0) { _ in 2 }
+            tab.survey.replace(Array(photos.reversed()), marks: Dictionary(
+                uniqueKeysWithValues: photos.map { ($0.id, LocalMark(picked: true)) }))
+            tab.mode = .survey
+            let survey = FilmstripFrames(tab)
+            #expect(folder.count == survey.count)
+            #expect(folder.generation == survey.generation)
+            #expect(folder != survey)
+            let updated = cache.geometry(frames: survey, cross: 112, position: .bottom, revision: 0) { _ in 0.75 }
+            #expect(original.frame(at: 0)?.width == 200)
+            #expect(updated.frame(at: 0)?.width == 75)
+        }
+    }
+
     @Test func previewArrowsOnlyInvalidateCommandsThatFollowTheCurrentPhoto() async throws {
         try await withFolder { root in
             let captures = try await scan(root)

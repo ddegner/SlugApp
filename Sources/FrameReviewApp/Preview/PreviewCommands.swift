@@ -52,8 +52,8 @@ final class ReviewWindowCommandContext {
         _ chord: ShortcutChord, repeating: Bool = false, workspace: Workspace, filmstrip: Bool
     ) -> Bool {
         let mode: ReviewMode = workspace.activeTab?.previewMode ?? .preview
-        return workspace.routeReviewKey(ReviewKeyEvent(chord: chord, repeating: repeating),
-                                       surface: filmstrip ? .filmstrip : .canvas, mode: mode)
+        let event = ReviewKeyEvent(chord: chord, repeating: repeating, timestamp: NSApp?.currentEvent?.timestamp)
+        return workspace.routeReviewKey(event, surface: filmstrip ? .filmstrip : .canvas, mode: mode)
     }
 }
 

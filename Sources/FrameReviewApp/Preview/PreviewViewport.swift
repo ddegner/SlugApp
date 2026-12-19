@@ -4,7 +4,8 @@ import SwiftUI
 struct PreviewViewport: View {
     let workspace: Workspace
     let capture: PhotoCapture?
-    let image: CGImage?
+    let rendition: ReviewImage?
+    private var image: CGImage? { rendition?.image }
     let originalLongSide: Int?
     let provisionalLongSide: Int?
     let magnification: PreviewMagnification
@@ -31,7 +32,8 @@ struct PreviewViewport: View {
             let pixels = pixelsForGeometry
             let zoom = transform.gestureZoom ?? magnification
             let geometry = PreviewGeometry(
-                viewport: proxy.size, pixels: pixels, backingScale: displayScale, magnification: zoom)
+                viewport: proxy.size, pixels: pixels, backingScale: displayScale, magnification: zoom,
+                cameraFrame: rendition?.cameraFrame)
             let fit = PreviewGeometry(
                 viewport: proxy.size, pixels: pixels, backingScale: displayScale, magnification: .fit)
             let fitLong = max(fit.imageRect.width, fit.imageRect.height)

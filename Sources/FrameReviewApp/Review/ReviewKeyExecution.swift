@@ -68,7 +68,16 @@ extension Workspace {
             hasPendingMetadataApplication: event.chord.key == "return" && hasPendingMetadataEditor(in: mode),
             verticalGridStep: verticalGridStep,
             alternateExportShortcut: preset.alternateExportShortcut, bindings: preset.bindings)
-        switch ReviewKeyRouter.route(event, in: context) {
+        let result = ReviewKeyRouter.route(event, in: context)
+        if mode == .preview {
+            switch result {
+            case .intent(.command(.previousFrame)), .intent(.command(.nextFrame)), .intent(.move):
+                previewSession?.navigationKeys.press(event)
+            default:
+                previewSession?.navigationKeys.end()
+            }
+        }
+        switch result {
         case .ignored:
             // Presets with modified navigation keys still allow spatial navigation in Survey.
             if mode == .survey, !context.blocked, !composing, !completing, context.canReview,

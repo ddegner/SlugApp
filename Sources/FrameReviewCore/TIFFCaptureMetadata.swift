@@ -249,6 +249,29 @@ struct TIFFCaptureMetadata: Equatable {
         return restored
     }
 
+    /// Panasonic can store the entire sensor picture in the JPEG and
+    /// describe the photographer's smaller frame separately in IFD0.
+    static func rw2Framing(_ url: URL) -> (sensor: CGRect, crop: CGRect, orientation: Int)? {
+        guard url.pathExtension.lowercased() == "rw2" else { return nil }
+        return withEditorialDirectory(url) { header, root, read in
+            guard let root, header.offset == rw2Header.count,
+                  read(0, rw2Header.count)?.elementsEqual(rw2Header) == true else { return nil }
+            func short(_ tag: UInt16) -> Int? {
+                guard case .present(_, 3, 1, let value) = field(tag, in: root.entries, order: header.order),
+                      value <= UInt16.max else { return nil }
+                return value
+            }
+            func rect(_ tag: UInt16) -> CGRect? {
+                guard let y = short(tag), let x = short(tag + 1), let bottom = short(tag + 2),
+                      let right = short(tag + 3), bottom > y, right > x else { return nil }
+                return CGRect(x: x, y: y, width: right - x, height: bottom - y)
+            }
+            guard let sensor = rect(0x04), let crop = rect(0x2f), sensor.contains(crop), sensor != crop,
+                  let orientation = short(0x112), (1...8).contains(orientation) else { return nil }
+            return (sensor, crop, orientation)
+        }
+    }
+
     private static func withEditorialDirectory<Value>(
         _ image: URL, extract: (Header, Directory?, ReadRange) -> Value?
     ) -> Value? {

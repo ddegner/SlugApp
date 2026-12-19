@@ -4,7 +4,6 @@ import AppKit
 /// background joins adjacent selections. Only the current tile gets brackets.
 final class ContactSheetMounts: NSView {
     private let backing = CAShapeLayer()
-    private let cornerBacking = CAShapeLayer()
     private let corners = CAShapeLayer()
     private var geometry: OriginalAspectGeometry.ContactSheet?
     private var rows = 0..<0
@@ -18,18 +17,12 @@ final class ContactSheetMounts: NSView {
         super.init(frame: frameRect)
         setAccessibilityElement(false)
         wantsLayer = true
-        for shape in [backing, cornerBacking, corners] {
+        for shape in [backing, corners] {
             shape.anchorPoint = .zero
             layer?.addSublayer(shape)
         }
-        // Match the Preview filmstrip's contrast on both light and dark backgrounds.
-        for shape in [cornerBacking, corners] {
-            shape.fillColor = nil
-            shape.lineCap = .round
-        }
-        cornerBacking.strokeColor = NSColor.black.withAlphaComponent(0.72).cgColor
-        cornerBacking.lineWidth = 3.5
-        corners.strokeColor = ReviewTheme.brackets.cgColor
+        corners.fillColor = nil
+        corners.lineCap = .round
         corners.lineWidth = 2
         updateColors()
     }
@@ -43,8 +36,12 @@ final class ContactSheetMounts: NSView {
 
     private func updateColors() {
         let dark = ReviewTheme.isDark(effectiveAppearance)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        corners.strokeColor = (dark ? ReviewTheme.brackets : ReviewTheme.lightModeSheetBrackets).cgColor
         backing.fillColor = (dark ? NSColor(srgbRed: 0.176, green: 0.196, blue: 0.220, alpha: 1)
                                   : NSColor(srgbRed: 0.808, green: 0.827, blue: 0.851, alpha: 1)).cgColor
+        CATransaction.commit()
     }
 
     func showZoomTarget(_ index: Int, grid: OriginalAspectGeometry.ContactSheet, in parent: NSView,
@@ -95,26 +92,25 @@ final class ContactSheetMounts: NSView {
     }
 
     private func display(fill: CGPath?, current: CGRect?, region: CGRect, position: CGPoint) {
-        let path = current.map { Self.cornerPath(for: $0) }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        for shape in [backing, cornerBacking, corners] {
+        for shape in [backing, corners] {
             shape.bounds = region
             shape.position = position
         }
         backing.path = fill
-        cornerBacking.path = path
-        corners.path = path
+        corners.path = current.map { Self.cornerPath(for: $0) }
         CATransaction.commit()
     }
 
     static func cornerPath(for tile: CGRect) -> CGPath {
         let path = CGMutablePath()
-        // Keep the entire contrast stroke inside the mount, including at a row boundary.
+        // Leave one point of the mount visible outside the stroke.
         let inset = 2 - OriginalAspectGeometry.spacing / 2
         let rect = tile.insetBy(dx: inset, dy: inset)
-        let arm = min(tile.width * 0.26, 18 * min(1.15, max(0.68, tile.width / 165)))
-        let radius = min(5.5, arm)
+        // Keep most of each edge open, even on the smallest thumbnails.
+        let arm = min(tile.width / 5, max(12, tile.width * 0.11), 20)
+        let radius = min(5.5, arm / 2)
 
         func corner(_ x: CGFloat, _ y: CGFloat, _ dx: CGFloat, _ dy: CGFloat) {
             path.move(to: CGPoint(x: x + dx * arm, y: y))

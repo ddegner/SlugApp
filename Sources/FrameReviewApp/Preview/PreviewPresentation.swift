@@ -179,7 +179,7 @@ struct PreviewDisplayObserver: NSViewRepresentable {
                   workspace.previewPresentation.owner == owner, !bounds.isEmpty,
                   workspace.activeTab === tab, tab.previewFocused == capture,
                   frame.leaseID == ObjectIdentifier(tab.lease), frame.belongs(to: capture),
-                  frame.request.representation == .fit else { return }
+                  frame.request.representation.isFit else { return }
             let next = PreviewMarkTarget(tab: tab, capture: capture)
             guard workspace.previewPresentation.target != next else { return }
             target = next

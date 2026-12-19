@@ -54,7 +54,7 @@ extension Workspace {
             prepareIngestSources(draft)
             refreshIngestGPSLocations(draft)
         }
-        captionNeighbors.removeAll()
+        metadataReads.clear()
         editorialCopyTask?.cancel()
         for tab in tabs {
             cancelAllReviewMarks(in: tab)
@@ -221,7 +221,7 @@ extension Workspace {
         loadFocusedMetadata(force: force, prepared: nil)
     }
 
-    private func loadFocusedMetadata(force: Bool, prepared: CaptionDestinationRead?) {
+    private func loadFocusedMetadata(force: Bool, prepared: MetadataReadCache.Read?) {
         publishPreviewTargets()
         finishMetadataAutosavesLeavingFocus()
         guard let capture = focusedCapture, let lease = activeTab?.lease,
@@ -256,11 +256,11 @@ extension Workspace {
         let request = FocusedMetadataRequest(captureID: capture.id, revision: version)
         focusedMetadataRequest = request
         let writeGeneration = metadataSaves.generations[capture.id, default: 0]
-        // Normal navigation and clean Save & Next can use the editor's warm reads too.
-        let neighbor = force ? nil : prepared ?? captionNeighbors.removeValue(forKey: capture.id)
-        let priorRead = neighbor?.matches(capture, generation: writeGeneration, lease: lease, readOrder: order) == true
-            ? neighbor?.take() : nil
-        // Submit the read before SwiftUI lays out the destination's loading state.
+        let priorRead = force ? nil : metadataReads.take(capture, prepared: prepared, lease: lease, workspace: self)
+        // Only a cold read for rapid Fit browsing can wait. Keep prepared reads and edits immediate.
+        let pause = !force && prepared == nil && priorRead == nil && captionFocusRequest == nil
+            && previewPresentation.isActive && previewSession?.isSteppingFit == true
+            ? previewSession?.navigationKeys.pause : nil
         focusedMetadataTask = Task.immediate { [weak self] in
             guard let self else { return }
             defer {
@@ -278,26 +278,22 @@ extension Workspace {
                 return current
             }
             do {
+                if let pause {
+                    await pause.value
+                    guard currentCapture() != nil else { return }
+                }
                 let review: XMPReviewMetadata
-                if let priorRead {
-                    // A save validates just before moving focus. Plain navigation
-                    // validates here instead, without holding up the photo switch.
-                    let current: Bool
-                    if prepared != nil { current = true }
-                    else { current = await CaptionDestinationRead.filesAreCurrent(capture) }
-                    if !current {
-                        priorRead.cancel()
+                if let priorRead, let cached = await priorRead.value() {
+                    // A sidecar can change while the read is in flight. Let the scan
+                    // resolve changed companions before making the new photo editable.
+                    guard await priorRead.checkIfReady() else {
                         guard currentCapture() != nil, let tab = activeTab else { return }
                         scheduleRefresh(tab, change: .files([capture.filename]), immediately: true)
-                        review = try await focusedMetadataReader.readReviewMetadata(for: capture, readOrder: order)
-                    } else {
-                        review = try await withTaskCancellationHandler {
-                            try await priorRead.value
-                        } onCancel: {
-                            priorRead.cancel()
-                        }
+                        return
                     }
+                    review = cached
                 } else {
+                    if priorRead != nil, currentCapture() == nil { return }
                     review = try await focusedMetadataReader.readReviewMetadata(for: capture, readOrder: order)
                 }
                 guard let current = currentCapture() else { return }
@@ -369,7 +365,10 @@ extension Workspace {
 
     func resetMetadataReadsAfterReauthorization(in tab: ReviewTab) {
         cancelAllReviewMarks(in: tab)
-        if tab.id == activeID { cancelFocusedMetadata() }
+        if tab.id == activeID {
+            metadataReads.clear()
+            cancelFocusedMetadata()
+        }
     }
 
     func cancelAllReviewMarks(in tab: ReviewTab) {
@@ -894,13 +893,16 @@ extension Workspace {
             // A cold shortcut can start a read while the current photo is saving.
             let candidate = stillFocused() && paste == nil && patch.caption != .unchanged
                 ? captionDestination(in: tab, from: id, surfaceMode: sourceMode, direction: direction) : nil
-            let prepared = candidate.flatMap { captionRead(for: $0, in: tab) }
+            let prepared = candidate.flatMap { metadataReads.read(for: $0, in: tab, workspace: self) }
             @MainActor func advanceIfStillFocused() async {
                 guard stillFocused() else { return }
                 var stale = false
-                if let candidate, tab.byID[candidate.id] == candidate,
-                   draftStore.session(for: candidate.id).draft?.isDirty != true {
-                    stale = await !CaptionDestinationRead.filesAreCurrent(candidate)
+                if let candidate, tab.byID[candidate.id] == candidate {
+                    if let prepared {
+                        stale = await !prepared.checkIfReady()
+                    } else if inspectorDraft(for: candidate)?.isDirty == false {
+                        stale = await !MetadataReadCache.filesAreCurrent(candidate)
+                    }
                     guard stillFocused() else { return }
                     if stale {
                         scheduleRefresh(tab, change: .files([candidate.filename]), immediately: true)

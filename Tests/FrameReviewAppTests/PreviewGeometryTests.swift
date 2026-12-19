@@ -82,6 +82,23 @@ struct PreviewGeometryTests {
         #expect(zoom.pinched(by: 0.5, fitLongSide: 400, actualLongSide: 200) == .beyondPixels(2.25))
     }
 
+    @Test func zoomKeepsThePointUnderTheCursorWhenRAWRevealsPixelsOutsideTheCameraFrame() {
+        let viewport = CGSize(width: 800, height: 450)
+        let cursor = CGPoint(x: 200, y: 100)
+        let fit = PreviewGeometry(viewport: viewport, pixels: CGSize(width: 1600, height: 900),
+                                  backingScale: 1, magnification: .fit)
+        let raw = PreviewGeometry(viewport: viewport, pixels: CGSize(width: 4000, height: 3000),
+                                  backingScale: 1, magnification: .pixels,
+                                  cameraFrame: CGRect(x: 0, y: 0.125, width: 1, height: 0.75))
+        let anchor = fit.imagePoint(at: cursor)
+        let origin = raw.scrollOrigin(for: anchor, at: cursor)
+        #expect(origin == CGPoint(x: 800, y: 775))
+        #expect(raw.imagePoint(at: CGPoint(x: origin.x + cursor.x, y: origin.y + cursor.y)) == anchor)
+        // The revealed margins remain reachable and round-trip during a pan.
+        let top = raw.imagePoint(at: CGPoint(x: 1000, y: 100))
+        #expect(raw.scrollOrigin(for: top, at: cursor) == CGPoint(x: 800, y: 0))
+    }
+
     @Test func fittingAndZoomingPreservePortraitProportions() {
         let viewport = CGSize(width: 800, height: 512)
         let pixels = CGSize(width: 1024, height: 2048)

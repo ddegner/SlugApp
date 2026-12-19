@@ -3,6 +3,7 @@ import Foundation
 struct ReviewKeyEvent: Equatable, Sendable {
     let chord: ShortcutChord
     var repeating = false
+    var timestamp: TimeInterval?
 }
 
 enum ReviewKeySurface: Equatable, Sendable {

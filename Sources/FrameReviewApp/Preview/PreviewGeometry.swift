@@ -74,8 +74,10 @@ struct PreviewGeometry: Equatable {
     let documentSize: CGSize
     let imageRect: CGRect
     private let pixelScale: CGFloat?
+    private let anchorRect: CGRect
 
-    init(viewport: CGSize, pixels: CGSize, backingScale: CGFloat, magnification: PreviewMagnification) {
+    init(viewport: CGSize, pixels: CGSize, backingScale: CGFloat, magnification: PreviewMagnification,
+         cameraFrame: CGRect? = nil) {
         self.viewport = viewport
 
         let backing = backingScale > 0 ? backingScale : 1
@@ -106,20 +108,23 @@ struct PreviewGeometry: Equatable {
             imageOrigin.y = (imageOrigin.y * pixelScale).rounded(.down) / pixelScale
         }
         imageRect = CGRect(origin: imageOrigin, size: imageSize)
+        // Anchor coordinates stay relative to the camera frame even when
+        // full RAW pixels become available above or beside the crop.
+        anchorRect = cameraFrame?.applying(CGAffineTransform(scaleX: imageSize.width, y: imageSize.height))
+            .offsetBy(dx: imageOrigin.x, dy: imageOrigin.y) ?? imageRect
     }
 
     func imagePoint(at documentPoint: CGPoint) -> CGPoint {
-        guard imageRect.width > 0, imageRect.height > 0 else { return CGPoint(x: 0.5, y: 0.5) }
-        return CGPoint(
-            x: min(max((documentPoint.x - imageRect.minX) / imageRect.width, 0), 1),
-            y: min(max((documentPoint.y - imageRect.minY) / imageRect.height, 0), 1)
-        )
+        guard !anchorRect.isEmpty else { return CGPoint(x: 0.5, y: 0.5) }
+        let x = min(max(documentPoint.x, imageRect.minX), imageRect.maxX)
+        let y = min(max(documentPoint.y, imageRect.minY), imageRect.maxY)
+        return CGPoint(x: (x - anchorRect.minX) / anchorRect.width, y: (y - anchorRect.minY) / anchorRect.height)
     }
 
     func scrollOrigin(for imagePoint: CGPoint, at viewportPoint: CGPoint) -> CGPoint {
         constrainedOrigin(CGPoint(
-            x: imageRect.minX + imagePoint.x * imageRect.width - viewportPoint.x,
-            y: imageRect.minY + imagePoint.y * imageRect.height - viewportPoint.y
+            x: anchorRect.minX + imagePoint.x * anchorRect.width - viewportPoint.x,
+            y: anchorRect.minY + imagePoint.y * anchorRect.height - viewportPoint.y
         ))
     }
 

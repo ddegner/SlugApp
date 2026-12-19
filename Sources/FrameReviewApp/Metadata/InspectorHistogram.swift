@@ -77,34 +77,33 @@ struct InspectorHistogram: Equatable, Sendable {
 }
 
 enum InspectorHistogramState {
+    case paused
     case loading
     case available(InspectorHistogram)
     case unavailable
 }
 
-struct InspectorHistogramProvider<Content: View>: View {
+struct InspectorHistogramView: View {
     private struct Work: Equatable {
         let request: ReviewImageRequest
         let lease: ObjectIdentifier
     }
 
-    let capture: PhotoCapture
+    let request: ReviewImageRequest?
     let media: MediaPipeline
     let lease: FolderLease
-    let preferPairedJPEG: Bool
-    @ViewBuilder let content: (InspectorHistogramState) -> Content
+    let compact: Bool
     @Environment(\.reviewPaneIsVisible) private var isPaneVisible
     @State private var finished: (work: Work, state: InspectorHistogramState)?
 
     var body: some View {
-        let work = Work(
-            request: reviewRequest(capture, representation: .thumbnail, pixels: 384, pairedJPEG: preferPairedJPEG),
-            lease: ObjectIdentifier(lease)
-        )
-        let state = finished?.work == work ? finished?.state ?? .loading : .loading
-        content(state)
-            .task(id: isPaneVisible ? work : nil, priority: .utility) {
-                guard isPaneVisible, finished?.work != work else { return }
+        let work = isPaneVisible ? request.map { Work(request: $0, lease: ObjectIdentifier(lease)) } : nil
+        let state: InspectorHistogramState = if let work {
+            finished?.work == work ? finished?.state ?? .loading : .loading
+        } else { .paused }
+        InspectorHistogramGraph(state: state, compact: compact)
+            .task(id: work, priority: .utility) {
+                guard let work, finished?.work != work else { return }
                 defer { withExtendedLifetime(lease) {} }
                 do {
                     let state = try await load(work.request)
@@ -175,6 +174,8 @@ struct InspectorHistogramGraph: View {
         switch state {
         case .available(let histogram):
             graph(histogram)
+        case .paused:
+            Color.clear.accessibilityHidden(true)
         case .loading:
             if !compact {
                 ProgressView()

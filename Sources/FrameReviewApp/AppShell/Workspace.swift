@@ -36,7 +36,7 @@ final class Workspace {
     @ObservationIgnored let metadata: XMPStore
     // An unrelated sidecar publication can block the writer on slow storage.
     @ObservationIgnored let focusedMetadataReader = XMPStore()
-    @ObservationIgnored var captionNeighbors: [String: CaptionDestinationRead] = [:]
+    @ObservationIgnored let metadataReads = MetadataReadCache()
     @ObservationIgnored let ratingReader: XMPStore
     @ObservationIgnored let reviewMarkBatchOverride: ReviewMarkBatchReader?
     @ObservationIgnored var availableEmbeddingWriters: [XMPStore]
@@ -897,7 +897,7 @@ final class Workspace {
         metadataSaves.inspected.remove(tab.id)
         folderTabs.remove(at: index)
         if activeID == tab.id {
-            captionNeighbors.removeAll()
+            metadataReads.clear()
             cancelSidebarFolderOpen()
             folderTabs.activate(nil)
             if clearsBrowserLocation { browser.clear() }
@@ -1733,8 +1733,8 @@ final class Workspace {
         case .filmstrip: .filmstrip
         default: surfaceMode == .grid ? .grid : .canvas
         }
-        return routeReviewKey(ReviewKeyEvent(chord: chord, repeating: event.isARepeat), surface: surface,
-                              mode: surfaceMode, verticalGridStep: verticalGridStep,
+        return routeReviewKey(ReviewKeyEvent(chord: chord, repeating: event.isARepeat, timestamp: event.timestamp),
+                              surface: surface, mode: surfaceMode, verticalGridStep: verticalGridStep,
                               composing: (window?.firstResponder as? NSTextView)?.hasMarkedText() == true)
     }
 }

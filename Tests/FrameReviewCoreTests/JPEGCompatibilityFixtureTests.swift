@@ -364,7 +364,23 @@ final class JPEGCompatibilityFixtureTests: XCTestCase {
             XCTAssertEqual(physical.caption, caption, name)
             let result = try Data(contentsOf: edited, options: .mappedIfSafe)
             let slot = try standardXMPSlot(in: original)
-            XCTAssertEqual(try standardXMPSlot(in: result), slot, name)
+            // A caption writes IIM alongside XMP. The adjacent APP13 must fit
+            // exactly within the old padding, without moving the MP Index.
+            let xmp = try standardXMPSlot(in: result)
+            XCTAssertEqual(xmp.lowerBound, slot.lowerBound, name)
+            let iptc = xmp.upperBound
+            let marker = try XCTUnwrap(result.indices.contains(iptc + 3) ? result[iptc..<(iptc + 4)] : nil)
+            XCTAssertTrue(marker.starts(with: [0xff, 0xed]), name)
+            let length = Int(marker[iptc + 2]) << 8 | Int(marker[iptc + 3])
+            XCTAssertEqual(iptc + 2 + length, slot.upperBound, name)
+            let header = try XCTUnwrap(JPEGXMPLayout.readHeaderMetadata(edited, includesAllLegacyFields: true))
+            XCTAssertEqual(header.legacy.caption, caption, name)
+            let cameraJPEG = try XCTUnwrap(JPEGXMPLayout.cameraPreview(
+                in: MetadataBuffer(bytes: original), maximumBytes: CameraPreview.maximumBytes
+            ))
+            XCTAssertEqual(try JPEGXMPLayout.cameraPreview(
+                in: MetadataBuffer(bytes: result), maximumBytes: CameraPreview.maximumBytes
+            ), cameraJPEG, name)
             XCTAssertEqual(result.count, original.count, name)
             XCTAssertTrue(result.prefix(upTo: slot.lowerBound).elementsEqual(original.prefix(upTo: slot.lowerBound)), name)
             XCTAssertTrue(result.suffix(from: slot.upperBound).elementsEqual(original.suffix(from: slot.upperBound)), name)

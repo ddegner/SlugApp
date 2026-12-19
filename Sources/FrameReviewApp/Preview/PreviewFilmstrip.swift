@@ -10,53 +10,51 @@ struct PreviewFilmstrip: View {
     @Environment(\.reviewPaneIsVisible) private var isVisible
     @Environment(\.reviewSplitIsResizing) private var isResizing
     @Environment(\.displayScale) private var displayScale
-    @State private var scroll = ScrollPosition(point: .zero)
-    @State private var visible = CGRect.zero
+    let session: PreviewSession
     @State private var renditionPixels: Int?
     @State private var geometryCache = FilmstripGeometryCache()
     @State private var measuredRevision = 0
-    @State private var centersFocus = true
-    @State private var clickedID: PhotoCapture.ID?
-    @State private var leadingAnchor: (id: String, offset: CGFloat)?
 
     var body: some View {
+        @Bindable var viewport = session.filmstrip
         GeometryReader { proxy in
             let captures = tab.previewFrames
             let positions = tab.previewPosition
             let lease = tab.lease
             let cross = position.crossAxisExtent(of: proxy.size)
+            let frames = FilmstripFrames(tab)
             let geometry = geometryCache.geometry(
-                layout: mode == .survey ? tab.survey.layoutGeneration : tab.layoutGeneration, count: captures.count,
-                cross: cross, position: position, revision: measuredRevision
+                frames: frames, cross: cross, position: position, revision: measuredRevision
             ) { index in
                 geometryCache.aspect(for: source(captures[index]))
             }
             let padding = Self.endPadding(
                 geometry: geometry, count: captures.count, viewport: proxy.size, position: position)
-            let rawViewport = visible.isEmpty ? CGRect(origin: .zero, size: proxy.size) : visible
-            let viewport = rawViewport.offsetBy(
-                dx: position.scrollsHorizontally ? -padding.leading : 0,
-                dy: position.scrollsHorizontally ? 0 : -padding.leading)
-            let overscan = viewport.insetBy(
-                dx: position.scrollsHorizontally ? -proxy.size.width : 0,
-                dy: position.scrollsHorizontally ? 0 : -proxy.size.height)
-            let indices = geometry.items(in: overscan)
+            let layout = FilmstripViewport.Layout(
+                frames: frames, size: proxy.size, position: position, revision: measuredRevision,
+                leading: padding.leading, geometry: geometry)
+            let window = FilmstripWindow(geometry: geometry, viewport: layout.contentRect(at: viewport.origin),
+                                         count: captures.count)
+            let active = isVisible && !isResizing && workspace.previewPresentation.isActive
+            let repeating = session.isRepeatingFit
+            let visibleCaptures = window.visible.map { captures[$0] }
             let bucket = min(
                 MediaPipeline.maximumGridThumbnailPixelSize,
                 max(128, Int(ceil(max(1, cross - 2 * OriginalAspectGeometry.inset) * displayScale / 64)) * 64))
             ScrollView(position.scrollsHorizontally ? .horizontal : .vertical) {
                 ZStack(alignment: .topLeading) {
-                    ForEach(indices.map { captures[$0] }) { capture in
+                    ForEach(captures[window.mounted]) { capture in
                         if let index = positions[capture.id], let rect = geometry.frame(at: index) {
                             PreviewFilmstripTile(
                                 workspace: workspace, tab: tab, capture: capture, lease: lease, mode: mode,
                                 pixels: renditionPixels ?? bucket,
-                                loads: isVisible && !isResizing && workspace.previewPresentation.isActive,
+                                priority: active ? window.priority(at: index, repeating: repeating) : nil,
+                                repeating: repeating,
                                 selected: tab.selection.contains(capture.id),
                                 choose: { opensReference, modifiers in
                                     // Select immediately, but keep the off-center tile under
                                     // the pointer so a second click hits the same filename.
-                                    if tab.previewFocus != capture.id { clickedID = capture.id }
+                                    if tab.previewFocus != capture.id { viewport.clickedID = capture.id }
                                     focus.wrappedValue = .filmstrip
                                     FrozenMenuTarget(workspace: workspace, tab: tab, capture: capture)
                                         .choosePreviewFrame(opensReference: opensReference, modifiers: modifiers)
@@ -80,27 +78,12 @@ struct PreviewFilmstrip: View {
                 .padding(position.scrollsHorizontally ? .leading : .top, padding.leading)
                 .padding(position.scrollsHorizontally ? .trailing : .bottom, padding.trailing)
             }
-            .scrollPosition($scroll)
+            .scrollPosition($viewport.scroll)
             .onScrollGeometryChange(for: CGRect.self) {
                 $0.visibleRect
             } action: { _, rect in
-                visible = rect
-                let geometryRect = rect.offsetBy(
-                    dx: position.scrollsHorizontally ? -padding.leading : 0,
-                    dy: position.scrollsHorizontally ? 0 : -padding.leading)
-                if scroll.isPositionedByUser {
-                    centersFocus = false
-                    if let index = geometry.items(in: geometryRect).first, let frame = geometry.frame(at: index) {
-                        leadingAnchor = (
-                            captures[index].id,
-                            position.scrollsHorizontally
-                                ? frame.minX - geometryRect.minX : frame.minY - geometryRect.minY
-                        )
-                    }
-                }
-                guard workspace.activeTab === tab else { return }
-                workspace.previewSession?.filmstripVisibleIDs = geometry.items(in: geometryRect).map {
-                    captures[$0].id
+                if viewport.scroll.isPositionedByUser {
+                    viewport.userScrolled(to: rect.origin, in: tab)
                 }
             }
             .focusable()
@@ -108,62 +91,18 @@ struct PreviewFilmstrip: View {
             .modifier(PreviewFilmstripFocus { focus.wrappedValue = .filmstrip })
             .focusEffectDisabled()
             .accessibilityLabel("Preview filmstrip")
+            .onChange(of: isVisible && !isResizing ? layout : nil, initial: true) { _, current in
+                viewport.update(current, in: tab)
+            }
             .onChange(of: focus.wrappedValue) { _, focused in
-                if focused == .filmstrip {
-                    centersFocus = true
-                    center(geometry, viewport: proxy.size)
-                }
+                if focused == .filmstrip { viewport.follow(tab, force: true) }
             }
-            .onChange(of: tab.previewFocus, initial: true) { _, current in
-                if clickedID != current { clickedID = nil }
-                centersFocus = true
-                center(geometry, viewport: proxy.size)
-            }
-            .task(id: clickedID) {
-                guard let clickedID else { return }
+            .onChange(of: tab.previewFocus) { _, _ in viewport.follow(tab) }
+            .task(id: viewport.clickedID) {
+                guard let id = viewport.clickedID else { return }
                 do { try await Task.sleep(for: .seconds(NSEvent.doubleClickInterval)) }
                 catch { return }
-                guard self.clickedID == clickedID else { return }
-                self.clickedID = nil
-                if centersFocus, tab.previewFocus == clickedID { center(geometry, viewport: proxy.size) }
-            }
-            .onChange(of: position) { _, _ in
-                centersFocus = true
-                center(geometry, viewport: proxy.size)
-            }
-            .onChange(of: proxy.size) { _, size in
-                guard isVisible, !isResizing else { return }
-                if centersFocus { center(geometry, viewport: size) }
-                else if let anchor = leadingAnchor, let index = tab.previewPosition[anchor.id], let frame = geometry.frame(at: index) {
-                    let point = position.scrollsHorizontally
-                        ? CGPoint(x: frame.minX + padding.leading - anchor.offset, y: 0)
-                        : CGPoint(x: 0, y: frame.minY + padding.leading - anchor.offset)
-                    visible = CGRect(origin: point, size: size)
-                    scroll.scrollTo(point: point)
-                }
-            }
-            .onChange(of: isVisible) { _, shown in
-                if shown {
-                    centersFocus = true
-                    center(geometry, viewport: proxy.size)
-                }
-            }
-            .onChange(of: geometry.contentSize) { _, _ in
-                guard !isResizing else { return }
-                if centersFocus {
-                    center(geometry, viewport: proxy.size)
-                } else if let anchor = leadingAnchor, let index = tab.previewPosition[anchor.id],
-                    let frame = geometry.frame(at: index)
-                {
-                    let point =
-                        position.scrollsHorizontally
-                        ? CGPoint(x: frame.minX + padding.leading - anchor.offset, y: 0)
-                        : CGPoint(x: 0, y: frame.minY + padding.leading - anchor.offset)
-                    scroll.scrollTo(point: point)
-                }
-            }
-            .onChange(of: isResizing) { _, resizing in
-                if !resizing && centersFocus { center(geometry, viewport: proxy.size) }
+                viewport.finishClick(id, in: tab)
             }
             .task(id: ThumbnailExtent(pixels: bucket, resizing: isResizing, visible: isVisible)) {
                 guard isVisible, !isResizing else { return }
@@ -172,16 +111,15 @@ struct PreviewFilmstrip: View {
                 }
                 renditionPixels = bucket
             }
-            .task(
-                id: VisibleMarks(
-                    captures: geometry.items(in: viewport).map { captures[$0] },
-                    lease: ObjectIdentifier(tab.lease),
-                    active: isVisible && !isResizing && workspace.previewPresentation.isActive)
-            ) {
-                guard isVisible, !isResizing, workspace.previewPresentation.isActive else { return }
+            .onChange(of: isVisible ? visibleCaptures.map(\.id) : [], initial: true) { _, ids in
+                guard workspace.activeTab === tab else { return }
+                session.filmstripVisibleIDs = ids
+            }
+            .task(id: VisibleMarks(captures: visibleCaptures, lease: ObjectIdentifier(lease), active: active)) {
+                guard active else { return }
                 do { try await Task.sleep(for: .milliseconds(160)) } catch { return }
                 guard workspace.activeTab === tab, tab.lease === lease else { return }
-                await workspace.loadViewportReviewMarks(geometry.items(in: viewport).map { captures[$0] }, in: tab)
+                await workspace.loadViewportReviewMarks(visibleCaptures, in: tab)
             }
         }
         .background(.black.opacity(0.15))
@@ -202,21 +140,9 @@ struct PreviewFilmstrip: View {
     }
 
     private func source(_ capture: PhotoCapture) -> PhotoFile {
-        workspace.preferences.preferPairedJPEG ? capture.raster ?? capture.primary : capture.primary
+        reviewSource(capture, pairedJPEG: workspace.preferences.preferPairedJPEG)
     }
 
-    private func center(_ geometry: OriginalAspectGeometry, viewport: CGSize) {
-        guard isVisible, !isResizing, let id = tab.previewFocus, id != clickedID, let index = tab.previewPosition[id],
-            let rect = geometry.frame(at: index)
-        else { return }
-        let padding = Self.endPadding(
-            geometry: geometry, count: tab.previewFrames.count, viewport: viewport, position: position)
-        let point = Self.centeredPoint(
-            for: rect, viewport: viewport, position: position, leadingPadding: padding.leading)
-        guard visible != CGRect(origin: point, size: viewport) else { return }
-        visible = CGRect(origin: point, size: viewport)
-        scroll.scrollTo(point: point)
-    }
     nonisolated static func centeredPoint(
         for rect: CGRect, viewport: CGSize, position: FilmstripPosition,
         leadingPadding: CGFloat = 0
@@ -240,14 +166,138 @@ struct PreviewFilmstrip: View {
                 half - (horizontal ? geometry.contentSize.width - last.midX : geometry.contentSize.height - last.midY))
         )
     }
+}
 
+/// The folder and Survey can have the same count and generation in different orders.
+/// Use the same identity for cached geometry, scrolling and keyboard navigation.
+struct FilmstripFrames: Equatable {
+    let tabID: UUID
+    let leaseID: ObjectIdentifier
+    let survey: Bool
+    let generation: Int
+    let count: Int
+
+    @MainActor init(_ tab: ReviewTab) {
+        tabID = tab.id
+        leaseID = ObjectIdentifier(tab.lease)
+        survey = tab.mode == .survey
+        generation = survey ? tab.survey.layoutGeneration : tab.layoutGeneration
+        count = tab.previewFrames.count
+    }
+}
+
+/// The window's scroll position advances in the same transaction as the photo.
+/// Pointer scrolling owns the leading edge until the next navigation.
+@MainActor @Observable
+final class FilmstripViewport {
+    struct Layout: Equatable {
+        let frames: FilmstripFrames
+        let size: CGSize
+        let position: FilmstripPosition
+        let revision: Int
+        let leading: CGFloat
+        let geometry: OriginalAspectGeometry
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.frames == rhs.frames && lhs.position == rhs.position && lhs.size == rhs.size
+                && lhs.revision == rhs.revision && lhs.leading == rhs.leading
+        }
+
+        func contentRect(at origin: CGPoint) -> CGRect {
+            CGRect(origin: origin, size: size).offsetBy(
+                dx: position.scrollsHorizontally ? -leading : 0,
+                dy: position.scrollsHorizontally ? 0 : -leading)
+        }
+    }
+
+    var scroll = ScrollPosition(point: .zero)
+    private(set) var origin = CGPoint.zero
+    var clickedID: String?
+    @ObservationIgnored private var layout: Layout?
+    @ObservationIgnored private var focusedID: String?
+    @ObservationIgnored private var anchor: (id: String, offset: CGFloat)?
+
+    func update(_ next: Layout?, in tab: ReviewTab) {
+        if let layout, let next, layout.position != next.position || layout.frames.survey != next.frames.survey
+            || layout.frames.tabID != next.frames.tabID || layout.frames.leaseID != next.frames.leaseID {
+            anchor = nil
+            clickedID = nil
+        }
+        layout = next
+        guard let next else {
+            clickedID = nil
+            return
+        }
+        if let anchor, focusedID == tab.previewFocus, let index = tab.previewPosition[anchor.id],
+           let frame = next.geometry.frame(at: index) {
+            move(to: next.position.scrollsHorizontally
+                ? CGPoint(x: frame.minX + next.leading - anchor.offset, y: 0)
+                : CGPoint(x: 0, y: frame.minY + next.leading - anchor.offset))
+        } else {
+            follow(tab, force: true)
+        }
+    }
+
+    func follow(_ tab: ReviewTab, force: Bool = false) {
+        guard let layout, layout.frames == FilmstripFrames(tab),
+              let id = tab.previewFocus, force || id != focusedID,
+              let index = tab.previewPosition[id], let rect = layout.geometry.frame(at: index) else { return }
+        focusedID = id
+        anchor = nil
+        guard id != clickedID else { return }
+        clickedID = nil
+        move(to: PreviewFilmstrip.centeredPoint(for: rect, viewport: layout.size, position: layout.position,
+                                               leadingPadding: layout.leading))
+    }
+
+    func finishClick(_ id: String, in tab: ReviewTab) {
+        guard clickedID == id else { return }
+        clickedID = nil
+        if anchor == nil && tab.previewFocus == id { follow(tab, force: true) }
+    }
+
+    func userScrolled(to point: CGPoint, in tab: ReviewTab) {
+        guard let layout, layout.frames == FilmstripFrames(tab) else { return }
+        origin = point
+        let rect = layout.contentRect(at: point)
+        guard let index = layout.geometry.items(in: rect).first, tab.previewFrames.indices.contains(index),
+              let frame = layout.geometry.frame(at: index) else { return }
+        anchor = (tab.previewFrames[index].id, layout.position.scrollsHorizontally
+            ? frame.minX - rect.minX : frame.minY - rect.minY)
+    }
+
+    private func move(to point: CGPoint) {
+        guard origin != point else { return }
+        origin = point
+        scroll.scrollTo(point: point)
+    }
+}
+
+/// Only the two immediate neighbors need a head start as the strip moves.
+struct FilmstripWindow {
+    let visible: [Int]
+    let mounted: Range<Int>
+
+    init(geometry: OriginalAspectGeometry, viewport: CGRect, count: Int) {
+        visible = geometry.items(in: viewport)
+        if let first = visible.first, let last = visible.last {
+            mounted = max(0, first - 1)..<min(count, last + 2)
+        } else {
+            mounted = 0..<0
+        }
+    }
+
+    func priority(at index: Int, repeating: Bool = false) -> ReviewImagePriority? {
+        guard mounted.contains(index) else { return nil }
+        if visible.contains(index) { return .visible }
+        return repeating ? nil : .prefetch
+    }
 }
 
 @MainActor
 final class FilmstripGeometryCache {
     private struct Key: Equatable {
-        let layout: Int
-        let count: Int
+        let frames: FilmstripFrames
         let cross: CGFloat
         let position: FilmstripPosition
         let revision: Int
@@ -289,14 +339,13 @@ final class FilmstripGeometryCache {
     isolated deinit { cancelPending() }
 
     func geometry(
-        layout: Int, count: Int, cross: CGFloat, position: FilmstripPosition, revision: Int,
+        frames: FilmstripFrames, cross: CGFloat, position: FilmstripPosition, revision: Int,
         aspect: (Int) -> CGFloat?
     ) -> OriginalAspectGeometry {
-        let next = Key(
-            layout: layout, count: count, cross: cross, position: position, revision: revision)
+        let next = Key(frames: frames, cross: cross, position: position, revision: revision)
         if key != next {
             value = OriginalAspectGeometry(
-                itemCount: count, viewportExtent: cross, preferredWidth: 106,
+                itemCount: frames.count, viewportExtent: cross, preferredWidth: 106,
                 filmstrip: true, filmstripPosition: position, aspectRatioAtIndex: aspect)
             key = next
         }
@@ -311,7 +360,8 @@ private struct PreviewFilmstripTile: View, Equatable {
     let lease: FolderLease
     let mode: ReviewMode
     let pixels: Int
-    let loads: Bool
+    let priority: ReviewImagePriority?
+    let repeating: Bool
     let selected: Bool
     let choose: (Bool, NSEvent.ModifierFlags) -> Void
     let aspect: (CGFloat) -> Void
@@ -326,8 +376,8 @@ private struct PreviewFilmstripTile: View, Equatable {
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.workspace === rhs.workspace && lhs.tab === rhs.tab && lhs.capture == rhs.capture && lhs.lease === rhs.lease
-            && lhs.pixels == rhs.pixels && lhs.loads == rhs.loads && lhs.selected == rhs.selected
-            && lhs.mode == rhs.mode
+            && lhs.pixels == rhs.pixels && lhs.priority == rhs.priority && lhs.selected == rhs.selected
+            && lhs.mode == rhs.mode && lhs.repeating == rhs.repeating
     }
 
     var body: some View {
@@ -339,6 +389,8 @@ private struct PreviewFilmstripTile: View, Equatable {
             $0.request.url == request.url && $0.request.revision == request.revision ? $0.image : nil
         }
         let image = cached ?? retained ?? workspace.media.peekCachedThumbnail(for: request)
+        // A cached thumbnail from this revision is sufficient until the arrow is released.
+        let loadPriority = repeating && image != nil ? nil : priority
         let entry = workspace.marksStore.entry(for: capture.id)
         ZStack {
             Rectangle().fill(.black.opacity(0.25))
@@ -392,12 +444,12 @@ private struct PreviewFilmstripTile: View, Equatable {
         .onChange(of: image.map { CGSize(width: $0.pixelWidth, height: $0.pixelHeight) }, initial: true) { _, size in
             if let size { aspect(size.width / max(1, size.height)) }
         }
-        .task(id: ThumbnailWork(request: loads ? request : nil, lease: ObjectIdentifier(lease))) {
-            guard loads else { return }
+        .task(id: ThumbnailWork(request: request, lease: ObjectIdentifier(lease), priority: loadPriority)) {
+            guard let priority = loadPriority else { return }
             defer { withExtendedLifetime(lease) {} }
             let value =
                 if let cached { cached } else {
-                    try? await workspace.media.image(for: request, priority: .visible)
+                    try? await workspace.media.image(for: request, priority: priority)
                 }
             guard let value, !Task.isCancelled, tab.lease === lease, tab.byID[capture.id] == capture else { return }
             rendition = (request, value)
@@ -405,8 +457,9 @@ private struct PreviewFilmstripTile: View, Equatable {
     }
 
     private struct ThumbnailWork: Equatable {
-        let request: ReviewImageRequest?
+        let request: ReviewImageRequest
         let lease: ObjectIdentifier
+        let priority: ReviewImagePriority?
     }
 
     @ViewBuilder private func badges(for entry: ReviewMarksEntry) -> some View {

@@ -405,7 +405,7 @@ private struct PreviewPaneContents: View {
                     if let content {
                         PreviewFilmstrip(
                             workspace: workspace, tab: content.tab, mode: content.mode,
-                            position: input.configuration.position, focus: focus
+                            position: input.configuration.position, focus: focus, session: session
                         ).id(content.tab.id)
                     }
                 }, sizeChanged: input.sizeChanged)
@@ -994,8 +994,7 @@ private struct PreviewPane: View {
             }
             // A sharper current rendition can satisfy a smaller request without another decode.
             let request = planned.flatMap { planned -> ReviewImageRequest in
-                if !wantsOriginal, let retained, retained.request.url == planned.url,
-                    retained.request.revision == planned.revision,
+                if !wantsOriginal, let retained, PreviewRequestPlan.canReuse(retained.request, for: planned),
                     max(retained.image.pixelWidth, retained.image.pixelHeight) >= planned.maximumPixelSize
                 {
                     return retained.request
@@ -1094,7 +1093,7 @@ private struct PreviewPane: View {
                     if error != nil && fullFallback == nil {
                         DetailFallback(detail: request, preview: alternate)
                     } else if alternate.isRAW, display == nil {
-                        // An embedded thumbnail stays on ImageIO, even when the camera provides none.
+                        // A missing thumbnail must not start a second RAW render.
                         DetailFallback(
                             detail: request,
                             preview: ReviewImageRequest(
@@ -1116,7 +1115,7 @@ private struct PreviewPane: View {
                     Color(red: 0.055, green: 0.065, blue: 0.08)
                 }
                 PreviewViewport(
-                    workspace: workspace, capture: capture, image: display?.image,
+                    workspace: workspace, capture: capture, rendition: display,
                     originalLongSide: measuredLongSide, provisionalLongSide: estimatedLongSide,
                     magnification: magnification, session: session, isReference: !acceptsKeys,
                     title: title, viewerValue: viewerValue, viewerHelp: viewerHelp,

@@ -24,10 +24,16 @@ struct ReviewWindowKeyMonitor: NSViewRepresentable {
             super.viewDidMoveToWindow()
             disconnect()
             guard window != nil else { return }
-            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            let events: NSEvent.EventTypeMask = role == .preview
+                ? [.keyDown, .keyUp, .leftMouseDown, .rightMouseDown, .otherMouseDown] : .keyDown
+            monitor = NSEvent.addLocalMonitorForEvents(matching: events) { [weak self] event in
                 guard let self, let workspace, let window,
                       window === workspace.windowRouter.window(for: role), window === NSApp.keyWindow,
                       (event.window ?? window) === window else { return event }
+                if role == .preview, event.type != .keyDown || !event.isARepeat {
+                    workspace.previewSession?.navigationKeys.end()
+                }
+                guard event.type == .keyDown else { return event }
                 if workspace.handleReviewTab(event, in: window, role: role) {
                     return nil
                 }

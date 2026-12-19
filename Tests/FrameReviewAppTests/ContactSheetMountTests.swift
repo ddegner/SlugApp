@@ -41,18 +41,16 @@ struct ContactSheetMountTests {
     @Test func onlyTheCurrentSelectedTileHasFourRoundedCorners() throws {
         let mounts = ContactSheetMounts()
         let layers = try #require(mounts.layer?.sublayers?.compactMap { $0 as? CAShapeLayer })
-        try #require(layers.count == 3)
-        let backing = layers[1], corners = layers[2]
-        #expect(corners.strokeColor == ReviewTheme.brackets.cgColor)
+        try #require(layers.count == 2)
+        let corners = layers[1]
+        #expect(corners.fillColor == nil)
         #expect(corners.lineCap == .round)
         #expect(corners.lineWidth == 2)
-        #expect(backing.lineWidth == 3.5)
         let viewport = CGRect(x: 0, y: 0, width: grid.viewportWidth, height: 540)
         var ids = (0..<15).map(String.init)
         let selection = Set(ids.dropLast())
         for index in [6, 8, 14] {
             mounts.update(grid: grid, viewport: viewport, ids: ids, selection: selection, focus: ids[index], force: true)
-            #expect(backing.path == corners.path)
             if index == 14 {
                 #expect(corners.path == nil)
                 #expect(layers[0].path?.isEmpty == false)
@@ -69,6 +67,21 @@ struct ContactSheetMountTests {
             #expect(corners.path == ContactSheetMounts.cornerPath(for: grid.frame(at: index)))
             ids.swapAt(6, 7)
         }
+    }
+
+    @Test(arguments: [36, 56, 82, 174, 442])
+    func roundedCornersLeaveTheMiddleOfEachEdgeOpen(_ size: Int) {
+        let side = CGFloat(size)
+        let tile = CGRect(x: 0, y: 0, width: side, height: side)
+        let outset = OriginalAspectGeometry.spacing / 2
+        let mount = tile.insetBy(dx: -outset, dy: -outset)
+        let path = ContactSheetMounts.cornerPath(for: tile)
+        let stroke = path.copy(strokingWithWidth: 2, lineCap: .round, lineJoin: .round, miterLimit: 1)
+        #expect(elementCount(.addQuadCurveToPoint, in: path) == 4)
+        #expect(mount.contains(stroke.boundingBoxOfPath))
+        let middle = mount.width / 4
+        #expect(!stroke.intersects(CGPath(rect: mount.insetBy(dx: middle, dy: 0), transform: nil)))
+        #expect(!stroke.intersects(CGPath(rect: mount.insetBy(dx: 0, dy: middle), transform: nil)))
     }
 
     @Test func reflowJoinsNewNeighborsWithoutASelectionChange() throws {

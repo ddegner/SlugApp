@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -19,8 +20,8 @@
 #include <libraw/libraw.h>
 
 namespace {
-constexpr uint64_t protocolVersion = 2;
-constexpr char decoderBuild[] = "libraw-0.22.3-x3f-3";
+constexpr uint64_t protocolVersion = 3;
+constexpr char decoderBuild[] = "libraw-0.22.3-preview-4";
 constexpr size_t maximumSourceBytes = 128 * 1024 * 1024;
 constexpr size_t maximumPreviewBytes = 16 * 1024 * 1024;
 constexpr uint64_t maximumRequestWindow = 2 * NSEC_PER_SEC;
@@ -39,20 +40,23 @@ constexpr CameraProfile cameraProfiles[] = {
     {"dp0 Quattro", true}, {"dp2 Quattro", true}, {"sd Quattro", true}, {"sd Quattro H", true}
 };
 
-bool readX3F(int file, std::vector<unsigned char> &source) {
+size_t sourceSize(int file) {
     struct stat info = {};
     int flags = fcntl(file, F_GETFL);
     if (flags == -1 || (flags & O_ACCMODE) != O_RDONLY || fstat(file, &info) != 0 || !S_ISREG(info.st_mode) ||
         info.st_size <= 4 || static_cast<uint64_t>(info.st_size) > maximumSourceBytes) {
-        return false;
+        return 0;
     }
+    return static_cast<size_t>(info.st_size);
+}
 
+bool readX3F(int file, size_t size, std::vector<unsigned char> &source) {
     unsigned char magic[4];
     if (pread(file, magic, sizeof(magic), 0) != sizeof(magic) || std::memcmp(magic, "FOVb", 4) != 0) {
         return false;
     }
 
-    source.resize(static_cast<size_t>(info.st_size));
+    source.resize(size);
     size_t offset = 0;
     while (offset < source.size()) {
         ssize_t count = pread(file, source.data() + offset, source.size() - offset, static_cast<off_t>(offset));
@@ -71,9 +75,62 @@ void setPositive(xpc_object_t reply, const char *key, double value) {
     if (value > 0 && std::isfinite(value)) xpc_dictionary_set_double(reply, key, value);
 }
 
-bool decode(int file, bool preview, xpc_object_t reply) {
+void setOrientation(xpc_object_t reply, int flip) {
+    static constexpr uint64_t orientations[] = {1, 2, 4, 3, 5, 8, 6, 7};
+    if (flip >= 0 && flip < 8) xpc_dictionary_set_uint64(reply, "orientation", orientations[flip]);
+}
+
+// Inspect the camera's index without copying the entire RAW or developing its pixels.
+// The descriptor, mapping and LibRaw object never leave the sandboxed service.
+bool cameraPreview(int file, size_t size, xpc_object_t request, xpc_object_t reply) {
+    size_t minimum = xpc_dictionary_get_uint64(request, "minPixels");
+    size_t maximum = xpc_dictionary_get_uint64(request, "maxPixels");
+    size_t limit = xpc_dictionary_get_uint64(request, "maxBytes");
+    if (!minimum || minimum > maximum || maximum > 8192 || !limit || limit > maximumPreviewBytes) return false;
+    auto unmap = [size](void *bytes) { munmap(bytes, size); };
+    void *bytes = mmap(nullptr, size, PROT_READ, MAP_PRIVATE, file, 0);
+    if (bytes == MAP_FAILED) return false;
+    std::unique_ptr<void, decltype(unmap)> mapping(bytes, unmap);
+    auto raw = std::make_unique<LibRaw>();
+    if (raw->open_buffer(bytes, size) != LIBRAW_SUCCESS) return false;
+    const auto &info = raw->imgdata;
+    const auto &list = info.thumbs_list;
+    const int flip = info.sizes.flip;
+    if (flip < 0 || flip > 7 || list.thumbcount > LIBRAW_THUMBNAIL_MAXCOUNT) return false;
+    // Unknown camera color is safe only if the JPEG itself declares its space.
+    int color = info.color.ExifColorSpace;
+    if (color == LIBRAW_COLORSPACE_Unknown || color == LIBRAW_COLORSPACE_NotFound)
+        color = info.makernotes.common.ColorSpace;
+    if (color != LIBRAW_COLORSPACE_sRGB && color != LIBRAW_COLORSPACE_NotFound && color != LIBRAW_COLORSPACE_Unknown)
+        return false;
+    int selected = -1;
+    for (int i = 0; i < list.thumbcount; ++i) {
+        const auto &item = list.thumblist[i];
+        size_t side = std::max(item.twidth, item.theight);
+        if (item.tformat != LIBRAW_INTERNAL_THUMBNAIL_JPEG || side < minimum || side > maximum ||
+            item.tlength < 4 || item.tlength > limit || item.toffset <= 0 ||
+            static_cast<size_t>(item.toffset) > size || item.tlength > size - item.toffset ||
+            (item.tflip != 0xffff && item.tflip != flip)) continue;
+        selected = i;
+        minimum = side + 1;
+    }
+    if (selected < 0) return false;
+    const auto &item = list.thumblist[selected];
+    setOrientation(reply, flip);
+    xpc_dictionary_set_uint64(reply, "width", item.twidth);
+    xpc_dictionary_set_uint64(reply, "height", item.theight);
+    xpc_dictionary_set_bool(reply, "sRGB", color == LIBRAW_COLORSPACE_sRGB);
+    xpc_dictionary_set_data(reply, "jpeg", static_cast<const unsigned char *>(bytes) + item.toffset, item.tlength);
+    return true;
+}
+
+bool decode(int file, xpc_object_t request, xpc_object_t reply) {
+    size_t size = sourceSize(file);
+    if (!size) return false;
+    if (xpc_dictionary_get_uint64(request, "minPixels")) return cameraPreview(file, size, request, reply);
+    const bool preview = xpc_dictionary_get_bool(request, "preview");
     std::vector<unsigned char> source;
-    if (!readX3F(file, source)) return false;
+    if (!readX3F(file, size, source)) return false;
 
     // LibRaw's working tables exceed the stack available on a dispatch worker.
     auto raw = std::make_unique<LibRaw>();
@@ -91,9 +148,7 @@ bool decode(int file, bool preview, xpc_object_t reply) {
     }
     if (!profile) return false;
 
-    static constexpr uint64_t orientations[] = {1, 2, 4, 3, 5, 8, 6, 7};
-    int flip = info.sizes.flip;
-    if (flip >= 0 && flip < 8) xpc_dictionary_set_uint64(reply, "orientation", orientations[flip]);
+    setOrientation(reply, info.sizes.flip);
     // Use the recorded camera JPEG dimensions, which reflect the output crop.
     if (info.thumbnail.tformat == LIBRAW_THUMBNAIL_JPEG) {
         xpc_dictionary_set_uint64(reply, "width", info.thumbnail.twidth);
@@ -149,7 +204,7 @@ void handle(xpc_connection_t peer, xpc_object_t request) {
                                    dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
                         if (!finished->exchange(true)) std::_Exit(124);
                     });
-                    success = decode(file, xpc_dictionary_get_bool(request, "preview"), reply);
+                    success = decode(file, request, reply);
                 } catch (...) {
                     success = false;
                 }

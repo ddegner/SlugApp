@@ -132,12 +132,34 @@ package struct JPEGXMPLayout {
                               legacyImageIORecordCounts: legacy?.imageIORecordCounts ?? [:])
     }
 
-    package enum HeaderPurpose { case xmp, xmpAndIPTC, exif }
+    package enum HeaderPurpose { case xmp, xmpAndIPTC, exif, cameraPreview }
 
     package struct HeaderPackets {
         package var packet: Data?
         package var photoshop: [Data] = []
         package var ambiguousIPTC = false
+        fileprivate var mpf: Range<Int>?
+        fileprivate var scanStart = 0
+    }
+
+    /// Only the MP Index and its explicitly identified Full HD thumbnail are
+    /// needed. Never search compressed data for JPEG signatures or read a gain map.
+    package static func cameraPreview(in file: any RandomAccessByteSource, maximumBytes: Int) throws -> Data? {
+        var reader = HeaderReader(file: file, limit: Int(min(file.length, 1024 * 1024)))
+        guard let header = try scanHeader(&reader, purpose: .cameraPreview, version: .bounded),
+              let payload = header.mpf, let length = Int(exactly: file.length),
+              !JPEGHDRMetadata.hasSignal(in: header.packet), !JPEGHDRMetadata.hasAppleLegacySignal(in: header.packet)
+        else { return nil }
+        let bytes = try file.read(0..<UInt64(payload.upperBound))
+        let index = try bytes.withUnsafeBytes {
+            try JPEGMPFIndex($0, payload: payload, primaryEnd: nil, hasHDRGainMap: false, fileLength: length)
+        }
+        let candidates = index.previews.filter { $0.type == 0x0001_0002 }
+        guard candidates.count == 1, let range = candidates.first?.range, range.count <= maximumBytes,
+              index.primaryEnd >= header.scanStart + 2,
+              try file.read(UInt64(index.primaryEnd - 2)..<UInt64(index.primaryEnd)).elementsEqual([0xff, 0xd9])
+        else { return nil }
+        return try file.read(UInt64(range.lowerBound)..<UInt64(range.upperBound))
     }
 
     package static func readHeader(
@@ -215,6 +237,14 @@ package struct JPEGXMPLayout {
                     else { throw XMPStoreError.invalidExtendedJPEGXMP }
                     extendedPackets.append(chunk)
                 }
+            case 0xe2 where purpose == .cameraPreview:
+                let count = min(payload.count, JPEGHDRMetadata.isoIdentifier.count)
+                guard let prefix = try reader.read(at: payload.lowerBound, count: count),
+                      prefix != JPEGHDRMetadata.isoIdentifier else { return nil }
+                if prefix.starts(with: mpfIdentifier) {
+                    guard header.mpf == nil else { return nil }
+                    header.mpf = payload
+                }
             case 0xed where purpose == .xmpAndIPTC && !header.ambiguousIPTC:
                 let signature = JPEGIPTC.photoshopIdentifier
                 if payload.count >= signature.count,
@@ -238,8 +268,10 @@ package struct JPEGXMPLayout {
                                      allows12Bit: version == .bounded && marker == 0xc1)
                       })
                 else { throw XMPStoreError.unsupportedJPEG }
+                if purpose == .cameraPreview, marker != 0xc0 { return nil }
                 seenFrame = true
             case 0xda:
+                header.scanStart = payload.upperBound
                 guard seenFrame, !payload.isEmpty, UInt64(payload.upperBound) < reader.file.length,
                       let components = try reader.byte(at: payload.lowerBound),
                       validScan(components: components, length: length) else { throw XMPStoreError.unsupportedJPEG }

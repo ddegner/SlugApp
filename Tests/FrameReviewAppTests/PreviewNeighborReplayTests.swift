@@ -64,12 +64,13 @@ struct PreviewNeighborReplayTests {
         }
 
         let viewer = workspace.previewPresentation
-        let browsingPixels = 1280
+        let browsingPixels = ReviewImageRequest.browsingFallbackPixels
         let fullPixels = 4800
         func cachedFit(_ capture: PhotoCapture, pixels: Int) -> CGImage? {
-            let request = reviewRequest(capture, representation: .fit, pixels: pixels,
+            let request = reviewRequest(capture, representation: .fit, pixels: fullPixels,
                                         pairedJPEG: workspace.preferences.preferPairedJPEG)
-            return workspace.media.peekCachedImage(for: request)?.image
+            let key = pixels == browsingPixels ? PreviewRequestPlan.browsingFit(for: request) : request
+            return workspace.media.peekCachedImage(for: key)?.image
         }
         let nearby = Array(tab.visible[(initialIndex - 5)..<initialIndex]) + tab.visible[(initialIndex + 1)...lastAheadIndex]
         try await waitFor {
@@ -98,12 +99,13 @@ struct PreviewNeighborReplayTests {
         #expect(workspace.previewSession?.isSteppingFit == false)
 
         try await waitFor { cachedFit(initial, pixels: browsingPixels) != nil }
-        let firstBrowsing = try #require(cachedFit(initial, pixels: browsingPixels))
-        try #require(cachedFit(initial, pixels: fullPixels) != nil)
+        let firstFull = try #require(cachedFit(initial, pixels: fullPixels))
         workspace.moveFocus(by: -1, surfaceMode: .preview)
         workspace.moveFocus(by: -1, surfaceMode: .preview)
         #expect(viewer.target == PreviewMarkTarget(tab: tab, capture: initial))
-        #expect(viewer.image === firstBrowsing)
+        // Reversing through both cached sizes must not flash the smaller preview.
+        #expect(viewer.image === firstFull)
+        #expect(viewer.image?.width == fullPixels)
     }
 
     @Test(arguments: [ReviewMode.preview, .compare], [1, -1])

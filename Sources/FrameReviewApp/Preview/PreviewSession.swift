@@ -102,9 +102,14 @@ final class PreviewSession {
     let candidate = PreviewTransform()
     let reference = PreviewTransform()
     let panes: ReviewSplitPresentation
+    let filmstrip = FilmstripViewport()
     let candidateLoader = PreviewLoader()
     let referenceLoader = PreviewLoader()
-    private(set) var isSteppingFit = false
+    @ObservationIgnored var navigationKeys = PreviewNavigationKeys()
+    private enum FitNavigation { case idle, single, repeating }
+    private var fitNavigation = FitNavigation.idle
+    var isSteppingFit: Bool { fitNavigation != .idle }
+    var isRepeatingFit: Bool { fitNavigation == .repeating }
     @ObservationIgnored private var fitNavigationTarget: PreviewMarkTarget?
     @ObservationIgnored private var fitSettleTask: Task<Void, Never>?
 
@@ -124,21 +129,22 @@ final class PreviewSession {
     @ObservationIgnored var filmstripVisibleIDs: [String] = []
 
     func updateFitNavigation(_ target: PreviewMarkTarget?) {
+        if target == nil { navigationKeys.end() }
         guard fitNavigationTarget != target else { return }
         let previous = fitNavigationTarget
         fitNavigationTarget = target
         fitSettleTask?.cancel()
         guard let previous, let target, previous.tabID == target.tabID, previous.leaseID == target.leaseID,
               previous.captureID != target.captureID else {
-            isSteppingFit = false
+            fitNavigation = .idle
             fitSettleTask = nil
             return
         }
-        isSteppingFit = true
+        fitNavigation = isSteppingFit ? .repeating : .single
         fitSettleTask = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
             guard let self, !Task.isCancelled, self.fitNavigationTarget == target else { return }
-            self.isSteppingFit = false
+            self.fitNavigation = .idle
             self.fitSettleTask = nil
         }
     }

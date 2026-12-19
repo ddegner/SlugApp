@@ -50,19 +50,7 @@ struct MetadataInspector: View {
         let searchWasVisible: Bool
     }
 
-    private struct CaptureRead: Equatable {
-        let source: PhotoFile
-        let includeImageFacts: Bool
-
-        func covers(_ request: Self) -> Bool {
-            source == request.source && (includeImageFacts || !request.includeImageFacts)
-        }
-    }
-
-    private struct PhotoInfoValues: Equatable {
-        var camera: CaptureInfo = .empty
-        var metadata: XMPMetadata?
-    }
+    private typealias CaptureRead = MetadataReadCache.CameraRequest
 
     let workspace: Workspace
     let tab: ReviewTab
@@ -81,8 +69,6 @@ struct MetadataInspector: View {
     @State private var sectionDrag = PaneDragController<InspectorSection>()
     @State private var configuredSection: InspectorSection?
     @State private var captureInfo: (request: CaptureRead, info: CaptureInfo)?
-    @State private var previousDraft: MetadataDraft?
-    @State private var previousPhotoInfo = PhotoInfoValues()
 
     var body: some View {
         let snapshot = deferredSnapshot ?? InspectorPresentationSnapshot(workspace: workspace, tab: tab, mode: surfaceMode)
@@ -91,19 +77,20 @@ struct MetadataInspector: View {
         let session = workspace.selectionMetadataSession(for: scope)
         let editor = editingSelection ? session?.draft : snapshot.capture.flatMap { workspace.editorialPastes[$0.id]?.draft }
         let showsPhotoInfo = !editingSelection && editor == nil
-        let infoRequest = showsPhotoInfo ? captureInfoRequest : nil
-        let currentPhotoInfo = showsPhotoInfo ? readyPhotoInfo(snapshot, request: infoRequest) : nil
-        let inspector = inspectorContent(snapshot, scope: scope, session: session, editor: editor, currentPhotoInfo: currentPhotoInfo)
+        let fields = showsPhotoInfo && sections.expanded.contains(.metadata) ? layout : sections
+        let infoRequest = showsPhotoInfo ? captureInfoRequest(in: fields) : nil
+        let browsing = isPaneVisible && showsPhotoInfo && fields.expanded.contains(.metadata)
+            && currentEditingField == nil && snapshot.availableDraft != nil && preparesPreviewNeighbors
+        let inspector = inspectorContent(snapshot, scope: scope, session: session, editor: editor,
+                                         fields: fields, request: infoRequest)
         trackingFieldFocus(in: inspector, snapshot: snapshot)
         .onAppear(perform: synchronizePresentation)
         .task(id: isPaneVisible && scope == workspace.selectionMetadataScope ? scope : nil) {
             if isPaneVisible, scope == workspace.selectionMetadataScope { workspace.refreshSelectionMetadata() }
         }
-        .onChange(of: snapshot.availableDraft, initial: true) { _, draft in
-            if let draft { previousDraft = draft }
-        }
-        .onChange(of: currentPhotoInfo, initial: true) { _, info in
-            if let info { previousPhotoInfo = info }
+        .onChange(of: browsing ? snapshot.capture?.id : nil, initial: true) { _, id in
+            guard let id, workspace.activeReviewMode == .preview else { return }
+            workspace.prepareMetadataNeighbors(in: tab, from: id, surfaceMode: .preview, editingCaption: false)
         }
         .onChange(of: scope) { resetFieldFocus() }
         .onChange(of: editor?.isPaste) { resetFieldFocus() }
@@ -111,10 +98,8 @@ struct MetadataInspector: View {
             guard workspace.captionFocusRequest?.window == reviewWindow else { return }
             revealsCaption = true
         }
-        .task(id: captionFocusReady) {
-            guard let token = captionFocusReady else { return }
-            await Task.yield()
-            guard !Task.isCancelled, captionFocusReady == token, workspace.captionFocusRequest?.token == token,
+        .onChange(of: captionFocusReady, initial: true) { _, token in
+            guard let token, workspace.captionFocusRequest?.token == token,
                   NSApp.keyWindow === (reviewWindow == .contactSheet ? workspace.contactSheetWindow : workspace.previewWindow)
             else { return }
             if workspace.selectionMetadataScope(in: surfaceMode ?? workspace.activeReviewMode) != nil {
@@ -142,12 +127,10 @@ struct MetadataInspector: View {
         .onReceive(windowKeyChanges) { _ in synchronizePresentation() }
         .onChange(of: coalescesBackgroundPresentation ? tab.mode : nil) { _, _ in synchronizePresentation() }
         .task(id: infoRequest, priority: .utility) {
-            guard let request = infoRequest, captureInfo?.request.covers(request) != true else { return }
-            do { try await Task.sleep(for: .milliseconds(65)) } catch { return }
-            let lease = tab.lease
-            let info = await CaptureInfo.read(for: request.source.url, includeImageFacts: request.includeImageFacts)
-            withExtendedLifetime(lease) {}
-            guard !Task.isCancelled, workspace.selectionMetadataScope(in: surfaceMode ?? workspace.activeReviewMode) == nil, captureInfoRequest == request else { return }
+            guard let request = infoRequest else { return }
+            let info = await workspace.metadataReads.cameraInfo(for: request, lease: tab.lease)
+            guard !Task.isCancelled, workspace.selectionMetadataScope(in: surfaceMode ?? workspace.activeReviewMode) == nil,
+                  captureInfoRequest(in: fields) == request else { return }
             captureInfo = (request, info)
         }
     }
@@ -172,8 +155,8 @@ struct MetadataInspector: View {
                 workspace.finishMetadataAutosave(for: previous.captureID, in: previous.tabID)
             }
             if let field, case .metadata(.caption) = field.field, isPaneVisible, field.tabID == tab.id {
-                workspace.prepareCaptionNeighbors(in: tab, from: field.captureID,
-                                                  surfaceMode: surfaceMode ?? workspace.activeReviewMode)
+                workspace.prepareMetadataNeighbors(in: tab, from: field.captureID,
+                                                   surfaceMode: surfaceMode ?? workspace.activeReviewMode, editingCaption: true)
             }
         }
         .onSubmit {
@@ -192,8 +175,6 @@ struct MetadataInspector: View {
         }
         .onChange(of: tab.id) { _, _ in
             keywordEdit = nil
-            previousDraft = nil
-            previousPhotoInfo = PhotoInfoValues()
             revealsCaption = false
             synchronizePresentation()
             focusRestoration = nil
@@ -218,14 +199,17 @@ struct MetadataInspector: View {
 
     private func inspectorContent(
         _ snapshot: InspectorPresentationSnapshot, scope: SelectionMetadataScope?, session: SelectionMetadataSession?,
-        editor: EditorialMetadataDraft?, currentPhotoInfo: PhotoInfoValues?
+        editor: EditorialMetadataDraft?, fields: InspectorLayout, request: CaptureRead?
     ) -> some View {
         let editingSelection = scope != nil
         return VStack(spacing: 0) {
             if let editor {
                 editorialInspector(editor, session: session, snapshot: snapshot)
             } else if !editingSelection, let capture = snapshot.capture {
-                content(capture, snapshot: snapshot, displayedInfo: currentPhotoInfo ?? previousPhotoInfo)
+                let camera: CaptureInfo = if let request, let captureInfo, captureInfo.request.covers(request) {
+                    captureInfo.info
+                } else { .empty }
+                content(capture, snapshot: snapshot, layout: fields, camera: camera)
             }
         }
         .background {
@@ -361,10 +345,7 @@ struct MetadataInspector: View {
 
     private func displayedDraft(for capture: PhotoCapture) -> MetadataDraft? {
         if let snapshot = deferredSnapshot { return snapshot.capture == capture ? snapshot.availableDraft : nil }
-        guard let draft = workspace.inspectorDraft(for: capture) else {
-            return workspace.focusedMetadataRequest?.captureID == capture.id ? previousDraft : nil
-        }
-        return draft
+        return workspace.inspectorDraft(for: capture)
     }
 
     private func permitsEditing(_ capture: PhotoCapture) -> Bool {
@@ -388,12 +369,16 @@ struct MetadataInspector: View {
         return .details
     }
 
+    private var sections: InspectorLayout {
+        var layout = workspace.preferences.inspectorLayout ?? InspectorLayout()
+        if revealsCaption { layout.setExpanded(true, section: .metadata) }
+        return layout
+    }
+
     private var layout: InspectorLayout {
-        var layout = (workspace.preferences.inspectorLayout ?? InspectorLayout())
-            .displaying(workspace.metadataLayout(for: editorLocation))
+        var layout = sections.displaying(workspace.metadataLayout(for: editorLocation))
         if revealsCaption {
             layout.setShown(true, field: .metadata(.caption), section: .metadata)
-            layout.setExpanded(true, section: .metadata)
         }
         return layout
     }
@@ -407,10 +392,30 @@ struct MetadataInspector: View {
         })
     }
 
-    private var captureInfoRequest: CaptureRead? {
-        guard isPaneVisible, let source = displayedCapture?.primary else { return nil }
+    // Background work waits for Fit to settle. Marks, drafts, shortcuts and
+    // focus restoration continue to resolve against the current selection.
+    var defersPhotoAnalysis: Bool {
+        surfaceMode == .preview && workspace.previewSession?.isRepeatingFit == true
+    }
+
+    var preparesPreviewNeighbors: Bool {
+        surfaceMode == .preview && workspace.previewSession?.magnification == .fit && !defersPhotoAnalysis
+    }
+
+    private func histogram(for capture: PhotoCapture, compact: Bool) -> some View {
+        InspectorHistogramView(
+            request: defersPhotoAnalysis ? nil : reviewRequest(
+                capture, representation: .thumbnail, pixels: PreviewRequestPlan.quickPixels,
+                pairedJPEG: workspace.preferences.preferPairedJPEG),
+            media: workspace.media, lease: tab.lease, compact: compact)
+    }
+
+    private func captureInfoRequest(in layout: InspectorLayout) -> CaptureRead? {
+        guard isPaneVisible, !defersPhotoAnalysis, let source = displayedCapture?.primary else { return nil }
         var fields = layout.expanded.contains(.photoInfo) ? layout.photoInfoFields : layout.summaryFields
-        if layout.expanded.contains(.metadata) { fields += visibleMetadataFields }
+        if layout.expanded.contains(.metadata) {
+            fields += layout.visibleMetadataFields(includingExtended: extendedMetadataExpanded.wrappedValue)
+        }
         let requested = fields.compactMap { field -> CaptureInfoField? in
             if case .capture(let fact) = field { return fact }
             return nil
@@ -419,20 +424,11 @@ struct MetadataInspector: View {
         let includeImageFacts = requested.contains { field in
             field != .captureDate && field != .captureTime && field != .fileSize
         }
-        return CaptureRead(source: source, includeImageFacts: includeImageFacts)
-    }
-
-    private func readyPhotoInfo(_ snapshot: InspectorPresentationSnapshot, request: CaptureRead?) -> PhotoInfoValues? {
-        guard snapshot.capture != nil, !snapshot.isLoadingDraft else { return nil }
-        if let request {
-            guard let captureInfo, captureInfo.request.covers(request) else { return nil }
-            return PhotoInfoValues(camera: captureInfo.info, metadata: snapshot.availableDraft?.value)
-        }
-        return PhotoInfoValues(metadata: snapshot.availableDraft?.value)
+        return CaptureRead(source: source, includeImageFacts: includeImageFacts, leaseID: ObjectIdentifier(tab.lease))
     }
 
     private func content(
-        _ capture: PhotoCapture, snapshot: InspectorPresentationSnapshot, displayedInfo: PhotoInfoValues
+        _ capture: PhotoCapture, snapshot: InspectorPresentationSnapshot, layout: InspectorLayout, camera: CaptureInfo
     ) -> some View {
         let mark = snapshot.mark
         let label = snapshot.label
@@ -444,7 +440,6 @@ struct MetadataInspector: View {
         let writeProblem = snapshot.save?.sidecarWriteProblem
         let writable = tab.canWrite && !capture.hasAmbiguousCompanions && transferBlock == nil
             && writeProblem == nil
-        let camera = displayedInfo.camera
         let order = layout.order
         let canReorder = deferredSnapshot == nil && permitsSectionMove(for: capture)
 
@@ -453,37 +448,30 @@ struct MetadataInspector: View {
                 VStack(alignment: .leading, spacing: 0) {
                     frameWarnings(capture, transferBlock: transferBlock)
                     metadataErrors(capture, snapshot: snapshot)
-                    InspectorHistogramProvider(
-                        capture: capture, media: workspace.media, lease: tab.lease,
-                        preferPairedJPEG: workspace.preferences.preferPairedJPEG
-                    ) { histogram in
-                        VStack(alignment: .leading, spacing: 0) {
-                            ForEach(order) { section in
-                                InspectorSectionRow(
-                                    section: section, isExpanded: expanded(section),
-                                    configure: configureAction(section),
-                                    allowsDisclosure: !workspace.hasReviewModal && !workspace.isQuitting,
-                                    reorder: sectionReordering(section, for: capture, order: order, enabled: canReorder)
-                                ) {
-                                    sectionSummary(section, mark: mark, label: label, rating: rating,
-                                                   info: displayedInfo, draft: availableDraft, histogram: histogram)
-                                } content: {
-                                    switch section {
-                                    case .photoInfo:
-                                        photoInfo(camera, metadata: displayedInfo.metadata)
-                                    case .marks:
-                                        markingControls(capture, mark: mark, label: label, rating: rating,
-                                                        writable: writable, pending: pending,
-                                                        canQueueMarks: snapshot.canQueueMarks)
-                                    case .metadata:
-                                        metadataFields(capture, camera: camera,
-                                                       editable: writable && snapshot.hasEditableDraft(autosaving: autosaving),
-                                                       readOnlyValue: writeProblem == nil ? nil : availableDraft?.value)
-                                    case .histogram:
-                                        InspectorHistogramGraph(state: histogram, compact: false)
-                                            .padding(.horizontal, Self.chromeInset)
-                                    }
-                                }
+                    ForEach(order) { section in
+                        InspectorSectionRow(
+                            section: section, isExpanded: expanded(section),
+                            configure: configureAction(section),
+                            allowsDisclosure: !workspace.hasReviewModal && !workspace.isQuitting,
+                            reorder: sectionReordering(section, for: capture, order: order, enabled: canReorder)
+                        ) {
+                            sectionSummary(section, mark: mark, label: label, rating: rating,
+                                           camera: camera, draft: availableDraft, capture: capture)
+                        } content: {
+                            switch section {
+                            case .photoInfo:
+                                photoInfo(camera, metadata: availableDraft?.value)
+                            case .marks:
+                                markingControls(capture, mark: mark, label: label, rating: rating,
+                                                writable: writable, pending: pending,
+                                                canQueueMarks: snapshot.canQueueMarks)
+                            case .metadata:
+                                metadataFields(capture, layout: layout, camera: camera,
+                                               editable: writable && snapshot.hasEditableDraft(autosaving: autosaving),
+                                               readOnlyValue: writeProblem == nil ? nil : availableDraft?.value)
+                            case .histogram:
+                                histogram(for: capture, compact: false)
+                                    .padding(.horizontal, Self.chromeInset)
                             }
                         }
                     }
@@ -545,7 +533,7 @@ struct MetadataInspector: View {
     }
 
     private func expanded(_ section: InspectorSection) -> Binding<Bool> {
-        Binding(get: { layout.expanded.contains(section) }, set: { isExpanded in
+        Binding(get: { sections.expanded.contains(section) }, set: { isExpanded in
             if section == .metadata { revealsCaption = false }
             layoutBinding.wrappedValue.setExpanded(isExpanded, section: section)
         })
@@ -576,7 +564,7 @@ struct MetadataInspector: View {
 
     private func moveSection(_ source: InspectorSection, relativeTo target: InspectorSection, edge: VerticalEdge,
                              for capture: PhotoCapture) {
-        let order = layout.order
+        let order = sections.order
         guard permitsSectionMove(for: capture), source != target,
               let index = order.firstIndex(of: target) else { return }
         let insertion = edge == .top ? index : index + 1
@@ -587,12 +575,13 @@ struct MetadataInspector: View {
     @ViewBuilder
     private func sectionSummary(
         _ section: InspectorSection, mark: LocalMark, label: String, rating: Int,
-        info: PhotoInfoValues, draft: MetadataDraft?, histogram: InspectorHistogramState
+        camera: CaptureInfo, draft: MetadataDraft?, capture: PhotoCapture
     ) -> some View {
         switch section {
         case .photoInfo:
+            let layout = sections
             if !layout.summaryFields.isEmpty {
-                let summary = layout.summary(captureInfo: info.camera, metadata: info.metadata)
+                let summary = layout.summary(captureInfo: camera, metadata: draft?.value)
                 Text(summary.isEmpty ? " " : summary)
                     .lineLimit(2, reservesSpace: true)
                     .multilineTextAlignment(.trailing)
@@ -604,7 +593,7 @@ struct MetadataInspector: View {
         case .metadata:
             if draft?.isDirty == true { Text("Draft") }
         case .histogram:
-            InspectorHistogramGraph(state: histogram, compact: true)
+            histogram(for: capture, compact: true)
         }
     }
 
@@ -637,7 +626,7 @@ struct MetadataInspector: View {
     }
 
     private func photoInfo(_ camera: CaptureInfo, metadata: XMPMetadata?) -> some View {
-        InspectorFieldGrid(fields: layout.photoInfoFields, minimumColumnWidth: 100,
+        InspectorFieldGrid(fields: sections.photoInfoFields, minimumColumnWidth: 100,
                            isEnabled: permitsFieldReordering,
                            move: { moveFields($0, before: $1, in: .photoInfo) }) { field, title in
             VStack(alignment: .leading, spacing: 1) {
@@ -679,7 +668,7 @@ struct MetadataInspector: View {
     }
 
     private func metadataFields(
-        _ capture: PhotoCapture, camera: CaptureInfo, editable: Bool, readOnlyValue: XMPMetadata?
+        _ capture: PhotoCapture, layout: InspectorLayout, camera: CaptureInfo, editable: Bool, readOnlyValue: XMPMetadata?
     ) -> some View {
         InspectorMetadataFields(layout: layout, isExtendedExpanded: extendedMetadataExpanded,
                                 canReorder: permitsFieldReordering, move: moveFields) { field, title in
@@ -910,7 +899,7 @@ struct MetadataInspector: View {
 
     private var readyFocusRestoration: FocusRestoration? {
         guard deferredSnapshot == nil, let request = focusRestoration, workspace.activeID == request.target.tabID,
-              !sectionDrag.isDragging, configuredSection == nil, layout.expanded.contains(.metadata),
+              !sectionDrag.isDragging, configuredSection == nil, sections.expanded.contains(.metadata),
               visibleMetadataFields.contains(request.target.field.inspectorField),
               let capture = tab.focused(in: surfaceMode ?? workspace.activeReviewMode), capture.id == request.target.captureID,
               !workspace.marksStore.entry(for: capture.id).isPending, workspace.inspectorDraft(for: capture) != nil,

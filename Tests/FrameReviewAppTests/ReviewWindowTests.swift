@@ -484,13 +484,17 @@ struct ReviewWindowTests {
         window.contentView?.addSubview(tile.view)
         let fill = try #require(mounts.layer?.sublayers?.compactMap { $0 as? CAShapeLayer }.first)
         let light = try #require(fill.fillColor)
+        let corners = try #require(mounts.layer?.sublayers?.last as? CAShapeLayer)
         let overlay = try #require(tile.view.subviews.compactMap { $0 as? PhotoTileOverlay }.first)
+        #expect(corners.strokeColor == ReviewTheme.lightModeSheetBrackets.cgColor)
         window.appearance = NSAppearance(named: .darkAqua)
         #expect(overlay.usesDarkTheme)
         #expect(fill.fillColor != light)
+        #expect(corners.strokeColor == ReviewTheme.brackets.cgColor)
         window.appearance = NSAppearance(named: .aqua)
         #expect(!overlay.usesDarkTheme)
         #expect(fill.fillColor == light)
+        #expect(corners.strokeColor == ReviewTheme.lightModeSheetBrackets.cgColor)
         #expect(tile.view.layer?.backgroundColor == nil)
     }
 
@@ -2230,6 +2234,7 @@ struct ReviewWindowTests {
             }
             let selection = tab.selection
             try await withPinchGrid(workspace, tab) { _, scroll, grid, layout in
+                grid.window?.appearance = NSAppearance(named: zoomsIn ? .aqua : .darkAqua)
                 let anchorIndex = IndexPath(item: 3, section: 0)
                 for _ in 0..<100 {
                     if (grid.item(at: anchorIndex) as? PhotoTile)?.thumbnailImage != nil { break }
@@ -2261,7 +2266,8 @@ struct ReviewWindowTests {
                 let corners = try #require(mount.layer?.sublayers?.last as? CAShapeLayer)
                 let fill = try #require(mount.layer?.sublayers?.first as? CAShapeLayer)
                 #expect(corners.path == ContactSheetMounts.cornerPath(for: resized))
-                #expect(corners.strokeColor == ReviewTheme.brackets.cgColor)
+                let expectedColor = zoomsIn ? ReviewTheme.lightModeSheetBrackets : ReviewTheme.brackets
+                #expect(corners.strokeColor == expectedColor.cgColor)
                 #expect((fill.path != nil) == selection.contains(captures[3].id))
                 let outset = OriginalAspectGeometry.spacing / 2
                 let expected = resized.insetBy(dx: -outset, dy: -outset)
@@ -2283,6 +2289,7 @@ struct ReviewWindowTests {
                 let restored = try #require(grid.backgroundView?.layer?.sublayers?.last as? CAShapeLayer)
                 let current = try #require(layout.thumbnailGrid?.frame(at: usesPinch ? 1 : 3))
                 #expect(restored.path == ContactSheetMounts.cornerPath(for: current))
+                #expect(restored.strokeColor == expectedColor.cgColor)
                 #expect(tab.focus == captures[usesPinch ? 1 : 3].id)
                 #expect(tab.selection == selection)
             }

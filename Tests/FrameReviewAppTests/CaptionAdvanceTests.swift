@@ -282,6 +282,144 @@ struct CaptionAdvanceTests {
         }
     }
 
+    @Test func previewWaitsOnlyForRapidRepeatsOfTheSameNavigationKey() throws {
+        var keys = PreviewNavigationKeys()
+        let next = ShortcutChord(key: "rightArrow")
+        func step(_ time: TimeInterval, repeating: Bool = true, chord: ShortcutChord? = nil) {
+            keys.press(ReviewKeyEvent(chord: chord ?? next, repeating: repeating, timestamp: time))
+        }
+
+        step(1, repeating: false)
+        step(1.5) // The long initial macOS repeat delay is still an ordinary step.
+        #expect(keys.pause == nil)
+        step(1.54)
+        let pause = try #require(keys.pause)
+        step(1.58, repeating: false)
+        #expect(pause.isCancelled && keys.pause == nil)
+        step(1.65) // Exactly 70 ms is already slow enough to leave the editor alone.
+        #expect(keys.pause == nil)
+        step(1.68, chord: .init(key: "leftArrow"))
+        #expect(keys.pause == nil)
+        step(1.71, chord: .init(key: "leftArrow"))
+        let second = try #require(keys.pause)
+        keys.end()
+        #expect(second.isCancelled && keys.pause == nil)
+        step(1.74, chord: .init(key: "leftArrow"))
+        #expect(keys.pause == nil)
+    }
+
+    @Test(arguments: [ReviewKeySurface.canvas, .filmstrip])
+    func rapidPreviewStepsSkipSupersededCaptionsAndWakeOnEdit(_ surface: ReviewKeySurface) async throws {
+        try await withShortlist(mode: .preview, writeMode: .sidecar) { workspace, tab, photos in
+            let session = PreviewSession()
+            workspace.previewSession = session
+            workspace.previewPresentation.isActive = true
+            let commands = ReviewWindowCommandContext()
+            commands.revealDetails = {}
+            workspace.setWindowCommands(commands, for: .preview)
+            let first = photos[0], skipped = photos[2], last = photos[4]
+            tab.selection = [first.id]
+            try await editCaption("My unfinished caption", for: first, in: workspace)
+
+            @MainActor func right(_ time: TimeInterval, repeating: Bool) throws {
+                let key = ReviewKeyEvent(chord: .init(key: "rightArrow"), repeating: repeating, timestamp: time)
+                try #require(workspace.routeReviewKey(key, surface: surface, mode: .preview))
+            }
+            try right(1, repeating: false)
+            try #require(tab.focus == photos[1].id)
+            #expect(session.navigationKeys.pause == nil)
+            try right(1.04, repeating: true)
+            try #require(tab.focus == skipped.id)
+            let pending = try #require(session.navigationKeys.pause)
+            let oldRead = try #require(workspace.focusedMetadataTask)
+            try right(1.08, repeating: true)
+            #expect(oldRead.isCancelled && pending.isCancelled)
+            let finalPause = try #require(session.navigationKeys.pause)
+            let snapshot = InspectorPresentationSnapshot(workspace: workspace, tab: tab, mode: .preview)
+            #expect(snapshot.capture == last && snapshot.availableDraft == nil)
+            #expect(!snapshot.hasEditableDraft(autosaving: false))
+            #expect(workspace.editableInspectorCapture(first, in: tab, surfaceMode: .preview) == nil)
+
+            let edit = ReviewKeyEvent(chord: .init(key: "i"), timestamp: 1.09)
+            try #require(workspace.routeReviewKey(edit, surface: surface, mode: .preview))
+            #expect(finalPause.isCancelled && workspace.captionFocusRequest?.window == .preview)
+            await oldRead.value
+            await workspace.focusedMetadataTask?.value
+            #expect(tab.focus == last.id)
+            #expect(workspace.inspectorDraft(for: skipped) == nil)
+            #expect(workspace.inspectorDraft(for: first)?.value.caption == "My unfinished caption")
+            #expect(workspace.inspectorDraft(for: last)?.isDirty == false)
+            workspace.updateInspectorMetadata(last, in: tab, surfaceMode: .preview) { $0.caption = "Final frame" }
+            #expect(workspace.inspectorDraft(for: last)?.value.caption == "Final frame")
+        }
+    }
+
+    @Test func missedKeyUpStillLoadsTheLastPhotoAndZoomNeverDefersMetadata() async throws {
+        try await withShortlist(mode: .preview, writeMode: .sidecar) { workspace, tab, photos in
+            let session = PreviewSession()
+            workspace.previewSession = session
+            workspace.previewPresentation.isActive = true
+            tab.selection = [photos[0].id]
+            workspace.publishPreviewTargets()
+            @MainActor func arrow(_ time: TimeInterval, repeating: Bool) throws {
+                let arrow = ShortcutChord(key: "rightArrow").keyEquivalent
+                let event = try #require(NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: [], timestamp: time,
+                    windowNumber: 0, context: nil, characters: arrow, charactersIgnoringModifiers: arrow,
+                    isARepeat: repeating, keyCode: 124))
+                try #require(workspace.handleReviewShortcut(event, surfaceMode: .preview))
+            }
+            try arrow(1, repeating: false)
+            try arrow(1.04, repeating: true)
+            try #require(session.navigationKeys.pause != nil)
+            await workspace.focusedMetadataTask?.value
+            #expect(tab.focus == photos[2].id)
+            #expect(workspace.inspectorDraft(for: photos[2])?.isDirty == false)
+
+            session.commit(.pixels)
+            try arrow(1.08, repeating: true)
+            #expect(session.navigationKeys.pause == nil)
+            await workspace.focusedMetadataTask?.value
+            #expect(tab.focus == photos[4].id)
+            #expect(workspace.inspectorDraft(for: photos[4])?.isDirty == false)
+        }
+    }
+
+    @Test func ordinaryFitStepsDeferAnalysisAndKeepEachDraftWithItsPhoto() async throws {
+        try await withShortlist(mode: .preview, writeMode: .sidecar) { workspace, tab, photos in
+            let first = photos[0], second = photos[1], third = photos[2]
+            tab.selection = [first.id]
+            let session = PreviewSession()
+            workspace.previewSession = session
+            workspace.previewPresentation.isActive = true
+            let details = MetadataInspector(workspace: workspace, tab: tab, surfaceMode: .preview)
+            try await editCaption("Unsaved first frame", for: first, in: workspace)
+            workspace.moveFocus(by: 1, surfaceMode: .preview)
+            #expect(tab.previewFocus == second.id)
+            workspace.publishPreviewTargets()
+            #expect(session.isSteppingFit && !details.defersPhotoAnalysis)
+            workspace.moveFocus(by: 1, surfaceMode: .preview)
+            #expect(details.defersPhotoAnalysis)
+            #expect(!MetadataInspector(workspace: workspace, tab: tab, surfaceMode: .grid).defersPhotoAnalysis)
+            let current = InspectorPresentationSnapshot(workspace: workspace, tab: tab, mode: .preview)
+            #expect(current.capture == third)
+            #expect(current.availableDraft?.value.caption == nil)
+            #expect(workspace.editableInspectorCapture(first, in: tab, surfaceMode: .preview) == nil)
+            #expect(workspace.editableInspectorCapture(third, in: tab, surfaceMode: .preview) == third)
+            workspace.updateInspectorMetadata(first, in: tab, surfaceMode: .preview) { $0.caption = "Late edit" }
+            try await editCaption("Third frame", for: third, in: workspace)
+            try await waitUntil { !session.isSteppingFit }
+            #expect(!details.defersPhotoAnalysis)
+            #expect(workspace.inspectorDraft(for: third)?.value.caption == "Third frame")
+            workspace.moveFocus(by: -1, surfaceMode: .preview)
+            workspace.moveFocus(by: -1, surfaceMode: .preview)
+            #expect(details.defersPhotoAnalysis)
+            #expect(workspace.inspectorDraft(for: first)?.value.caption == "Unsaved first frame")
+            session.updateFitNavigation(nil)
+            #expect(!details.defersPhotoAnalysis)
+        }
+    }
+
     @Test func aPredictedCaptionCannotReplaceANewerDestinationDraft() async throws {
         try await withShortlist(mode: .preview, writeMode: .sidecar) { workspace, tab, photos in
             let first = photos[0], next = photos[1]
@@ -327,15 +465,161 @@ struct CaptionAdvanceTests {
             if moveAgain {
                 tab.focusKeepingMultipleSelection(on: third.id)
                 workspace.loadFocusedMetadata()
+            } else {
+                // The preflight could not check an unfinished read. Change the
+                // sidecar after moving and before the reader gets to run.
+                let outside = XMPStore()
+                let empty = try await outside.read(next.sidecar)
+                _ = try await outside.apply(XMPPatch(caption: .set("Late edit")), to: next.sidecar,
+                                            expected: empty.version)
             }
             gate.resume()
             try await reader.value
             await slowLoad?.value
+            await tab.scanTask?.value
             await workspace.focusedMetadataTask?.value
-            let destination = moveAgain ? third : next
+            let destination = try #require(tab.byID[moveAgain ? third.id : next.id])
             #expect(tab.focus == destination.id)
-            #expect(workspace.inspectorDraft(for: destination)?.isDirty == false)
-            if moveAgain { #expect(workspace.drafts[next.id] == nil) }
+            let draft = try #require(workspace.inspectorDraft(for: destination))
+            #expect(!draft.isDirty)
+            if moveAgain {
+                #expect(workspace.drafts[next.id] == nil)
+            } else {
+                #expect(destination != next)
+                #expect(draft.value.caption == "Late edit")
+            }
+        }
+    }
+
+    @Test func cameraReadoutsRespectFileReplacementAndFolderAccess() async throws {
+        try await withShortlist(mode: .preview, writeMode: .sidecar) { workspace, tab, photos in
+            let cache = workspace.metadataReads
+            let first = photos[0].primary
+            let lease = tab.lease
+            func request(_ source: PhotoFile, full: Bool) -> MetadataReadCache.CameraRequest {
+                .init(source: source, includeImageFacts: full, leaseID: ObjectIdentifier(lease))
+            }
+            let summary = request(first, full: false)
+            let full = request(first, full: true)
+            #expect(!summary.covers(full))
+            #expect(full.covers(summary))
+            let initial = await cache.cameraInfo(for: full, lease: lease)
+            #expect(initial[.dimensions] == "8 × 8")
+            _ = await cache.cameraInfo(for: request(photos[1].primary, full: true), lease: lease)
+            #expect(await cache.cameraInfo(for: summary, lease: lease) == initial)
+            #expect(await cache.cameraInfo(for: full, lease: FolderLease(lease.url)) == .empty)
+            try testJPEG(red: 0.8).write(to: first.url, options: .atomic)
+            #expect(await cache.cameraInfo(for: full, lease: lease) == .empty)
+        }
+    }
+
+    @Test func metadataPreparationPausesWithCameraDetailsDuringFitNavigation() async throws {
+        try await withShortlist(mode: .preview, writeMode: .sidecar) { workspace, tab, photos in
+            let session = PreviewSession()
+            workspace.previewSession = session
+            let inspector = MetadataInspector(workspace: workspace, tab: tab, surfaceMode: .preview)
+            #expect(!MetadataInspector(workspace: workspace, tab: tab, surfaceMode: .grid).preparesPreviewNeighbors)
+            session.updateFitNavigation(PreviewMarkTarget(tab: tab, capture: photos[0]))
+            session.updateFitNavigation(PreviewMarkTarget(tab: tab, capture: photos[1]))
+            #expect(inspector.preparesPreviewNeighbors)
+            session.updateFitNavigation(PreviewMarkTarget(tab: tab, capture: photos[2]))
+            // Continuous steps can warrant pausing speculation even when the
+            // selected caption still loads immediately.
+            #expect(session.navigationKeys.pause == nil)
+            #expect(inspector.defersPhotoAnalysis && !inspector.preparesPreviewNeighbors)
+            try await waitUntil { inspector.preparesPreviewNeighbors }
+            #expect(!inspector.defersPhotoAnalysis)
+        }
+    }
+
+    @Test func previewSharesOnlyVisibleNeighborsWithCaptionEditing() async throws {
+        try await withShortlist(mode: .preview, writeMode: .sidecar) { workspace, tab, photos in
+            let first = photos[0], previous = photos[1], current = photos[2], last = photos[4]
+            tab.focus = current.id
+            tab.selection = [first.id, current.id, last.id]
+            let cache = workspace.metadataReads
+            workspace.prepareMetadataNeighbors(in: tab, from: current.id, surfaceMode: .preview, editingCaption: false)
+            // Ordinary arrows follow visible frames. The hidden fourth frame is skipped.
+            #expect(Set(cache.neighbors.keys) == [previous.id, last.id])
+            let next = try #require(cache.neighbors[last.id])
+            let dropped = try #require(cache.neighbors[previous.id]?.pending)
+            _ = try await #require(next.pending).value
+            #expect(workspace.drafts.isEmpty)
+            #expect(tab.focus == current.id)
+            // Save & Next uses the shortlist. The common read is the very same work.
+            workspace.prepareMetadataNeighbors(in: tab, from: current.id, surfaceMode: .preview, editingCaption: true)
+            #expect(Set(cache.neighbors.keys) == [first.id, last.id])
+            #expect(cache.neighbors[last.id] === next)
+            #expect(dropped.isCancelled)
+            tab.focusKeepingMultipleSelection(on: last.id)
+            workspace.loadFocusedMetadata()
+            await workspace.focusedMetadataTask?.value
+            #expect(cache.neighbors[last.id] == nil)
+            #expect(workspace.inspectorDraft(for: last)?.isDirty == false)
+            #expect(workspace.drafts[previous.id] == nil)
+        }
+    }
+
+    @Test func preparingMetadataSkipsDraftsAndPendingWrites() async throws {
+        try await withShortlist(mode: .preview, writeMode: .sidecar) { workspace, tab, photos in
+            let first = photos[0], current = photos[1], next = photos[2]
+            tab.selection = [first.id]
+            try await editCaption("Still editing", for: first, in: workspace)
+            tab.focusKeepingMultipleSelection(on: current.id)
+            workspace.marksStore.beginWrite(next.id)
+            defer { workspace.marksStore.endWrite(next.id) }
+            workspace.prepareMetadataNeighbors(in: tab, from: current.id, surfaceMode: .preview, editingCaption: false)
+            #expect(workspace.metadataReads.neighbors.isEmpty)
+            #expect(workspace.inspectorDraft(for: first)?.value.caption == "Still editing")
+            #expect(workspace.inspectorDraft(for: first)?.isDirty == true)
+            #expect(!FileManager.default.fileExists(atPath: first.sidecar.path))
+        }
+    }
+
+    @Test func previewDiscardsPreparedReadsAfterWritesPriorityOrFolderAccessChanges() async throws {
+        try await withShortlist(mode: .preview, writeMode: .sidecar) { workspace, tab, photos in
+            let first = photos[0], next = photos[1]
+            tab.selection = [first.id]
+            let cache = workspace.metadataReads
+            @MainActor func prepare() throws {
+                workspace.prepareMetadataNeighbors(in: tab, from: first.id, surfaceMode: .preview, editingCaption: false)
+                try #require(cache.neighbors[next.id] != nil)
+            }
+            try prepare()
+            workspace.metadataSaves.advance(next.id)
+            #expect(cache.take(next, lease: tab.lease, workspace: workspace) == nil)
+            try prepare()
+            tab.replaceLease(FolderLease(tab.lease.url))
+            #expect(cache.take(next, lease: tab.lease, workspace: workspace) == nil)
+            try prepare()
+            let read = try #require(cache.neighbors[next.id]?.pending)
+            workspace.setMetadataReadOrder(.rawJPEGSidecar)
+            #expect(cache.neighbors.isEmpty)
+            #expect(read.isCancelled)
+            await workspace.focusedMetadataTask?.value
+        }
+    }
+
+    @Test func browsingDetectsAnExternalSidecarWithoutWaitingForFolderEvents() async throws {
+        try await withShortlist(mode: .preview, writeMode: .sidecar) { workspace, tab, photos in
+            let first = photos[0], next = photos[1]
+            tab.selection = [first.id]
+            workspace.prepareMetadataNeighbors(in: tab, from: first.id, surfaceMode: .preview, editingCaption: false)
+            let read = try #require(workspace.metadataReads.neighbors[next.id]?.pending)
+            #expect(try await read.value.values.caption == nil)
+            let outside = XMPStore()
+            let empty = try await outside.read(next.sidecar)
+            _ = try await outside.apply(XMPPatch(caption: .set("Updated outside Slug")), to: next.sidecar,
+                                        expected: empty.version)
+            tab.focusKeepingMultipleSelection(on: next.id)
+            workspace.loadFocusedMetadata()
+            await workspace.focusedMetadataTask?.value
+            await tab.scanTask?.value
+            await workspace.focusedMetadataTask?.value
+            let current = try #require(tab.byID[next.id])
+            #expect(workspace.inspectorDraft(for: current)?.value.caption == "Updated outside Slug")
+            #expect(workspace.inspectorDraft(for: current)?.isDirty == false)
+            #expect(tab.focus == next.id)
         }
     }
 
@@ -346,10 +630,10 @@ struct CaptionAdvanceTests {
             tab.selection = [first.id, current.id, photos[3].id, last.id]
             tab.focus = current.id
             try await editCaption("Current caption", for: current, in: workspace)
-            workspace.prepareCaptionNeighbors(in: tab, from: current.id, surfaceMode: .preview)
-            #expect(Set(workspace.captionNeighbors.keys) == [first.id, last.id])
+            workspace.prepareMetadataNeighbors(in: tab, from: current.id, surfaceMode: .preview, editingCaption: true)
+            #expect(Set(workspace.metadataReads.neighbors.keys) == [first.id, last.id])
             for photo in [first, last] {
-                let read = try #require(workspace.captionNeighbors[photo.id]?.pending)
+                let read = try #require(workspace.metadataReads.neighbors[photo.id]?.pending)
                 let result = try await read.value
                 #expect(result.values.caption == nil)
                 #expect(workspace.inspectorDraft(for: photo) == nil)
@@ -362,6 +646,7 @@ struct CaptionAdvanceTests {
                                          to: destination.sidecar, expected: empty.version)
             workspace.saveMetadata(current, advance: true, surfaceMode: .preview, direction: direction)
             try await waitUntil { workspace.metadataPending.isEmpty }
+            await workspace.focusedMetadataTask?.value
             await tab.scanTask?.value
             await workspace.focusedMetadataTask?.value
             let updated = try #require(tab.byID[destination.id])
@@ -380,7 +665,7 @@ struct CaptionAdvanceTests {
             let first = photos[0], next = photos[1]
             tab.selection = [first.id]
             try await editCaption("Embedded", for: first, in: workspace)
-            workspace.prepareCaptionNeighbors(in: tab, from: first.id, surfaceMode: .preview)
+            workspace.prepareMetadataNeighbors(in: tab, from: first.id, surfaceMode: .preview, editingCaption: true)
             var destinations: [String] = []
             gate.arm()
             workspace.saveMetadata(first, advance: true, surfaceMode: .preview) { destinations.append($0) }

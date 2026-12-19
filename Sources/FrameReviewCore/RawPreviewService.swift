@@ -6,9 +6,9 @@ import UniformTypeIdentifiers
 import XPC
 
 enum RawPreviewService {
-    static let decoderBuild = "libraw-0.22.3-x3f-3"
+    static let decoderBuild = "libraw-0.22.3-preview-4"
     private static let identifier = "com.degner.framereview.raw-preview"
-    private static let protocolVersion: UInt64 = 2
+    private static let protocolVersion: UInt64 = 3
     private static let maximumSourceBytes = 128 * 1024 * 1024
     private static let maximumPreviewBytes = 16 * 1024 * 1024
     private static let serviceInstalled = FileManager.default.fileExists(atPath: Bundle.main.bundleURL
@@ -20,6 +20,7 @@ enum RawPreviewService {
     private static let replyDeadline: DispatchTimeInterval = .seconds(2)
 
     struct Result: Sendable {
+        var cameraSRGB = false
         var jpeg: Data?
         var orientation: Int?
         var width: Int?
@@ -41,6 +42,12 @@ enum RawPreviewService {
         _ file: PhotoFile, preview: Bool, interested: () -> Bool = { true }
     ) -> Result? {
         read(file, preview: preview, deadline: DispatchTime.now() + replyDeadline, interested: interested)
+    }
+
+    static func cameraPreview(_ file: PhotoFile, interested: () -> Bool) -> Result? {
+        guard serviceInstalled, file.url.isFileURL,
+              ["nef", "arw", "cr3", "rw2", "raf"].contains(file.url.pathExtension.lowercased()) else { return nil }
+        return read(file, preview: true, camera: true, deadline: .now() + replyDeadline, interested: interested)
     }
 
     static func readFacts(_ file: PhotoFile) async -> Result? {
@@ -108,9 +115,9 @@ enum RawPreviewService {
     }
 
     private static func read(
-        _ file: PhotoFile, preview: Bool, deadline: DispatchTime, interested: () -> Bool
+        _ file: PhotoFile, preview: Bool, camera: Bool = false, deadline: DispatchTime, interested: () -> Bool
     ) -> Result? {
-        guard supports(file.url), (5...Int64(maximumSourceBytes)).contains(file.bytes), interested(),
+        guard camera || supports(file.url), (5...Int64(maximumSourceBytes)).contains(file.bytes), interested(),
               DispatchTime.now() < deadline else { return nil }
         guard access.wait(timeout: deadline) == .success else { return nil }
         defer { access.signal() }
@@ -132,6 +139,11 @@ enum RawPreviewService {
         xpc_dictionary_set_uint64(message, "deadline", deadline.uptimeNanoseconds)
         xpc_dictionary_set_fd(message, "source", source)
         xpc_dictionary_set_bool(message, "preview", preview)
+        if camera {
+            xpc_dictionary_set_uint64(message, "minPixels", UInt64(CameraPreview.nativeSizes.lowerBound))
+            xpc_dictionary_set_uint64(message, "maxPixels", UInt64(CameraPreview.nativeSizes.upperBound))
+            xpc_dictionary_set_uint64(message, "maxBytes", UInt64(CameraPreview.maximumBytes))
+        }
 
         let completion = DispatchSemaphore(value: 0)
         let result = OSAllocatedUnfairLock<Result?>(initialState: nil)
@@ -187,7 +199,7 @@ enum RawPreviewService {
         }
 
         return Result(
-            jpeg: jpeg,
+            cameraSRGB: xpc_dictionary_get_bool(reply, "sRGB"), jpeg: jpeg,
             orientation: rawOrientation,
             width: integer(reply, "width", 1...32_768), height: integer(reply, "height", 1...32_768),
             iso: positive(reply, "iso"), shutter: positive(reply, "shutter"), aperture: positive(reply, "aperture"),
@@ -212,7 +224,7 @@ enum RawPreviewService {
         return value
     }
 
-    private static func jpegSource(_ data: Data) -> (CGImageSource, [CFString: Any])? {
+    static func jpegSource(_ data: Data) -> (CGImageSource, [CFString: Any])? {
         let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions),
               let type = CGImageSourceGetType(source), CFEqual(type, UTType.jpeg.identifier as CFString),
@@ -250,18 +262,27 @@ enum RawPreviewService {
         if let expectedDimensions,
            (properties[kCGImagePropertyPixelWidth] as? Int != expectedDimensions.width
             || properties[kCGImagePropertyPixelHeight] as? Int != expectedDimensions.height) { return nil }
+        return decodeJPEG(source, properties: properties, fallbackOrientation: fallbackOrientation,
+                          maximumPixelSize: maximumPixelSize, context: context())
+    }
+
+    static func decodeJPEG(
+        _ source: CGImageSource, properties: [CFString: Any], fallbackOrientation: Int?,
+        maximumPixelSize: Int?, context: @autoclosure () -> CIContext
+    ) -> CGImage? {
         let embeddedOrientation = jpegOrientation(properties)
-        let options: [CFString: Any] = [
+        var options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: embeddedOrientation != nil,
-            kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceThumbnailMaxPixelSize: maximumPixelSize
+            kCGImageSourceShouldCacheImmediately: true
         ]
+        // Omitting the size limit decodes the indexed JPEG at its native dimensions.
+        if let maximumPixelSize { options[kCGImageSourceThumbnailMaxPixelSize] = maximumPixelSize }
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
-        guard embeddedOrientation == nil, let fallbackOrientation, (2...8).contains(fallbackOrientation) else {
+        guard embeddedOrientation == nil, let rotation = fallbackOrientation, (2...8).contains(rotation) else {
             return image
         }
-        let oriented = CIImage(cgImage: image).oriented(forExifOrientation: Int32(fallbackOrientation))
-        return context().createCGImage(oriented, from: oriented.extent)
+        let oriented = CIImage(cgImage: image).oriented(forExifOrientation: Int32(rotation))
+        return context().createCGImage(oriented, from: oriented.extent, format: .RGBA8, colorSpace: image.colorSpace)
     }
 }

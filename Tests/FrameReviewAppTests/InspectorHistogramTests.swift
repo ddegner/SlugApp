@@ -60,6 +60,7 @@ struct InspectorHistogramTests {
 
         let ready = height(for: .available(histogram))
         #expect(ready >= (compact ? 18 : 74))
+        #expect(height(for: .paused) == ready)
         #expect(height(for: .loading) == ready)
         #expect(height(for: .unavailable) == ready)
     }
