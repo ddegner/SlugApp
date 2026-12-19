@@ -33,6 +33,24 @@ The timed filmstrip UI test explicitly skips when its runner cannot inject event
 
 Run `bash tools/qualification/test-application-export.sh` to exercise Open in Application with a temporary local receiver and three generated JPEGs. The test sends arrow keys and Return to the export picker, checks that the window closes for each mode, verifies file order and sidecar locations, and undoes the move. The receiver reads only test JPEGs. This requires a logged-in Mac desktop.
 
+## Two-card assignment
+
+Build the Release UI test host with Xcode. From the repository root, set `DD` to the build’s DerivedData folder, `FIXTURES` to the generated 2,000-photo folder and `RUN` to a new directory that does not yet exist. Link the tool with the same Release objects as the host. For an Apple silicon Mac, run
+
+```sh
+products="$DD/Build/Products/Release"
+swiftc -target arm64-apple-macosx27.0 -parse-as-library -O -I "$products" \
+  -Xcc -fmodule-map-file="$DD/Build/Intermediates.noindex/GeneratedModuleMaps/CAdobeXMP.modulemap" \
+  tools/qualification/AssignmentBenchmark.swift "$products/FrameReviewCore.o" \
+  "$products/FrameReviewMetadata.o" "$products/CAdobeXMP.o" \
+  -lc++ -lexpat -lsqlite3 -o "$DD/AssignmentBenchmark"
+"$DD/AssignmentBenchmark" "$FIXTURES" "$RUN"
+```
+
+The tool copies 750 generated images to each simulated card, runs Ingest, selects every 25th photo, assigns ratings and captions, and corrects one caption. It measures the first verified capture released to the app separately from completion of all 1,500. This is a worker measurement. Observe the first usable frame separately in the desktop UI.
+
+The tool verifies 60 delivered image and sidecar pairs, then injects a disk-full failure before pair 31 at a fresh destination. It reopens the journal and checks the published files, captions, ratings and source bytes. A failed guard exits the tool. Keep the output directory for inspection.
+
 ## Standalone tools
 
 Compile each Swift tool with `swiftc -O -parse-as-library`, then run its executable with the arguments below. Native input needs Accessibility permission; pixel capture also needs Screen Recording permission.

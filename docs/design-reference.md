@@ -50,7 +50,7 @@ Use compact native Mac controls, aligned labels, resizable panes and Finder gest
 
 Use text to identify a control, explain a consequence or resolve a problem. Remove redundant counts and instructions. Put the remedy beside the problem. Offer **Clear Filters** when filters hide every photo. If Start is blocked, reveal and focus the first invalid field. Use Undo for safely reversible actions. Reserve confirmations for consequential actions that cannot be undone. Name the action, its scope and the irreversible effect.
 
-During culling, keep the photograph, marks and focus controls in view. During captioning, keep the photograph and the fields required by the client visible. A successful edit changes the displayed value without requiring dismissal. When a full-resolution image is still loading, identify the lower-resolution preview so the photographer knows whether it can be used to judge focus.
+During culling, keep the photograph, marks and focus controls in view. During captioning, keep the photograph and the fields the photographer has chosen visible. A successful edit changes the displayed value without requiring dismissal. When a full-resolution image is still loading, identify the lower-resolution preview so the photographer knows whether it can be used to judge focus.
 
 ### Choose the window by the task
 
@@ -62,13 +62,15 @@ During culling, keep the photograph, marks and focus controls in view. During ca
 
 ### Keep the keyboard with the work
 
-Tab follows the photographer’s working sequence. Shift-Tab reverses it. Examples use the default shortcuts. Skip hidden, collapsed and unavailable fields, disclosure buttons and occasional setup controls. Preserve access through menus, standard Mac keyboard navigation and VoiceOver. Make focus visible. Test the entire routine workflow with the keyboard. Provide natural pointer and trackpad interactions for selecting, comparing, arranging and customizing. Support Finder-style drag and drop, including drags to other apps and renaming in place.
+Tab follows the photographer’s working sequence. Shift-Tab reverses it. Examples use the default shortcuts. Skip hidden, collapsed and unavailable fields, disclosure buttons and occasional setup controls. Use **Option-Tab** and **Shift-Option-Tab** for the Mac key view loop in Review and Ingest. Preserve text composition, menus, keyboard navigation and VoiceOver. Make focus visible. Test the entire routine workflow with the keyboard. Provide natural pointer and trackpad interactions for selecting, comparing, arranging and customizing. Support Finder-style drag and drop, including drags to other apps and renaming in place.
 
 | Context | Keyboard behavior |
 | --- | --- |
 | Contact Sheet and Preview | Cycle from Folders to photos to visible editable Details fields, including Batch Edit, in displayed order. Start in Folders when visible. Arrows and typing highlight a folder. Return opens it once. With photos focused, **I** focuses Caption. |
 | Ingest | Move through Sources → Destinations → Slug → Template → assignment fields. Arrows highlight a row. Space toggles it. Card insertion may open setup. Only Start begins the transfer. |
 | Text editing | The active field handles typing, selection, Undo and Redo. Composition, completion and dialogs handle Escape first. Otherwise Escape from metadata returns to the photo and preserves the draft. |
+
+**Contact Sheet selection.** A gray background joins adjacent selected tiles. Four rounded white corners mark the current selected tile, including its filename. When the current photo is outside the selection, mark only its filename. During zoom, the corners follow the zoom target and return to the current selected tile when zoom ends. Zoom leaves the selection unchanged.
 
 **Auto-advance.** When enabled, always advance immediately after a rating or tag. Use the order visible at the keystroke. Identify both the marked photo and its successor before a filter or sort can change the order. A later save, refresh or failure must never advance again or move focus back.
 
@@ -102,9 +104,11 @@ Follow macOS conventions for menu placement. Give each actionable icon a tooltip
 | Contact Sheet marks | Selected photos in the current results. Scrolling preserves selection. Filtering a photo out deselects it from those results. |
 | Preview and Compare marks | Only the displayed candidate. Protect the pinned reference and any frame that has yet to appear. Rating one photo leaves an explicit export selection intact. |
 | Light Table marks | The selection on the table, or the single photo being inspected. The table contains the folder’s tagged photos independently of Contact Sheet filters. |
-| Context menu | Respect the clicked photo and the stated scope. A selected photo can represent its group. A click on an unselected photo must never redirect an action to an unrelated group. |
+| Context menu | Opening the menu preserves the current selection. Respect the clicked photo and the stated scope. A selected photo can represent its group. A click on an unselected photo must never redirect an action to an unrelated group. |
 | Select All and Deselect All | Select the current results or clear the selection. Preserve native text selection in a field. Name broader actions explicitly. **Untag All** includes filtered photos in the active folder. |
 | Copy Photos, Rename, Export and Print | Freeze the ordered targets when setup opens. Keep those targets through prompts, including Move and Open. Revalidate their identities before committing. |
+| Photo drag | Keep the ordered captures and companions from the start of the drag. Only a verified save to those files can advance the expected version. Check the destination at the drop and recheck every member before publication. |
+| Folder copy or Duplicate Folder | Wait for earlier saves under the source. Verify the whole tree, including empty directories, hidden files and non-photo files. Reject links or unsupported entries before publishing the folder. |
 | Batch Edit | Follow the originating selection while preparing the edit. Show the affected count. Freeze the actual members and field decisions at Apply. |
 
 If Export opens on eight photos and the photographer selects eight different photos, Export still refers to the original eight. Rechecking the count would miss the change. Recheck the files.
@@ -118,7 +122,7 @@ Resolve an “all” command to stable capture and file identities at the moment
 | Level | Example | Effect of an override |
 | --- | --- | --- |
 | Application | Creator Details, copyright pattern, preferred editor, shortcuts and metadata settings | Supplies defaults wherever they apply. A client template must respect the configured read and write rules. |
-| Client | Required fields, credit format, usage terms, filename pattern and delivery preset | Supplies client-specific values. Editing the preset affects future uses. Updating existing photographs requires a command. |
+| Client conventions | An ordinary template for credit, usage terms and naming, plus a separately chosen destination | Editing a template affects future uses. Updating existing photographs requires a command. |
 | Assignment | Slug, event, location, working folders, caption template and an approved camera clock offset | Reuse these decisions on subsequent cards. Resolve the slug in both the filename and folder patterns. |
 | Photograph | Individual caption, credit correction, names, tag, color or rating | An override on one photograph leaves the assignment, client and application values alone. |
 
@@ -126,9 +130,11 @@ For a field that can inherit a value, use the most specific applicable decision.
 
 **Example.** A client's template specifies a credit. An assignment overrides it. One photograph has a corrected credit and a second has been deliberately cleared. A third inherits the assignment credit. Changing the template must leave all three saved photographs alone. Test this across save, close and reopen.
 
-Resolve variables per capture. Fill a missing location from GPS only if enabled. Show when a place name was derived, especially near boundaries. If a required value is still missing, mark it incomplete. Never borrow the previous photo's location. If the camera time conflicts with the location and no offset has been set, flag the disagreement.
+Resolve variables per capture. Fill a missing location from GPS only if enabled. Show when a place name was derived, especially near boundaries. An absent client field produces no warning, badge or delivery restriction. Never borrow the previous photo's location. If the camera time conflicts with the location and no offset has been set, flag the disagreement.
 
-A delivery preset can prepare a destination or a link. Sending requires a command or a standing instruction explicitly covering that client, operation and destination. Display the scope before submission and record automated actions in the activity queue. A template or previous send alone grants no authority to send again.
+Keep the existing slug and template choices across cards. These four levels describe decisions. They require no separate client or assignment records. A delivery preset can prepare a destination or a link. Sending requires an explicit command. Display the scope before submission. A template or previous send grants no authority to send again.
+
+A protocol 2 plugin can request the Ingest slug and template name. Pass each value only with a saved field grant and matching, verified file revisions that agree on it. Keep these choices separate from the destination’s client text and IPTC job identifier. An unavailable value is omitted. An unresolved variable in an actual destination path still needs a value before dispatch.
 
 ### Make the edit portable and explicit
 
@@ -163,6 +169,8 @@ Use one field library with independent layouts for Details, Batch Edit, Paste Me
 ## Jobs
 
 A **command** is the photographer's request, however it was issued. Its **scope** identifies the photos, files, fields and destinations involved. A **job** carries out one submitted command. Its **operations** are individual changes or transfers. One job can fail even when many of its operations succeeded.
+
+Ingest and Export can run together in either order when their files and destinations are independent. Ingest releases verified destination groups as each becomes ready to review. A plugin export reserves the source groups and the entire chosen output folder until it settles, even after the picker closes. A journal count by itself cannot establish which files are still in use.
 
 ### One command has one outcome
 
@@ -219,6 +227,8 @@ Report and log a failure as soon as it is known, then update the same job as out
 | Print and PDF | Record the print segments accepted by macOS. For a locally saved PDF, reopen it and verify the requested pages. |
 
 ### Show progress and failure in one place
+
+A background problem belongs to Activity even when both review windows are closed. Keep unacknowledged issues across reopening and Log compaction. Acknowledging a problem does not retry a handoff, stop work or change a receipt.
 
 When Ingest starts, close setup and open the confirmed primary output in a Contact Sheet tab. Let the photographer review each capture as soon as its required primary files verify, even while the backup runs. Later arrivals preserve the current photo, selection and focus. Finishing the job must never switch back to the destination tab.
 

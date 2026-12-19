@@ -16,12 +16,20 @@ The card shows your active shortcut set and the first four destinations in Expor
 
 Search for **plugins** and choose **Customize or create export plugins with AI** to open the [plugin source and examples on GitHub](https://github.com/ddegner/SlugApp/tree/main/Examples/ExportExtensions). The same command is in **Help** and **Export Options**. In Export Options, **Copy Plugin Instructions for an Agent** copies the guide if you want to share it with an AI assistant.
 
-Slug: suggests up to four available commands based on your current view, selection, tags and filters. It keeps no search history. Type a task, a shortcut, or a name from another app to search the full command list. The key beside a result comes from your active set. A blank space means no key is assigned. Hover over a result for its menu path and familiar names.
+Slug: suggests up to four available commands based on your current view, selection, tags and filters. Local counts of commands used in menus and search help rank suggestions. Slug: keeps no search text and leaves your shortcut assignments intact. Type a task, a shortcut, or a name from another app to search the full command list. The key beside a result comes from your active set. A blank space means no key is assigned. Hover over a result for its menu path and familiar names.
 
-When a search has no matches, **Suggest Feature** opens a new Ideas discussion on GitHub and **Report Bug** opens a new GitHub issue. Click either row or use the arrow keys and Return. The search text stays on your Mac. You decide what to submit on GitHub.
+When a search has no matches, **Suggest Feature** opens a new Ideas discussion on GitHub and **Report Bug** opens a new GitHub issue. Return alone stays in the search. Click a row or explicitly select it with the arrow keys and press Return. The search text stays on your Mac. You decide what to submit on GitHub.
+
+Try *collection* to learn how to group photos with tags, or *fix the capture time* to see how to handle a camera clock error before Ingest. Neither query changes a file. Search for *Option-Tab* to find the keyboard route to setup controls.
 
 | Try typing | Result | Effect |
 | --- | --- | --- |
+| *duplicate folder* | Duplicate Folder | Copy the current folder using the same checks as the sidebar command. |
+| *get folder info* | Get Folder Info | Inspect the open folder without changing the selected photo. |
+| *open recent* | Open Recent | Choose a recent folder. Same-named folders show their paths. |
+| *sort by lens* | Sort by Lens | Use the saved sort by its current name. |
+| *latest arrival* | Jump to Newest Photo | Move to the most recent new photo in view. You can assign a shortcut. |
+| *metadata settings* | Metadata Settings | Go directly to the metadata pane. |
 | *show picks* | Show Tagged | Filter the view to tagged photos. |
 | *compare picks* | Light Table | Bring the folder’s tagged photos together. |
 | *check focus* | Zoom to Eye | Inspect an eye in Preview. |

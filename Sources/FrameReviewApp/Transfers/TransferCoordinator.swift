@@ -2,9 +2,32 @@ import AppKit
 import FrameReviewCore
 import Observation
 
+/// Retain the original source lease and accept only exact, verified metadata replacements.
+@MainActor
+final class PhotoDropSelection {
+    private(set) var captures: [PhotoCapture]
+    let lease: FolderLease
+    private let positions: [String: Int]
+
+    let duplicateInPlace: Bool
+
+    init(_ captures: [PhotoCapture], lease: FolderLease, duplicateInPlace: Bool = false) {
+        self.duplicateInPlace = duplicateInPlace
+        self.captures = captures
+        self.lease = lease
+        positions = Dictionary(captures.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    func advance(_ id: String, updating update: (PhotoCapture) -> PhotoCapture) {
+        if let index = positions[id] { captures[index] = update(captures[index]) }
+    }
+}
+
 @MainActor @Observable
 final class TransferCoordinator {
     @ObservationIgnored var ingestVolumes = IngestVolumeDiscovery()
+    @ObservationIgnored weak var pendingDrop: PhotoDropSelection?
+    var snapshotRoots: [URL] = []
     var pendingInlineRename: PhotoCapture?
     var draft: TransferDraft? {
         didSet {

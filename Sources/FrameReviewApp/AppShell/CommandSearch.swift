@@ -18,11 +18,51 @@ enum CommandSearch {
         let command: ShortcutCommand
         let alias: Alias?
 
-        var destinationID: UUID?
-        var destinationName: String?
-        var instruction: String?
+        enum Choice: Equatable, Sendable {
+            case destination(UUID, String)
+            case sort(ReviewCustomSortPreset)
+            case recent(FolderReference, String)
+            case instruction(String)
+        }
+
+        var choice: Choice?
+        var showsShortcut = true
+        var destinationID: UUID? {
+            if case .destination(let id, _) = choice { return id }
+            return nil
+        }
+        var instruction: String? {
+            if case .instruction(let text) = choice { return text }
+            return nil
+        }
         var id: ShortcutCommand { command }
-        var rowID: String { destinationID?.uuidString ?? instruction ?? command.rawValue }
+        var rowID: String {
+            switch choice {
+            case .destination(let id, _): id.uuidString
+            case .sort(let preset): "custom-\(preset.slot)"
+            case .recent(let folder, _): "recent-\(folder.id)"
+            case .instruction(let text): text
+            case nil: command.rawValue
+            }
+        }
+
+        var title: String {
+            switch choice {
+            case .destination(_, let name): "Export to \(name)…"
+            case .sort(let preset): "Sort by \(preset.name)"
+            case .recent(_, let name): "Open Recent → \(name)"
+            case .instruction(let text): text
+            case nil: command.searchVocabulary.title
+            }
+        }
+
+        var menuPath: String {
+            switch choice {
+            case .sort(let preset): "View → Sort By → \(preset.name)"
+            case .recent(let folder, _): folder.path
+            default: command.menuPath
+            }
+        }
 
         var synonyms: [String] {
             let names = command.searchVocabulary.aliases.map(\.title)
@@ -101,6 +141,8 @@ enum CommandSearch {
     }
 
     private static let gestures = [
+        "Use Option-Tab and Shift-Option-Tab to reach setup controls, checkboxes and hidden metadata. Tab moves between editing fields.",
+        "Choose the new photo count below the Contact Sheet to jump to the latest arrival.",
         "Pinch to resize thumbnails in the Contact Sheet.",
         "Pinch to zoom in or out in Preview.",
         "In Preview, double-click a detail to see it at 100%.",
@@ -110,6 +152,16 @@ enum CommandSearch {
         "Drag across star filters to change several at once.",
         "Double-click a folder title to rename it.",
         "Drag field names to reorder fields in Details.",
+        "For a collection, tag photos and filter the Contact Sheet to show tagged photos.",
+        "Pull down at the top of the Contact Sheet to show the Folder Shelf.",
+        "Double-click a filename in the Contact Sheet or filmstrip to rename a photo.",
+        "Option-click or Command-click a color filter to isolate it. Drag across color filters to change several.",
+        "Drag a photo title or filename to Finder to share the file.",
+        "Hold Option in a copy conflict to reveal Skip when available.",
+        "In Ingest or Copy Photos, use Command-1 through Command-5 for saved templates.",
+        "To fix the capture time, use an EXIF editor before Ingest. Slug: keeps the original camera time.",
+        "To keep a manual arrangement, drag thumbnails into your preferred order.",
+        "Open Settings with Command-comma to adjust shortcuts and metadata preferences.",
         "Right-click a command to edit its shortcut."
     ].map { (text: $0, terms: normalizedWords("gestures " + $0)) }
 
@@ -119,7 +171,34 @@ enum CommandSearch {
         let words = query.split(separator: " ")
         return gestures.compactMap { item in
             guard words.allSatisfy({ item.terms.contains($0) }) else { return nil }
-            return Result(command: .showShortcutHelp, alias: nil, instruction: item.text)
+            return Result(command: .showShortcutHelp, alias: nil, choice: .instruction(item.text), showsShortcut: false)
+        }
+    }
+
+    /// A name can change between selecting a row and the sheet closing.
+    /// Keep the exact preset or folder with the result, not just its row number.
+    static func savedChoices(for input: String, sorts: [ReviewCustomSortPreset], recents: [FolderReference]) -> [Result] {
+        let query = normalizedWords(input)
+        guard query.count >= 2 else { return [] }
+        let words = query.split(separator: " ")
+        let orders = sorts.compactMap { preset -> Result? in
+            let terms = normalizedWords("sort by saved custom sort \(preset.name)")
+            guard words.allSatisfy({ terms.contains($0) }) else { return nil }
+            return Result(command: .editCustomSorts, alias: nil, choice: .sort(preset), showsShortcut: false)
+        }
+        // Keep previously visited folders out of broad searches for commands.
+        guard words.contains("recent") else { return orders }
+        return orders + recentFolders(recents).filter { folder in
+            let terms = normalizedWords(folder.title)
+            return words.allSatisfy { terms.contains($0) }
+        }
+    }
+
+    static func recentFolders(_ items: [FolderReference]) -> [Result] {
+        let names = Dictionary(grouping: items, by: \.name)
+        return items.map { item in
+            let title = (names[item.name]?.count ?? 0) > 1 ? item.path : item.name
+            return Result(command: .openFolder, alias: nil, choice: .recent(item, title), showsShortcut: false)
         }
     }
 
@@ -139,7 +218,8 @@ enum CommandSearch {
             let terms = normalizedWords("Export \(item.name) \(service)")
             guard query.split(separator: " ").allSatisfy({ terms.contains($0) }) else { return nil }
             return Result(command: ExportDestinationSlot(rawValue: index)?.command ?? .exportPhotos,
-                          alias: nil, destinationID: item.id, destinationName: item.name)
+                          alias: nil, choice: .destination(item.id, item.name),
+                          showsShortcut: ExportDestinationSlot(rawValue: index) != nil)
         }
     }
 

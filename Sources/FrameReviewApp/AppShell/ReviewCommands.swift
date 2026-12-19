@@ -56,20 +56,21 @@ struct ReviewCommands: Commands {
         CommandGroup(replacing: .appInfo) {
             Button("About \(AppMetadata.displayName)", action: AppMetadata.showAboutPanel)
         }
-        CommandGroup(replacing: .newItem) {
+        // These are single-window scenes. macOS can omit the document File
+        // menu and all its key equivalents when no WindowGroup owns it.
+        CommandMenu("File") {
             item(.openFolder)
             Menu("Open Recent") {
-                let nameCounts = Dictionary(grouping: workspace.recents, by: \.name)
-                ForEach(workspace.recents) { folder in
-                    let title = (nameCounts[folder.name]?.count ?? 0) > 1 ? folder.path : folder.name
-                    Button(title) { workspace.openRecentFolder(folder) }
-                        .help(folder.path)
+                ForEach(CommandSearch.recentFolders(workspace.recents), id: \.rowID) { result in
+                    if case .recent(let folder, let title) = result.choice {
+                        Button(title) { workspace.paletteAction(result, surfaceMode: surfaceMode).perform() }
+                            .help(folder.path)
+                    }
                 }
             }
             .disabled(workspace.recents.isEmpty || !available(.openFolder))
             item(.closeFolder)
-        }
-        CommandGroup(after: .importExport) {
+            Divider()
             item(.recheckFolder)
             item(.reconnectFolder)
             checked(.includeSubfolders)
@@ -85,8 +86,7 @@ struct ReviewCommands: Commands {
             item(.revealInFinder)
             Divider()
             item(.moveToTrash)
-        }
-        CommandGroup(replacing: .printItem) {
+            Divider()
             item(.printPhotos)
         }
         CommandGroup(after: .pasteboard) {
@@ -105,6 +105,7 @@ struct ReviewCommands: Commands {
             Divider()
             item(.folderBack)
             item(.folderForward)
+            item(.jumpToNewest)
             Divider()
             Menu("Preview Layout") {
                 checked(.singlePhoto)
@@ -263,7 +264,9 @@ struct ReviewCommands: Commands {
         guard canUse(command) else { return }
         if let event = NSApp?.currentEvent, event.type == .keyDown, event.isARepeat, !command.allowsRepeat { return }
         let action = commandAction(command)
-        if action.isEnabled { action.perform() }
+        guard action.isEnabled else { return }
+        if NSApp?.currentEvent?.type != .keyDown { workspace.recordCommandChoice(command) }
+        action.perform()
     }
 
     private func canUse(_ command: ShortcutCommand) -> Bool {

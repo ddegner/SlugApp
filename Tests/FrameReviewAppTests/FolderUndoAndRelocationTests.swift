@@ -151,7 +151,7 @@ struct FolderUndoAndRelocationTests {
         #expect(try Data(contentsOf: dest.appending(path: "Selects/A.JPG")) == Data([1]))
         #expect(try Data(contentsOf: second.appending(path: "B.JPG")) == Data([2]))
         #expect(workspace.displayedJobStatus?.message?.hasPrefix("1 of 2 folders moved.") == true)
-        try #require(workspace.reviewUndoHistory.next(.undo)?.name == "folder move")
+        try #require(workspace.reviewUndoHistory.next(.undo)?.name == "Verified Changes")
         workspace.runReviewHistory(.undo)
         await workspace.reviewUndoTask?.value
         #expect(try Data(contentsOf: first.appending(path: "A.JPG")) == Data([1]))

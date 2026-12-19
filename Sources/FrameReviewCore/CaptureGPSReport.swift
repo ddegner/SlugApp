@@ -200,8 +200,7 @@ private struct GPSMetadata {
         }
 
         do {
-            let stored = try storedPacket(file.url)
-            let packet = try stored.map { try XMPPacket($0) }
+            let packet = try XMPStore.storedImagePacket(file.url)
             if let packet, try !packet.referencesExtendedJPEGPacket() {
                 result.locationReadable = true
                 result.apply(packet, includesGPS: includesGPS)
@@ -225,7 +224,7 @@ private struct GPSMetadata {
     static func sidecar(_ file: PhotoFile, includesGPS: Bool) throws -> Self {
         try Task.checkCancellation()
         do {
-            guard file.isCurrent(), let bytes = try XMPPacket.readFile(file.url) else { return .unavailable }
+            guard file.isCurrent(), let bytes = try XMPStore.copySidecarData(at: file.url) else { return .unavailable }
             var result = Self()
             result.apply(try XMPPacket(bytes), includesGPS: includesGPS)
             try Task.checkCancellation()
@@ -234,20 +233,9 @@ private struct GPSMetadata {
         catch { return .unavailable }
     }
 
-    private static func storedPacket(_ image: URL) throws -> Data? {
-        if JPEGXMPLayout.hasJPEGExtension(image) { return try JPEGXMPLayout.readHeaderPacket(image) }
-        if let container = BMFFCaptureMetadata(image: image) {
-            return try container.storedEditorial(from: image, includesAttribution: false,
-                                                 requiresReadablePacket: true)?.packet
-        }
-        // Some RAW formats do not use a classic TIFF framing. ImageIO handles them if supported.
-        return TIFFCaptureMetadata.readEditorialPacket(from: image, trimmingUTF8Padding: true)
-    }
-
     private mutating func apply(_ packet: XMPPacket, includesGPS: Bool) {
         do { locationCreated = try packet.templateRecords(.locationCreated) }
         catch {
-            locationCreated = []
             locationReadable = false
         }
         if includesGPS { gps = gps.combined(with: Self.packetGPS(packet)) }
@@ -255,7 +243,7 @@ private struct GPSMetadata {
             do {
                 if let text = try packet.templateFieldValues(field, array: nil)?.first { legacyLocation[field] = text }
             } catch {
-                legacyLocation[field] = ""
+                legacyLocation.removeValue(forKey: field)
                 locationReadable = false
             }
         }

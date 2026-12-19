@@ -50,7 +50,7 @@ struct IngestSourcesSection: View {
                     } else if let source, source.problem != nil {
                         Button("Retry", systemImage: "arrow.clockwise") { workspace.rescanIngestSource(source.id, in: draft) }
                             .labelStyle(.iconOnly)
-                            .focusable(false)
+                            .focusable(true)
                             .help("Read \(choice.name) again")
                     }
                 } feedback: {

@@ -92,8 +92,18 @@ struct ReviewTabNavigationTests {
                              replacementRange: NSRange(location: NSNotFound, length: 0))
         #expect(!coordinator.handleTab(try event(in: window), in: window))
         #expect(window.firstResponder === editor)
+        #expect(!coordinator.handleTab(try event(in: window, modifiers: .option), in: window))
         editor.unmarkText()
-        for modifiers in [NSEvent.ModifierFlags.command, .control, .option] {
+        let nativeField = NSTextField(string: "Other control")
+        nativeField.frame = NSRect(x: 10, y: 65, width: 240, height: 24)
+        window.contentView?.addSubview(nativeField)
+        caption.nextKeyView = nativeField
+        nativeField.nextKeyView = caption
+        #expect(coordinator.handleTab(try event(in: window, modifiers: .option), in: window))
+        #expect(nativeField.currentEditor() === window.firstResponder)
+        #expect(coordinator.handleTab(try event(in: window, modifiers: [.option, .shift]), in: window))
+        #expect(caption.currentEditor() === window.firstResponder)
+        for modifiers in [NSEvent.ModifierFlags.command, .control, [.option, .command], [.option, .control]] {
             #expect(!coordinator.handleTab(try event(in: window, modifiers: modifiers), in: window))
         }
 

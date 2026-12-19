@@ -99,7 +99,7 @@ enum BatchPublication: String, Codable { case applying, reversing, reversed, ret
 
 public struct FileJobItem: Identifiable, Codable, Sendable {
     public let id: UUID
-    public let group: Int
+    public internal(set) var group: Int
     public let source: URL
     public let destination: URL
     public let role: FileJobRole
@@ -122,16 +122,39 @@ public struct FileJobItem: Identifiable, Codable, Sendable {
     public internal(set) var metadataIssue: CopyMetadataIssue?
     var reviewedCopyOutput: ReviewedCopyOutput?
     var reviewedReplacement: FileVersion?
+    var displacedDestination: FileLocationReceipt?
+    public var restoredByLocation: Bool { displacedDestination != nil }
+    var reviewedMembers: [PhotoFile]?
+
+    /// The selection may intentionally copy only some file types. Revalidate
+    /// the entire reviewed group, including companions that were not requested.
+    func verifyPublicationSource() throws {
+        try checkPhotoCopySourceVersion()
+        guard let reviewedMembers, let image = reviewedMembers.first(where: { $0.kind.isImage }) else { return }
+        guard let current = try PhotoLibrary.currentCapture(containing: image.url, in: image.url.deletingLastPathComponent()),
+              Set(current.files) == Set(reviewedMembers) else { throw FileOperationError.changed(image.url) }
+    }
     var expectedNoSidecar: URL?
     var verifiedOutputByteCount: Int64?
     // The first item carries the transaction marker in the existing durable journal.
     var batchPublication: BatchPublication?
     var started: Bool?
+    var publicationUncertain: Bool?
+    var sourceRetirement: FileLocationReceipt?
+
+    /// Preserve original status values for old journals and summary triggers.
+    public var outcome: OperationOutcome {
+        if status == .complete { return .verified }
+        if publicationUncertain == true || residualStage != nil { return .uncertain }
+        if status == .failed { return .failed }
+        return stageIdentity != nil && unpublishedStageCleaned != true ? .uncertain : .unattempted
+    }
     var batchStageVersion: FileVersion?
     var createdCopyFolder: Bool?
     var manualPhotoCopy: Bool?
     var reviewHistoryReplay: Bool?
     var publishedRenameVersion: FileVersion?
+    var ingestContext: ExportIngestContext?
     var manualIngest: Bool?
     var copyFinishAction: PhotoCopyFinishAction?
     var ingestFinishAction: IngestFinishAction?
@@ -740,6 +763,10 @@ public struct PhotoTransferPreview: Sendable {
     let destinationIdentity: FileIdentity
     let volumeUUID: String?
     let reviewedCaptures: [Int: PhotoCapture]
+
+    public var keepBothChoices: [Int: PhotoTransferConflictChoice] {
+        Dictionary(uniqueKeysWithValues: conflicts.map { ($0.id, .keepBoth) })
+    }
 }
 
 public struct PhotoCopyItem: Identifiable, Sendable {

@@ -1,14 +1,18 @@
 import CoreGraphics
 import CoreText
 import Foundation
-import FrameReviewCore
 import ImageIO
 
-struct PrintPhoto: Sendable {
-    let file: PhotoFile
-    let filename: String
+public struct PrintPhoto: Sendable {
+    public let file: PhotoFile
+    public let filename: String
 
-    func request(_ representation: ReviewImageRepresentation, pixels: Int) -> ReviewImageRequest {
+    public init(file: PhotoFile, filename: String) {
+        self.file = file
+        self.filename = filename
+    }
+
+    public func request(_ representation: ReviewImageRepresentation, pixels: Int) -> ReviewImageRequest {
         ReviewImageRequest(url: file.url, revision: file.revision, isRAW: file.kind == .raw,
                            representation: representation, maximumPixelSize: pixels)
     }
@@ -25,7 +29,7 @@ struct PrintPhoto: Sendable {
     }
 
     @concurrent
-    func inspect(using media: MediaPipeline) async -> PhotoPrintLayout.Source {
+    public func inspect(using media: MediaPipeline) async -> PhotoPrintLayout.Source {
         let unavailable = PhotoPrintLayout.Source(pixels: nil, filename: filename)
         guard file.isCurrent(), !Task.isCancelled else { return unavailable }
         let header = headerSize()
@@ -48,17 +52,17 @@ struct PrintPhoto: Sendable {
                      embeddedPreview: true)
     }
 
-    func preview(for source: PhotoPrintLayout.Source, pixels: Int) -> ReviewImageRequest {
+    public func preview(for source: PhotoPrintLayout.Source, pixels: Int) -> ReviewImageRequest {
         request(file.kind == .raw && !source.embeddedPreview ? .detail : .fit, pixels: pixels)
     }
 }
 
-enum PrintPhotoFailure: LocalizedError {
+public enum PrintPhotoFailure: LocalizedError {
     case unavailable(index: Int, filename: String)
     case couldNotCreatePDF
     case couldNotPrint
 
-    var errorDescription: String? {
+    public var errorDescription: String? {
         switch self {
         case let .unavailable(_, filename):
             "\(filename) is unavailable or changed. Recheck the folder in Review, then open Print Layout again."
@@ -68,9 +72,9 @@ enum PrintPhotoFailure: LocalizedError {
     }
 }
 
-enum PrintPhotoPDF {
+public enum PrintPhotoPDF {
     @concurrent
-    static func render(
+    public static func render(
         plan: PhotoPrintLayout.Plan, photos: [PrintPhoto], sources: [PhotoPrintLayout.Source], media: MediaPipeline
     ) async throws -> URL {
         guard plan.canPrint, let first = plan.pages.first, photos.count == sources.count else {

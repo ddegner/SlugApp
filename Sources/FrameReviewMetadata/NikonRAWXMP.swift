@@ -3,7 +3,7 @@ import Foundation
 /// Updates the camera's reserved XMP slot without moving any Nikon data.
 package struct NikonRAWXMPLayout {
     static let fileLimit = TIFFXMPDirectory.fileLimit
-    private let packetRange: Range<Int>
+    let packetRange: Range<Int>
 
     init(_ data: Data) throws {
         guard data.count <= Self.fileLimit else { throw XMPStoreError.nefTooLarge }

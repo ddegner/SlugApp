@@ -7,6 +7,7 @@ import SwiftUI
 @MainActor
 struct ReviewCommandContext {
     let mode: ReviewMode
+    var window: ReviewWindow { mode == .grid ? .contactSheet : .preview }
     let tabID: UUID?
     let lease: FolderLease?
     let focus: PhotoCapture?
@@ -260,6 +261,27 @@ extension Workspace {
                               surface: .metadata, mode: mode)
     }
 
+    func paletteAction(_ result: CommandSearch.Result, surfaceMode: ReviewMode) -> ReviewCommandAction {
+        switch result.choice {
+        case .sort(let preset):
+            guard let tab = activeTab, saved.reviewSortPresets.contains(preset) else {
+                return .init(isEnabled: false, reason: "Open a folder with this sort available.") {}
+            }
+            return customSortAction(preset, in: tab)
+        case .recent(let folder, _):
+            guard recents.contains(folder) else { return .unavailable }
+            let open = reviewCommandAction(.openFolder, surfaceMode: surfaceMode)
+            guard open.isEnabled else { return open }
+            return action { self.openRecentFolder(folder) }
+        case .destination(let id, _):
+            let parent = reviewCommandAction(result.command, surfaceMode: surfaceMode)
+            guard parent.isEnabled else { return parent }
+            return action { self.beginExport(in: surfaceMode, destinationID: id) }
+        case .instruction, nil:
+            return reviewCommandAction(result.command, surfaceMode: surfaceMode)
+        }
+    }
+
     func reviewCommandAction(_ command: ShortcutCommand, surfaceMode: ReviewMode) -> ReviewCommandAction {
         var result = resolveReviewCommand(command, surfaceMode: surfaceMode)
         let tab = activeTab
@@ -281,6 +303,10 @@ extension Workspace {
         if !result.isEnabled, result.disabledReason == nil {
             if isQuitting { result.disabledReason = "The application is closing." }
             else if hasReviewModal || transferReconnectIsKey { result.disabledReason = "Finish the open dialog first." }
+            else if command == .folderBack || command == .folderForward { result.disabledReason = "No folder in this direction." }
+            else if command == .undoReview || command == .redoReview { result.disabledReason = "No available history step." }
+            else if command == .clearFilters { result.disabledReason = "No active filters." }
+            else if command == .reconnectFolder { result.disabledReason = "Choose a disconnected folder." }
             else if command == .rename { result.disabledReason = renameSelectionProblem(in: surfaceMode) }
             else if tab == nil { result.disabledReason = "Open a folder first." }
             else if command == .pinReference { result.disabledReason = "Open Compare and choose a candidate." }
@@ -348,13 +374,13 @@ extension Workspace {
         }
 
         if let slot = ExportDestinationSlot.allCases.first(where: { $0.command == command }) {
-            return action(canBeginExport(in: surfaceMode)) { self.beginExport(in: surfaceMode, selecting: slot) }
+            return exportAction(for: selection(in: surfaceMode), mode: surfaceMode, slot: slot)
         }
 
         switch command {
         case .systemPreview:
-            guard let tab, tab.hasSelection(in: surfaceMode) else { return .unavailable }
-            return action { self.openPhotosInPreview(tab.selectedCaptures(in: surfaceMode), lease: tab.lease) }
+            guard let tab else { return .unavailable }
+            return systemPreviewAction(for: tab.selectedCaptures(in: surfaceMode), in: tab)
         case .importPairedJPEG:
             return action(canBeginPairedJPEGMetadataImport(in: surfaceMode)) { self.beginPairedJPEGMetadataImport(in: window) }
         case .lightTableRows, .lightTableColumns:
@@ -364,10 +390,13 @@ extension Workspace {
                 self.resetSurveyRows()
             }
         case .openFolder: return action { self.openFolder() }
-        case .setCreatorDetails:
-            return action(presentSettings != nil) {
-                self.settingsPane = .creatorDefaults
-                self.presentSettings?()
+        case .jumpToNewest:
+            guard let tab else { return .unavailable }
+            return arrivalAction(in: tab, arrivals: tab.visibleArrivals)
+        case .duplicateFolder, .renameFolder, .trashFolder, .folderInfo, .openFolderInFinder, .copyFolderPath:
+            guard let tab else { return .unavailable }
+            return folderAction(command, url: tab.lease.url, in: window, unavailable: isSidebarFolderUnavailable(tab)) {
+                self.browserLocation(for: tab.lease)
             }
         case .folderBack:
             return action(browser.backDestination != nil) { self.navigateFolderBack() }
@@ -391,7 +420,8 @@ extension Workspace {
         case .favoriteFolder: return action(tab != nil) { self.toggleFavorite() }
         case .ingest: return action(canBeginIngest) { self.beginIngest() }
         case .rename:
-            return action(renameSelectionProblem(in: surfaceMode) == nil) { self.beginRename(in: window) }
+            guard let tab else { return .unavailable }
+            return renameAction(for: tab.selectedCaptures(in: surfaceMode), in: tab, window: window)
         case .copyPhotos:
             return action(canBeginCopyPhotos(in: surfaceMode)) { self.beginCopyPhotos(in: surfaceMode) }
         case .printPhotos:
@@ -401,10 +431,7 @@ extension Workspace {
             return action { NSWorkspace.shared.activateFileViewerSelecting([capture.primary.url]) }
         case .moveToTrash:
             guard let tab else { return .unavailable }
-            let photos = photoTrashTargets(in: surfaceMode)
-            return action(canMovePhotosToTrash(photos, in: tab)) {
-                self.requestPhotoTrash(photos, in: tab, window: window)
-            }
+            return photoTrashAction(for: photoTrashTargets(in: surfaceMode), in: tab, window: window)
         case .selectAllPhotos:
             return action(canReview && tab?.visible.isEmpty == false) { self.selectAll(surfaceMode: surfaceMode) }
         case .undoReview, .redoReview:
@@ -418,9 +445,15 @@ extension Workspace {
             return action(parent.path != root.path) { self.navigateFolderAncestor(parent, from: window) }
         case .editFieldLayout:
             return action(canReview) { self.fieldLayoutWindow = window }
-        case .shortcutSettings:
+        case .reviewSettings, .metadataSettings, .locationSettings, .shortcutSettings, .setCreatorDetails:
             return action(presentSettings != nil) {
-                self.settingsPane = .shortcuts
+                self.settingsPane = switch command {
+                case .reviewSettings: .review
+                case .metadataSettings: .metadata
+                case .locationSettings: .locationData
+                case .setCreatorDetails: .creatorDefaults
+                default: .shortcuts
+                }
                 self.presentSettings?()
             }
         case .deselectPhotos:
@@ -488,7 +521,7 @@ extension Workspace {
             }
         case .copyMetadata:
             guard let capture else { return .unavailable }
-            return action(canCopyEditorialMetadata(from: capture)) { self.copyEditorialMetadata(from: capture) }
+            return copyMetadataAction(for: capture)
         case .pasteMetadata:
             guard let revealDetails = windowCommands(for: window)?.revealDetails else { return .unavailable }
             return action(canPasteEditorialMetadata(in: surfaceMode)) {
@@ -501,6 +534,77 @@ extension Workspace {
             return action(windowCommands(for: window)?.revealDetails != nil) { self.showBatchTemplate(in: window) }
         default:
             return .unavailable
+        }
+    }
+
+    // Menu, shortcut and contextual callers resolve the scope once. Never
+    // consult a later selection when executing an action built for these photos.
+    func exportAction(for photos: [PhotoCapture], mode: ReviewMode, slot: ExportDestinationSlot = .primary) -> ReviewCommandAction {
+        .init(isEnabled: canBeginExport(for: photos), reason: "Choose photos available to export.") {
+            self.beginExport(in: mode, selecting: slot, targets: photos)
+        }
+    }
+
+    func systemPreviewAction(for photos: [PhotoCapture], in tab: ReviewTab) -> ReviewCommandAction {
+        let lease = tab.lease
+        return .init(isEnabled: !photos.isEmpty, reason: "Select a photo in this view.") {
+            self.openPhotosInPreview(photos, lease: lease)
+        }
+    }
+
+    func renameAction(for photos: [PhotoCapture], in tab: ReviewTab, window: ReviewWindow) -> ReviewCommandAction {
+        let problem = renameProblem(for: photos, in: tab)
+        return .init(isEnabled: problem == nil, reason: problem) {
+            self.beginRename(in: window, targets: photos)
+        }
+    }
+
+    func photoTrashAction(for photos: [PhotoCapture], in tab: ReviewTab, window: ReviewWindow) -> ReviewCommandAction {
+        .init(isEnabled: canMovePhotosToTrash(photos, in: tab), reason: "Select writable photos.") {
+            self.requestPhotoTrash(photos, in: tab, window: window)
+        }
+    }
+
+    func copyMetadataAction(for capture: PhotoCapture) -> ReviewCommandAction {
+        .init(isEnabled: canCopyEditorialMetadata(from: capture), reason: "Wait for the photo’s metadata to load.") {
+            self.copyEditorialMetadata(from: capture)
+        }
+    }
+
+    func arrivalAction(in tab: ReviewTab, arrivals: [String]) -> ReviewCommandAction {
+        let ready = activeTab === tab && tab.canReviewPhotos && tab.mode != .survey && !isQuitting && !hasReviewModal
+        return .init(isEnabled: ready && !arrivals.isEmpty, reason: "No new photos in this view.") {
+            guard self.activeTab === tab, let newest = arrivals.last, tab.visibleArrivals.contains(newest) else { return }
+            self.select(newest) { tab.revealArrivals(arrivals) }
+        }
+    }
+
+    /// Menu validation must not create security bookmarks. Resolve the authorization only on invocation.
+    func folderAction(_ command: ShortcutCommand, url: URL, in window: ReviewWindow, unavailable: Bool,
+                      location: @escaping () -> FolderBrowserLocation) -> ReviewCommandAction {
+        if command == .copyFolderPath { return action { ReviewPasteboard.copy(url.path) } }
+        guard !isQuitting, !hasReviewModal, !unavailable else {
+            return .init(isEnabled: false, reason: "Choose an available folder.") {}
+        }
+        let mutation: FolderMutation
+        switch command {
+        case .openFolderInFinder:
+            return action {
+                let folder = location()
+                self.openFolderInFinder(folder.reference, within: folder.authorization ?? folder.reference)
+            }
+        case .folderInfo: return action { self.showFolderInfo(location(), in: window) }
+        case .duplicateFolder: mutation = .duplicate
+        case .renameFolder: mutation = .rename
+        case .trashFolder: mutation = .trash
+        default: return .unavailable
+        }
+        let path = url.pathComponents
+        let root = path.count <= 1 || (path.count <= 3 && path.dropFirst().first == "Volumes")
+        let writable = mutation == .trash || tabs.first { $0.lease.url.path == url.path }?.canWrite != false
+        return .init(isEnabled: canAcceptFolderTransfer && !root && writable, reason: root || !writable
+                     ? "Choose a writable folder inside a volume." : "Wait for the current file operation.") {
+            self.requestFolderMutation(mutation, at: location(), in: window)
         }
     }
 

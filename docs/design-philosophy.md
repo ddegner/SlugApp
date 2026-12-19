@@ -68,18 +68,13 @@ With Auto-advance enabled, a rating or tag advances immediately using the order 
 
 Ingesting, culling, handing off, captioning and delivering can all be done from the keyboard. Provide natural pointer and trackpad interactions wherever useful. Tab follows the fields photographers use most, in the order they fill them in. It skips setup controls. Preload the photos the photographer is likely to look at next, so the screen is ready before they are.
 
-Retyping the same credit, copyright and location wastes time and invites typos that end up in a client's archive. Remember decisions at four levels.
+Remember decisions where the photographer makes them. Creator details and preferences apply across jobs. A template can capture the conventions of a type of client. A slug and the chosen template can identify the assignment across cards. A correction to an individual photograph belongs to that photograph.
 
-- **Application.** Creator details, copyright, metadata preferences and keyboard shortcuts.
-- **Client.** Required fields, caption formats, naming conventions and delivery destinations.
-- **Assignment.** Slug, event, location, working folders and assignment templates.
-- **Photograph.** Rating, tag, color, caption and individual corrections.
+The more specific choice wins without changing the general default. A missing value can inherit a default. A deliberate blank stays blank. Show where each automatic value came from.
 
-The more specific level wins without changing the general default. A missing value can inherit a default. A deliberate blank stays blank. Show where each automatic value came from.
+Fill in what the photographer has authorized from templates, variables and embedded date, time and GPS data. Never guess. Leave optional gaps alone.
 
-Fill in what you can from templates, variables and embedded date, time and GPS data. The slug can supply the filename and folder name. GPS can supply a location used in the caption. If a required location is missing, mark it incomplete. Never guess.
-
-Offer handoffs that open the editor, upload to servers and prepare an email with a share link. Nothing is sent to a client without the photographer's command or a standing instruction they set up.
+The photographer initiates delivery. A preset or plugin can prepare a handoff. A template, folder or previous delivery grants no permission to send.
 
 ## 6. Teach through the interface
 

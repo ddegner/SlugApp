@@ -157,11 +157,24 @@ struct FixtureMatrix {
         let patch = XMPPatch(rating: .set(4), caption: .set("Frame Review compatibility receipt"), keywords: .replace([]))
         do {
             let policy: MetadataWritePolicy = sidecarOnly ? .sidecar : .sidecarRAWAndJPEG
-            let plan = try await store.planCaptureWrite(patch, to: capture, policy: policy)
+            let plan: CaptureMetadataWritePlan
+            do {
+                plan = try await store.planCaptureWrite(patch, to: capture, policy: policy)
+            } catch let refusal as XMPStoreError where !sidecarOnly && !raw && !hasFixtureSidecar {
+                // Embedding can be refused before the sidecar is written. Record that
+                // result first and test a separate, explicitly sidecar-only command.
+                guard try digest(primary.url) == row["sha256Before"] as? String,
+                      !FileManager.default.fileExists(atPath: capture.sidecar.path) else {
+                    throw refusal
+                }
+                row["embeddingRefusal"] = refusal.localizedDescription
+                row["refusedBeforePublication"] = true
+                plan = try await store.planCaptureWrite(patch, to: capture, policy: .sidecar)
+            }
             let saved = try await store.applyCaptureSidecar(plan)
             let sidecar = try await store.read(capture.sidecar)
             row["sidecar"] = sidecar.metadata.rating == 4 && sidecar.metadata.caption == "Frame Review compatibility receipt"
-            if sidecarOnly, !saved.projections.isEmpty { throw MatrixError.unexpectedSidecarOnlyProjection }
+            if sidecarOnly || row["refusedBeforePublication"] != nil, !saved.projections.isEmpty { throw MatrixError.unexpectedSidecarOnlyProjection }
             if let projection = saved.projections.first {
                 do {
                     let updated = try await store.applyCaptureProjection(projection, capture: capture)
@@ -171,7 +184,7 @@ struct FixtureMatrix {
                 } catch {
                     row["embeddingRefusal"] = error.localizedDescription
                 }
-            } else {
+            } else if row["embeddingRefusal"] == nil {
                 row["embedding"] = "sidecar only"
             }
         } catch {

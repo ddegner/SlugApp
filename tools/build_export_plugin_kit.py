@@ -110,6 +110,7 @@ def build(output):
             "Use native actions when possible. Keep secrets out of the kit. Test with disposable files. "
             "Validate the package and obtain authorization before any real delivery.\n")
         shutil.copy2(EXAMPLES / "validate.py", kit / "validate.py")
+        shutil.copy2(RESOURCES / "ExportFields.json", kit / "ExportFields.json")
         _, script, job, result = [json.loads(s) for s in re.findall(r"\x60{3}json\n(.*?)\n\x60{3}", guide, re.S)]
         dump(kit / "ExampleUploader/extension.json", script)
         program = kit / "ExampleUploader/export"

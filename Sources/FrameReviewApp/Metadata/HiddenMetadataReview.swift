@@ -80,6 +80,7 @@ struct HiddenMetadataReview: View {
                     Text("\(pending ? "Review" : "Reviewed") \(count) hidden \(count == 1 ? "change" : "changes")")
                 }
                 .buttonStyle(.link)
+                .focusable(true)
                 .accessibilityIdentifier("review-hidden-metadata")
                 if expanded {
                     ForEach(changes.items) { item in
@@ -91,6 +92,7 @@ struct HiddenMetadataReview: View {
                             }
                             Spacer()
                             Button("Omit") { omit(item.id) }
+                                .focusable(true)
                                 .accessibilityLabel("Omit \(item.id.displayTitle)")
                         }
                     }
@@ -99,6 +101,7 @@ struct HiddenMetadataReview: View {
                             accept()
                             expanded = false
                         }
+                        .focusable(true)
                     }
                 }
             }

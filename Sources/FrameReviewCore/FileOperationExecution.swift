@@ -238,6 +238,7 @@ extension FileOperations {
     ) throws {
         let item = job.items[index]
         try fault(item, .beforePublish)
+        if item.reviewedMembers != nil { try item.verifyPublicationSource() }
         guard try folder.version(item.stageName) == verifiedVersion else {
             throw FileOperationError.unverified(item.destination)
         }
@@ -268,10 +269,11 @@ extension FileOperations {
         guard try folder.version(outputName)?.matchesAfterRename(verifiedVersion) == true else {
             throw FileOperationError.unverified(item.destination)
         }
-        try trashReplacedCopy(item, in: folder)
+        try trashReplacedCopy(index, in: &job, folder: folder)
     }
 
-    func trashReplacedCopy(_ item: FileJobItem, in folder: JobDirectory) throws {
+    func trashReplacedCopy(_ index: Int, in job: inout FileJob, folder: JobDirectory) throws {
+        let item = job.items[index]
         guard let replaced = item.reviewedReplacement else { return }
         let archiveName = ".frame-review-replaced-\(item.id.uuidString)"
         let leaf = item.destination.lastPathComponent
@@ -292,8 +294,10 @@ extension FileOperations {
             }
             if let archived = try archive.version(leaf) {
                 guard archived.matchesAfterRename(replaced) else { throw FileOperationError.changed(previousFile) }
-                try archive.checkPathIdentity()
-                try FileManager.default.trashItem(at: previousFile, resultingItemURL: nil)
+                job.items[index].displacedDestination = try FileLocationReceipt(
+                    original: previousFile, folder: archive, version: archived
+                ).moveToTrash().restoringTo(item.destination, in: folder)
+                try journal.update(job.items[index], jobID: job.id)
             }
             folder.removeEmptySubfolder(archiveName, identity: archive.identity)
         } catch {

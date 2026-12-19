@@ -28,7 +28,7 @@ struct IngestChoiceList<Choice: Identifiable, Row: View>: View where Choice.ID =
                     focus.wrappedValue = section
                     add()
                 }
-                .focusable(false)
+                .focusable(true)
             }
             .ingestStartTarget(sources ? .sources : .primaryDestination, highlighted: highlightedField)
             if choices.isEmpty {

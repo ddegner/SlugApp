@@ -106,6 +106,9 @@ struct ExportV2Tests {
             shoot.remove()
         }
         let workspace = shoot.workspace
+        // Shoot builds its tab directly. Install the same folder observer as
+        // Workspace.open so late Launch Services attribute changes are visible.
+        workspace.watchFolder(in: shoot.tab)
         let workflow = workspace.exports
         let draft = try #require(workflow.draft)
         let open = try ExportDestination.application(receiver)
@@ -170,8 +173,14 @@ struct ExportV2Tests {
             try FileManager.default.removeItem(at: marker)
             try await Task.sleep(for: .milliseconds(400))
             if !moving {
+                // Wait for the actual change notification before taking another
+                // snapshot. Never substitute a newer file into an accepted job.
+                for _ in 0..<200 where shoot.tab.captures.contains(where: { !$0.primary.isCurrent() }) {
+                    try await Task.sleep(for: .milliseconds(15))
+                }
                 await shoot.tab.scanTask?.value
-                #expect(shoot.tab.captures.allSatisfy { $0.primary.isCurrent() })
+                try #require(shoot.tab.captures.map { $0.primary.url } == inputs)
+                try #require(shoot.tab.captures.allSatisfy { $0.primary.isCurrent() })
                 workspace.beginExport()
             }
         }

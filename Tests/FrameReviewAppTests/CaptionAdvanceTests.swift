@@ -1804,3 +1804,156 @@ private final class HistoryPublishGate: Sendable {
 
     func resume() { release.signal() }
 }
+
+extension CaptionAdvanceTests {
+    @Test func undoKeepsSelectionMadeBeforeReplay() async throws {
+        try await withShortlist(mode: .grid, writeMode: .sidecar) { w, tab, captures in
+            tab.choose(captures[0].id, extending: false, toggling: false)
+            let task = try #require(w.rate(4, surfaceMode: .grid))
+            await task.value
+            try #require(w.reviewUndoHistory.next(.undo)?.settled == true)
+            tab.choose(captures[1].id, extending: false, toggling: false)
+            tab.choose(captures[2].id, extending: false, toggling: true)
+            let selection = tab.selection
+            let focus = tab.focus
+            try #require(selection == [captures[1].id, captures[2].id])
+            w.runReviewHistory(.undo)
+            await w.reviewUndoTask?.value
+            try #require(w.reviewUndoHistory.next(.redo) != nil)
+            let restored = try await w.metadata.read(captures[0].sidecar)
+            try #require(restored.metadata.rating != 4)
+            #expect(tab.focus == focus)
+            #expect(tab.selection == selection)
+            await w.focusedMetadataTask?.value
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func filteredRatingRespectsAdvanceAtSubmission(auto: Bool) async throws {
+        try await withShortlist(mode: .preview, writeMode: .sidecar) { w, tab, captures in
+            w.preferences.autoAdvance = auto
+            for cap in captures {
+                let before = try await w.metadata.read(cap.sidecar)
+                _ = try await w.metadata.apply(XMPPatch(rating: .set(5)), to: cap.sidecar, expected: before.version,
+                                               sourceFiles: cap.files.filter { $0.kind.isImage })
+                w.marksStore.setRating(5, for: cap.id)
+            }
+            tab.scope = .all
+            tab.enabledRatings = Set(4...5)
+            tab.replaceCaptures(captures, complete: true, marks: w.marksStore.localSnapshot, ratings: w.ratings)
+            tab.choose(captures[1].id, extending: false, toggling: false)
+            let task = try #require(w.rate(2, surfaceMode: .preview))
+            let atSubmission = tab.focused?.filename
+            let expected = auto ? "C.JPG" : "B.JPG"
+            await task.value
+            let saved = try await w.metadata.read(captures[1].sidecar)
+            try #require(saved.metadata.rating == 2)
+            #expect(atSubmission == expected)
+            #expect(tab.focused?.filename == expected)
+            if !auto {
+                tab.advance(by: 1, surfaceMode: .preview)
+                #expect(tab.focused?.filename == "C.JPG")
+                #expect(tab.position[captures[1].id] == nil)
+            }
+            await w.focusedMetadataTask?.value
+        }
+    }
+}
+
+
+extension CaptionAdvanceTests {
+    @Test func verifiedSaveBetweenDragStartAndDropUpdatesOnlyTheReviewedPhoto() async throws {
+        try await withShortlist(mode: .grid, writeMode: .sidecar) { w, tab, photos in
+            let root = tab.lease.url.deletingLastPathComponent()
+            let dest = root.appending(path: "Deliver", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: true)
+            _ = w.access.authorize(root)
+            let first = photos[0]
+            tab.selection = [first.id]
+            try await editCaption("Final caption", for: first, in: w)
+            w.saveMetadata(first, advance: false, surfaceMode: .grid)
+            let drag = w.freezePhotoDrag([first], lease: tab.lease)
+            await w.metadataSaves.writes[first.id]?.value
+            try #require(w.receivePhotoDrop(drag, into: PhotoDropDestination(dest, workspace: w), move: false))
+            await w.dropTransferTask?.value
+            let target = dest.appending(path: first.sidecar.lastPathComponent)
+            #expect(try await w.metadata.read(target).metadata.caption == "Final caption")
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func folderCopyWaitsForCaptionPublication(photoDrop: Bool) async throws {
+        let gate = HistoryPublishGate()
+        try await withShortlist(mode: .preview, writeMode: .sidecar,
+                                metadataWriter: XMPStore(beforePublish: gate.pause)) { w, tab, photos in
+            defer { gate.resume() }
+            let root = tab.lease.url.deletingLastPathComponent()
+            let dest = root.appending(path: "Backup", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: true)
+            _ = w.access.authorize(root)
+            let first = photos[0]
+            tab.selection = [first.id]
+            try await editCaption("Final credit", for: first, in: w)
+            gate.arm()
+            w.saveMetadata(first, advance: false, surfaceMode: .preview)
+            try await waitUntil { gate.entered }
+            if photoDrop {
+                try #require(w.receivePhotoDrop(PhotoDropSelection([first], lease: tab.lease),
+                                                into: PhotoDropDestination(dest, workspace: w), move: false))
+            } else {
+                let drop = try #require(w.previewFolderDrop([tab.lease.url], into: dest, action: .copy))
+                try #require(w.transferDroppedFolders(drop))
+            }
+            let task = w.dropTransferTask
+            let deadline = ContinuousClock.now + .seconds(2)
+            while w.dropTransferTask != nil && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+            let finishedEarly = w.dropTransferTask == nil
+            #expect(!finishedEarly)
+            gate.resume()
+            await task?.value
+            await w.metadataSaves.writes[first.id]?.value
+            let source = try await w.metadata.read(first.sidecar).metadata.caption
+            let output = photoDrop ? dest : dest.appending(path: "Photos")
+            let target = output.appending(path: first.sidecar.lastPathComponent)
+            let result = try await w.metadata.read(target).metadata.caption
+            try #require(source == "Final credit")
+            try #require(FileManager.default.fileExists(atPath: output.appending(path: "A.JPG").path))
+            #expect(result == source)
+            let published = try FileManager.default.contentsOfDirectory(atPath: output.path)
+            #expect(!published.contains { $0.hasPrefix(".frame-review-xmp-") && $0.hasSuffix(".tmp") })
+        }
+    }
+}
+
+
+extension CaptionAdvanceTests {
+    @Test(arguments: [false, true])
+    func partialPhotoDropKeepsVerifiedUndo(move: Bool) async throws {
+        try await withShortlist(mode: .grid, writeMode: .sidecar, transferFault: { item, stage in
+            if item.group == 1, case .beforePublish = stage { throw CocoaError(.fileWriteUnknown) }
+        }) { w, tab, photos in
+            let root = tab.lease.url.deletingLastPathComponent()
+            let dest = root.appending(path: "Partial", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: true)
+            _ = w.access.authorize(root)
+            try #require(w.receivePhotoDrop(PhotoDropSelection(Array(photos.prefix(2)), lease: tab.lease),
+                                            into: PhotoDropDestination(dest, workspace: w), move: move))
+            await w.dropTransferTask?.value
+            let published = try FileManager.default.contentsOfDirectory(atPath: dest.path)
+            try #require(published == ["A.JPG"])
+            let source = try Data(contentsOf: tab.lease.url.appending(path: "A.JPG"))
+            let copy = try Data(contentsOf: dest.appending(path: "A.JPG"))
+            try #require(copy == source)
+            try #require(FileManager.default.fileExists(atPath: tab.lease.url.appending(path: "B.JPG").path))
+            let undo = w.reviewUndoHistory.next(.undo)
+            try #require(undo?.settled == true)
+            w.runReviewHistory(.undo)
+            await w.reviewUndoTask?.value
+            #expect(try FileManager.default.contentsOfDirectory(atPath: dest.path).isEmpty)
+            #expect(try Data(contentsOf: tab.lease.url.appending(path: "A.JPG")) == source)
+            w.runReviewHistory(.redo)
+            await w.reviewUndoTask?.value
+            #expect(try Data(contentsOf: dest.appending(path: "A.JPG")) == source)
+        }
+    }
+}

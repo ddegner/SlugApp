@@ -3676,3 +3676,49 @@ struct IngestWorkflowTests {
         }
     }
 }
+
+extension IngestWorkflowTests {
+    @Test func exportAvailableDuringIndependentIngest() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let card = try fixture.folder("Card")
+        try writeDatedJPEG(to: card.appending(path: "New.JPG"), capturedAt: "2024:02:27 12:00:00")
+        try writeDatedJPEG(to: fixture.review.appending(path: "Previous.JPG"), capturedAt: "2024:02:26 12:00:00")
+        let reached = OSAllocatedUnfairLock(initialState: false)
+        let gate = DispatchSemaphore(value: 0)
+        let (w, tab) = try await fixture.open(transferFault: { item, stage in
+            guard item.role == .primary, case .beforePublish = stage else { return }
+            reached.withLock { $0 = true }
+            guard gate.wait(timeout: .now() + .seconds(15)) == .success else { throw CocoaError(.fileWriteUnknown) }
+        })
+        defer {
+            gate.signal()
+            w.tabs.forEach(w.close)
+        }
+        let old = try #require(tab.captures.first)
+        tab.choose(old.id, extending: false, toggling: false)
+        let before = w.canBeginExport(for: [old])
+        try #require(before)
+        w.beginIngest()
+        let draft = try #require(w.ingestDraft)
+        draft.primary = FolderLease(fixture.destination)
+        draft.ingestOptions = IngestOptions(folderPattern: "{datesort}_Desk", filenamePattern: "{original}")
+        w.addIngestFolders([FolderLease(card)], to: draft)
+        for scan in draft.ingestScans.values { await scan.value }
+        let starting = try #require(w.startIngest(draft))
+        let other = try fixture.folder("Other Review")
+        w.addTab(FolderLease(other))
+        w.activate(tab)
+        await starting.value
+        let transfer = try #require(w.transferTask)
+        try await waitForIngest("unrelated card paused") { reached.withLock { $0 } && w.dialog == nil }
+        try #require(w.activeTab === tab && !tab.isLoading && w.runningTransfer)
+        try #require(w.deliveryHandoffBlock(for: old) == nil)
+        let during = w.canBeginExport(for: [old])
+        gate.signal()
+        await transfer.value
+        let after = w.canBeginExport(for: [old])
+        try #require(after)
+        #expect(during)
+    }
+}

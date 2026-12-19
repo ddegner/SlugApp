@@ -27,8 +27,21 @@ final class TransferTemplateUITests: XCTestCase {
         try await fixture.wait { !window.exists && FileManager.default.fileExists(atPath: copy.path) }
         XCTAssertEqual(try Data(contentsOf: copy), bytes)
         XCTAssertEqual(try Data(contentsOf: original), bytes)
-        try await fixture.wait { app.windows["review"].descendants(matching: .any).matching(
-            NSPredicate(format: "label == %@", "Selects")).firstMatch.exists }
+        // Completion keeps the current folder, its selection and the collapsed
+        // sidebar intact. Explore the destination only on an explicit click.
+        let review = app.windows["review"]
+        let sidebar = review.outlines["folderSidebar"]
+        let disclosure = sidebar.disclosureTriangles.firstMatch
+        try await fixture.wait { disclosure.isHittable }
+        XCTAssertEqual(review.title, fixture.root.lastPathComponent)
+        let first = review.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
+        XCTAssertTrue((first.value as? String)?.hasPrefix("Selected,") == true)
+        disclosure.click()
+        let selects = sidebar.buttons["Selects"]
+        try await fixture.wait { selects.isHittable }
+        XCTAssertEqual(review.title, fixture.root.lastPathComponent)
+        selects.click()
+        try await fixture.wait { review.title == "Selects" && first.exists }
     }
 
     func testReturnInUnchangedParentDoesNotStartCopy() async throws {

@@ -7,6 +7,42 @@ import Testing
 
 @MainActor
 struct JobStatusTests {
+    @Test func imageWritesPreservePerPhotoOrderWhileOtherPhotosCanFinish() async throws {
+        let queue = MetadataImageWriteQueue()
+        var completed: [String] = []
+        let (stream, gate) = AsyncStream<Void>.makeStream()
+        let first = queue.submit(priority: .interactive, captureID: "A") {
+            for await _ in stream { break }
+            completed.append("A1")
+        }
+        let batch = queue.submit(priority: .batch, captureID: "A") { completed.append("A2") }
+        let later = queue.submit(priority: .interactive, captureID: "A") { completed.append("A3") }
+        let other = queue.submit(priority: .batch, captureID: "B") { completed.append("B") }
+        try await other.value()
+        #expect(completed == ["B"])
+        gate.finish()
+        try await first.value()
+        try await batch.value()
+        try await later.value()
+        #expect(completed == ["B", "A1", "A2", "A3"])
+    }
+
+    @Test func stoppingDropDoesNotCancelIndependentUndoOrPrint() async throws {
+        let (workspace, root) = makeWorkspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let drop = JobStatus(id: UUID(), workflow: .application, phase: .preparing)
+        workspace.dropJobStatus = drop
+        workspace.dropTransferTask = Task { try? await Task.sleep(for: .seconds(3)) }
+        workspace.reviewUndoTask = Task { try? await Task.sleep(for: .seconds(3)) }
+        workspace.printTask = Task { try? await Task.sleep(for: .seconds(3)) }
+        defer { workspace.reviewUndoTask?.cancel(); workspace.printTask?.cancel() }
+        workspace.stopJob(drop)
+        #expect(workspace.dropTransferTask?.isCancelled == true)
+        #expect(workspace.reviewUndoTask?.isCancelled == false)
+        #expect(workspace.printTask?.isCancelled == false)
+        #expect(workspace.dropJobStatus?.phase == .stopping)
+    }
+
     @Test func oldPreferencesUseTheNewDefaultWithoutLosingExistingChoices() throws {
         let old = Data(#"{"autoAdvance":false,"thumbnailSize":141,"showInspector":true,"preferPairedJPEG":false}"#.utf8)
         var preferences = try JSONDecoder().decode(ReviewPreferences.self, from: old)

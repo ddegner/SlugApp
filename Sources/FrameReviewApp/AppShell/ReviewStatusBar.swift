@@ -1,3 +1,4 @@
+import FrameReviewCore
 import SwiftUI
 
 enum ReviewStatusBarItem: String, Identifiable {

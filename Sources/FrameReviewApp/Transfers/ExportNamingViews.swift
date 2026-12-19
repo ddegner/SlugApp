@@ -5,6 +5,8 @@ extension ExportMetadataField {
     var title: String {
         switch self {
         case .presetName: "Preset name"
+        case .slug: "Ingest slug"
+        case .templateName: "Ingest template name"
         case .folder: "Folder name"
         case .parentfolder: "Parent folder"
         case .folderPath: "Source folder path"

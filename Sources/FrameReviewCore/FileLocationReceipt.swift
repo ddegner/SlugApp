@@ -2,7 +2,7 @@ import Foundation
 
 /// A reversible location change. Restoring a file requires the exact Trash
 /// item, the original directory and a vacant name. Never recreate lost bytes.
-public struct FileLocationReceipt: Sendable {
+public struct FileLocationReceipt: Codable, Sendable {
     public let original: URL
     public private(set) var trash: URL?
     private let parent: FileIdentity
@@ -16,10 +16,20 @@ public struct FileLocationReceipt: Sendable {
         self.version = version
     }
 
-    func validate() throws -> JobDirectory {
+    /// A displaced file travels through a private directory so Trash keeps its
+    /// visible filename. Its restore location is the reviewed output directory.
+    func restoringTo(_ destination: URL, in folder: JobDirectory) throws -> Self {
+        guard let trash else { throw FileOperationError.invalidRecipe }
+        var result = Self(original: destination, folder: folder, version: version)
+        result.trash = trash
+        return result
+    }
+
+    func validate(afterRemoving earlier: Self? = nil) throws -> JobDirectory {
         let folder = try JobDirectory(url: original.deletingLastPathComponent(), writable: true)
+        let expected = trash == nil ? version : earlier?.version
         guard folder.identity == parent, folder.volumeUUID == volume,
-              try folder.version(original.lastPathComponent) == (trash == nil ? version : nil) else {
+              try folder.version(original.lastPathComponent) == expected else {
             throw FileOperationError.changed(original)
         }
         if let trash, try FileVersion.read(trash) != version { throw FileOperationError.changed(trash) }
@@ -67,7 +77,7 @@ extension FileOperations {
     /// Verify lazily at Undo, not on the interactive path after an Ingest.
     public func copyLocations(for jobID: UUID) throws -> [FileLocationReceipt] {
         guard let job = try journal.load(jobID), job.kind == .copy else { throw FileOperationError.invalidRecipe }
-        return try job.items.compactMap { item in
+        let copies: [FileLocationReceipt] = try job.items.compactMap { item in
             guard item.canUndoCopy else { return nil }
             try Task.checkCancellation()
             guard let proof = try item.completedCopyProof(includingReviewedOutput: false) else {
@@ -78,6 +88,8 @@ extension FileOperations {
             try proof.revalidate()
             return FileLocationReceipt(original: item.destination, folder: folder, version: version)
         }
+        // Restore any retired originals before touching the remaining verified copies.
+        return job.items.compactMap(\.sourceRetirement) + copies + job.items.filter(\.canUndoCopy).compactMap(\.displacedDestination)
     }
 
     public func reverseLocations(_ receipts: [FileLocationReceipt],
@@ -86,9 +98,11 @@ extension FileOperations {
         let lease = try journal.acquireExecutionLease()
         defer { withExtendedLifetime(lease) {} }
         try checkCaptureOneProtectionAvailable()
+        var vacating: [URL: FileLocationReceipt] = [:]
         for receipt in receipts {
             try Task.checkCancellation()
-            let folder = try receipt.validate()
+            let folder = try receipt.validate(afterRemoving: vacating[receipt.original])
+            if receipt.trash == nil { vacating[receipt.original] = receipt }
             try folder.checkCaptureOne()
             try checkCaptureOneSource(receipt.original, in: folder)
         }
@@ -99,13 +113,14 @@ extension FileOperations {
             didMove(moved)
             updated.append(moved)
         }
-        return updated
+        return Array(updated.reversed())
     }
 }
 
 extension FileJobItem {
     public var canUndoCopy: Bool {
-        status == .complete && role != .rename && reviewedCopyOutput == nil && reviewedReplacement == nil
+        status == .complete && role != .rename && reviewedCopyOutput == nil
+            && (reviewedReplacement == nil || displacedDestination != nil)
             && stageIdentity != nil && verifiedSHA256 != nil
     }
 }

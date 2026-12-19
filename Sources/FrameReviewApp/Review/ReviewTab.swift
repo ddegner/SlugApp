@@ -16,6 +16,20 @@ final class ReviewTab: Identifiable {
     private(set) var canWrite: Bool
     private(set) var includesSubfolders: Bool
     private(set) var captures: [PhotoCapture] = []
+    private(set) var arrivals: [String] = []
+    var visibleArrivals: [String] { arrivals.filter { position[$0] != nil && isCandidateID($0) } }
+
+    private func isCandidateID(_ id: String) -> Bool {
+        guard let photo = byID[id] else { return false }
+        return isCandidate(photo, in: mode)
+    }
+
+    func revealArrivals(_ ids: [String]) {
+        guard let id = ids.last, position[id] != nil, focus == id else { return }
+        let acknowledged = Set(ids)
+        arrivals.removeAll { acknowledged.contains($0) }
+        contactSheetReveal = ContactSheetRevealRequest(captureID: id)
+    }
     var visible: [PhotoCapture] = []
     private(set) var plannedIngestSlots: [IngestGridSlot] = []
     private(set) var ingestGridGeneration = 0
@@ -78,9 +92,27 @@ final class ReviewTab: Identifiable {
         if size != selectionSize { selectionSize = size }
     }
 
+    // Off keeps a newly filtered frame in place only until the next navigation or filter change.
+    @ObservationIgnored private var heldFrame: (id: String, excluded: Bool)?
+
+    func holdFocusedFrame() {
+        if let focus, heldFrame?.id != focus { heldFrame = (focus, false) }
+    }
+
+    private func releaseHeldFrame() {
+        guard let held = heldFrame else { return }
+        heldFrame = nil
+        guard held.excluded, let index = position.removeValue(forKey: held.id) else { return }
+        visible.remove(at: index)
+        for offset in index..<visible.count { position[visible[offset].id] = offset }
+        layoutGeneration += 1
+        if selection.count == 1, selection.contains(held.id) { selection = [] }
+    }
+
     var focus: String? {
         didSet {
             if oldValue != focus {
+                releaseHeldFrame()
                 navigationGeneration &+= 1
                 navigationTraceID = ReviewTrace.interaction == 0 ? ReviewTrace.nextID() : ReviewTrace.interaction
                 ReviewTrace.record("navigation_committed", id: navigationTraceID,
@@ -97,14 +129,14 @@ final class ReviewTab: Identifiable {
     var anchor: String?
     @ObservationIgnored private var selectionBeforeRange: Set<String>?
     var reference: String?
-    var scope: ReviewScope = .all
+    var scope: ReviewScope = .all { didSet { if oldValue != scope { heldFrame = nil } } }
     var sort: ReviewSort = .filename
     var customSortSlot: Int?
     var reverse = false
-    var enabledRatings = ReviewTab.allRatings
-    var enabledColors = ReviewTab.allColors
+    var enabledRatings = ReviewTab.allRatings { didSet { if oldValue != enabledRatings { heldFrame = nil } } }
+    var enabledColors = ReviewTab.allColors { didSet { if oldValue != enabledColors { heldFrame = nil } } }
     var showsFilenameFind = false
-    var filenameQuery = ""
+    var filenameQuery = "" { didSet { if oldValue != filenameQuery { heldFrame = nil } } }
     private var filenameFindCounts = ReviewProjection.FindCounts()
     var mode: ReviewMode = .grid {
         didSet {
@@ -470,6 +502,17 @@ final class ReviewTab: Identifiable {
             precondition(previous == nil, "Duplicate capture ID")
             positions[capture.id] = index
         }
+        if complete, completedOnce {
+            // Initial enumeration and revisions to known photos are not arrivals.
+            let additions = captures.filter { byID[$0.id] == nil }
+            if !arrivals.isEmpty || !additions.isEmpty {
+                let departed = Set(self.byID.values.lazy.filter { capturesByID[$0.id] == nil }.compactMap(\.primary.physicalIdentity))
+                arrivals = arrivals.filter { capturesByID[$0] != nil } + additions.compactMap { capture in
+                    if let identity = capture.primary.physicalIdentity, departed.contains(identity) { return nil }
+                    return capture.id
+                }
+            }
+        }
         byID = capturesByID
         if !plannedIngestSlots.isEmpty { setIngestGridSlots(plannedIngestSlots) }
         capturePosition = positions
@@ -543,7 +586,12 @@ final class ReviewTab: Identifiable {
             sort: sort, dates: dates, orderedIDs: orderedReviewIDs, reverse: reverse
         )
         if filenameFindCounts != result.findCounts { filenameFindCounts = result.findCounts }
-        let filtered = result.captures
+        var filtered = result.captures
+        if let heldFrame, let capture = byID[heldFrame.id], let index = position[heldFrame.id] {
+            let excluded = !filtered.contains { $0.id == heldFrame.id }
+            self.heldFrame?.excluded = excluded
+            if excluded { filtered.insert(capture, at: min(index, filtered.count)) }
+        }
         let resultsReturned = visible.isEmpty && !filtered.isEmpty
         if filtered != visible {
             visible = filtered
@@ -614,7 +662,10 @@ final class ReviewTab: Identifiable {
             if advance == .focusedFrame { focusKeepingMultipleSelection(on: next.id) }
             else { focus = next.id }
         } else if !remainsVisible {
-            focus = previousOrder.prefix(index).last(where: eligible)?.id
+            if let previous = previousOrder.prefix(index).last(where: eligible) {
+                if advance == .focusedFrame { focusKeepingMultipleSelection(on: previous.id) }
+                else { focus = previous.id }
+            } else { focus = nil }
         }
     }
 

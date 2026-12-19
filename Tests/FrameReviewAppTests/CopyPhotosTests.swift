@@ -379,7 +379,8 @@ struct CopyPhotosTests {
         }
         #expect(workspace.dialog == nil)
         #expect(workspace.tabs.count == 2)
-        #expect(workspace.activeTab?.lease.url.path == target.standardizedFileURL.path)
+        #expect(workspace.tabs.contains { $0.lease.url.path == target.standardizedFileURL.path })
+        #expect(workspace.activeTab?.lease.url.resolvingSymlinksInPath().path == fixture.photos.resolvingSymlinksInPath().path)
         #expect(try fixture.contents(of: target) == originals.filter { expected.contains($0.key) })
         for (file, bytes) in originals { #expect(try Data(contentsOf: fixture.photos.appending(path: file)) == bytes) }
     }
@@ -498,7 +499,8 @@ struct CopyPhotosTests {
         #expect(!FileManager.default.fileExists(atPath: preview.destination.path))
         try await #require(workspace.commitTransfer(draft)).value
         await workspace.transferTask?.value
-        #expect(workspace.activeTab?.lease.url.resolvingSymlinksInPath().path == preview.destination.path)
+        #expect(workspace.tabs.contains { $0.lease.url.resolvingSymlinksInPath().path == preview.destination.path })
+        #expect(workspace.activeTab?.lease.url.resolvingSymlinksInPath().path == fixture.photos.resolvingSymlinksInPath().path)
         #expect(try Data(contentsOf: preview.destination.appending(path: "Frame.JPG")) == bytes)
     }
 
@@ -839,7 +841,8 @@ struct CopyPhotosTests {
         await (try #require(workspace.commitTransfer(draft))).value
         await workspace.transferTask?.value
 
-        let output = try #require(workspace.activeTab)
+        #expect(workspace.activeTab === tab)
+        let output = try #require(workspace.tabs.first { $0.id != tab.id })
         #expect(output.lease.url.resolvingSymlinksInPath() == authorized.url.resolvingSymlinksInPath())
         #expect(output.id != tab.id)
         #expect(workspace.currentJob?.isComplete == true)
@@ -896,7 +899,9 @@ struct CopyPhotosTests {
         await preparing.value
         await workspace.transferTask?.value
         await workspace.historyTask?.value
-        let outputTab = try #require(workspace.activeTab)
+        #expect(workspace.activeTab === tab)
+        let outputTab = try #require(workspace.tabs.first { $0.id != tab.id })
+        workspace.activate(outputTab)
         await outputTab.scanTask?.value
         #expect(outputTab.id != tab.id)
         #expect(outputTab.lease.url.path == destination.path)

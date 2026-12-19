@@ -6,8 +6,12 @@ from pathlib import Path
 import re
 from urllib.parse import urlsplit
 
-BATCH = "presetName folder parentfolder folderPath client".split()
-PHOTO = "original originalPaths capturedate jobid city state country event creator caption headline keywords credit copyright rating label gps".split()
+HERE = Path(__file__).resolve().parent
+catalog = HERE / "ExportFields.json"
+if not catalog.exists():
+    catalog = HERE.parents[1] / "Sources/FrameReviewCore/Resources/ExportFields.json"
+FIELDS = json.loads(catalog.read_text())
+BATCH, PHOTO = FIELDS["context"], FIELDS["photo"]
 FILES = "primaryOriginal jpegOnly rawOnly allImageOriginals".split()
 KINDS = "raw raster xmp adjustment audio".split()
 TYPES = dict(jpeg="raster", otherRaster="raster", raw="raw", xmp="xmp", adjustment="adjustment", audio="audio")

@@ -456,7 +456,6 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         if changedItems, liveZoomSize != nil { stopThumbnailZoom() }
         let size = workspace.preferences.thumbnailSize
         let changedSize = liveZoomSize == nil && layout.preferredWidth != size
-        if changedItems || changedSize { thumbnailZoomOverlay.clearZoomHighlight() }
         if changedSize {
             if !contactSheetSplitIsResizing { clearContactSheetSplitRendition() }
             if let pendingSelectionZoom, pendingSelectionZoom.size != size { self.pendingSelectionZoom = nil }
@@ -606,7 +605,10 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         guard workspace.handleKey(event, verticalGridStep: verticalStep(for: event), surfaceMode: surfaceMode) else {
             return false
         }
-        if tab.focus != previous || tab.selection != previousSelection { finishThumbnailZoomForInteraction() }
+        if tab.focus != previous || tab.selection != previousSelection {
+            finishThumbnailZoomForInteraction()
+            refreshMounts(force: true)
+        }
         if let focus = tab.focus, focus != previous, pendingLayoutSnapshot == nil,
            let index = data.indexPath(for: focus), let frame = layout.frame(at: index) {
             scroll.closeFolderShelf()
@@ -868,15 +870,9 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     }
 
     private func settleThumbnailZoom() {
-        let anchor = thumbnailZoomPreview?.anchor
         let restoresTileViews = !thumbnailZoomOverlay.isHidden
         stopThumbnailZoom()
-        if restoresTileViews {
-            scroll.layoutSubtreeIfNeeded()
-            if let anchor, let index = data.indexPath(for: anchor.id), let grid = layout.thumbnailGrid {
-                thumbnailZoomOverlay.flashZoomHighlight(at: index.item, grid: grid, in: mounts)
-            }
-        }
+        if restoresTileViews { scroll.layoutSubtreeIfNeeded() }
         refreshContactSheetRenditionIfNeeded()
         scheduleViewportRatings()
         scheduleViewportPrefetch()
@@ -890,7 +886,6 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         thumbnailPinch = nil
         thumbnailZoomDisplayLink?.invalidate()
         thumbnailZoomDisplayLink = nil
-        thumbnailZoomOverlay.clearZoomHighlight()
         if thumbnailZoomPreview != nil {
             thumbnailZoomPreview = nil
             thumbnailZoomOverlay.dismiss()
@@ -1024,7 +1019,6 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         item.show(
             capture: capture, request: request, mark: entry.displayMark ?? LocalMark(),
             rating: entry.displayedRating, selected: selected, focused: focused, workspace: workspace, lease: lease,
-            outlinesImage: selected && focused && hasOtherSelectedPhoto(than: id),
             retainedThumbnail: previewImage?.request == request ? previewImage?.image : nil,
             deferThumbnailUpgrade: { [weak self] in
                 guard let time = self?.lastSweepTime else { return false }
@@ -1036,14 +1030,10 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         #endif
     }
 
-    private func hasOtherSelectedPhoto(than id: String) -> Bool {
-        tab.selection.count > 1 && tab.selection.contains { $0 != id && tab.position[$0] != nil }
-    }
-
     private func refreshMounts(force: Bool = false) {
         guard allowsThumbnailWork, thumbnailZoomPreview == nil else { return }
         mounts.update(grid: layout.thumbnailGrid, viewport: scroll.documentVisibleRect, ids: gridIDs,
-                      selection: tab.selection, force: force)
+                      selection: tab.selection, focus: tab.focus, force: force)
     }
 
     @discardableResult
@@ -1063,8 +1053,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         let visibleItems = sheet.visibleItems()
         for case let item as PhotoTile in visibleItems {
             if selectionOnly, let id = item.captureID,
-               item.matchesSelection(selected: selected.contains(id), focused: focus == id,
-                                     outlinesImage: focus == id && selected.contains(id) && hasOtherSelectedPhoto(than: id)) {
+               item.matchesSelection(selected: selected.contains(id), focused: focus == id) {
                 continue
             }
             if let id = item.captureID, tab.position[id] != nil, let capture = tab.byID[id] {
@@ -1281,7 +1270,6 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
             stopThumbnailZoom()
         }
         if let previous, previous.width != viewport.width {
-            thumbnailZoomOverlay.clearZoomHighlight()
             restoreViewportAfterReflow(from: previous, to: viewport, previousThumbnailSize: previousThumbnailSize)
         }
         guard thumbnailZoomPreview == nil else { return }
@@ -1389,16 +1377,6 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
             return nil
         }
         let capture = tab.visible[position]
-        let isReference = tab.mode == .compare && tab.reference == id
-        if !workspace.hasUncommittedSelectionMetadata(in: tab.id) {
-            if isReference {
-                if !tab.selection.contains(id) {
-                    tab.choose(id, extending: false, toggling: false, focusTarget: false)
-                }
-            } else if !tab.selection.contains(id) {
-                selectFrame(id)
-            }
-        }
         let actions = PhotoContextActions(workspace: workspace, tab: tab, capture: capture, window: .contactSheet)
         return NSHostingMenu(rootView: PhotoContextMenu(actions: actions))
     }

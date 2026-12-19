@@ -60,16 +60,25 @@ final class SurveyUITests: XCTestCase {
         try await fixture.wait { sheetShows(4, "Selected, Untagged") }
         app.typeKey("n", modifierFlags: [])
         try await fixture.wait { photo(1).isHittable && photo(1).isSelected }
+        // The first command tagged three photos. Check the actual XMP fields,
+        // then ensure the rating preserves the other two files byte for byte.
+        let tagged = (1...3).map {
+            fixture.root.appending(path: ReviewUIFixture.filename($0)).deletingPathExtension().appendingPathExtension("xmp")
+        }
+        func value(_ field: String, at url: URL) throws -> String? {
+            let saved = try XMLDocument(contentsOf: url)
+            return try saved.nodes(forXPath: "//*[local-name()='\(field)'] | //@*[local-name()='\(field)']").first?.stringValue
+        }
+        try await fixture.wait { tagged.allSatisfy { (try? value("Tagged", at: $0)) == "True" } }
+        let untouched = try tagged.dropFirst().map { try Data(contentsOf: $0) }
         app.typeKey("5", modifierFlags: [])
         try await fixture.wait { sheetShows(1, "Selected, Tagged, 5 stars") }
         XCTAssertTrue(sheetShows(4, "Selected, Untagged, Unrated"))
-        let sidecar = fixture.root.appending(path: ReviewUIFixture.filename(1)).deletingPathExtension()
-            .appendingPathExtension("xmp")
-        let saved = try XMLDocument(contentsOf: sidecar)
-        let rating = try saved.nodes(forXPath: "//*[local-name()='Rating'] | //@*[local-name()='Rating']")
-        XCTAssertEqual(rating.first?.stringValue, "5")
+        try await fixture.wait { (try? value("Rating", at: tagged[0])) == "5" }
+        XCTAssertEqual(try value("Tagged", at: tagged[0]), "True")
+        XCTAssertEqual(try tagged.dropFirst().map { try Data(contentsOf: $0) }, untouched)
         let edits = try FileManager.default.contentsOfDirectory(atPath: fixture.root.path).filter { $0.hasSuffix(".xmp") }
-        XCTAssertEqual(edits, [sidecar.lastPathComponent])
+        XCTAssertEqual(Set(edits), Set(tagged.map(\.lastPathComponent)))
         photo(1).click()
         try await fixture.wait { sheetShows(4, "Unselected, Untagged") && sheetShows(1, "Selected, Tagged") }
         app.typeKey("/", modifierFlags: [])

@@ -60,6 +60,8 @@ struct ReviewFolderMoveTests {
         let nested = fixture.source.appending(path: "Nested", directoryHint: .isDirectory)
         try files.createDirectory(at: nested, withIntermediateDirectories: false)
         try Data([4, 5]).write(to: nested.appending(path: "Notes.txt"))
+        try Data([7]).write(to: nested.appending(path: ".notes"))
+        try files.createDirectory(at: nested.appending(path: "Empty"), withIntermediateDirectories: false)
         let identity = try #require(FolderScanRootIdentity.identity(at: fixture.source))
         let operations = try FileOperations(journalURL: fixture.root.appending(path: "Transfers.sqlite"))
 
@@ -71,8 +73,59 @@ struct ReviewFolderMoveTests {
             #expect(folder.deletingLastPathComponent().path == fixture.source.deletingLastPathComponent().resolvingSymlinksInPath().path)
             #expect(try Data(contentsOf: folder.appending(path: "Keep.JPG")) == fixture.bytes)
             #expect(try Data(contentsOf: folder.appending(path: "Nested/Notes.txt")) == Data([4, 5]))
+            #expect(try Data(contentsOf: folder.appending(path: "Nested/.notes")) == Data([7]))
+            #expect(try files.contentsOfDirectory(atPath: folder.appending(path: "Nested/Empty").path).isEmpty)
         }
         #expect(FolderScanRootIdentity.identity(at: fixture.source) == identity)
+    }
+
+    @Test func copyUndoAndRedoVerifyTheWholeFolderBeforeTouchingIt() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let identity = try #require(FolderScanRootIdentity.identity(at: fixture.source))
+        let ops = try FileOperations(journalURL: fixture.root.appending(path: "Transfers.sqlite"))
+        let original = try await ops.duplicateFolderReceipt(fixture.source, identity: identity)
+        let trashed = try await ops.reverseFolderLocations([original]) { _ in }
+        #expect(trashed.first?.trash != nil)
+        #expect(!FileManager.default.fileExists(atPath: original.original.path))
+        let restored = try await ops.reverseFolderLocations(trashed) { _ in }
+        #expect(try Data(contentsOf: original.original.appending(path: "Keep.JPG")) == fixture.bytes)
+        let later = original.original.appending(path: "Later.txt")
+        try Data([22]).write(to: later)
+        await #expect(throws: (any Error).self) { try await ops.reverseFolderLocations(restored) { _ in } }
+        #expect(try Data(contentsOf: later) == Data([22]))
+    }
+
+    @Test func stagingCleanupNeverDeletesForeignOrReplacedFiles() throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let root = try JobDirectory(url: fixture.output, writable: true)
+        let stage = try root.createSubfolder("Staged")
+        let nested = try stage.createSubfolder("Subfolder")
+        let owned = nested.url.appending(path: "Owned.txt")
+        let replaced = nested.url.appending(path: "Replaced.txt")
+        let extra = stage.url.appending(path: "Extra.txt")
+        try Data([1]).write(to: owned)
+        try Data([2]).write(to: replaced)
+        let snapshot = try FolderSnapshot(stage)
+        try Data([3]).write(to: extra)
+        try Data([4]).write(to: replaced, options: .atomic)
+        snapshot.discardUnpublished(in: root, name: "Staged")
+        #expect(!FileManager.default.fileExists(atPath: owned.path))
+        #expect(try Data(contentsOf: extra) == Data([3]))
+        #expect(try Data(contentsOf: replaced) == Data([4]))
+    }
+
+    @Test func duplicateRejectsLinksWithoutPublishingAnyPartOfTheTree() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let files = FileManager.default
+        try files.createSymbolicLink(at: fixture.source.appending(path: "Outside"), withDestinationURL: fixture.output)
+        let identity = try #require(FolderScanRootIdentity.identity(at: fixture.source))
+        let operations = try FileOperations(journalURL: fixture.root.appending(path: "Transfers.sqlite"))
+        await #expect(throws: (any Error).self) { try await operations.duplicateReviewFolder(fixture.source, identity: identity) }
+        #expect(try files.contentsOfDirectory(atPath: fixture.source.deletingLastPathComponent().path) == ["Source"])
+        #expect(try Data(contentsOf: fixture.source.appending(path: "Keep.JPG")) == fixture.bytes)
     }
 
     @Test func selfDescendantSameParentAndSymlinkSourcesAreRejected() throws {

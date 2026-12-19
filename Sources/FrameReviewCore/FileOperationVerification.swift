@@ -32,7 +32,7 @@ extension FileOperations {
             guard try folder.version(outputName) == output.version else {
                 throw FileOperationError.duplicateDestination(item.destination)
             }
-            try trashReplacedCopy(item, in: folder)
+            try trashReplacedCopy(index, in: &job, folder: folder)
             try markComplete(index, in: &job, reporter: &reporter)
             return true
         }

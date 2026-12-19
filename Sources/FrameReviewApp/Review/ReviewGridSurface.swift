@@ -151,7 +151,7 @@ final class GridSurface: NSCollectionView {
     private func beginPhotoDrag(_ capture: PhotoCapture, event: NSEvent, owner: GridController) {
         guard owner.workspace.activeTab === owner.tab, !owner.workspace.hasReviewModal else { return }
         fileDrag.begin(from: self, event: event, grabbed: capture, captures: owner.workspace.capturesForDragging(capture, in: .grid),
-                       lease: owner.tab.lease, image: owner.dragImage(for: capture))
+                       lease: owner.tab.lease, workspace: owner.workspace, image: owner.dragImage(for: capture))
     }
 
     private func monitorArrangementPointer() {

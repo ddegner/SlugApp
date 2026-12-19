@@ -566,7 +566,7 @@ struct ReviewWindowTests {
         }
     }
 
-    @Test func aSaveNoticeWithoutReviewWindowsWaitsForAnOrdinaryReopen() async throws {
+    @Test func aSaveFailureWithoutReviewWindowsSurvivesAnOrdinaryReopen() async throws {
         try await withReview { workspace, tab, _ in
             let log = UnorderedTestWindow()
             workspace.jobLogWindow = log
@@ -580,43 +580,20 @@ struct ReviewWindowTests {
             await workspace.writeTask?.value
 
             #expect(workspace.notice?.contains("Couldn’t save local review state.") == true)
-            #expect(workspace.noticeWindow == nil)
             #expect(!workspace.hasReviewModal)
             #expect(requestedWindows.isEmpty)
             workspace.reviewWindowDidBecomeKey(log)
-            #expect(workspace.noticeWindow == nil)
-
             workspace.showGrid()
             #expect(requestedWindows == [.contactSheet])
-            workspace.claimPendingNotice(in: .contactSheet)
-            #expect(workspace.noticeWindow == .contactSheet)
-            #expect(workspace.hasReviewModal)
-            workspace.notice = nil
             #expect(!workspace.hasReviewModal)
+            await workspace.jobLog.flush()
+            let summary = await workspace.jobLog.footerSummary(since: .distantPast)
+            #expect(summary.occurrences.contains { $0.message == workspace.notice })
         }
     }
 
-    @Test func closingTheOnlyPreviewLeavesItsNoticePending() async throws {
-        try await withReview { workspace, _, _ in
-            let preview = UnorderedTestWindow()
-            workspace.windowRouter.register(preview, as: .preview)
-            preview.reportVisible(true)
-            var requestedWindows: [ReviewWindow] = []
-            workspace.presentReviewWindow = { requestedWindows.append($0) }
-            workspace.notice = "The selected photo could not be opened."
-            try #require(workspace.noticeWindow == .preview)
-            #expect(workspace.hasReviewModal)
-
-            workspace.reviewWindowDidClose(.preview)
-
-            #expect(workspace.notice == "The selected photo could not be opened.")
-            #expect(workspace.noticeWindow == nil)
-            #expect(!workspace.hasReviewModal)
-            #expect(requestedWindows.isEmpty)
-        }
-    }
-
-    @Test func closingTheAlertOwnerMovesTheNoticeToAVisibleReviewWindow() async throws {
+    @Test(arguments: [ReviewWindow.contactSheet, .preview])
+    func noticesSurviveWindowChangesWithoutBlockingReview(_ closing: ReviewWindow) async throws {
         try await withReview { workspace, _, _ in
             let contactSheet = UnorderedTestWindow()
             let preview = UnorderedTestWindow()
@@ -624,30 +601,16 @@ struct ReviewWindowTests {
             workspace.windowRouter.register(preview, as: .preview)
             contactSheet.reportVisible(true)
             preview.reportVisible(true)
-            workspace.notice = "The arrangement could not be saved."
-            try #require(workspace.noticeWindow == .contactSheet)
-
-            workspace.reviewWindowDidClose(.contactSheet)
-
-            #expect(workspace.notice == "The arrangement could not be saved.")
-            #expect(workspace.noticeWindow == .preview)
-            #expect(workspace.hasReviewModal)
-        }
-    }
-
-    @Test func makingARegisteredReviewWindowKeyShowsThePendingNotice() async throws {
-        try await withReview { workspace, _, _ in
-            let contactSheet = UnorderedTestWindow()
-            workspace.windowRouter.register(contactSheet, as: .contactSheet)
-            workspace.notice = "The local review state could not be saved."
-            #expect(workspace.noticeWindow == nil)
+            let messages = ["The arrangement could not be saved.", "The selected photo could not be opened."]
+            workspace.notice = messages[0]
             #expect(!workspace.hasReviewModal)
-
-            contactSheet.reportVisible(true)
-            workspace.reviewWindowDidBecomeKey(contactSheet)
-
-            #expect(workspace.noticeWindow == .contactSheet)
-            #expect(workspace.hasReviewModal)
+            workspace.reviewWindowDidClose(closing)
+            workspace.reviewWindowDidBecomeKey(closing == .preview ? contactSheet : preview)
+            workspace.notice = messages[1]
+            #expect(!workspace.hasReviewModal)
+            await workspace.jobLog.flush()
+            let summary = await workspace.jobLog.footerSummary(since: .distantPast)
+            #expect(summary.occurrences.filter { messages.contains($0.message) }.count == 2)
         }
     }
 
@@ -725,7 +688,7 @@ struct ReviewWindowTests {
     }
 
     @Test(arguments: [true, false])
-    func queuedRatingUsesTheSurfaceThatRequestedTheLatestValue(_ finishesInCompare: Bool) async throws {
+    func rapidRatingsUseThePhotoVisibleToEachSurface(_ finishesInCompare: Bool) async throws {
         try await withReview { workspace, tab, captures in
             workspace.preferences.metadataWriteMode = .sidecar
             let focus = captures[1]
@@ -734,22 +697,20 @@ struct ReviewWindowTests {
             tab.reference = reference.id
             tab.choose(focus.id, extending: false, toggling: false)
 
-            workspace.rate(2, surfaceMode: finishesInCompare ? .grid : .compare)
-            workspace.rate(4, surfaceMode: finishesInCompare ? .compare : .grid)
-
-            try #require(workspace.isRatingWritePending(focus.id))
-            let deadline = ContinuousClock.now + .seconds(5)
-            while workspace.isRatingWritePending(focus.id), ContinuousClock.now < deadline {
-                try await Task.sleep(for: .milliseconds(5))
-            }
-            try #require(!workspace.isRatingWritePending(focus.id))
+            let first = try #require(workspace.rate(2, surfaceMode: finishesInCompare ? .grid : .compare))
+            #expect(tab.focused?.id == (finishesInCompare ? focus : next).id)
+            let second = try #require(workspace.rate(4, surfaceMode: finishesInCompare ? .compare : .grid))
+            #expect(tab.focused?.id == next.id)
+            await first.value
+            await second.value
 
             let saved = try await workspace.metadata.read(focus.sidecar)
-            #expect(saved.metadata.rating == 4)
-            #expect(workspace.ratings[focus.id] == 4)
-            let expectedFocus = finishesInCompare ? next : focus
-            #expect(tab.focused?.id == expectedFocus.id)
-            #expect(tab.selection == [expectedFocus.id])
+            let expectedRating = finishesInCompare ? 4 : 2
+            #expect(saved.metadata.rating == expectedRating)
+            #expect(workspace.ratings[focus.id] == expectedRating)
+            if !finishesInCompare { #expect(try await workspace.metadata.read(next.sidecar).metadata.rating == 4) }
+            #expect(tab.focused?.id == next.id)
+            #expect(tab.selection == [next.id])
             #expect(tab.pinned == reference)
         }
     }
@@ -1145,7 +1106,7 @@ struct ReviewWindowTests {
     }
 
     @Test(arguments: [true, false])
-    func pinnedPhotoMenuWaitsForPendingBatchMetadataDecision(filmstrip: Bool) async throws {
+    func pinnedPhotoMenuKeepsUnrelatedBatchDraftAndSelection(filmstrip: Bool) async throws {
         try await withReview(sidecarTags: true) { workspace, tab, captures in
             let reference = captures[0], candidate = captures[1]
             let batch: Set<PhotoCapture.ID> = [candidate.id, captures[2].id]
@@ -1166,19 +1127,10 @@ struct ReviewWindowTests {
                 #expect(tab.focus == candidate.id && tab.selection == batch)
 
                 performTag()
-                let cancelled = try #require(workspace.selectionMetadataState.departure)
-                #expect(tab.mode == .compare)
-                #expect(tab.focus == candidate.id && tab.selection == batch)
-                #expect(workspace.marksStore.entry(for: reference.id).isTagged != true)
-                workspace.resolveSelectionMetadataDeparture(cancelled, decision: .cancel)
-                #expect(tab.focus == candidate.id && tab.selection == batch && draft.isDirty)
-
-                performTag()
-                let discarded = try #require(workspace.selectionMetadataState.departure)
-                workspace.resolveSelectionMetadataDeparture(discarded, decision: .discard)
                 await workspace.metadataSaves.drainWrites()
-                #expect(!draft.isDirty)
-                #expect(tab.focus == reference.id && tab.selection == [reference.id])
+                #expect(workspace.selectionMetadataState.departure == nil)
+                #expect(tab.mode == .compare)
+                #expect(tab.focus == candidate.id && tab.selection == batch && draft.isDirty)
                 #expect(workspace.marksStore.entry(for: reference.id).isTagged == true)
                 #expect(workspace.marksStore.entry(for: candidate.id).isTagged != true)
             }
@@ -1244,7 +1196,7 @@ struct ReviewWindowTests {
                 let menu = try #require(controller.contextMenu(at: pin))
                 #expect(tab.mode == .compare)
                 #expect(tab.focused == candidate)
-                #expect(tab.selection == [reference.id])
+                #expect(tab.selection == [candidate.id])
                 #expect(menu.item(withTitle: "Rename Photo…")?.isEnabled == false)
                 workspace.releaseHandoffAdmission()
                 let editableMenu = try #require(controller.contextMenu(at: pin))
@@ -1253,7 +1205,8 @@ struct ReviewWindowTests {
                 editableMenu.performActionForItem(at: tagIndex)
                 await workspace.metadataSaves.drainWrites()
                 #expect(tab.mode == .compare)
-                #expect(tab.focused?.id == reference.id)
+                #expect(tab.focused?.id == candidate.id)
+                #expect(tab.selection == [candidate.id])
                 #expect(workspace.marksStore.entry(for: reference.id).isTagged == true)
                 #expect(workspace.marksStore.entry(for: candidate.id).isTagged != true)
 
@@ -1775,7 +1728,7 @@ struct ReviewWindowTests {
         }
     }
 
-    @Test func thumbnailSelectionStylingFollowsSelectionRatherThanFocus() async throws {
+    @Test func thumbnailCornersFollowTheCurrentPhotoWithinTheSelection() async throws {
         let bitmap = try #require(NSBitmapImageRep(
             bitmapDataPlanes: nil, pixelsWide: 64, pixelsHigh: 32, bitsPerSample: 8, samplesPerPixel: 4,
             hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
@@ -1787,29 +1740,34 @@ struct ReviewWindowTests {
                 let mounts = try #require(grid.backgroundView as? ContactSheetMounts)
                 let fill = try #require(mounts.layer?.sublayers?.compactMap { $0 as? CAShapeLayer }.first)
                 let tile = try #require(grid.item(at: IndexPath(item: 0, section: 0)) as? PhotoTile)
-                let overlay = try #require(tile.view.subviews.compactMap { $0 as? PhotoTileOverlay }.first)
+                let corners = try #require(mounts.layer?.sublayers?.last as? CAShapeLayer)
                 let first = try #require(layout.thumbnailGrid?.frame(at: 0))
                 let second = try #require(layout.thumbnailGrid?.frame(at: 1))
                 for _ in 0..<100 where tile.thumbnailImage == nil { try await Task.sleep(for: .milliseconds(10)) }
                 let image = try #require(tile.thumbnailImage)
                 #expect(fill.path?.boundingBoxOfPath.contains(first) == true)
-                #expect(overlay.outlinedImageSize == nil)
+                #expect(corners.path == ContactSheetMounts.cornerPath(for: first))
                 tab.selection.insert(captures[1].id)
                 controller.update(generation: tab.layoutGeneration)
                 #expect(fill.path?.boundingBoxOfPath.contains(second) == true)
-                #expect(overlay.outlinedImageSize == CGSize(width: image.width, height: image.height))
+                #expect(corners.path == ContactSheetMounts.cornerPath(for: first))
                 tab.focus = captures[1].id
                 controller.update(generation: tab.layoutGeneration)
-                #expect(overlay.outlinedImageSize == nil)
+                #expect(corners.path == ContactSheetMounts.cornerPath(for: second))
                 #expect(tile.view.accessibilityHelp() == nil)
+                tab.selection.remove(captures[1].id)
+                controller.update(generation: tab.layoutGeneration)
+                #expect(corners.path == nil)
+                #expect(fill.path?.boundingBoxOfPath.contains(first) == true)
                 tab.focus = captures[0].id
                 tab.selection = [captures[0].id, "outside-the-sheet"]
                 controller.update(generation: tab.layoutGeneration)
-                #expect(overlay.outlinedImageSize == nil)
+                #expect(corners.path == ContactSheetMounts.cornerPath(for: first))
                 #expect(fill.path?.boundingBoxOfPath.intersects(second) == false)
                 tab.selection.removeAll()
                 controller.update(generation: tab.layoutGeneration)
                 #expect(fill.path == nil)
+                #expect(corners.path == nil)
                 #expect(tile.view.accessibilityHelp() == "Current frame")
                 #expect(tile.thumbnailImage === image)
                 #expect(tile.view.layer?.shadowOpacity == 0)
@@ -2300,18 +2258,16 @@ struct ReviewWindowTests {
                 let caption = try #require(overlay.subviews.compactMap { $0 as? PhotoTileOverlay }.first)
                 #expect(caption.metadata?.filename == captures[3].filename)
                 #expect(mount.frame.contains(caption.frame))
-                let fitted = try #require(layout.thumbnailGrid)
-                let row = anchorIndex.item / fitted.columns
-                let paths = ContactSheetMounts.paths(grid: fitted, rows: row..<(row + 1), selected: [anchorIndex.item])
                 let corners = try #require(mount.layer?.sublayers?.last as? CAShapeLayer)
-                #expect(corners.path == paths.brackets)
-                #expect(corners.strokeColor == NSColor.controlAccentColor.cgColor)
-                func checkMountFrame(_ frame: CGRect) {
-                    let expected = paths.fill.boundingBoxOfPath
-                    #expect(abs(frame.minX - expected.minX) < 0.01 && abs(frame.minY - expected.minY) < 0.01)
-                    #expect(abs(frame.width - expected.width) < 0.01 && abs(frame.height - expected.height) < 0.01)
-                }
-                checkMountFrame(overlay.convert(mount.frame, to: grid))
+                let fill = try #require(mount.layer?.sublayers?.first as? CAShapeLayer)
+                #expect(corners.path == ContactSheetMounts.cornerPath(for: resized))
+                #expect(corners.strokeColor == ReviewTheme.brackets.cgColor)
+                #expect((fill.path != nil) == selection.contains(captures[3].id))
+                let outset = OriginalAspectGeometry.spacing / 2
+                let expected = resized.insetBy(dx: -outset, dy: -outset)
+                let actual = overlay.convert(mount.frame, to: grid)
+                #expect(abs(actual.minX - expected.minX) < 0.01 && abs(actual.minY - expected.minY) < 0.01)
+                #expect(abs(actual.width - expected.width) < 0.01 && abs(actual.height - expected.height) < 0.01)
                 #expect(!overlay.subviews.contains { ($0.layer?.borderWidth ?? 0) > 0 })
 
                 if usesPinch { grid.magnify(with: TestPinchEvent(phase: .ended, amount: 0, location: location)) }
@@ -2323,15 +2279,19 @@ struct ReviewWindowTests {
                     try await Task.sleep(for: .milliseconds(10))
                 }
                 #expect(visiblePhotosAreRestored())
-                #expect(mount.superview === grid.backgroundView)
-                checkMountFrame(mount.frame)
+                #expect(mount.superview == nil)
+                let restored = try #require(grid.backgroundView?.layer?.sublayers?.last as? CAShapeLayer)
+                let current = try #require(layout.thumbnailGrid?.frame(at: usesPinch ? 1 : 3))
+                #expect(restored.path == ContactSheetMounts.cornerPath(for: current))
+                #expect(tab.focus == captures[usesPinch ? 1 : 3].id)
                 #expect(tab.selection == selection)
             }
         }
     }
 
-    @Test func contactSheetSecondPinchMovesTheHighlightToTheNewPhoto() async throws {
-        try await withReview { workspace, tab, _ in
+    @Test func successivePinchesLeaveNoExtraCornersOnTheSheet() async throws {
+        try await withReview { workspace, tab, captures in
+            workspace.select(captures[2].id, surfaceMode: .grid)
             try await withPinchGrid(workspace, tab) { _, scroll, grid, layout in
                 let overlay = try #require(scroll.subviews.compactMap { $0 as? ContactSheetZoomOverlay }.first)
                 let mounts = try #require(grid.backgroundView as? ContactSheetMounts)
@@ -2343,13 +2303,16 @@ struct ReviewWindowTests {
                     let live = try #require(overlay.subviews.compactMap { $0 as? ContactSheetMounts }.first)
                     let resized = try #require(layout.frame(at: path))
                     #expect(overlay.convert(live.frame, to: grid).contains(resized))
+                    let corners = try #require(live.layer?.sublayers?.last as? CAShapeLayer)
+                    #expect(corners.path == ContactSheetMounts.cornerPath(for: resized))
                     grid.magnify(with: TestPinchEvent(phase: .ended, amount: 0, location: location))
-                    let highlights = mounts.subviews.compactMap { $0 as? ContactSheetMounts }
-                    #expect(highlights.count == 1)
-                    #expect(highlights.first?.frame.contains(resized) == true)
+                    #expect(live.superview == nil)
+                    #expect(mounts.subviews.isEmpty)
+                    let restored = try #require(mounts.layer?.sublayers?.last as? CAShapeLayer)
+                    let current = try #require(layout.thumbnailGrid?.frame(at: 2))
+                    #expect(restored.path == ContactSheetMounts.cornerPath(for: current))
+                    #expect(tab.selection == [captures[2].id])
                 }
-                for _ in 0..<100 where !mounts.subviews.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
-                #expect(mounts.subviews.isEmpty)
             }
         }
     }
@@ -2464,11 +2427,16 @@ struct ReviewWindowTests {
                 #expect(abs(updated.minX - original.minX) > 1)
                 try checkAnchor(updated)
                 if interruptsWithNotice {
-                    workspace.notice = "Test interruption"
+                    workspace.notice = "Background problem"
+                    #expect(controller.handleThumbnailPinch(TestPinchEvent(phase: .changed, amount: 0.12, location: location)))
+                    let continued = try #require(layout.frame(at: index))
+                    #expect(continued.width > updated.width)
+                    try checkAnchor(continued)
+                    workspace.folderRenameInProgress = true
                     #expect(!controller.handleThumbnailPinch(TestPinchEvent(phase: .changed, amount: 1, location: location)))
-                    workspace.notice = nil
+                    workspace.folderRenameInProgress = false
                     grid.magnify(with: TestPinchEvent(phase: .changed, amount: 0.12, location: location))
-                    #expect(layout.frame(at: index) == updated)
+                    #expect(layout.frame(at: index) == continued)
                 } else {
                     let moved = CGPoint(x: location.x + 12, y: location.y - 8)
                     scroll.magnify(with: TestPinchEvent(phase: .ended, amount: -0.27, location: moved))

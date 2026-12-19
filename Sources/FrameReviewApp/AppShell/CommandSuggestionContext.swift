@@ -6,12 +6,17 @@ struct CommandSuggestionContext {
     var filtersHideAll = false
     var needsCreatorDetails = false
     var suggestShortcutGuide = false
+    var usage: [String: Int] = [:]
 
     func suggestions(atLaunch: Bool = false, isEnabled: (ShortcutCommand) -> Bool) -> [ShortcutCommand] {
         let showGuide = suggestShortcutGuide && isEnabled(.printKeyboardShortcuts)
         let limit = showGuide ? 3 : 4
         var results: [ShortcutCommand] = []
-        for command in candidates(atLaunch: atLaunch) where !results.contains(command) && isEnabled(command) {
+        var commands = candidates(atLaunch: atLaunch)
+        if !atLaunch && !filtersHideAll {
+            commands.sort { usage[$0.rawValue, default: 0] > usage[$1.rawValue, default: 0] }
+        }
+        for command in commands where !results.contains(command) && isEnabled(command) {
             results.append(command)
             if results.count == limit { break }
         }
@@ -59,6 +64,28 @@ struct CommandSuggestionContext {
 extension Workspace {
     private static let shortcutGuideRemainingKey = "commandPalette.shortcutGuideSuggestionsRemaining"
 
+    private static let usageKey = "commandPalette.menuAndSearchCounts"
+
+    // Count command names only. Never store queries, paths or photo metadata.
+    private var commandUsage: [String: Int] {
+        defaults.dictionary(forKey: Self.usageKey) as? [String: Int] ?? [:]
+    }
+
+    func recordCommandChoice(_ command: ShortcutCommand) {
+        guard command != .findCommands, command != .printKeyboardShortcuts else { return }
+        var counts = commandUsage
+        let key = command.rawValue
+        guard counts[key, default: 0] < 32 else { return }
+        counts[key, default: 0] += 1
+        defaults.set(counts, forKey: Self.usageKey)
+    }
+
+    func suggestBinding(for command: ShortcutCommand) -> Bool {
+        commandUsage[command.rawValue, default: 0] >= 3
+            && ShortcutCommand.configurableCommands.contains(command)
+            && shortcutLibrary.binding(for: command) == nil && command.nativeChord == nil
+    }
+
     func didOpenShortcutGuide() {
         defaults.set(0, forKey: Self.shortcutGuideRemainingKey)
     }
@@ -66,6 +93,7 @@ extension Workspace {
     /// Called once when the palette appears. Typing reuses the same suggestions.
     func commandSuggestions(in mode: ReviewMode, atLaunch: Bool = false) -> [ShortcutCommand] {
         var context = CommandSuggestionContext(mode: activeTab == nil ? nil : mode)
+        context.usage = commandUsage
         context.needsCreatorDetails = atLaunch && !ingestCreatorDefaults.hasStoredValues
         let remaining = defaults.object(forKey: Self.shortcutGuideRemainingKey) as? Int ?? 2
         if remaining > 0 {

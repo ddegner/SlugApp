@@ -451,11 +451,14 @@ private struct ShortcutSetDocument: Codable {
             }
         }
         var missing = Set(ShortcutCommand.allCases).subtracting(seen)
-        // Earlier exports predate this entire group. They have no bindings to migrate.
-        let additionalCommands: Set<ShortcutCommand> = [
-            .systemPreview, .importPairedJPEG, .lightTableRows, .lightTableColumns, .resetLightTable
+        // A file saved before a release is missing that entire group of unassigned
+        // actions. A partial group means an incomplete file, not an older preset.
+        let unassignedGroups: [Set<ShortcutCommand>] = [
+            [.systemPreview, .importPairedJPEG, .lightTableRows, .lightTableColumns, .resetLightTable],
+            [.jumpToNewest, .openFolderInFinder, .folderInfo, .copyFolderPath, .duplicateFolder,
+             .renameFolder, .trashFolder, .reviewSettings, .metadataSettings, .locationSettings]
         ]
-        if additionalCommands.isSubset(of: missing) { missing.subtract(additionalCommands) }
+        for group in unassignedGroups where group.isSubset(of: missing) { missing.subtract(group) }
         let surveyCommands: [ShortcutCommand] = [.survey, .surveyOnSecondDisplay, .untagAll, .removeFromSurvey]
         let missingSurvey = missing.intersection(surveyCommands)
         guard missingSurvey.isEmpty || missingSurvey.count == surveyCommands.count else {

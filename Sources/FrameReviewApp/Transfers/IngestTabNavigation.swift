@@ -119,11 +119,10 @@ struct IngestTabKeyMonitor: NSViewRepresentable {
         }
 
         func handleTab(_ event: NSEvent, in window: NSWindow) -> Bool {
-            let modifiers = event.modifierFlags.intersection([.shift, .command, .control, .option])
-            guard let navigation, event.keyCode == 48, modifiers.isEmpty || modifiers == .shift,
-                  (event.window ?? window) === window, window.attachedSheet == nil, NSApp.modalWindow == nil,
-                  (window.firstResponder as? NSTextView)?.hasMarkedText() != true else { return false }
-            return navigation.advance(in: window, backwards: modifiers == .shift, focus: focus)
+            guard let navigation else { return false }
+            return ReviewFocusCoordinator.routeTab(event, in: window) { backwards in
+                navigation.advance(in: window, backwards: backwards, focus: focus)
+            }
         }
 
         func disconnect() {

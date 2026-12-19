@@ -1,30 +1,36 @@
 import AppKit
 
-/// Lives under the collection's reusable items and scrolls with them. Each run fills
-/// the horizontal gutter. Consecutive rows meet halfway through the vertical gutter.
+/// Lives under the collection's reusable items and scrolls with them. The gray
+/// background joins adjacent selections. Only the current tile gets brackets.
 final class ContactSheetMounts: NSView {
     private let backing = CAShapeLayer()
+    private let cornerBacking = CAShapeLayer()
     private let corners = CAShapeLayer()
-    private let isZoomHighlight: Bool
     private var geometry: OriginalAspectGeometry.ContactSheet?
     private var rows = 0..<0
     private var selected: [Int] = []
+    private var currentIndex: Int?
 
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    init(isZoomHighlight: Bool = false) {
-        self.isZoomHighlight = isZoomHighlight
-        super.init(frame: .zero)
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
         setAccessibilityElement(false)
         wantsLayer = true
-        for shape in [backing, corners] {
+        for shape in [backing, cornerBacking, corners] {
             shape.anchorPoint = .zero
             layer?.addSublayer(shape)
         }
-        corners.fillColor = nil
-        corners.lineWidth = 1.5
-        corners.lineCap = .round
+        // Match the Preview filmstrip's contrast on both light and dark backgrounds.
+        for shape in [cornerBacking, corners] {
+            shape.fillColor = nil
+            shape.lineCap = .round
+        }
+        cornerBacking.strokeColor = NSColor.black.withAlphaComponent(0.72).cgColor
+        cornerBacking.lineWidth = 3.5
+        corners.strokeColor = ReviewTheme.brackets.cgColor
+        corners.lineWidth = 2
         updateColors()
     }
 
@@ -39,30 +45,27 @@ final class ContactSheetMounts: NSView {
         let dark = ReviewTheme.isDark(effectiveAppearance)
         backing.fillColor = (dark ? NSColor(srgbRed: 0.176, green: 0.196, blue: 0.220, alpha: 1)
                                   : NSColor(srgbRed: 0.808, green: 0.827, blue: 0.851, alpha: 1)).cgColor
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            let normal = dark ? ReviewTheme.brackets : NSColor(white: 0.32, alpha: 1)
-            corners.strokeColor = (isZoomHighlight ? NSColor.controlAccentColor : normal).cgColor
-        }
     }
 
-    /// Use the same four outer corners as an isolated selection, even inside a group.
-    func showZoomTarget(_ index: Int, grid: OriginalAspectGeometry.ContactSheet, in parent: NSView, tile: CGRect) {
+    func showZoomTarget(_ index: Int, grid: OriginalAspectGeometry.ContactSheet, in parent: NSView,
+                        tile: CGRect, isSelected: Bool) {
         if superview !== parent { parent.addSubview(self, positioned: .below, relativeTo: nil) }
         let outset = OriginalAspectGeometry.spacing / 2
-        let region = grid.frame(at: index).insetBy(dx: -outset, dy: -outset)
+        let target = grid.frame(at: index)
         frame = tile.insetBy(dx: -outset, dy: -outset)
         let row = index / grid.columns
-        displayMounts(grid: grid, rows: row..<(row + 1), selected: [index], region: region, position: .zero)
+        let fill = isSelected ? Self.selectionPath(grid: grid, rows: row..<(row + 1), selected: [index]) : nil
+        display(fill: fill, current: target, region: target.insetBy(dx: -outset, dy: -outset), position: .zero)
     }
 
     func update(grid: OriginalAspectGeometry.ContactSheet?, viewport: CGRect,
-                ids: [String], selection: Set<String>, force: Bool) {
+                ids: [String], selection: Set<String>, focus: String?, force: Bool) {
         guard let grid, !selection.isEmpty, !ids.isEmpty, !viewport.isEmpty else {
             if geometry != nil {
                 geometry = nil
                 selected.removeAll(keepingCapacity: true)
-                backing.path = nil
-                corners.path = nil
+                currentIndex = nil
+                display(fill: nil, current: nil, region: .zero, position: .zero)
             }
             return
         }
@@ -73,40 +76,64 @@ final class ContactSheetMounts: NSView {
         let resized = grid != geometry || range != rows
         guard resized || force else { return }
 
-        // Include one neighbor above and below the drawing range, so scrolling
-        // never introduces corners at the edge of the viewport.
+        // Include one neighbor above and below so scrolling never rounds the
+        // middle of a selection at the edge of the viewport.
         let start = min(ids.count, max(0, first - 1) * grid.columns)
         let limit = min(ids.count, (range.upperBound + 1) * grid.columns)
         let indices = (start..<limit).filter { selection.contains(ids[$0]) }
-        guard resized || indices != selected else { return }
+        let current = indices.first { ids[$0] == focus && range.contains($0 / grid.columns) }
+        let redrawSelection = resized || indices != selected
+        guard redrawSelection || current != currentIndex else { return }
         geometry = grid
         rows = range
         selected = indices
+        currentIndex = current
         let region = CGRect(x: 0, y: top + CGFloat(first) * grid.rowPitch,
                             width: grid.viewportWidth, height: CGFloat(rows.count) * grid.rowPitch)
-        displayMounts(grid: grid, rows: rows, selected: Set(indices), region: region, position: region.origin)
+        let fill = redrawSelection ? Self.selectionPath(grid: grid, rows: rows, selected: Set(indices)) : backing.path
+        display(fill: fill, current: current.map { grid.frame(at: $0) }, region: region, position: region.origin)
     }
 
-    private func displayMounts(grid: OriginalAspectGeometry.ContactSheet, rows: Range<Int>,
-                               selected: Set<Int>, region: CGRect, position: CGPoint) {
-        let paths = Self.paths(grid: grid, rows: rows, selected: selected)
+    private func display(fill: CGPath?, current: CGRect?, region: CGRect, position: CGPoint) {
+        let path = current.map { Self.cornerPath(for: $0) }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        for shape in [backing, corners] {
+        for shape in [backing, cornerBacking, corners] {
             shape.bounds = region
             shape.position = position
         }
-        backing.path = paths.fill
-        corners.path = paths.brackets
+        backing.path = fill
+        cornerBacking.path = path
+        corners.path = path
         CATransaction.commit()
     }
 
-    static func paths(grid: OriginalAspectGeometry.ContactSheet, rows: Range<Int>,
-                      selected: Set<Int>) -> (fill: CGPath, brackets: CGPath) {
+    static func cornerPath(for tile: CGRect) -> CGPath {
+        let path = CGMutablePath()
+        // Keep the entire contrast stroke inside the mount, including at a row boundary.
+        let inset = 2 - OriginalAspectGeometry.spacing / 2
+        let rect = tile.insetBy(dx: inset, dy: inset)
+        let arm = min(tile.width * 0.26, 18 * min(1.15, max(0.68, tile.width / 165)))
+        let radius = min(5.5, arm)
+
+        func corner(_ x: CGFloat, _ y: CGFloat, _ dx: CGFloat, _ dy: CGFloat) {
+            path.move(to: CGPoint(x: x + dx * arm, y: y))
+            path.addLine(to: CGPoint(x: x + dx * radius, y: y))
+            path.addQuadCurve(to: CGPoint(x: x, y: y + dy * radius), control: CGPoint(x: x, y: y))
+            path.addLine(to: CGPoint(x: x, y: y + dy * arm))
+        }
+
+        corner(rect.minX, rect.minY, 1, 1)
+        corner(rect.maxX, rect.minY, -1, 1)
+        corner(rect.maxX, rect.maxY, -1, -1)
+        corner(rect.minX, rect.maxY, 1, -1)
+        return path
+    }
+
+    static func selectionPath(grid: OriginalAspectGeometry.ContactSheet, rows: Range<Int>,
+                              selected: Set<Int>) -> CGPath {
         let fill = CGMutablePath()
-        let brackets = CGMutablePath()
         let radius = min(5.5, grid.side / 8)
-        let arm = min(18, max(9, grid.side * 0.08), grid.side / 3)
         let outset = OriginalAspectGeometry.spacing / 2
 
         // Round only exposed corners. A step in the outline can have a square
@@ -119,11 +146,6 @@ final class ContactSheetMounts: NSView {
             let verticalFirst = dx == dy
             fill.addLine(to: verticalFirst ? vertical : horizontal)
             fill.addQuadCurve(to: verticalFirst ? horizontal : vertical, control: vertex)
-            let x = x + dx * 0.75, y = y + dy * 0.75
-            brackets.move(to: CGPoint(x: x + dx * arm, y: y))
-            brackets.addLine(to: CGPoint(x: x + dx * radius, y: y))
-            brackets.addQuadCurve(to: CGPoint(x: x, y: y + dy * radius), control: CGPoint(x: x, y: y))
-            brackets.addLine(to: CGPoint(x: x, y: y + dy * arm))
         }
 
         for row in rows {
@@ -147,6 +169,6 @@ final class ContactSheetMounts: NSView {
                 index += 1
             }
         }
-        return (fill, brackets)
+        return fill
     }
 }

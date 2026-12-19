@@ -111,7 +111,7 @@ extension Workspace {
         guard canAcceptFolderTransfer, let operations else { return }
         let url = source.url
         let id = UUID()
-        let captures = mutation.changesSource ? folderCaptures(within: [url]) : []
+        let captures = folderCaptures(within: [url])
         for capture in captures { finishMetadataAutosave(for: capture.id) }
         dropJobStatus = JobStatus(id: id, workflow: .application, phase: .preparing, destination: url.path,
                                   titleOverride: mutation.title)
@@ -123,7 +123,9 @@ extension Workspace {
                 withExtendedLifetime((source, parent)) {}
             }
             do {
-                if mutation.changesSource { try await awaitMetadataForDelivery(captures) }
+                try await awaitMetadataForDelivery(captures)
+                if !mutation.changesSource { try reserveFolderSnapshot([url]) }
+                defer { transferWorkflow.snapshotRoots = [] }
                 guard !hasReviewModal, !isQuitting, !runningTransfer, !exports.isWorking, dialog == nil,
                       captureOneCatalogTask == nil, reviewFileReplayID == nil else { return }
                 if mutation.changesSource {
@@ -136,7 +138,11 @@ extension Workspace {
                 }
                 switch mutation {
                 case .duplicate:
-                    let copy = try await operations.duplicateReviewFolder(url, identity: identity)
+                    let history = beginReviewAction("Duplicate Folder", leases: [parent], targets: [])
+                    defer { if !history.settled { reviewUndoHistory.finish(history, with: nil) } }
+                    let receipt = try await operations.duplicateFolderReceipt(url, identity: identity)
+                    let copy = receipt.original
+                    reviewUndoHistory.finish(history, with: .folderLocations([receipt]))
                     refreshFoldersContaining(copy)
                     showJobOutcome(JobStatus(id: id, workflow: .application, phase: .done, destination: copy.path,
                                              message: "Created “\(copy.lastPathComponent)”.", titleOverride: "Folder Duplicated"))
@@ -154,7 +160,10 @@ extension Workspace {
                     showJobOutcome(JobStatus(id: id, workflow: .application, phase: .done, destination: destination.path,
                                              titleOverride: "Folder Renamed"))
                 case .trash:
-                    try await operations.trashReviewFolder(url, identity: identity)
+                    let history = beginReviewAction("Move Folder to Trash", leases: [parent], targets: [])
+                    defer { if !history.settled { reviewUndoHistory.finish(history, with: nil) } }
+                    let receipt = try await operations.trashReviewFolder(url, identity: identity)
+                    reviewUndoHistory.finish(history, with: .folderLocations([receipt]))
                     forgetTrashedFolder(url)
                     refreshFoldersContaining(url)
                     showJobOutcome(JobStatus(id: id, workflow: .application, phase: .done, destination: url.path,
@@ -166,14 +175,14 @@ extension Workspace {
         }
     }
 
-    private func refreshFoldersContaining(_ folder: URL) {
+    func refreshFoldersContaining(_ folder: URL) {
         for tab in tabs where tab.includesSubfolders && PhotoLibrary.fileURL(folder, isWithin: tab.lease.url) {
             scheduleRefresh(tab)
         }
         browseFolderRevision += 1
     }
 
-    private func forgetTrashedFolder(_ folder: URL) {
+    func forgetTrashedFolder(_ folder: URL) {
         func includes(_ url: URL) -> Bool { PhotoLibrary.fileURL(url, isWithin: folder, allowsEqual: true) }
         for tab in tabs where includes(tab.lease.url) { releaseFolderBrowserContext(tab, clearsBrowserLocation: false) }
         browser.forgetFolders(matching: includes)
@@ -184,7 +193,7 @@ extension Workspace {
 
     private func reportFolderMutationFailure(_ mutation: FolderMutation, source: URL, error: any Error, id: UUID = UUID()) {
         guard !isQuitting else { return }
-        showJobOutcome(JobStatus(id: id, workflow: .application, phase: .failed, destination: source.path,
+        showJobOutcome(JobStatus(id: id, workflow: .application, phase: Task.isCancelled ? .stopped : .failed, destination: source.path,
                                  message: error.localizedDescription, titleOverride: mutation.title))
     }
 }

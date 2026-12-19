@@ -34,14 +34,14 @@ struct IngestDestinationSection: View {
                         .frame(width: 18, height: 18)
                         .contentShape(Rectangle())
                 }
-                .focusable(false)
+                .focusable(true)
                 .accessibilityLabel("Remove \(choice.name) from Destinations")
                 .help("Remove from Destinations")
             } feedback: {
                 if disconnected {
                     Button("Reconnect…") { workspace.reconnectIngestDestination(choice, in: draft) }
                         .buttonStyle(.link)
-                        .focusable(false)
+                        .focusable(true)
                         .accessibilityLabel("Reconnect \(choice.name)")
                         .help(choice.id)
                 } else if let warning = draft.ingestDestinationWarning,

@@ -1,7 +1,7 @@
 import AppKit
 import Darwin
 import Foundation
-import FrameReviewCore
+@testable import FrameReviewCore
 import SwiftUI
 import Testing
 @testable import FrameReviewApp
@@ -378,6 +378,25 @@ struct ExportWorkflowTests {
         #expect(workspace.saved.exportDestinations == preferred)
         workspace.catalogDelivery.request = nil
         await workspace.writeTask?.value
+    }
+
+    @Test func relaunchInspectsAcceptedReceiptsWithoutAssumingTheExporterExited() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let job = fixture.manifest
+        _ = try await fixture.store.register(job, exporterName: "Receiver")
+        try fixture.writeResult(fixture.result([.init(id: job.captures[0].id, status: .accepted)]))
+        let reopened = ExportJobStore(root: fixture.root)
+        #expect(try await reopened.interrupted(before: .distantPast).isEmpty)
+        let records = try await reopened.interrupted(before: Date())
+        let record = try #require(records.first)
+        #expect(record.accepted == 1)
+        #expect(record.pending == job.captures.count - 1)
+        #expect(!record.runnerReturned && !record.hasConfirmedDelivery)
+        #expect(record.finishedLinks.isEmpty)
+        #expect(FileManager.default.fileExists(atPath: fixture.workingDirectory.path))
+        _ = try await reopened.reconcile(job.jobID, runnerReturned: true)
+        #expect(try await reopened.interrupted(before: .distantFuture).isEmpty)
     }
 
     @Test func batchLinkWaitsForCompleteReceiptAndSurvivesReopeningTheLog() async throws {
@@ -796,11 +815,7 @@ struct ExportWorkflowTests {
     func exportFlushesTheLatestCaptionForItsFrozenSelection(_ embed: Bool) async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
-        let bitmap = try #require(NSBitmapImageRep(
-            bitmapDataPlanes: nil, pixelsWide: 8, pixelsHigh: 8, bitsPerSample: 8, samplesPerPixel: 3,
-            hasAlpha: false, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
-        ))
-        let jpeg = try #require(bitmap.representation(using: .jpeg, properties: [:]))
+        let jpeg = try tinyJPEG()
         let (workspace, tab, _) = try await openBatch(in: fixture, firstJPEG: jpeg)
         defer { workspace.close(tab) }
         workspace.preferences.metadataWriteMode = .sidecar
@@ -1007,6 +1022,73 @@ struct ExportWorkflowTests {
         await workspace.jobLog.flush()
         let errors = await workspace.jobLog.snapshot(matching: .init(jobID: record.id, errorsOnly: true))
         #expect(errors.entries.contains { $0.message == "The exporter changed before launch." })
+    }
+
+    private func tinyJPEG() throws -> Data {
+        let bitmap = try #require(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 8, pixelsHigh: 8, bitsPerSample: 8, samplesPerPixel: 3,
+            hasAlpha: false, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ))
+        return try #require(bitmap.representation(using: .jpeg, properties: [:]))
+    }
+
+    @Test func ingestRunsDuringAnIndependentExportAndRespectsItsReservations() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let (workspace, tab, source) = try await openBatch(in: fixture)
+        defer { workspace.tabs.forEach(workspace.close) }
+        let card = fixture.root.appending(path: "Card", directoryHint: .isDirectory)
+        let incoming = fixture.root.appending(path: "Incoming", directoryHint: .isDirectory)
+        let output = fixture.root.appending(path: "Export", directoryHint: .isDirectory)
+        for folder in [card, incoming, output] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        let jpeg = try tinyJPEG()
+        try jpeg.write(to: card.appending(path: "New.JPG"))
+        let plugin = try makeSetupPlugin(in: fixture, folderDestination: true)
+        workspace.selectAll()
+        workspace.beginExport()
+        let export = try #require(workspace.exports.draft)
+        export.plugins = [plugin]
+        export.select(plugin.id)
+        try export.setDestinationFolder(output)
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        workspace.startExport(export) { _, manifestURL, resultURL, verify in
+            try verify()
+            let job = try JSONDecoder().decode(ExportJobManifest.self, from: Data(contentsOf: manifestURL))
+            for await _ in gate {}
+            let results = job.captures.map { ExportCaptureResult(id: $0.id, status: .accepted) }
+            let result = ExportJobResult(jobID: job.jobID, extensionIdentifier: job.extensionIdentifier, captures: results)
+            try JSONEncoder().encode(result).write(to: resultURL)
+        }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while workspace.exports.draft != nil && workspace.exports.isWorking && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(workspace.exports.isWorking && workspace.exports.draft == nil)
+        let companion = source.appending(path: "first.xmp")
+        let nestedOutput = output.appending(path: "Set/New.JPG")
+        for file in [companion, nestedOutput] {
+            #expect(workspace.newTransferPlanBlock(for: [file])?.contains("Export") == true,
+                    "Unprotected \(file.path)")
+        }
+        workspace.beginIngest()
+        let draft = try #require(workspace.ingestDraft)
+        draft.primary = FolderLease(incoming)
+        draft.ingestOptions = IngestOptions(folderPattern: "Desk", filenamePattern: "{original}")
+        workspace.addIngestFolders([FolderLease(card)], to: draft)
+        for scan in draft.ingestScans.values { await scan.value }
+        let start = try #require(workspace.startIngest(draft))
+        await start.value
+        await workspace.transferTask?.value
+        #expect(workspace.currentJob?.isComplete == true)
+        #expect(try Data(contentsOf: incoming.appending(path: "Desk/New.JPG")) == jpeg)
+        #expect(workspace.exports.isWorking)
+        release.finish()
+        try await waitForExport(workspace)
+        #expect(workspace.exports.records.first?.accepted == tab.captures.count)
+        #expect(workspace.newTransferPlanBlock(for: [companion, nestedOutput]) == nil)
     }
 
     @Test(arguments: [false, true])

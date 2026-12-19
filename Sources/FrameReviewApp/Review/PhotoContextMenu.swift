@@ -152,17 +152,18 @@ struct PhotoContextActions {
         switch action {
         case .survey: return surveyAction
         case .resetSurveyRows: return workspace.reviewCommandAction(.resetLightTable, surfaceMode: mode)
-        case .export: enabled = canSelect && workspace.canBeginExport(for: captures)
-        case .rename: enabled = canSelect && workspace.renameProblem(for: captures, in: tab) == nil
-        case .copyMetadata: enabled = workspace.canCopyEditorialMetadata(from: capture)
+        case .export: return canSelect ? workspace.exportAction(for: captures, mode: mode) : .unavailable
+        case .rename: return canSelect ? workspace.renameAction(for: captures, in: tab, window: window) : .unavailable
+        case .copyMetadata: return workspace.copyMetadataAction(for: capture)
         case .pasteMetadata:
             enabled = canSelect && workspace.editorialClipboard != nil
                 && captures.allSatisfy { workspace.canWriteMetadata(for: $0, in: tab) }
         case .batchTemplate: enabled = canSelect && tab.canWrite && workspace.windowCommands(for: window)?.revealDetails != nil
         case .tag: enabled = markTargetReady && canSelect && markingTargets.allSatisfy { workspace.canWriteMetadata(for: $0, in: tab) }
         case .preview: enabled = canSelect
-        case .trash: enabled = workspace.canMovePhotosToTrash(captures, in: tab)
-        case .reveal, .systemPreview: enabled = !captures.isEmpty
+        case .trash: return workspace.photoTrashAction(for: captures, in: tab, window: window)
+        case .systemPreview: return workspace.systemPreviewAction(for: captures, in: tab)
+        case .reveal: enabled = !captures.isEmpty
         case .rate, .color:
             let command: ShortcutCommand?
             if case .rate(let rating) = action { command = ShortcutCommand.ratingCommands.first { $0.rating == rating } }
@@ -176,11 +177,8 @@ struct PhotoContextActions {
         else if !canSelect { reason = "Select an editable photo in this view." }
         else {
             reason = switch action {
-            case .rename: workspace.renameProblem(for: captures, in: tab)
             case .pasteMetadata: workspace.editorialClipboard == nil ? "Copy metadata first." : "Select writable photos."
-            case .copyMetadata: "Wait for the photo’s metadata to load."
-            case .export: "Choose photos available to export."
-            case .batchTemplate, .trash: "Select writable photos."
+            case .batchTemplate: "Select writable photos."
             case .tag: "Tags need a writable folder."
             default: "Unavailable in the current view."
             }
@@ -199,26 +197,33 @@ struct PhotoContextActions {
             let command = surveyAction
             if command.isEnabled { command.perform() }
         case .resetSurveyRows: workspace.resetSurveyRows()
-        case .copyMetadata: workspace.copyEditorialMetadata(from: capture)
+        case .copyMetadata, .systemPreview, .trash, .export, .rename: return
         case .reveal: workspace.revealPhotos(captures)
-        case .systemPreview: workspace.openPhotosInPreview(captures, lease: frozen.lease)
-        case .trash: workspace.requestPhotoTrash(captures, in: tab, window: window)
-        default:
-            withSelection(for: action) {
+        case .tag: mark(.tag(tagPhotos))
+        case .rate(let rating): mark(.rating(rating))
+        case .color(let label): mark(.label(label))
+        case .preview, .pasteMetadata, .batchTemplate:
+            // These editors display a live selection. Presenting one intentionally navigates.
+            withEditorSelection {
                 switch action {
                 case .preview:
                     if mode == .survey { workspace.inspectSurvey() } else { workspace.openPreview() }
-                case .tag: workspace.setReviewTag(tagPhotos, surfaceMode: workspace.reviewMode(for: window))
-                case .rate(let rating): workspace.rate(rating, surfaceMode: workspace.reviewMode(for: window))
-                case .color(let label): workspace.setLabel(label, surfaceMode: workspace.reviewMode(for: window))
                 case .pasteMetadata: pasteMetadata()
                 case .batchTemplate:
                     if tab.canWrite { workspace.showBatchTemplate(in: window) }
-                case .export: workspace.beginExport(in: mode)
-                case .rename: workspace.beginRename(in: window)
-                case .survey, .copyMetadata, .reveal, .systemPreview, .trash, .resetSurveyRows: break
+                default: break
                 }
             }
+        }
+    }
+
+    private func mark(_ value: ReviewMarkValue) {
+        guard markTargetReady, marksSelection == tab.marksSelection(in: mode) else { return }
+        if mode == .grid {
+            // A contextual edit is independent of the live selection, including a pinned reference.
+            workspace.registerReviewMark(value, for: markingTargets, in: tab, mode: mode)
+        } else {
+            workspace.submitReviewMark(value, surfaceMode: mode, expecting: markingTargets)
         }
     }
 
@@ -242,20 +247,10 @@ struct PhotoContextActions {
         return true
     }
 
-    private func withSelection(for action: Action, _ perform: @escaping @MainActor () -> Void) {
+    private func withEditorSelection(_ perform: @escaping @MainActor () -> Void) {
         let inSurvey = window == .preview && tab.mode == .survey
         guard (inSurvey ? tab.survey.position : tab.position)[capture.id] != nil else { return }
         let opensPin = window == .preview && tab.mode == .compare && tab.reference == capture.id
-        switch action {
-        case .tag, .rate, .color:
-            guard markTargetReady, marksSelection == tab.marksSelection(in: mode) else { return }
-            // The current Preview photo can be outside a batch retained for delivery.
-            if !marksSelection, !opensPin, frozen.isStillFocused(capture, in: window) {
-                perform()
-                return
-            }
-        default: break
-        }
         let complete: @MainActor () -> Void = {
             guard self.targetsAreCurrent, self.marksSelection == self.tab.marksSelection(in: self.mode),
                   self.frozen.isStillFocused(self.capture, in: self.window),

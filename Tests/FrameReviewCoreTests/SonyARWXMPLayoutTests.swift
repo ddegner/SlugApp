@@ -4,6 +4,18 @@ import Testing
 @testable import FrameReviewMetadata
 
 struct SonyARWXMPLayoutTests {
+    @Test func reservedSlotAndDamagedPacketRemainDistinctForAllReaders() throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".ARW")
+        defer { try? FileManager.default.removeItem(at: url) }
+        var payload = SonyARWFixture.reservedPacket
+        try SonyARWFixture().file(packet: payload).write(to: url)
+        #expect(try XMPStore.storedImagePacket(url) == nil)
+        #expect(try TIFFCaptureMetadata.readEditorialPacketForInheritance(from: url) == nil)
+        payload[0] = 60
+        try SonyARWFixture().file(packet: payload).write(to: url)
+        #expect(throws: XMPStoreError.invalidPacket) { try XMPStore.storedImagePacket(url) }
+    }
+
     @Test(arguments: SonyARWFixture.Encoding.allCases)
     func appendsAndReplacesXMPWithoutMovingExistingBytes(_ encoding: SonyARWFixture.Encoding) throws {
         var original = SonyARWFixture(encoding: encoding).file(packet: SonyARWFixture.reservedPacket)

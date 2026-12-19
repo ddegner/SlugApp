@@ -482,7 +482,17 @@ struct WorkspaceStatusBar: View {
         }
     }
 
+    @ViewBuilder
     private func photoCount(_ tab: ReviewTab) -> some View {
+        let arrivals = tab.visibleArrivals
+        if tab.mode != .survey, !arrivals.isEmpty {
+            let action = workspace.arrivalAction(in: tab, arrivals: arrivals)
+            Button("\(arrivals.count) new", action: action.perform)
+                .disabled(!action.isEnabled)
+                .buttonStyle(.link)
+                .accessibilityLabel("Jump to the latest of \(arrivals.count) new photos")
+                .help(workspace.shortcutHelp("Jump to the latest new photo in view", for: .jumpToNewest))
+        }
         ReviewFooterCount(
             number: tab.visible.count, total: tab.captures.count,
             label: "Photos in View",

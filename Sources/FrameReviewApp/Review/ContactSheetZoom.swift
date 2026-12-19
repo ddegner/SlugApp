@@ -32,8 +32,7 @@ final class ContactSheetZoomOverlay: NSView {
     private let placeholders = CAShapeLayer()
     private let currentPhoto = NSView()
     private let caption = PhotoTileOverlay()
-    private let mount = ContactSheetMounts(isZoomHighlight: true)
-    private var highlightDismissal: Task<Void, Never>?
+    private let mount = ContactSheetMounts()
     private var image: CGImage?
 
     override init(frame frameRect: NSRect) {
@@ -62,26 +61,7 @@ final class ContactSheetZoomOverlay: NSView {
     }
 
     func begin(with metadata: PhotoTileOverlay.Metadata?) {
-        clearZoomHighlight()
         caption.metadata = metadata
-    }
-
-    // Keep one mount under the restored tiles so it scrolls with the photo.
-    func flashZoomHighlight(at index: Int, grid: OriginalAspectGeometry.ContactSheet, in mounts: ContactSheetMounts) {
-        clearZoomHighlight()
-        mount.showZoomTarget(index, grid: grid, in: mounts, tile: grid.frame(at: index))
-        highlightDismissal = Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(420)) }
-            catch { return }
-            self?.clearZoomHighlight()
-        }
-    }
-
-    func clearZoomHighlight() {
-        guard let highlightDismissal else { return }
-        highlightDismissal.cancel()
-        self.highlightDismissal = nil
-        mount.removeFromSuperview()
     }
 
     func present(
@@ -112,7 +92,8 @@ final class ContactSheetZoomOverlay: NSView {
 
         placeholders.path = path
         if let anchor, let anchorFrame {
-            mount.showZoomTarget(anchor.item, grid: grid, in: self, tile: anchorFrame)
+            mount.showZoomTarget(anchor.item, grid: grid, in: self, tile: anchorFrame,
+                                 isSelected: caption.metadata?.selected == true)
             currentPhoto.frame = PhotoTileGeometry(anchorFrame).imageArea
             caption.frame = anchorFrame
         } else {

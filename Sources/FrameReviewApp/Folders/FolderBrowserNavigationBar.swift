@@ -168,7 +168,7 @@ struct FolderBrowserNavigationBar: View {
                           open: isCurrent ? nil : { navigate(to: component.url) },
                           unavailable: isCurrent && currentFolderUnavailable)
         Divider()
-        Button("Copy Full Folder Path") { ReviewPasteboard.copy(component.url.path) }
+        Button(ShortcutCommand.copyFolderPath.title) { ReviewPasteboard.copy(component.url.path) }
         Button("Customize Status Bar…", action: customizeStatusBar)
             .disabled(interactionBlocked)
     }

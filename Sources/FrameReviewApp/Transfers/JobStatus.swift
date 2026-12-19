@@ -54,10 +54,7 @@ struct JobStatus: Equatable, Identifiable {
         var showsError: Bool { self == .failed || self == .needsAttention }
     }
 
-    struct Count: Codable, Equatable, Sendable {
-        let completed: Int
-        let total: Int
-    }
+    typealias Count = JobProgressCount
 
     let id: UUID
     let workflow: JobLogWorkflow
@@ -132,8 +129,8 @@ struct JobStatus: Equatable, Identifiable {
 
     static func exportOutcome(_ record: ExportJobRecord) -> Self {
         var phase: Phase
-        if record.accepted == record.manifest.captures.count, record.runnerReturned {
-            phase = record.message == nil ? .done : .failed
+        if record.hasConfirmedDelivery {
+            phase = .done
         } else if record.refusedBeforeLaunch == true {
             phase = .failed
         } else if record.stoppedBeforeLaunch || record.interruptedOnQuit == true {
@@ -145,9 +142,10 @@ struct JobStatus: Equatable, Identifiable {
         } else {
             phase = record.runnerReturned ? .failed : .awaitingResult
         }
-        let count = "\(record.accepted) exported · \(record.failed) failed · \(record.pending) pending"
+        let unattempted = record.stoppedBeforeLaunch ? record.pending : 0
+        let count = "\(record.accepted) exported · \(record.failed) failed · \(record.pending - unattempted) uncertain · \(unattempted) unattempted"
         let message = record.deliveryUnknown
-            ? ["The exporter did not confirm the complete job.", record.message].compactMap { $0 }.joined(separator: " ")
+            ? ["The exporter did not confirm the complete job.", count, record.message].compactMap { $0 }.joined(separator: " ")
             : record.message ?? count
         return JobStatus(id: record.id, workflow: .export, phase: phase,
                          destination: record.manifest.destination, message: message)
@@ -232,8 +230,12 @@ extension Workspace {
                       destination: $0.value, titleOverride: "Reading subfolders")
         }
         if let printJobStatus { statuses.append(printJobStatus) }
-        if let dropJobStatus { statuses.append(dropJobStatus) }
-        if let status = reviewUndoProgress, includingBriefMetadataJobs || visibleMetadataJobs.contains(status.id) {
+        if var status = dropJobStatus {
+            status.canStop = dropTransferTask != nil && status.phase != .stopping
+            statuses.append(status)
+        }
+        if var status = reviewUndoProgress, includingBriefMetadataJobs || visibleMetadataJobs.contains(status.id) {
+            status.canStop = reviewUndoTask != nil && status.phase != .stopping
             statuses.append(status)
         }
         if runningTransfer, let summary = currentJobSummary {
@@ -356,6 +358,19 @@ extension Workspace {
         switch current.workflow {
         case .export:
             Task { await exports.stop(jobID: current.id) }
+        case .application:
+            if current.id == dropJobStatus?.id {
+                dropJobStatus?.phase = .stopping
+                cancelPhotoTransferConflict()
+                dropTransferTask?.cancel()
+            } else if current.id == reviewUndoProgress?.id {
+                reviewUndoProgress?.phase = .stopping
+                reviewUndoTask?.cancel()
+            }
+        case .printPhotos:
+            printJobStatus?.phase = .stopping
+            printJobStatus?.canStop = false
+            printTask?.cancel()
         case .batchMetadata:
             batchTemplateExecutions.first { $0.jobID == current.id }?.stopRequested = true
         case .embedMetadata:

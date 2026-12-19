@@ -109,6 +109,35 @@ final class OperationJournal {
             """)
     }
 
+    /// Only confirmed Ingest writes this optional first-member field. Read
+    /// matching output receipts without decoding a photographer's entire history.
+    func ingestContextItems(for urls: Set<URL>) throws -> [(FileJobItem, ExportIngestContext)] {
+        let encoded = try JSONEncoder().encode(urls)
+        return try statement("""
+            SELECT i.payload, json_extract(CAST(first.payload AS TEXT), '$.ingestContext')
+            FROM file_job_items AS first
+            JOIN file_job_items AS i ON i.job_id = first.job_id
+            WHERE first.ordinal = 0 AND json_extract(CAST(first.payload AS TEXT), '$.ingestContext') IS NOT NULL
+              AND json_extract(CAST(i.payload AS TEXT), '$.destination') IN (SELECT value FROM json_each(?))
+            """) { stmt in
+            try bind(String(decoding: encoded, as: UTF8.self), to: stmt, at: 1)
+            let decoder = JSONDecoder()
+            var matches: [(FileJobItem, ExportIngestContext)] = []
+            while try next(stmt) {
+                try Task.checkCancellation()
+                func data(_ column: Int32) throws -> Data {
+                    guard let bytes = sqlite3_column_blob(stmt, column) else {
+                        throw FileOperationError.journal("Invalid Ingest output receipt.")
+                    }
+                    return Data(bytes: bytes, count: Int(sqlite3_column_bytes(stmt, column)))
+                }
+                matches.append((try decoder.decode(FileJobItem.self, from: data(0)),
+                                try decoder.decode(ExportIngestContext.self, from: data(1))))
+            }
+            return matches
+        }
+    }
+
     func ingestSourceRecords(for keys: [String]) throws -> [String: [IngestJournalSourceRecord]] {
         guard !keys.isEmpty, try ingestSourceProjectionExists() else { return [:] }
         let encodedKeys = try JSONEncoder().encode(Array(Set(keys)))

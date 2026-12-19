@@ -1,48 +1,72 @@
 import Darwin
 import Foundation
-import FrameReviewCore
 
-struct ExportJobRecord: Codable, Identifiable, Sendable {
-    let manifest: ExportJobManifest
-    let exporterName: String
-    let createdAt: Date
-    let stagingIdentity: String
-    var preparedCopies: ExportPreparedCopiesOwnership? = nil
-    var revision = 0
-    var outcomes: [ExportCaptureResult] = []
-    var shareURL: String?
-    var shareURLs: [String]?
-    var expectsShareURL: Bool?
-    var draftStatus: ExportDraftStatus?
-    var galleryURL: String?
-    var catalogPath: String?
-    var values: [String: String]?
-    var batchID: UUID?
-    var runnerReturned = false
-    var stoppedBeforeLaunch = false
-    var refusedBeforeLaunch: Bool? = nil
-    var interruptedOnQuit: Bool? = nil
-    var cooperativeStopRequested: Bool? = nil
-    var runnerIssue: String?
-    var message: String?
+public enum ExportDraftStatus: String, Codable, Sendable {
+    case requested, saved, unconfirmed
+}
+
+public struct ExportJobRecord: Codable, Identifiable, Sendable {
+    public let manifest: ExportJobManifest
+    public let exporterName: String
+    public let createdAt: Date
+    public let stagingIdentity: String
+    public internal(set) var preparedCopies: ExportPreparedCopiesOwnership? = nil
+    public internal(set) var revision = 0
+    public internal(set) var outcomes: [ExportCaptureResult] = []
+    public internal(set) var shareURL: String?
+    public internal(set) var shareURLs: [String]?
+    public internal(set) var expectsShareURL: Bool?
+    public internal(set) var draftStatus: ExportDraftStatus?
+    public internal(set) var galleryURL: String?
+    public internal(set) var catalogPath: String?
+    public internal(set) var values: [String: String]?
+    public internal(set) var batchID: UUID?
+    public internal(set) var runnerReturned = false
+    public internal(set) var stoppedBeforeLaunch = false
+    public internal(set) var refusedBeforeLaunch: Bool? = nil
+    public internal(set) var interruptedOnQuit: Bool? = nil
+    public internal(set) var cooperativeStopRequested: Bool? = nil
+    public internal(set) var runnerIssue: String?
+    public internal(set) var message: String?
     // Read older logs without resuming their work or modifying their files.
     var retry: ExportRetryRegistration? = nil
 
-    var id: UUID { manifest.jobID }
-    var accepted: Int { outcomes.count { $0.status == .accepted } }
-    var failed: Int { outcomes.count { $0.status == .failed } }
-    var pending: Int { manifest.captures.count - accepted - failed }
-    var logJob: JobLogSnapshot.Job {
-        let group = batchID == nil ? nil : deliveryFolder.split(separator: "/").last
-        let title = group.map { "\(exporterName) · \($0)" } ?? exporterName
-        return .init(id: id, workflow: .export, date: createdAt, destination: title)
+    init(manifest: ExportJobManifest, exporterName: String, createdAt: Date, stagingIdentity: String,
+         preparedCopies: ExportPreparedCopiesOwnership? = nil) {
+        self.manifest = manifest
+        self.exporterName = exporterName
+        self.createdAt = createdAt
+        self.stagingIdentity = stagingIdentity
+        self.preparedCopies = preparedCopies
+    }
+
+    public var id: UUID { manifest.jobID }
+    public var accepted: Int { outcomes.count { $0.status == .accepted } }
+    public var failed: Int { outcomes.count { $0.status == .failed } }
+    public var pending: Int { manifest.captures.count - accepted - failed }
+    public var allCapturesAccepted: Bool {
+        runnerReturned && !stoppedBeforeLaunch && message == nil && runnerIssue == nil
+            && pending == 0 && failed == 0 && accepted > 0
+    }
+
+    public var hasConfirmedDelivery: Bool {
+        allCapturesAccepted && cooperativeStopRequested != true && interruptedOnQuit != true
+    }
+
+    public func outcome(for result: ExportCaptureResult?) -> OperationOutcome {
+        switch result?.status {
+        case .accepted: .verified
+        case .failed: .failed
+        // Older plugins could leave pending after losing an acknowledgment.
+        case .pending, nil: stoppedBeforeLaunch ? .unattempted : .uncertain
+        }
     }
 
     fileprivate var needsLogAttention: Bool {
         !stoppedBeforeLaunch && (!runnerReturned || pending > 0 || failed > 0 || message != nil)
     }
 
-    var deliveryUnknown: Bool {
+    public var deliveryUnknown: Bool {
         !stoppedBeforeLaunch && pending > 0
     }
 
@@ -68,20 +92,20 @@ struct ExportJobRecord: Codable, Identifiable, Sendable {
 
 }
 
-actor ExportJobStore {
-    nonisolated let jobsRoot: URL
+public actor ExportJobStore {
+    public nonisolated let jobsRoot: URL
     nonisolated private let records: URL
 
-    init(root: URL) {
+    public init(root: URL) {
         jobsRoot = root.appending(path: "Jobs", directoryHint: .isDirectory)
         records = root.appending(path: "Records", directoryHint: .isDirectory)
     }
 
-    nonisolated func jobDirectory(_ id: UUID) -> URL {
+    public nonisolated func jobDirectory(_ id: UUID) -> URL {
         jobsRoot.appending(path: id.uuidString, directoryHint: .isDirectory)
     }
 
-    func register(
+    public func register(
         _ manifest: ExportJobManifest, exporterName: String, expectedStagingIdentity: String? = nil,
         preparedCopies: ExportPreparedCopiesOwnership? = nil, batchID: UUID? = nil, expectsShareURL: Bool? = nil
     ) throws -> ExportJobRecord {
@@ -105,25 +129,29 @@ actor ExportJobStore {
         }
     }
 
-    @concurrent nonisolated func recent() async throws -> [ExportJobRecord] {
-        try recordIndex(includingActionable: false) { $0 }
-    }
-
-    @concurrent nonisolated func jobsForLog() async throws -> [JobLogSnapshot.Job] {
-        try recordIndex(includingActionable: true) { $0.logJob }
-    }
-
-    private nonisolated func recordIndex<Entry>(
-        includingActionable: Bool, entryFor: (ExportJobRecord) -> Entry
-    ) throws -> [Entry] {
+    @concurrent public nonisolated func recent(includingActionable: Bool = false) async throws -> [ExportJobRecord] {
         let sorted = try recordIDsNewestFirst()
         let recentLimit = 20
         let candidates = includingActionable ? sorted[...] : sorted.prefix(recentLimit)
         return try candidates.enumerated().compactMap { index, id in
             try Task.checkCancellation()
             guard let record = try? load(id), index < recentLimit || record.needsLogAttention else { return nil }
-            return entryFor(record)
+            return record
         }
+    }
+
+    /// Reopen receipts left by the previous process without repeating a handoff,
+    /// inferring process exit, or releasing files still in another app's custody.
+    public func interrupted(before launch: Date) throws -> [ExportJobRecord] {
+        var inspected: [ExportJobRecord] = []
+        for id in try recordIDsNewestFirst() {
+            try Task.checkCancellation()
+            guard let saved = try? load(id), saved.createdAt < launch,
+                  !saved.runnerReturned, !saved.stoppedBeforeLaunch, saved.retry == nil else { continue }
+            let current = try reconcile(id)
+            if !current.runnerReturned && !current.stoppedBeforeLaunch { inspected.append(current) }
+        }
+        return inspected
     }
 
     private nonisolated func recordIDsNewestFirst() throws -> [UUID] {
@@ -142,9 +170,9 @@ actor ExportJobStore {
         }.map(\.0)
     }
 
-    func record(_ id: UUID) throws -> ExportJobRecord { try load(id) }
+    public func record(_ id: UUID) throws -> ExportJobRecord { try load(id) }
 
-    func reconcile(_ id: UUID, runnerReturned: Bool = false, runnerIssue: String? = nil) throws -> ExportJobRecord {
+    public func reconcile(_ id: UUID, runnerReturned: Bool = false, runnerIssue: String? = nil) throws -> ExportJobRecord {
         try withRecordsLock { lock in
             var record = try load(id)
             // The runner's return seals the record. Opening history never imports
@@ -186,7 +214,7 @@ actor ExportJobStore {
         }
     }
 
-    func finishBeforeLaunch(_ id: UUID, message: String, refused: Bool = false) throws -> ExportJobRecord {
+    public func finishBeforeLaunch(_ id: UUID, message: String, refused: Bool = false) throws -> ExportJobRecord {
         try withRecordsLock { lock in
             var record = try load(id)
             guard !record.runnerReturned, record.retry == nil else {
@@ -205,7 +233,7 @@ actor ExportJobStore {
     }
 
     @discardableResult
-    func requestStop(_ id: UUID, interruptingForQuit: Bool = false) throws -> ExportJobRecord {
+    public func requestStop(_ id: UUID, interruptingForQuit: Bool = false) throws -> ExportJobRecord {
         try withRecordsLock { lock in
             var record = try load(id)
             guard !record.stoppedBeforeLaunch else { return record }
@@ -251,7 +279,7 @@ actor ExportJobStore {
     }
 
     /// Reserve the one draft action before starting the external draft service.
-    func updateDraft(_ id: UUID, link: String, status: ExportDraftStatus) throws -> ExportJobRecord {
+    public func updateDraft(_ id: UUID, link: String, status: ExportDraftStatus) throws -> ExportJobRecord {
         try withRecordsLock { lock in
             var record = try load(id)
             guard record.finishedLink == link, record.draftStatus == (status == .requested ? nil : .requested) else {
@@ -377,4 +405,20 @@ actor ExportJobStore {
     }
 
     private static func posixError() -> POSIXError { POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+}
+
+public extension ExportJobRecord {
+    var finishedLinks: [String] {
+        guard hasConfirmedDelivery else { return [] }
+        return shareURLs ?? shareURL.map { [$0] } ?? []
+    }
+
+    var finishedLink: String? {
+        let links = finishedLinks
+        return links.count == 1 ? links[0] : nil
+    }
+
+    var deliveryFolder: String {
+        values?["folder"] ?? manifest.destination
+    }
 }

@@ -104,34 +104,71 @@ extension Workspace {
         try await operations.persist(plan)
         let copy: FileJob
         do {
-            copy = try await operations.runReportingProgress(jobID: id, stageBeforePublishing: true) { [weak self] result in
-                Task { @MainActor [weak self] in
-                    guard self?.dropJobStatus?.id == id else { return }
-                    self?.dropJobStatus?.progress = .init(completed: result.completedCount, total: result.totalCount)
-                }
-            }.job
+            copy = try await runPhotoTransfer(plan, operations: operations, statusID: id, history: history,
+                                              stageBeforePublishing: true)
             guard copy.isComplete else {
                 throw HandoffAdmissionError(reason: copy.items.first { $0.status == .failed }?.error ?? "The copy could not be verified.")
             }
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
-            if let saved = try? await operations.job(id: id), saved.items.contains(where: \.canUndoCopy) {
-                reviewUndoHistory.finish(history, with: .copies(id))
-            }
             throw HandoffAdmissionError(reason: "Originals stayed in place. Check the copies in \(folder.url.path). \(error.localizedDescription)")
         }
-        let receipt = try await operations.fileHistoryReceipt(for: copy, opening: opening)
-        let log = jobLog
-        do {
-            try await operations.trashVerifiedCopySources(copy) { member in
-                log.record(.init(jobID: id, workflow: .application, severity: .info, step: "Moved original to Trash",
-                                 message: member.source.path, affectedPath: member.trashLocation?.path ?? member.source.path))
-            }
-        } catch {
-            throw HandoffAdmissionError(reason: "Check the copies in \(folder.url.path) and the source folder. \(error.localizedDescription)")
-        }
-        updateMarksAfterRename(copy, tabs: tabs, selectionTab: nil, movedGroups: receipt.relocatedCaptureGroups)
-        reviewUndoHistory.finish(history, with: .files(ReviewFileHistory(receipt)))
+        try await finishPhotoMove(copy, operations: operations, history: history, statusID: id, opening: opening)
         recordJobLog(jobID: id, workflow: .application, step: "Move and Open",
                      message: "\(copy.completedCount) files moved and verified.", affectedPath: folder.url.path)
+    }
+
+    /// Drag, Duplicate and Move and Open share progress reporting and verified-only history.
+    func runPhotoTransfer(_ plan: FileJob, operations: FileOperations, statusID: UUID, history: ReviewHistoryAction,
+                          stageBeforePublishing: Bool = false) async throws -> FileJob {
+        do {
+            let copy = try await operations.runReportingProgress(jobID: plan.id, stageBeforePublishing: stageBeforePublishing) { [weak self] result in
+                Task { @MainActor [weak self] in
+                    guard self?.dropJobStatus?.id == statusID else { return }
+                    self?.dropJobStatus?.progress = .init(completed: result.completedCount, total: result.totalCount)
+                }
+            }.job
+            if !copy.isComplete { retainVerifiedCopies(copy, history: history) }
+            return copy
+        } catch {
+            if let saved = try? await operations.job(id: plan.id) { retainVerifiedCopies(saved, history: history) }
+            throw error
+        }
+    }
+
+    func retainVerifiedCopies(_ job: FileJob, history: ReviewHistoryAction) {
+        let reversible = job.items.filter(\.canUndoCopy)
+        guard !reversible.isEmpty else { return }
+        history.targets = Set(reversible.flatMap { item in
+            ([item.destination] + (item.trashLocation == nil ? [] : [item.source])).map { CopyDestinations.captureID(for: $0) }
+        })
+        if !job.isComplete || reversible.contains(where: { $0.trashLocation != nil }) { history.name = "Verified Changes" }
+        reviewUndoHistory.finish(history, with: .copies(job.id))
+    }
+
+    func finishPhotoMove(_ copy: FileJob, operations: FileOperations, history: ReviewHistoryAction,
+                         statusID: UUID, groups: Set<Int>? = nil, opening: Set<URL> = []) async throws {
+        do {
+            let receipt = try await operations.fileHistoryReceipt(for: copy, groups: groups, opening: opening)
+            let log = jobLog
+            try await operations.trashVerifiedCopySources(copy, groups: groups) { member in
+                log.record(.init(jobID: statusID, workflow: .application, severity: .info, step: "Verified move source retired",
+                                 message: member.source.path, affectedPath: member.trashLocation?.path ?? member.source.path))
+            }
+            // Replaying a replacement uses the locations journal, so preserve
+            // the changed local marks alongside the displaced file receipts.
+            let replacing = copy.items.contains(where: \.restoredByLocation)
+            let before = replacing ? history.targets.map { ($0, marksStore.entry(for: $0).localMark) } : []
+            updateMarksAfterRename(copy, tabs: tabs, selectionTab: nil, movedGroups: receipt.relocatedCaptureGroups)
+            for (id, old) in before {
+                let new = marksStore.entry(for: id).localMark
+                if old != new { history.locationMarks[id] = (old, new) }
+            }
+            reviewUndoHistory.finish(history, with: replacing ? .copies(copy.id) : .files(ReviewFileHistory(receipt)))
+        } catch {
+            if let saved = try? await operations.job(id: copy.id) { retainVerifiedCopies(saved, history: history) }
+            throw error
+        }
     }
 }

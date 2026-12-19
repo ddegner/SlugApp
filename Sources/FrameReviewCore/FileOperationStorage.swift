@@ -133,7 +133,7 @@ final class JobDirectory {
 
     deinit { _ = close(descriptor) }
 
-    func openSubfolderIfPresent(_ name: String) throws -> JobDirectory? {
+    func openSubfolderIfPresent(_ name: String, writable: Bool = true) throws -> JobDirectory? {
         try checkPathIdentity()
         let child = url.appendingPathComponent(name, isDirectory: true)
         let descriptor = openat(self.descriptor, name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
@@ -152,7 +152,7 @@ final class JobDirectory {
             _ = close(descriptor)
             throw error
         }
-        let folder = try JobDirectory(resolvedURL: actualChild, descriptor: descriptor, writable: true)
+        let folder = try JobDirectory(resolvedURL: actualChild, descriptor: descriptor, writable: writable)
         guard folder.device == device, let current = try state(name), FileIdentity(current) == folder.identity else {
             throw FileOperationError.changed(child)
         }
@@ -198,6 +198,20 @@ final class JobDirectory {
         return opened
     }
 
+    /// Cleanup can only unlink the single-link file we still hold open.
+    func removePrivateFile(_ url: URL, opened file: Int32) throws {
+        try checkPathIdentity()
+        let name = url.lastPathComponent
+        guard let current = try state(name) else { return }
+        var opened = stat()
+        guard fstat(file, &opened) == 0 else { throw ioError(url) }
+        guard current.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG),
+              current.st_dev == opened.st_dev, FileIdentity(current) == FileIdentity(opened),
+              current.st_nlink == 1, opened.st_nlink == 1 else { throw FileOperationError.changed(url) }
+        guard unlinkat(descriptor, name, 0) == 0 else { throw ioError(url) }
+        try sync()
+    }
+
     func removeEmptySubfolder(_ name: String, identity: FileIdentity) {
         // Cleanup stays relative to the pinned parent, even if a lookup by its old path would fail.
         guard let current = try? state(name), current.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR),
@@ -219,7 +233,7 @@ final class JobDirectory {
         return state
     }
 
-    func forEachLeaf(_ visit: (String) throws -> Void) throws {
+    func forEachLeaf(requiringValidNames: Bool = false, _ visit: (String) throws -> Void) throws {
         // Open an independent cursor without following a possibly changed path to this directory.
         let listing = openat(descriptor, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         guard listing >= 0 else { throw ioError(url) }
@@ -240,6 +254,7 @@ final class JobDirectory {
                 String(bytes: bytes.prefix(nameLength), encoding: .utf8)
             }
             if let leaf { try visit(leaf) }
+            else if requiringValidNames { throw FileOperationError.unavailable(url, "A filename could not be read.") }
         }
     }
 
@@ -581,16 +596,7 @@ final class CopyWriter {
 
     func removeUnpublishedStage() throws {
         guard ownsThisAttempt else { throw FileOperationError.changed(url) }
-        try folder.checkPathIdentity()
-        let name = url.lastPathComponent
-        guard let current = try folder.state(name) else { return }
-        var opened = stat()
-        guard fstat(descriptor, &opened) == 0 else { throw ioError(url) }
-        guard current.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG),
-              current.st_dev == opened.st_dev, FileIdentity(current) == FileIdentity(opened),
-              current.st_nlink == 1, opened.st_nlink == 1 else { throw FileOperationError.changed(url) }
-        guard unlinkat(folder.descriptor, name, 0) == 0 else { throw ioError(url) }
-        try folder.sync()
+        try folder.removePrivateFile(url, opened: descriptor)
     }
 
     func write(_ bytes: UnsafeRawBufferPointer) throws(FileOperationError) {

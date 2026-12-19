@@ -851,7 +851,7 @@ struct FolderSidebarView: View {
                           open: reconnect == nil ? open : nil, unavailable: unavailable || reconnect != nil)
         Divider()
         includeSubfolders(reference.url)
-        Button("Copy Full Folder Path", systemImage: "doc.on.doc") {
+        Button(ShortcutCommand.copyFolderPath.title, systemImage: "doc.on.doc") {
             ReviewPasteboard.copy(reference.path)
         }
     }

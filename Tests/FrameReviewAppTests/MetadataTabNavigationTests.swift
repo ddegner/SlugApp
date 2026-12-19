@@ -7,6 +7,32 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct MetadataTabNavigationTests {
+    @Test func optionTabUsesNativeControlsWithoutChangingTheEditingRoute() throws {
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 260, height: 90),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let field = NSTextField(string: "Caption")
+        let setup = NSButton(checkboxWithTitle: "Apply", target: nil, action: nil)
+        window.contentView?.addSubview(field)
+        window.contentView?.addSubview(setup)
+        field.nextKeyView = setup
+        setup.nextKeyView = field
+        window.makeFirstResponder(field)
+        var editingSteps = 0
+        let optionTab = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .option, timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, characters: "\t",
+            charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48
+        ))
+        #expect(ReviewFocusCoordinator.routeTab(optionTab, in: window) { _ in editingSteps += 1; return true })
+        #expect(editingSteps == 0)
+        let tab = try tabEvent(in: window, backwards: false)
+        #expect(ReviewFocusCoordinator.routeTab(tab, in: window) { _ in editingSteps += 1; return true })
+        #expect(editingSteps == 1)
+        #expect(field.stringValue == "Caption")
+    }
+
     @Test func templateSidebarUsesTheReviewWindowsOwnTabRoute() async throws {
         _ = NSApplication.shared
         let workspace = testWorkspace()

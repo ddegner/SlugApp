@@ -69,9 +69,7 @@ final class ReviewFocusCoordinator {
             return .metadata(field.key)
         }
         if owns(photoNavigation?.control, responder: responder) { return navigationTarget }
-        var view: NSView? = (responder as? NSTextView).flatMap {
-            $0.isFieldEditor ? $0.delegate as? NSView : nil
-        } ?? responder
+        var view: NSView? = Self.owner(of: responder)
         while let current = view {
             if current is NSOutlineView { return .folders }
             if current is GridSurface { return .grid }
@@ -84,12 +82,30 @@ final class ReviewFocusCoordinator {
         return target
     }
 
+    private static func owner(of responder: NSView) -> NSView {
+        guard let editor = responder as? NSTextView, editor.isFieldEditor else { return responder }
+        return editor.delegate as? NSView ?? responder
+    }
+
     func handleTab(_ event: NSEvent, in window: NSWindow, template: IngestTabNavigation? = nil) -> Bool {
-        let modifiers = event.modifierFlags.intersection([.shift, .command, .control, .option])
-        guard event.keyCode == 48, modifiers.isEmpty || modifiers == .shift,
+        Self.routeTab(event, in: window) { backwards in
+            advanceField(backwards: backwards, in: window, template: template)
+        }
+    }
+
+    /// Ordinary Tab keeps the short editing route. Option-Tab traverses the
+    /// native controls, including checkboxes, disclosure buttons and menus.
+    static func routeTab(_ event: NSEvent, in window: NSWindow, advance: (Bool) -> Bool) -> Bool {
+        guard event.keyCode == 48, event.modifierFlags.isDisjoint(with: [.command, .control]),
               (event.window ?? window) === window, window.attachedSheet == nil, NSApp.modalWindow == nil,
               (window.firstResponder as? NSTextView)?.hasMarkedText() != true else { return false }
-        return advanceField(backwards: modifiers == .shift, in: window, template: template)
+        let backwards = event.modifierFlags.contains(.shift)
+        guard event.modifierFlags.contains(.option) else { return advance(backwards) }
+        guard let responder = window.firstResponder as? NSView else { return false }
+        let control = owner(of: responder)
+        if backwards { window.selectKeyView(preceding: control) }
+        else { window.selectKeyView(following: control) }
+        return true
     }
 
     func advanceField(backwards: Bool, in window: NSWindow, template: IngestTabNavigation? = nil) -> Bool {

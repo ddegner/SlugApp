@@ -1126,6 +1126,15 @@ private struct PreviewPane: View {
                         isInteracting = !settled
                     }
                 )
+                if let viewerHelp, display != nil {
+                    Text(viewerHelp)
+                        .font(.caption).lineLimit(2)
+                        .foregroundStyle(.white).padding(.horizontal, 9).padding(.vertical, 5)
+                        .background(.black.opacity(0.72), in: Capsule())
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                        .padding(12).allowsHitTesting(false)
+                        .accessibilityIdentifier("Preview Quality")
+                }
                 if display == nil {
                     if request == nil, let navigation, navigation.mode != .survey, navigation.tab.visible.isEmpty {
                         ReviewEmptyState(workspace: workspace, tab: navigation.tab, window: .preview)

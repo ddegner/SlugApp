@@ -88,6 +88,7 @@ extension Workspace {
             catalogDelivery.request = request
             return
         }
+        notice = nil
         let task: Task<Void, Never>?
         if let existing = step.existing {
             task = addToCaptureOneCatalog(request, catalog: existing)

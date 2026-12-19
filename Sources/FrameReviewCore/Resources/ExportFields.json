@@ -1,0 +1,30 @@
+{
+  "context": [
+    "presetName",
+    "folder",
+    "parentfolder",
+    "folderPath",
+    "client",
+    "slug",
+    "templateName"
+  ],
+  "photo": [
+    "original",
+    "originalPaths",
+    "capturedate",
+    "jobid",
+    "city",
+    "state",
+    "country",
+    "event",
+    "creator",
+    "caption",
+    "headline",
+    "keywords",
+    "credit",
+    "copyright",
+    "rating",
+    "label",
+    "gps"
+  ]
+}

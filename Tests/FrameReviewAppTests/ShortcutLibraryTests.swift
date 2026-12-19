@@ -11,6 +11,8 @@ struct ShortcutLibraryTests {
         try withLibrary { library, _ in
             let preset = try library.importPreset(Data(contentsOf: url))
             let standard = ShortcutPreset.builtIns[0].bindings
+            #expect(preset.bindings[.duplicateFolder] == nil)
+            #expect(preset.bindings[.jumpToNewest] == nil)
             for command in ExportDestinationSlot.allCases.map(\.command) + [.copyPhotos] {
                 #expect(preset.bindings[command] == standard[command])
             }
@@ -622,6 +624,11 @@ struct ShortcutLibraryTests {
 
             var incomplete = document
             incomplete["commands"] = records.filter { $0["command"] as? String != "showShortcutHelp" }
+            #expect(throws: ShortcutLibraryError.incompleteSet) {
+                try library.importPreset(JSONSerialization.data(withJSONObject: incomplete))
+            }
+
+            incomplete["commands"] = records.filter { $0["command"] as? String != "jumpToNewest" }
             #expect(throws: ShortcutLibraryError.incompleteSet) {
                 try library.importPreset(JSONSerialization.data(withJSONObject: incomplete))
             }

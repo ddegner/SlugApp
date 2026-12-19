@@ -109,20 +109,24 @@ extension Workspace {
                     recordJobLog(jobID: request.id, workflow: .application, step: "Moved to Trash",
                                  message: receipt.original.path, affectedPath: receipt.trash?.path)
                 }
-                if !result.receipts.isEmpty { reviewUndoHistory.finish(history, with: .locations(result.receipts)) }
                 // The worker trashes files in capture order and stops at the first failure.
                 var remaining = result.movedFileCount
-                var removedMark = false
                 for capture in request.captures {
                     guard remaining > 0 else { break }
                     let moved = min(remaining, capture.files.count)
                     remaining -= moved
                     if !capture.files.dropFirst(moved).contains(where: { $0.kind.isImage }) {
-                        if marksStore.removeLocalMark(for: capture.id) != nil { removedMark = true }
+                        if let mark = marksStore.removeLocalMark(for: capture.id) {
+                            history.locationMarks[capture.id] = (mark, nil)
+                        }
                         marksStore.removePortableTag(for: capture.id)
                     }
                 }
-                if removedMark { saveTagChanges() }
+                if !history.locationMarks.isEmpty { saveTagChanges() }
+                if !result.receipts.isEmpty {
+                    if result.failure != nil { history.name = "Verified Changes" }
+                    reviewUndoHistory.finish(history, with: .locations(result.receipts))
+                }
                 if let failure = result.failure {
                     throw HandoffAdmissionError(reason: "Moved \(result.movedFileCount) of \(request.fileCount) files to the Trash. \(failure)")
                 }
@@ -131,7 +135,7 @@ extension Workspace {
                                             : "\(request.captures.count) photos moved to Trash.",
                                          titleOverride: "Moved to Trash"))
             } catch {
-                showJobOutcome(JobStatus(id: request.id, workflow: .application, phase: .failed, destination: path,
+                showJobOutcome(JobStatus(id: request.id, workflow: .application, phase: Task.isCancelled ? .stopped : .failed, destination: path,
                                          message: error.localizedDescription, titleOverride: "Couldn’t Move Photos to Trash"))
             }
             for openTab in tabs where openTab === tab || request.captures.contains(where: { openTab.byID[$0.id] != nil }) {

@@ -1,13 +1,6 @@
 import AppKit
 import FrameReviewCore
 
-private struct ReviewUndoView {
-    let tabID: UUID?
-    let window: ReviewWindow?
-    let focus: String?
-    let navigation: UInt64?
-}
-
 struct MetadataEditorIdentity: Equatable {
     let window: ReviewWindow
     let captureID: String
@@ -67,6 +60,9 @@ extension Workspace {
     func reviewHistoryBlocksWrites(to id: String) -> Bool {
         guard let action = reviewUndoHistory.replaying, action.settled else { return false }
         if action.targets.contains(id) { return true }
+        if case .folderLocations(let changes) = action.effect {
+            return changes.contains { PhotoLibrary.captureID(id, isWithin: $0.original) }
+        }
         guard case .folders(let changes) = action.effect else { return false }
         return changes.contains {
             PhotoLibrary.captureID(id, isWithin: $0.original) || PhotoLibrary.captureID(id, isWithin: $0.moved)
@@ -171,8 +167,6 @@ extension Workspace {
             reviewHistoryStatusID = postReviewStatus("Wait for Move to Trash to finish.")
             return
         }
-        let view = ReviewUndoView(tabID: activeID, window: keyReviewWindow, focus: activeTab?.focus,
-                                  navigation: activeTab?.navigationGeneration)
         let generation = reviewUndoHistory.generation
         reviewUndoHistory.replaying = action
         reviewUndoTask = Task { [weak self] in
@@ -202,8 +196,7 @@ extension Workspace {
                 startMetadataJobProgress(job)
                 recordJobLog(jobID: job, workflow: .application, step: direction.name, message: action.name)
                 try await applyReviewHistory(effect, action: action, direction: direction, jobID: job)
-                let reveal = await historyRevealTarget(effect, action: action, direction: direction, view: view)
-                refreshReviewHistoryViews(action.targets, revealing: reveal)
+                refreshReviewHistoryViews(action.targets)
                 // A verified workspace replay replaces the baseline that the draft redo expected.
                 invalidateNativeMetadataRedo(for: action.targets)
                 reviewUndoHistory.complete(action, direction: direction, started: generation)
@@ -215,10 +208,12 @@ extension Workspace {
                 reviewUndoHistory.discardFailedReplay(action)
                 invalidateNativeMetadataRedo(for: action.targets)
                 reviewStatusMessage.dismiss(reviewHistoryStatusID)
-                let message = "Couldn’t \(direction.rawValue) \(action.name). \(error.localizedDescription)"
-                showJobOutcome(JobStatus(id: job, workflow: .application, phase: .failed,
-                                         message: message, titleOverride: "\(direction.name) Failed"),
-                               context: .init(action: direction.name), logStep: "\(direction.name) failed")
+                let stopped = error is CancellationError
+                let message = stopped ? "Stopped \(direction.rawValue) of \(action.name). Check verified changes in Log."
+                    : "Couldn’t \(direction.rawValue) \(action.name). \(error.localizedDescription)"
+                showJobOutcome(JobStatus(id: job, workflow: .application, phase: stopped ? .stopped : .failed,
+                                         message: message, titleOverride: direction.name),
+                               context: .init(action: direction.name), logStep: stopped ? "Stopped" : "\(direction.name) failed")
                 if case .metadata = effect { try? await reloadHistoryMetadata(action.targets) }
                 refreshReviewHistoryViews(action.targets)
                 await jobLog.flush()
@@ -243,6 +238,11 @@ extension Workspace {
         switch effect {
         case .files, .locations, .copies:
             return canAcceptFolderTransfer && transferCommitTask == nil ? nil : "Wait for the current file operation to finish."
+        case .folderLocations(let receipts):
+            guard canAcceptFolderTransfer && transferCommitTask == nil else {
+                return "Wait for the current file operation to finish."
+            }
+            return folderMutationBlock(for: receipts.filter { $0.trash == nil }.map(\.original))
         case .folders(let changes):
             guard canAcceptFolderTransfer && transferCommitTask == nil else {
                 return "Wait for the current file operation to finish."
@@ -277,14 +277,35 @@ extension Workspace {
             if case .copies(let id) = effect { locations = try await operations.copyLocations(for: id) }
             else if case .locations(let current) = effect { locations = current }
             else { throw FileOperationError.invalidRecipe }
+            var marks: [String: LocalMark?] = [:]
+            for (id, change) in action.locationMarks {
+                let expected = direction == .undo ? change.after : change.before
+                guard marksStore.entry(for: id).localMark == expected else { throw XMPStoreError.conflict }
+                marks.updateValue(direction == .undo ? change.before : change.after, forKey: id)
+            }
             let log = jobLog
             let result = try await operations.reverseLocations(locations) { receipt in
                 log.record(.init(jobID: jobID, workflow: .application, step: direction.name,
                                  message: receipt.original.path, affectedPath: (receipt.trash ?? receipt.original).path))
             }
             action.effect = .locations(result)
+            if !marks.isEmpty { try await saveReversedMarks(marks, jobID: jobID) }
         case .files(let change):
             try await replayHistoryFiles(change, direction: direction, jobID: jobID)
+        case .folderLocations(let receipts):
+            guard let operations else { throw FileOperationError.invalidRecipe }
+            reviewFileReplayID = jobID
+            defer { reviewFileReplayID = nil }
+            let log = jobLog
+            let reversed = try await operations.reverseFolderLocations(receipts) { receipt in
+                log.record(.init(jobID: jobID, workflow: .application, step: direction.name,
+                                 message: receipt.original.path, affectedPath: (receipt.trash ?? receipt.original).path))
+            }
+            action.effect = .folderLocations(reversed)
+            for folder in reversed {
+                if folder.trash != nil { forgetTrashedFolder(folder.original) }
+                refreshFoldersContaining(folder.original)
+            }
         case .folders(let changes):
             try await replayHistoryFolders(changes, direction: direction, jobID: jobID)
         }
@@ -389,41 +410,11 @@ extension Workspace {
         }
     }
 
-    private func historyRevealTarget(_ effect: ReviewHistoryEffect, action: ReviewHistoryAction,
-                                     direction: ReviewHistoryDirection, view: ReviewUndoView) async -> String? {
-        guard let tab = activeTab, view.tabID == tab.id, view.window == keyReviewWindow else { return nil }
-        if case .files(let change) = effect {
-            let members = change.receipt.members
-            guard let member = members.first(where: { $0.original.kind.isImage }),
-                  members.allSatisfy({ $0.group == member.group }) else { return nil }
-            let photo = direction == .undo ? member.original : member.moved
-            let folder = photo.url.deletingLastPathComponent()
-            let id = PhotoLibrary.captureID(for: photo.url, caseSensitive: PhotoLibrary.caseSensitiveNames(at: folder))
-            let remappedFocus = tab.focus == id && view.focus.map(action.targets.contains) == true
-            guard view.navigation == tab.navigationGeneration || remappedFocus,
-                  Self.includesDirectory(folder.pathComponents, under: tab.resolvedFolderPath,
-                                         includingSubfolders: tab.includesSubfolders) else { return nil }
-            let navigation = tab.navigationGeneration
-            await tab.scanTask?.value
-            guard activeTab === tab, view.window == keyReviewWindow, tab.navigationGeneration == navigation else { return nil }
-            return id
-        }
-        return view.navigation == tab.navigationGeneration && action.targets.count == 1 ? action.targets.first : nil
-    }
-
-    private func refreshReviewHistoryViews(_ targets: Set<String>, revealing reveal: String? = nil) {
+    private func refreshReviewHistoryViews(_ targets: Set<String>) {
+        // Selection and scroll position belong to the current review, not the history action.
         for tab in tabs where targets.contains(where: { tab.byID[$0] != nil }) {
             tab.updateVisible(marks: marksStore.displaySnapshot, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs)
             if tab.sort == .custom { synchronizeCustomSort(in: tab, forceRefresh: true) }
-            if tab === activeTab, let id = reveal, tab.position[id] != nil {
-                if tab.marksSelection(in: tab.mode) {
-                    tab.focus = id
-                    tab.selection = [id]
-                } else {
-                    tab.focusKeepingMultipleSelection(on: id)
-                }
-                if keyReviewWindow == .contactSheet { tab.contactSheetReveal = ContactSheetRevealRequest(captureID: id) }
-            }
         }
         loadFocusedMetadata()
     }
@@ -437,7 +428,7 @@ extension Workspace {
 
     private func replayHistoryLabels(_ labels: [ReviewLocalLabelChange], direction: ReviewHistoryDirection,
                                      jobID: UUID) async throws {
-        var updates: [String: LocalMark] = [:]
+        var updates: [String: LocalMark?] = [:]
         for item in labels {
             var mark = marksStore.entry(for: item.id).localMark ?? LocalMark()
             mark.label = direction == .undo ? item.before : item.after
@@ -446,7 +437,7 @@ extension Workspace {
         try await saveReversedMarks(updates, jobID: jobID)
     }
 
-    private func saveReversedMarks(_ updates: [String: LocalMark], jobID: UUID) async throws {
+    private func saveReversedMarks(_ updates: [String: LocalMark?], jobID: UUID) async throws {
         do {
             try await saveHistoryMarks(updates)
         } catch {

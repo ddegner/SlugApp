@@ -79,6 +79,16 @@ extension CommandSearch {
         case .includeSubfolders:
             return entry(.browsing, "folder.badge.plus", "include nested folders",
                          aliases: [Alias("Ingest", "Show Photos in Subfolders", "Recursive", "Nested Folders")])
+        case .jumpToNewest: return entry(.browsing, "arrow.down.to.line", "latest arrival", "jump to latest photo", "new photos")
+        case .openFolderInFinder: return entry(.browsing, "folder", "reveal current folder", "show current folder in finder")
+        case .folderInfo: return entry(.browsing, "info.circle", "get info", "folder information")
+        case .copyFolderPath: return entry(.browsing, "doc.on.doc", "copy path", "copy folder path", "copy pathname")
+        case .duplicateFolder: return entry(.organizing, "plus.square.on.square", "duplicate current folder")
+        case .renameFolder: return entry(.organizing, "pencil", "rename current folder")
+        case .trashFolder: return entry(.organizing, "trash", "trash folder", "trash current folder")
+        case .reviewSettings: return entry(.browsing, "gearshape", "review preferences")
+        case .metadataSettings: return entry(.captioning, "tag", "metadata preferences", "save modes")
+        case .locationSettings: return entry(.browsing, "map", "location settings", "location data preferences")
         case .favoriteFolder: return entry(.organizing, "star", "bookmark folder", "favorite folder")
         case .folderBack: return entry(.browsing, "chevron.left", "go back")
         case .folderForward: return entry(.browsing, "chevron.right", "go forward")

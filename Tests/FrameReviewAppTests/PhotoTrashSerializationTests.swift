@@ -172,6 +172,30 @@ struct PhotoTrashSerializationTests {
         #expect(workspace.canMovePhotosToTrash([survivor], in: tab))
     }
 
+    @Test func undoAndRedoTrashRestoreOnlyTheLocalMarksThatMoved() async throws {
+        let fixture = try TrashFixture(names: ["Marked.JPG", "Other.JPG"])
+        defer { fixture.remove() }
+        let (workspace, tab) = await fixture.open()
+        let marked = try #require(tab.captures.first { $0.filename == "Marked.JPG" })
+        let other = try #require(tab.captures.first { $0.filename == "Other.JPG" })
+        let mark = LocalMark(picked: true, label: .green)
+        workspace.marksStore.setLocalMark(mark, for: marked.id)
+        workspace.requestPhotoTrash([marked], in: tab, window: .contactSheet)
+        workspace.confirmPhotoTrash(try #require(workspace.photoTrashRequest))
+        await workspace.dropTransferTask?.value
+        await tab.scanTask?.value
+        #expect(workspace.marksStore.entry(for: marked.id).localMark == nil)
+        workspace.marksStore.setLocalMark(LocalMark(label: .blue), for: other.id)
+        for direction in [ReviewHistoryDirection.undo, .redo, .undo] {
+            workspace.runReviewHistory(direction)
+            await workspace.reviewUndoTask?.value
+            await tab.scanTask?.value
+            #expect(FileManager.default.fileExists(atPath: marked.primary.url.path) == (direction == .undo))
+            #expect(workspace.marksStore.entry(for: marked.id).localMark == (direction == .undo ? mark : nil))
+            #expect(workspace.marksStore.entry(for: other.id).localMark?.label == .blue)
+        }
+    }
+
     @Test func replacementAtTrashedPathStartsUntagged() async throws {
         let fixture = try TrashFixture(names: ["DSC0001.JPG"])
         defer { fixture.remove() }

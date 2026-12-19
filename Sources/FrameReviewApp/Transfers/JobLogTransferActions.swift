@@ -12,9 +12,9 @@ extension FileJob {
     }
 
     var resultCounts: String? {
-        let completed = completedCount
-        let failed = failedCount
-        return "\(completed) verified, \(failed) failed, \(items.count - completed - failed) unfinished."
+        let counts = Dictionary(grouping: items, by: \.outcome).mapValues(\.count)
+        return "\(counts[.verified, default: 0]) verified, \(counts[.failed, default: 0]) failed, "
+            + "\(counts[.uncertain, default: 0]) uncertain, \(counts[.unattempted, default: 0]) unattempted."
     }
 
     func canReconnectTransferFolder(_ folder: URL) -> Bool {

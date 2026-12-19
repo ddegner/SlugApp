@@ -1,48 +1,70 @@
 import Foundation
-import FrameReviewCore
 
-struct PendingMetadataEmbedding: Codable, Sendable {
-    struct EditorialDraft: Codable, Sendable {
-        let source: PhotoFile
-        let writtenValue: XMPMetadata
+public struct PendingMetadataEmbedding: Codable, Sendable {
+    public struct EditorialDraft: Codable, Sendable {
+        public let source: PhotoFile
+        public let writtenValue: XMPMetadata
+
+        public init(source: PhotoFile, writtenValue: XMPMetadata) {
+            self.source = source
+            self.writtenValue = writtenValue
+        }
     }
 
-    let id: UUID
-    let folder: URL
-    let captureID: String
-    var previousSidecarVersion: XMPVersion?
-    var expectedImages: [PhotoFile]
-    var remaining: [CaptureMetadataProjection]
-    var uncertain: Set<URL> = []
-    var supersededReceipts: Set<UUID>?
-    var imageOnly: Bool?
-    var intendedImageVersions: [URL: XMPVersion]?
-    var editorialDraft: EditorialDraft?
-    var lastFailure: String?
+    public let id: UUID
+    public let folder: URL
+    public let captureID: String
+    public var previousSidecarVersion: XMPVersion?
+    public var expectedImages: [PhotoFile]
+    public var remaining: [CaptureMetadataProjection]
+    public var uncertain: Set<URL> = []
+    public var supersededReceipts: Set<UUID>?
+    public var imageOnly: Bool?
+    public var intendedImageVersions: [URL: XMPVersion]?
+    public var editorialDraft: EditorialDraft?
+    public var lastFailure: String?
 
-    var receiptIDs: Set<UUID> { (supersededReceipts ?? []).union([id]) }
+    public init(id: UUID, folder: URL, captureID: String, previousSidecarVersion: XMPVersion? = nil,
+                expectedImages: [PhotoFile], remaining: [CaptureMetadataProjection], uncertain: Set<URL> = [],
+                supersededReceipts: Set<UUID>? = nil, imageOnly: Bool? = nil, intendedImageVersions: [URL: XMPVersion]? = nil,
+                editorialDraft: EditorialDraft? = nil, lastFailure: String? = nil) {
+        self.id = id
+        self.folder = folder
+        self.captureID = captureID
+        self.previousSidecarVersion = previousSidecarVersion
+        self.expectedImages = expectedImages
+        self.remaining = remaining
+        self.uncertain = uncertain
+        self.supersededReceipts = supersededReceipts
+        self.imageOnly = imageOnly
+        self.intendedImageVersions = intendedImageVersions
+        self.editorialDraft = editorialDraft
+        self.lastFailure = lastFailure
+    }
+
+    public var receiptIDs: Set<UUID> { (supersededReceipts ?? []).union([id]) }
 }
 
-actor MetadataEmbeddingJournal {
-    struct Inspection: Sendable {
-        struct Problem: Sendable {
-            let file: URL
-            let message: String
+public actor MetadataEmbeddingJournal {
+    public struct Inspection: Sendable {
+        public struct Problem: Sendable {
+            public let file: URL
+            public let message: String
         }
 
-        let records: [PendingMetadataEmbedding]
-        let problems: [Problem]
+        public let records: [PendingMetadataEmbedding]
+        public let problems: [Problem]
     }
 
     private let folder: URL
 
-    init(folder: URL) { self.folder = folder }
+    public init(folder: URL) { self.folder = folder }
 
-    func records(in directory: URL) throws -> [PendingMetadataEmbedding] {
+    public func records(in directory: URL) throws -> [PendingMetadataEmbedding] {
         try inspect(in: directory).records
     }
 
-    func record(_ id: UUID, in directory: URL) throws -> PendingMetadataEmbedding? {
+    public func record(_ id: UUID, in directory: URL) throws -> PendingMetadataEmbedding? {
         guard let value = try read(path(for: id)) else { return nil }
         guard value.id == id, value.folder.standardizedFileURL.path == directory.standardizedFileURL.path else {
             throw CocoaError(.fileReadCorruptFile)
@@ -50,7 +72,7 @@ actor MetadataEmbeddingJournal {
         return value
     }
 
-    func inspect(in directory: URL) throws -> Inspection {
+    public func inspect(in directory: URL) throws -> Inspection {
         let manager = FileManager.default
         let files: [URL]
         do {
@@ -77,15 +99,15 @@ actor MetadataEmbeddingJournal {
 
     // Serialize recovery edits with inspection. A cancellation after publication must
     // still checkpoint the result before the writer releases the capture.
-    func checkpoint(_ record: PendingMetadataEmbedding) throws { try save(record) }
+    public func checkpoint(_ record: PendingMetadataEmbedding) throws { try save(record) }
 
-    func retire(_ ids: Set<UUID>) throws {
+    public func retire(_ ids: Set<UUID>) throws {
         for id in ids { try discard(id) }
     }
 
     /// A verified manual embed can cover several independent sidecar edits. Keep
     /// image-only receipts and any other projections until they have their own proof.
-    func retireVerifiedProjections(
+    public func retireVerifiedProjections(
         for capture: PhotoCapture, from original: PhotoFile, to updated: PhotoFile,
         in folder: URL, at version: XMPVersion, requiresReceipt: Bool
     ) throws -> (canResolve: Bool, retired: [UUID]) {
@@ -113,7 +135,7 @@ actor MetadataEmbeddingJournal {
     }
 
     /// The sidecar and image writers call this synchronously before exchanging files.
-    nonisolated func save(_ record: PendingMetadataEmbedding) throws {
+    public nonisolated func save(_ record: PendingMetadataEmbedding) throws {
         let path = path(for: record.id)
         if record.remaining.isEmpty {
             try discard(record.id)

@@ -131,6 +131,11 @@ extension Workspace {
             // value still comes from the ordered read inside the registered edit.
             let visible = value ?? .tag(targets.contains { !marksStore.entry(for: $0.id).displayedTag })
             for id in edit.ids { marksStore.showQueuedMark(visible, on: marksStore.entry(for: id)) }
+            if group == nil, targets.count == 1, activeTab === tab, tab.focus == targets[0].id,
+               mode == .preview || mode == .compare, visible.tag != nil || visible.rating != nil {
+                updateAfterMark(in: tab, refresh: false, advance: .focusedFrame, surfaceMode: mode,
+                                willHide: visible.hidesFrame(in: tab))
+            }
         }
         return metadataSaves.enqueue(edit) {
             var affected = targets[0]
@@ -326,6 +331,8 @@ extension Workspace {
                     draftStore.session(for: id).revision = MetadataDraftRevision(verified: version)
                     marksStore.removeError(for: id)
                 }
+                // A malformed sidecar blocks edits. Keep the last known marks until it can be read again.
+                guard writeProblem == nil else { return }
                 let rating = values.rating ?? 0
                 let previousRating = marksStore.entry(for: id).rating
                 if marksStore.entry(for: id).rating != rating { marksStore.setRating(rating, for: id) }
@@ -1037,11 +1044,7 @@ extension Workspace {
         let mode = surfaceMode ?? (tab.mode == .survey ? activeReviewMode : tab.mode)
         let selection = tab.markingTargets(in: mode)
         guard !selection.isEmpty, expected == nil || expected == selection else { return nil }
-        let hidesPhoto = switch value {
-        case .rating(let rating): !tab.includesRating(rating)
-        case .label(let label): !tab.includesColor(label == .none ? "" : label.title, local: .none, isKnown: true)
-        case .tag(let tagged): tab.scope.filtersByTag && tagged != (tab.scope == .picks)
-        }
+        let hidesPhoto = value.hidesFrame(in: tab)
         // A single Preview mark can filter one member out of a batch being edited.
         if hidesPhoto, deferSelectionMetadataDeparture(in: tab.id, when: selection.contains {
             tab.position[$0.id] != nil && tab.selection.contains($0.id)
@@ -1138,20 +1141,20 @@ extension Workspace {
                                                           captures: [capture], lease: tab.lease))
         }
         let mode = surfaceMode ?? tab.mode
-        let isSelection = if case .selection = owner { true } else { false }
-        let ratingPending = pending?.requestedRating != nil
-        let advanceImmediately = mode == .preview && value.rating != nil && !isSelection && !ratingPending
-            && policy.writesSidecar && preferences.autoAdvance && activeTab === tab && tab.focus == id
-            && !tab.hasRatingFilter && tab.sort != .rating
-        let request = ReviewMarkRequest(value: value, surfaceMode: mode, policy: policy,
-                                        readOrder: order, isSelection: isSelection,
-                                        presentedRating: advanceImmediately || ratingPending, history: owner)
+        let request = ReviewMarkRequest(value: value, surfaceMode: mode, policy: policy, readOrder: order, history: owner)
+        // Only a direct command may navigate. Queued work already did so at registration.
+        func presentRating() {
+            guard let rating = value.rating, acceptedOwner == nil, activeTab === tab, tab.focus == id else { return }
+            marksStore.setRating(rating, for: id)
+            updateAfterMark(in: tab, refresh: tab.hasRatingFilter || tab.sort == .rating,
+                            advance: .focusedFrame, surfaceMode: mode)
+        }
         let entry = marksStore.entry(for: id)
         if let tag = value.tag { marksStore.setPendingTag(tag, for: id) }
         if let pending {
             pending.queued.append(request)
             marksStore.showQueuedMark(value, on: entry)
-            if advanceImmediately { showOptimisticRating(request, for: id, in: tab) }
+            presentRating()
             return metadataSaves.writes[id]
         }
         let originalRating = entry.rating
@@ -1165,7 +1168,7 @@ extension Workspace {
         let known = draft?.source == capture.primary ? draft?.snapshot : nil
         let lease = tab.lease
         let action = owner.action
-        if advanceImmediately { showOptimisticRating(request, for: id, in: tab) }
+        presentRating()
         let write = Task {
             await saveRequestedMarks(for: capture, in: tab, lease: lease, known: known,
                                      originalRating: originalRating, history: action)
@@ -1175,16 +1178,6 @@ extension Workspace {
         }
         metadataSaves.writes[id] = write
         return write
-    }
-
-    private func showOptimisticRating(_ request: ReviewMarkRequest, for id: String, in tab: ReviewTab) {
-        guard request.value.rating != nil else { return }
-        // Navigation follows the latest visible choice. The writer still publishes every request.
-        let visible = metadataSaves.pendingMarks[id]?.queued.last { $0.value.rating != nil } ?? request
-        marksStore.setRating(visible.value.rating, for: id)
-        updateAfterMark(in: tab, refresh: tab.hasRatingFilter || tab.sort == .rating,
-                        advance: visible.isSelection || activeTab !== tab || tab.focus != id ? nil : .focusedFrame,
-                        surfaceMode: visible.surfaceMode)
     }
 
     private func saveRequestedMarks(
@@ -1224,9 +1217,6 @@ extension Workspace {
                     updateAfterMark(in: tab, refresh: true, advance: nil)
                 }
             }
-        }
-        if let request = metadataSaves.pendingMarks[id]?.current, !request.presentedRating, tab.focus == id {
-            showOptimisticRating(request, for: id, in: tab)
         }
         do {
             var previous: XMPSnapshot
@@ -1313,7 +1303,6 @@ extension Workspace {
                 if case .individual(let queued) = next.history {
                     prepareMetadataReviewAction(queued, captures: [capture])
                 }
-                if !next.presentedRating, tab.focus == id { showOptimisticRating(next, for: id, in: tab) }
             }
         } catch {
             showVerifiedMarks()

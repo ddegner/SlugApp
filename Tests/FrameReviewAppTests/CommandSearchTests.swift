@@ -19,6 +19,10 @@ struct CommandSearchTests {
         ("show my picks", .showTagged), ("show keepers", .showTagged),
         ("compare picks", .survey), ("compare keepers", .survey), ("compare tagged", .survey),
         ("compare two photos", .compareHorizontally), ("sync pan", .linkZoom),
+        ("duplicate folder", .duplicateFolder), ("trash folder", .trashFolder), ("rename folder", .renameFolder),
+        ("get info", .folderInfo), ("copy path", .copyFolderPath), ("reveal current folder", .openFolderInFinder),
+        ("newest photo", .jumpToNewest), ("metadata settings", .metadataSettings),
+        ("review settings", .reviewSettings), ("location data settings", .locationSettings),
         ("rate five", .rate5), ("show five stars", .filterRating5), ("sort by stars", .sortRating),
         ("find 5 stars", .filterRating5), ("clear stars", .rate0), ("show unrated", .filterUnrated),
         ("set red", .colorRed), ("show red", .filterRed), ("sort by color", .sortColor),
@@ -50,6 +54,57 @@ struct CommandSearchTests {
         #expect(!search("select all").contains { $0.command == .deselectPhotos })
     }
 
+    @Test @MainActor func savedChoicesUseTheMenuTargetsAndRejectAChangedPreset() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let workspace = testWorkspace(supportDirectory: root.appending(path: ".support"))
+        let tab = ReviewTab(lease: FolderLease(root))
+        workspace.folderTabs.append(tab)
+        workspace.folderTabs.activate(tab.id)
+        tab.isLoading = false
+        let sorts = workspace.saved.reviewSortPresets
+        let matches = CommandSearch.savedChoices(for: "sort by lens", sorts: sorts, recents: [])
+        let match = try #require(matches.first)
+        #expect(matches.count == 1)
+        #expect(match.title == "Sort by Lens")
+        #expect(!match.showsShortcut)
+        workspace.paletteAction(match, surfaceMode: .grid).perform()
+        #expect(tab.sort == .custom && tab.customSortSlot == sorts.first { $0.name == "Lens" }?.slot)
+        var replacement = sorts
+        let index = try #require(sorts.firstIndex { $0.name == "Lens" })
+        replacement[index].name = "Other"
+        try workspace.saveCustomSorts(replacement)
+        #expect(!workspace.paletteAction(match, surfaceMode: .grid).isEnabled)
+        let references = ["/One/Card", "/Two/Card"].map { FolderReference(path: $0, bookmark: nil) }
+        let recent = CommandSearch.savedChoices(for: "open recent", sorts: [], recents: references)
+        #expect(recent.map(\.title) == ["Open Recent → /One/Card", "Open Recent → /Two/Card"])
+        #expect(Set(recent.map(\.rowID)).count == 2)
+        #expect(CommandSearch.savedChoices(for: "card", sorts: [], recents: references).isEmpty)
+        let stale = try #require(recent.first)
+        #expect(!workspace.paletteAction(stale, surfaceMode: .grid).isEnabled)
+        workspace.cancelCustomSort(in: tab)
+    }
+
+    @Test @MainActor func folderChecksAreLazyAndSettingsUseTheirOwnPanes() {
+        let workspace = testWorkspace()
+        var requested = 0
+        let action = workspace.folderAction(.duplicateFolder, url: URL(filePath: "/"), in: .contactSheet, unavailable: false) {
+            requested += 1
+            return FolderBrowserLocation(reference: FolderReference(path: "/", bookmark: nil))
+        }
+        action.perform()
+        #expect(!action.isEnabled && requested == 0)
+        var opened: [WorkspaceSettingsPane] = []
+        workspace.presentSettings = { [weak workspace] in
+            if let workspace { opened.append(workspace.settingsPane) }
+        }
+        for command in [ShortcutCommand.reviewSettings, .metadataSettings, .locationSettings, .shortcutSettings, .setCreatorDetails] {
+            workspace.reviewCommandAction(command, surfaceMode: .grid).perform()
+        }
+        #expect(opened == [.review, .metadata, .locationData, .shortcuts, .creatorDefaults])
+    }
+
     @Test func gestureResultsTeachTheInteractionAndOpenTheSharedReference() {
         let matches = CommandSearch.instructions(for: "pinch")
         #expect(matches.count == 2)
@@ -57,6 +112,9 @@ struct CommandSearchTests {
         #expect(matches.allSatisfy { $0.command == .showShortcutHelp && $0.instruction != nil })
         #expect(CommandSearch.instructions(for: "reorder fields").count == 1)
         #expect(CommandSearch.instructions(for: "").isEmpty)
+        for query in ["folder shelf", "rename filmstrip", "option skip", "color filter", "templates", "drag finder"] {
+            #expect(!CommandSearch.instructions(for: query).isEmpty)
+        }
         #expect(search("⌘z").first?.command == .undoReview)
         #expect(search("⇧⌘z").first?.command == .redoReview)
     }
@@ -110,6 +168,22 @@ struct CommandSearchTests {
             #expect(titles.insert(entry.title).inserted, "\(command)")
             #expect(NSImage(systemSymbolName: entry.symbol, accessibilityDescription: nil) != nil, "\(entry.symbol)")
         }
+    }
+
+    @Test @MainActor func menuAndSearchChoicesPrioritizeOnlyAvailableContextualActions() throws {
+        let suite = "CommandUsage.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let workspace = testWorkspace(defaults: defaults)
+        let original = workspace.shortcutLibrary.binding(for: .ingest)
+        for _ in 0..<3 { workspace.recordCommandChoice(.ingest) }
+        let reopened = testWorkspace(defaults: defaults)
+        #expect(reopened.commandSuggestions(in: .grid).first == .ingest)
+        #expect(reopened.shortcutLibrary.binding(for: .ingest) == original)
+        var context = CommandSuggestionContext(mode: .preview)
+        context.usage = [ShortcutCommand.focusCaption.rawValue: 3]
+        #expect(context.suggestions { _ in true }.first == .focusCaption)
+        #expect(!context.suggestions { $0 != .focusCaption }.contains(.focusCaption))
     }
 
     @Test func suggestionsFollowTheCurrentTask() {
@@ -247,5 +321,13 @@ struct CommandSearchTests {
 
     private func search(_ query: String, in preset: ShortcutPreset = ShortcutPreset.builtIns[0]) -> [CommandSearch.Result] {
         CommandSearch.results(for: query, among: ShortcutCommand.allCases, bindings: preset.bindings)
+    }
+}
+
+extension CommandSearchTests {
+    @Test(arguments: ["pick", "flag", "collection", "duplicate folder", "reorder fields", "fix the capture time"])
+    func familiarPhrasesHaveLocalResults(_ query: String) {
+        let items = search(query).map { $0.command.title } + CommandSearch.instructions(for: query).compactMap(\.instruction)
+        #expect(!items.isEmpty)
     }
 }

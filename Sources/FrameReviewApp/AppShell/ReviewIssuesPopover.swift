@@ -1,3 +1,4 @@
+import FrameReviewCore
 import SwiftUI
 
 struct ReviewIssueControl: View {

@@ -35,8 +35,10 @@ struct FolderDropTests {
             let folder = try makeFolder("Photos", in: root)
             let lease = try #require(FolderLease.droppedFolder(folder))
             workspace.folderRenameInProgress = true
+            workspace.commandPalette = .startup
 
             workspace.openDroppedFolders([lease])
+            #expect(workspace.commandPalette == .startup)
 
             #expect(workspace.tabs.isEmpty)
             #expect(workspace.activeID == nil)
@@ -44,6 +46,7 @@ struct FolderDropTests {
 
             workspace.folderRenameInProgress = false
             workspace.openDroppedFolders([lease])
+            #expect(workspace.commandPalette == nil)
             let tab = try #require(workspace.activeTab)
             await tab.scanTask?.value
             #expect(tab.lease.url.path == folder.path)
@@ -576,5 +579,48 @@ private final class DeferredFileURLProvider {
         }
         handler?(url.dataRepresentation, nil)
         return handler != nil
+    }
+}
+
+extension FolderDropTests {
+    @Test(arguments: [false, true])
+    func internalDropRevalidatesFrozenFilesAfterWaitingForMetadata(replaced: Bool) async throws {
+        try await withWorkspace { w, root in
+            let source = try makeFolder("Source", in: root)
+            let destination = try makeFolder("Dest", in: root)
+            _ = w.access.authorize(root)
+            let photo = source.appending(path: "Frame.JPG")
+            try Data([1]).write(to: photo)
+            w.openDroppedFolders([FolderLease(source)])
+            let tab = try #require(w.activeTab)
+            await tab.scanTask?.value
+            await w.historyTask?.value
+            let original = try #require(tab.captures.first)
+            // Hold the metadata queue for this capture until after the drop is accepted.
+            let edit = PendingMetadataEdit([original], value: .rating(1), policy: .sidecar,
+                                           order: .sidecarRAWJPEG, lease: tab.lease)
+            let gate = AsyncStream<Void>.makeStream()
+            defer { gate.continuation.finish() }
+            let waiting = w.metadataSaves.enqueue(edit) {
+                for await _ in gate.stream { break }
+            } finished: { _ in }
+            try #require(w.receivePhotoDrop(PhotoDropSelection([original], lease: tab.lease),
+                                            into: PhotoDropDestination(destination, workspace: w), move: false))
+            await Task.yield()
+            try #require(w.dropTransferTask != nil)
+            if replaced {
+                try Data([7, 8, 9]).write(to: photo, options: .atomic)
+                w.refresh()
+                await tab.scanTask?.value
+                let current = try #require(tab.captures.first)
+                try #require(current.id == original.id && current.primary != original.primary)
+            }
+            gate.continuation.finish()
+            await waiting.value
+            await w.dropTransferTask?.value
+            let output = try? Data(contentsOf: destination.appending(path: "Frame.JPG"))
+            if replaced { #expect(output == nil) }
+            else { #expect(output == Data([1])) }
+        }
     }
 }

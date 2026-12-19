@@ -186,7 +186,9 @@ enum ShortcutScope: String, CaseIterable, Sendable {
 
 enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
     case openFolder, closeFolder, recheckFolder, reconnectFolder, includeSubfolders, favoriteFolder
-    case folderBack, folderForward
+    case folderBack, folderForward, jumpToNewest
+    case openFolderInFinder, folderInfo, copyFolderPath, duplicateFolder, renameFolder, trashFolder
+    case reviewSettings, metadataSettings, locationSettings
     case ingest, rename, copyPhotos, exportPhotos, exportSecondaryDestination, exportThirdDestination, exportFourthDestination
     case printPhotos, revealInFinder, moveToTrash
     case selectAllPhotos, deselectPhotos, findByFilename, findCommands
@@ -275,7 +277,8 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
 
     var scope: ShortcutScope {
         switch self {
-        case .openFolder, .ingest, .shortcutSettings, .setCreatorDetails, .showContactSheet, .showPreview, .showLog,
+        case .openFolder, .ingest, .shortcutSettings, .setCreatorDetails, .reviewSettings, .metadataSettings,
+             .locationSettings, .showContactSheet, .showPreview, .showLog,
              .showShortcutHelp, .printKeyboardShortcuts, .customizeExportPlugins: .application
         case .editCustomSorts: .contactSheet
         case .singlePhoto, .toggleFit, .zoomToEye, .fit, .actualSize,
@@ -307,7 +310,8 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
              .revealInFinder, .moveToTrash, .systemPreview: "File"
         case .selectAllPhotos, .deselectPhotos, .findByFilename, .findCommands, .undoReview, .redoReview: "Edit"
         case .openParentFolder: "File"
-        case .shortcutSettings: "Settings"
+        case .shortcutSettings, .reviewSettings, .metadataSettings, .locationSettings: "Settings"
+        case .duplicateFolder, .renameFolder, .trashFolder, .folderInfo, .openFolderInFinder, .copyFolderPath: "Folder Context Menu"
         case .editFieldLayout: "Details"
         case .previousFrame, .nextFrame, .toggleTag, .tag, .untag, .removeFromSurvey, .untagAll,
              .rate0, .rate1, .rate2, .rate3, .rate4, .rate5,
@@ -352,6 +356,16 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
         return switch self {
         case .openFolder: "Open Folder…"
         case .closeFolder: "Close Folder"
+        case .jumpToNewest: "Jump to Newest Photo"
+        case .openFolderInFinder: "Open Folder in Finder"
+        case .folderInfo: "Get Folder Info"
+        case .copyFolderPath: "Copy Full Folder Path"
+        case .duplicateFolder: FolderMutation.duplicate.title
+        case .renameFolder: FolderMutation.rename.title
+        case .trashFolder: FolderMutation.trash.title
+        case .reviewSettings: "Review Settings"
+        case .metadataSettings: "Metadata Settings"
+        case .locationSettings: "Location Data Settings"
         case .folderBack: "Back to Previous Folder"
         case .folderForward: "Forward to Next Folder"
         case .recheckFolder: "Recheck Folder"

@@ -39,7 +39,6 @@ final class PhotoTile: NSCollectionViewItem {
         let rating: Int?
         let selected: Bool
         let focused: Bool
-        let outlinesImage: Bool
     }
 
     private let surface = AccessiblePhotoTile(frame: NSRect(x: 0, y: 0, width: 174, height: 181))
@@ -144,15 +143,14 @@ final class PhotoTile: NSCollectionViewItem {
         updateThumbnailPresentation()
     }
 
-    func matchesSelection(selected: Bool, focused: Bool, outlinesImage: Bool) -> Bool {
+    func matchesSelection(selected: Bool, focused: Bool) -> Bool {
         guard let lastPresentation, imageState != .needsLoad || load != nil else { return false }
-        return lastPresentation.selected == selected && lastPresentation.focused == focused &&
-            lastPresentation.outlinesImage == outlinesImage
+        return lastPresentation.selected == selected && lastPresentation.focused == focused
     }
 
     func show(
         capture: PhotoCapture, request: ReviewImageRequest?, mark: LocalMark, rating: Int?, selected: Bool, focused: Bool,
-        workspace: Workspace, lease: FolderLease, outlinesImage: Bool = false, retainedThumbnail: CGImage? = nil,
+        workspace: Workspace, lease: FolderLease, retainedThumbnail: CGImage? = nil,
         deferThumbnailUpgrade: @escaping () -> Bool = { false }
     ) {
         _ = view
@@ -162,8 +160,7 @@ final class PhotoTile: NSCollectionViewItem {
         }
         captureID = capture.id
         let label = workspace.marksStore.entry(for: capture.id).displayedLabel ?? (mark.label == .none ? "" : mark.label.title)
-        updatePresentation(for: capture, mark: mark, label: label, rating: rating, selected: selected,
-                           focused: focused, outlinesImage: outlinesImage)
+        updatePresentation(for: capture, mark: mark, label: label, rating: rating, selected: selected, focused: focused)
         guard let request else { return }
         let renewedAccess = imageLease !== lease
         imageLease = lease
@@ -229,14 +226,12 @@ final class PhotoTile: NSCollectionViewItem {
     }
 
     private func updatePresentation(
-        for capture: PhotoCapture, mark: LocalMark, label: String, rating: Int?, selected: Bool, focused: Bool,
-        outlinesImage: Bool
+        for capture: PhotoCapture, mark: LocalMark, label: String, rating: Int?, selected: Bool, focused: Bool
     ) {
         let primary = capture.primary
         let presentation = Presentation(
             primaryURL: primary.url, pairedRasterURL: primary.kind == .raw ? capture.raster?.url : nil,
-            picked: mark.picked, label: label, rating: rating, selected: selected, focused: focused,
-            outlinesImage: outlinesImage
+            picked: mark.picked, label: label, rating: rating, selected: selected, focused: focused
         )
         guard presentation != lastPresentation else { return }
         let samePhoto = lastPresentation?.primaryURL == primary.url &&
@@ -264,11 +259,6 @@ final class PhotoTile: NSCollectionViewItem {
         let placeholder = waitingForIngest || (showsThumbnailPlaceholder && lastPresentation != nil && layer.contents == nil)
         let unavailable = placeholder && imageState == .failed
         overlay.thumbnailUnavailable = unavailable
-        if lastPresentation?.outlinesImage == true, let image = thumbnailImage {
-            overlay.outlinedImageSize = CGSize(width: image.width, height: image.height)
-        } else {
-            overlay.outlinedImageSize = nil
-        }
         var background: CGColor?
         if placeholder {
             surface.effectiveAppearance.performAsCurrentDrawingAppearance {

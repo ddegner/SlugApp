@@ -394,7 +394,7 @@ struct MarkNavigationTests {
             #expect(tab.visible == [captures[0], preceding, reference])
             #expect(tab.focused == preceding)
             #expect(tab.pinned == reference)
-            #expect(tab.selection.isEmpty)
+            #expect(tab.selection == [preceding.id])
         }
     }
 
@@ -646,9 +646,11 @@ struct MarkNavigationTests {
             tab.choose(focused.id, extending: false, toggling: false)
 
             workspace.rate(2)
-            if scenario == .latestCorrection { workspace.rate(5) }
+            #expect(tab.focused == expected)
+            if scenario == .latestCorrection {
+                workspace.registerReviewMark(.rating(5), for: [focused], in: tab, mode: .preview)
+            }
             try #require(workspace.isRatingWritePending(focused.id))
-            #expect(tab.focused == focused)
             let deadline = ContinuousClock.now + .seconds(5)
             while workspace.isRatingWritePending(focused.id), ContinuousClock.now < deadline {
                 try await Task.sleep(for: .milliseconds(5))
@@ -661,7 +663,7 @@ struct MarkNavigationTests {
             #expect(workspace.ratings[focused.id] == expectedRating)
             #expect(tab.visible == (scenario == .latestCorrection ? captures : captures.filter { $0.id != focused.id }))
             #expect(tab.focused == expected)
-            #expect(tab.selection == (scenario == .lastDowngrade ? [] : [expected.id]))
+            #expect(tab.selection == [expected.id])
         }
     }
 

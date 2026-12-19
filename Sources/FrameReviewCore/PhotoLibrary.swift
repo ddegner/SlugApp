@@ -495,7 +495,12 @@ public enum PhotoLibrary {
 
     /// Resolves a dropped regular photo to the group the review grid would move together.
     public static func currentCapture(containing photo: URL) throws -> PhotoCapture? {
-        let directory = photo.deletingLastPathComponent().resolvingSymlinksInPath()
+        try currentCapture(containing: photo, in: photo.deletingLastPathComponent().resolvingSymlinksInPath())
+    }
+
+    /// Preserve the reviewed parent spelling when comparing member URLs. An
+    /// alias such as /private/tmp can resolve to /tmp during a later lookup.
+    static func currentCapture(containing photo: URL, in directory: URL) throws -> PhotoCapture? {
         let url = directory.appendingPathComponent(photo.lastPathComponent)
         let stem = url.deletingPathExtension().lastPathComponent
         let files = try nearbyCaptureFiles(stem: stem, in: directory).sorted { $0.url.lastPathComponent < $1.url.lastPathComponent }

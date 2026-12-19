@@ -16,7 +16,7 @@ enum CommandPaletteRequest: Equatable {
 struct ReviewCommandPalettePresentation: ViewModifier {
     let workspace: Workspace
     let role: ReviewWindow
-    @State private var pendingCommand: (result: CommandSearch.Result, context: ReviewCommandContext)?
+    @State private var pendingCommand: (result: CommandSearch.Result, context: ReviewCommandContext, action: ReviewCommandAction)?
 
     private var isPresented: Binding<Bool> {
         Binding(get: { workspace.commandPalette?.window == role }, set: { showing in
@@ -33,8 +33,8 @@ struct ReviewCommandPalettePresentation: ViewModifier {
                     .modifier(ReviewWindowSurface())
             }
             .sheet(isPresented: isPresented, onDismiss: performPendingCommand) {
-                ReviewCommandPalette(workspace: workspace, role: role, atLaunch: workspace.commandPalette == .startup) { command in
-                    pendingCommand = (command, ReviewCommandContext(workspace.activeTab, mode: surfaceMode))
+                ReviewCommandPalette(workspace: workspace, role: role, atLaunch: workspace.commandPalette == .startup) { command, action in
+                    pendingCommand = (command, ReviewCommandContext(workspace.activeTab, mode: surfaceMode), action)
                     workspace.commandPalette = nil
                 }
                 .onGeometryChange(for: CGSize.self, of: { $0.size }) { size in
@@ -61,13 +61,13 @@ struct ReviewCommandPalettePresentation: ViewModifier {
         guard let request = pendingCommand, let window = workspace.windowRouter.window(for: role),
               window.attachedSheet == nil else { return }
         pendingCommand = nil
-        guard window.isVisible, request.context.matches(workspace.activeTab, mode: surfaceMode),
+        guard window.isVisible, request.context.window == role, request.context.matches(workspace.activeTab, mode: surfaceMode),
               workspace.permitsReviewCommands(in: window) else { return }
-        let action = workspace.reviewCommandAction(request.result.command, surfaceMode: surfaceMode)
-        guard action.isEnabled else { return }
-        if let id = request.result.destinationID {
-            workspace.beginExport(in: surfaceMode, destinationID: id)
-        } else { action.perform() }
+        // Recheck availability, then execute the action accepted before dismissal.
+        // A photo arriving while the sheet closes must not change the jump target.
+        guard workspace.paletteAction(request.result, surfaceMode: surfaceMode).isEnabled else { return }
+        if request.result.choice == nil { workspace.recordCommandChoice(request.result.command) }
+        request.action.perform()
     }
 
     private var surfaceMode: ReviewMode {
@@ -91,12 +91,12 @@ private struct ReviewCommandPalette: View {
     }
 
     @Environment(\.openURL) private var openURL
-    @State private var selectedHelp = HelpAction.feature
+    @State private var selectedHelp: HelpAction?
 
     let workspace: Workspace
     let role: ReviewWindow
     let atLaunch: Bool
-    let run: (CommandSearch.Result) -> Void
+    let run: (CommandSearch.Result, ReviewCommandAction) -> Void
     @State private var destinations: [ExportDestination] = []
     @Environment(\.dismiss) private var dismiss
     @FocusState private var searchFocused: Bool
@@ -141,6 +141,7 @@ private struct ReviewCommandPalette: View {
         return CommandSearch.destinations(for: query, in: destinations)
             + CommandSearch.results(for: query, among: commands, bindings: workspace.shortcutLibrary.activePreset.bindings,
                                      preferred: suggestions)
+            + CommandSearch.savedChoices(for: query, sorts: workspace.saved.reviewSortPresets, recents: workspace.recents)
             + CommandSearch.instructions(for: query)
     }
 
@@ -204,7 +205,7 @@ private struct ReviewCommandPalette: View {
                             ForEach(matches, id: \.rowID) { result in
                                 let chord = result.command.nativeChord ?? bindings[result.command]
                                 row(result, selected: result.rowID == selected?.rowID,
-                                    chord: result.instruction == nil && (result.destinationID == nil || result.command != .exportPhotos) ? chord : nil)
+                                    chord: result.showsShortcut ? chord : nil)
                                     .id(result.rowID)
                             }
                         }
@@ -252,7 +253,7 @@ private struct ReviewCommandPalette: View {
         }
         .onChange(of: query) {
             selection = nil
-            selectedHelp = .feature
+            selectedHelp = nil
         }
         .defaultFocus($searchFocused, true)
         .task { searchFocused = true }
@@ -262,16 +263,16 @@ private struct ReviewCommandPalette: View {
     private func row(_ result: CommandSearch.Result, selected: Bool, chord: ShortcutChord?) -> some View {
         let command = result.command
         let details = command.searchVocabulary
-        let action = workspace.reviewCommandAction(command, surfaceMode: surfaceMode)
+        let action = workspace.paletteAction(result, surfaceMode: surfaceMode)
         let enabled = action.isEnabled
         let guide: String? = switch command {
         case .printKeyboardShortcuts: "Opens a printable card with your current shortcuts and export destinations in macOS Preview."
         case .customizeExportPlugins: "Opens the export plugin source and examples on GitHub."
         default: nil
         }
-        let help = ([command.menuPath] + result.synonyms + [guide, action.disabledReason].compactMap { $0 })
+        let help = ([result.menuPath] + result.synonyms + [guide, action.disabledReason].compactMap { $0 })
             .joined(separator: " · ")
-        let title = result.instruction ?? result.destinationName.map { "Export to \($0)…" } ?? details.title
+        let title = result.title
         let highlighted = selected && enabled
         let foreground = highlighted ? Color(nsColor: .alternateSelectedControlTextColor) : Color.primary
         return Button {
@@ -288,6 +289,10 @@ private struct ReviewCommandPalette: View {
                     Text(reason).font(.caption).lineLimit(1).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 8)
+                if chord == nil, result.choice == nil,
+                   workspace.suggestBinding(for: command) {
+                    Text("Right-click to assign a shortcut").font(.caption)
+                }
                 if let chord {
                     Text(chord.displayLabel)
                         .foregroundStyle(highlighted ? foreground : .secondary)
@@ -313,7 +318,7 @@ private struct ReviewCommandPalette: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityHint(Text(verbatim: help))
         .contextMenu {
-            if result.instruction == nil, result.destinationID == nil, workspace.shortcutLibrary.loadError == nil, ShortcutCommand.configurableCommands.contains(command) {
+            if result.choice == nil, workspace.shortcutLibrary.loadError == nil, ShortcutCommand.configurableCommands.contains(command) {
                 Button("Change Keyboard Shortcut…") { editing = command }
             }
         }
@@ -351,9 +356,13 @@ private struct ReviewCommandPalette: View {
         // The field's submit closure can outlive the row highlight from its last text edit.
         guard !isComposing else { return }
         let matches = currentMatches
-        if matches.isEmpty && hasQuery {
-            openHelp(selectedHelp)
-        } else if let selection {
+        guard !matches.isEmpty else {
+            // Return on an unmatched query stays here. A link requires an
+            // explicit arrow-key selection or a click.
+            if hasQuery, let selectedHelp { openHelp(selectedHelp) }
+            return
+        }
+        if let selection {
             guard let result = matches.first(where: { $0.rowID == selection }) else { return }
             invoke(result)
         } else if let first = matches.first {
@@ -362,8 +371,8 @@ private struct ReviewCommandPalette: View {
     }
 
     private func invoke(_ result: CommandSearch.Result) {
-        guard workspace.reviewCommandAction(result.command, surfaceMode: surfaceMode).isEnabled else { return }
-        run(result)
+        let action = workspace.paletteAction(result, surfaceMode: surfaceMode)
+        if action.isEnabled { run(result, action) }
     }
 }
 

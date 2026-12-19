@@ -372,7 +372,7 @@ public struct ExportJobManifest: Codable, Equatable, Sendable {
             guard protocolVersion == 2 || capture.metadata == nil,
                   (capture.metadata ?? [:]).allSatisfy({ key, values in
                       guard let field = ExportMetadataField(rawValue: key) else { return false }
-                      return requested.contains(field) && !field.isBatch && values.allSatisfy(validExportText)
+                      return requested.contains(field) && field.isPhoto && values.allSatisfy(validExportText)
                   }) else { throw ExportProtocolError.invalidManifest("Unexpected photo metadata.") }
             guard captureIDs.insert(capture.id).inserted else {
                 throw ExportProtocolError.invalidManifest("The export contains a repeated capture ID.")
@@ -546,7 +546,7 @@ private func validExportLabel(_ text: String) -> Bool {
     validExportText(text) && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 }
 
-private func validExportText(_ text: String) -> Bool {
+func validExportText(_ text: String) -> Bool {
     text.utf8.count <= ExportProtocol.maximumTextBytes && !text.utf8.contains(0)
 }
 

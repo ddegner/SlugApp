@@ -52,6 +52,23 @@ struct CaptureGPSReportTests {
         }
     }
 
+    @Test func unreadablePlaceIsNotAnIntentionalClear() throws {
+        try withFixture { root in
+            let image = root.appending(path: "Frame.JPG")
+            let sidecar = root.appending(path: "Frame.xmp")
+            try makeImage().write(to: image)
+            try packet("<iptc:LocationCreated>invalid</iptc:LocationCreated>").write(to: sidecar)
+            let unreadable = try report(image, sidecar)
+            #expect(!unreadable.canReadExistingLocation)
+            #expect(unreadable.editableLocationCreated == nil)
+            #expect(!unreadable.preservesLocationClear(for: .city))
+            try packet("<iptc:LocationCreated><rdf:Bag/></iptc:LocationCreated>").write(to: sidecar)
+            let cleared = try report(image, sidecar)
+            #expect(cleared.canReadExistingLocation)
+            #expect(cleared.preservesLocationClear(for: .city))
+        }
+    }
+
     @Test func reconcilesPairedEmbeddedCoordinatesAndPreservesTheJPEGPlace() throws {
         try withFixture { root in
             let raw = root.appending(path: "Frame.CR3")

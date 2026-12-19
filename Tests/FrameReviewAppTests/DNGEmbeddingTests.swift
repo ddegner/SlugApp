@@ -109,13 +109,16 @@ struct DNGEmbeddingTests {
         workspace.preferences.metadataWriteMode = .raw
         let capture = try #require(tab.captures.first)
         workspace.select(capture.id)
-        try await #require(workspace.rate(4)).value
+        // The fixture may already have four stars. Exercise an actual edit.
+        let existing = try await workspace.metadata.readDNG(capture.primary).metadata.rating
+        let requested = existing == 4 ? 3 : 4
+        try await #require(workspace.rate(requested)).value
 
         let updated = try #require(tab.byID[capture.id])
         #expect(updated.primary.isCurrent())
         #expect(updated.primary.revision != capture.primary.revision)
-        #expect(try await workspace.metadata.readReviewMetadata(for: updated).values.rating == 4)
-        #expect(try await workspace.metadata.readDNG(updated.primary).metadata.rating == 4)
+        #expect(try await workspace.metadata.readReviewMetadata(for: updated).values.rating == requested)
+        #expect(try await workspace.metadata.readDNG(updated.primary).metadata.rating == requested)
         #expect(!FileManager.default.fileExists(atPath: updated.sidecar.path))
     }
 

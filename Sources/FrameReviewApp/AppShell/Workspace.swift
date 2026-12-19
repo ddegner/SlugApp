@@ -46,6 +46,7 @@ final class Workspace {
     @ObservationIgnored var reviewHistoryStatusID: UUID?
     @ObservationIgnored var reviewUndoTask: Task<Void, Never>?
     var printJobStatus: JobStatus?
+    var printTask: Task<Void, Never>?
     var reviewUndoProgress: JobStatus?
     @ObservationIgnored var reviewFileReplayID: UUID?
     var submittedInspectorMetadata: [String: XMPMetadata] = [:]
@@ -144,14 +145,13 @@ final class Workspace {
     var batchTemplateExecutions: [BatchTemplateExecution] = []
     let selectionMetadataState = SelectionMetadataState()
     private(set) var workspaceRecoveryNotices: [WorkspaceStateNotice]
-    private(set) var noticeWindow: ReviewWindow?
-    var notice: String? {
+    // Synchronous command callers can inspect the last refusal. Activity retains
+    // each occurrence independently of which review window is open.
+    @ObservationIgnored var notice: String? {
         didSet {
-            if notice == nil {
-                noticeWindow = nil
-            } else if noticeWindow == nil {
-                noticeWindow = visibleNoticeWindow
-            }
+            guard let notice, !notice.isEmpty else { return }
+            jobLog.record(JobLogEvent(jobID: nil, workflow: .application, severity: .error,
+                                       step: "Review", message: notice, attention: .untilAcknowledged))
         }
     }
     @ObservationIgnored let transferWorkflow = TransferCoordinator()
@@ -259,7 +259,7 @@ final class Workspace {
     var hasReviewModal: Bool {
         let hasReviewPicker = folderPicker.map { $0.draftID == nil || $0.draftID != dialog?.id } ?? false
         return selectionMetadataState.departure != nil || editorialDiscardRequest != nil
-            || folderRenameInProgress || dialog?.purpose == .rename || noticeWindow != nil || hasReviewPicker
+            || folderRenameInProgress || dialog?.purpose == .rename || hasReviewPicker
             || metadataEmbeddingRequest != nil || captureOneCatalogRequest != nil || pairedJPEGImport != nil
             || photoTransferConflictAlert != nil || photoTrashRequest != nil || folderActionPrompt != nil
     }
@@ -427,12 +427,12 @@ final class Workspace {
         queueWorkspaceSave(retryingTags: true)
     }
 
-    func saveHistoryMarks(_ updates: [String: LocalMark]) async throws {
+    func saveHistoryMarks(_ updates: [String: LocalMark?]) async throws {
         while let writeTask { await writeTask.value }
         if let issue = tagSaveIssue { throw HandoffAdmissionError(reason: issue) }
         // Keep reversal values out of queued workspace saves until this write succeeds.
         var snapshot = workspaceSaveSnapshot()
-        snapshot.marks.merge(updates) { _, updated in updated }
+        for (id, mark) in updates { snapshot.marks[id] = mark }
         try await withCheckedThrowingContinuation { (result: CheckedContinuation<Void, Error>) in
             writeTask = Task {
                 defer { writeTask = nil }
@@ -509,6 +509,7 @@ final class Workspace {
                 return false
             }
             let hasTransfer = transferTask != nil || transferCommitTask != nil || dialog?.isStartingIngest == true
+                || dropTransferTask != nil || reviewUndoTask != nil || printTask != nil
             let confirmed = if exports.isWorking {
                 confirmExport(hasTransfer)
             } else {
@@ -520,6 +521,9 @@ final class Workspace {
             }
             quitPhase = .stopping
             cancelPhotoTransferConflict()
+            dropTransferTask?.cancel()
+            reviewUndoTask?.cancel()
+            printTask?.cancel()
             await endCaptureOneWaitForQuit()
             if let draft = dialog, draft.isStartingIngest { cancelTransferDraft(draft) }
             stopTransfer()
@@ -529,6 +533,7 @@ final class Workspace {
             await transferTask?.value
             await dropTransferTask?.value
             await reviewUndoTask?.value
+            await printTask?.value
             await drainMetadataAutosaves()
             let saved = await flushPendingSaves(confirmUnsavedReviewState: confirmUnsavedReviewState)?.value ?? true
             await jobLog.flush()
@@ -599,13 +604,7 @@ final class Workspace {
             guard let self else { return }
             profile?.record(.authorizationStarted)
             let leases = urls.compactMap(FolderLease.droppedFolder)
-            for lease in leases {
-                access.remember(lease, asRecent: true)
-                _ = sidebarRoots.add(folderReference(for: lease))
-            }
-            if let lease = leases.first { openReviewFolder(lease, profile: profile) }
-            if !fromSidebar || keyReviewWindow != .preview { showGrid() }
-            refreshHistory()
+            openReviewFolders(leases, profile: profile, presentGrid: !fromSidebar || keyReviewWindow != .preview)
         }
     }
 
@@ -623,28 +622,30 @@ final class Workspace {
             (try? FileOperations.previewReviewFolderTransfer($0.source, into: drop.destination.url, action: drop.action)) == $0
         }) else { return false }
         let id = UUID()
-        let captures = moving ? folderMoveCaptures(drop.transfers) : []
+        let captures = folderCaptures(within: drop.transfers.map(\.source))
         for capture in captures { finishMetadataAutosave(for: capture.id) }
-        let history = moving ? beginReviewAction(drop.transfers.count == 1 ? "folder move" : "move of \(drop.transfers.count) folders",
-                                                  leases: drop.sources + drop.sourceParents + [drop.destination], targets: []) : nil
+        let verb = moving ? "move" : "copy"
+        let history = beginReviewAction(drop.transfers.count == 1 ? "folder \(verb)" : "\(verb) of \(drop.transfers.count) folders",
+                                        leases: drop.sources + drop.sourceParents + [drop.destination], targets: [])
         dropJobStatus = JobStatus(id: id, workflow: .application, phase: .preparing,
                                   destination: drop.destination.url.path, titleOverride: moving ? "Moving Folders" : "Copying Folders")
         dropTransferTask = Task {
             var completedMoves: [ReviewFolderHistory] = []
+            var copies: [FolderLocationReceipt] = []
             defer {
                 folderRenameInProgress = false
                 dropJobStatus = nil
                 dropTransferTask = nil
                 withExtendedLifetime(drop) {}
-                if let history {
-                    if !completedMoves.isEmpty, completedMoves.count < drop.transfers.count {
-                        history.name = completedMoves.count == 1 ? "folder move" : "move of \(completedMoves.count) folders"
-                    }
-                    reviewUndoHistory.finish(history, with: completedMoves.isEmpty ? nil : .folders(completedMoves))
-                }
+                let count = completedMoves.count + copies.count
+                if count > 0, count < drop.transfers.count { history.name = "Verified Changes" }
+                reviewUndoHistory.finish(history, with: count == 0 ? nil :
+                    (moving ? .folders(completedMoves) : .folderLocations(copies)))
             }
             do {
-                if moving { try await awaitMetadataForDelivery(captures) }
+                try await awaitMetadataForDelivery(captures)
+                if !moving { try reserveFolderSnapshot(drop.transfers.map(\.source)) }
+                defer { transferWorkflow.snapshotRoots = [] }
                 guard !isQuitting, !hasReviewModal, !runningTransfer, !exports.isWorking,
                       captureOneCatalogTask == nil, dialog == nil else { return }
                 if moving, let block = folderMoveBlock(drop.transfers) { throw HandoffAdmissionError(reason: block) }
@@ -655,7 +656,8 @@ final class Workspace {
                 folderRenameInProgress = moving
                 for (index, transfer) in drop.transfers.enumerated() {
                     if !moving {
-                        try await operations.copyReviewFolder(transfer)
+                        copies.append(try await operations.copyReviewFolder(transfer))
+                        refreshFoldersContaining(transfer.destination)
                         recordJobLog(jobID: id, workflow: .application, step: "Folder copied",
                                      message: transfer.source.path, affectedPath: transfer.destination.path)
                         continue
@@ -675,7 +677,7 @@ final class Workspace {
                                          destination: drop.destination.url.path, titleOverride: moving ? "Folders Moved" : "Folders Copied"))
             } catch {
                 let progress = completedMoves.isEmpty ? "" : "\(completedMoves.count) of \(drop.transfers.count) folders moved. "
-                showJobOutcome(JobStatus(id: id, workflow: .application, phase: .failed,
+                showJobOutcome(JobStatus(id: id, workflow: .application, phase: Task.isCancelled ? .stopped : .failed,
                                          destination: drop.destination.url.path,
                                          message: progress + error.localizedDescription, titleOverride: moving ? "Move Folders" : "Copy Folders"))
             }
@@ -777,22 +779,27 @@ final class Workspace {
             notice = "Drop a folder to open it in the Contact Sheet."
             return
         }
-        if deferSelectionMetadataDeparture(resume: { [weak self] in self?.openDroppedFolders(leases) }) { return }
-        var visited = Set<URL>()
-        let unique = leases.filter { visited.insert($0.url).inserted }
-        for lease in unique {
-            access.remember(lease, asRecent: true)
-            _ = sidebarRoots.add(folderReference(for: lease))
-        }
-        if let lease = unique.first { openReviewFolder(lease) }
-        showGrid()
-        refreshHistory()
+        openReviewFolders(leases, profile: nil, presentGrid: true)
     }
 
-    private func openReviewFolder(_ lease: FolderLease, profile: FolderOpenProfile? = nil) {
-        access.remember(lease, asRecent: true)
+    private func openReviewFolders(_ leases: [FolderLease], profile: FolderOpenProfile?, presentGrid: Bool) {
+        guard !isQuitting, !hasReviewModal, let first = leases.first else { return }
+        if deferSelectionMetadataDeparture(resume: { [weak self] in
+            self?.openReviewFolders(leases, profile: profile, presentGrid: presentGrid)
+        }) { return }
+        // Opening from the picker, Finder or a drop completes the welcome
+        // prompt. Cancelling a picker or opening a background tab does not.
+        if commandPalette == .startup { commandPalette = nil }
+        var visited = Set<URL>()
+        for lease in leases where visited.insert(lease.url).inserted {
+            _ = sidebarRoots.add(folderReference(for: lease))
+            if lease !== first { access.remember(lease, asRecent: true) }
+        }
+        access.remember(first, asRecent: true)
         profile?.record(.authorizationFinished)
-        addTab(lease, profile: profile, reauthorizing: true)
+        addTab(first, profile: profile, reauthorizing: true)
+        if presentGrid { showGrid() }
+        refreshHistory()
     }
 
     func addTab(_ lease: FolderLease, profile: FolderOpenProfile? = nil, reauthorizing: Bool = false,
@@ -1097,6 +1104,7 @@ final class Workspace {
         guard !folderMonitor.isMonitoring else { return }
         monitorJobActivity()
         reviewActivity.monitor(jobLog)
+        exports.inspectInterruptedExports()
         folderMonitor.start(for: self)
         windowRouter.startMonitoring()
         refreshHistory(recoveringBatches: true)
@@ -1510,17 +1518,6 @@ final class Workspace {
         if revealInContactSheet { showGrid() }
     }
 
-    private var visibleNoticeWindow: ReviewWindow? {
-        let contactSheetIsVisible = contactSheetWindow?.isVisible == true && contactSheetWindow?.isMiniaturized == false
-        let previewIsVisible = previewWindow?.isVisible == true && previewWindow?.isMiniaturized == false
-        if contactSheetIsVisible { return previewIsVisible ? keyReviewWindow : .contactSheet }
-        return previewIsVisible ? .preview : nil
-    }
-
-    func claimPendingNotice(in role: ReviewWindow) {
-        if notice != nil, noticeWindow == nil { noticeWindow = role }
-    }
-
     func reviewWindowDidBecomeKey(_ window: NSWindow) {
         if window === previewWindow || window === contactSheetWindow {
             surveyHasFocus = window === previewWindow
@@ -1530,8 +1527,6 @@ final class Workspace {
             }
         }
         if transferReconnectRequest != nil { transferReconnectKeyRevision += 1 }
-        if window === contactSheetWindow { claimPendingNotice(in: .contactSheet) }
-        else if window === previewWindow { claimPendingNotice(in: .preview) }
     }
 
     func reviewWindowDidClose(_ role: ReviewWindow) {
@@ -1543,8 +1538,6 @@ final class Workspace {
             windowRouter.register(nil, as: .preview)
             finishPreviewClose(revealInContactSheet: !isQuitting && contactSheetWindow != nil)
         }
-        guard noticeWindow == role else { return }
-        noticeWindow = visibleNoticeWindow
     }
 
     func findFilename() {
@@ -1684,9 +1677,12 @@ final class Workspace {
         savePreferences()
     }
 
-    func updateAfterMark(in tab: ReviewTab, refresh: Bool, advance: MarkAdvance?, surfaceMode: ReviewMode? = nil) {
+    func updateAfterMark(in tab: ReviewTab, refresh: Bool, advance: MarkAdvance?, surfaceMode: ReviewMode? = nil,
+                         willHide: Bool = false) {
         let mode = surfaceMode ?? tab.mode
-        let shouldAdvance = preferences.autoAdvance && tab.id == activeID && mode != .grid && mode != .survey
+        let inspecting = tab.id == activeID && (mode == .preview || mode == .compare)
+        if inspecting, !preferences.autoAdvance, advance == .focusedFrame { tab.holdFocusedFrame() }
+        let shouldAdvance = preferences.autoAdvance && inspecting
         let movement: MarkAdvance?
         if shouldAdvance {
             movement = advance
@@ -1697,7 +1693,8 @@ final class Workspace {
             tab.updateVisible(marks: marksStore.displaySnapshot, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs,
                               afterMark: movement, surfaceMode: mode)
         } else if movement == .focusedFrame {
-            tab.advance(by: 1, surfaceMode: mode)
+            let step = willHide && tab.navigationTarget(by: 1, surfaceMode: mode) == nil ? -1 : 1
+            tab.advance(by: step, surfaceMode: mode)
         }
         if tab.id == activeID { loadFocusedMetadata() }
     }
@@ -1763,7 +1760,7 @@ final class Workspace {
         if mode == .survey, !clearingFolder, !picked {
             tab.selection.subtract(targets.map(\.id))
         }
-        let advance: MarkAdvance? = if !stillTargeted || clearingFolder || mode == .survey { nil }
+        let advance: MarkAdvance? = if !stillTargeted || clearingFolder || mode == .survey || (reserved != nil && captures.count == 1 && mode != .grid) { nil }
             else if mode == .grid { tab.scope.filtersByTag ? .removedSelection : nil }
             else { .focusedFrame }
         refreshTagProjection(in: tab, surfaceMode: mode, advance: advance)

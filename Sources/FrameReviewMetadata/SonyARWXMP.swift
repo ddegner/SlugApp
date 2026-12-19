@@ -68,8 +68,13 @@ package struct SonyARWXMPLayout {
     private func packet(read: (Range<Int>) throws -> Data) rethrows -> Data? {
         guard let range = directory.packetRange else { return nil }
         let payload = try read(range)
-        if payload.first == 0, payload.allSatisfy({ $0 == 0 }) { return nil }
+        guard !Self.isReservedPacket(payload) else { return nil }
         return TIFFXMPDirectory.packetData(in: payload, range: payload.indices)
+    }
+
+    /// An unused Sony XMP slot is zero-filled. Any nonzero content must parse.
+    package static func isReservedPacket(_ payload: Data) -> Bool {
+        payload.first == 0 && payload.allSatisfy { $0 == 0 }
     }
 
     package func edit(replacingPacket packet: Data, originalByteCount: Int) throws -> Edit {

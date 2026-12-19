@@ -262,7 +262,6 @@ private final class ReviewApplicationDelegate: NSObject, NSApplicationDelegate {
         let folders = pendingFolders
         pendingFolders = []
         shouldShowStartupCommandPalette = false
-        if workspace.commandPalette == .startup { workspace.commandPalette = nil }
         workspace.openDroppedFolders(folders)
     }
 
@@ -548,14 +547,6 @@ private struct ReviewScene: ViewModifier {
                     Text("Check the keyword quotes before saving.")
                 }
             }
-            .alert(AppMetadata.displayName, isPresented: Binding(
-                get: { workspace.noticeWindow == role && workspace.notice != nil },
-                set: { if !$0, workspace.noticeWindow == role { workspace.notice = nil } }
-            )) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text(workspace.notice ?? "")
-            }
             .alert(workspace.metadataEmbeddingRequest?.format.confirmationTitle ?? "Embed Saved Metadata?", isPresented: Binding(
                 get: { workspace.metadataEmbeddingRequest?.window == role },
                 set: { if !$0, workspace.metadataEmbeddingRequest?.window == role { workspace.metadataEmbeddingRequest = nil } }
@@ -593,7 +584,6 @@ private struct ReviewScene: ViewModifier {
         workspace.presentShortcutHelp = { [openWindow] in openWindow(id: "shortcut-help") }
         workspace.presentSettings = { [openSettings] in openSettings() }
         workspace.dismissPreviewWindow = { [dismissWindow] in dismissWindow(id: ReviewWindow.preview.rawValue) }
-        workspace.claimPendingNotice(in: role)
         workspace.startReviewMonitoring()
         applicationDelegate.openPendingFolders()
         if role == .contactSheet {
@@ -766,7 +756,6 @@ struct ReviewWindowRegistration: NSViewRepresentable {
             workspace?.windowRouter.register(window, as: role) { [weak self, weak window] in
                 guard let self, let window, self.window === window else { return }
                 self.register(window)
-                self.workspace?.claimPendingNotice(in: self.role)
                 if self.role == .preview {
                     DispatchQueue.main.async { [weak self, weak window] in
                         guard let window else { return }

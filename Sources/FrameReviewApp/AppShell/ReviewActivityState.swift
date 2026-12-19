@@ -1,3 +1,4 @@
+import FrameReviewCore
 import AppKit
 import Observation
 
@@ -18,6 +19,7 @@ final class ReviewActivityState {
     @ObservationIgnored private var announcedFailures = Set<UUID>()
     private let openedAt = Date()
     @ObservationIgnored private(set) var expirations: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private weak var log: JobLog?
     @ObservationIgnored private var monitoring: Task<Void, Never>?
     @ObservationIgnored private var lastSummary = JobLogFooterSummary(occurrences: [], storageError: nil)
     @ObservationIgnored private var outcomeIssues: [UUID: JobLogEvent] = [:]
@@ -51,6 +53,8 @@ final class ReviewActivityState {
 
     func monitor(_ jobLog: JobLog) {
         guard monitoring == nil else { return }
+        log = jobLog
+        jobLog.setAcknowledgedIssues(acknowledged)
         monitoring = Task { [weak self] in
             for await summary in jobLog.footerSummaries(since: .distantPast) {
                 guard !Task.isCancelled, let self else { return }
@@ -123,6 +127,7 @@ final class ReviewActivityState {
         acknowledged.formUnion(groups.flatMap(\.occurrenceIDs))
         // Include the stable receipt ID so a restored outcome cannot resurrect this issue.
         acknowledged.formUnion(groups.compactMap(\.event.jobID))
+        log?.setAcknowledgedIssues(acknowledged)
         preferences?.set(acknowledged.map(\.uuidString), forKey: acknowledgmentKey)
         refreshIssues()
     }

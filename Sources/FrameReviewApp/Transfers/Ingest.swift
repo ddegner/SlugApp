@@ -1075,14 +1075,14 @@ extension Workspace {
 
     func confirmPreparedIngest(
         _ preview: IngestPreview, sources: [IngestSourceEntry], finish: IngestFinishAction?,
-        operations: FileOperations, validate: @MainActor () throws -> Void
+        operations: FileOperations, context: ExportIngestContext? = nil, validate: @MainActor () throws -> Void
     ) async throws -> FileJob {
         try await Self.recheckIngestSources(sources, captures: preview.skippedCaptureCount > 0)
         try validate()
         if let block = newTransferPlanBlock(for: preview.items.lazy.flatMap({ [$0.source, $0.destination] })) {
             throw HandoffAdmissionError(reason: block)
         }
-        return try await operations.confirmIngest(preview, after: finish)
+        return try await operations.confirmIngest(preview, after: finish, context: context)
     }
 
     nonisolated private static func checkIngestSources(_ sources: [IngestSourceEntry], captures: Bool = false) throws {
@@ -1128,8 +1128,9 @@ extension Workspace {
                 transferWorkflow.commitTask = nil
             }
             do {
+                let context = ExportIngestContext(slug: review.options.slug, templateName: review.template.name)
                 let job = try await confirmPreparedIngest(preview, sources: sources, finish: .openFirst,
-                                                         operations: operations) {
+                                                         operations: operations, context: context) {
                     guard self.dialog === draft, draft.ingestPreview != nil else { throw CancellationError() }
                     guard review.matches(draft, policy: self.preferences.metadataWriteMode, order: self.preferences.metadataReadOrder) else {
                         draft.invalidatePlan()

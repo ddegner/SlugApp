@@ -76,6 +76,14 @@ package enum ImageXMPLayout {
     case cr3(CanonRAWXMPLayout)
     case nef(NikonRAWXMPLayout)
     case qualifiedRAW(QualifiedRAWXMPLayout)
+
+    var fixedPacketRange: Range<Int>? {
+        switch self {
+        case .cr3(let layout): layout.packetRange
+        case .nef(let layout): layout.packetRange
+        default: nil
+        }
+    }
 }
 
 package struct SavedEmbeddingFields {
@@ -308,7 +316,19 @@ package enum MetadataRenderer {
         verifiesStagedJPEG: Bool, fileExtension: String, readerVersion: ImageMetadataReaderVersion
     ) -> ((Data) throws -> Void)? {
         let verifyStaged: ((Data) throws -> Void)?
-        if case .qualifiedRAW(let format) = kind {
+        if let range = layout.fixedPacketRange {
+            verifyStaged = { staged in
+                guard staged.count == data.count,
+                      staged[..<range.lowerBound] == data[..<range.lowerBound],
+                      staged[range.upperBound...] == data[range.upperBound...] else { throw XMPStoreError.conflict }
+                let (_, actual, parsed) = try parse(staged, fileExtension: fileExtension, kind: kind,
+                                                    readerVersion: readerVersion, checksManifestReferences: true)
+                guard parsed.fixedPacketRange == range,
+                      try actual.snapshot(version: .missing) == packet.snapshot(version: .missing) else {
+                    throw XMPStoreError.invalidPacket
+                }
+            }
+        } else if case .qualifiedRAW(let format) = kind {
             verifyStaged = { staged in
                 let verifiedLayout = try QualifiedRAWXMPLayout(staged, as: format)
                 let verifiedPacket = try XMPPacket(verifiedLayout.packet(in: staged), metadataReaderVersion: readerVersion)

@@ -3,6 +3,15 @@ import FrameReviewCore
 import Testing
 
 struct ExportProtocolTests {
+    @Test func catalogHasOneScopePerFieldAndDocumentsEveryName() throws {
+        let guide = try String(contentsOf: #require(ExportProtocol.pluginGuideURL), encoding: .utf8)
+        for field in ExportMetadataField.allCases {
+            #expect(field.isBatch != field.isPhoto)
+            #expect(guide.contains(field.rawValue))
+        }
+        #expect(ExportMetadataField.slug.isBatch && ExportMetadataField.templateName.isBatch)
+    }
+
     @Test func bundledAgentExamplesRoundTripAndRejectUnsafeLinks() throws {
         let guide = try String(contentsOf: #require(ExportProtocol.pluginGuideURL), encoding: .utf8)
         let examples = guide.components(separatedBy: "```json\n").dropFirst().map {

@@ -54,6 +54,7 @@ enum ReviewHistoryEffect {
     case copies(UUID)
     case locations([FileLocationReceipt])
     case folders([ReviewFolderHistory])
+    case folderLocations([FolderLocationReceipt])
 
     @MainActor var overhead: Int {
         switch self {
@@ -65,6 +66,7 @@ enum ReviewHistoryEffect {
         case .copies: 128
         case .locations(let receipts): receipts.count * 512
         case .folders(let changes): changes.count * 1_024
+        case .folderLocations(let changes): changes.reduce(0) { $0 + $1.byteCount }
         }
     }
 
@@ -86,6 +88,7 @@ final class ReviewHistoryAction {
     private(set) var settled = false
     @ObservationIgnored private var waiters: [CheckedContinuation<Bool, Never>] = []
     @ObservationIgnored var writeFailed = false
+    @ObservationIgnored var locationMarks: [String: (before: LocalMark?, after: LocalMark?)] = [:]
     @ObservationIgnored var previousLabels: [String: LocalLabel] = [:]
     @ObservationIgnored var metadataCaptures: [PhotoCapture] = []
     @ObservationIgnored var overhead: MetadataHistoryBudget.Reservation?
@@ -98,7 +101,7 @@ final class ReviewHistoryAction {
     }
 
     var captureByteCount: Int {
-        metadataCaptures.reduce(0) { $0 + 384 + $1.files.count * 384 }
+        metadataCaptures.reduce(locationMarks.count * 256) { $0 + 384 + $1.files.count * 384 }
     }
 
     func finish(_ effect: ReviewHistoryEffect?) {
@@ -241,6 +244,7 @@ final class ReviewUndoHistory {
 
     private func invalidate(_ action: ReviewHistoryAction, olderOnly: Bool, effect: ReviewHistoryEffect?) {
         func folders(_ entry: ReviewHistoryAction, effect: ReviewHistoryEffect?) -> [URL] {
+            if case .folderLocations(let changes) = effect { return changes.map(\.original) }
             if case .folders(let changes) = effect {
                 return changes.flatMap { [$0.original, $0.moved] }
             }

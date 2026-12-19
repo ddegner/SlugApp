@@ -9,39 +9,30 @@ struct FolderContextMenu: View {
     var unavailable = false
 
     private var canOpen: Bool { !workspace.hasReviewModal && !workspace.isQuitting }
-    private var canChange: Bool {
-        let parts = location.reference.url.pathComponents
-        let isVolumeRoot = parts.count <= 3 && parts.dropFirst().first == "Volumes"
-        return workspace.canAcceptFolderTransfer && !unavailable && parts.count > 1 && !isVolumeRoot
-    }
-
-    private var canWriteAPFS: Bool {
-        workspace.tabs.first { $0.lease.url.path == location.reference.path }?.canWrite != false
-    }
 
     var body: some View {
         if let open {
             Button("Open in \(AppMetadata.displayName)", action: open)
                 .disabled(!canOpen)
         }
-        Button("Open in Finder") {
-            workspace.openFolderInFinder(location.reference, within: location.authorization ?? location.reference)
-        }
-        .disabled(!canOpen || unavailable)
+        item(.openFolderInFinder, "Open in Finder")
         Divider()
-        Button("Move to Trash", systemImage: "trash") { mutate(.trash) }
-            .labelStyle(.titleAndIcon)
-            .disabled(!canChange)
+        item(.trashFolder, "Move to Trash", symbol: "trash")
         Divider()
-        Button("Get Info") { workspace.showFolderInfo(location, in: window) }
-            .disabled(!canOpen || unavailable)
-        Button("Rename") { mutate(.rename) }
-            .disabled(!canChange || !canWriteAPFS)
-        Button("Duplicate") { mutate(.duplicate) }
-            .disabled(!canChange || !canWriteAPFS)
+        item(.folderInfo, "Get Info")
+        item(.renameFolder, "Rename")
+        item(.duplicateFolder, "Duplicate")
     }
 
-    private func mutate(_ mutation: FolderMutation) {
-        workspace.requestFolderMutation(mutation, at: location, in: window)
+    private func item(_ kind: ShortcutCommand, _ title: String? = nil, symbol: String? = nil) -> some View {
+        let label = title ?? kind.title
+        let command = workspace.folderAction(kind, url: location.reference.url, in: window,
+                                             unavailable: unavailable) { location }
+        return Button(action: command.perform) {
+            if let symbol { Label(label, systemImage: symbol).labelStyle(.titleAndIcon) }
+            else { Text(label) }
+        }
+        .disabled(!command.isEnabled)
+        .help(command.disabledReason ?? workspace.shortcutHelp(kind.title, for: kind))
     }
 }

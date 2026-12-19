@@ -22,14 +22,22 @@ extension Workspace {
         return canDeliver(captures) ? captures : nil
     }
 
-    func canDeliver(_ captures: [PhotoCapture]) -> Bool {
-        canOpenHandoff && !captures.isEmpty && captures.allSatisfy {
+    func canDeliver(_ captures: [PhotoCapture], exporting: Bool = false) -> Bool {
+        (exporting ? canOpenExport : canOpenHandoff) && !captures.isEmpty && captures.allSatisfy {
             !$0.hasAmbiguousCompanions && transferBlock(for: $0) == nil
         }
     }
 
-    var canOpenHandoff: Bool {
-        dialog == nil && activeTab?.isLoading == false && !runningTransfer && !exports.isWorking
+    var canOpenHandoff: Bool { !runningTransfer && canOpenExport }
+
+    var allowsExportDuringTransfer: Bool {
+        guard runningTransfer else { return true }
+        guard transferWorkflow.isRunning, let job = currentJobSummary, job.isIngest else { return false }
+        return transferReservations?[job.id] != nil
+    }
+
+    var canOpenExport: Bool {
+        dialog == nil && activeTab?.isLoading == false && allowsExportDuringTransfer && !exports.isWorking
             && captureOneCatalogStatus == nil
     }
 
@@ -82,6 +90,7 @@ extension Workspace {
 
     func advanceHandoffMetadataCapture(_ id: String, updating update: (PhotoCapture) -> PhotoCapture) {
         metadataSaves.advanceAcceptedCapture(id, updating: update)
+        transferWorkflow.pendingDrop?.advance(id, updating: update)
         if let reviewed = transferWorkflow.pendingInlineRename, reviewed.id == id {
             transferWorkflow.pendingInlineRename = update(reviewed)
         }

@@ -34,9 +34,12 @@ extension FileOperations {
             output = root
             target = root.url
         }
-        let (job, skipped, nameConflicts, metadataWrites) = try preparePhotoCopy(
+        var (job, skipped, nameConflicts, metadataWrites) = try preparePhotoCopy(
             groups, at: target, in: output, on: root, conflicts: conflicts, templateDate: templateDate
         )
+        for index in job.items.indices {
+            job.items[index].reviewedMembers = groups[job.items[index].group].reviewedCapture?.files
+        }
         let included = Set(job.items.map(\.group))
         let absentSidecars = try groups.enumerated().compactMap { index, group -> URL? in
             guard included.contains(index), let sidecar = group.expectedNoSidecar else { return nil }
@@ -197,7 +200,11 @@ extension FileOperations {
                 }
             }
             try output.checkPathIdentity()
-            items += plan.items
+            items += plan.items.map { member in
+                var item = member
+                item.reviewedMembers = photos[item.group - offset].files
+                return item
+            }
             offset += photos.count
         }
         items[0].manualPhotoCopy = true
@@ -265,7 +272,41 @@ extension FileOperations {
                                 destinationIdentity: output.identity, volumeUUID: output.volumeUUID, reviewedCaptures: captures)
     }
 
+    /// A recursive Contact Sheet can select several folders. Duplicate beside
+    /// each source but persist one ordered job and therefore one Undo.
+    public func planDuplicates(_ groups: [PhotoCopyGroup]) throws -> FileJob {
+        guard !groups.isEmpty else { throw FileOperationError.noFiles }
+        let byFolder = try Dictionary(grouping: groups.indices) { index in
+            guard let capture = groups[index].reviewedCapture else { throw FileOperationError.invalidRecipe }
+            return capture.directory
+        }
+        var members = [[FileJobItem]](repeating: [], count: groups.count)
+        for (folder, indices) in byFolder {
+            let preview = try previewPhotoTransfer(groups: indices.map { groups[$0] }, destination: folder)
+            guard let part = try materializePhotoTransfer(preview, choices: preview.keepBothChoices) else {
+                throw FileOperationError.noFiles
+            }
+            for var item in part.items {
+                item.group = indices[item.group]
+                item.manualPhotoCopy = nil
+                members[item.group].append(item)
+            }
+        }
+        guard members.allSatisfy({ !$0.isEmpty }) else { throw FileOperationError.noFiles }
+        var job = FileJob(id: UUID(), kind: .copy, createdAt: Date(), items: members.flatMap { $0 })
+        job.items[0].manualPhotoCopy = true
+        try persist(job)
+        return job
+    }
+
     public func confirmPhotoTransfer(_ preview: PhotoTransferPreview, choices: [Int: PhotoTransferConflictChoice]) throws -> FileJob? {
+        let job = try materializePhotoTransfer(preview, choices: choices)
+        if let job { try persist(job) }
+        return job
+    }
+
+    private func materializePhotoTransfer(_ preview: PhotoTransferPreview,
+                                          choices: [Int: PhotoTransferConflictChoice]) throws -> FileJob? {
         try Task.checkCancellation()
         let conflicts = Set(preview.conflicts.map(\.id))
         guard Set(choices.keys) == conflicts else { throw FileOperationError.invalidRecipe }
@@ -307,9 +348,11 @@ extension FileOperations {
                                              sourceVersion: item.sourceVersion, folderIdentity: output.identity, volumeUUID: output.volumeUUID))
             }
         }
+        for index in job.items.indices {
+            job.items[index].reviewedMembers = preview.reviewedCaptures[job.items[index].group]?.files
+        }
         try checkPhotoCopyTargets(&job.items, in: output)
         job.items[0].manualPhotoCopy = true
-        try persist(job)
         return job
     }
 
@@ -489,7 +532,8 @@ extension FileOperations {
     }
 
     public func confirmIngest(
-        _ preview: IngestPreview, after finish: IngestFinishAction? = nil, autoIngestRuleID: UUID? = nil
+        _ preview: IngestPreview, after finish: IngestFinishAction? = nil, autoIngestRuleID: UUID? = nil,
+        context: ExportIngestContext? = nil
     ) throws -> FileJob {
         var job = preview.job
         try validateRequiredCopyMetadata(job)
@@ -513,6 +557,7 @@ extension FileOperations {
                 guard let identity = folders[parent.path] else { throw FileOperationError.changed(parent) }
                 job.items[index].folderIdentity = identity
             }
+            job.items[0].ingestContext = context
             job.items[0].manualIngest = autoIngestRuleID == nil ? true : nil
             job.items[0].ingestFinishAction = finish
             job.items[0].autoIngestRuleID = autoIngestRuleID

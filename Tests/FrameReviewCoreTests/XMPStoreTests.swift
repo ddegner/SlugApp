@@ -1242,8 +1242,7 @@ final class XMPStoreTests: XCTestCase {
             XCTAssertNil(unmarked.rating)
             XCTAssertNil(unmarked.label)
             XCTAssertNil(marks[2])
-            XCTAssertEqual(marks[3]?.rating, 3)
-            XCTAssertEqual(marks[3]?.label, "Blue")
+            XCTAssertNil(marks[3], "Corrupt sidecar metadata must not expose older embedded marks as current.")
             XCTAssertEqual(marks[4]?.rating, 2)
             XCTAssertEqual(marks[4]?.label, "Red")
         }
@@ -1360,10 +1359,14 @@ final class XMPStoreTests: XCTestCase {
                 of: "/>", with: "><xmp:Label><rdf:Bag><rdf:li>Red</rdf:li></rdf:Bag></xmp:Label></rdf:Description>"
             )
             try Data(malformed.utf8).write(to: sidecar, options: .atomic)
-            let rejected = try await store.readReviewMarks(sidecar: sidecar, embedded: jpeg)
+            do {
+                _ = try await store.readReviewMarks(sidecar: sidecar, embedded: jpeg)
+                XCTFail("A malformed label is unknown, not an explicit clear.")
+            } catch let error as XMPStoreError {
+                XCTAssertEqual(error, .unsupportedProperty("xmp:Label"))
+            }
             let rejectedFocused = try await store.readReviewMetadata(for: capture)
-            XCTAssertEqual(rejected.label, "")
-            XCTAssertEqual(rejectedFocused.portableLabel, "")
+            XCTAssertNil(rejectedFocused.portableLabel)
             XCTAssertNil(rejectedFocused.values.label)
             XCTAssertNotNil(rejectedFocused.sidecarWriteError)
         }

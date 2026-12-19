@@ -52,7 +52,7 @@ private final class PreviewFileDragSource {
             tab.byID[capture.id] == capture
         else { return }
         drag.begin(
-            from: view, event: event, grabbed: capture, captures: workspace.capturesForDragging(capture, in: tab.previewMode), lease: tab.lease,
+            from: view, event: event, grabbed: capture, captures: workspace.capturesForDragging(capture, in: tab.previewMode), lease: tab.lease, workspace: workspace,
             image: image.map { NSImage(cgImage: $0, size: .zero) })
     }
 }

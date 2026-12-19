@@ -107,7 +107,7 @@ final class TransferProgressMailbox: Sendable {
 extension Workspace {
     var canBeginIngest: Bool {
         !isQuitting && !transferReconnectIsKey && dialog?.isStartingIngest != true && (dialog?.purpose == .ingest
-            || dialog == nil && !runningTransfer && !hasReviewModal && !exports.isWorking && captureOneCatalogStatus == nil)
+            || dialog == nil && !runningTransfer && !hasReviewModal && captureOneCatalogStatus == nil)
     }
 
     func beginIngest(card: URL? = nil) {
@@ -117,7 +117,6 @@ extension Workspace {
             else { presentTransferWindow?(.ingest) }
             return
         }
-        guard dialog == nil, !runningTransfer, !hasReviewModal, !exports.isWorking, captureOneCatalogStatus == nil else { return }
         let draft = IngestDraft()
         var options = manualIngestDefaults
         draft.ingestLocationOverrides = TemplateLocations.extract(from: &options.metadata)
@@ -129,10 +128,10 @@ extension Workspace {
         transferWorkflow.ingestVolumes.loadInitialList(in: self)
     }
 
-    func beginRename(in window: ReviewWindow? = nil) {
+    func beginRename(in window: ReviewWindow? = nil, targets: [PhotoCapture]? = nil) {
         guard !hasReviewModal, let tab = activeTab else { return }
         let mode = window.map(reviewMode(for:)) ?? activeReviewMode
-        let selection = tab.selectedCaptures(in: mode)
+        let selection = targets ?? tab.selectedCaptures(in: mode)
         guard renameProblem(for: selection, in: tab) == nil else { return }
         let draft = RenameDraft(prefix: saved.renamePrefix, renameCaptures: selection)
         draft.source = tab.lease
@@ -283,7 +282,8 @@ extension Workspace {
 
     @discardableResult
     func commitTransfer(_ draft: TransferDraft, activatingIngestIfUnchanged revision: UUID? = nil) -> Task<Void, Never>? {
-        guard dialog === draft, let operations, !isQuitting, !runningTransfer, !exports.isWorking, !draft.committing, !hasTransferPicker(for: draft),
+        guard dialog === draft, let operations, !isQuitting, !runningTransfer, draft.purpose == .ingest || !exports.isWorking,
+              !draft.committing, !hasTransferPicker(for: draft),
               transferCommitTask == nil, captureOneCatalogStatus == nil else { return nil }
         guard draft.hasReview else { return nil }
         if let copy = draft as? CopyDraft { return commitCopyPhotos(copy, operations: operations) }
@@ -530,6 +530,9 @@ extension Workspace {
     }
 
     func transferBlock(for capture: PhotoCapture) -> String? {
+        if transferWorkflow.snapshotRoots.contains(where: { PhotoLibrary.captureID(capture.id, isWithin: $0) }) {
+            return "Wait for this folder copy to finish."
+        }
         if trashingPhotoIDs.contains(capture.id) { return "Wait for Move to Trash to finish." }
         if handoffAdmissionCaptureIDs.contains(capture.id) {
             return captureOneCatalogStatus == nil ? "Wait for Copy or Export to finish preparing this photo."
@@ -576,10 +579,14 @@ extension Workspace {
             return transferHistoryBlock
         }
         let pending = metadataPending.union(metadataSaves.pendingReviewPhotoIDs(marks: marksStore, drafts: draftStore))
-        guard !transferReservations.isEmpty || !pending.isEmpty else { return nil }
+        let export = exports.reservation
+        guard !transferReservations.isEmpty || !pending.isEmpty || export != nil else { return nil }
         let occupied = Set(tabs.flatMap { tab in pending.compactMap { tab.byID[$0] } }
             .flatMap { $0.files.map { CopyDestinations.captureID(for: $0.url) } })
         for path in paths {
+            if export?.conflicts(with: path) == true {
+                return "Wait for Export to finish using \(path.lastPathComponent)."
+            }
             if occupied.contains(CopyDestinations.captureID(for: path)) {
                 return "Wait for the metadata save on \(path.lastPathComponent)."
             }

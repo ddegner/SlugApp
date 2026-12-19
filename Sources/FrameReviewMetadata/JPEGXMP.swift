@@ -147,11 +147,15 @@ package struct JPEGXMPLayout {
         return try scanHeader(&reader, purpose: purpose, version: version)
     }
 
+    package static func hasJPEGSignature(_ data: Data) -> Bool {
+        data.starts(with: [0xff, 0xd8])
+    }
+
     private static func scanHeader(
         _ reader: inout HeaderReader, purpose: HeaderPurpose, version: HeaderVersion
     ) throws -> HeaderPackets? {
         guard let soi = try reader.read(at: 0, count: 2) else { return nil }
-        guard soi[0] == 0xff, soi[1] == 0xd8 else { throw XMPStoreError.unsupportedJPEG }
+        guard hasJPEGSignature(soi) else { throw XMPStoreError.unsupportedJPEG }
         var offset = 2
         var markerBytes = 0
         var photoshopBytes = 0

@@ -324,7 +324,7 @@ extension Workspace {
         switch action {
         case .open:
             access.remember(destination, asRecent: true)
-            addTab(destination)
+            addTab(destination, activateTab: false)
         case .reveal:
             NSWorkspace.shared.activateFileViewerSelecting([destination.url])
         }

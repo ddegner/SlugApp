@@ -524,6 +524,18 @@ struct ReviewTabTests {
             tab.replaceCaptures(try await scan(root), complete: true, marks: [:], ratings: [:])
             #expect(tab.visible.map(\.filename) == ["Frame_2.JPG", "Frame_20.JPG", "Second_0002.JPG"])
             #expect(workspace.currentSelection == [first])
+            let additions = tab.visibleArrivals
+            try #require(additions == [tab.visible.last?.id].compactMap { $0 })
+            tab.replaceCaptures(try await scan(root), complete: true, marks: [:], ratings: [:])
+            #expect(tab.visibleArrivals == additions)
+            let newest = try #require(additions.last)
+            let jump = workspace.reviewCommandAction(.jumpToNewest, surfaceMode: .grid)
+            #expect(jump.isEnabled)
+            jump.perform()
+            #expect(!workspace.reviewCommandAction(.jumpToNewest, surfaceMode: .grid).isEnabled)
+            #expect(tab.focus == newest)
+            #expect(tab.visibleArrivals.isEmpty)
+            #expect(tab.contactSheetReveal?.captureID == newest)
 
             workspace.clearSelection()
             workspace.setFilenameQuery("002, 020, 010", in: tab)

@@ -142,6 +142,26 @@ final class CommandPaletteUITests: XCTestCase {
         XCTAssertFalse(result("printKeyboardShortcuts", in: app).exists)
     }
 
+    func testPaletteOpensInfoForCurrentFolderAndReturnsToItsSelection() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        try await fixture.start(openPreview: false)
+        let app = fixture.app
+        let search = try await openPalette(in: fixture)
+        app.typeText("get folder info")
+        try await fixture.wait { self.result("folderInfo", in: app).exists }
+        app.typeKey(.return, modifierFlags: [])
+        let done = app.buttons["Done"].firstMatch
+        try await fixture.wait { !search.exists && done.isHittable }
+        let path = NSPredicate(format: "value == %@ OR label == %@", fixture.root.path, fixture.root.path)
+        XCTAssertTrue(app.staticTexts.matching(path).firstMatch.exists)
+        app.typeKey(.return, modifierFlags: [])
+        let review = app.windows["review"]
+        let first = review.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", ReviewUIFixture.filename(1))).firstMatch
+        try await fixture.wait { !done.exists && first.isHittable }
+        XCTAssertTrue((first.value as? String)?.hasPrefix("Selected,") == true)
+    }
+
     func testLookUpAndRunPreviewThenCancelBackToThePhoto() async throws {
         let fixture = try ReviewUIFixture()
         defer { fixture.stop() }
@@ -238,7 +258,10 @@ final class CommandPaletteUITests: XCTestCase {
         XCTAssertEqual(feature.label, "Suggest Feature")
         XCTAssertEqual(bug.label, "Report Bug")
         XCTAssertLessThan(feature.frame.minY, bug.frame.minY)
-        XCTAssertTrue(feature.isSelected)
+        XCTAssertFalse(feature.isSelected || bug.isSelected)
+        app.typeKey(.return, modifierFlags: [])
+        try await fixture.wait { search.isHittable && feature.isHittable && bug.isHittable }
+        XCTAssertEqual(search.value as? String, "zzzzzzzzzz")
         app.typeKey(.downArrow, modifierFlags: [])
         try await fixture.wait { bug.isSelected }
         app.typeKey(.upArrow, modifierFlags: [])

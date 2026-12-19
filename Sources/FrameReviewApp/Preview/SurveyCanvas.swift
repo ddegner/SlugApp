@@ -396,7 +396,7 @@ struct SurveyPointerSurface: NSViewRepresentable {
                 finishDrag()
                 fileDrag.begin(from: self, event: event, grabbed: press.photo,
                                captures: input.workspace.capturesForDragging(press.photo, in: .survey),
-                               lease: input.tab.lease, image: image)
+                               lease: input.tab.lease, workspace: input.workspace, image: image)
                 return
             }
             if gesture == nil {

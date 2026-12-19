@@ -282,7 +282,31 @@ final class ReviewInteractionUITests: XCTestCase {
         }
     }
 
+    func testCancelOpenFolderPreservesTheSelectedPhoto() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        try await fixture.start(openPreview: false)
+        let app = fixture.app
+        let contact = app.windows["review"]
+        let first = contact.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", ReviewUIFixture.filename(1))).firstMatch
+        app.typeKey("o", modifierFlags: .command)
+        let choose = app.buttons["Open Folder"].firstMatch
+        try await fixture.wait { choose.exists }
+        app.typeKey(.escape, modifierFlags: [])
+        try await fixture.wait { !choose.exists && first.isHittable }
+        XCTAssertEqual(contact.title, fixture.root.lastPathComponent)
+        XCTAssertTrue((first.value as? String)?.hasPrefix("Selected,") == true)
+    }
+
     func testContactSheetDragsMoveAndOptionCopyPhotosToSidebarFolder() async throws {
+        try await exercisePhotoDrag(openThroughWelcome: true)
+    }
+
+    func testDragToExpandedSubfolderMovesOrCopiesThePair() async throws {
+        try await exercisePhotoDrag(openThroughWelcome: false)
+    }
+
+    private func exercisePhotoDrag(openThroughWelcome: Bool) async throws {
         let fixture = try ReviewUIFixture()
         defer { fixture.stop() }
         let destination = fixture.root.appending(path: "Child", directoryHint: .isDirectory)
@@ -299,26 +323,33 @@ final class ReviewInteractionUITests: XCTestCase {
         }
 
         let app = fixture.app
-        app.launch()
         let contact = app.windows["review"]
         let sidebar = contact.outlines["folderSidebar"]
+        if openThroughWelcome {
+            app.launch()
+            try await fixture.wait { app.textFields["commandPaletteSearch"].exists }
+            func openFolder(_ folder: URL) async throws {
+                app.typeKey("o", modifierFlags: .command)
+                let choose = app.buttons["Open Folder"].firstMatch
+                try await fixture.wait { choose.exists }
+                app.typeKey("g", modifierFlags: [.command, .shift])
+                app.typeKey("a", modifierFlags: .command)
+                app.typeText(folder.path)
+                app.typeKey(.return, modifierFlags: [])
+                try await fixture.wait { choose.isEnabled }
+                choose.click()
+                try await fixture.wait { contact.title == folder.lastPathComponent && !app.textFields["commandPaletteSearch"].exists }
+            }
 
-        func openFolder(_ folder: URL) async throws {
-            app.typeKey("o", modifierFlags: .command)
-            let choose = app.buttons["Open Folder"].firstMatch
-            try await fixture.wait { choose.exists }
-            app.typeKey("g", modifierFlags: [.command, .shift])
-            app.typeKey("a", modifierFlags: .command)
-            app.typeText(folder.path)
-            app.typeKey(.return, modifierFlags: [])
-            try await fixture.wait { choose.isEnabled }
-            choose.click()
-            try await fixture.wait { contact.title == folder.lastPathComponent }
+            try await openFolder(destination)
+            try await openFolder(fixture.root)
+            if !sidebar.exists { app.typeKey("i", modifierFlags: [.command, .shift]) }
+        } else {
+            try await fixture.start(openPreview: false, selectFirstPhoto: false)
+            let disclosure = sidebar.disclosureTriangles.firstMatch
+            try await fixture.wait { disclosure.isHittable }
+            disclosure.click()
         }
-
-        try await openFolder(destination)
-        try await openFolder(fixture.root)
-        if !sidebar.exists { app.typeKey("i", modifierFlags: [.command, .shift]) }
         let folder = sidebar.buttons[destination.lastPathComponent]
         try await fixture.wait { folder.exists && folder.isHittable }
 

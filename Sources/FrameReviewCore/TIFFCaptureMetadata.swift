@@ -103,10 +103,15 @@ struct TIFFCaptureMetadata: Equatable {
         magic == 42 || (allowsOlympusMagic && (magic == 0x4f52 || magic == 0x5352))
     }
 
+    private static func packetBytes(_ data: Data, in image: URL, trimmingUTF8Padding: Bool) -> Data? {
+        if image.pathExtension.lowercased() == "arw", SonyARWXMPLayout.isReservedPacket(data) { return nil }
+        return trimmingUTF8Padding ? XMPPacket.removingUTF8Padding(data) : data
+    }
+
     static func readEditorialPacket(from image: URL, trimmingUTF8Padding: Bool = false) -> Data? {
         withEditorialDirectory(image) { header, root, read in
             let packet = root.flatMap { editorialField(.xmp, root: $0, order: header.order, read: read)?.data }
-            return trimmingUTF8Padding ? packet.map(XMPPacket.removingUTF8Padding) : packet
+            return packet.flatMap { packetBytes($0, in: image, trimmingUTF8Padding: trimmingUTF8Padding) }
         }
     }
 
@@ -114,7 +119,7 @@ struct TIFFCaptureMetadata: Equatable {
         let result: Result<Data?, XMPStoreError>? = withEditorialDirectory(image) { header, root, read in
             guard let root else { return .failure(.invalidPacket) }
             if let packet = editorialField(.xmp, root: root, order: header.order, read: read) {
-                return .success(XMPPacket.removingUTF8Padding(packet.data))
+                return .success(packetBytes(packet.data, in: image, trimmingUTF8Padding: true))
             }
             // A present tag must not be mistaken for an absent one when ImageIO can still read the photo.
             guard field(EditorialTag.xmp.rawValue, in: root.entries, order: header.order) == .absent else {

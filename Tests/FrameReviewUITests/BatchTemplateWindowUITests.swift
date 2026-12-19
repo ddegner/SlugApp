@@ -23,9 +23,13 @@ final class BatchTemplateWindowUITests: XCTestCase {
     }
 
     private func reveal(_ field: XCUIElement, in window: XCUIElement) {
-        guard !field.isHittable else { return }
         let panel = window.scrollViews.containing(.textField, identifier: "Caption").firstMatch
-        for _ in 0..<8 where !field.isHittable { panel.scroll(byDeltaX: 0, deltaY: -140) }
+        for _ in 0..<8 {
+            let bounds = panel.frame.insetBy(dx: 0, dy: 12)
+            let center = CGPoint(x: field.frame.midX, y: field.frame.midY)
+            if bounds.contains(center), field.isHittable { return }
+            panel.scroll(byDeltaX: 0, deltaY: center.y < bounds.minY ? 140 : -140)
+        }
     }
 
     func testFreelanceClientIsReadyInBatchTemplateAndIngest() async throws {
@@ -90,11 +94,12 @@ final class BatchTemplateWindowUITests: XCTestCase {
         let credit = batch.textFields["Credit"]
         let writer = batch.textFields["Caption Writer"]
         try await fixture.wait { credit.exists && writer.exists }
-        reveal(writer, in: batch)
+        reveal(credit, in: batch)
         XCTAssertFalse(batch.sheets.firstMatch.exists)
         XCTAssertFalse(batch.buttons["Save Details"].exists)
         credit.click()
         credit.typeText("J. Smith")
+        reveal(writer, in: batch)
         writer.click()
         writer.typeText("JS")
         capture(batch, "Creator Details in Batch Template")
@@ -341,6 +346,8 @@ final class BatchTemplateWindowUITests: XCTestCase {
         defer { fixture.stop() }
         try await fixture.start(openPreview: false)
         let app = fixture.app
+        let file = app.menuBars.menuBarItems.matching(identifier: "File")
+        XCTAssertEqual(file.count, 1)
         app.typeKey("g", modifierFlags: .command)
         let ingest = app.windows["ingest"]
         let pencil = ingest.buttons["Edit Metadata Fields"]

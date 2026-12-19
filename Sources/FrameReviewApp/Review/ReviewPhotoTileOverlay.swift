@@ -14,13 +14,6 @@ struct PhotoTileGeometry {
         let area = bounds.insetBy(dx: inset, dy: inset)
         imageArea = compact ? area : area.divided(atDistance: 18, from: .minYEdge).remainder
     }
-
-    func imageFrame(for size: CGSize) -> CGRect {
-        let scale = min(imageArea.width / size.width, imageArea.height / size.height)
-        let width = size.width * scale, height = size.height * scale
-        return CGRect(x: imageArea.midX - width / 2, y: imageArea.midY - height / 2,
-                      width: width, height: height)
-    }
 }
 
 enum PhotoTileFilename {
@@ -105,9 +98,6 @@ final class PhotoTileOverlay: NSView {
             needsDisplay = true
         }
     }
-    var outlinedImageSize: CGSize? {
-        didSet { if oldValue != outlinedImageSize { needsDisplay = true } }
-    }
     var usesDarkTheme = false {
         didSet { if oldValue != usesDarkTheme { needsDisplay = true } }
     }
@@ -123,13 +113,6 @@ final class PhotoTileOverlay: NSView {
         filenameHitFrame = nil
         guard let metadata, bounds.width > 12, bounds.height > 19 else { return }
         let geometry = PhotoTileGeometry(bounds)
-        if let outlinedImageSize {
-            let rect = geometry.imageFrame(for: outlinedImageSize)
-            let path = NSBezierPath(rect: rect.insetBy(dx: -0.5, dy: -0.5))
-            path.lineWidth = 1
-            NSColor.labelColor.withAlphaComponent(0.72).setStroke()
-            path.stroke()
-        }
         if thumbnailUnavailable, let image = Self.unavailableImage {
             let frame = NSRect(x: geometry.imageArea.midX - image.size.width / 2, y: geometry.imageArea.midY - image.size.height / 2,
                                width: image.size.width, height: image.size.height)

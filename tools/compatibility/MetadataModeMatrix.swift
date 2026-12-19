@@ -51,10 +51,12 @@ struct MetadataModeMatrix {
             let targets = capture.files.filter {
                 ($0.kind == .raw && policy.embedsRAW) || ($0.kind == .raster && policy.embedsJPEG)
             }.sorted { $0.kind == .raw && $1.kind == .raster }
-            let expectRefusal = !policy.writesSidecar && !targets.contains(capture.primary)
+            // The seed owns Credit only. An image-only write may target either
+            // member of a pair if no earlier source owns the edited headline.
+            let expectRefusal = !policy.writesSidecar && targets.isEmpty
             let plan: CaptureMetadataWritePlan
             do {
-                plan = try await store.planCaptureWrite(patch, to: capture, policy: policy)
+                plan = try await store.planCaptureWrite(patch, to: capture, policy: policy, readOrder: .sidecarJPEGRAW)
             } catch XMPStoreError.requiresAuthoritativeEmbedding where expectRefusal {
                 guard try Data(contentsOf: sidecar) == seed else { throw Failure.changedBystander }
                 for input in originals {

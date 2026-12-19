@@ -21,6 +21,13 @@ struct NikonRAWXMPLayoutTests {
         let layout = try NikonRAWXMPLayout(original)
         let written = try layout.replacingPacket(packet("Caption"), in: original)
         try verifyReplacement(written, for: original, in: range, caption: "Caption")
+        let intended = try XMPPacket(layout.packet(in: written))
+        let verify = try #require(MetadataRenderer.stagedVerification(layout: .nef(layout), kind: .nef,
+            original: original, packet: intended, verifiesStagedJPEG: false, fileExtension: "NEF", readerVersion: .current))
+        try verify(written)
+        var damaged = written
+        damaged[0] ^= 1
+        #expect(throws: XMPStoreError.conflict) { try verify(damaged) }
         try verifyRejections(in: original)
         #expect(throws: XMPStoreError.unsupportedNEF) { try NikonRAWXMPLayout(syntheticNikon(withRawStrip: false)) }
     }

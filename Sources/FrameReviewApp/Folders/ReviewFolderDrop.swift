@@ -35,8 +35,21 @@ extension Workspace {
         } catch { return nil }
     }
 
-    func folderMoveCaptures(_ moves: [ReviewFolderTransfer]) -> [PhotoCapture] {
-        folderCaptures(within: moves.map(\.source))
+    /// Acquire after draining earlier writes. A new edit cannot slip in during copying.
+    func reserveFolderSnapshot(_ roots: [URL]) throws {
+        func overlaps(_ id: String) -> Bool {
+            roots.contains { PhotoLibrary.captureID(id, isWithin: $0) }
+        }
+        guard !metadataSaves.writes.keys.contains(where: overlaps),
+              !metadataPending.contains(where: overlaps),
+              !drafts.contains(where: { overlaps($0.key) && $0.value.isDirty }),
+              !editorialPastes.keys.contains(where: overlaps),
+              !metadataSaves.interruptedSidecars.keys.contains(where: overlaps),
+              !metadataSaves.embeddingIssues.keys.contains(where: overlaps),
+              !folderCaptures(within: roots).contains(where: { metadataSaves.hasAdmission(for: $0.id) }) else {
+            throw HandoffAdmissionError(reason: "Resolve unfinished metadata edits before copying this folder.")
+        }
+        transferWorkflow.snapshotRoots = roots
     }
 
     func folderCaptures(within folders: [URL]) -> [PhotoCapture] {

@@ -348,3 +348,41 @@ extension Workspace {
         presentPrintLayout?()
     }
 }
+
+extension Workspace {
+    func submitPrintJob() {
+        guard printTask == nil else { return }
+        let model = printLayout
+        printTask = Task { [self] in
+            let id = UUID()
+            defer {
+                printTask = nil
+                if printJobStatus?.id == id { printJobStatus = nil }
+            }
+            var receipt = ""
+            await model.printPhotos(progress: { count, total, pdf in
+                let status = JobStatus(id: id, workflow: .printPhotos, phase: total == 0 ? .preparing : .running,
+                                       progress: total == 0 ? nil : .init(completed: count, total: total),
+                                       canStop: !Task.isCancelled && (total == 0 || count + 1 < total))
+                printJobStatus = status
+                guard total > 0 else { return }
+                receipt = pdf == nil ? "\(count) of \(total) print segments accepted." : "PDF saved and verified."
+                if count > 0 {
+                    recordJobLog(jobID: id, workflow: .printPhotos, step: pdf == nil ? "Accepted" : "Verified",
+                                           message: receipt, affectedPath: pdf?.path)
+                }
+                if count == total {
+                    showJobOutcome(JobStatus(id: id, workflow: .printPhotos, phase: .done,
+                                                       progress: status.progress, destination: pdf?.path, message: receipt))
+                }
+            }, onFailure: { issue in
+                showJobOutcome(JobStatus(id: id, workflow: .printPhotos, phase: .failed,
+                                                   message: receipt.isEmpty ? issue : "\(receipt) \(issue)"))
+            })
+            if Task.isCancelled, let status = printJobStatus, status.progress?.completed != status.progress?.total || status.progress == nil {
+                showJobOutcome(JobStatus(id: id, workflow: .printPhotos, phase: .stopped,
+                                         message: receipt.isEmpty ? "Print preparation stopped." : receipt))
+            }
+        }
+    }
+}

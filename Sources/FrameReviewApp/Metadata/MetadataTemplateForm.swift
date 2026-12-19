@@ -152,8 +152,7 @@ struct MetadataApplyField<Heading: View, Input: View>: View {
                 .toggleStyle(.checkbox)
                 .tint(checkboxTint)
                 .frame(width: 16, height: 20)
-                // Typing applies a field, so Tab moves between the values themselves.
-                .focusable(false)
+                .focusable(true)
                 .disabled(!checkboxEnabled)
                 .help(applyHelp)
 
@@ -224,7 +223,7 @@ struct MetadataTemplateFieldRow: View {
                 .toggleStyle(.checkbox)
                 .tint(checkboxTint)
                 .controlSize(.small)
-                .focusable(false)
+                .focusable(true)
                 .accessibilityLabel("Append \(field.title)")
                 .help("Add to existing \(field.title.lowercased())")
             } else if field == .iptc(.supplementalCategories) {
@@ -236,7 +235,7 @@ struct MetadataTemplateFieldRow: View {
                 .toggleStyle(.checkbox)
                 .tint(checkboxTint)
                 .controlSize(.small)
-                .focusable(false)
+                .focusable(true)
                 .accessibilityLabel("Edit Supplemental Categories by Slot")
                 .help("Switch between editing individual slots and replacing the whole list.")
             }
@@ -321,7 +320,7 @@ struct MetadataTemplateFieldRow: View {
                     .labelsHidden()
                     .toggleStyle(.checkbox)
                     .tint(checkboxTint)
-                    .focusable(false)
+                    .focusable(true)
                     .help("Check this position to apply it. A checked blank clears the position.")
                     Text(slot.rawValue.formatted())
                         .font(.caption.monospacedDigit())

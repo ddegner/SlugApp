@@ -66,7 +66,7 @@ struct JobLogTests {
         }
     }
 
-    @Test func compactFooterMatchesRetainedNewestFirstLogAcrossChanges() async throws {
+    @Test func activitySurvivesLogCompactionAndReopeningUntilAcknowledged() async throws {
         try await withLogPath { path in
             let log = JobLog(fileURL: path, limits: .init(entries: 6))
             let start = Date(timeIntervalSince1970: 10_000)
@@ -92,15 +92,24 @@ struct JobLogTests {
             await log.flush()
             await compare()
             #expect(await log.footerSummary(since: start).errors.isEmpty)
-            log.record(.init(jobID: nil, workflow: .application, severity: .error, step: "Unresolved",
-                             message: "Keep until evicted", timestamp: start))
+            let unresolved = JobLogEvent(jobID: nil, workflow: .application, severity: .error, step: "Unresolved",
+                                         message: "Check the saved file", timestamp: start)
+            log.record(unresolved)
             await log.flush()
             #expect(await log.footerSummary(since: start).errors.count == 1)
             for index in 0..<9 {
                 log.record(.init(jobID: nil, workflow: .application, step: "Progress", message: String(index)))
                 await log.flush()
-                await compare()
+                #expect(await log.footerSummary(since: start).errors == [unresolved])
             }
+            #expect(await log.snapshot().currentErrors(since: start).isEmpty)
+            let reopened = JobLog(fileURL: path)
+            #expect(await reopened.footerSummary(since: start).errors == [unresolved])
+            log.setAcknowledgedIssues([unresolved.id])
+            for index in 0..<8 {
+                log.record(.init(jobID: nil, workflow: .application, step: "Progress", message: String(index)))
+            }
+            await log.flush()
             #expect(await log.footerSummary(since: start).errors.isEmpty)
             log.record(error)
             await log.flush()

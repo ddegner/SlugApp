@@ -1,5 +1,5 @@
 import Foundation
-import FrameReviewCore
+@testable import FrameReviewCore
 import Testing
 @testable import FrameReviewApp
 

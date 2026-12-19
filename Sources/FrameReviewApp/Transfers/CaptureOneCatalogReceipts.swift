@@ -1,3 +1,4 @@
+import FrameReviewCore
 import Foundation
 
 struct CaptureOneImportNotSubmitted: LocalizedError {

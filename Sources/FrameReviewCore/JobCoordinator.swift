@@ -13,6 +13,32 @@ public struct JobPlan<Target> {
     }
 }
 
+/// A plugin can write anywhere inside its authorized folder. Its immutable
+/// source groups and that folder remain reserved even when the picker closes.
+public struct ExportReservation: Sendable {
+    private let inputs: Set<String>
+    private let destination: URL?
+
+    public init(captures: [PhotoCapture], destination: URL?) {
+        inputs = Set(captures.lazy.flatMap(\.files).map { Self.group($0.url) })
+        self.destination = destination
+    }
+
+    private static func group(_ file: URL) -> String {
+        CopyDestinations.captureID(for: file.standardizedFileURL)
+    }
+
+    public func conflicts(with file: URL, released: Bool = false) -> Bool {
+        if !released && inputs.contains(Self.group(file)) { return true }
+        guard let destination else { return false }
+        return PhotoLibrary.fileURL(file, isWithin: destination, allowsEqual: true, caseSensitive: false)
+    }
+}
+
+public enum OperationOutcome: String, Codable, Sendable {
+    case verified, failed, uncertain, unattempted
+}
+
 public enum JobEvent: Equatable, Sendable {
     case verified, failed, uncertain, stopped
 }

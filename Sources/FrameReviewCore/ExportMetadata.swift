@@ -3,15 +3,72 @@ import FrameReviewMetadata
 
 /// Names in protocol 2. Source paths are never implicit in a file entry.
 public enum ExportMetadataField: String, Codable, Sendable, CaseIterable {
-    case presetName, folder, parentfolder, folderPath, client
+    case presetName, folder, parentfolder, folderPath, client, slug, templateName
     case original, originalPaths, capturedate, jobid, city, state, country, event
     case creator, caption, headline, keywords, credit, copyright, rating, label, gps
 
-    public var isBatch: Bool {
-        switch self {
-        case .presetName, .folder, .parentfolder, .folderPath, .client: true
-        default: false
+    /// This catalog also drives the validator and the published JSON schemas.
+    private static let catalog: [String: [String]] = {
+        guard let url = Bundle.module.url(forResource: "ExportFields", withExtension: "json", subdirectory: "Resources"),
+              let data = try? Data(contentsOf: url),
+              let fields = try? JSONDecoder().decode([String: [String]].self, from: data) else { return [:] }
+        return fields
+    }()
+
+    public var isBatch: Bool { Self.catalog["context"]?.contains(rawValue) == true }
+    public var isPhoto: Bool { Self.catalog["photo"]?.contains(rawValue) == true }
+}
+
+/// A description of the confirmed Ingest choices, never a delivery instruction.
+public struct ExportIngestContext: Codable, Equatable, Sendable {
+    public let slug: String?
+    public let templateName: String?
+
+    public init(slug: String?, templateName: String?) {
+        self.slug = slug
+        self.templateName = templateName
+    }
+
+    func value(for field: ExportMetadataField) -> String? {
+        switch field {
+        case .slug: slug
+        case .templateName: templateName
+        default: nil
         }
+    }
+}
+
+extension FileTransferHistoryReader {
+    /// Disclose a field only when every selected image has a matching publication
+    /// and all publications agree. A recent preset or a shared folder proves nothing.
+    public func exportContext(for captures: [PhotoCapture], enabled: Set<ExportMetadataField>) throws -> [String: String] {
+        let fields = enabled.intersection([.slug, .templateName])
+        guard !fields.isEmpty, !captures.isEmpty else { return [:] }
+        var requested: [URL: FileVersion] = [:]
+        for capture in captures {
+            for file in capture.files where file.kind.isImage {
+                try Task.checkCancellation()
+                requested[file.url.standardizedFileURL] = try FileVersion.read(file.url, matching: file)
+            }
+        }
+        guard !requested.isEmpty else { return [:] }
+        var sources: [URL: ExportIngestContext] = [:]
+        for (item, context) in try journal().ingestContextItems(for: Set(requested.keys)) {
+            try Task.checkCancellation()
+            guard let revision = requested[item.destination], item.matchesPublishedCopy(revision),
+                  try item.completedCopyProof() != nil else { continue }
+            if let previous = sources[item.destination], previous != context { return [:] }
+            sources[item.destination] = context
+        }
+        guard sources.count == requested.count, let first = sources.values.first else { return [:] }
+        var shared: [String: String] = [:]
+        for field in fields {
+            guard let value = first.value(for: field), validExportText(value),
+                  !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  sources.values.allSatisfy({ $0.value(for: field) == value }) else { continue }
+            shared[field.rawValue] = value
+        }
+        return shared
     }
 }
 

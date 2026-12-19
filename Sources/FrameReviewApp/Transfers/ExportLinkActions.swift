@@ -1,27 +1,7 @@
 import AppKit
+import FrameReviewCore
 import CryptoKit
 import SwiftUI
-
-enum ExportDraftStatus: String, Codable, Sendable {
-    case requested, saved, unconfirmed
-}
-
-extension ExportJobRecord {
-    var finishedLinks: [String] {
-        guard runnerReturned, !stoppedBeforeLaunch, cooperativeStopRequested != true, interruptedOnQuit != true,
-              message == nil, runnerIssue == nil, failed == 0, pending == 0, accepted > 0 else { return [] }
-        return shareURLs ?? shareURL.map { [$0] } ?? []
-    }
-
-    var finishedLink: String? {
-        let links = finishedLinks
-        return links.count == 1 ? links[0] : nil
-    }
-
-    var deliveryFolder: String {
-        values?["folder"] ?? manifest.destination
-    }
-}
 
 /// User-initiated action only. No plugin-supplied recipient, command, or draft text.
 struct ExportEmailRequest: Encodable, Sendable {

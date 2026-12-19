@@ -151,7 +151,7 @@ struct ExportNaming: Sendable, Equatable {
     }
 
     /// One snapshot per photo. Only requested output keys leave Frame Review.
-    @concurrent func groups(_ captures: [PhotoCapture], preview: Bool = false) async throws -> [ExportGroup] {
+    @concurrent func groups(_ captures: [PhotoCapture], preview: Bool = false, history: FileTransferHistoryReader? = nil) async throws -> [ExportGroup] {
         try validate()
         let shared = try Self.tokens(sharedPatterns)
         let perFile = try Self.tokens([filename], filename: true)
@@ -165,7 +165,13 @@ struct ExportNaming: Sendable, Equatable {
                                      "folderPath": source.path, "client": client, "presetName": presetName,
                                      "date": TransferNaming.day(date, in: timeZone)]
         let keys = Set(approved.map(\.rawValue))
-        let context = base.filter { keys.contains($0.key) && !$0.value.isEmpty }
+        var context = base.filter { keys.contains($0.key) && !$0.value.isEmpty }
+        if let history, !approved.isDisjoint(with: [.slug, .templateName]) {
+            // A missing history record is not a missing destination variable.
+            let available = try? await history.exportContext(for: captures, enabled: approved)
+            try Task.checkCancellation()
+            if let available { context.merge(available) { existing, _ in existing } }
+        }
         let separate = mixed == .separate || resolution.separate
         var missing = Set<String>()
         var conflicts = Set<String>()

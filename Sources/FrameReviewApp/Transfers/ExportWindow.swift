@@ -435,7 +435,7 @@ struct JobLogExportDetails: View {
                 Text("\(record.accepted) of \(record.manifest.captures.count) accepted")
                     .monospacedDigit().foregroundStyle(.secondary)
                 stateNote(record)
-                if let values = record.values, !values.isEmpty {
+                if record.hasConfirmedDelivery, let values = record.values, !values.isEmpty {
                     DisclosureGroup("Results") {
                         ForEach(values.keys.sorted(), id: \.self) { key in
                             LabeledContent(key, value: values[key] ?? "").textSelection(.enabled)
@@ -494,7 +494,7 @@ struct JobLogExportDetails: View {
                         HStack {
                             Text(verbatim: filename)
                             Spacer()
-                            Text(photoResultTitle(outcome)).foregroundStyle(.secondary)
+                            Text(photoResultTitle(record.outcome(for: outcome))).foregroundStyle(.secondary)
                         }
                         if let identifier = outcome?.outputIdentifier, identifier != filename {
                             Text(verbatim: identifier).font(.caption).foregroundStyle(.secondary)
@@ -512,22 +512,23 @@ struct JobLogExportDetails: View {
         .scrollBounceBehavior(.basedOnSize)
     }
 
-    private func photoResultTitle(_ result: ExportCaptureResult?) -> String {
-        switch result?.status {
-        case .accepted: "Exported"
+    private func photoResultTitle(_ outcome: OperationOutcome) -> String {
+        switch outcome {
+        case .verified: "Exported"
         case .failed: "Failed"
-        case .pending, nil: "No receipt"
+        case .uncertain: "Unconfirmed"
+        case .unattempted: "Not attempted"
         }
     }
 
     private func actions(_ record: ExportJobRecord) -> some View {
         HStack {
-            if let link = record.galleryURL, let url = URL(string: link) {
+            if record.hasConfirmedDelivery, let link = record.galleryURL, let url = URL(string: link) {
                 Button("Open Gallery") {
                     if isSelected() { NSWorkspace.shared.open(url) }
                 }
             }
-            if let path = record.catalogPath {
+            if record.hasConfirmedDelivery, let path = record.catalogPath {
                 Button("Reveal Catalog") {
                     if isSelected() { NSWorkspace.shared.activateFileViewerSelecting([URL(filePath: path)]) }
                 }

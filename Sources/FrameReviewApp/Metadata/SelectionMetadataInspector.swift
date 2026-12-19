@@ -93,6 +93,7 @@ struct EditorialMetadataInspector<Status: View>: View {
                     .toggleStyle(.checkbox)
                     .controlSize(.small)
                     .accessibilityLabel(field.title)
+                    .focusable(true)
                     .accessibilityIdentifier("include-metadata-\(field.title)")
                     .disabled(!canEdit || !available)
                 title.foregroundStyle(dimmed ? .secondary : .primary)
