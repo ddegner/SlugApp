@@ -27,6 +27,17 @@ struct JobStatusTests {
         #expect(completed == ["B", "A1", "A2", "A3"])
     }
 
+    @Test func stopNamesTheSpecificActionAndKeepsTheSameTargetWhileStopping() {
+        for name in ["Copy Folders", "Move Folders", "Duplicate Folder", "Undo", "Redo"] {
+            var job = JobStatus(id: UUID(), workflow: .application, phase: .running, titleOverride: name)
+            #expect(job.stopLabel == "Stop " + name)
+            job.phase = .stopping
+            #expect(job.stopLabel == "Stop " + name)
+        }
+        let export = JobStatus(id: UUID(), workflow: .export, phase: .running)
+        #expect(export.stopLabel == "Stop Export")
+    }
+
     @Test func stoppingDropDoesNotCancelIndependentUndoOrPrint() async throws {
         let (workspace, root) = makeWorkspace()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -215,18 +226,33 @@ struct JobStatusTests {
         #expect(expiration.isCancelled)
     }
 
+    @Test(arguments: [JobLogWorkflow.saveMetadata, .batchMetadata, .embedMetadata])
+    func verifiedMetadataIsSilentAndCannotDismissAnotherFailure(_ workflow: JobLogWorkflow) async {
+        let (workspace, root) = makeWorkspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let failure = JobStatus(id: UUID(), workflow: workflow, phase: .needsAttention, message: "Outside edit")
+        let success = JobStatus(id: UUID(), workflow: workflow, phase: .done, message: "Verified")
+        workspace.showJobOutcome(failure)
+        workspace.showJobOutcome(success)
+        #expect(workspace.displayedJobStatuses == [failure])
+        #expect(workspace.reviewActivity.expirations[success.id] == nil)
+        let log = await workspace.jobLog.snapshot(matching: .init(jobID: success.id))
+        #expect(log.entries.map(\.message) == ["Verified"])
+        #expect(log.entries.first?.step == "Done")
+    }
+
     @Test func unrelatedSuccessExpiresWithoutDismissingAnUnresolvedJob() async {
         let (workspace, root) = makeWorkspace()
         defer { try? FileManager.default.removeItem(at: root) }
         let ingest = JobStatus(id: UUID(), workflow: .ingest, phase: .needsAttention, message: "Reconnect the backup.")
         let export = JobStatus(id: UUID(), workflow: .export, phase: .failed)
-        let embed = JobStatus(id: UUID(), workflow: .embedMetadata, phase: .done)
+        let copy = JobStatus(id: UUID(), workflow: .copyPhotos, phase: .done)
         workspace.showJobOutcome(ingest)
         workspace.showJobOutcome(export)
-        workspace.showJobOutcome(embed)
-        #expect(workspace.displayedJobStatuses == [embed, export, ingest])
+        workspace.showJobOutcome(copy)
+        #expect(workspace.displayedJobStatuses == [copy, export, ingest])
 
-        await workspace.reviewActivity.expirations[embed.id]?.value
+        await workspace.reviewActivity.expirations[copy.id]?.value
         #expect(workspace.displayedJobStatuses == [export, ingest])
         workspace.showJobOutcome(JobStatus(id: export.id, workflow: .export, phase: .done))
         #expect(workspace.displayedJobStatuses.map(\.id) == [export.id, ingest.id])

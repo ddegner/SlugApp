@@ -158,6 +158,68 @@ struct FolderUndoAndRelocationTests {
         #expect(!FileManager.default.fileExists(atPath: dest.appending(path: "Selects").path))
     }
 
+    @Test(arguments: [false, true])
+    func copyFailureAccountsForEveryFolderAndOnlyUndoesVerifiedCopies(relaunch: Bool) async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let support = root.appending(path: "Support", directoryHint: .isDirectory)
+        let files = FileManager.default
+        let folders = ["A", "B", "C"].map { root.appending(path: $0, directoryHint: .isDirectory) }
+        let dest = root.appending(path: "Dest", directoryHint: .isDirectory)
+        for folder in folders + [dest] { try files.createDirectory(at: folder, withIntermediateDirectories: false) }
+        for (i, folder) in folders.enumerated() { try Data([UInt8(i)]).write(to: folder.appending(path: "Frame.JPG")) }
+        let original = testWorkspace(supportDirectory: support)
+        _ = original.access.authorize(root)
+        original.transferWorkflow.reservations = [:]
+        let drop = try #require(original.previewFolderDrop(folders, into: dest, action: .copy))
+        let workspace: Workspace
+        let jobID: UUID
+        let collision = dest.appending(path: "B", directoryHint: .isDirectory)
+        if relaunch {
+            let worker = try #require(original.operations)
+            jobID = UUID()
+            try files.createDirectory(at: collision, withIntermediateDirectories: false)
+            let job = try await worker.performFolderJob(id: jobID, requests: drop.transfers.map(FolderRequest.transfer))
+            #expect(job.items.map(\.outcome) == [.verified, .failed, .unattempted])
+            // Reopen after the worker finished, before Activity received the result.
+            workspace = testWorkspace(supportDirectory: support)
+            workspace.refreshHistory(recoveringBatches: true)
+            await workspace.historyTask?.value
+        } else {
+            workspace = original
+            try #require(workspace.transferDroppedFolders(drop))
+            jobID = try #require(workspace.dropJobStatus?.id)
+            try files.createDirectory(at: collision, withIntermediateDirectories: false)
+            await workspace.dropTransferTask?.value
+        }
+        let status = try #require(workspace.jobOutcomes.first { $0.id == jobID })
+        #expect(status.phase == .failed)
+        #expect(status.message?.hasPrefix("1 of 3 folders copied. 1 failed, 1 unattempted.") == true)
+        let log = await workspace.jobLog.snapshot(matching: .init(jobID: jobID))
+        #expect(log.entries.filter { $0.step == "Failed" }.count == 1)
+        for outcome in ["verified", "failed", "unattempted"] {
+            #expect(log.entries.filter { $0.step == "Copy Folders · " + outcome }.count == 1)
+        }
+        let copied = dest.appending(path: "A/Frame.JPG")
+        #expect(try Data(contentsOf: copied) == Data([0]))
+        #expect(!files.fileExists(atPath: dest.appending(path: "C").path))
+        #expect(workspace.reviewUndoHistory.next(.undo)?.name == "Verified Changes")
+        workspace.runReviewHistory(.undo)
+        await workspace.reviewUndoTask?.value
+        #expect(!files.fileExists(atPath: copied.path))
+        #expect(files.fileExists(atPath: collision.path))
+        workspace.runReviewHistory(.redo)
+        await workspace.reviewUndoTask?.value
+        #expect(try Data(contentsOf: copied) == Data([0]))
+        #expect(try files.contentsOfDirectory(atPath: collision.path).isEmpty)
+        #expect(!files.fileExists(atPath: dest.appending(path: "C").path))
+        for (i, folder) in folders.enumerated() {
+            #expect(try Data(contentsOf: folder.appending(path: "Frame.JPG")) == Data([UInt8(i)]))
+        }
+        let worker = try #require(workspace.operations)
+        #expect(try await worker.recoverFolderJobs().isEmpty)
+    }
+
     @Test func savedRecursiveSelectionFollowsChildRenameAfterReopening() async throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }

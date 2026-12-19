@@ -119,7 +119,9 @@ struct ARWEmbeddingTests {
 
         #expect(workspace.metadataPending.isEmpty)
         #expect(workspace.metadataEmbeddingProgress == nil)
-        #expect(workspace.displayedJobStatus?.message?.contains("1 Sony ARW updated, 0 unchanged, 0 couldn’t be updated.") == true)
+        #expect(workspace.jobOutcomes.allSatisfy { $0.workflow != .embedMetadata || $0.phase != .done })
+        let embeddingLog = await workspace.jobLog.snapshot(matching: .init(workflow: .embedMetadata))
+        #expect(embeddingLog.entries.contains { $0.step == "Done" && $0.message == "1 Sony ARW updated, 0 unchanged, 0 couldn’t be updated." })
         #expect(tab.selection == selected)
         #expect(tab.focus == pair.id)
         let refreshed = try #require(tab.byID[pair.id])
@@ -233,7 +235,9 @@ struct ARWEmbeddingTests {
             let completed = try #require(tab.byID[before.id])
             #expect(completed.primary == staged)
             expectCachedPreviews(originalPreviews, for: completed, in: workspace)
-            #expect(workspace.displayedJobStatus?.message == "1 Sony ARW updated, 0 unchanged, 0 couldn’t be updated.")
+            #expect(workspace.jobOutcomes.allSatisfy { $0.workflow != .embedMetadata || $0.phase != .done })
+            let embeddingLog = await workspace.jobLog.snapshot(matching: .init(workflow: .embedMetadata))
+            #expect(embeddingLog.entries.contains { $0.step == "Done" && $0.message == "1 Sony ARW updated, 0 unchanged, 0 couldn’t be updated." })
         }
     }
 

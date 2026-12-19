@@ -167,11 +167,11 @@ private struct ReviewProgressPopover: View {
                         .controlSize(.small)
                         .buttonStyle(.bordered)
                         .disabled(!status.canStop || status.phase == .stopping)
-                        .help(stopHelp(status))
-                        .accessibilityLabel("Stop " + status.workflow.rawValue)
+                        .help(status.stopLabel + ". Published changes are kept.")
+                        .accessibilityLabel(status.stopLabel)
                         .accessibilityIdentifier("reviewFooterStopJob")
                 } else if status.phase == .stopped {
-                    ReviewActivityIcon(glyph: "book", label: "Open " + status.workflow.rawValue + " Log",
+                    ReviewActivityIcon(glyph: "book", label: "Open " + status.actionName + " Log",
                                        help: "Show the completed and remaining work") { openLog(status.id) }
                 }
             }
@@ -223,9 +223,6 @@ private struct ReviewProgressPopover: View {
         return status.progressLabel ?? status.message
     }
 
-    private func stopHelp(_ status: JobStatus) -> String {
-        "Stop \(status.workflow.rawValue). Published changes are kept."
-    }
 }
 
 private struct ReviewActivityBar: View {

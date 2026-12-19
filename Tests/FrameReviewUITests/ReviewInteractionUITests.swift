@@ -203,8 +203,6 @@ final class ReviewInteractionUITests: XCTestCase {
         try files.copyItem(at: fixture.root.appending(path: ReviewUIFixture.filename(1)), to: child.appending(path: photo))
         let trash = try files.url(for: .trashDirectory, in: .userDomainMask, appropriateFor: child, create: false)
             .appending(path: name, directoryHint: .isDirectory)
-        defer { try? files.removeItem(at: trash) }
-
         try await fixture.start(openPreview: false)
         let app = fixture.app
         let contact = app.windows["review"]
@@ -256,6 +254,12 @@ final class ReviewInteractionUITests: XCTestCase {
         confirm.click()
         try await fixture.wait { !files.fileExists(atPath: renamed.path) && files.fileExists(atPath: trash.appending(path: photo).path) }
         try await fixture.wait { !current.exists && !sidebar.buttons[name].exists }
+        XCTAssertTrue(files.fileExists(atPath: copy.appending(path: photo).path))
+
+        app.typeKey("z", modifierFlags: .command)
+        try await fixture.wait {
+            files.fileExists(atPath: renamed.appending(path: photo).path) && !files.fileExists(atPath: trash.path)
+        }
         XCTAssertTrue(files.fileExists(atPath: copy.appending(path: photo).path))
     }
 

@@ -78,7 +78,7 @@ For diagnosis, set `FRAME_REVIEW_TRACE=YES` on the caption benchmark and capture
 
 The presentation and repeat tools send held arrows through the foreground event stream because direct PID delivery can lose autorepeats. Keep the isolated host frontmost. A foreground change during a hold cancels the trial.
 
-A repeat trial is valid only when the application independently recorded all 20 key-down events. Incomplete delivery is an invalid trial. The presentation benchmark's intermediate repeat frames do not establish event delivery or require every obsolete frame to be painted; use the repeat probe to qualify the final eligible target.
+Use at least 24 frames for the repeat probe. Both legs start at a checked position and end inside the eligible range. A repeat trial is valid only when the application independently recorded all 20 key-down events. The probe exits with code 3 for incomplete delivery or an incorrect starting position and code 4 for a wrong final photo after all 20 events. The expected photo for the received count is diagnostic only. An incomplete trial never passes. The presentation benchmark's intermediate repeat frames do not establish event delivery or require every obsolete frame to be painted; use the repeat probe to qualify the final eligible target.
 
 The soak pauses when another application becomes foreground, and paused time does not count toward its active duration. Its key events target only the isolated application PID. Use at least 64 fixture photos.
 

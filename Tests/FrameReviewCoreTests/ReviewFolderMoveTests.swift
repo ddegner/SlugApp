@@ -96,6 +96,37 @@ struct ReviewFolderMoveTests {
         #expect(try Data(contentsOf: later) == Data([22]))
     }
 
+    @Test(arguments: ["exact item", "link", "occupied"])
+    func trashAccessIsLimitedToTheRecordedItem(_ scenario: String) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let files = FileManager.default
+        let parent = try JobDirectory(url: fixture.source.deletingLastPathComponent(), writable: true)
+        let snapshot = try FolderSnapshot(JobDirectory(url: fixture.source, writable: false))
+        let trash = fixture.output.appending(path: "Renamed by Finder", directoryHint: .isDirectory)
+        let physical = scenario == "link" ? fixture.output.appending(path: "Other") : trash
+        try files.moveItem(at: fixture.source, to: physical)
+        if scenario == "link" { try files.createSymbolicLink(at: trash, withDestinationURL: physical) }
+        let collision = URL(fileURLWithPath: fixture.source.path, isDirectory: false)
+        if scenario == "occupied" { try Data([9]).write(to: collision) }
+        let receipt = FolderLocationReceipt(original: fixture.source, trash: trash, parent: parent.identity,
+                                            volume: parent.volumeUUID, snapshot: snapshot)
+        // Search and rename a known child, but do not list the container.
+        try files.setAttributes([.posixPermissions: 0o300], ofItemAtPath: fixture.output.path)
+        defer { try? files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fixture.output.path) }
+        let ops = try FileOperations(journalURL: fixture.root.appending(path: "Files.sqlite"))
+        let request = FolderRequest.reverse(.location(receipt))
+        if scenario == "exact item" {
+            let undo = try await ops.performFolderJob(id: UUID(), requests: [request])
+            #expect(undo.complete)
+            #expect(try Data(contentsOf: fixture.source.appending(path: "Keep.JPG")) == fixture.bytes)
+        } else {
+            await #expect(throws: (any Error).self) { try await ops.performFolderJob(id: UUID(), requests: [request]) }
+            #expect(try Data(contentsOf: physical.appending(path: "Keep.JPG")) == fixture.bytes)
+            if scenario == "occupied" { #expect(try Data(contentsOf: collision) == Data([9])) }
+        }
+    }
+
     @Test func stagingCleanupNeverDeletesForeignOrReplacedFiles() throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
@@ -202,6 +233,198 @@ struct ReviewFolderMoveTests {
         let wrongCaseFolder = fixture.root.appending(path: "Input/shoot", directoryHint: .isDirectory)
         #expect(PhotoLibrary.captureID(caseSensitiveID, isWithin: mixed, caseSensitive: true))
         #expect(!PhotoLibrary.captureID(caseSensitiveID, isWithin: wrongCaseFolder, caseSensitive: true))
+    }
+
+    @Test(arguments: [FolderCheckpoint.prepared, .published])
+    func copyRecoveryUsesTheLastCommittedProof(at checkpoint: FolderCheckpoint) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let journal = fixture.root.appending(path: "Files.sqlite")
+        let interrupted = fixture.root.appending(path: "Interrupted.sqlite")
+        let ops = try FileOperations(journalURL: journal)
+        let plan = try FileOperations.previewReviewFolderTransfer(fixture.source, into: fixture.output, action: .copy)
+        let id = UUID()
+        let job = try await ops.performFolderJob(id: id, requests: [.transfer(plan)]) { _, step in
+            guard step == checkpoint else { return }
+            // Snapshot the committed SQLite state *before* unwinding can record the error.
+            try FileManager.default.copyItem(at: journal, to: interrupted)
+            throw CocoaError(.fileWriteUnknown)
+        }
+        #expect(!job.complete)
+        let reopened = try FileOperations(journalURL: interrupted)
+        let recovered = try #require(try await reopened.recoverFolderJobs().first)
+        #expect(recovered.id == id)
+        #expect(try Data(contentsOf: fixture.source.appending(path: "Keep.JPG")) == fixture.bytes)
+        if checkpoint == .published {
+            #expect(job.items.first?.outcome == .uncertain)
+            #expect(recovered.complete)
+            #expect(recovered.locations.first?.original == plan.destination)
+            #expect(try Data(contentsOf: plan.destination.appending(path: "Keep.JPG")) == fixture.bytes)
+            let trashed = try await reopened.reverseFolderLocations(recovered.locations) { _ in }
+            #expect(!FileManager.default.fileExists(atPath: plan.destination.path))
+            _ = try await reopened.reverseFolderLocations(trashed) { _ in }
+        } else {
+            #expect(job.items.first?.outcome == .failed)
+            #expect(recovered.verified.isEmpty)
+            #expect(!FileManager.default.fileExists(atPath: plan.destination.path))
+        }
+        try await reopened.finishFolderJob(id)
+        #expect(try await reopened.recoverFolderJobs().isEmpty)
+    }
+
+    @Test(arguments: ["member", "root", "symlink", "parent"])
+    func recoveryNeverGrantsUndoForAnEditedOrSubstitutedTree(_ replaced: String) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let files = FileManager.default
+        let journal = fixture.root.appending(path: "Files.sqlite")
+        let ops = try FileOperations(journalURL: journal)
+        let identity = try #require(FolderScanRootIdentity.identity(at: fixture.source))
+        let job = try await ops.performFolderJob(id: UUID(), requests: [.duplicate(fixture.source, identity)])
+        let destination = try #require(job.locations.first?.original)
+        let parked = fixture.root.appending(path: "Parked", directoryHint: .isDirectory)
+        if replaced == "parent" {
+            try files.moveItem(at: destination.deletingLastPathComponent(), to: parked)
+            try files.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: false)
+            try files.moveItem(at: parked.appending(path: destination.lastPathComponent), to: destination)
+        } else if replaced == "member" {
+            try Data([8]).write(to: destination.appending(path: "Keep.JPG"))
+        } else {
+            try files.moveItem(at: destination, to: parked)
+            if replaced == "symlink" { try files.createSymbolicLink(at: destination, withDestinationURL: parked) }
+            else { try files.copyItem(at: parked, to: destination) }
+        }
+        let reopened = try FileOperations(journalURL: journal)
+        let result = try #require(try await reopened.recoverFolderJobs().first)
+        #expect(result.items.first?.outcome == .uncertain)
+        #expect(result.locations.isEmpty)
+        await #expect(throws: (any Error).self) { try await reopened.reverseFolderLocations(job.locations) { _ in } }
+        #expect(try Data(contentsOf: destination.appending(path: "Keep.JPG")) == (replaced == "member" ? Data([8]) : fixture.bytes))
+    }
+
+    @Test(arguments: [1, 2])
+    func stopAfterPublicationVerifiesTheCurrentCopyAndDoesNotStartTheNext(count: Int) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let journal = fixture.root.appending(path: "Files.sqlite")
+        let ops = try FileOperations(journalURL: journal)
+        let identity = try #require(FolderScanRootIdentity.identity(at: fixture.source))
+        let requests = Array(repeating: FolderRequest.duplicate(fixture.source, identity), count: count)
+        let job = try await Task {
+            try await ops.performFolderJob(id: UUID(), requests: requests) { _, step in
+                if step == .published { withUnsafeCurrentTask { $0?.cancel() } }
+            }
+        }.value
+        #expect(job.stopped)
+        #expect(!job.complete)
+        let expected: [OperationOutcome] = count == 1 ? [.verified] : [.verified, .unattempted]
+        #expect(job.items.map(\.outcome) == expected)
+        #expect(job.locations.count == 1)
+        let reopened = try FileOperations(journalURL: journal)
+        let recovered = try #require(try await reopened.recoverFolderJobs().first)
+        #expect(recovered.stopped)
+        #expect(recovered.items.map(\.outcome) == expected)
+        #expect(!FileManager.default.fileExists(atPath: fixture.root.appending(path: "Input/Source copy 2").path))
+    }
+
+    @Test(arguments: [false, true])
+    func relaunchCleansOnlyAProvenUnpublishedStage(changed: Bool) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let url = fixture.root.appending(path: "Files.sqlite")
+        let output = try JobDirectory(url: fixture.output, writable: true)
+        let stage = try output.createSubfolder(".frame-review-folder-copy-" + UUID().uuidString)
+        let tree = try stage.createSubfolder("Source")
+        let member = tree.url.appending(path: "Keep.JPG")
+        try fixture.bytes.write(to: member)
+        let plan = try FileOperations.previewReviewFolderTransfer(fixture.source, into: fixture.output, action: .copy)
+        let receipt = FolderLocationReceipt(original: plan.destination, trash: nil, parent: output.identity,
+                                            volume: output.volumeUUID, snapshot: try FolderSnapshot(tree))
+        var item = FolderRequest.transfer(plan).intent
+        item.receipt = .location(receipt)
+        item.staging = stage.url
+        item.stagingIdentity = stage.identity
+        item.outcome = .uncertain
+        try OperationJournal(url: url).beginFolderJob(.init(id: UUID(), items: [item]))
+        if changed { try Data([17]).write(to: member) }
+        let worker = try FileOperations(journalURL: url)
+        for _ in 0..<2 {
+            let job = try #require(try await worker.recoverFolderJobs().first)
+            #expect(job.items.first?.outcome == (changed ? .uncertain : .failed))
+            #expect(job.receipts.isEmpty)
+            #expect(!FileManager.default.fileExists(atPath: plan.destination.path))
+            #expect(FileManager.default.fileExists(atPath: stage.url.path) == changed)
+        }
+        if changed { #expect(try Data(contentsOf: member) == Data([17])) }
+    }
+
+    @Test(arguments: ["empty", "replaced", "new file"])
+    func afterPublicationOnlyTheOwnedEmptyStageCanBeRemoved(_ scenario: String) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let database = fixture.root.appending(path: "Files.sqlite")
+        let worker = try FileOperations(journalURL: database)
+        let plan = try FileOperations.previewReviewFolderTransfer(fixture.source, into: fixture.output, action: .copy)
+        let parent = try JobDirectory(url: fixture.output, writable: true)
+        let stage = try parent.createSubfolder(".frame-review-folder-copy-" + UUID().uuidString)
+        var item = FolderRequest.transfer(plan).intent
+        item.staging = stage.url
+        item.stagingIdentity = stage.identity
+        item.receipt = .location(try await worker.copyReviewFolder(plan))
+        item.outcome = .uncertain
+        let files = FileManager.default
+        try OperationJournal(url: database).beginFolderJob(.init(id: UUID(), items: [item]))
+        if scenario == "replaced" {
+            try files.moveItem(at: stage.url, to: fixture.root.appending(path: "Parked"))
+            try files.createDirectory(at: stage.url, withIntermediateDirectories: false)
+        } else if scenario == "new file" {
+            try Data([11]).write(to: stage.url.appending(path: "Other"))
+        }
+        let job = try #require(try await worker.recoverFolderJobs().first)
+        #expect(job.complete)
+        #expect(files.fileExists(atPath: stage.url.path) == (scenario != "empty"))
+        if scenario == "new file" { #expect(try Data(contentsOf: stage.url.appending(path: "Other")) == Data([11])) }
+        #expect(try Data(contentsOf: plan.destination.appending(path: "Keep.JPG")) == fixture.bytes)
+    }
+
+    @Test(arguments: ["move", "rename", "trash"])
+    func interruptedFolderRelocationsUseTheRecordedIdentities(_ action: String) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let journal = fixture.root.appending(path: "Files.sqlite")
+        let interrupted = fixture.root.appending(path: "Interrupted.sqlite")
+        let ops = try FileOperations(journalURL: journal)
+        let identity = try #require(FolderScanRootIdentity.identity(at: fixture.source))
+        let request: FolderRequest = switch action {
+        case "move": .transfer(try FileOperations.previewReviewFolderMove(fixture.source, into: fixture.output))
+        case "rename": .rename(fixture.source, fixture.source.deletingLastPathComponent()
+            .appending(path: "Renamed", directoryHint: .isDirectory), identity)
+        default: .trash(fixture.source, identity)
+        }
+        let job = try await ops.performFolderJob(id: UUID(), requests: [request]) { _, step in
+            if step == .published { try FileManager.default.copyItem(at: journal, to: interrupted) }
+        }
+        #expect(job.complete)
+        let reopened = try FileOperations(journalURL: interrupted)
+        let recovered = try #require(try await reopened.recoverFolderJobs().first)
+        #expect(recovered.complete)
+        #expect(!FileManager.default.fileExists(atPath: fixture.source.path))
+        let reversal = try await reopened.performFolderJob(id: UUID(), requests: recovered.receipts.map(FolderRequest.reverse))
+        #expect(reversal.complete)
+        #expect(FolderScanRootIdentity.identity(at: fixture.source) == identity)
+        #expect(try Data(contentsOf: fixture.source.appending(path: "Keep.JPG")) == fixture.bytes)
+    }
+
+    @Test func aSecondWriterCannotPublishWhileTheJournalIsLeased() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let url = fixture.root.appending(path: "Files.sqlite")
+        let ops = try FileOperations(journalURL: url)
+        let lease = try OperationJournal(url: url).acquireExecutionLease()
+        defer { withExtendedLifetime(lease) {} }
+        let plan = try FileOperations.previewReviewFolderTransfer(fixture.source, into: fixture.output, action: .copy)
+        await #expect(throws: (any Error).self) { try await ops.copyReviewFolder(plan) }
+        #expect(!FileManager.default.fileExists(atPath: plan.destination.path))
     }
 
     private struct Fixture {

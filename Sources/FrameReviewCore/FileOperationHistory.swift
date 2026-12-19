@@ -3,23 +3,51 @@ import Darwin
 import Foundation
 
 extension FileOperations {
-    public func renameReviewFolder(_ source: URL, to destination: URL, identity: FolderScanRootIdentity) throws {
+    func applyFolderRequest(_ request: FolderRequest, write: FolderPublication) throws {
+        switch request {
+        case .transfer(let plan):
+            let checked = try Self.checkedReviewFolderTransfer(
+                plan.source, into: plan.destination.deletingLastPathComponent(), action: plan.action)
+            guard checked.plan == plan else { throw FileOperationError.changed(plan.source) }
+            if let parent = checked.parent {
+                try relocateFolder(plan, from: parent, to: checked.output, state: checked.state, write: write)
+            } else {
+                try copyReviewFolder(plan, into: checked.output, write: write)
+            }
+        case .duplicate(let source, let identity):
+            try duplicateFolder(source, identity: identity, write: write)
+        case .rename(let source, let destination, let identity):
+            try renameFolder(source, to: destination, identity: identity, write: write)
+        case .trash(let source, let identity):
+            try trashFolder(source, identity: identity, expected: nil, write: write)
+        case .reverse(.location(let receipt)):
+            try reverseFolderLocation(receipt, write: write)
+        case .reverse(.relocation(let plan)):
+            if plan.isRename {
+                try renameFolder(plan.destination, to: plan.source, identity: plan.sourceIdentity,
+                                 expectedParent: plan.destinationParentIdentity, write: write)
+            } else {
+                try applyFolderRequest(.transfer(plan.reversed), write: write)
+            }
+        }
+    }
+
+    private func renameFolder(_ source: URL, to destination: URL, identity: FolderScanRootIdentity,
+                              expectedParent: FolderScanRootIdentity? = nil, write: FolderPublication) throws {
         let parent = try JobDirectory(url: source.deletingLastPathComponent(), writable: true)
-        let oldLeaf = source.lastPathComponent
         let newLeaf = destination.lastPathComponent
         guard destination.deletingLastPathComponent() == source.deletingLastPathComponent(),
               !newLeaf.isEmpty, !newLeaf.hasPrefix("."), !newLeaf.contains(":"), newLeaf.utf8.count <= Int(NAME_MAX) else {
             throw FileOperationError.invalidRecipe
         }
-        let (sourceFolder, state) = try checkedReviewFolder(source, in: parent, identity: identity)
-        try checkUnfinishedJobs(affecting: sourceFolder,
-                                message: "Inspect the interrupted transfer in Log before renaming this folder.")
-        try checkCaptureOneReferences(in: sourceFolder)
-        try parent.move(oldLeaf, to: newLeaf, expectedSource: FileIdentity(state))
-        try parent.sync()
-        guard FolderScanRootIdentity.identity(at: destination) == identity else {
-            throw FileOperationError.changed(destination)
+        let (folder, state) = try checkedReviewFolder(source, in: parent, identity: identity)
+        guard let parentID = FolderScanRootIdentity.identity(at: parent.url),
+              expectedParent == nil || expectedParent == parentID else {
+            throw FileOperationError.changed(parent.url)
         }
+        let plan = ReviewFolderTransfer(source: folder, destination: destination, action: .move,
+            sourceIdentity: identity, sourceParentIdentity: parentID, destinationParentIdentity: parentID)
+        try relocateFolder(plan, from: parent, to: parent, state: state, write: write)
     }
 
     private func checkedReviewFolder(_ source: URL, in parent: JobDirectory,
@@ -108,41 +136,20 @@ extension FileOperations {
                 parent, output, state)
     }
 
-    public func moveReviewFolder(_ plan: ReviewFolderTransfer) throws {
-        let checked = try Self.checkedReviewFolderTransfer(plan.source, into: plan.destination.deletingLastPathComponent(), action: .move)
-        guard checked.plan == plan, let parent = checked.parent else { throw FileOperationError.changed(plan.source) }
-        // An unopened folder can still contain sources or outputs reserved by an interrupted job.
+    private func relocateFolder(_ plan: ReviewFolderTransfer, from parent: JobDirectory,
+                                to output: JobDirectory, state: stat, write: FolderPublication) throws {
         try checkUnfinishedJobs(affecting: plan.source,
                                 message: "Inspect the interrupted transfer in Log before moving this folder.")
         try checkCaptureOneReferences(in: plan.source)
         try parent.checkCaptureOne()
-        try checked.output.checkCaptureOne()
-        try Task.checkCancellation()
-        try parent.checkPathIdentity()
-        try checked.output.checkPathIdentity()
-        guard let current = try parent.state(plan.source.lastPathComponent),
-              FileIdentity(current) == FileIdentity(checked.state) else { throw FileOperationError.changed(plan.source) }
+        if parent !== output { try output.checkCaptureOne() }
+        try write.prepare(.relocation(plan))
         try parent.move(plan.source.lastPathComponent, to: plan.destination.lastPathComponent,
-                        expectedSource: FileIdentity(current), in: checked.output)
-        try parent.sync()
-        try checked.output.sync()
-        guard FolderScanRootIdentity.identity(at: plan.destination) == plan.sourceIdentity else {
-            throw FileOperationError.changed(plan.destination)
-        }
+                        expectedSource: FileIdentity(state), in: output)
+        try write.finish(syncing: parent, output)
     }
 
-    @discardableResult public func copyReviewFolder(_ plan: ReviewFolderTransfer) throws -> FolderLocationReceipt {
-        let outputURL = plan.destination.deletingLastPathComponent()
-        let checked = try Self.checkedReviewFolderTransfer(plan.source, into: outputURL, action: .copy)
-        guard checked.plan == plan else { throw FileOperationError.changed(plan.source) }
-        return try copyReviewFolder(plan, into: checked.output)
-    }
-
-    public func duplicateReviewFolder(_ source: URL, identity: FolderScanRootIdentity) throws -> URL {
-        try duplicateFolderReceipt(source, identity: identity).original
-    }
-
-    public func duplicateFolderReceipt(_ source: URL, identity: FolderScanRootIdentity) throws -> FolderLocationReceipt {
+    private func duplicateFolder(_ source: URL, identity: FolderScanRootIdentity, write: FolderPublication) throws {
         let parent = try JobDirectory(url: source.deletingLastPathComponent(), writable: true)
         let (folder, _) = try checkedReviewFolder(source, in: parent, identity: identity)
         guard let parentIdentity = FolderScanRootIdentity.identity(at: parent.url) else {
@@ -158,20 +165,14 @@ extension FileOperations {
                 let destination = parent.url.appendingPathComponent(leaf, isDirectory: true)
                 let plan = ReviewFolderTransfer(source: folder, destination: destination, action: .copy,
                     sourceIdentity: identity, sourceParentIdentity: parentIdentity, destinationParentIdentity: parentIdentity)
-                return try copyReviewFolder(plan, into: parent)
+                return try copyReviewFolder(plan, into: parent, write: write)
             }
             number += 1
         }
     }
 
-    @discardableResult public func trashReviewFolder(
-        _ source: URL, identity: FolderScanRootIdentity
-    ) throws -> FolderLocationReceipt {
-        try trashFolder(source, identity: identity, expected: nil)
-    }
-
     private func trashFolder(_ source: URL, identity: FolderScanRootIdentity,
-                             expected: FolderSnapshot?) throws -> FolderLocationReceipt {
+                             expected: FolderSnapshot?, write: FolderPublication) throws {
         let parent = try JobDirectory(url: source.deletingLastPathComponent(), writable: false)
         let (folder, state) = try checkedReviewFolder(source, in: parent, identity: identity)
         try checkUnfinishedJobs(affecting: folder,
@@ -183,65 +184,51 @@ extension FileOperations {
         try reviewed.checkCaptureOne()
         let snapshot = try FolderSnapshot(reviewed)
         if let expected, expected != snapshot { throw FileOperationError.changed(folder) }
-        try Task.checkCancellation()
+        try write.prepare(nil)
         try parent.checkPathIdentity()
         guard let current = try parent.state(folder.lastPathComponent), FileIdentity(current) == FileIdentity(state) else {
             throw FileOperationError.changed(source)
         }
         var result: NSURL?
         try FileManager.default.trashItem(at: folder, resultingItemURL: &result)
-        try parent.sync()
-        guard let trash = result as URL?, try parent.state(folder.lastPathComponent) == nil,
-              FolderScanRootIdentity.identity(at: trash) == identity else {
-            throw FileOperationError.unverified(folder)
-        }
-        return FolderLocationReceipt(original: folder, trash: trash, parent: parent.identity,
-                                     volume: parent.volumeUUID, snapshot: snapshot)
+        guard let trash = result as URL? else { throw FileOperationError.unverified(folder) }
+        let receipt = FolderLocationReceipt(original: folder, trash: trash, parent: parent.identity,
+                                            volume: parent.volumeUUID, snapshot: snapshot)
+        try write.finish(trash: receipt, syncing: parent)
     }
 
-    public func reverseFolderLocations(_ receipts: [FolderLocationReceipt],
-                                       didMove: @Sendable (FolderLocationReceipt) -> Void) throws -> [FolderLocationReceipt] {
-        let lease = try journal.acquireExecutionLease()
-        defer { withExtendedLifetime(lease) {} }
-        for receipt in receipts { _ = try receipt.validate() }
-        var result: [FolderLocationReceipt] = []
-        for var receipt in receipts.reversed() {
-            try Task.checkCancellation()
-            if let trash = receipt.trash {
-                let parent = try receipt.validate()
-                let origin = try JobDirectory(url: trash.deletingLastPathComponent(), writable: true)
-                guard origin.volumeUUID == parent.volumeUUID, let expected = receipt.snapshot.directories[""] else {
-                    throw FileOperationError.changed(trash)
-                }
-                try parent.checkCaptureOne()
-                try origin.move(trash.lastPathComponent, to: receipt.original.lastPathComponent, expectedSource: expected, in: parent)
-                try parent.sync()
-                try origin.sync()
-                guard try parent.openSubfolderIfPresent(receipt.original.lastPathComponent)?.identity == expected else {
-                    throw FileOperationError.unverified(receipt.original)
-                }
-                receipt.trash = nil
-            } else {
-                guard let identity = FolderScanRootIdentity.identity(at: receipt.original) else {
-                    throw FileOperationError.changed(receipt.original)
-                }
-                receipt = try trashFolder(receipt.original, identity: identity, expected: receipt.snapshot)
+    private func reverseFolderLocation(_ receipt: FolderLocationReceipt, write: FolderPublication) throws {
+        guard let trash = receipt.trash else {
+            guard let identity = FolderScanRootIdentity.identity(at: receipt.original) else {
+                throw FileOperationError.changed(receipt.original)
             }
-            didMove(receipt)
-            result.append(receipt)
+            return try trashFolder(receipt.original, identity: identity, expected: receipt.snapshot, write: write)
         }
-        return result
+        let parent = try receipt.validate()
+        guard let expected = receipt.snapshot.directories[""] else {
+            throw FileOperationError.changed(trash)
+        }
+        try parent.checkCaptureOne()
+        var restored = receipt
+        restored.trash = nil
+        try write.prepare(.location(restored))
+        try parent.restore(trash, as: receipt.original.lastPathComponent, expected: expected)
+        try write.finish(syncing: parent)
     }
 
-    private func copyReviewFolder(_ plan: ReviewFolderTransfer, into output: JobDirectory) throws -> FolderLocationReceipt {
+    private func copyReviewFolder(_ plan: ReviewFolderTransfer, into output: JobDirectory,
+                                  write: FolderPublication) throws {
         try Task.checkCancellation()
         let temporaryName = ".frame-review-folder-copy-\(UUID().uuidString)"
+        write.item.destination = plan.destination
+        write.item.staging = output.url.appendingPathComponent(temporaryName, isDirectory: true)
+        try write.save()
         let staging = try output.createSubfolder(temporaryName)
+        write.item.stagingIdentity = staging.identity
         let leaf = plan.destination.lastPathComponent
         var verified = FolderSnapshot()
-        var published = false
         defer {
-            if !published { verified.discardUnpublished(in: staging, name: leaf) }
+            if !write.published { verified.discardUnpublished(in: staging, name: leaf) }
             output.removeEmptySubfolder(temporaryName, identity: staging.identity)
         }
         let source = try JobDirectory(url: plan.source, writable: false)
@@ -249,19 +236,16 @@ extension FileOperations {
         let reviewed = try FolderSnapshot(source)
         let staged = try staging.createSubfolder(leaf)
         let copy = try reviewed.copy(from: source, into: staged, under: staging, verified: &verified)
-        try Task.checkCancellation()
+        let receipt = FolderLocationReceipt(original: plan.destination, trash: nil, parent: output.identity,
+                                            volume: output.volumeUUID, snapshot: verified)
+        try write.prepare(.location(receipt))
         guard plan.isCurrent, try FolderSnapshot(source) == reviewed else {
             throw FileOperationError.changed(plan.source)
         }
+        guard try FolderSnapshot(copy) == verified else { throw FileOperationError.unverified(plan.destination) }
+        try Task.checkCancellation()
         try staging.move(leaf, to: leaf, expectedSource: copy.identity, in: output)
-        published = true
-        try staging.sync()
-        try output.sync()
-        guard try output.openSubfolderIfPresent(leaf)?.identity == copy.identity else {
-            throw FileOperationError.unverified(plan.destination)
-        }
-        return FolderLocationReceipt(original: plan.destination, trash: nil, parent: output.identity,
-                                     volume: output.volumeUUID, snapshot: verified)
+        try write.finish(syncing: staging, output)
     }
 
     /// Capture the original file identities before a rename changes their revisions.

@@ -3683,7 +3683,11 @@ extension IngestWorkflowTests {
         defer { fixture.remove() }
         let card = try fixture.folder("Card")
         try writeDatedJPEG(to: card.appending(path: "New.JPG"), capturedAt: "2024:02:27 12:00:00")
-        try writeDatedJPEG(to: fixture.review.appending(path: "Previous.JPG"), capturedAt: "2024:02:26 12:00:00")
+        let previous = fixture.review.appending(path: "Previous.JPG")
+        try writeDatedJPEG(to: previous, capturedAt: "2024:02:26 12:00:00")
+        for number in 1...104 {
+            try FileManager.default.copyItem(at: previous, to: fixture.review.appending(path: "Previous-\(number).JPG"))
+        }
         let reached = OSAllocatedUnfairLock(initialState: false)
         let gate = DispatchSemaphore(value: 0)
         let (w, tab) = try await fixture.open(transferFault: { item, stage in
@@ -3715,8 +3719,28 @@ extension IngestWorkflowTests {
         try #require(w.activeTab === tab && !tab.isLoading && w.runningTransfer)
         try #require(w.deliveryHandoffBlock(for: old) == nil)
         let during = w.canBeginExport(for: [old])
+        // Exercise command execution, not just the router, while the worker is blocked on a different card.
+        try #require(tab.visible.count == 105)
+        let frames = tab.visible
+        for mode in [ReviewMode.preview, .compare] {
+            tab.mode = mode
+            tab.reference = mode == .compare ? frames[53].id : nil
+            let candidates = frames.filter { $0.id != tab.reference }
+            tab.choose(candidates[1].id, extending: false, toggling: false)
+            for (key, direction) in [("rightArrow", 1), ("leftArrow", -1)] {
+                for step in 1...100 {
+                    let event = ReviewKeyEvent(chord: .init(key: key), repeating: step > 1)
+                    try #require(w.routeReviewKey(event, surface: .canvas, mode: mode))
+                    let target = direction == 1 ? 1 + step : 101 - step
+                    try #require(tab.focus == candidates[target].id)
+                }
+            }
+        }
+        let finalFocus = tab.focus
         gate.signal()
         await transfer.value
+        #expect(tab.focus == finalFocus)
+        #expect(w.activeTab === tab)
         let after = w.canBeginExport(for: [old])
         try #require(after)
         #expect(during)

@@ -3,20 +3,20 @@ import Foundation
 
 /// A folder copy includes ordinary files, hidden files and empty directories.
 /// Pin each directory and refuse links, mounts and devices before writing any member.
-struct FolderSnapshot: Equatable, Sendable {
+struct FolderSnapshot: Codable, Equatable, Sendable {
     private(set) var directories: [String: FileIdentity] = [:]
     private(set) var files: [String: FileVersion] = [:]
 
-    init(_ root: JobDirectory) throws {
-        try enumerate(root, prefix: "")
+    init(_ root: JobDirectory, cancellable: Bool = true) throws {
+        try enumerate(root, prefix: "", cancellable: cancellable)
     }
 
-    private mutating func enumerate(_ folder: JobDirectory, prefix: String) throws {
+    private mutating func enumerate(_ folder: JobDirectory, prefix: String, cancellable: Bool) throws {
         try folder.checkPathIdentity()
         directories[prefix] = folder.identity
         try folder.forEachLeaf(requiringValidNames: true) { name in
             guard name != ".", name != ".." else { return }
-            try Task.checkCancellation()
+            if cancellable { try Task.checkCancellation() }
             let path = prefix + name
             let url = folder.url.appendingPathComponent(name)
             guard let state = try folder.state(name) else { throw FileOperationError.changed(url) }
@@ -28,7 +28,7 @@ struct FolderSnapshot: Equatable, Sendable {
                 guard directories[path + "/"] == nil,
                       let child = try folder.openSubfolderIfPresent(name, writable: false),
                       child.identity == FileIdentity(state) else { throw FileOperationError.changed(url) }
-                try enumerate(child, prefix: path + "/")
+                try enumerate(child, prefix: path + "/", cancellable: cancellable)
             default:
                 throw FileOperationError.unavailable(url, "This folder contains a link or special file that cannot be copied safely.")
             }
@@ -40,9 +40,10 @@ struct FolderSnapshot: Equatable, Sendable {
               verified: inout FolderSnapshot) throws -> JobDirectory {
         try copyMembers(from: source, into: target, prefix: "", verified: &verified)
         guard verified.files.keys == files.keys, verified.directories.keys == directories.keys,
-              let published = try parent.openSubfolderIfPresent(target.url.lastPathComponent),
-              try FolderSnapshot(published) == verified else { throw FileOperationError.unverified(target.url) }
-        return published
+              let staged = try parent.openSubfolderIfPresent(target.url.lastPathComponent),
+              staged.identity == verified.directories[""] else { throw FileOperationError.unverified(target.url) }
+        // The full staged tree is checked immediately before its exclusive rename.
+        return staged
     }
 
     init() {}
@@ -129,7 +130,7 @@ extension ReadFile {
 }
 
 /// A reversible folder location. Reject later edits before moving even one member.
-public struct FolderLocationReceipt: Sendable {
+public struct FolderLocationReceipt: Codable, Sendable {
     public let original: URL
     public internal(set) var trash: URL?
     let parent: FileIdentity
@@ -140,16 +141,47 @@ public struct FolderLocationReceipt: Sendable {
             + snapshot.directories.keys.reduce(0) { $0 + 128 + $1.utf8.count }
     }
 
-    func validate() throws -> JobDirectory {
-        let root = try JobDirectory(url: original.deletingLastPathComponent(), writable: true)
+    func validate(cancellable: Bool = true, forReversal: Bool = true) throws -> JobDirectory {
+        // Finder can move to Trash on volumes that do not support our exclusive restore operation.
+        let root = try JobDirectory(url: original.deletingLastPathComponent(), writable: forReversal)
         let vacant = try !root.contains(original.lastPathComponent)
         guard root.identity == parent, root.volumeUUID == volume, (trash != nil) == vacant else {
             throw FileOperationError.changed(original)
         }
         let current = trash ?? original
-        guard try FolderSnapshot(JobDirectory(url: current, writable: false)) == snapshot else {
+        let folder: JobDirectory?
+        if let trash {
+            folder = try JobDirectory(url: trash, writable: false, resolvingLinks: false)
+        } else {
+            folder = try root.openSubfolderIfPresent(original.lastPathComponent, writable: false)
+        }
+        guard let folder, folder.device == root.device, folder.identity == snapshot.directories[""],
+              try FolderSnapshot(folder, cancellable: cancellable) == snapshot else {
             throw FileOperationError.changed(current)
         }
         return root
+    }
+}
+
+extension FolderJob.Item {
+    /// Only a complete receipt under the original private parent can prove that
+    /// this tree never became public. Leave incomplete or changed trees for inspection.
+    func cleanUpStage() -> Bool {
+        guard kind == .copy || kind == .duplicate, let staging, let stagingIdentity,
+              case .location(let copy) = receipt, let destination, destination == copy.original,
+              staging.deletingLastPathComponent() == destination.deletingLastPathComponent(),
+              staging.lastPathComponent.hasPrefix(".frame-review-folder-copy-"),
+              let parent = try? JobDirectory(url: destination.deletingLastPathComponent(), writable: true),
+              parent.identity == copy.parent, parent.volumeUUID == copy.volume,
+              let stage = try? parent.openSubfolderIfPresent(staging.lastPathComponent),
+              stage.identity == stagingIdentity else { return false }
+        // A crash after the exclusive rename can leave the pinned, now empty directory.
+        // Recheck ownership and use rmdir so unexpected contents are preserved.
+        defer { parent.removeEmptySubfolder(staging.lastPathComponent, identity: stagingIdentity) }
+        guard outcome == .uncertain, (try? parent.contains(destination.lastPathComponent)) == false,
+              let tree = try? stage.openSubfolderIfPresent(destination.lastPathComponent, writable: false),
+              (try? FolderSnapshot(tree)) == copy.snapshot else { return false }
+        copy.snapshot.discardUnpublished(in: stage, name: destination.lastPathComponent)
+        return true
     }
 }

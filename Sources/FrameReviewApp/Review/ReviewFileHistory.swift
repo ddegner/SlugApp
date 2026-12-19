@@ -13,13 +13,3 @@ final class ReviewFileHistory {
 
     func rebind(_ expected: PhotoFile, to actual: PhotoFile) { receipt.rebind(expected, to: actual) }
 }
-
-struct ReviewFolderHistory {
-    let original: URL
-    let moved: URL
-    let identity: FolderScanRootIdentity
-    let originalParent: FolderScanRootIdentity
-    let movedParent: FolderScanRootIdentity
-    let originalLease: FolderLease
-    let movedLease: FolderLease
-}

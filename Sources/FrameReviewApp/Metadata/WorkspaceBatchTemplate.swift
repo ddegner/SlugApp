@@ -536,7 +536,7 @@ extension Workspace {
         let didStop = stopped && attention > 0 && issue == nil && reason == nil
         let message = didStop ? "\(saved) updated · \(unchanged) unchanged · \(attention) untouched"
             : (reason.map { "\($0)\n\(summary)" } ?? summary)
-        showMetadataJobOutcome(JobStatus(id: result.jobID, workflow: .batchMetadata,
+        showJobOutcome(JobStatus(id: result.jobID, workflow: .batchMetadata,
                                  phase: attention == 0 ? .done : (didStop ? .stopped : .failed),
                                  progress: .init(completed: saved + unchanged, total: result.outcomes.count),
                                  destination: path ?? destination, message: message))

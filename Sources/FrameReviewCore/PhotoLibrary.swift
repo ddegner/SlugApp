@@ -66,7 +66,7 @@ public struct PhotoFile: Codable, Hashable, Sendable, CaptureMember {
     }
 }
 
-private struct PhysicalFileIdentity: Equatable, Sendable {
+private struct PhysicalFileIdentity: Codable, Equatable, Sendable {
     let inode: UInt64
     let birthSeconds: Int
     let birthNanoseconds: Int
@@ -178,7 +178,7 @@ public struct PhotoCapture: Identifiable, Hashable, Sendable {
     }
 }
 
-public struct FolderScanRootIdentity: Equatable, Sendable {
+public struct FolderScanRootIdentity: Codable, Equatable, Sendable {
     private let device: Int32
     private let identity: PhysicalFileIdentity
 

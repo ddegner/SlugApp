@@ -286,7 +286,7 @@ extension Workspace {
     private func completeMetadataReceipts(_ ids: some Sequence<UUID>, destination: URL?, message: String) {
         for id in ids {
             metadataSaves.pendingEmbeddings.removeValue(forKey: id)
-            showMetadataJobOutcome(JobStatus(id: id, workflow: .saveMetadata, phase: .done,
+            showJobOutcome(JobStatus(id: id, workflow: .saveMetadata, phase: .done,
                                              destination: destination?.path, message: message))
         }
     }
@@ -736,7 +736,7 @@ extension Workspace {
                 for target in original.remaining {
                     setMetadataEmbeddingIssue(nil, for: capture.id, file: target.image.url, resolvesUncertainty: true)
                 }
-                showMetadataJobOutcome(JobStatus(id: record.id, workflow: .saveMetadata, phase: .done,
+                showJobOutcome(JobStatus(id: record.id, workflow: .saveMetadata, phase: .done,
                                                  destination: capture.primary.url.path, message: "Embedded metadata verified."))
             } else {
                 reportInterruptedMetadataEmbedding(record, message: "Embedding stopped. Published changes were kept. Check the files before making a new edit.",
@@ -786,7 +786,7 @@ extension Workspace {
         guard !reviewActivity.outcomes.contains(where: {
             $0.id == jobID && $0.phase == .needsAttention && $0.message == message
         }) else { return }
-        showMetadataJobOutcome(JobStatus(id: jobID, workflow: .saveMetadata, phase: .needsAttention,
+        showJobOutcome(JobStatus(id: jobID, workflow: .saveMetadata, phase: .needsAttention,
                                          destination: file.path, message: message))
     }
 

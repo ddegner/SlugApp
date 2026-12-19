@@ -68,13 +68,13 @@ With Auto-advance enabled, a rating or tag advances immediately using the order 
 
 Ingesting, culling, handing off, captioning and delivering can all be done from the keyboard. Provide natural pointer and trackpad interactions wherever useful. Tab follows the fields photographers use most, in the order they fill them in. It skips setup controls. Preload the photos the photographer is likely to look at next, so the screen is ready before they are.
 
-Remember decisions where the photographer makes them. Creator details and preferences apply across jobs. A template can capture the conventions of a type of client. A slug and the chosen template can identify the assignment across cards. A correction to an individual photograph belongs to that photograph.
+Remember decisions where the photographer makes them. Creator details and preferences apply across jobs. A slug and an ordinary template are enough to carry an assignment across cards and reuse a client’s conventions. Do not build client or assignment databases. A correction to an individual photograph belongs to that photograph.
 
-The more specific choice wins without changing the general default. A missing value can inherit a default. A deliberate blank stays blank. Show where each automatic value came from.
+The more specific choice wins without changing the general default. A missing value can inherit a default. A deliberate blank stays blank. Read each saved field from the files in the photographer’s chosen priority order.
 
-Fill in what the photographer has authorized from templates, variables and embedded date, time and GPS data. Never guess. Leave optional gaps alone.
+Fill in what the photographer has authorized from templates, variables and embedded date, time and GPS data. Never guess. Metadata is optional. Missing fields never prompt a warning or block delivery.
 
-The photographer initiates delivery. A preset or plugin can prepare a handoff. A template, folder or previous delivery grants no permission to send.
+The photographer initiates delivery. Keep the plugin API general. Client-specific delivery automation is outside the product. A template, folder or previous delivery grants no permission to send.
 
 ## 6. Teach through the interface
 
@@ -94,13 +94,13 @@ Every actionable icon has a clear tooltip explaining its function and showing an
 
 ### Implement each rule once
 
-If the menu, the shortcut, the button and the Command Bar each had their own code, they would drift apart and the app would become unpredictable. One engine reads metadata and one engine writes it, and custom fields reach those engines the same way standard fields do.
+If the menu, the shortcut, the button and the Command Bar each had their own code, they would drift apart and the app would become unpredictable. One engine reads metadata and one engine writes it. Let photographers arrange the supported fields. Do not build custom metadata field editors.
 
 Every way of issuing a command shares one system for targeting, availability, execution, verification, error reporting and Undo. Extend the shared system whenever possible.
 
 ### Separate the interface from the worker
 
-The interface shows the intended result at once so the photographer can keep going. It marks the change as pending until the worker verifies it. If verification fails, show what the file actually contains when known. Preserve unfinished text and identify any uncertainty.
+The interface shows the intended result at once so the photographer can keep going. Track pending work internally until the worker verifies it. A successful save needs no message or field label. Report a failed or uncertain save without taking focus. Preserve unfinished text and show what the file actually contains when known.
 
 The activity queue shows what is pending, running, done, stopped and failed. Operations on the same file run in the order requested, and independent work can run at the same time. The worker does not depend on the Mac interface, so it could later run remotely using the same rules.
 

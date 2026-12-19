@@ -57,6 +57,12 @@ final class OperationJournal {
             try execute("PRAGMA fullfsync = ON")
             try execute("PRAGMA foreign_keys = ON")
             try execute("""
+                CREATE TABLE IF NOT EXISTS folder_operations (
+                    job_id TEXT NOT NULL,
+                    ordinal INTEGER NOT NULL,
+                    payload BLOB NOT NULL,
+                    UNIQUE (job_id, ordinal)
+                );
                 CREATE TABLE IF NOT EXISTS file_jobs (
                     id TEXT PRIMARY KEY,
                     kind TEXT NOT NULL,
@@ -91,6 +97,53 @@ final class OperationJournal {
 
     func acquireExecutionLease() throws -> JournalExecutionLease {
         try JournalExecutionLease(url: leaseURL)
+    }
+
+    // Keep a receipt per folder until Activity has recorded the whole command.
+    // Updating one member never rewrites the trees of earlier copies.
+    func beginFolderJob(_ job: FolderJob) throws {
+        try transaction {
+            for (index, item) in job.items.enumerated() {
+                try writeFolderItem(item, job: job.id, at: index, inserting: true)
+            }
+        }
+    }
+
+    func writeFolderItem(_ item: FolderJob.Item, job: UUID, at index: Int, inserting: Bool = false) throws {
+        let sql = inserting ? "INSERT INTO folder_operations(payload, job_id, ordinal) VALUES (?, ?, ?)"
+                            : "UPDATE folder_operations SET payload = ? WHERE job_id = ? AND ordinal = ?"
+        try statement(sql) { stmt in
+            try bind(JSONEncoder().encode(item), to: stmt, at: 1)
+            try bind(job.uuidString, to: stmt, at: 2)
+            try check(sqlite3_bind_int64(stmt, 3, Int64(index)))
+            try done(stmt)
+            guard sqlite3_changes(connection) == 1 else { throw FileOperationError.journal("Missing folder operation.") }
+        }
+    }
+
+    func pendingFolderJobs() throws -> [FolderJob] {
+        try statement("SELECT job_id, ordinal, payload FROM folder_operations ORDER BY rowid") { stmt in
+            var jobs: [FolderJob] = []
+            while try next(stmt) {
+                try Task.checkCancellation()
+                guard let text = sqlite3_column_text(stmt, 0), let id = UUID(uuidString: String(cString: text)),
+                      let bytes = sqlite3_column_blob(stmt, 2) else { throw FileOperationError.invalidRecipe }
+                if jobs.last?.id != id { jobs.append(FolderJob(id: id, items: [])) }
+                guard sqlite3_column_int64(stmt, 1) == jobs[jobs.count - 1].items.count else {
+                    throw FileOperationError.journal("Incomplete folder operation.")
+                }
+                let data = Data(bytes: bytes, count: Int(sqlite3_column_bytes(stmt, 2)))
+                jobs[jobs.count - 1].items.append(try JSONDecoder().decode(FolderJob.Item.self, from: data))
+            }
+            return jobs
+        }
+    }
+
+    func finishFolderJob(_ id: UUID) throws {
+        try statement("DELETE FROM folder_operations WHERE job_id = ?") { stmt in
+            try bind(id.uuidString, to: stmt, at: 1)
+            try done(stmt)
+        }
     }
 
     func list() throws -> [FileJob] {

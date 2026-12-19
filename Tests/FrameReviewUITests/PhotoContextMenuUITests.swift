@@ -149,11 +149,7 @@ final class PhotoContextMenuUITests: XCTestCase {
                 </rdf:RDF>
             </x:xmpmeta>
             """.utf8).write(to: sidecar)
-        let trash = try manager.url(for: .trashDirectory, in: .userDomainMask, appropriateFor: image, create: false)
-        let trashed = [image, sidecar].map { trash.appendingPathComponent($0.lastPathComponent) }
-        defer {
-            for file in trashed where manager.fileExists(atPath: file.path) { try? manager.removeItem(at: file) }
-        }
+        let expected = try [image, sidecar].map { try Data(contentsOf: $0) }
 
         try await fixture.start(openPreview: false)
         let app = fixture.app
@@ -170,5 +166,11 @@ final class PhotoContextMenuUITests: XCTestCase {
         }
         try await fixture.wait { !photo.exists }
         XCTAssertTrue(manager.fileExists(atPath: fixture.root.appending(path: ReviewUIFixture.filename(1)).path))
+
+        app.typeKey("z", modifierFlags: .command)
+        try await fixture.wait {
+            manager.fileExists(atPath: image.path) && manager.fileExists(atPath: sidecar.path) && photo.exists
+        }
+        XCTAssertEqual(try [image, sidecar].map { try Data(contentsOf: $0) }, expected)
     }
 }

@@ -60,13 +60,8 @@ extension Workspace {
     func reviewHistoryBlocksWrites(to id: String) -> Bool {
         guard let action = reviewUndoHistory.replaying, action.settled else { return false }
         if action.targets.contains(id) { return true }
-        if case .folderLocations(let changes) = action.effect {
-            return changes.contains { PhotoLibrary.captureID(id, isWithin: $0.original) }
-        }
         guard case .folders(let changes) = action.effect else { return false }
-        return changes.contains {
-            PhotoLibrary.captureID(id, isWithin: $0.original) || PhotoLibrary.captureID(id, isWithin: $0.moved)
-        }
+        return changes.flatMap(\.affectedFolders).contains { PhotoLibrary.captureID(id, isWithin: $0) }
     }
 
     func beginReviewAction(
@@ -134,18 +129,6 @@ extension Workspace {
         reviewUndoHistory.finish(action, with: receipt.members.isEmpty ? nil : .files(ReviewFileHistory(receipt)))
     }
 
-    func folderHistory(from source: URL, to destination: URL, originalLease: FolderLease,
-                       movedLease: FolderLease) throws -> ReviewFolderHistory {
-        guard let identity = FolderScanRootIdentity.identity(at: source),
-              let originalParent = FolderScanRootIdentity.identity(at: source.deletingLastPathComponent()),
-              let movedParent = FolderScanRootIdentity.identity(at: destination.deletingLastPathComponent()) else {
-            throw FileOperationError.changed(source)
-        }
-        return ReviewFolderHistory(original: source, moved: destination, identity: identity,
-                                   originalParent: originalParent, movedParent: movedParent,
-                                   originalLease: originalLease, movedLease: movedLease)
-    }
-
     @discardableResult
     func postReviewStatus(_ message: String, duration: Duration? = nil) -> UUID {
         reviewStatusMessage.post(message, duration: duration)
@@ -203,17 +186,24 @@ extension Workspace {
                 let message = "\(direction.completed) \(action.name)"
                 reviewHistoryStatusID = postReviewStatus(message)
                 let result = reviewUndoProgress?.progress.map { "\(action.name) · \($0.completed) of \($0.total) file changes verified" }
-                recordJobLog(jobID: job, workflow: .application, step: direction.completed, message: result ?? action.name)
+                let event = recordJobLog(jobID: job, workflow: .application, step: direction.completed, message: result ?? action.name)
+                if case .folders = effect, let operations { await finishFolderJob(event, using: operations) }
             } catch {
                 reviewUndoHistory.discardFailedReplay(action)
                 invalidateNativeMetadataRedo(for: action.targets)
                 reviewStatusMessage.dismiss(reviewHistoryStatusID)
-                let stopped = error is CancellationError
-                let message = stopped ? "Stopped \(direction.rawValue) of \(action.name). Check verified changes in Log."
-                    : "Couldn’t \(direction.rawValue) \(action.name). \(error.localizedDescription)"
-                showJobOutcome(JobStatus(id: job, workflow: .application, phase: stopped ? .stopped : .failed,
+                let folderJob = (error as? FolderReplayFailure)?.job
+                if let folderJob, !folderJob.receipts.isEmpty {
+                    let partial = beginReviewAction("Verified Changes", leases: action.leases, targets: [])
+                    reviewUndoHistory.finish(partial, with: .folders(folderJob.receipts))
+                }
+                let stopped = error is CancellationError || folderJob?.stopped == true
+                let message = folderJob?.failureSummary ?? (stopped ? "Stopped \(direction.rawValue) of \(action.name). Check verified changes in Log."
+                    : "Couldn’t \(direction.rawValue) \(action.name). \(error.localizedDescription)")
+                let event = showJobOutcome(JobStatus(id: job, workflow: .application, phase: stopped ? .stopped : .failed,
                                          message: message, titleOverride: direction.name),
                                context: .init(action: direction.name), logStep: stopped ? "Stopped" : "\(direction.name) failed")
+                if let folderJob, let operations { await finishFolderJob(event, using: operations, submitted: folderJob) }
                 if case .metadata = effect { try? await reloadHistoryMetadata(action.targets) }
                 refreshReviewHistoryViews(action.targets)
                 await jobLog.flush()
@@ -238,17 +228,16 @@ extension Workspace {
         switch effect {
         case .files, .locations, .copies:
             return canAcceptFolderTransfer && transferCommitTask == nil ? nil : "Wait for the current file operation to finish."
-        case .folderLocations(let receipts):
-            guard canAcceptFolderTransfer && transferCommitTask == nil else {
-                return "Wait for the current file operation to finish."
-            }
-            return folderMutationBlock(for: receipts.filter { $0.trash == nil }.map(\.original))
         case .folders(let changes):
             guard canAcceptFolderTransfer && transferCommitTask == nil else {
                 return "Wait for the current file operation to finish."
             }
-            let sources = changes.map { direction == .undo ? $0.moved : $0.original }
-            return folderMutationBlock(for: sources)
+            return folderMutationBlock(for: changes.compactMap { receipt in
+                switch receipt {
+                case .location(let location): location.trash == nil ? location.original : nil
+                case .relocation(let plan): plan.destination
+                }
+            })
         default:
             return nil
         }
@@ -292,22 +281,15 @@ extension Workspace {
             if !marks.isEmpty { try await saveReversedMarks(marks, jobID: jobID) }
         case .files(let change):
             try await replayHistoryFiles(change, direction: direction, jobID: jobID)
-        case .folderLocations(let receipts):
+        case .folders(let receipts):
             guard let operations else { throw FileOperationError.invalidRecipe }
             reviewFileReplayID = jobID
             defer { reviewFileReplayID = nil }
-            let log = jobLog
-            let reversed = try await operations.reverseFolderLocations(receipts) { receipt in
-                log.record(.init(jobID: jobID, workflow: .application, step: direction.name,
-                                 message: receipt.original.path, affectedPath: (receipt.trash ?? receipt.original).path))
-            }
-            action.effect = .folderLocations(reversed)
-            for folder in reversed {
-                if folder.trash != nil { forgetTrashedFolder(folder.original) }
-                refreshFoldersContaining(folder.original)
-            }
-        case .folders(let changes):
-            try await replayHistoryFolders(changes, direction: direction, jobID: jobID)
+            let requests = receipts.reversed().map(FolderRequest.reverse)
+            let job = try await runFolderWorker(jobID, requests: requests, using: operations)
+            reviewUndoProgress?.progress = .init(completed: job.verified.count, total: requests.count)
+            guard job.complete else { throw FolderReplayFailure(job: job) }
+            action.effect = .folders(job.receipts)
         }
     }
 
@@ -490,68 +472,9 @@ extension Workspace {
         change.receipt = receipt
         updateMarksAfterRename(completed, tabs: tabs, selectionTab: nil, movedGroups: receipt.relocatedCaptureGroups)
     }
+}
 
-    private func replayHistoryFolders(_ changes: [ReviewFolderHistory], direction: ReviewHistoryDirection, jobID: UUID) async throws {
-        guard let operations else { throw FileOperationError.invalidRecipe }
-        reviewFileReplayID = jobID
-        defer { reviewFileReplayID = nil }
-        let indices = direction == .undo ? Array(changes.indices.reversed()) : Array(changes.indices)
-        var plannedMoves: [Int: ReviewFolderTransfer] = [:]
-        var affectedSources: [URL] = []
-        for index in indices {
-            let change = changes[index]
-            let source = direction == .undo ? change.moved : change.original
-            let destination = direction == .undo ? change.original : change.moved
-            affectedSources.append(source)
-            guard FolderScanRootIdentity.identity(at: source) == change.identity,
-                  FolderScanRootIdentity.identity(at: change.original.deletingLastPathComponent()) == change.originalParent,
-                  FolderScanRootIdentity.identity(at: change.moved.deletingLastPathComponent()) == change.movedParent else {
-                throw FileOperationError.changed(source)
-            }
-            let containsCapture: (String) -> Bool = { PhotoLibrary.captureID($0, isWithin: source) }
-            guard !drafts.contains(where: { containsCapture($0.key) && $0.value.isDirty }),
-                  !metadataPending.contains(where: containsCapture),
-                  !editorialPastes.keys.contains(where: containsCapture) else {
-                throw HandoffAdmissionError(reason: "Finish saving metadata in this folder before moving it.")
-            }
-            if source.deletingLastPathComponent() != destination.deletingLastPathComponent() {
-                let plan = try FileOperations.previewReviewFolderMove(source, into: destination.deletingLastPathComponent())
-                guard plan.destination == destination else { throw FileOperationError.changed(destination) }
-                plannedMoves[index] = plan
-            } else if FileManager.default.fileExists(atPath: destination.path) {
-                throw FileOperationError.duplicateDestination(destination)
-            }
-        }
-        if let problem = folderMutationBlock(for: affectedSources) {
-            throw HandoffAdmissionError(reason: problem)
-        }
-        reviewUndoProgress?.progress = .init(completed: 0, total: indices.count)
-        for (completed, index) in indices.enumerated() {
-            try Task.checkCancellation()
-            let change = changes[index]
-            let source = direction == .undo ? change.moved : change.original
-            let destination = direction == .undo ? change.original : change.moved
-            let destinationLease = direction == .undo ? change.originalLease : change.movedLease
-            let canonical = reviewDirectory(for: source)
-            let caseSensitive = PhotoLibrary.caseSensitiveNames(at: canonical)
-            do {
-                if let plan = plannedMoves[index] {
-                    try await operations.moveReviewFolder(plan)
-                } else {
-                    try await operations.renameReviewFolder(source, to: destination, identity: change.identity)
-                }
-            } catch {
-                let step = FolderScanRootIdentity.identity(at: source) == change.identity
-                    && !FileManager.default.fileExists(atPath: destination.path)
-                    ? "Folder unchanged" : "Folder move could not be verified"
-                recordJobLog(jobID: jobID, workflow: .application, severity: .warning, step: step,
-                             message: "Source: \(source.path)\nDestination: \(destination.path)", affectedPath: source.path)
-                throw error
-            }
-            reviewUndoProgress?.progress = .init(completed: completed + 1, total: indices.count)
-            relocateReviewFolder(from: source, into: FolderLease(destination, parent: destinationLease),
-                                 canonicalSource: canonical, caseSensitive: caseSensitive)
-            recordJobLog(jobID: jobID, workflow: .application, step: "Verified folder move", message: source.path, affectedPath: destination.path)
-        }
-    }
+private struct FolderReplayFailure: LocalizedError {
+    let job: FolderJob
+    var errorDescription: String? { job.failureSummary }
 }

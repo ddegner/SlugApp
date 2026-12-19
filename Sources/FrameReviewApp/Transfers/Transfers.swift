@@ -496,6 +496,7 @@ extension Workspace {
             }
             do {
                 if needsBatchRecovery {
+                    try await recoverFolderJobs(using: operations)
                     for job in try await operations.recoverPhotoBatches() {
                         let reason = job.items.compactMap(\.stageCleanupIssue).first
                             ?? job.items.compactMap(\.error).first ?? "The operation was interrupted."

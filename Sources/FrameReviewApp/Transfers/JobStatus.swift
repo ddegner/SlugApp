@@ -89,6 +89,10 @@ struct JobStatus: Equatable, Identifiable {
         return "\(workflow.rawValue) · \(phase.title)"
     }
 
+    var actionName: String { workflow == .application ? titleOverride ?? workflow.rawValue : workflow.rawValue }
+
+    var stopLabel: String { "Stop " + actionName }
+
     var progressLabel: String? {
         guard let progress else { return nil }
         let singular = progress.total == 1
@@ -318,17 +322,8 @@ extension Workspace {
         reviewMetadataActivity = nil
     }
 
-    func showMetadataJobOutcome(_ status: JobStatus) {
-        if status.phase == .done {
-            dismissJobOutcome(status.id)
-            recordJobLog(jobID: status.id, workflow: status.workflow, step: status.phase.title,
-                         message: status.message ?? status.headline, affectedPath: status.destination)
-        } else {
-            showJobOutcome(status)
-        }
-    }
-
-    func showJobOutcome(_ status: JobStatus, context: JobLogEvent.Context = .init(), logStep: String? = nil) {
+    @discardableResult
+    func showJobOutcome(_ status: JobStatus, context: JobLogEvent.Context = .init(), logStep: String? = nil) -> JobLogEvent {
         let status = status.terminalOutcome
         let severity: JobLogSeverity = switch status.phase {
         case .failed, .needsAttention: .error
@@ -345,7 +340,13 @@ extension Workspace {
                                  step: logStep ?? status.phase.title, message: status.message ?? status.progressLabel ?? status.headline,
                                  affectedPath: status.destination, attention: awaitingResult ? .untilJobCompletes : nil,
                                  context: context == .init() ? nil : context)
-        reviewActivity.show(status, event: event)
+        if status.phase == .done, [.saveMetadata, .batchMetadata, .embedMetadata].contains(status.workflow) {
+            // The edited value is the confirmation. Keep the verification receipt in the Log.
+            dismissJobOutcome(status.id)
+        } else {
+            reviewActivity.show(status, event: event)
+        }
+        return event
     }
 
     func dismissJobOutcome(_ id: UUID) {

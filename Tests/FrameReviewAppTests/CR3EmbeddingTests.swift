@@ -60,7 +60,9 @@ struct CR3EmbeddingTests {
         #expect(request.captures == [capture])
         await (try #require(workspace.embedMetadata(request))).value
         while let scan = tab.scanTask { await scan.value }
-        #expect(workspace.displayedJobStatus?.message?.contains("1 Canon CR3 updated, 0 unchanged, 0 couldn’t be updated.") == true)
+        #expect(workspace.jobOutcomes.allSatisfy { $0.workflow != .embedMetadata || $0.phase != .done })
+        let embeddingLog = await workspace.jobLog.snapshot(matching: .init(workflow: .embedMetadata))
+        #expect(embeddingLog.entries.contains { $0.step == "Done" && $0.message == "1 Canon CR3 updated, 0 unchanged, 0 couldn’t be updated." })
         #expect(tab.focus == capture.id)
         #expect(tab.selection == [capture.id])
         #expect(workspace.metadataPending.isEmpty)

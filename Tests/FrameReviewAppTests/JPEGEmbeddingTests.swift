@@ -826,12 +826,11 @@ struct JPEGEmbeddingTests {
 
         #expect(workspace.metadataEmbeddingProgress == nil)
         #expect(workspace.metadataPending.isEmpty)
-        #expect(workspace.displayedJobStatus?.message?.contains("2 JPEGs updated, 1 unchanged") == true)
-        #expect(workspace.displayedJobStatus?.id == jobID && workspace.displayedJobStatus?.phase == .done)
-        #expect(workspace.displayedJobStatus?.progressLabel == "3 of 3 files verified" && workspace.notice == nil)
+        #expect(workspace.displayedJobStatus == nil && workspace.notice == nil)
         await workspace.jobLog.flush()
         let log = await workspace.jobLog.snapshot(matching: .init(jobID: jobID, order: .oldestFirst))
         #expect(log.entries.map(\.step) == ["Started", "Done"])
+        #expect(log.entries.last?.message.contains("2 JPEGs updated, 1 unchanged") == true)
         #expect(log.entries.allSatisfy { $0.workflow == .embedMetadata && $0.affectedPath == tab.lease.url.path })
         let refreshed = tab.captures
         try #require(refreshed.map(\.id) == request.selectionIDs)
@@ -1143,7 +1142,9 @@ struct JPEGEmbeddingTests {
             #expect(tab.visible.map(\.filename) == ["A.jpg", "B.jpg"])
             let completedPreview = reviewRequest(completed, representation: .fit, pixels: 2048, pairedJPEG: true)
             #expect(workspace.media.peekCachedImage(for: completedPreview)?.image === previewPixels)
-            #expect(workspace.displayedJobStatus?.message == "1 JPEG updated, 0 unchanged, 0 couldn’t be updated.")
+            #expect(workspace.jobOutcomes.allSatisfy { $0.workflow != .embedMetadata || $0.phase != .done })
+            let embeddingLog = await workspace.jobLog.snapshot(matching: .init(workflow: .embedMetadata))
+            #expect(embeddingLog.entries.contains { $0.step == "Done" && $0.message == "1 JPEG updated, 0 unchanged, 0 couldn’t be updated." })
         }
 
         try replacementBytes.write(to: jpeg, options: .atomic)

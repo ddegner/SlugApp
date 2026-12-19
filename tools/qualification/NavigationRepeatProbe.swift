@@ -36,7 +36,16 @@ func waitUntil(_ label: String, _ predicate: () -> Bool) async throws {
 }
 
 @main struct HoldProbe {
-    @MainActor static func main() async throws {
+    @MainActor static func main() async {
+        do { try await measure() }
+        catch {
+            let error = error as NSError
+            FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
+            exit(error.domain == "RepeatProbe" ? Int32(error.code) : 1)
+        }
+    }
+
+    @MainActor private static func measure() async throws {
         let a = CommandLine.arguments
         guard a.count >= 4, AXIsProcessTrusted(), CGPreflightPostEventAccess() else {
             throw NSError(domain: "RepeatProbe", code: 2,
@@ -72,9 +81,24 @@ func waitUntil(_ label: String, _ predicate: () -> Bool) async throws {
         try await waitUntil("Preview") { title() == "Frame_000001" }
         let compare = a.count > 4 && a[4] == "compare"
         if compare { key(pid, 4); try await waitUntil("Compare candidate") { title() == "Frame_000002" } }
-        let start = compare ? 2 : 1
+        // Start one frame inside the eligible range. A short forward trial must
+        // never let the return trip saturate at the first frame and appear correct.
+        let start = compare ? 3 : 2
+        func frame(_ index: Int) -> String { String(format: "Frame_%06d", index) }
+        key(pid, 124)
+        try await waitUntil("interior frame") { title() == frame(start) }
         var trials: [[String: Any]] = []
         for (code, direction) in [(CGKeyCode(124), 1), (CGKeyCode(123), -1)] {
+            let origin = direction == 1 ? start : start + 20
+            // Reposition with individual keys outside the measurement if earlier
+            // events were lost. Keep that earlier trial invalid in the report.
+            if direction == -1, let current = Int(title().dropFirst("Frame_".count)), current < origin {
+                for index in (current + 1)...origin {
+                    key(pid, 124)
+                    try await waitUntil("return origin") { title() == frame(index) }
+                }
+            }
+            let ready = title() == frame(origin)
             let countBefore = events(String(code)).count
             func hostIsActive() -> Bool {
                 NSWorkspace.shared.frontmostApplication?.processIdentifier == pid && app.isActive
@@ -96,23 +120,29 @@ func waitUntil(_ label: String, _ predicate: () -> Bool) async throws {
                     try await Task.sleep(for: .milliseconds(index == 0 ? 550 : 35))
                 }
             }
-            let expected = String(format: "Frame_%06d", direction == 1 ? start + 20 : start)
+            let expected = frame(origin + direction * 20)
             let deadline = ContinuousClock.now + .seconds(4)
             while ContinuousClock.now < deadline && (events(String(code)).count - countBefore < 20 || title() != expected) {
                 try await Task.sleep(for: .milliseconds(10))
             }
             let delivered = events(String(code)).count - countBefore
-            let valid = delivered == 20
-            let trial: [String: Any] = ["direction": direction, "delivered": delivered, "valid": valid,
-                "correct": valid && title() == expected, "expected": expected, "actual": title(), "compare": compare]
+            let valid = ready && delivered == 20
+            let actual = title()
+            let trial: [String: Any] = ["direction": direction, "origin": origin, "ready": ready, "delivered": delivered, "valid": valid,
+                "correct": valid && actual == expected, "expected": expected, "actual": actual, "compare": compare,
+                "expectedForDelivered": frame(origin + direction * delivered)]
             trials.append(trial); print(trial)
         }
         try JSONSerialization.data(withJSONObject: trials, options: [.prettyPrinted, .sortedKeys])
             .write(to: URL(filePath: a[3]))
         try Data(contentsOf: receipts).write(to: URL(filePath: a[3] + ".receipts.ndjson"))
-        guard trials.allSatisfy({ $0["correct"] as? Bool == true }) else {
+        if trials.contains(where: { $0["valid"] as? Bool == true && $0["correct"] as? Bool == false }) {
+            throw NSError(domain: "RepeatProbe", code: 4, userInfo: [NSLocalizedDescriptionKey:
+                "Wrong target after 20 delivered events. See the recorded trial."])
+        }
+        guard trials.allSatisfy({ $0["valid"] as? Bool == true }) else {
             throw NSError(domain: "RepeatProbe", code: 3, userInfo: [NSLocalizedDescriptionKey:
-                "See result: incomplete delivery is invalid; twenty delivered events with a wrong target is a failure"])
+                "Incomplete input or wrong starting position. See the recorded trial."])
         }
     }
 }

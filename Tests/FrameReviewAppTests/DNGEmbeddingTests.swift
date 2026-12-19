@@ -156,7 +156,9 @@ struct DNGEmbeddingTests {
         while let scan = tab.scanTask { await scan.value }
         let refreshed = try #require(tab.byID[capture.id])
         #expect(refreshed.primary.revision != capture.primary.revision)
-        #expect(workspace.displayedJobStatus?.message == "1 DNG updated, 0 unchanged, 0 couldn’t be updated.")
+        #expect(workspace.jobOutcomes.allSatisfy { $0.workflow != .embedMetadata || $0.phase != .done })
+        let embeddingLog = await workspace.jobLog.snapshot(matching: .init(workflow: .embedMetadata))
+        #expect(embeddingLog.entries.contains { $0.step == "Done" && $0.message == "1 DNG updated, 0 unchanged, 0 couldn’t be updated." })
 
         let independent = MediaPipeline()
         for ((representation, pixels), previous) in zip(sizes, originalPreviews) {

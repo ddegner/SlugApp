@@ -43,14 +43,14 @@ For a new decision, record the task, options, concrete risk, deciding priority, 
 | Per frame | Navigate, inspect focus, tag, rate and label with the photo in view. Keep Fit, 100% and marks available with Details closed. |
 | Per card | Show source, primary destination, backup, naming example and Start together. Show enough of the path to distinguish two folders with the same name. |
 | Per assignment | Keep the slug, template, caption and relevant overrides editable. Show the resolved name and distinguish a provisional example from a validated path. |
-| Per client | Save naming rules, metadata templates and export destinations. Select an existing destination and press Return to submit. |
+| Reusable choices | Save naming rules, metadata templates and export destinations. Select an existing destination and press Return to submit. |
 | During setup | Keep Creator Details, Edit Layout, pattern editors and shortcut configuration accessible without putting them in the routine Tab sequence. |
 
 Use compact native Mac controls, aligned labels, resizable panes and Finder gestures. Keep the current photo visible during resizing. Keep field positions stable between photos and let Caption grow. Leave Preview clear for inspection. Zoom to Eye centers an eye at 100%.
 
 Use text to identify a control, explain a consequence or resolve a problem. Remove redundant counts and instructions. Put the remedy beside the problem. Offer **Clear Filters** when filters hide every photo. If Start is blocked, reveal and focus the first invalid field. Use Undo for safely reversible actions. Reserve confirmations for consequential actions that cannot be undone. Name the action, its scope and the irreversible effect.
 
-During culling, keep the photograph, marks and focus controls in view. During captioning, keep the photograph and the fields the photographer has chosen visible. A successful edit changes the displayed value without requiring dismissal. When a full-resolution image is still loading, identify the lower-resolution preview so the photographer knows whether it can be used to judge focus.
+During culling, keep the photograph, marks and focus controls in view. During captioning, keep the photograph and the fields the photographer has chosen visible. A successful save leaves the edited value in place. Keep verification details in the Log. When a full-resolution image is still loading, identify the lower-resolution preview so the photographer knows whether it can be used to judge focus.
 
 ### Choose the window by the task
 
@@ -126,13 +126,13 @@ Resolve an “all” command to stable capture and file identities at the moment
 | Assignment | Slug, event, location, working folders, caption template and an approved camera clock offset | Reuse these decisions on subsequent cards. Resolve the slug in both the filename and folder patterns. |
 | Photograph | Individual caption, credit correction, names, tag, color or rating | An override on one photograph leaves the assignment, client and application values alone. |
 
-For a field that can inherit a value, use the most specific applicable decision. A missing value permits inheritance. An explicit clear prevents it, even when GPS or another automatic source could supply a value. Resetting an override permits inheritance again. An unreadable source is unknown. Show the source of an automatic value and where to change it. This order governs defaults. The order used to read metadata already stored in files is defined [below](#make-the-edit-portable-and-explicit).
+For a field that can inherit a value, use the most specific applicable decision. A missing value permits inheritance. An explicit clear prevents it, even when GPS or another automatic source could supply a value. Resetting an override permits inheritance again. An unreadable source is unknown. This order governs defaults when applying a template. The order used to read metadata already stored in files is defined [below](#make-the-edit-portable-and-explicit).
 
 **Example.** A client's template specifies a credit. An assignment overrides it. One photograph has a corrected credit and a second has been deliberately cleared. A third inherits the assignment credit. Changing the template must leave all three saved photographs alone. Test this across save, close and reopen.
 
-Resolve variables per capture. Fill a missing location from GPS only if enabled. Show when a place name was derived, especially near boundaries. An absent client field produces no warning, badge or delivery restriction. Never borrow the previous photo's location. If the camera time conflicts with the location and no offset has been set, flag the disagreement.
+Resolve variables per capture. Fill a missing location from GPS only if enabled. Leave missing metadata alone. Never borrow the previous photo's location. If the camera time conflicts with the location and no offset has been set, flag the disagreement.
 
-Keep the existing slug and template choices across cards. These four levels describe decisions. They require no separate client or assignment records. A delivery preset can prepare a destination or a link. Sending requires an explicit command. Display the scope before submission. A template or previous send grants no authority to send again.
+Keep the existing slug and template choices across cards. These four levels describe decisions made through the existing settings, templates, slug and photo edits. A delivery preset can prepare a destination or a link. Sending requires an explicit command. Display the scope before submission. A template or previous send grants no authority to send again.
 
 A protocol 2 plugin can request the Ingest slug and template name. Pass each value only with a saved field grant and matching, verified file revisions that agree on it. Keep these choices separate from the destination’s client text and IPTC job identifier. An unavailable value is omitted. An unresolved variable in an actual destination path still needs a value before dispatch.
 
@@ -181,6 +181,8 @@ Applying a caption to twelve photos is one job. If eleven verify and the twelfth
 3. **Execute and verify.** Stage changes where possible. Record intent, recheck identities immediately before publication, then verify the actual output. Count a metadata edit only when all required writes for that photo verify. Count each required file copy at each destination separately.
 4. **Report.** Publish one terminal result for the command. Keep individual file and group results under that job so the photographer can account for the entire request.
 
+**Folder operations.** Copy, Duplicate, Move, Rename, Trash, Undo and Redo use the [folder worker](../Sources/FrameReviewCore/FolderJob.swift). Record the ordered targets before starting, then record the proof for each folder before changing its public name. Finder supplies the actual Trash path. When it is unknown, leave the outcome uncertain. After interruption, inspect the recorded parents, identities and copied tree. Never infer success from a matching name. Only verified receipts enter one Undo step. Keep recovery evidence until the Log records the outcome.
+
 ### Account for every operation
 
 Use these outcomes for each requested change at each destination. Preserve the evidence, including the stable identity, version, destination, step reached and receipt when available.
@@ -194,7 +196,7 @@ Use these outcomes for each requested change at each destination. Preserve the e
 
 Count every requested operation once. If an attempted write leaves no reliable evidence of success or failure, mark it uncertain. Report the cause of the job failure separately from these counts. A failed preflight may leave every operation unattempted.
 
-**Feedback and verification.** Show the intended value as pending immediately. Keep it separate from the last verified value, the unsaved draft and any newer pending edit. A late response for an earlier edit must never replace a newer one. If verification fails and the current contents are known, show them separately from any draft. If readback is impossible, identify the current state as unknown. Restore the draft on relaunch without resubmitting it.
+**Feedback and verification.** Display the intended edit immediately. Track pending and verified values and unsaved drafts separately inside the worker and the workspace. Omit per-field source labels and save confirmations. A late response for an earlier edit must never replace a newer one. If verification fails and the current contents are known, show them separately from any draft. If readback is impossible, identify the current state as unknown. Restore the draft on relaunch without resubmitting it.
 
 ### Stop at the first failure
 
@@ -255,7 +257,7 @@ To add **Rate Five** to a contextual menu, connect the menu item to the existing
 
 ### Extend shared behavior
 
-Include drag and drop, automation and plugin entry points in the command system. With the same originating context, each route must agree on availability, disabled reason, targets, requested changes and Undo. A custom metadata field is a definition understood by the existing engines. Copy, move, rename and Trash each have one implementation shared by their callers.
+Include drag and drop, automation and plugin entry points in the command system. With the same originating context, each route must agree on availability, disabled reason, targets, requested changes and Undo. Layout preferences arrange the existing metadata fields. Copy, move, rename and Trash each have one implementation shared by their callers.
 
 Before adding a second implementation or making the worker depend on the interface, document the missing capability, why the shared system cannot be extended, which decisions would now be duplicated and how tests will keep them consistent. A shorter implementation schedule alone does not justify an exception.
 
@@ -300,6 +302,7 @@ Compare alternatives on the same files, hardware, settings and destinations. A u
 | --- | --- |
 | Cross-application files | Include each supported RAW family, standalone images and pairs, sidecars, embedded metadata, files previously written by other apps, unknown fields, long captions, non-Latin text and language alternatives. Compare independently before and after saving. |
 | Interrupted work | Test read-only media, a full disk, card removal during a copy, loss of a network volume during verification, a dropped upload acknowledgment and an explicit Stop. Check each outcome, the persistent warning on failure, behavior on reconnect and the absence of automatic retries. |
+| Folder interruption | Stop immediately before and after publication. Reopen with a replaced parent, a substituted link or an edited file. In a three-folder drop, fail the second and verify the first is reversible and the third untouched. Check Activity and Log against disk. |
 | Undo and Redo | Replace distinct captions with a single value, then change the selection. Verify each original value after Undo and the intended values after Redo. Repeat with an outside edit, a partially verified job and an interruption during Undo itself. |
 | Place and ordering | Type during arrivals. Caption, rename and export the same file while a separate job is active. Change a caption externally before submission. Check insertion point, draft, selection, scroll position, file versions and dependency order. |
 | Defaults | Test a field inherited from each level, an explicit clear, removal of the override, unknown source data, missing GPS and a changed client template. Reopen files and verify both the value and which defaults remained unchanged. |

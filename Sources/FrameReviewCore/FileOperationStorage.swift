@@ -93,9 +93,9 @@ final class JobDirectory {
 
     static let maximumCompanionSuffixUnits = PhotoFile.Kind.extensions.map { $0.utf16.count }.max() ?? 0
 
-    convenience init(url: URL, writable: Bool) throws {
+    convenience init(url: URL, writable: Bool, resolvingLinks: Bool = true) throws {
         guard url.isFileURL else { throw FileOperationError.unavailable(url, "Choose a local folder.") }
-        let resolved = url.resolvingSymlinksInPath()
+        let resolved = resolvingLinks ? url.resolvingSymlinksInPath() : url
         let descriptor = open(resolved.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
         try self.init(resolvedURL: resolved, descriptor: descriptor, writable: writable)
     }
@@ -317,15 +317,27 @@ final class JobDirectory {
     func move(_ source: String, to destination: String, expectedSource: FileIdentity? = nil, in target: JobDirectory? = nil) throws {
         try checkPathIdentity()
         try target?.checkPathIdentity()
-        if let expectedSource {
-            guard let sourceState = try state(source), FileIdentity(sourceState) == expectedSource else {
-                throw FileOperationError.changed(url.appendingPathComponent(source))
-            }
+        try (target ?? self).receive(source, from: descriptor, at: url.appendingPathComponent(source),
+                                     as: destination, expected: expectedSource)
+    }
+
+    /// macOS may grant access to the returned item without granting access to all of Trash.
+    func restore(_ item: URL, as destination: String, expected: FileIdentity) throws {
+        try checkPathIdentity()
+        guard item.isFileURL else { throw FileOperationError.invalidRecipe }
+        try receive(item.path, from: AT_FDCWD, at: item, as: destination, expected: expected)
+    }
+
+    private func receive(_ source: String, from directory: Int32, at sourceURL: @autoclosure () -> URL,
+                         as destination: String, expected: FileIdentity?) throws {
+        if let expected {
+            var current = stat()
+            guard fstatat(directory, source, &current, AT_SYMLINK_NOFOLLOW) == 0,
+                  current.st_dev == device, FileIdentity(current) == expected else { throw FileOperationError.changed(sourceURL()) }
         }
-        let output = target ?? self
-        guard renameatx_np(descriptor, source, output.descriptor, destination, UInt32(RENAME_EXCL)) == 0 else {
+        guard renameatx_np(directory, source, descriptor, destination, UInt32(RENAME_EXCL)) == 0 else {
             let code = errno
-            let path = output.url.appendingPathComponent(destination)
+            let path = url.appendingPathComponent(destination)
             if code == EEXIST { throw FileOperationError.duplicateDestination(path) }
             throw ioError(path, code)
         }

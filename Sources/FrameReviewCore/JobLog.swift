@@ -455,6 +455,16 @@ public final class JobLog: @unchecked Sendable {
         }
     }
 
+    /// A worker can retire its temporary recovery evidence only after the result reached the Log.
+    public func recorded(_ event: JobLogEvent) async -> Bool {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                self.drain()
+                continuation.resume(returning: self.writingError == nil && self.file.entries.contains { $0.event.id == event.id })
+            }
+        }
+    }
+
     /// Normal app termination waits for the pending batch. Diagnostic failures cannot block a quit.
     public func flush() async {
         await withCheckedContinuation { continuation in

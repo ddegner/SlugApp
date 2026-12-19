@@ -724,7 +724,7 @@ extension Workspace {
                     reportInterruptedMetadataEmbedding(record, message: "XMP sidecar verified. Embedding was not attempted.",
                                                        canRetry: record.uncertain.isEmpty)
                 } else {
-                    showMetadataJobOutcome(JobStatus(id: write.id, workflow: .saveMetadata, phase: .done,
+                    showJobOutcome(JobStatus(id: write.id, workflow: .saveMetadata, phase: .done,
                                                      destination: capture.sidecar.path, message: "XMP sidecar verified."))
                 }
             } catch {

@@ -56,13 +56,8 @@ public struct FileLocationReceipt: Codable, Sendable {
     func restore() throws -> Self {
         guard let trash else { throw FileOperationError.invalidRecipe }
         let folder = try validate()
-        let from = try JobDirectory(url: trash.deletingLastPathComponent(), writable: true)
-        guard from.volumeUUID == volume, try from.version(trash.lastPathComponent) == version else {
-            throw FileOperationError.changed(trash)
-        }
-        try from.move(trash.lastPathComponent, to: original.lastPathComponent, expectedSource: version.identity, in: folder)
+        try folder.restore(trash, as: original.lastPathComponent, expected: version.identity)
         try folder.sync()
-        try from.sync()
         guard let restored = try folder.version(original.lastPathComponent), restored.matchesAfterRename(version) else {
             throw FileOperationError.unverified(original)
         }

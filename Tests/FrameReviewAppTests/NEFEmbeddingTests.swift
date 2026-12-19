@@ -79,7 +79,9 @@ struct NEFEmbeddingTests {
         await (try #require(workspace.embedMetadata(request))).value
         while let scan = tab.scanTask { await scan.value }
 
-        try #require(workspace.displayedJobStatus?.message == "1 Nikon NEF updated, 0 unchanged, 0 couldn’t be updated.")
+        #expect(workspace.jobOutcomes.allSatisfy { $0.workflow != .embedMetadata || $0.phase != .done })
+        let embeddingLog = await workspace.jobLog.snapshot(matching: .init(workflow: .embedMetadata))
+        #expect(embeddingLog.entries.contains { $0.step == "Done" && $0.message == "1 Nikon NEF updated, 0 unchanged, 0 couldn’t be updated." })
         #expect(workspace.metadataPending.isEmpty)
         #expect(tab.selection == [pair.id])
         #expect(tab.focus == pair.id)
