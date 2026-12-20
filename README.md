@@ -1,11 +1,11 @@
 # Slug:
 
-Slug: helps photographers cull and caption on deadline.
+Slug: is a MacOS app that quickly and accurately helps photographers select and send images.
 
-Start picking photos while the card is still copying. Compare frames side by side. Finish a caption, press **⌘]** and keep typing on the next photo. Slug: saves and checks your work in the background so you stay in the flow.
+Photo Mechanic has been a stable partner for the last 20 years of my photography career...maybe too stable.  This builds on their idea, with a MacOS native app that shaves off some of the rough corners.
 
-Shoot three cards at a ballgame and you only have to type the teams and ballpark once. Spend your time getting the details right, like who beat the throw home.
+It works well for me, but before we fill out the rest of the features I'm curious if others like it and get other opinions on how it can be improved.
 
-Save your contact details once. Switch templates to match each client’s credit line and caption style, or make a change just for today’s assignment.
+Save your contact details once. Switch templates to match each client’s credit line and caption style, and then make a change just for today’s assignment.
 
 [Download Slug: for Mac](https://github.com/ddegner/SlugApp/releases) · [Photographer’s guide](docs/guide.md)
