@@ -8,4 +8,4 @@ It works well for me, but before we fill out the rest of the features I'm curiou
 
 Save your contact details once. Switch templates to match each client’s credit line and caption style, and then make a change just for today’s assignment.
 
-[Download Slug: for Mac](https://github.com/ddegner/SlugApp/releases) · [Photographer’s guide](docs/guide.md)
+[Download Slug: for Mac](https://github.com/ddegner/SlugApp/releases/latest/download/Slug-macOS-arm64.zip) · [Photographer’s guide](docs/guide.md)

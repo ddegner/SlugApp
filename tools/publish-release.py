@@ -16,6 +16,8 @@ import zipfile
 
 
 REPOSITORY = "ddegner/SlugApp"
+# GitHub's /releases/latest/download/ link in README.md needs the same name on every release.
+ARCHIVE_NAME = "Slug-macOS-arm64.zip"
 DEVELOPER_ID = (
     '=anchor apple generic and identifier "com.degner.framereview"'
     ' and certificate 1[field.1.2.840.113635.100.6.2.6] exists'
@@ -61,20 +63,23 @@ def verify_distribution(archive):
         subprocess.run(["/usr/bin/syspolicy_check", "distribution", app], check=True)
 
 
-def prepare_assets(source, tag, directory):
-    if tag.startswith("-"):
-        raise ValueError("A release tag cannot start with a hyphen.")
-    filename_tag = re.sub(r"[^A-Za-z0-9._-]+", "-", tag).strip(".-")
-    if not filename_tag:
-        raise ValueError("The release tag needs a name that can be used in a filename.")
-
-    archive = directory / f"Slug-{filename_tag}-macOS-arm64.zip"
+def archive_and_checksum(archive):
     checksum = archive.with_suffix(".zip.sha256")
-    shutil.copyfile(source, archive)
-    verify_distribution(archive)
     archive_digest = sha256(archive)
     checksum.write_text(f"{archive_digest}  {archive.name}\n", encoding="ascii")
     return {archive: archive_digest, checksum: sha256(checksum)}
+
+
+def prepare_assets(source, tag, directory):
+    if tag.startswith("-"):
+        raise ValueError("A release tag cannot start with a hyphen.")
+    if not re.search(r"[A-Za-z0-9_]", tag):
+        raise ValueError("The release tag needs a name that can be used in a filename.")
+
+    archive = directory / ARCHIVE_NAME
+    shutil.copyfile(source, archive)
+    verify_distribution(archive)
+    return archive_and_checksum(archive)
 
 
 def gh(*arguments, cwd=None, request=None):
@@ -157,6 +162,13 @@ def publish(args, expected, directory):
         raise ValueError(f"The existing GitHub release for {args.tag} has a different prerelease setting.")
     if args.target and release["target_commitish"] != args.target:
         raise ValueError(f"The existing GitHub release for {args.tag} has a different tag target.")
+
+    # Keep previously shared versioned downloads working and verify them on reruns.
+    filename_tag = re.sub(r"[^A-Za-z0-9._-]+", "-", args.tag).strip(".-")
+    original = directory / f"Slug-{filename_tag}-macOS-arm64.zip"
+    if any(asset["name"] == original.name for asset in release["assets"]):
+        os.link(directory / ARCHIVE_NAME, original)
+        expected.update(archive_and_checksum(original))
 
     release_endpoint = f"repos/{REPOSITORY}/releases/{release['id']}"
     missing = missing_assets(release, expected)

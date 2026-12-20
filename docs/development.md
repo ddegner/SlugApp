@@ -36,4 +36,6 @@ Use a Mac with Xcode and an authenticated GitHub CLI. Sign Slug: with Developer 
 python3 tools/publish-release.py v0.1.17 /path/to/signed-app.zip --notes-file release-notes.md
 ```
 
-The command verifies the archived app’s Developer ID signature and stapled ticket, then runs Apple’s pre-distribution checks. It stages `Slug-v0.1.17-macOS-arm64.zip` and its matching `.zip.sha256` file, verifies both uploads in the GitHub draft, and publishes the release. Pass `--target <build-commit>` to create a missing tag from the build's source. Use `--prerelease` for a prerelease or `--draft` to leave the verified release in Drafts. If an upload is interrupted, rerun the same command to resume the draft. For a local check, `--prepare-only Build/ReleaseAssets` writes both files without contacting GitHub.
+The command verifies the archived app’s Developer ID signature and stapled ticket, then runs Apple’s pre-distribution checks. It stages `Slug-macOS-arm64.zip` and its matching `.zip.sha256` file, verifies both uploads in the GitHub draft, and publishes the release. Keep the ZIP name the same on every release so the download link in the README always fetches the latest version.
+
+Pass `--target <build-commit>` to create a missing tag from the build's source. Use `--prerelease` for a prerelease or `--draft` to leave the verified release in Drafts. If an upload is interrupted, rerun the same command to resume the draft. For a local check, `--prepare-only Build/ReleaseAssets` writes both files without contacting GitHub.
