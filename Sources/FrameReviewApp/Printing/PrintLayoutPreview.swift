@@ -14,8 +14,10 @@ struct PrintLayoutPreview: View {
         VStack(spacing: 0) {
             if model.plan.pages.indices.contains(model.page), let selection = model.selection {
                 let page = model.plan.pages[model.page]
+                // SwiftUI may draw this page after closing or reopening has replaced the model's sources.
+                let sources = model.sources
                 GeometryReader { proxy in
-                    canvas(page, viewport: proxy.size, selection: selection)
+                    canvas(page, viewport: proxy.size, selection: selection, sources: sources)
                 }
                 Divider()
                 navigation
@@ -63,7 +65,9 @@ struct PrintLayoutPreview: View {
         .background(.background)
     }
 
-    private func canvas(_ page: PhotoPrintLayout.Page, viewport: CGSize, selection: PrintSelection) -> some View {
+    private func canvas(
+        _ page: PhotoPrintLayout.Page, viewport: CGSize, selection: PrintSelection, sources: [PhotoPrintLayout.Source]
+    ) -> some View {
         let padding: CGFloat = 22
         let fitWidth = max(1, viewport.width - 2 * padding) / page.size.width
         let fitAll = min(fitWidth, max(1, viewport.height - 2 * padding) / page.size.height)
@@ -84,12 +88,13 @@ struct PrintLayoutPreview: View {
                 Color.white.shadow(color: .black.opacity(0.22), radius: 7, y: 3)
                 ForEach(page.placements.filter { $0.frame.intersects(visibleOnPaper) || $0.label?.intersects(visibleOnPaper) == true }) { placement in
                     let i = placement.sourceIndex
-                    PrintPreviewPhoto(placement: placement, photo: selection.photos[i], source: model.sources[i],
+                    let source = sources[i]
+                    PrintPreviewPhoto(placement: placement, photo: selection.photos[i], source: source,
                                       media: model.media, scale: scale) { anchor in
                         model.crop(i, anchor: anchor)
                     }
                     if let label = placement.label {
-                        Text(verbatim: model.sources[i].filename)
+                        Text(verbatim: source.filename)
                             .lineLimit(1)
                             .truncationMode(.middle)
                             .font(.system(size: 8 * scale))

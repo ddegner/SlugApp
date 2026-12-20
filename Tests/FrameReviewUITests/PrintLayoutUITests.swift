@@ -3,6 +3,29 @@ import XCTest
 
 @MainActor
 final class PrintLayoutUITests: XCTestCase {
+    func testCloseRenderedLayoutAndReopenWithOneDifferentPhoto() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        try await fixture.start(openPreview: false)
+        let app = fixture.app
+        app.typeKey(.rightArrow, modifierFlags: .shift)
+        let window = try await openPrint(in: fixture)
+        try await fixture.wait { window.staticTexts["Page 1 of 2"].exists && window.buttons["Print…"].isEnabled }
+        app.typeKey("w", modifierFlags: .command)
+
+        let grid = app.scrollViews["contact-sheet-scroll"]
+        let filename = ReviewUIFixture.filename(3)
+        let third = grid.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", filename)).firstMatch
+        try await fixture.wait { !window.exists && third.isHittable }
+        third.click()
+        let reopened = try await openPrint(in: fixture)
+        let photo = reopened.descendants(matching: .any).matching(NSPredicate(format: "label ENDSWITH %@", filename)).firstMatch
+        try await fixture.wait { photo.exists && reopened.buttons["Print…"].isEnabled }
+        XCTAssertFalse(reopened.staticTexts["Print Page Number"].exists)
+        app.typeKey("w", modifierFlags: .command)
+        try await fixture.wait { !reopened.exists && third.isHittable }
+    }
+
     func testSelectionAndPageTypeSettingsSurviveNativePrintCancellation() async throws {
         let fixture = try ReviewUIFixture()
         defer { fixture.stop() }
