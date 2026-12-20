@@ -164,6 +164,60 @@ struct TransferLogWorkflowTests {
         #expect(workspace.canResumeTransfers)
     }
 
+    @Test(arguments: [true, false])
+    func partialIngestKeepsItsEndingAndReleasesAccountedFolders(stopped: Bool) async throws {
+        let fixture = try HistoryFixture { item, checkpoint in
+            if stopped, item.source.lastPathComponent == "A.JPG", case .afterPublish = checkpoint {
+                withUnsafeCurrentTask { $0?.cancel() }
+            } else if !stopped, item.source.lastPathComponent == "B.JPG", case .beforePublish = checkpoint {
+                throw CocoaError(.fileWriteOutOfSpace)
+            }
+        }
+        defer { fixture.remove() }
+        let workspace = fixture.workspace
+        defer { workspace.tabs.forEach(workspace.close) }
+        for name in ["A.JPG", "B.JPG", "C.JPG"] { _ = try fixture.photo(name) }
+        workspace.refreshHistory()
+        await workspace.historyTask?.value
+        workspace.beginIngest()
+        let draft = try #require(workspace.ingestDraft)
+        draft.primary = FolderLease(fixture.output)
+        draft.ingestOptions = IngestOptions(folderPattern: "Partial")
+        workspace.addIngestFolders([FolderLease(fixture.source)], to: draft)
+        for scan in draft.ingestScans.values { await scan.value }
+        await (try #require(workspace.previewTransfer(draft))).value
+        await (try #require(workspace.commitTransfer(draft))).value
+        await workspace.transferTask?.value
+        let job = try #require(workspace.currentJob)
+        try #require(job.completedCount == 1)
+        #expect(job.ingestEnding == (stopped ? .stopped : .failed))
+        #expect(workspace.displayedJobStatus?.phase == (stopped ? .stopped : .failed))
+        await workspace.jobLog.flush()
+        let baseline = await workspace.jobLog.snapshot(matching: .init(jobID: job.id))
+        #expect(baseline.entries.count { $0.step == (stopped ? "Stopped" : "Failed") } == 1)
+        workspace.reviewActivity.acknowledge(workspace.reviewActivity.issues)
+        for attempt in 1...2 {
+            let fresh = testWorkspace(supportDirectory: fixture.root.appending(path: "Support"))
+            var alerts = 0
+            fresh.reviewActivity.failureSound = { alerts += 1 }
+            fresh.refreshHistory(recoveringBatches: true)
+            await fresh.historyTask?.value
+            let worker = try #require(fresh.operations)
+            #expect(try await worker.job(id: job.id)?.ingestEnding == job.ingestEnding)
+            #expect(try await worker.unfinishedJobs().isEmpty)
+            let snapshot = await fresh.jobLog.snapshot(matching: .init(jobID: job.id))
+            #expect(snapshot.entries.map(\.id) == baseline.entries.map(\.id))
+            #expect(alerts == 0)
+            if attempt == 2 {
+                let folder = job.items[0].destination.deletingLastPathComponent()
+                let renamed = folder.deletingLastPathComponent().appending(path: "Renamed", directoryHint: .isDirectory)
+                let identity = try #require(FolderScanRootIdentity.identity(at: folder))
+                try await worker.renameReviewFolder(folder, to: renamed, identity: identity)
+                #expect(try FileManager.default.contentsOfDirectory(atPath: renamed.path) == ["A.JPG"])
+            }
+        }
+    }
+
     @Test func failedIngestKeepsItsLogAndCanStartFreshFromTheOriginals() async throws {
         let fixture = try HistoryFixture(transferFault: { item, checkpoint in
             guard item.source.lastPathComponent == "Pending.JPG", item.destination.pathComponents.contains("First Run"),

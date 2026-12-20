@@ -143,6 +143,7 @@ final class Workspace {
     var captureOneCatalogTask: Task<Void, Never>? { catalogDelivery.task }
     var captureOneCatalogSubmitted: Bool { catalogDelivery.submitted }
     var batchTemplateExecutions: [BatchTemplateExecution] = []
+    @ObservationIgnored var recoveringTemplateIDs: Set<UUID> = []
     let selectionMetadataState = SelectionMetadataState()
     private(set) var workspaceRecoveryNotices: [WorkspaceStateNotice]
     // Synchronous command callers can inspect the last refusal. Activity retains
@@ -177,6 +178,7 @@ final class Workspace {
 
     private enum QuitPhase { case idle, confirming, stopping }
     @ObservationIgnored private var quitPhase = QuitPhase.idle
+    @ObservationIgnored private var quitPreparation: Task<Bool, Never>?
     var isQuitting: Bool { quitPhase != .idle }
     var isStoppingTransferForQuit: Bool { quitPhase == .stopping }
 
@@ -494,19 +496,29 @@ final class Workspace {
 
     func prepareToQuit(
         confirmExport: @escaping @MainActor (_ includesTransfer: Bool) -> Bool = { _ in true },
+        confirmFinishMove: @escaping @MainActor () -> Bool = { false },
         confirmCaptureOne: @escaping @MainActor () -> Bool = { true },
         confirmDiscardTemplate: @escaping @MainActor () -> Bool = { false },
         confirmDiscardEditorialEdits: (@MainActor () -> Bool)? = nil,
         confirmUnsavedReviewState: (@MainActor (String) -> Bool)? = nil,
         confirmStop: @escaping @MainActor () -> Bool
     ) -> Task<Bool, Never> {
+        if let quitPreparation { return quitPreparation }
+        let move = exports.applicationMoveTask
         quitPhase = .confirming
-        return Task {
+        let preparation = Task {
+            defer { quitPreparation = nil }
             guard !batchEditor.busy, (!batchEditor.editing.hasChanges || confirmDiscardTemplate()),
                   editorialDiscardRequest == nil, !hasUncommittedSelectionMetadata(),
                   !hasPendingEditorialPastes() || confirmDiscardEditorialEdits?() == true else {
                 resumeAfterCancelledQuit()
                 return false
+            }
+            if let move {
+                guard confirmFinishMove(), case .success = await move.result else {
+                    resumeAfterCancelledQuit()
+                    return false
+                }
             }
             let hasTransfer = transferTask != nil || transferCommitTask != nil || dialog?.isStartingIngest == true
                 || dropTransferTask != nil || reviewUndoTask != nil || printTask != nil
@@ -540,6 +552,8 @@ final class Workspace {
             if !saved { resumeAfterCancelledQuit() }
             return saved
         }
+        quitPreparation = preparation
+        return preparation
     }
 
     private func resumeAfterCancelledQuit() {

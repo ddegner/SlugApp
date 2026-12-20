@@ -31,8 +31,12 @@ extension Workspace {
     var canOpenHandoff: Bool { !runningTransfer && canOpenExport }
 
     var allowsExportDuringTransfer: Bool {
-        guard runningTransfer else { return true }
-        guard transferWorkflow.isRunning, let job = currentJobSummary, job.isIngest else { return false }
+        exports.applicationMoveTask == nil && allowsExportAlongsideTransfer
+    }
+
+    var allowsExportAlongsideTransfer: Bool {
+        guard transferWorkflow.isRunning else { return true }
+        guard let job = currentJobSummary, job.isIngest else { return false }
         return transferReservations?[job.id] != nil
     }
 

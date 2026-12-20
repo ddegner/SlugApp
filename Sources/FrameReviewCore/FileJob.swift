@@ -97,6 +97,8 @@ public enum FileJobStatus: String, Codable, Sendable {
 
 enum BatchPublication: String, Codable { case applying, reversing, reversed, retained }
 
+public enum IngestEnding: String, Codable, Sendable { case stopped, failed, interrupted }
+
 public struct FileJobItem: Identifiable, Codable, Sendable {
     public let id: UUID
     public internal(set) var group: Int
@@ -139,6 +141,11 @@ public struct FileJobItem: Identifiable, Codable, Sendable {
     // The first item carries the transaction marker in the existing durable journal.
     var batchPublication: BatchPublication?
     var started: Bool?
+    // Reporting and publication safety are independent. A partial pair can still
+    // require protection after its one terminal event has reached the Log.
+    var ingestEnding: IngestEnding?
+    var ingestReportPending: Bool?
+    var needsIngestInspection: Bool?
     var publicationUncertain: Bool?
     var sourceRetirement: FileLocationReceipt?
 
@@ -150,6 +157,7 @@ public struct FileJobItem: Identifiable, Codable, Sendable {
         return stageIdentity != nil && unpublishedStageCleaned != true ? .uncertain : .unattempted
     }
     var batchStageVersion: FileVersion?
+    var publishedCopyVersion: FileVersion?
     var createdCopyFolder: Bool?
     var manualPhotoCopy: Bool?
     var reviewHistoryReplay: Bool?
@@ -531,6 +539,9 @@ public struct FileHistoryReplayFailure: LocalizedError, Sendable {
 
     public let reason: String
     public let files: [File]
+    public let stopped: Bool
+    public let verifiedRenames: ReviewFileHistoryReceipt?
+    public let verifiedLocations: [FileLocationReceipt]
 
     public var errorDescription: String? { reason }
 }
@@ -552,6 +563,8 @@ public struct FileJob: Identifiable, Sendable {
     public var copyFinishAction: PhotoCopyFinishAction? { items.first?.copyFinishAction }
     public var ingestFinishAction: IngestFinishAction? { items.first?.ingestFinishAction }
     public var autoIngestRuleID: UUID? { items.first?.autoIngestRuleID }
+
+    public var ingestEnding: IngestEnding? { items.first?.ingestEnding }
 
     public var isIngest: Bool {
         kind == .copy && !isPhotoCopy && (isRecordedManualIngest || ingestFinishAction != nil || autoIngestRuleID != nil)

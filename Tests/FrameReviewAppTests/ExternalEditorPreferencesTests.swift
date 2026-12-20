@@ -425,6 +425,71 @@ struct ExternalEditorPreferencesTests {
         }
     }
 
+    @Test(arguments: ["keep", "finish", "reject", "diskFull"])
+    func quitDuringMoveAndOpenWaitsForOneAcknowledgedHandoff(_ choice: String) async throws {
+        let stem = "QuitMove-\(UUID())"
+        let name = stem + ".JPG"
+        let fixture = try Fixture([name])
+        defer { fixture.cleanTrash(stem: stem); fixture.remove() }
+        let editor = try fixture.makeEditor()
+        let (workspace, tab) = try await fixture.open { _, checkpoint in
+            if choice == "diskFull", case .beforePublish = checkpoint { throw CocoaError(.fileWriteOutOfSpace) }
+        }
+        defer { workspace.close(tab) }
+        tab.choose(try #require(tab.visible.first).id, extending: false, toggling: false)
+        workspace.beginExport()
+        let draft = try #require(workspace.exports.draft)
+        let package = try ExportNativePackage.bundled("OpenInApplication")
+        draft.nativePackages = [package]
+        let move = try #require(package.presets.first { $0.mode == .moveAndOpen })
+        var item = try package.destination(move, application: editor)
+        item.files = .jpegOnly
+        try draft.setDestinationFolder(fixture.root)
+        draft.subfolderPattern = "Selects"
+        item.applicationMove = try draft.applicationMoveSettings(for: item)
+        try draft.destinations.put(item)
+        draft.chooseDestination(item.id)
+        var calls = 0
+        var prompts = 0
+        var accepted = false
+        var quit: Task<Bool, Never>?
+        let send = Task {
+            try await workspace.sendToApplication(draft) { urls, _, _ in
+                calls += 1
+                #expect(urls.map(\.lastPathComponent) == [name])
+                #expect(urls.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
+                #expect(!FileManager.default.fileExists(atPath: fixture.photos.appending(path: name).path))
+                if choice == "reject" {
+                    quit = workspace.prepareToQuit(confirmFinishMove: { prompts += 1; return true }, confirmStop: { false })
+                    await Task.yield()
+                    throw CocoaError(.fileReadUnknown)
+                }
+                accepted = true
+            }
+        }
+        if choice != "reject" {
+            for _ in 0..<100 where workspace.exports.applicationMoveTask == nil { await Task.yield() }
+            try #require(workspace.exports.applicationMoveTask != nil)
+            quit = workspace.prepareToQuit(confirmFinishMove: { prompts += 1; return choice != "keep" }, confirmStop: { false })
+            _ = workspace.prepareToQuit(confirmFinishMove: { Issue.record("Duplicate quit prompt"); return false }, confirmStop: { false })
+            #expect(await quit?.value == (choice == "finish"))
+            if choice == "diskFull" {
+                await #expect(throws: HandoffAdmissionError.self) { try await send.value }
+                #expect(FileManager.default.fileExists(atPath: fixture.photos.appending(path: name).path))
+            } else {
+                if choice == "finish" { #expect(accepted) }
+                try await send.value
+            }
+        } else {
+            await #expect(throws: CocoaError.self) { try await send.value }
+            #expect(await quit?.value == false)
+        }
+        #expect(workspace.isQuitting == (choice == "finish"))
+        #expect(calls == (choice == "diskFull" ? 0 : 1))
+        #expect(prompts == 1)
+        #expect(workspace.exports.applicationMoveTask == nil)
+    }
+
     @Test func applicationPackageOpensInPlaceOrMovesCompanionsAndSupportsUndo() async throws {
         let stem = "FrameReviewMove-\(UUID())"
         let names = ["ARW", "JPG", "WAV", "ACR"].map { stem + "." + $0 }

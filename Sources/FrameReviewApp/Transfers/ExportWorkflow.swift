@@ -183,7 +183,7 @@ final class ExportWorkflow {
     var draft: ExportDraft?
     var activity: Activity?
     private(set) var reservation: ExportReservation?
-    var applicationMoveTask: Task<[URL], Error>?
+    var applicationMoveTask: Task<Void, Error>?
     var openingApplication = false
     var waitingForMetadata = false
     var records: [ExportJobRecord] = []
@@ -537,8 +537,6 @@ final class ExportWorkflow {
     }
 
     func stopForQuit() async {
-        // A verified move must finish retiring the reviewed sources before exit.
-        _ = await applicationMoveTask?.result
         guard case let .sending(id, stopRequested) = activity else {
             await stop()
             return
@@ -728,7 +726,12 @@ extension Workspace {
     }
 
     var canStartExport: Bool {
-        !isQuitting && !hasReviewModal && dialog == nil && allowsExportDuringTransfer && transferCommitTask == nil
+        !isQuitting && exports.applicationMoveTask == nil && exportPrerequisitesMet
+    }
+
+    /// An admitted Move and Open must still validate its inputs while quit waits for it.
+    var exportPrerequisitesMet: Bool {
+        !hasReviewModal && dialog == nil && allowsExportAlongsideTransfer && transferCommitTask == nil
             && captureOneCatalogStatus == nil
     }
 

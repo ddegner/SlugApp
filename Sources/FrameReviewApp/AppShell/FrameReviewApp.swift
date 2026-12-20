@@ -285,6 +285,7 @@ private final class ReviewApplicationDelegate: NSObject, NSApplicationDelegate {
                 Self.confirmInterruptingExport(includesTransfer: includesTransfer,
                                                 isRename: workspace.currentJob?.kind == .rename)
             },
+            confirmFinishMove: Self.confirmFinishingMove,
             confirmCaptureOne: Self.confirmLeavingCaptureOne,
             confirmDiscardTemplate: {
                 let alert = NSAlert()
@@ -326,6 +327,15 @@ private final class ReviewApplicationDelegate: NSObject, NSApplicationDelegate {
         }
         alert.addButton(withTitle: "Keep Working").keyEquivalent = "\u{1b}"
         alert.addButton(withTitle: "Quit Anyway").hasDestructiveAction = true
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
+    private static func confirmFinishingMove() -> Bool {
+        let alert = NSAlert()
+        alert.messageText = "Finish Move and Open before quitting?"
+        alert.informativeText = "Slug: will finish moving the photos and open them in the selected application before quitting."
+        alert.addButton(withTitle: "Keep Working").keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle: "Finish and Quit")
         return alert.runModal() == .alertSecondButtonReturn
     }
 

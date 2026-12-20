@@ -203,6 +203,12 @@ struct FolderUndoAndRelocationTests {
         let copied = dest.appending(path: "A/Frame.JPG")
         #expect(try Data(contentsOf: copied) == Data([0]))
         #expect(!files.fileExists(atPath: dest.appending(path: "C").path))
+        if relaunch {
+            #expect(workspace.reviewUndoHistory.next(.undo) == nil)
+            #expect(workspace.reviewUndoHistory.next(.redo) == nil)
+            #expect(try await workspace.operations?.recoverFolderJobs().isEmpty == true)
+            return
+        }
         #expect(workspace.reviewUndoHistory.next(.undo)?.name == "Verified Changes")
         workspace.runReviewHistory(.undo)
         await workspace.reviewUndoTask?.value

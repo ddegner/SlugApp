@@ -135,6 +135,8 @@ struct FileOperationsTests {
             #expect(failure.files.map(\.outcome) == [externalEdit ? .uncertain : .moved, .unchanged, .unchanged])
             #expect(failure.files.first?.destination == one)
             #expect(failure.files.first?.source == changed.items.first?.destination)
+            #expect(!failure.stopped)
+            #expect(failure.verifiedRenames == nil)
         }
         #expect(try Data(contentsOf: one) == Data([externalEdit ? 9 : 1]))
         #expect(!FileManager.default.fileExists(atPath: companion.path))
@@ -147,6 +149,59 @@ struct FileOperationsTests {
         }
         #expect(!FileManager.default.fileExists(atPath: companion.path))
         #expect(!FileManager.default.fileExists(atPath: two.path))
+    }
+
+    @Test(arguments: [false, true])
+    func partialHistoryRenameCanReverseJustTheVerifiedChange(_ stop: Bool) async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let one = try fixture.makeFile("First.JPG", bytes: Data([1]))
+        let two = try fixture.makeFile("Second.JPG", bytes: Data([2]))
+        let worker = try FileOperations(journalURL: fixture.journal) { item, checkpoint in
+            if item.destination == one, case .afterPublish = checkpoint {
+                if !stop { throw InjectedInterruption.stop }
+                withUnsafeCurrentTask { $0?.cancel() }
+            }
+        }
+        let job = try await worker.planRename(groups: [[one], [two]], recipe: .init(prefix: "Rename"))
+        let sources = try await worker.fileHistorySources(for: job)
+        let renamed = try await worker.run(jobID: job.id)
+        let receipt = try await worker.fileHistoryReceipt(for: renamed, renameSources: sources)
+        let undo = Task { try await worker.replayFileHistory(receipt, direction: .undo, jobID: UUID(), progress: { _ in }) }
+        do {
+            _ = try await undo.value
+            Issue.record("Expected the reversal to end before the second rename.")
+        } catch let failure as FileHistoryReplayFailure {
+            #expect(failure.stopped == stop)
+            #expect(failure.files.map(\.outcome) == [.moved, .unchanged])
+            let partial = try #require(failure.verifiedRenames)
+            #expect(partial.members.map(\.original.url) == [one])
+            let result = try await worker.replayFileHistory(partial, direction: .redo, jobID: UUID(), progress: { _ in })
+            #expect(result.job.completedCount == 1)
+            #expect(try Data(contentsOf: renamed.items[0].destination) == Data([1]))
+            #expect(try Data(contentsOf: renamed.items[1].destination) == Data([2]))
+        }
+    }
+
+    @Test func partialRenameKeepsOnlyWholeCapturesInUndo() async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let single = try fixture.makeFile("First.JPG", bytes: Data([1]))
+        let raw = try fixture.makeFile("Second.NEF", bytes: Data([2]))
+        let sidecar = try fixture.makeFile("Second.xmp", bytes: Data([3]))
+        let worker = try FileOperations(journalURL: fixture.journal) { item, checkpoint in
+            if item.source == sidecar, case .beforePublish = checkpoint { throw InjectedInterruption.stop }
+        }
+        let plan = try await worker.planRename(groups: [[single], [raw, sidecar]], recipe: .init(prefix: "New"))
+        let sources = try await worker.fileHistorySources(for: plan)
+        let renamed = try await worker.run(jobID: plan.id)
+        try #require(renamed.items.map(\.status) == [.complete, .complete, .failed])
+        let receipt = try await worker.fileHistoryReceipt(for: renamed, renameSources: sources)
+        #expect(receipt.members.map(\.original.url) == [single])
+        _ = try await worker.replayFileHistory(receipt, direction: .undo, jobID: UUID(), progress: { _ in })
+        #expect(try Data(contentsOf: single) == Data([1]))
+        #expect(try Data(contentsOf: renamed.items[1].destination) == Data([2]))
+        #expect(try Data(contentsOf: sidecar) == Data([3]))
     }
 
     @Test func historyRenameRestoresEveryCompanionAndReplaysWithNewProof() async throws {
@@ -816,6 +871,53 @@ struct FileOperationsTests {
         #expect(job.isComplete)
         #expect(item.verifiedSHA256 == digest)
         #expect(try Data(contentsOf: item.destination) == bytes)
+    }
+
+    @Test func interruptedIngestKeepsSplitCompanionsProtectedAfterLogging() async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let image = try fixture.makeFile("One.ARW", bytes: Data([1]))
+        let sidecar = try fixture.makeFile("One.xmp", bytes: Data([2]))
+        let worker = try FileOperations(journalURL: fixture.journal) { item, stage in
+            if item.source == sidecar, case .beforePublish = stage { throw CocoaError(.fileWriteOutOfSpace) }
+        }
+        let preview = try await worker.previewIngest(groups: [IngestGroup(files: [image, sidecar])], primary: fixture.output)
+        let plan = try await worker.confirmIngest(preview)
+        let job = try await worker.run(jobID: plan.id)
+        try #require(job.completedCount == 1 && job.failedCount == 1)
+        let reopened = try FileOperations(journalURL: fixture.journal)
+        let recovered = try await reopened.recoverPhotoBatches()
+        #expect(recovered.first?.ingestEnding == .failed)
+        try await reopened.finishIngestReport(plan.id, ending: .failed)
+        #expect(try await reopened.recoverPhotoBatches().isEmpty)
+        #expect(try await reopened.unfinishedJobs().map(\.id) == [plan.id])
+        let root = try #require(FolderScanRootIdentity.identity(at: fixture.output))
+        let moved = fixture.output.deletingLastPathComponent().appending(path: "Other", directoryHint: .isDirectory)
+        await #expect(throws: FileOperationError.self) {
+            try await reopened.renameReviewFolder(fixture.output, to: moved, identity: root)
+        }
+        #expect(try Data(contentsOf: job.items[0].destination) == Data([1]))
+    }
+
+    @Test func ingestCrashBeforeTheFirstWriteReportsInterruptionOnce() async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let photo = try fixture.makeFile("First.JPG", bytes: Data([3]))
+        let worker = try FileOperations(journalURL: fixture.journal)
+        let preview = try await worker.previewIngest(groups: [IngestGroup(files: [photo])], primary: fixture.output)
+        let job = try await worker.confirmIngest(preview)
+        var first = job.items[0]
+        first.started = true
+        try OperationJournal(url: fixture.journal).update(first, jobID: job.id)
+        let reopened = try FileOperations(journalURL: fixture.journal)
+        let recovered = try await reopened.recoverPhotoBatches()
+        #expect(recovered.first?.ingestEnding == .interrupted)
+        #expect(try await reopened.unfinishedJobs().isEmpty)
+        #expect(try await reopened.recoverPhotoBatches().first?.id == job.id)
+        try await reopened.finishIngestReport(job.id, ending: .interrupted)
+        #expect(try await reopened.recoverPhotoBatches().isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: first.destination.path))
+        try await expectSealed(reopened, jobID: job.id)
     }
 
     @Test func canceledIngestRetainsVerifiedProgressWithoutResuming() async throws {

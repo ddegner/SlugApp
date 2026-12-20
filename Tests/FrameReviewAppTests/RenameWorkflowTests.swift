@@ -473,6 +473,62 @@ struct RenameWorkflowTests {
         await workspace.historyTask?.value
     }
 
+    @Test func partialRenameUndoKeepsTagsAndSelectionWithTheVerifiedPhoto() async throws {
+        let interrupt = OSAllocatedUnfairLock(initialState: false)
+        let fixture = try RenameFixture(transferFault: { _, checkpoint in
+            if interrupt.withLock({ $0 }), case .afterPublish = checkpoint {
+                throw FileOperationError.journal("Stopped between photos.")
+            }
+        })
+        defer { fixture.remove() }
+        _ = try fixture.photo("First.JPG")
+        _ = try fixture.photo("Next.JPG")
+        let workspace = fixture.workspace
+        let tab = await fixture.open()
+        tab.selection = Set(tab.captures.map(\.id))
+        workspace.beginRename()
+        let draft = try #require(workspace.renameDraft)
+        draft.renamePattern = "{sequence}_Desk"
+        try await #require(workspace.submitPhotoTransfer(draft)).value
+        await workspace.transferTask?.value
+        while let scan = tab.scanTask { await scan.value }
+        await workspace.historyTask?.value
+        let job = try #require(workspace.transferWorkflow.currentJob)
+        let first = try #require(job.items.first)
+        try #require(job.isComplete)
+        try #require(workspace.reviewUndoHistory.next(.undo) != nil)
+        try #require(Set(tab.captures.map(\.filename)) == Set(job.items.map(\.destination.lastPathComponent)))
+        let renamed = try #require(tab.captures.first { $0.filename == first.destination.lastPathComponent })
+        workspace.marksStore.setLocalMark(LocalMark(picked: true), for: renamed.id)
+        tab.choose(renamed.id, extending: false, toggling: false)
+
+        interrupt.withLock { $0 = true }
+        workspace.runReviewHistory(.undo)
+        await workspace.reviewUndoTask?.value
+        while let scan = tab.scanTask { await scan.value }
+        let steps = await workspace.jobLog.snapshot().entries.map(\.step)
+        try #require(steps.contains("Move verified"))
+        try #require(FileManager.default.fileExists(atPath: first.source.path))
+        let original = try #require(tab.captures.first { $0.filename == first.source.lastPathComponent })
+        #expect(tab.selection == [original.id])
+        #expect(workspace.marksStore.entry(for: original.id).localMark?.picked == true)
+        #expect(workspace.marksStore.entry(for: renamed.id).localMark == nil)
+        let redo = try #require(workspace.reviewUndoHistory.next(.redo))
+        guard case .files(let change) = redo.effect else { Issue.record("Expected Redo of the verified rename."); return }
+        #expect(change.receipt.members.map(\.original.url) == [first.source])
+
+        interrupt.withLock { $0 = false }
+        workspace.runReviewHistory(.redo)
+        await workspace.reviewUndoTask?.value
+        while let scan = tab.scanTask { await scan.value }
+        #expect(tab.selection == [renamed.id])
+        #expect(workspace.marksStore.entry(for: renamed.id).localMark?.picked == true)
+        #expect(Set(tab.captures.map(\.filename)) == Set(job.items.map(\.destination.lastPathComponent)))
+        #expect(job.items.allSatisfy { FileManager.default.fileExists(atPath: $0.destination.path) })
+        await workspace.writeTask?.value
+        await workspace.historyTask?.value
+    }
+
     @Test(arguments: [false, true])
     func interruptedRenameReversalLogsTheSplitAndEndsTheAttempt(_ redo: Bool) async throws {
         let interrupt = OSAllocatedUnfairLock(initialState: false)

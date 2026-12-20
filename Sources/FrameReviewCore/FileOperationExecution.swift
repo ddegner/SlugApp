@@ -266,9 +266,10 @@ extension FileOperations {
         try folder.sync()
         try fault(item, .afterPublish)
         try captures.check(index, in: folder, job: job)
-        guard try folder.version(outputName)?.matchesAfterRename(verifiedVersion) == true else {
+        guard let published = try folder.version(outputName), published.matchesAfterRename(verifiedVersion) else {
             throw FileOperationError.unverified(item.destination)
         }
+        if job.isIngest || job.isHistoryReplay { job.items[index].publishedCopyVersion = published }
         try trashReplacedCopy(index, in: &job, folder: folder)
     }
 

@@ -455,6 +455,26 @@ public final class JobLog: @unchecked Sendable {
         }
     }
 
+    /// Recovery may account for more files than the live progress buffer holds.
+    /// Append them together, with the terminal event last, before retiring the journal.
+    public func recordRecovery(_ events: [JobLogEvent]) async throws {
+        guard !events.isEmpty else { return }
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            queue.async {
+                self.drain()
+                do {
+                    try self.file.append(events)
+                    self.writingError = nil
+                    continuation.resume()
+                } catch {
+                    self.writingError = error.localizedDescription
+                    continuation.resume(throwing: error)
+                }
+                for observer in self.observers.values { observer.yield(()) }
+            }
+        }
+    }
+
     /// A worker can retire its temporary recovery evidence only after the result reached the Log.
     public func recorded(_ event: JobLogEvent) async -> Bool {
         await withCheckedContinuation { continuation in

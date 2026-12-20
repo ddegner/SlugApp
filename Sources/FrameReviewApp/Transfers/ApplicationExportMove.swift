@@ -5,7 +5,7 @@ extension Workspace {
     /// Keep the editor's input list in review order even if naming groups the
     /// captures by client. Move all companions of matching photos as one job.
     func moveForApplication(_ draft: ExportDraft, item: ExportDestination,
-                            originals: [PhotoFile]) async throws -> ([URL], FolderLease) {
+                            originals: [PhotoFile], open: @MainActor ([URL], FolderLease) async throws -> Void) async throws {
         guard let move = item.applicationMove, let folder = draft.destinationFolder,
               let root = draft.destinationSnapshot, root.url.path == move.folder?.path,
               draft.subfolderPattern == move.subfolderPattern else {
@@ -28,7 +28,7 @@ extension Workspace {
                   draft.destinationFolder === folder, draft.exportNaming() == naming,
                   tab === activeTab, tab.lease === draft.source, tab.scanRootIdentity == identity,
                   tab.canReviewPhotos, tab.canWrite, !tab.isLoading, draft.captures == selection,
-                  selection.allSatisfy({ tab.byID[$0.id] == $0 }), canStartExport, exports.canPerformJobAction,
+                  selection.allSatisfy({ tab.byID[$0.id] == $0 }), exportPrerequisitesMet, !exports.isWorking,
                   dropTransferTask == nil, reviewUndoTask == nil, handoffAdmissionCaptureIDs.isEmpty else {
                 throw HandoffAdmissionError(reason: "The selection or folder changed. Reopen Export to move photos.")
             }
@@ -55,17 +55,12 @@ extension Workspace {
         try admitHandoff(matches)
         defer {
             releaseHandoffAdmission()
-            exports.applicationMoveTask = nil
             dropJobStatus = nil
         }
-        // Quit waits for the same task. Once copies start, closing the UI
-        // cannot interrupt source retirement or launch an incomplete batch.
-        let task = Task {
-            try await performApplicationMove(plan, opening: Set(opening), operations: operations, source: draft.source, folder: folder)
-            return opening
-        }
-        exports.applicationMoveTask = task
-        return (try await task.value, folder)
+        try await performApplicationMove(plan, opening: Set(opening), operations: operations, source: draft.source, folder: folder)
+        try await open(opening, folder)
+        recordJobLog(jobID: plan.id, workflow: .application, step: "Open in Application",
+                     message: "macOS accepted all \(opening.count) files.", affectedPath: folder.url.path)
     }
 
     @concurrent private static func applicationPaths(

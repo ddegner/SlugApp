@@ -158,15 +158,6 @@ final class ReviewUndoHistory {
         }
     }
 
-    /// A relaunch may finish checking an interrupted folder command after a new edit.
-    /// Restore it below the current session without disturbing Redo.
-    func restore(_ action: ReviewHistoryAction, effect: ReviewHistoryEffect) {
-        guard let reservation = budget.reserve(effect.overhead) else { return }
-        action.overhead = reservation
-        action.finish(effect)
-        applied.insert(action, at: 0)
-    }
-
     func begin(_ action: ReviewHistoryAction) {
         generation &+= 1
         action.sequence = generation

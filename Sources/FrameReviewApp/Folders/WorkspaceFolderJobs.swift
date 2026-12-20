@@ -117,31 +117,24 @@ extension Workspace {
         let paths = try await operations.pendingFolderPaths()
         guard !paths.isEmpty else { return }
         let leases = access.authorizations(for: paths)
-        // Insert earlier commands below later ones, including edits made while loading history.
+        defer { withExtendedLifetime(leases) {} }
         for job in try await operations.recoverFolderJobs().reversed() {
             try Task.checkCancellation()
             guard job.id != dropJobStatus?.id, job.id != reviewFileReplayID,
                   !jobOutcomes.contains(where: { $0.id == job.id }) else { continue }
             updateFolderViews(job)
-            await presentFolderJob(job, operations: operations, recoveredLeases: leases)
+            await presentFolderJob(job, operations: operations)
         }
     }
 
     private func presentFolderJob(_ job: FolderJob, operations: FileOperations,
-                                  history: ReviewHistoryAction? = nil, parent: FolderLease? = nil, recoveredLeases: [FolderLease] = []) async {
+                                  history: ReviewHistoryAction? = nil, parent: FolderLease? = nil) async {
         guard let first = job.items.first else { return }
         let kind = first.kind
         let name = job.complete ? kind.historyName(count: job.items.count) : "Verified Changes"
-        if !job.receipts.isEmpty {
-            let effect = ReviewHistoryEffect.folders(job.receipts)
-            if let history {
-                history.name = name
-                reviewUndoHistory.finish(history, with: effect)
-            } else {
-                let action = ReviewHistoryAction(name: name, leases: recoveredLeases, targets: [],
-                                                 recorder: MetadataChangeRecorder(budget: reviewUndoHistory.budget))
-                reviewUndoHistory.restore(action, effect: effect)
-            }
+        if let history, !job.receipts.isEmpty {
+            history.name = name
+            reviewUndoHistory.finish(history, with: .folders(job.receipts))
         }
         let status = JobStatus(id: job.id, workflow: .application,
                                phase: job.stopped ? .stopped : (job.complete ? .done : .failed),

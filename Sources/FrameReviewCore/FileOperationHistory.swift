@@ -79,8 +79,8 @@ extension FileOperations {
     private func checkUnfinishedJobs(affecting folder: URL, message: String) throws {
         for job in try journal.unfinished(kind: nil) {
             if job.items.contains(where: {
-                PhotoLibrary.fileURL($0.source, isWithin: folder)
-                    || PhotoLibrary.fileURL($0.destination, isWithin: folder)
+                $0.needsIngestInspection != false && (PhotoLibrary.fileURL($0.source, isWithin: folder)
+                    || PhotoLibrary.fileURL($0.destination, isWithin: folder))
             }) {
                 throw FileOperationError.unavailable(folder, message)
             }
@@ -268,7 +268,11 @@ extension FileOperations {
                                    opening: Set<URL> = []) throws -> ReviewFileHistoryReceipt {
         guard completed.isComplete || completed.kind == .rename else { throw FileOperationError.invalidRecipe }
         let isRename = completed.kind == .rename
-        let items = completed.items.filter { $0.status == .complete && (groups?.contains($0.group) ?? true) && $0.source != $0.destination }
+        let incompleteGroups = Set(completed.items.lazy.filter { $0.status != .complete }.map(\.group))
+        let items = completed.items.filter {
+            $0.status == .complete && !incompleteGroups.contains($0.group)
+                && (groups?.contains($0.group) ?? true) && $0.source != $0.destination
+        }
         let members = try items.map { item -> ReviewFileHistoryReceipt.Member in
             guard let kind = PhotoFile.Kind.from(extension: item.source.pathExtension),
                   let moved = PhotoFile(url: item.destination, kind: kind),
@@ -315,7 +319,8 @@ extension FileOperations {
         do {
             plan = try planFileHistoryReplay(receipt, direction: direction, jobID: jobID)
         } catch {
-            throw FileHistoryReplayFailure(reason: "0 files changed. \(error.localizedDescription)", files: [])
+            throw FileHistoryReplayFailure(reason: "0 files changed. \(error.localizedDescription)", files: [],
+                                           stopped: error is CancellationError, verifiedRenames: nil, verifiedLocations: [])
         }
         var latest = plan
         do {
@@ -333,8 +338,45 @@ extension FileOperations {
                 FileHistoryReplayFailure.File(source: item.source, destination: item.destination,
                     outcome: observedReversalOutcome(item, member: member, direction: direction, kind: recorded.kind))
             }
-            let reason = error is CancellationError ? "The file reversal was interrupted." : error.localizedDescription
-            throw FileHistoryReplayFailure(reason: reason, files: files)
+            let stopped = error is CancellationError
+            let reason = stopped ? "The file reversal was stopped." : error.localizedDescription
+            var renames: [ReviewFileHistoryReceipt.Member] = []
+            var incompleteGroups: Set<Int> = []
+            var restores: [FileLocationReceipt] = []
+            var copies: [FileLocationReceipt] = []
+            for (index, file) in files.enumerated() {
+                let item = recorded.items[index]
+                if recorded.kind == .rename {
+                    var member = receipt.members[index]
+                    let target = direction == .undo ? member.original : member.moved
+                    guard file.outcome == .moved, let current = PhotoFile(url: target.url, kind: target.kind),
+                          let version = try? FileVersion.read(target.url, matching: current),
+                          item.matchesPublishedRename(version) else {
+                        incompleteGroups.insert(member.group)
+                        continue
+                    }
+                    if direction == .undo { member.original = current }
+                    else { member.moved = current; member.openedFile = nil }
+                    renames.append(member)
+                } else if file.outcome == .copied || file.outcome == .copiedWithSourceAbsent {
+                    // Never remove a last copy. Retiring a source requires its own
+                    // verified Trash receipt, restored before reversing publication.
+                    if file.outcome == .copiedWithSourceAbsent {
+                        guard let retired = item.sourceRetirement else { continue }
+                        restores.append(retired)
+                    }
+                    guard item.canUndoCopy, let version = item.publishedCopyVersion,
+                          let folder = try? validatedDirectory(for: item),
+                          (try? folder.version(item.destination.lastPathComponent)) == version else { continue }
+                    copies.append(FileLocationReceipt(original: item.destination, folder: folder, version: version))
+                }
+            }
+            // A split capture would collide with its own companion on the next rename.
+            // Keep independent captures whose entire group was verified.
+            renames.removeAll { incompleteGroups.contains($0.group) }
+            throw FileHistoryReplayFailure(reason: reason, files: files, stopped: stopped,
+                verifiedRenames: renames.isEmpty ? nil : .init(members: renames, isRename: true),
+                verifiedLocations: restores + copies)
         }
     }
 
@@ -438,7 +480,11 @@ extension FileOperations {
             }
             let source = try FileVersion.readIfPresent(item.source)
             if source == item.sourceVersion, try FileVersion.readIfPresent(item.destination) == nil { return .unchanged }
-            if try item.completedCopyProof() != nil {
+            // Stop can cancel a second checksum pass. A verified output whose
+            // complete version still matches already carries that proof.
+            let published = item.publishedCopyVersion ?? item.reviewedCopyOutput?.version
+            if let published, item.status == .complete,
+               try FileVersion.readIfPresent(item.destination) == published {
                 if source == item.sourceVersion { return .copied }
                 if source == nil { return .copiedWithSourceAbsent }
             }
@@ -618,7 +664,7 @@ extension FileOperations {
             retired.trashLocation = receipt.trash
             retired.sourceRetirement = receipt
             didRetire?(retired)
-            if !completed.isHistoryReplay { try journal.update(retired, jobID: completed.id) }
+            try journal.update(retired, jobID: completed.id)
         }
         for copy in outputs { try copy.revalidate() }
     }

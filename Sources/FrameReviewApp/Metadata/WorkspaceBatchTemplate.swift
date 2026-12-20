@@ -404,9 +404,18 @@ extension Workspace {
             } else {
                 result = BatchTemplateResult(jobID: execution.jobID, review: review, outcomes: outcomes, history: history)
             }
-            execution.result = result
             finishMetadataReviewAction(history, succeeded: result.isSuccessful)
-            showBatchTemplateOutcome(result, destination: execution.destination, stopped: execution.stopRequested)
+            let event = showBatchTemplateOutcome(result, destination: execution.destination, stopped: execution.stopRequested)
+            // The app can close between publishing the last file and recording the result.
+            if let batch = history.recorder.batch, await jobLog.recorded(event) {
+                do { try await metadata.finishBatch(batch) }
+                catch {
+                    recordJobLog(jobID: batch.id, workflow: .batchMetadata, severity: .warning,
+                                 step: "Template receipt cleanup", message: error.localizedDescription,
+                                 affectedPath: execution.destination, attention: .untilAcknowledged)
+                }
+            }
+            execution.result = result
         }
         return execution
     }
@@ -440,6 +449,10 @@ extension Workspace {
             // The terminal outcome records the first failing file.
             return captures.map { preflight[$0.id] ?? .init($0, .unwritten) }
         }
+        if let batch = recordingChanges.batch {
+            do { try await metadata.prepareBatch(batch, plans: review.targets.map(\.write)) }
+            catch { return captures.map { .init($0, .unwritten, error.localizedDescription) } }
+        }
         execution.isWriting = true
         recordJobLog(jobID: execution.jobID, workflow: .batchMetadata, step: "Writing metadata",
                      message: "Checked all \(execution.total) frames in this attempt.", affectedPath: execution.destination)
@@ -452,6 +465,8 @@ extension Workspace {
             let capture = target.capture
             let outcome: BatchTemplateResult.Outcome
             do {
+                if let batch = recordingChanges.batch { try await metadata.startBatchTarget(index, in: batch) }
+                if execution.stopRequested { break }
                 let (write, pending) = try await commitCaptureMetadata(target.write, for: capture, in: tab, lease: review.lease,
                                                                        recordingChanges: recordingChanges)
                 let result = write.snapshot
@@ -497,15 +512,6 @@ extension Workspace {
             }
         }
         outcomes.append(contentsOf: captures.dropFirst(outcomes.count).map { .init($0, .unwritten) })
-        if let batch = recordingChanges.batch {
-            // Closing the write-ahead receipt must never undo an earlier publication.
-            do { try await metadata.finishBatch(batch) }
-            catch {
-                if let last = captures.last, let index = outcomes.indices.last {
-                    outcomes[index] = .init(last, .partial, error.localizedDescription)
-                }
-            }
-        }
         finishBatchTemplateMetadata(effects, in: tab)
         return outcomes
     }
@@ -514,17 +520,37 @@ extension Workspace {
         for batch in try await metadata.pendingBatches(root: batchUndoRoot, folder: lease.url) {
             guard tab.lease === lease, !isQuitting else { return }
             guard !batchTemplateExecutions.contains(where: { $0.jobID == batch.id }) else { continue }
-            if !jobOutcomes.contains(where: { $0.id == batch.id }) {
-                recordJobLog(jobID: batch.id, workflow: .batchMetadata, severity: .error,
-                             step: "Interrupted template", message: "Published changes were kept. Check the affected files.",
-                             affectedPath: lease.url.path, attention: .untilAcknowledged)
-                await jobLog.flush()
-                try await metadata.finishBatch(batch)
+            guard recoveringTemplateIDs.insert(batch.id).inserted else { continue }
+            defer { recoveringTemplateIDs.remove(batch.id) }
+            let previous = await jobLog.snapshot(matching: .init(jobID: batch.id))
+            let finished = ["Interrupted template", JobStatus.Phase.done.title, JobStatus.Phase.stopped.title, JobStatus.Phase.failed.title]
+            if !previous.entries.contains(where: { $0.workflow == .batchMetadata && finished.contains($0.step) }) {
+                let results = try await metadata.inspectBatch(batch)
+                guard tab.lease === lease, !isQuitting else { return }
+                let reported = Set(previous.entries.filter { $0.step.hasPrefix("Template · ") }.compactMap(\.affectedPath))
+                var events = results.compactMap { result -> JobLogEvent? in
+                    guard !reported.contains(result.url.path) else { return nil }
+                    return JobLogEvent(jobID: batch.id, workflow: .batchMetadata,
+                                       severity: result.outcome == .uncertain || result.outcome == .failed ? .warning : .info,
+                                       step: "Template · " + result.outcome.rawValue, message: result.detail,
+                                       affectedPath: result.url.path)
+                }
+                let counts = Dictionary(grouping: results, by: \.outcome).mapValues(\.count)
+                let message = "\(counts[.verified, default: 0]) verified, \(counts[.failed, default: 0]) failed, "
+                    + "\(counts[.uncertain, default: 0]) uncertain, \(counts[.unattempted, default: 0]) unattempted."
+                let event = JobLogEvent(jobID: batch.id, workflow: .batchMetadata, severity: .error,
+                                        step: "Interrupted template", message: message,
+                                        affectedPath: lease.url.path, id: batch.id, attention: .untilAcknowledged)
+                events.append(event)
+                try Task.checkCancellation()
+                try await jobLog.recordRecovery(events)
+                guard await jobLog.recorded(event) else { continue }
             }
+            try await metadata.finishBatch(batch)
         }
     }
 
-    private func showBatchTemplateOutcome(_ result: BatchTemplateResult, destination: String, stopped: Bool) {
+    private func showBatchTemplateOutcome(_ result: BatchTemplateResult, destination: String, stopped: Bool) -> JobLogEvent {
         let saved = result.outcomes.count(where: { $0.status == .saved })
         let unchanged = result.outcomes.count(where: { $0.status == .unchanged })
         let attention = result.outcomes.count - saved - unchanged
@@ -536,7 +562,7 @@ extension Workspace {
         let didStop = stopped && attention > 0 && issue == nil && reason == nil
         let message = didStop ? "\(saved) updated · \(unchanged) unchanged · \(attention) untouched"
             : (reason.map { "\($0)\n\(summary)" } ?? summary)
-        showJobOutcome(JobStatus(id: result.jobID, workflow: .batchMetadata,
+        return showJobOutcome(JobStatus(id: result.jobID, workflow: .batchMetadata,
                                  phase: attention == 0 ? .done : (didStop ? .stopped : .failed),
                                  progress: .init(completed: saved + unchanged, total: result.outcomes.count),
                                  destination: path ?? destination, message: message))

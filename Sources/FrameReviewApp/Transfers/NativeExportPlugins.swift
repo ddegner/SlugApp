@@ -108,12 +108,28 @@ extension Workspace {
               let item = draft.destinations.selected, let plugin = item.nativePlugin else {
             throw HandoffAdmissionError(reason: "Finish the current operation first.")
         }
+        guard item.movesOriginals else {
+            try await performNativeHandoff(draft, item: item, plugin: plugin, launch: launch, openWebsite: openWebsite)
+            return
+        }
+        let task = Task {
+            try await performNativeHandoff(draft, item: item, plugin: plugin, launch: launch, openWebsite: openWebsite)
+        }
+        exports.applicationMoveTask = task
+        defer { exports.applicationMoveTask = nil }
+        try await task.value
+    }
+
+    private func performNativeHandoff(_ draft: ExportDraft, item: ExportDestination, plugin: NativeExportPlugin,
+                                      launch: ExportApplicationLauncher?, openWebsite: (@MainActor (URL) -> Bool)?) async throws {
+        var canContinue: Bool {
+            item.movesOriginals ? exportPrerequisitesMet && !exports.isWorking : canStartExport && exports.canPerformJobAction
+        }
         if plugin != .openWebsite, needsDeliveryMetadataWait(for: draft.captures) {
             try await awaitMetadataForDelivery(draft.captures)
         }
         try Task.checkCancellation()
-        guard exports.draft === draft, draft.destinations.selected == item, exports.canPerformJobAction,
-              canStartExport else { throw CancellationError() }
+        guard exports.draft === draft, draft.destinations.selected == item, canContinue else { throw CancellationError() }
 
         if let package = item.nativePackage {
             guard draft.nativePackages.contains(package), package.action == plugin else {
@@ -151,7 +167,7 @@ extension Workspace {
             let url = try await Self.validatedApplication(item, for: originals)
             try Task.checkCancellation()
             guard exports.draft === draft, draft.destinations.selected == item, draft.captures == captures,
-                  canStartExport, exports.canPerformJobAction else { throw CancellationError() }
+                  canContinue else { throw CancellationError() }
             try validateDelivery()
             for capture in captures where files.files(for: capture).contains(where: {
                 $0.kind == .raster && PhotoFile.Kind.isJPEGExtension($0.url.pathExtension)
@@ -160,17 +176,15 @@ extension Workspace {
                     throw HandoffAdmissionError(reason: reason)
                 }
             }
-            let paths: [URL]
-            let folder: FolderLease
-            if item.movesOriginals {
-                (paths, folder) = try await moveForApplication(draft, item: item, originals: originals)
-                guard !isQuitting else { throw CancellationError() }
-            } else {
-                paths = originals.map(\.url)
-                folder = draft.source
+            func open(_ paths: [URL], in folder: FolderLease) async throws {
+                if let launch { try await launch(paths, url, folder) }
+                else { try await openExternalFiles(paths, url, folder, afterMove: item.movesOriginals) }
             }
-            if let launch { try await launch(paths, url, folder) }
-            else { try await openExternalFiles(paths, url, folder, afterMove: item.movesOriginals) }
+            if item.movesOriginals {
+                try await moveForApplication(draft, item: item, originals: originals, open: open)
+            } else {
+                try await open(originals.map(\.url), in: draft.source)
+            }
         case .captureOneCatalog:
             try validateDelivery()
             let files = item.files ?? .primaryOriginal

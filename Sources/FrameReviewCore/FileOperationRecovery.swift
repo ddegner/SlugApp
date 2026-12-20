@@ -9,17 +9,33 @@ extension FileOperations {
         let lease = try journal.acquireExecutionLease()
         defer { withExtendedLifetime(lease) {} }
         var recovered: [FileJob] = []
-        for var job in try journal.unfinished(kind: nil) {
+        for var job in try journal.unfinished(kind: nil, includePendingReports: true) {
             // A confirmed but unstarted plan still belongs to its caller.
             guard job.isManagedBatch || (job.kind == .copy && job.items.first?.started == true) else { continue }
-            try sealInterruptedBatch(&job)
-            recovered.append(job)
+            if job.items.first?.batchPublication != .retained {
+                try sealInterruptedBatch(&job, ending: job.failedCount > 0 ? .failed : .interrupted)
+            }
+            if !job.isIngest || job.items.first?.ingestReportPending == true { recovered.append(job) }
         }
         return recovered
     }
 
-    func sealInterruptedBatch(_ job: inout FileJob) throws {
+    /// Clear only the reporting obligation. Inspection of an unresolved output
+    /// still protects the affected capture after the warning is acknowledged.
+    public func finishIngestReport(_ id: UUID, ending: IngestEnding) throws {
+        guard var first = try journal.load(id)?.items.first, first.ingestReportPending == true else { return }
+        first.ingestReportPending = nil
+        first.ingestEnding = ending
+        try journal.update(first, jobID: id)
+    }
+
+    func sealInterruptedBatch(_ job: inout FileJob, ending: IngestEnding) throws {
         guard !job.isComplete, !job.items.isEmpty else { return }
+        if job.isIngest && job.ingestEnding == nil {
+            job.items[0].ingestEnding = ending
+            job.items[0].ingestReportPending = true
+            try journal.update(job.items[0], jobID: job.id)
+        }
         if job.kind == .rename {
             guard job.isManagedBatch else { return }
             job.items[0].batchPublication = .retained
@@ -50,9 +66,42 @@ extension FileOperations {
                     unresolved = true
                 }
             }
-            // A partial companion group still requires inspection. A proven empty
-            // destination can be released without losing the failure in the Log.
-            if !unresolved && (job.isManagedBatch || job.completedCount == 0) {
+            if job.isIngest {
+                // A complete primary and an untouched backup are independent.
+                // A RAW without its requested sidecar is a split capture.
+                struct Group: Hashable { let role: FileJobRole; let index: Int }
+                let groups = Dictionary(grouping: job.items.indices) {
+                    Group(role: job.items[$0].role, index: job.items[$0].group)
+                }
+                for indexes in groups.values {
+                    let complete = indexes.filter { job.items[$0].status == .complete }
+                    var inspect = !complete.isEmpty && complete.count != indexes.count
+                    for index in indexes {
+                        let item = job.items[index]
+                        if item.status != .complete {
+                            inspect = inspect || item.outcome == .uncertain
+                            continue
+                        }
+                        do {
+                            let folder = try validatedCopyDirectory(for: item, using: &directories)
+                            try folder.checkPathIdentity()
+                            let leaf = item.destination.lastPathComponent
+                            if let expected = item.publishedCopyVersion ?? item.reviewedCopyOutput?.version {
+                                if try folder.version(leaf) != expected { inspect = true }
+                            } else {
+                                // Older receipts have the published identity and checksum only.
+                                let file = try ReadFile(folder: folder, name: leaf)
+                                guard file.version.identity == item.stageIdentity,
+                                      try file.consume(cancellable: false) == item.verifiedSHA256,
+                                      try folder.version(leaf) == file.version else { inspect = true; continue }
+                            }
+                        } catch { inspect = true }
+                    }
+                    for index in indexes { job.items[index].needsIngestInspection = inspect }
+                    unresolved = unresolved || inspect
+                }
+            }
+            if !unresolved && (job.isIngest || job.isManagedBatch || job.completedCount == 0) {
                 job.items[0].batchPublication = .retained
             }
         }

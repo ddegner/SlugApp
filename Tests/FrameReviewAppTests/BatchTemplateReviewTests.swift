@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
-import FrameReviewCore
+@testable import FrameReviewCore
+import os
 import ImageIO
 import Testing
 import UniformTypeIdentifiers
@@ -738,6 +739,147 @@ struct BatchTemplateReviewTests {
         }
     }
 
+    @Test(arguments: [ReviewHistoryDirection.undo, .redo], [0, 1])
+    func stoppingMetadataHistoryKeepsTheVerifiedInverse(_ direction: ReviewHistoryDirection, completed: Int) async throws {
+        let countdown = OSAllocatedUnfairLock(initialState: -1)
+        let blocked = DispatchSemaphore(value: 0)
+        let resume = DispatchSemaphore(value: 0)
+        let writer = XMPStore(beforePublish: {
+            guard countdown.withLock({ value in
+                defer { value -= 1 }
+                return value == 0
+            }) else { return }
+            blocked.signal()
+            guard resume.wait(timeout: .now() + 5) == .success else { throw CocoaError(.fileWriteUnknown) }
+            try Task.checkCancellation()
+        })
+        defer { resume.signal() }
+        try await withFrames(metadataWriter: writer) { workspace, tab, frames in
+            tab.selection = Set(frames.prefix(3).map(\.id))
+            let batch = try await workspace.startBatchTemplate(appendTemplate())
+            _ = try await waitForResult(batch, in: workspace)
+            if direction == .redo {
+                workspace.runReviewHistory(.undo)
+                await workspace.reviewUndoTask?.value
+            }
+            let baseline = try folderBytes(tab)
+            var sounds = 0
+            workspace.reviewActivity.failureSound = { sounds += 1 }
+            countdown.withLock { $0 = completed }
+            workspace.runReviewHistory(direction)
+            let paused = await withCheckedContinuation { continuation in
+                DispatchQueue.global().async { continuation.resume(returning: blocked.wait(timeout: .now() + 4) == .success) }
+            }
+            try #require(paused)
+            workspace.stopJob(try #require(workspace.reviewUndoProgress))
+            resume.signal()
+            await workspace.reviewUndoTask?.value
+            #expect(workspace.displayedJobStatus?.phase == .stopped)
+            #expect(sounds == 0)
+            let after = try folderBytes(tab)
+            #expect(baseline.keys.count { baseline[$0] != after[$0] } == completed)
+            if completed == 0 {
+                #expect(workspace.reviewUndoHistory.next(direction) != nil)
+            } else {
+                let inverse: ReviewHistoryDirection = direction == .undo ? .redo : .undo
+                #expect(workspace.reviewUndoHistory.next(inverse)?.name == "Verified Changes")
+                tab.selection = [frames[5].id]
+                workspace.runReviewHistory(inverse)
+                await workspace.reviewUndoTask?.value
+                #expect(try folderBytes(tab) == baseline)
+                #expect(sounds == 0)
+            }
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func recoveredTemplateReportsEveryTargetWithoutRestoringHistory(externalEdit: Bool) async throws {
+        try await withFrames { workspace, tab, frames in
+            let folder = tab.lease.url
+            let review = try await workspace.prepareBatchTemplate(appendTemplate())
+            let batch = MetadataBatchJournal(root: workspace.batchUndoRoot, folder: folder, id: UUID())
+            let changes = MetadataChangeRecorder(budget: .init(limit: MetadataChangeRecorder.byteLimit), batch: batch)
+            try await workspace.metadata.prepareBatch(batch, plans: review.targets.map(\.write))
+            for index in 0..<2 {
+                try await workspace.metadata.startBatchTarget(index, in: batch)
+                _ = try await workspace.metadata.applyCaptureSidecar(review.targets[index].write, recordingChanges: changes)
+            }
+            if externalEdit {
+                let other = XMPStore()
+                let path = frames[0].sidecar
+                let current = try await other.read(path)
+                _ = try await other.apply(XMPPatch(caption: .set("External")), to: path, expected: current.version)
+            }
+            let before = try folderBytes(tab)
+            for _ in 0..<2 {
+                let fresh = testWorkspace(supportDirectory: workspace.batchUndoRoot.deletingLastPathComponent())
+                let reopened = ReviewTab(lease: FolderLease(folder))
+                try await fresh.recoverInterruptedTemplates(in: reopened, lease: reopened.lease)
+                let log = await fresh.jobLog.snapshot(matching: .init(jobID: batch.id))
+                #expect(log.entries.count { $0.step == "Interrupted template" } == 1)
+                #expect(log.entries.count { $0.step == "Template · verified" } == (externalEdit ? 1 : 2))
+                #expect(log.entries.count { $0.step == "Template · unattempted" } == 3)
+                #expect(log.entries.count { $0.step == "Template · uncertain" } == (externalEdit ? 1 : 0))
+                #expect(Set(log.entries.filter { $0.step.hasPrefix("Template ·") }.compactMap(\.affectedPath))
+                        == Set(frames.prefix(5).map(\.sidecar.path)))
+                #expect(fresh.reviewUndoHistory.next(.undo) == nil && fresh.reviewUndoHistory.next(.redo) == nil)
+                #expect(try await fresh.metadata.pendingBatches(root: fresh.batchUndoRoot, folder: folder).isEmpty)
+                #expect(try folderBytes(tab) == before)
+            }
+        }
+    }
+
+    @Test func loggedTemplateDoesNotBecomeAnInterruptionDuringReceiptCleanup() async throws {
+        try await withFrames { workspace, tab, _ in
+            let folder = tab.lease.url
+            let review = try await workspace.prepareBatchTemplate(appendTemplate())
+            let batch = MetadataBatchJournal(root: workspace.batchUndoRoot, folder: folder, id: UUID())
+            try await workspace.metadata.prepareBatch(batch, plans: review.targets.map(\.write))
+            let event = workspace.showJobOutcome(JobStatus(id: batch.id, workflow: .batchMetadata, phase: .stopped,
+                                                            message: "Stopped before writing."))
+            try #require(await workspace.jobLog.recorded(event))
+            let fresh = testWorkspace(supportDirectory: workspace.batchUndoRoot.deletingLastPathComponent())
+            let reopened = ReviewTab(lease: FolderLease(folder))
+            try await fresh.recoverInterruptedTemplates(in: reopened, lease: reopened.lease)
+            let log = await fresh.jobLog.snapshot(matching: .init(jobID: batch.id))
+            #expect(log.entries.map(\.id) == [event.id])
+            #expect(try await fresh.metadata.pendingBatches(root: fresh.batchUndoRoot, folder: folder).isEmpty)
+        }
+    }
+
+    @Test(arguments: ["jpg", "ARW"])
+    func interruptedEmbeddingChecksTheSidecarAndImageIndependently(_ format: String) async throws {
+        let camera = ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_SONY_ARW"]
+        if format == "ARW", camera == nil { return }
+        try await withFrames { workspace, tab, _ in
+            let folder = tab.lease.url
+            let image = folder.appending(path: "Embed." + format)
+            if format == "ARW", let camera {
+                try FileManager.default.copyItem(at: URL(filePath: camera), to: image)
+            } else {
+                try testJPEG().write(to: image)
+            }
+            let capture = try #require(try PhotoLibrary.currentCapture(containing: image))
+            let plan = try await workspace.metadata.planCaptureWrite(XMPPatch(caption: .set("Interrupted template")),
+                to: capture, policy: format == "ARW" ? .sidecarAndRAW : .sidecarAndJPEG)
+            let batch = MetadataBatchJournal(root: workspace.batchUndoRoot, folder: folder, id: UUID())
+            let changes = MetadataChangeRecorder(budget: .init(limit: MetadataChangeRecorder.byteLimit), batch: batch)
+            try await workspace.metadata.prepareBatch(batch, plans: [plan])
+            try await workspace.metadata.startBatchTarget(0, in: batch)
+            let saved = try await workspace.metadata.applyCaptureSidecar(plan, recordingChanges: changes)
+            let store = XMPStore()
+            let partial = try await store.inspectBatch(batch)
+            #expect(partial.map(\.outcome) == [.verified, .uncertain])
+            let current = try #require(try PhotoLibrary.currentCapture(containing: image))
+            let projection = try #require(saved.projections.first)
+            _ = try await workspace.metadata.applyCaptureProjection(projection, capture: current, recordingChanges: changes)
+            let snapshot = try folderBytes(tab)
+            let result = try await store.inspectBatch(batch)
+            #expect(result.map(\.outcome) == [.verified, .verified])
+            #expect(try folderBytes(tab) == snapshot)
+        }
+    }
+
     @Test func reopeningAnInterruptedTemplateUndoesOnlyItsOwnWrites() async throws {
         try await withFrames { workspace, tab, frames in
             let folder = tab.lease.url
@@ -1000,7 +1142,7 @@ struct BatchTemplateReviewTests {
     }
 
     private func withFrames(
-        corruptSidecarAt corruptIndex: Int? = nil,
+        corruptSidecarAt corruptIndex: Int? = nil, metadataWriter: XMPStore = XMPStore(),
         _ test: (Workspace, ReviewTab, [PhotoCapture]) async throws -> Void
     ) async throws {
         let manager = FileManager.default
@@ -1008,7 +1150,8 @@ struct BatchTemplateReviewTests {
         let photos = root.appending(path: "Photos", directoryHint: .isDirectory)
         try manager.createDirectory(at: photos, withIntermediateDirectories: true)
         defer { try? manager.removeItem(at: root) }
-        let workspace = testWorkspace(supportDirectory: root.appending(path: "Support", directoryHint: .isDirectory))
+        let workspace = testWorkspace(supportDirectory: root.appending(path: "Support", directoryHint: .isDirectory),
+                                      metadataWriter: metadataWriter)
         workspace.preferences.metadataWriteMode = .sidecar
         workspace.refreshHistory()
         await workspace.historyTask?.value

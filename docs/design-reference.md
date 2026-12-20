@@ -208,7 +208,16 @@ Count every requested operation once. If an attempted write leaves no reliable e
 
 Report and log a failure as soon as it is known, then update the same job as outstanding operations settle. For a card with 500 files the summary might read “Card removed. 212 copies verified, 1 uncertain, 287 unattempted.” Let the photographer inspect the files in each outcome. A new command on a subset must show its exact targets and revalidate their current state. If an action depends on the missing result, show the conflict at that action. Examples include ejecting a card before its backup verifies, sharing an incomplete gallery and quitting with unverified work.
 
+**Interrupted Ingest.** Record a deliberate Stop as Stopped and a known error as Failed. If the app closed before recording either outcome, report Interrupted. Keep the original job and its acknowledgment across launches. Release folder restrictions for complete, verified captures and untouched destinations. Protect split companions, changed files and uncertain outputs until their state can be established.
+
+**Interrupted templates.** Check each intended file against the recorded folder identity and file versions. Report the results in the Log before clearing temporary records. A recorded intention alone cannot establish a successful write.
+
+**Quit during Move and Open.** Offer **Keep Working** and **Finish and Quit**. Continue the original command in either case. Finish and Quit waits for the verified move and one macOS Open acknowledgment for the full selection. Keep the app open on failure or uncertainty and report where the files are.
+
 ### Undo and Redo
+
+- Undo and Redo belong to the current session. Start each launch with empty history. Keep the results of interrupted jobs in the Log.
+- Stop before the first change leaves the command available if its inputs remain valid. After a partial Undo, offer Redo only for verified changes. Apply the same rule in reverse after a partial Redo. For a rename, include a photo only if every member of its capture group verified. Report a split group file by file in the Log.
 
 - Name the command in the Edit menu, for example **Undo Apply Caption Template**. Keep text editing history local to the active field. Order submitted commands by acceptance, even when jobs finish out of order.
 - Record the original identities, individual prior values, resulting versions and destinations. Check them again before Undo or Redo. Undoing a template that replaced 50 different captions restores all 50 distinct captions in one step. Redo reapplies exactly the changes that were undone to the same photos.
@@ -298,7 +307,7 @@ Compare alternatives on the same files, hardware, settings and destinations. A u
 | Auto-advance | Rate or tag a frame in a filtered or rating-sorted view. Delay the write, then fail it. Verify one immediate move to the next frame in the original visible order and no subsequent focus change. |
 | Responsiveness | During a two-destination Ingest, navigate 100 frames forward and 100 back. Repeat with rapid ratings. Measure median and 95th-percentile times from keypress to correct pixels, Save & Next to the first character in the next field, and submission to verified save. Require zero lost, duplicated or misdirected inputs. |
 | File integrity | Independently reopen supported singles and RAW+JPEG pairs under each write configuration. Verify requested fields, explicit clears, preserved image data and unrelated metadata. Check the caption and credit in a delivered JPEG without its sidecar. |
-| Failure and Undo | Interrupt a batch, disconnect the backup, change a sidecar externally and replace an original path. Reopen the app. Compare the files with the Log, check that nothing resumed and exercise Undo and Redo after changing selection. Check that a failed save leaves the next caption and its insertion point intact. |
+| Failure and Undo | Interrupt a batch, disconnect the backup, change a sidecar externally and replace an original path. Exercise Undo and Redo after changing selection in the same session. Reopen the app, compare the files with the Log and check that nothing resumed and history is empty. Check that a failed save leaves the next caption and its insertion point intact. |
 
 ### Additional checks for the seven priorities
 

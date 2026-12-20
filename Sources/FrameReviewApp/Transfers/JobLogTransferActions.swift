@@ -155,7 +155,7 @@ struct JobLogTransferActions: View {
         let read = request
         let latest = displayed == read ? recovery : nil
         let known = read.current ?? persistedSummary ?? latest?.summary
-        let needsRecovery = known.map { $0.kind == .rename && !$0.isComplete } ?? false
+        let needsRecovery = !read.isRunning && (known.map { ($0.kind == .rename || $0.isIngest) && !$0.isComplete } ?? false)
         let load = showsFiles || needsRecovery ? read : nil
         VStack(alignment: .leading, spacing: 7) {
             if let known { summary(known, details: latest, running: read.isRunning) }
@@ -247,7 +247,9 @@ struct JobLogTransferActions: View {
                     .font(.caption).monospacedDigit().foregroundStyle(.secondary)
             }
         }
-        if failed > 0 {
+        if !running, let ending = details?.job.ingestEnding {
+            Text(ending.rawValue.capitalized).font(.caption).foregroundStyle(.secondary)
+        } else if failed > 0 {
             Label("\(failed) failed", systemImage: "exclamationmark.circle")
                 .foregroundStyle(.orange).font(.caption).monospacedDigit()
         }
@@ -291,10 +293,11 @@ struct JobLogTransferActions: View {
         let folder = item.destination.deletingLastPathComponent()
         let source = item.source.deletingLastPathComponent()
         let destination = recovery.summary.backupDirectory == nil ? folderName(folder) : folderLabel(folder)
-        let status = switch item.status {
-        case .pending: "Pending"
+        let status = switch item.outcome {
+        case .unattempted: running ? "Pending" : "Unattempted"
+        case .uncertain: running && item.status == .pending ? "Pending" : "Uncertain"
         case .failed: "Failed"
-        case .complete: "Verified"
+        case .verified: "Verified"
         }
         let canReconnect = !running && recovery.canResume && recovery.unfinishedGroups.contains(item.group)
         return VStack(alignment: .leading, spacing: 3) {

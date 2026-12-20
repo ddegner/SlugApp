@@ -409,6 +409,14 @@ extension Workspace {
 
     func updateMarksAfterRename(_ job: FileJob, tabs: [ReviewTab], selectionTab: ReviewTab?, movedGroups: Set<Int>? = nil) {
         let groups = Dictionary(grouping: job.items.filter { movedGroups?.contains($0.group) ?? true }, by: \.group).values
+        let moves: [(URL, URL)] = groups.compactMap { entries in
+            guard let item = entries.first, entries.allSatisfy({ $0.status == .complete }) else { return nil }
+            return (item.source, item.destination)
+        }
+        remapMovedCaptures(moves, tabs: tabs, selectionTab: selectionTab)
+    }
+
+    func remapMovedCaptures(_ moves: [(source: URL, destination: URL)], tabs: [ReviewTab], selectionTab: ReviewTab?) {
         let selectionRoot = selectionTab.flatMap { tab in
             tab.selection.isEmpty ? reviewDirectory(for: tab.lease.url).pathComponents : nil
         }
@@ -421,8 +429,7 @@ extension Workspace {
             return entry
         }
         var remappedMarks = false
-        for entries in groups {
-            guard let item = entries.first, entries.allSatisfy({ $0.status == .complete }) else { continue }
+        for item in moves {
             let input = directory(for: item.source.deletingLastPathComponent())
             let output = directory(for: item.destination.deletingLastPathComponent())
             let source = PhotoLibrary.captureID(
@@ -478,6 +485,36 @@ extension Workspace {
         }
     }
 
+    private func finishIngestReport(_ event: JobLogEvent, using operations: FileOperations, ending: IngestEnding?) async {
+        guard let ending, let id = event.jobID, await jobLog.recorded(event) else { return }
+        do { try await operations.finishIngestReport(id, ending: ending) }
+        catch { operationMessage = error.localizedDescription }
+    }
+
+    private func reportRecoveredIngest(_ job: FileJob, using operations: FileOperations, ending: IngestEnding) async {
+        // The Log and transfer journal are separate stores. A crash between their
+        // writes must not create another occurrence or undo an acknowledgment.
+        let events = await jobLog.snapshot(matching: .init(jobID: job.id)).entries
+        if let prior = events.last(where: { ["Stopped", "Failed", "Interrupted"].contains($0.step) }) {
+            let recorded: IngestEnding = prior.step == "Stopped" ? .stopped : (prior.step == "Failed" ? .failed : .interrupted)
+            await finishIngestReport(prior, using: operations, ending: recorded)
+            return
+        }
+        guard !Task.isCancelled, !jobOutcomes.contains(where: { $0.id == job.id }) else { return }
+        let reason = switch ending {
+        case .stopped: "Stopped. Published files have been kept."
+        case .failed: job.items.compactMap(\.error).first ?? "Ingest failed."
+        case .interrupted: "Ingest was interrupted."
+        }
+        let message = [reason, job.resultCounts, job.items.compactMap(\.stageCleanupIssue).first]
+            .compactMap { $0 }.joined(separator: " ")
+        let event = showJobOutcome(.transfer(job.summary, progress: nil,
+                                             phase: ending == .stopped ? .stopped : .failed,
+                                             message: message, destinations: job.copyDestinations),
+                                   logStep: ending == .interrupted ? "Interrupted" : nil)
+        await finishIngestReport(event, using: operations, ending: ending)
+    }
+
     func refreshHistory(recoveringBatches: Bool = false) {
         if recoveringBatches { needsBatchRecovery = true }
         // Keep the checked reservations in place while an accepted plan is being written.
@@ -498,6 +535,10 @@ extension Workspace {
                 if needsBatchRecovery {
                     try await recoverFolderJobs(using: operations)
                     for job in try await operations.recoverPhotoBatches() {
+                        if let ending = job.ingestEnding {
+                            await reportRecoveredIngest(job, using: operations, ending: ending)
+                            continue
+                        }
                         let reason = job.items.compactMap(\.stageCleanupIssue).first
                             ?? job.items.compactMap(\.error).first ?? "The operation was interrupted."
                         if !jobOutcomes.contains(where: { $0.id == job.id }) {
@@ -826,10 +867,11 @@ extension Workspace {
                                  affectedPath: first.destination.path, attention: .untilAcknowledged)
                 }
                 let failed = latest.items.first { $0.status == .failed }
-                showJobOutcome(.transfer(currentJobSummary ?? latest.summary, progress: liveTransferProgress,
+                let event = showJobOutcome(.transfer(currentJobSummary ?? latest.summary, progress: liveTransferProgress,
                                          phase: latest.isComplete ? .done : .failed,
                                          message: latest.isComplete ? embeddingSummary : failure, destinations: destinations),
                                context: .init(failure: failed?.failure, role: failed?.role, sourcePath: failed?.source.path))
+                await finishIngestReport(event, using: operations, ending: latest.ingestEnding)
             } catch {
                 continuation.finish()
                 await listener.value
@@ -850,16 +892,17 @@ extension Workspace {
                 }
                 reconcileTransferReservation(for: latestJob ?? job,
                                               keepRenameReservation: latestJob != nil || !firstRun || currentJob?.id == job.id)
-                let stopped = error is CancellationError
+                let stopped = latestJob?.ingestEnding.map { $0 == .stopped } ?? (error is CancellationError)
                 let reason = stopped ? "Stopped. Published files have been kept." : error.localizedDescription
                 operationMessage = [reason, (latestJob ?? job).resultCounts, job.freshStartMessage].compactMap { $0 }.joined(separator: " ")
                 let latest = currentJobSummary.flatMap { $0.id == job.id ? $0 : nil } ?? jobSummary
                 let failure: FileOperationFailure?
                 if case .journal = error as? FileOperationError { failure = .init(stage: .journal, error: error) }
                 else { failure = nil }
-                showJobOutcome(.transfer(latest, progress: liveTransferProgress,
+                let event = showJobOutcome(.transfer(latest, progress: liveTransferProgress,
                                          phase: stopped ? .stopped : .failed, message: operationMessage),
                                context: .init(failure: failure))
+                await finishIngestReport(event, using: operations, ending: latestJob?.ingestEnding)
             }
         }
         if isStoppingTransferForQuit { task.cancel() }

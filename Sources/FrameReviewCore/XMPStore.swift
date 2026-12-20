@@ -286,6 +286,106 @@ public struct MetadataBatchJournal: Sendable {
         directory = Self.jobs(root, folder).appending(path: id.uuidString, directoryHint: .isDirectory)
     }
 
+    public struct Result: Sendable {
+        public let url: URL
+        public let outcome: OperationOutcome
+        public let detail: String
+    }
+
+    private struct Target: Codable {
+        let url: URL
+        let sidecar: XMPVersion?
+        let image: PhotoFile?
+    }
+
+    private var manifest: URL { directory.appending(path: "targets.plist") }
+    private var cursor: URL { directory.appending(path: "started") }
+
+    fileprivate func prepare(_ plans: [CaptureMetadataWritePlan]) throws {
+        let targets: [[Target]] = plans.map { plan in
+            func image(_ file: PhotoFile) -> Target { Target(url: file.url, sidecar: nil, image: file) }
+            switch plan.mode {
+            case .sidecar(let images):
+                return [Target(url: plan.sidecar, sidecar: plan.expectedVersion, image: nil)] + images.map(image)
+            case .embedImages(let projections): return projections.map { image($0.image) }
+            case .verifyImageOnly: return plan.sidecarWrite.sources.map(image)
+            }
+        }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        try PropertyListEncoder().encode(targets).write(to: manifest, options: .atomic)
+    }
+
+    fileprivate func start(_ index: Int) throws {
+        try Data(String(index).utf8).write(to: cursor, options: .atomic)
+    }
+
+    /// An intent is written before exchange. Its presence alone proves no change.
+    /// Never replay a write or reconstruct session history during inspection.
+    fileprivate func inspect() throws -> [Result] {
+        let manager = FileManager.default
+        let decoder = PropertyListDecoder()
+        let entries = try manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        var receipts = [URL: Receipt]()
+        for entry in entries where UUID(uuidString: entry.lastPathComponent) != nil {
+            try Task.checkCancellation()
+            let receipt = try decoder.decode(Receipt.self, from: Data(contentsOf: entry))
+            guard receipts.updateValue(receipt, forKey: receipt.url) == nil else { throw XMPStoreError.conflict }
+        }
+        let targets: [[Target]]
+        if manager.fileExists(atPath: manifest.path) {
+            targets = try decoder.decode([[Target]].self, from: Data(contentsOf: manifest))
+        } else {
+            // Journals created before the target manifest contain only attempted writes.
+            targets = receipts.keys.sorted { $0.path < $1.path }.map { [Target(url: $0, sidecar: nil, image: nil)] }
+        }
+        var last = -1
+        if manager.fileExists(atPath: cursor.path) {
+            guard let index = Int(try String(contentsOf: cursor, encoding: .utf8)), targets.indices.contains(index) else {
+                throw XMPStoreError.conflict
+            }
+            last = index
+        }
+        var results: [Result] = []
+        for (index, group) in targets.enumerated() {
+            for target in group {
+                try Task.checkCancellation()
+                let url = target.url
+                guard url.isFileURL, url.standardizedFileURL.pathComponents.starts(with: folder.pathComponents) else {
+                    throw XMPStoreError.invalidLocation
+                }
+                func report(_ outcome: OperationOutcome, _ detail: String) {
+                    results.append(Result(url: url, outcome: outcome, detail: detail))
+                }
+                do {
+                    if let receipt = receipts.removeValue(forKey: url) {
+                        let file = try MetadataFileDirectory(url, kind: receipt.kind)
+                        guard try file.identity() == receipt.parent else { throw XMPStoreError.sourceChanged }
+                        let version = try file.read(keepingData: false).version
+                        if version == receipt.intended { report(.verified, "The saved change matches the template.") }
+                        else if version == receipt.before { report(.failed, "The original version is still in place.") }
+                        else { report(.uncertain, "The file changed or was replaced.") }
+                    } else if index > last {
+                        report(.unattempted, "The template stopped before this photo.")
+                    } else if index == last {
+                        report(.uncertain, "The write was interrupted before verification.")
+                    } else {
+                        // Reaching the next target proves the preceding one completed.
+                        // A no-op has no exchange receipt. Recheck its original version.
+                        if let before = target.sidecar {
+                            _ = try MetadataFileDirectory(url).checked(before, keepingData: false)
+                        } else if target.image?.isCurrent() != true { throw XMPStoreError.sourceChanged }
+                        report(.verified, "No change was needed.")
+                    }
+                } catch {
+                    report(.uncertain, error.localizedDescription)
+                }
+            }
+        }
+        guard receipts.isEmpty else { throw XMPStoreError.conflict }
+        return results
+    }
+
     private static func jobs(_ root: URL, _ folder: URL) -> URL {
         let key = SHA256.hash(data: Data(folder.standardizedFileURL.path.utf8)).map { String(format: "%02x", $0) }.joined()
         return root.appending(path: key, directoryHint: .isDirectory)
@@ -357,6 +457,16 @@ public struct MetadataBatchJournal: Sendable {
 }
 
 public actor XMPStore {
+    public func prepareBatch(_ batch: MetadataBatchJournal, plans: [CaptureMetadataWritePlan]) throws {
+        try batch.prepare(plans)
+    }
+
+    public func startBatchTarget(_ index: Int, in batch: MetadataBatchJournal) throws { try batch.start(index) }
+
+    public func inspectBatch(_ batch: MetadataBatchJournal) throws -> [MetadataBatchJournal.Result] {
+        try batch.inspect()
+    }
+
     public func finishBatch(_ batch: MetadataBatchJournal) throws { try batch.finish() }
 
     public func reverseBatch(_ batch: MetadataBatchJournal) throws -> [MetadataFileChange] {

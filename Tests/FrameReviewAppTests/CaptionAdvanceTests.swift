@@ -1742,7 +1742,7 @@ struct CaptionAdvanceTests {
     }
 
     @Test(arguments: [false, true])
-    func metadataReplayFailureIsTerminalAndLogsTheVerifiedWrites(_ redo: Bool) async throws {
+    func metadataReplayFailureLogsAndReversesOnlyVerifiedWrites(_ redo: Bool) async throws {
         let publications = OSAllocatedUnfairLock<Int?>(initialState: nil)
         let writer = XMPStore(beforePublish: {
             let fails = publications.withLock { remaining in
@@ -1764,6 +1764,7 @@ struct CaptionAdvanceTests {
             let rate = try #require(workspace.rate(4, surfaceMode: .grid))
             await rate.value
             let savedFirst = try Data(contentsOf: first.sidecar)
+            let savedLast = try Data(contentsOf: last.sidecar)
             if redo {
                 workspace.runReviewHistory(.undo)
                 await workspace.reviewUndoTask?.value
@@ -1780,8 +1781,10 @@ struct CaptionAdvanceTests {
             publications.withLock { $0 = 2 }
             workspace.runReviewHistory(direction)
             await workspace.reviewUndoTask?.value
-            #expect(workspace.reviewUndoHistory.next(.undo) === unrelated)
-            #expect(workspace.reviewUndoHistory.next(.redo) == nil)
+            let inverse: ReviewHistoryDirection = redo ? .undo : .redo
+            #expect(workspace.reviewUndoHistory.next(inverse)?.name == "Verified Changes")
+            if redo { #expect(workspace.reviewUndoHistory.next(.redo) == nil) }
+            else { #expect(workspace.reviewUndoHistory.next(.undo) === unrelated) }
             #expect(workspace.reviewStatusMessage.text == nil)
             let log = await workspace.jobLog.snapshot()
             let failure = try #require(log.entries.first { $0.step == "\(direction.name) failed" && $0.severity == .error })
@@ -1793,11 +1796,23 @@ struct CaptionAdvanceTests {
             #expect(entries.count == 3)
             #expect(failure.message.contains("1 of 2 metadata writes verified"))
 
+            #expect(try Data(contentsOf: first.sidecar) == savedFirst)
+            #expect(!FileManager.default.fileExists(atPath: last.sidecar.path))
+            workspace.runReviewHistory(inverse)
+            await workspace.reviewUndoTask?.value
+            if redo {
+                #expect(!FileManager.default.fileExists(atPath: first.sidecar.path))
+                #expect(!FileManager.default.fileExists(atPath: last.sidecar.path))
+            } else {
+                #expect(try Data(contentsOf: first.sidecar) == savedFirst)
+                #expect(try Data(contentsOf: last.sidecar) == savedLast)
+                workspace.runReviewHistory(.undo)
+                await workspace.reviewUndoTask?.value
+            }
+            #expect(workspace.reviewUndoHistory.next(.undo) === unrelated)
             workspace.runReviewHistory(.undo)
             await workspace.reviewUndoTask?.value
             #expect(workspace.marksStore.entry(for: other.id).localMark?.picked == true)
-            #expect(try Data(contentsOf: first.sidecar) == savedFirst)
-            #expect(!FileManager.default.fileExists(atPath: last.sidecar.path))
         }
     }
 

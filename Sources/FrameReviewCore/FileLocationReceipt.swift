@@ -68,6 +68,19 @@ public struct FileLocationReceipt: Codable, Sendable {
     }
 }
 
+public struct LocationReplayFailure: LocalizedError, Sendable {
+    public let verified: [FileLocationReceipt]
+    public let stopped: Bool
+    public let reason: String
+    public init(verified: [FileLocationReceipt], stopped: Bool, reason: String) {
+        self.verified = verified
+        self.stopped = stopped
+        self.reason = reason
+    }
+
+    public var errorDescription: String? { reason }
+}
+
 extension FileOperations {
     /// Verify lazily at Undo, not on the interactive path after an Ingest.
     public func copyLocations(for jobID: UUID) throws -> [FileLocationReceipt] {
@@ -102,11 +115,17 @@ extension FileOperations {
             try checkCaptureOneSource(receipt.original, in: folder)
         }
         var updated: [FileLocationReceipt] = []
-        for receipt in receipts {
-            try Task.checkCancellation()
-            let moved = try receipt.trash == nil ? receipt.moveToTrash() : receipt.restore()
-            didMove(moved)
-            updated.append(moved)
+        do {
+            for receipt in receipts {
+                try Task.checkCancellation()
+                let moved = try receipt.trash == nil ? receipt.moveToTrash() : receipt.restore()
+                didMove(moved)
+                updated.append(moved)
+            }
+        } catch {
+            guard !updated.isEmpty else { throw error }
+            throw LocationReplayFailure(verified: Array(updated.reversed()), stopped: error is CancellationError,
+                                        reason: error.localizedDescription)
         }
         return Array(updated.reversed())
     }

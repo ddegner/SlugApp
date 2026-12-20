@@ -297,15 +297,19 @@ final class OperationJournal {
         return index
     }
 
-    func unfinished(kind: FileJobKind?, batchesOnly: Bool = false) throws -> [FileJob] {
+    func unfinished(kind: FileJobKind?, batchesOnly: Bool = false, includePendingReports: Bool = false) throws -> [FileJob] {
         try ensureSummaryProjection()
         let publication = batchesOnly ? "IN ('applying','reversing')" : "NOT IN ('reversed','retained')"
+        let pending = includePendingReports ? """
+            OR (SELECT json_extract(CAST(i.payload AS TEXT), '$.ingestReportPending')
+                FROM file_job_items AS i WHERE i.job_id = j.id AND i.ordinal = 0) = 1
+            """ : ""
         let kindFilter = kind.map { " AND j.kind = '\($0.rawValue)'" } ?? ""
         return try list("""
             SELECT j.id, j.kind, j.created, s.manual_ingest FROM file_job_summaries AS s JOIN file_jobs AS j ON j.id = s.job_id
             WHERE s.completed_count < s.total_count\(kindFilter)
-              AND COALESCE((SELECT json_extract(CAST(i.payload AS TEXT), '$.batchPublication')
-                    FROM file_job_items AS i WHERE i.job_id = j.id AND i.ordinal = 0), '') \(publication)
+              AND (COALESCE((SELECT json_extract(CAST(i.payload AS TEXT), '$.batchPublication')
+                    FROM file_job_items AS i WHERE i.job_id = j.id AND i.ordinal = 0), '') \(publication) \(pending))
               AND COALESCE((SELECT json_extract(CAST(i.payload AS TEXT), '$.reviewHistoryReplay')
                     FROM file_job_items AS i WHERE i.job_id = j.id AND i.ordinal = 0), 0) = 0
             ORDER BY j.created DESC, j.rowid

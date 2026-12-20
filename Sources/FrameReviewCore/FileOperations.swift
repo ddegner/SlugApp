@@ -344,10 +344,10 @@ public actor FileOperations {
             let result = try execute(&job, callback: callback)
             guard !job.isComplete else { return result }
         } catch {
-            try sealInterruptedBatch(&job)
+            try sealInterruptedBatch(&job, ending: error is CancellationError && job.failedCount == 0 ? .stopped : .failed)
             throw error
         }
-        try sealInterruptedBatch(&job)
+        try sealInterruptedBatch(&job, ending: .failed)
         return (job, job.copyDestinations)
     }
 
