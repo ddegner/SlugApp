@@ -46,9 +46,11 @@ struct IngestOptionsView: View {
                         IngestSourcesSection(workspace: workspace, draft: draft, focus: $focus, highlightedField: highlightedField) {
                             proxy.scrollTo(IngestStartField.source($0))
                         }
+                        .commandOption(.sources)
                         IngestDestinationSection(workspace: workspace, draft: draft, focus: $focus, highlightedField: highlightedField) {
                             proxy.scrollTo(IngestStartField.destination($0))
                         }
+                        .commandOption(.destinations)
                         IngestNamingSection(workspace: workspace, draft: draft, focus: $focus, isExpanded: $namingExpanded,
                                             highlightedField: highlightedField)
                     }
@@ -81,7 +83,25 @@ struct IngestOptionsView: View {
         .task {
             // Set this once. A persistent defaultFocus pulls focus back from Destinations.
             await Task.yield()
-            if draft.ingestStartFeedback == nil { focus = .sources }
+            if draft.ingestStartFeedback == nil, workspace.commandGuide.request?.option.command != .ingest {
+                focus = .sources
+            }
+        }
+        .task(id: workspace.commandGuide.request?.id) {
+            guard let option = workspace.commandGuide.request?.option, option.command == .ingest else { return }
+            if [.ingestFolder, .ingestNames, .ingestSequence].contains(option) {
+                namingExpanded = true
+            }
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            switch option {
+            case .sources: focus = .sources
+            case .destinations: focus = .destinations
+            case .ingestSlug: focus = .slug
+            case .ingestFolder: focus = .folderName
+            case .ingestNames: focus = .fileNames
+            default: break
+            }
         }
         .task(id: sampleRequest) {
             draft.ingestSample = nil

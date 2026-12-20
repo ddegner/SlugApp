@@ -99,7 +99,7 @@ struct WorkspaceView: View {
         .toolbar(id: ReviewWindow.contactSheet.toolbarIdentifier) {
             reviewToolbarItem("contact-sheet.folder-name", in: colorScheme) {
                 ReviewToolbarTitle(title: workspace.activeTab?.title ?? "Contact Sheet", label: "Folder Name",
-                                   representedURL: workspace.activeTab?.lease.url,
+                                   dragTarget: workspace.activeTab.map { .folder($0.lease.url) },
                                    icon: .folder(includesSubfolders: workspace.activeTab?.includesSubfolders == true),
                                    rename: workspace.activeTab.flatMap { tab in
                     tab.canWrite ? { name in workspace.renameFolderInline(tab, name: name) } : nil
@@ -831,8 +831,11 @@ struct SettingsView: View {
         Form {
             Section("Review") {
                 Toggle("Auto-advance after rating or tagging", isOn: $workspace.preferences.autoAdvance)
+                    .commandOption(.advance)
                 Toggle("Use paired JPEG for fit previews and thumbnails", isOn: $workspace.preferences.preferPairedJPEG)
+                    .commandOption(.jpegPreview)
                 Toggle("Show Details in the Contact Sheet", isOn: $workspace.preferences.showInspector)
+                    .commandOption(.inspector)
                 Picker("Light Table Layout", selection: Binding(
                     get: { workspace.preferences.lightTableOrientation },
                     set: workspace.setLightTableOrientation
@@ -843,9 +846,11 @@ struct SettingsView: View {
                 }
                 .pickerStyle(.segmented)
                 .accessibilityIdentifier("lightTableLayout")
+                .commandOption(.table)
             }
             Section("Ingest") {
                 Toggle("Open Ingest when a memory card is connected", isOn: $workspace.preferences.opensIngestForMemoryCards)
+                    .commandOption(.card)
             }
         }
         .formStyle(.grouped)
@@ -864,6 +869,7 @@ struct SettingsView: View {
                     }
                 }
                 .accessibilityIdentifier("metadataReadOrder")
+                .commandOption(.readOrder)
                 Text("Each field comes from the first source that contains it. An explicit clear takes priority over older values.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -873,16 +879,19 @@ struct SettingsView: View {
                     .toggleStyle(.checkbox)
                     .disabled(!workspace.preferences.embedInJPEGs && !workspace.preferences.embedInRAWs)
                     .accessibilityIdentifier("metadataWriteXMPSidecar")
+                    .commandOption(.xmp)
                     .help("Save edits to a separate .xmp file alongside each photo.")
                 Toggle("RAW", isOn: $workspace.preferences.embedInRAWs)
                     .toggleStyle(.checkbox)
                     .disabled(!workspace.preferences.writeXMPSidecars && !workspace.preferences.embedInJPEGs)
                     .accessibilityIdentifier("metadataEmbedRAW")
+                    .commandOption(.raw)
                     .help("Save inside supported RAW originals. Embedding changes the RAW file checksum.")
                 Toggle("JPEG", isOn: $workspace.preferences.embedInJPEGs)
                     .toggleStyle(.checkbox)
                     .disabled(!workspace.preferences.writeXMPSidecars && !workspace.preferences.embedInRAWs)
                     .accessibilityIdentifier("metadataEmbedJPEG")
+                    .commandOption(.jpeg)
                     .help("Save inside standalone JPEGs and JPEGs paired with a RAW.")
             }
         }

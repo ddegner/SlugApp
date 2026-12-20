@@ -21,6 +21,7 @@ struct CopyPhotoOptionsView: View {
                     enteringPath = false
                     workspace.setCopyPhotoOptions(template, for: draft, retryDestination: true)
                 })
+                .commandOption(.copyName)
                 .contextMenu {
                     if let saved = workspace.saved.copyPhotoPresets?.first(where: { draft.copyTemplate($0.options) == draft.copyOptions }) {
                         Button("Delete Template", role: .destructive) { workspace.deleteCopyPhotoPreset(saved) }
@@ -39,11 +40,13 @@ struct CopyPhotoOptionsView: View {
             }
             .labelsHidden().pickerStyle(.segmented)
             .accessibilityLabel("Files to copy")
+            .commandOption(.components)
             Toggle("Open in new Contact Sheet", isOn: Binding(
                 get: { draft.copyOptions.completion == .open },
                 set: { options.completion.wrappedValue = $0 ? .open : .none }
             ))
             .toggleStyle(.checkbox)
+            .commandOption(.openCopy)
         }
         .onChange(of: enteringPath) { _, focused in
             if !focused, let path = draft.enteredCopyPath { workspace.setCopyParent(path, for: draft) }
@@ -71,6 +74,7 @@ struct CopyPhotoOptionsView: View {
                     .truncationMode(.middle)
                     .autocorrectionDisabled()
                     .focused($enteringPath)
+                    .commandOption(.copyParent)
                     .onSubmit {
                         if let path = draft.enteredCopyPath { workspace.setCopyParent(path, for: draft) }
                         if draft.enteredCopyPath == nil { enteringPath = false }

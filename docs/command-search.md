@@ -16,7 +16,9 @@ The card shows your active shortcut set and the first four destinations in Expor
 
 Search for **plugins** and choose **Customize or create export plugins with AI** to open the [plugin source and examples on GitHub](https://github.com/ddegner/SlugApp/tree/main/Examples/ExportExtensions). The same command is in **Help** and **Export Options**. In Export Options, **Copy Plugin Instructions for an Agent** copies the guide if you want to share it with an AI assistant.
 
-Slug: suggests up to four available commands based on your current view, selection, tags and filters. Local counts of commands used in menus and search help rank suggestions. Slug: keeps no search text and leaves your shortcut assignments intact. Type a task, a shortcut, or a name from another app to search the full command list. The key beside a result comes from your active set. A blank space means no key is assigned. Hover over a result for its menu path and familiar names.
+Slug: suggests up to four available commands based on your current view, selection, tags and filters. Local counts of commands used in menus and search help rank suggestions. Slug: keeps no search text and leaves your shortcut assignments intact. Type a task, a shortcut, or a name from another app to search the full command list. The key beside a command comes from your active set. The path below the results follows the highlighted row. Hover over a command to see familiar names.
+
+Search for a setting or a control in a window. Press Return to reveal the control. Slug: keeps existing drafts and leaves changes and confirmation up to you.
 
 When a search has no matches, **Suggest Feature** opens a new Ideas discussion on GitHub and **Report Bug** opens a new GitHub issue. Return alone stays in the search. Click a row or explicitly select it with the arrow keys and press Return. The search text stays on your Mac. You decide what to submit on GitHub.
 
@@ -24,6 +26,10 @@ Try *collection* to learn how to group photos with tags, or *fix the capture tim
 
 | Try typing | Result | Effect |
 | --- | --- | --- |
+| *auto advance* | Auto-advance after rating or tagging | Show the checkbox in **Settings → Review**. |
+| *xmp sidecar* | XMP Sidecar | Show **Settings → Metadata → Save Metadata To**. |
+| *incremental ingest* | Incremental Ingest | Show the checkbox in Ingest without starting a transfer. |
+| *files to copy* | Files to copy | Show the file choices in Copy Photos. |
 | *duplicate folder* | Duplicate Folder | Copy the current folder using the same checks as the sidebar command. |
 | *get folder info* | Get Folder Info | Inspect the open folder without changing the selected photo. |
 | *open recent* | Open Recent | Choose a recent folder. Same-named folders show their paths. |

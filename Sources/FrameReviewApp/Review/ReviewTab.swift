@@ -173,7 +173,7 @@ final class ReviewTab: Identifiable {
     }
 
     /// Marking follows the presentation that received the action. Explicit batch
-    /// operations still use selectedCaptures(in:) even when inspecting one photo.
+    /// file commands resolve their own group independently of marks.
     func marksSelection(in surface: ReviewMode) -> Bool {
         switch surface {
         case .grid: true
@@ -226,6 +226,7 @@ final class ReviewTab: Identifiable {
         guard mode == .compare else { return .single }
         return comparisonIsVertical ? .vertical : .horizontal
     }
+    @ObservationIgnored var pendingFinderPhotos: [URL] = []
     private var pendingReviewPosition: ReviewPosition?
     var isLoading = true
     var scanError: String?
@@ -409,6 +410,7 @@ final class ReviewTab: Identifiable {
 
     @discardableResult
     func cancelPendingReviewPosition() -> Bool {
+        pendingFinderPhotos = []
         guard pendingReviewPosition != nil else { return false }
         pendingReviewPosition = nil
         return true
@@ -659,12 +661,10 @@ final class ReviewTab: Identifiable {
         guard advance == .focusedFrame || !remainsVisible else { return }
         let eligible: (PhotoCapture) -> Bool = { self.position[$0.id] != nil && self.isCandidate($0, in: mode) }
         if let next = previousOrder.dropFirst(index + 1).first(where: eligible) {
-            if advance == .focusedFrame { focusKeepingMultipleSelection(on: next.id) }
-            else { focus = next.id }
+            focus = next.id
         } else if !remainsVisible {
             if let previous = previousOrder.prefix(index).last(where: eligible) {
-                if advance == .focusedFrame { focusKeepingMultipleSelection(on: previous.id) }
-                else { focus = previous.id }
+                focus = previous.id
             } else { focus = nil }
         }
     }
@@ -736,7 +736,7 @@ final class ReviewTab: Identifiable {
         if mode == .grid {
             choose(target.id, extending: extend, toggling: false)
         } else {
-            focusKeepingMultipleSelection(on: target.id)
+            inspect(target.id, in: mode)
         }
     }
 
@@ -746,7 +746,8 @@ final class ReviewTab: Identifiable {
         guard let next = captionDestination(from: id, surfaceMode: surfaceMode, direction: direction, canEdit: canEdit)
         else { return nil }
         if surfaceMode == .survey { chooseSurvey(next.id) }
-        else { focusKeepingMultipleSelection(on: next.id) }
+        else if surfaceMode == .grid && selection.count <= 1 { choose(next.id, extending: false, toggling: false) }
+        else { inspect(next.id, in: surfaceMode) }
         return next.id
     }
 
@@ -779,12 +780,12 @@ final class ReviewTab: Identifiable {
             : visible.dropFirst(index + 1).first(where: isEligible)
     }
 
-    func focusKeepingMultipleSelection(on id: String) {
-        focus = id
-        if selection.count <= 1 {
-            selection = [id]
-            anchor = id
-        }
+    /// Browsing moves the frame under inspection without moving either end of a selection.
+    func inspect(_ id: String, in surface: ReviewMode = .preview) {
+        guard let capture = byID[id], positions(in: surface)[id] != nil, isCandidate(capture, in: surface) else { return }
+        cancelPendingReviewPosition()
+        if surface == .survey { survey.focus = id }
+        if position[id] != nil { focus = id }
     }
 }
 

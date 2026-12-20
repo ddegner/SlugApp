@@ -63,7 +63,7 @@ final class ReviewInteractionUITests: XCTestCase {
         fixture.app.launchEnvironment["FRAME_REVIEW_UI_PASTEBOARD"] = clipboard.name.rawValue
         try await fixture.start(openPreview: false)
 
-        let firstPhoto = fixture.app.buttons.matching(
+        let firstPhoto = fixture.app.descendants(matching: .any).matching(
             NSPredicate(format: "label BEGINSWITH %@", ReviewUIFixture.filename(1))
         ).firstMatch
         fixture.app.typeKey("t", modifierFlags: [])
@@ -143,7 +143,7 @@ final class ReviewInteractionUITests: XCTestCase {
         let rootDisclosure = sidebar.disclosureTriangles.firstMatch
         let rootRow = sidebar.staticTexts[fixture.root.lastPathComponent]
         let childRow = sidebar.buttons[child.lastPathComponent]
-        let childPhoto = contact.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Child Photo.jpg")).firstMatch
+        let childPhoto = contact.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "Child Photo.jpg")).firstMatch
         try await fixture.wait { rootDisclosure.exists && rootDisclosure.isHittable }
         rootDisclosure.click()
         try await fixture.wait { childRow.exists && childRow.isHittable }
@@ -292,7 +292,7 @@ final class ReviewInteractionUITests: XCTestCase {
         try await fixture.start(openPreview: false)
         let app = fixture.app
         let contact = app.windows["review"]
-        let first = contact.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", ReviewUIFixture.filename(1))).firstMatch
+        let first = contact.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", ReviewUIFixture.filename(1))).firstMatch
         app.typeKey("o", modifierFlags: .command)
         let choose = app.buttons["Open Folder"].firstMatch
         try await fixture.wait { choose.exists }
@@ -358,7 +358,7 @@ final class ReviewInteractionUITests: XCTestCase {
         try await fixture.wait { folder.exists && folder.isHittable }
 
         for (stem, copy) in zip(stems, [false, true]) {
-            let photo = contact.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", stem + ".jpg")).firstMatch
+            let photo = contact.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", stem + ".jpg")).firstMatch
             try await fixture.wait { photo.exists && photo.isHittable }
             let names = [stem + ".jpg", stem + ".xmp"]
             let originals = names.map { fixture.root.appending(path: $0) }
@@ -633,7 +633,7 @@ final class ReviewInteractionUITests: XCTestCase {
         fixture.app.typeKey(.downArrow, modifierFlags: [])
         XCTAssertEqual(contact.title, fixture.root.lastPathComponent)
         fixture.app.typeKey(.return, modifierFlags: [])
-        let second = contact.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Select_2.jpg")).firstMatch
+        let second = contact.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "Select_2.jpg")).firstMatch
         try await fixture.wait { contact.title == "Child" && second.exists }
         XCTAssertTrue(folders.debugDescription.contains("Keyboard Focused"))
         fixture.app.typeKey(.tab, modifierFlags: [])
@@ -1015,7 +1015,7 @@ final class ReviewInteractionUITests: XCTestCase {
         try await fixture.start(openPreview: inPreview)
         let window = inPreview ? fixture.preview : fixture.app.windows["review"]
         func tile(_ index: Int) -> XCUIElement {
-            window.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", ReviewUIFixture.filename(index))).firstMatch
+            window.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", ReviewUIFixture.filename(index))).firstMatch
         }
         let first = tile(1)
         let other = tile(2)
@@ -1068,6 +1068,60 @@ final class ReviewInteractionUITests: XCTestCase {
                 XCTAssertFalse(FileManager.default.fileExists(atPath: renamed.path))
             }
         }
+    }
+
+    func testFinderOpenWithAPhotoInANewFolder() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        try fixture.launch()
+        let app = fixture.app
+        let filename = ReviewUIFixture.filename(4)
+        let original = fixture.root.appending(path: filename)
+        let before = try Data(contentsOf: original)
+        let item = app.windows["review"].cells.matching(NSPredicate(format: "label BEGINSWITH %@", filename)).firstMatch
+        try await fixture.openWith([original])
+        let grant = app.buttons["Open"].firstMatch
+        try await fixture.wait { item.exists || grant.exists }
+        if !item.exists {
+            let prompt = app.staticTexts.matching(NSPredicate(format: "value CONTAINS %@", fixture.root.lastPathComponent)).firstMatch
+            try await fixture.wait { prompt.exists && grant.isEnabled }
+            grant.click()
+        }
+        try await fixture.wait { item.exists && item.isSelected }
+        XCTAssertFalse(app.textFields["commandPaletteSearch"].firstMatch.exists)
+        XCTAssertEqual(try Data(contentsOf: original), before)
+    }
+
+    func testOpeningFilesAndBrowsingFilmstripLeavesFinderSelectionAvailableToCopy() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        let app = fixture.app
+        let clipboard = NSPasteboard.withUniqueName()
+        defer { clipboard.releaseGlobally() }
+        app.launchEnvironment["FRAME_REVIEW_UI_PASTEBOARD"] = clipboard.name.rawValue
+        try await fixture.start(openPreview: false)
+        let urls = [2, 4].map { fixture.root.appending(path: ReviewUIFixture.filename($0)) }
+        try await fixture.openWith(urls)
+        let grid = app.windows["review"].descendants(matching: .any)
+        let chosen = urls.map { grid.matching(NSPredicate(format: "label BEGINSWITH %@", $0.lastPathComponent)).firstMatch }
+        try await fixture.wait { chosen.allSatisfy { $0.exists && $0.isSelected } }
+        app.typeKey("r", modifierFlags: [])
+        try await fixture.expectPhoto(2)
+        for (index, modifier) in [(3, XCUIElement.KeyModifierFlags.command), (5, .shift)] {
+            let item = fixture.preview.descendants(matching: .any)
+                .matching(NSPredicate(format: "label == %@", ReviewUIFixture.filename(index))).firstMatch
+            try await fixture.wait { item.isHittable }
+            XCUIElement.perform(withKeyModifiers: modifier) { item.click() }
+            try await fixture.expectPhoto(index)
+        }
+        app.typeKey("a", modifierFlags: .command)
+        app.typeKey("d", modifierFlags: .command)
+        app.typeKey("c", modifierFlags: .command)
+        try await fixture.wait { clipboard.string(forType: .string) == ReviewUIFixture.filename(5) }
+        app.typeKey(.escape, modifierFlags: [])
+        try await fixture.wait { !fixture.preview.exists && chosen.allSatisfy { $0.isSelected } }
+        app.typeKey("c", modifierFlags: .command)
+        try await fixture.wait { clipboard.string(forType: .string) == urls.map(\.lastPathComponent).joined(separator: "\n") }
     }
 
     func testFilmstripClickCannotReplayAfterNewerKeyboardNavigation() async throws {

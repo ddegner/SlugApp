@@ -13,12 +13,12 @@ extension Workspace {
 
     func canHandoff(in mode: ReviewMode) -> Bool {
         guard canOpenHandoff else { return false }
-        let selection = selection(in: mode)
+        let selection = fileTargets(in: mode)
         return !selection.isEmpty && selection.allSatisfy { deliveryHandoffBlock(for: $0) == nil }
     }
 
     func deliverySelection(in mode: ReviewMode) -> [PhotoCapture]? {
-        let captures = selection(in: mode)
+        let captures = fileTargets(in: mode)
         return canDeliver(captures) ? captures : nil
     }
 
@@ -94,6 +94,7 @@ extension Workspace {
 
     func advanceHandoffMetadataCapture(_ id: String, updating update: (PhotoCapture) -> PhotoCapture) {
         metadataSaves.advanceAcceptedCapture(id, updating: update)
+        transferWorkflow.pendingClipboard?.advance(id, updating: update)
         transferWorkflow.pendingDrop?.advance(id, updating: update)
         if let reviewed = transferWorkflow.pendingInlineRename, reviewed.id == id {
             transferWorkflow.pendingInlineRename = update(reviewed)
@@ -122,7 +123,7 @@ extension Workspace {
 
     func renameSelectionProblem(in mode: ReviewMode) -> String? {
         guard let tab = activeTab else { return "Select photos to rename." }
-        return renameProblem(for: tab.selectedCaptures(in: mode), in: tab)
+        return renameProblem(for: fileTargets(in: mode), in: tab)
     }
 
     func renameProblem(for captures: [PhotoCapture], in tab: ReviewTab) -> String? {

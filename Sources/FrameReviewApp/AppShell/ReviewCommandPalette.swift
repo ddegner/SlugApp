@@ -98,6 +98,7 @@ private struct ReviewCommandPalette: View {
     let atLaunch: Bool
     let run: (CommandSearch.Result, ReviewCommandAction) -> Void
     @State private var destinations: [ExportDestination] = []
+    @State private var options = CommandSearch.OptionIndex()
     @Environment(\.dismiss) private var dismiss
     @FocusState private var searchFocused: Bool
     @State private var query = ""
@@ -127,6 +128,7 @@ private struct ReviewCommandPalette: View {
         .onAppear {
             guard prompt == nil else { return }
             destinations = (workspace.exports.draft?.destinations ?? .load(from: workspace.saved)).items
+            options = CommandSearch.OptionIndex(creatorFields: workspace.metadataLayout(for: .creator).assignment.map(\.title))
             suggestions = workspace.commandSuggestions(in: surfaceMode, atLaunch: atLaunch)
             prompt = CommandPalettePrompt.next(in: workspace.activeTab == nil ? nil : surfaceMode, defaults: workspace.defaults)
         }
@@ -138,9 +140,11 @@ private struct ReviewCommandPalette: View {
         let commands = hasQuery ? Self.commands : suggestions.filter {
             workspace.reviewCommandAction($0, surfaceMode: surfaceMode).isEnabled
         }
+        let actions = CommandSearch.results(for: query, among: commands,
+                                            bindings: workspace.shortcutLibrary.activePreset.bindings,
+                                            preferred: suggestions, options: options)
         return CommandSearch.destinations(for: query, in: destinations)
-            + CommandSearch.results(for: query, among: commands, bindings: workspace.shortcutLibrary.activePreset.bindings,
-                                     preferred: suggestions)
+            + actions
             + CommandSearch.savedChoices(for: query, sorts: workspace.saved.reviewSortPresets, recents: workspace.recents)
             + CommandSearch.instructions(for: query)
     }
@@ -217,6 +221,20 @@ private struct ReviewCommandPalette: View {
                         if let command { scroll.scrollTo(command) }
                     }
                 }
+                if let selected, selected.instruction == nil {
+                    let action = workspace.paletteAction(selected, surfaceMode: surfaceMode)
+                    let path = selected.menuPath(title: action.title)
+                    Text(verbatim: path)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 18)
+                        .padding(.bottom, 9)
+                        .help(path)
+                        .accessibilityIdentifier("commandPaletteLocation")
+                }
             }
         }
         .background {
@@ -270,7 +288,7 @@ private struct ReviewCommandPalette: View {
         case .customizeExportPlugins: "Opens the export plugin source and examples on GitHub."
         default: nil
         }
-        let help = ([result.menuPath] + result.synonyms + [guide, action.disabledReason].compactMap { $0 })
+        let help = ([result.menuPath(title: action.title)] + result.synonyms + [guide, action.disabledReason].compactMap { $0 })
             .joined(separator: " · ")
         let title = result.title
         let highlighted = selected && enabled
@@ -314,7 +332,7 @@ private struct ReviewCommandPalette: View {
         .help(help)
         .accessibilityIdentifier("commandPaletteResult.\(result.rowID)")
         .accessibilityLabel(Text(verbatim: result.instruction.map { "\($0) Open gesture help." }
-                                 ?? "\(title), \(chord?.displayLabel ?? "Unassigned")"))
+                                 ?? (result.showsShortcut ? "\(title), \(chord?.displayLabel ?? "Unassigned")" : title)))
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityHint(Text(verbatim: help))
         .contextMenu {

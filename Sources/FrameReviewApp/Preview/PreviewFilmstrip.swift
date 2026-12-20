@@ -50,9 +50,9 @@ struct PreviewFilmstrip: View {
                                 pixels: renditionPixels ?? bucket,
                                 priority: active ? window.priority(at: index, repeating: repeating) : nil,
                                 repeating: repeating,
-                                selected: tab.selection.contains(capture.id),
+                                current: tab.previewFocus == capture.id,
                                 choose: { opensReference, modifiers in
-                                    // Select immediately, but keep the off-center tile under
+                                    // Inspect immediately, but keep the off-center tile under
                                     // the pointer so a second click hits the same filename.
                                     if tab.previewFocus != capture.id { viewport.clickedID = capture.id }
                                     focus.wrappedValue = .filmstrip
@@ -90,6 +90,11 @@ struct PreviewFilmstrip: View {
             .focused(focus, equals: .filmstrip)
             .modifier(PreviewFilmstripFocus { focus.wrappedValue = .filmstrip })
             .focusEffectDisabled()
+            .overlay {
+                if focus.wrappedValue == .filmstrip {
+                    Rectangle().strokeBorder(.primary.opacity(0.48), lineWidth: 1).allowsHitTesting(false)
+                }
+            }
             .accessibilityLabel("Preview filmstrip")
             .onChange(of: isVisible && !isResizing ? layout : nil, initial: true) { _, current in
                 viewport.update(current, in: tab)
@@ -362,7 +367,7 @@ private struct PreviewFilmstripTile: View, Equatable {
     let pixels: Int
     let priority: ReviewImagePriority?
     let repeating: Bool
-    let selected: Bool
+    let current: Bool
     let choose: (Bool, NSEvent.ModifierFlags) -> Void
     let aspect: (CGFloat) -> Void
     @State private var rendition: (request: ReviewImageRequest, image: ReviewImage)?
@@ -376,7 +381,7 @@ private struct PreviewFilmstripTile: View, Equatable {
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.workspace === rhs.workspace && lhs.tab === rhs.tab && lhs.capture == rhs.capture && lhs.lease === rhs.lease
-            && lhs.pixels == rhs.pixels && lhs.priority == rhs.priority && lhs.selected == rhs.selected
+            && lhs.pixels == rhs.pixels && lhs.priority == rhs.priority && lhs.current == rhs.current
             && lhs.mode == rhs.mode && lhs.repeating == rhs.repeating
     }
 
@@ -401,7 +406,7 @@ private struct PreviewFilmstripTile: View, Equatable {
         .overlay(alignment: .topTrailing) { badges(for: entry).padding(6) }
         .overlay(alignment: .bottomLeading) { filename.padding(3) }
         .overlay {
-            if selected {
+            if current {
                 FilmstripSelection().stroke(.black.opacity(0.72), lineWidth: 3.5)
                 FilmstripSelection().stroke(Color(nsColor: ReviewTheme.brackets), lineWidth: 2)
             }
@@ -435,10 +440,11 @@ private struct PreviewFilmstripTile: View, Equatable {
         .accessibilityElement(children: renameSession == nil ? .ignore : .contain)
         .accessibilityLabel(capture.filename)
         .accessibilityValue(PhotoAccessibilityDescription(
-            filename: capture.filename, format: capture.formatLabel, selected: selected,
+            filename: capture.filename, format: capture.formatLabel, selected: nil,
             tagged: entry.displayedTag,
             rating: entry.displayedRating,
             label: entry.displayedLabel ?? entry.displayMark?.label.title ?? "").value)
+        .accessibilityHint(current ? "Current frame" : "")
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { choose(false, []) }
         .onChange(of: image.map { CGSize(width: $0.pixelWidth, height: $0.pixelHeight) }, initial: true) { _, size in

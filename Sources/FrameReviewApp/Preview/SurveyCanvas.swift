@@ -228,6 +228,7 @@ private struct SurveyPhoto: View {
     let isKey: Bool
     let isLifted: Bool
     let measured: (CGFloat) -> Void
+    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.displayScale) private var scale
     @State private var frame: PreviewLoadedFrame?
     @State private var failed = false
@@ -261,9 +262,9 @@ private struct SurveyPhoto: View {
         .clipped()
         .overlay {
             if selected && !isLifted {
-                Rectangle().strokeBorder(Color.accentColor.opacity(0.32), lineWidth: 3).padding(-4)
-                Rectangle().strokeBorder(active && isKey ? .white : Color(nsColor: ReviewTheme.brackets),
-                                         lineWidth: 1.5).padding(-3)
+                Rectangle().strokeBorder(.black, lineWidth: 4).padding(-4)
+                Rectangle().strokeBorder(active && isKey || contrast == .increased ? .white : Color(white: 0.78),
+                                         lineWidth: contrast == .increased ? 3 : 2).padding(-3)
             } else if active && !isLifted {
                 Rectangle().strokeBorder(.white.opacity(isKey ? 0.45 : 0.25), lineWidth: 1).padding(-3)
             }

@@ -89,6 +89,7 @@ final class Workspace {
             if let previous = tabs.first(where: { $0.id == previousID }) { suspendFolderBrowserContext(previous) }
             if let tab = activeTab {
                 browser.touch(tab)
+                prepareFinderSelection(in: tab)
                 // A parent Contact Sheet and an open subfolder can contain the same captures.
                 if tab.completedOnce, tab.canReviewPhotos, tab.scope.filtersByTag || tab.usesFolderReviewMarks || tab.mode == .survey {
                     tab.updateVisible(marks: marksStore.displaySnapshot, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs)
@@ -106,6 +107,7 @@ final class Workspace {
     let legacyIngestLayout: MetadataTemplateLayout?
     var preferences: ReviewPreferences
     var fieldLayoutWindow: ReviewWindow?
+    let commandGuide = CommandGuide()
     var settingsPane: WorkspaceSettingsPane = .review
     var saved: SavedWorkspace
     @ObservationIgnored let marksStore = ReviewMarksStore()
@@ -256,6 +258,7 @@ final class Workspace {
     }
     @ObservationIgnored var focusedMetadataTask: Task<Void, Never>?
     var focusedMetadataRequest: FocusedMetadataRequest?
+    @ObservationIgnored var finderPhotosByFolder: [String: [URL]] = [:]
     var folderPicker: FolderPicker?
 
     var hasReviewModal: Bool {
@@ -724,10 +727,11 @@ final class Workspace {
         openReviewFolders(leases, profile: nil, presentGrid: true)
     }
 
-    private func openReviewFolders(_ leases: [FolderLease], profile: FolderOpenProfile?, presentGrid: Bool) {
+    func openReviewFolders(_ leases: [FolderLease], profile: FolderOpenProfile?, presentGrid: Bool,
+                           photosByFolder: [String: [URL]] = [:]) {
         guard !isQuitting, !hasReviewModal, let first = leases.first else { return }
         if deferSelectionMetadataDeparture(resume: { [weak self] in
-            self?.openReviewFolders(leases, profile: profile, presentGrid: presentGrid)
+            self?.openReviewFolders(leases, profile: profile, presentGrid: presentGrid, photosByFolder: photosByFolder)
         }) { return }
         // Opening from the picker, Finder or a drop completes the welcome
         // prompt. Cancelling a picker or opening a background tab does not.
@@ -738,8 +742,10 @@ final class Workspace {
             if lease !== first { access.remember(lease, asRecent: true) }
         }
         access.remember(first, asRecent: true)
+        finderPhotosByFolder.merge(photosByFolder) { _, incoming in incoming }
         profile?.record(.authorizationFinished)
         addTab(first, profile: profile, reauthorizing: true)
+        if let tab = activeTab { prepareFinderSelection(in: tab) }
         if presentGrid { showGrid() }
         refreshHistory()
     }
@@ -1179,6 +1185,7 @@ final class Workspace {
                         }
                         synchronizeArrangement(in: tab)
                         recoverMetadataEmbeddings(in: tab)
+                        finishFinderSelection(in: tab)
                     }
                     let restored = resolveReviewPosition(in: tab)
                     if tab.id == activeID, result.isComplete || restored { loadFocusedMetadata() }
@@ -1196,6 +1203,7 @@ final class Workspace {
                 }
                 tab.isLoading = false
                 tab.scanError = error.localizedDescription
+                tab.pendingFinderPhotos = []
                 tab.completeIngestGridRefresh(ingestGridFinalRefresh)
             }
         }
@@ -1379,6 +1387,26 @@ final class Workspace {
         afterSelection?()
     }
 
+    /// AppKit accessibility clients can replace a selection without a mouse or key event.
+    func applySheetSelection(_ ids: Set<String>, in tab: ReviewTab) {
+        guard activeTab === tab, tab.canReviewPhotos, ids.allSatisfy({ tab.position[$0] != nil }) else { return }
+        let lease = tab.lease
+        if deferSelectionMetadataDeparture(when: selectionMetadataScopeChanges(in: tab, selectedIDs: ids),
+            resume: { [weak self, weak tab] in
+                if let tab, tab.lease === lease { self?.applySheetSelection(ids, in: tab) }
+            }) { return }
+        let added = ids.subtracting(tab.selection)
+        let target = tab.visible.first { added.contains($0.id) }?.id
+            ?? tab.focus.flatMap { ids.contains($0) ? $0 : nil }
+            ?? tab.visible.first { ids.contains($0.id) }?.id
+        tab.cancelPendingReviewPosition()
+        tab.selection = ids
+        tab.anchor = target
+        tab.focus = target
+        if tab.scope == .selected { changeFilters() }
+        loadFocusedMetadata()
+    }
+
     func clearSelection(surfaceMode: ReviewMode? = nil) {
         guard let tab = activeTab, tab.canReviewPhotos else { return }
         if deferSelectionMetadataDeparture(resume: { [weak self] in self?.clearSelection(surfaceMode: surfaceMode) }) { return }
@@ -1451,7 +1479,7 @@ final class Workspace {
                let capture = presentedCapture ?? tab.focused ?? tab.visibleSelectionOrFirst {
                 if tab.focus != capture.id {
                     tab.cancelPendingReviewPosition()
-                    tab.focusKeepingMultipleSelection(on: capture.id)
+                    tab.inspect(capture.id)
                     loadFocusedMetadata()
                 }
                 tab.contactSheetReveal = ContactSheetRevealRequest(captureID: capture.id)
@@ -1514,7 +1542,7 @@ final class Workspace {
         restoreSurvey()
         let focusChanged = tab.focus != capture.id
         tab.cancelPendingReviewPosition()
-        tab.focusKeepingMultipleSelection(on: capture.id)
+        tab.inspect(capture.id)
         tab.mode = .preview
         if focusChanged { loadFocusedMetadata() }
         presentReviewWindow?(.preview)
@@ -1531,7 +1559,7 @@ final class Workspace {
             tab.mode = .preview
             if tab.focused == nil, let frame = tab.visibleSelectionOrFirst {
                 tab.cancelPendingReviewPosition()
-                tab.focusKeepingMultipleSelection(on: frame.id)
+                tab.inspect(frame.id)
                 loadFocusedMetadata()
             }
         } else if window == .preview && tab.mode == .compare {
@@ -1556,7 +1584,7 @@ final class Workspace {
         let focusChanged = tab.focus != frames.candidate.id
         tab.cancelPendingReviewPosition()
         tab.reference = frames.reference.id
-        tab.focusKeepingMultipleSelection(on: frames.candidate.id)
+        tab.inspect(frames.candidate.id)
         if let layout { tab.comparisonIsVertical = layout == .vertical }
         tab.mode = .compare
         if focusChanged { loadFocusedMetadata() }

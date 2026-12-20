@@ -112,7 +112,7 @@ final class PhotoTile: NSCollectionViewItem {
         for element in [surface, pixelsView] { element.wantsLayer = true }
         pixelsView.layer?.contentsGravity = .resizeAspect
         surface.setAccessibilityElement(true)
-        surface.setAccessibilityRole(.button)
+        surface.setAccessibilityRole(.cell)
         pixelsView.frame = PhotoTileGeometry(surface.bounds).imageArea
         overlay.frame = surface.bounds
         overlay.autoresizingMask = [.width, .height]
@@ -156,7 +156,7 @@ final class PhotoTile: NSCollectionViewItem {
         _ = view
         if pendingIngestFilename != nil {
             pendingIngestFilename = nil
-            surface.setAccessibilityRole(.button)
+            surface.setAccessibilityRole(.cell)
         }
         captureID = capture.id
         let label = workspace.marksStore.entry(for: capture.id).displayedLabel ?? (mark.label == .none ? "" : mark.label.title)
@@ -249,6 +249,7 @@ final class PhotoTile: NSCollectionViewItem {
             tagged: mark.picked, rating: rating, label: label)
         surface.toolTip = description.summary
         if !samePhoto { surface.setAccessibilityLabel([filename, format].joined(separator: ", ")) }
+        surface.setAccessibilitySelected(selected)
         surface.setAccessibilityValue(description.value)
         updateThumbnailPresentation()
     }
@@ -311,7 +312,8 @@ final class PhotoTile: NSCollectionViewItem {
         pixelsView.layer?.contents = nil
         overlay.metadata = nil
         surface.toolTip = nil
-        surface.setAccessibilityRole(.button)
+        surface.setAccessibilityRole(.cell)
+        surface.setAccessibilitySelected(false)
         surface.setAccessibilityLabel(nil)
         surface.setAccessibilityValue(nil)
         accessibilitySelect = nil

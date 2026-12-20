@@ -394,7 +394,7 @@ struct MarkNavigationTests {
             #expect(tab.visible == [captures[0], preceding, reference])
             #expect(tab.focused == preceding)
             #expect(tab.pinned == reference)
-            #expect(tab.selection == [preceding.id])
+            #expect(tab.selection.isEmpty)
         }
     }
 
@@ -663,7 +663,7 @@ struct MarkNavigationTests {
             #expect(workspace.ratings[focused.id] == expectedRating)
             #expect(tab.visible == (scenario == .latestCorrection ? captures : captures.filter { $0.id != focused.id }))
             #expect(tab.focused == expected)
-            #expect(tab.selection == [expected.id])
+            #expect(tab.selection.isEmpty)
         }
     }
 

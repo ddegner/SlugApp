@@ -4,7 +4,7 @@ import Foundation
 struct PhotoAccessibilityDescription {
     let filename: String
     let format: String
-    let selected: Bool
+    let selected: Bool?
     let tagged: Bool
     let rating: Int?
     let label: String
@@ -17,8 +17,8 @@ struct PhotoAccessibilityDescription {
         case .some(1): "1 star"
         case .some(let number): "\(number) stars"
         }
-        return [selected ? "Selected" : "Unselected", tagged ? "Tagged" : "Untagged", stars,
-                label.isEmpty ? "No color label" : "\(label) label"].joined(separator: ", ")
+        return [selected.map { $0 ? "Selected" : "Unselected" }, tagged ? "Tagged" : "Untagged", stars,
+                label.isEmpty ? "No color label" : "\(label) label"].compactMap { $0 }.joined(separator: ", ")
     }
 
     var summary: String { [filename, format, value].joined(separator: ", ") }

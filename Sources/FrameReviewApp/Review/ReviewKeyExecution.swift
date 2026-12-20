@@ -100,13 +100,14 @@ extension Workspace {
                 } else {
                     action.perform()
                 }
-            case .move(let delta, let extend, let choosesSingle):
-                if mode == .survey {
+            case .move(let delta, let extend, let browsingStrip):
+                if browsingStrip, let tab = activeTab,
+                   let capture = tab.navigationTarget(by: delta, surfaceMode: mode) {
+                    tab.inspect(capture.id, in: mode)
+                    loadFocusedMetadata()
+                } else if !browsingStrip && mode == .survey {
                     moveLightTableFocus(by: delta, key: event.chord.key, extend: extend)
-                } else if choosesSingle, let tab = activeTab,
-                   let capture = tab.navigationTarget(by: delta, surfaceMode: mode, allowsCurrent: true) {
-                    select(capture.id, modifiers: [], surfaceMode: mode)
-                } else if !choosesSingle, delta != 0 {
+                } else if !browsingStrip, delta != 0 {
                     moveFocus(by: delta, extend: extend, surfaceMode: mode)
                 }
             case .selectAll: selectAll(surfaceMode: mode)

@@ -4,6 +4,7 @@ import AppKit
 /// background joins adjacent selections. Only the current tile gets brackets.
 final class ContactSheetMounts: NSView {
     private let backing = CAShapeLayer()
+    private let outline = CAShapeLayer()
     private let corners = CAShapeLayer()
     private var geometry: OriginalAspectGeometry.ContactSheet?
     private var rows = 0..<0
@@ -17,13 +18,17 @@ final class ContactSheetMounts: NSView {
         super.init(frame: frameRect)
         setAccessibilityElement(false)
         wantsLayer = true
-        for shape in [backing, corners] {
+        for shape in [backing, outline, corners] {
             shape.anchorPoint = .zero
             layer?.addSublayer(shape)
         }
+        outline.fillColor = nil
+        outline.lineWidth = 1.5
         corners.fillColor = nil
         corners.lineCap = .round
-        corners.lineWidth = 2
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(updateColors),
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
         updateColors()
     }
 
@@ -34,13 +39,20 @@ final class ContactSheetMounts: NSView {
         updateColors()
     }
 
-    private func updateColors() {
-        let dark = ReviewTheme.isDark(effectiveAppearance)
+    @objc private func updateColors() {
+        applyAppearance(dark: ReviewTheme.isDark(effectiveAppearance),
+                        increasedContrast: NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast)
+    }
+
+    func applyAppearance(dark: Bool, increasedContrast contrast: Bool) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        corners.strokeColor = (dark ? ReviewTheme.brackets : ReviewTheme.lightModeSheetBrackets).cgColor
-        backing.fillColor = (dark ? NSColor(srgbRed: 0.176, green: 0.196, blue: 0.220, alpha: 1)
-                                  : NSColor(srgbRed: 0.808, green: 0.827, blue: 0.851, alpha: 1)).cgColor
+        let edge: NSColor = dark ? .white : .black
+        corners.strokeColor = (contrast ? edge : dark ? ReviewTheme.brackets : ReviewTheme.lightModeSheetBrackets).cgColor
+        corners.lineWidth = contrast ? 3 : 2
+        backing.fillColor = NSColor(white: dark ? (contrast ? 0.38 : 0.29) : (contrast ? 0.61 : 0.74), alpha: 1).cgColor
+        outline.strokeColor = contrast ? edge.withAlphaComponent(0.85).cgColor : nil
+        outline.path = contrast ? backing.path?.normalized(using: .winding) : nil
         CATransaction.commit()
     }
 
@@ -94,11 +106,16 @@ final class ContactSheetMounts: NSView {
     private func display(fill: CGPath?, current: CGRect?, region: CGRect, position: CGPoint) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        for shape in [backing, corners] {
+        for shape in [backing, outline, corners] {
             shape.bounds = region
             shape.position = position
         }
-        backing.path = fill
+        // The union is needed only for the contrast outline. Keep the original curves
+        // for the fill and reuse both paths when only the current frame changes.
+        if backing.path !== fill {
+            backing.path = fill
+            outline.path = outline.strokeColor == nil ? nil : fill?.normalized(using: .winding)
+        }
         corners.path = current.map { Self.cornerPath(for: $0) }
         CATransaction.commit()
     }

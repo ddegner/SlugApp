@@ -9,6 +9,7 @@ struct RenameOptionsView: View {
         VStack(alignment: .leading, spacing: 11) {
             TransferNameField(title: "Filename", pattern: $draft.renamePattern, templates: templates,
                               templateName: { $0.pattern }, choose: { draft.renameTemplate = $0 }, filename: true)
+                .commandOption(.filename)
                 .contextMenu {
                     if workspace.saved.renameTemplates?.contains(draft.renameTemplate) == true {
                         Button("Delete Template", role: .destructive) {

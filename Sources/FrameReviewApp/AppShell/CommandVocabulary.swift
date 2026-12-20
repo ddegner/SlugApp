@@ -141,6 +141,7 @@ extension CommandSearch {
         case .untagAll: return entry(.culling, "tag.slash", "clear all tags", "remove all picks")
         case .clearFilters: return entry(.culling, "line.3.horizontal.decrease.circle", "reset filters", "remove filters",
                                         "clear all filters", "show all photos", "where did my photos go")
+        case .copyToClipboard: return entry(.organizing, "doc.on.doc", "copy filenames", "copy photos to clipboard", "command c")
         case .selectAllPhotos: return entry(.culling, "square.grid.3x3", "select all", "select all images", "command a")
         case .undoReview: return entry(.browsing, "arrow.uturn.backward", "undo last change", "command z")
         case .redoReview: return entry(.browsing, "arrow.uturn.forward", "redo last change", "shift command z")

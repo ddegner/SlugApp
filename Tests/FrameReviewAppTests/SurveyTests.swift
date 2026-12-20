@@ -91,8 +91,9 @@ struct SurveyTests {
         _ = NSApplication.shared
         let menu = NSHostingMenu(rootView: PhotoContextMenu(actions: actions))
         #expect(menu.items.prefix(8).map(\.title) == [
-            "Preview", "Light Table", "Export Photos…", "Open in macOS Preview", "Reveal in Finder", "", "Move 2 Photos to Trash", "",
+            "Preview", "Light Table", "Export Photos…", "Open in macOS Preview", "Reveal in Finder", "", "Rename 2 Photos…", "Copy Metadata from This Photo",
         ])
+        #expect(menu.items.last?.title == "Move 2 Photos to Trash")
         let trash = try #require(menu.item(withTitle: "Move 2 Photos to Trash"))
         #expect(trash.image != nil && trash.preferredImageVisibility == .visible)
         let lightTable = try #require(menu.item(withTitle: "Light Table"))

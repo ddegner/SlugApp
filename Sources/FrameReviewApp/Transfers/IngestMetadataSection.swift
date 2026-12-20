@@ -31,6 +31,7 @@ struct IngestMetadataSection: View {
             HStack(spacing: 8) {
                 IngestHeading("Metadata")
                 templateMenu
+                    .commandOption(.ingestTemplate)
                 Spacer(minLength: 4)
                 InspectorEditButton(title: "Edit Metadata Fields") { editingFields = true }
             }

@@ -3,6 +3,62 @@ import Testing
 @testable import FrameReviewApp
 
 struct CommandSearchTests {
+    @Test func controlSearchTeachesTheLocationAndKeepsTheCommandFirst() {
+        let options = CommandSearch.OptionIndex(creatorFields: ["Credit", "Caption Writer", "Credit"])
+        func lookup(_ query: String) -> [CommandSearch.Result] {
+            CommandSearch.results(for: query, among: ShortcutCommand.allCases,
+                                  bindings: ShortcutPreset.builtIns[0].bindings, options: options)
+        }
+        for (query, expected) in [("auto advance", CommandOption.advance), ("xmp sidecar", .xmp),
+                                  ("geoapify api", .geoKey), ("caption writer", .creator("Caption Writer")),
+                                  ("shortcut set", .shortcutSet), ("files to copy", .components),
+                                  ("photo orientation", .orientation), ("errors only", .errors),
+                                  ("add destination", .addDestination), ("incremental ingest", .incremental)] {
+            let first = lookup(query).first
+            #expect(first?.choice == .option(expected), "\(query) led to \(first?.menuPath ?? "no match")")
+            #expect(first?.showsShortcut == false)
+        }
+        #expect(lookup("show details").first?.command == .toggleDetails)
+        #expect(lookup("ingest").first?.choice == nil)
+        #expect(lookup("ingest").first?.command == .ingest)
+        #expect(lookup("copy").first?.command == .copyToClipboard)
+        #expect(lookup("ingest folder name").contains { $0.menuPath == "Ingest → Naming Options → Folder Name" })
+        #expect(lookup("credit").filter { $0.menuPath == "Settings → Creator Details → Credit" }.count == 1)
+        #expect(lookup("metadata write xmp").contains { $0.menuPath == "Settings → Metadata → Save Metadata To → XMP Sidecar" })
+        #expect(lookup("show file events").first?.menuPath == "Log → Log Options → Show File Events")
+        #expect(lookup("").allSatisfy { $0.choice == nil })
+        #expect(lookup("zzyyqqnosuchcommand").isEmpty)
+        #expect(Set(CommandOption.all.map(\.path)).count == CommandOption.all.count)
+    }
+
+    @Test @MainActor func optionLinksNavigateWithoutEditingSettingsOrReplacingIngestDraft() throws {
+        let workspace = testWorkspace()
+        var opened = false
+        workspace.presentSettings = { opened = true }
+        let mode = workspace.preferences.metadataWriteMode
+        let action = workspace.optionAction(.raw, in: .preview)
+        try #require(action.isEnabled)
+        action.perform()
+        #expect(opened && workspace.settingsPane == .metadata)
+        #expect(workspace.commandGuide.request?.option == .raw)
+        #expect(workspace.commandGuide.request?.origin == .preview)
+        #expect(workspace.preferences.metadataWriteMode == mode)
+        #expect(!workspace.optionAction(.components, in: .grid).isEnabled)
+        #expect(!workspace.optionAction(.filename, in: .grid).isEnabled)
+        #expect(!workspace.optionAction(.details(.metadata), in: .grid).isEnabled)
+        workspace.beginIngest()
+        let draft = try #require(workspace.ingestDraft)
+        draft.ingestOptions.slug = "keep this draft"
+        let before = draft.ingestOptions
+        let reopen = workspace.optionAction(.incremental, in: .grid)
+        try #require(reopen.isEnabled)
+        reopen.perform()
+        #expect(workspace.ingestDraft === draft)
+        #expect(draft.ingestOptions == before)
+        #expect(workspace.commandGuide.request?.option == .incremental)
+        #expect(!workspace.runningTransfer)
+    }
+
     @Test(arguments: [
         ("select all", ShortcutCommand.selectAllPhotos), ("deselect all", .deselectPhotos),
         ("color class red", .colorRed), ("hidden fields", .editFieldLayout), ("edit layout", .editFieldLayout),
@@ -79,6 +135,7 @@ struct CommandSearchTests {
         let references = ["/One/Card", "/Two/Card"].map { FolderReference(path: $0, bookmark: nil) }
         let recent = CommandSearch.savedChoices(for: "open recent", sorts: [], recents: references)
         #expect(recent.map(\.title) == ["Open Recent → /One/Card", "Open Recent → /Two/Card"])
+        #expect(recent.first?.menuPath == "File → Open Recent → /One/Card")
         #expect(Set(recent.map(\.rowID)).count == 2)
         #expect(CommandSearch.savedChoices(for: "card", sorts: [], recents: references).isEmpty)
         let stale = try #require(recent.first)
@@ -306,7 +363,7 @@ struct CommandSearchTests {
         let lightroom = ShortcutPreset.builtIns[2]
         #expect(search("R", in: standard).first?.command == .showPreview)
         #expect(search("G", in: standard).first?.command == .showContactSheet)
-        #expect(search("cmd+r", in: standard).isEmpty)
+        #expect(search("cmd+r", in: standard).first?.command == .rename)
         #expect(search("cmd+r", in: ShortcutPreset.builtIns[1]).first?.command == .showPreview)
         #expect(search("cmd+r", in: lightroom).isEmpty)
         #expect(search("cmd+right arrow", in: lightroom).first?.command == .nextFrame)

@@ -26,6 +26,7 @@ final class PhotoDropSelection {
 @MainActor @Observable
 final class TransferCoordinator {
     @ObservationIgnored var ingestVolumes = IngestVolumeDiscovery()
+    @ObservationIgnored weak var pendingClipboard: PhotoDropSelection?
     @ObservationIgnored weak var pendingDrop: PhotoDropSelection?
     var snapshotRoots: [URL] = []
     var pendingInlineRename: PhotoCapture?

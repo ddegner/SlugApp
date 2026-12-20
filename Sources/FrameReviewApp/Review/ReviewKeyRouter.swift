@@ -28,7 +28,7 @@ struct ReviewKeyContext: Sendable {
 
 enum ReviewKeyIntent: Equatable, Sendable {
     case command(ShortcutCommand)
-    case move(delta: Int, extend: Bool, choosesSingle: Bool)
+    case move(delta: Int, extend: Bool, browsingStrip: Bool)
     case selectAll, openPreview, closePreview, closeFind, dismissActivity, focusPhoto, applyCheckedMetadata
 }
 
@@ -69,6 +69,9 @@ enum ReviewKeyRouter {
         if chord == ShortcutChord(key: "return"), context.surface == .grid, context.singleSelection {
             return event.repeating ? .consumed : .intent(.openPreview)
         }
+        if chord == ShortcutCommand.copyToClipboard.nativeChord {
+            return event.repeating ? .consumed : .intent(.command(.copyToClipboard))
+        }
         if chord == ShortcutChord(key: "a", modifiers: .command) {
             return event.repeating || context.surface == .filmstrip ? .consumed : .intent(.selectAll)
         }
@@ -81,15 +84,16 @@ enum ReviewKeyRouter {
         if let direction {
             let delta = context.surface == .grid && (chord.key == "upArrow" || chord.key == "downArrow")
                 ? context.verticalGridStep ?? direction : direction
-            return .intent(.move(delta: delta, extend: chord.modifiers == .shift,
-                                 choosesSingle: context.surface == .filmstrip))
+            return .intent(.move(delta: delta, extend: chord.modifiers == .shift && context.surface != .filmstrip,
+                                 browsingStrip: context.surface == .filmstrip))
         }
+        if context.surface == .filmstrip, context.bindings[.deselectPhotos] == chord { return .consumed }
         guard let command = match(chord, context: context), !command.usesNativeShortcut(chord) else {
             return .ignored
         }
         if event.repeating && !command.allowsRepeat { return .consumed }
         if context.surface == .filmstrip, command == .nextFrame || command == .previousFrame {
-            return .intent(.move(delta: command == .nextFrame ? 1 : -1, extend: false, choosesSingle: true))
+            return .intent(.move(delta: command == .nextFrame ? 1 : -1, extend: false, browsingStrip: true))
         }
         return .intent(.command(command))
     }

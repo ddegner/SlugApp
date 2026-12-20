@@ -8,6 +8,30 @@ import Testing
 
 @MainActor
 struct CopyPhotosTests {
+    @Test func clipboardIncludesTheFirstVerifiedSidecarEvenIfSelectionChangesDuringSave() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try fixture.writeSources(["First.JPG": try jpeg(.green), "Second.JPG": try jpeg(.blue)])
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        workspace.preferences.metadataWriteMode = .sidecar
+        let first = try #require(tab.visible.first)
+        let second = try #require(tab.visible.last)
+        workspace.select(first.id, surfaceMode: .grid)
+        await workspace.focusedMetadataTask?.value
+        workspace.updateInspectorMetadata(first, in: tab, surfaceMode: .grid) { $0.caption = "Before Copy" }
+        try #require(workspace.drafts[first.id]?.isDirty == true)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let task = try #require(workspace.copyToClipboard([first], board: board))
+        workspace.select(second.id, surfaceMode: .grid)
+        try #require(await task.value, "Clipboard handoff failed. \(workspace.notice ?? "")")
+        let urls = try #require(board.readObjects(forClasses: [NSURL.self]) as? [URL])
+        #expect(urls == [first.primary.url, first.sidecar])
+        #expect(board.string(forType: .string) == first.filename)
+        #expect(try await workspace.metadata.read(first.sidecar).metadata.caption == "Before Copy")
+    }
+
     @Test func copyWaitsForTheFirstSidecarAndDeliversTheLastCaption() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }

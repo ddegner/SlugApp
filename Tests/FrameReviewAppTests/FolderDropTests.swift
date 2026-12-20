@@ -624,3 +624,102 @@ extension FolderDropTests {
         }
     }
 }
+
+extension FolderDropTests {
+    @Test func finderPhotosResolvePairsWithoutImportingOrSelectingCompanions() async throws {
+        try await withWorkspace { workspace, root in
+            let folder = try makeFolder("One", in: root)
+            let other = try makeFolder("Two", in: root)
+            let files = ["A.JPG", "B.NEF", "B.JPG", "B.xmp", "B.WAV", "B.acr", "C.JPG"].map { folder.appending(path: $0) }
+            let last = other.appending(path: "C.JPG")
+            for file in files + [last] { try Data([1]).write(to: file) }
+            let request = FinderDocuments([files[2], files[1], files[3], files[2], last])
+            #expect(request.groups.map(\.photos.count) == [2, 1])
+            workspace.commandPalette = .startup
+            await workspace.openFinderDocuments(request)
+            let tab = try #require(workspace.activeTab)
+            await tab.scanTask?.value
+            #expect(workspace.commandPalette == nil)
+            #expect(workspace.sidebarRoots.roots.map(\.path) == [folder.path, other.path])
+            let pair = try #require(tab.focused)
+            #expect(pair.isPair && tab.selection == [pair.id])
+            let title = ReviewTitleDragTarget.photo(FrozenMenuTarget(workspace: workspace, tab: tab, capture: pair))
+            let drag = try #require(title.displayedCapture())
+            #expect(Set(ReviewPhotoDrag.outboundFiles(for: drag.captures).map { $0.url.resolvingSymlinksInPath().path })
+                    == Set(files[1...5].map { $0.resolvingSymlinksInPath().path }))
+            workspace.setFilenameQuery("A.JPG", in: tab)
+            await workspace.openFinderDocuments(FinderDocuments([files[6], files[2]]))
+            await tab.scanTask?.value
+            #expect(tab.focused?.filename == "C.JPG")
+            #expect(tab.selection.count == 2)
+            #expect(title.displayedCapture() == nil)
+            #expect(workspace.dropTransferTask == nil && workspace.dialog == nil)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).count == files.count)
+            workspace.openDroppedFolders([FolderLease(other)])
+            let next = try #require(workspace.activeTab)
+            await next.scanTask?.value
+            #expect(next.focused?.primary.url.resolvingSymlinksInPath().path == last.resolvingSymlinksInPath().path)
+            #expect(next.selection.count == 1)
+        }
+    }
+
+    @Test func newerClipboardContentWinsWhilePhotoCopyWaitsForMetadata() async throws {
+        try await withWorkspace { workspace, root in
+            let folder = try makeFolder("Pending", in: root)
+            try Data([1]).write(to: folder.appending(path: "Frame.JPG"))
+            workspace.openDroppedFolders([FolderLease(folder)])
+            let tab = try #require(workspace.activeTab)
+            await tab.scanTask?.value
+            await workspace.historyTask?.value
+            let photo = try #require(tab.captures.first)
+            let edit = PendingMetadataEdit([photo], value: .rating(2), policy: .sidecar,
+                                           order: .sidecarRAWJPEG, lease: tab.lease)
+            let gate = AsyncStream<Void>.makeStream()
+            defer { gate.continuation.finish() }
+            let waiting = workspace.metadataSaves.enqueue(edit) {
+                for await _ in gate.stream { break }
+            } finished: { _ in }
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally() }
+            let copy = try #require(workspace.copyToClipboard([photo], board: board))
+            await Task.yield()
+            board.clearContents()
+            board.setString("Newer text", forType: .string)
+            gate.continuation.finish()
+            await waiting.value
+            #expect(await copy.value == false)
+            #expect(board.string(forType: .string) == "Newer text")
+        }
+    }
+
+    @Test func clipboardOffersAllFilesAndOnePrimaryNamePerCapture() async throws {
+        try await withWorkspace { w, root in
+            let folder = try makeFolder("Source", in: root)
+            let names = ["São Paulo 1.JPG", "São Paulo 1.xmp", "東京.NEF", "東京.JPG", "東京.WAV"]
+            for name in names where !name.hasSuffix(".xmp") { try Data([1]).write(to: folder.appending(path: name)) }
+            let sidecar = folder.appending(path: names[1])
+            let before = try await w.metadata.read(sidecar)
+            _ = try await w.metadata.apply(XMPPatch(caption: .set("Clipboard test")), to: sidecar, expected: before.version)
+            w.openDroppedFolders([FolderLease(folder)])
+            let tab = try #require(w.activeTab)
+            await tab.scanTask?.value
+            await w.historyTask?.value
+            w.selectAll(surfaceMode: .grid)
+            let targets = w.fileTargets(in: .grid, scope: .copyOrReveal)
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally() }
+            let copy = try #require(w.copyToClipboard(targets, board: board))
+            w.clearSelection(surfaceMode: .grid)
+            #expect(await copy.value, "Copy failed. \(w.notice ?? "No notice")")
+            let urls = try #require(board.readObjects(forClasses: [NSURL.self]) as? [URL])
+            #expect(urls == ReviewPhotoDrag.outboundFiles(for: targets).map(\.url))
+            #expect(Set(urls.map(\.lastPathComponent)) == Set(names))
+            #expect(board.string(forType: .string) == targets.map(\.filename).joined(separator: "\n"))
+            let unchanged = board.changeCount
+            try Data([3, 4]).write(to: targets[0].primary.url, options: .atomic)
+            let stale = try #require(w.copyToClipboard(targets, board: board))
+            #expect(await stale.value == false)
+            #expect(board.changeCount == unchanged)
+        }
+    }
+}

@@ -31,7 +31,7 @@ struct PhotoTrashRequest: Identifiable {
 
 extension Workspace {
     func photoTrashTargets(in mode: ReviewMode) -> [PhotoCapture] {
-        activeTab?.selectedCaptures(in: mode) ?? []
+        fileTargets(in: mode)
     }
 
     func canMovePhotosToTrash(_ captures: [PhotoCapture], in tab: ReviewTab) -> Bool {

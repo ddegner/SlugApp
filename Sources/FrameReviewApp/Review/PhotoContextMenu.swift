@@ -40,9 +40,10 @@ struct FrozenMenuTarget {
         guard let capture = resolveVisible() else { return }
         let extendsSelection = !modifiers.intersection([.shift, .command]).isEmpty
         let opensPin = opensReference && !extendsSelection && tab.mode == .compare && tab.reference == capture.id
-        workspace.select(capture.id, modifiers: modifiers, surfaceMode: opensPin ? .preview : tab.mode) {
-            if opensPin, isStillFocused(capture) { workspace.setPreviewLayout(.single) }
-        }
+        guard opensPin || tab.isCandidate(capture, in: tab.previewMode) else { return }
+        if opensPin { workspace.setPreviewLayout(.single) }
+        tab.inspect(capture.id, in: tab.previewMode)
+        workspace.loadFocusedMetadata()
     }
 }
 
@@ -83,6 +84,7 @@ struct PhotoContextActions {
     let capture: PhotoCapture
     let window: ReviewWindow
     let captures: [PhotoCapture]
+    let revealTargets: [PhotoCapture]
     private let frozen: FrozenMenuTarget
     private let marksSelection: Bool
     private let tagPhotos: Bool
@@ -107,6 +109,7 @@ struct PhotoContextActions {
         mode = window == .preview ? tab.previewMode : .grid
         let positions = window == .preview ? tab.previewPosition : tab.position
         captures = positions[capture.id] == nil ? [capture] : workspace.capturesForDragging(capture, in: mode)
+        revealTargets = workspace.fileTargets(in: mode, scope: .copyOrReveal, clicked: capture)
         marksSelection = tab.marksSelection(in: mode)
         tagPhotos = (marksSelection ? captures : [capture]).contains { workspace.marksStore.entry(for: $0.id).isTagged == false }
     }
@@ -126,9 +129,7 @@ struct PhotoContextActions {
         return layout + [
             .item(item(ShortcutCommand.exportPhotos.title, .export)),
             .item(item(ShortcutCommand.systemPreview.title, .systemPreview)),
-            .item(item("Reveal in Finder", .reveal)),
-            .separator,
-            .item(item(count == 1 ? "Move to Trash" : "Move \(subject) to Trash", .trash)),
+            .item(item(ShortcutCommand.revealInFinder.title, .reveal)),
             .separator,
             .item(item("Rename \(subject)…", .rename)),
             .item(item(count == 1 ? "Copy Metadata" : "Copy Metadata from This Photo", .copyMetadata)),
@@ -142,6 +143,8 @@ struct PhotoContextActions {
             .submenu("Set Color Label", ShortcutCommand.colorCommands.compactMap { command in
                 command.color.map { item(command.title, .color($0)) }
             }),
+            .separator,
+            .item(item(count == 1 ? "Move to Trash" : "Move \(subject) to Trash", .trash)),
         ]
     }
 
@@ -163,7 +166,7 @@ struct PhotoContextActions {
         case .preview: enabled = canSelect
         case .trash: return workspace.photoTrashAction(for: captures, in: tab, window: window)
         case .systemPreview: return workspace.systemPreviewAction(for: captures, in: tab)
-        case .reveal: enabled = !captures.isEmpty
+        case .reveal: enabled = !revealTargets.isEmpty
         case .rate, .color:
             let command: ShortcutCommand?
             if case .rate(let rating) = action { command = ShortcutCommand.ratingCommands.first { $0.rating == rating } }
@@ -198,16 +201,17 @@ struct PhotoContextActions {
             if command.isEnabled { command.perform() }
         case .resetSurveyRows: workspace.resetSurveyRows()
         case .copyMetadata, .systemPreview, .trash, .export, .rename: return
-        case .reveal: workspace.revealPhotos(captures)
+        case .reveal: workspace.revealPhotos(revealTargets)
         case .tag: mark(.tag(tagPhotos))
         case .rate(let rating): mark(.rating(rating))
         case .color(let label): mark(.label(label))
-        case .preview, .pasteMetadata, .batchTemplate:
+        case .preview:
+            frozen.choosePreviewFrame(opensReference: true)
+            if mode == .survey { workspace.inspectSurvey() } else { workspace.openPreview() }
+        case .pasteMetadata, .batchTemplate:
             // These editors display a live selection. Presenting one intentionally navigates.
             withEditorSelection {
                 switch action {
-                case .preview:
-                    if mode == .survey { workspace.inspectSurvey() } else { workspace.openPreview() }
                 case .pasteMetadata: pasteMetadata()
                 case .batchTemplate:
                     if tab.canWrite { workspace.showBatchTemplate(in: window) }

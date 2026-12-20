@@ -25,8 +25,8 @@ struct ReviewTabTests {
 
             tab.advance(by: 1, surfaceMode: .preview)
             #expect(tab.focus == last.id)
-            #expect(tab.visibleSelectionIDs == [last.id])
-            #expect(tab.selection == [last.id])
+            #expect(tab.visibleSelectionIDs == [first.id])
+            #expect(tab.selection == [first.id])
 
             tab.scope = .all
             tab.updateVisible(marks: marks, ratings: [:])
@@ -151,7 +151,7 @@ struct ReviewTabTests {
             }
 
             tab.advance(by: 1, surfaceMode: .preview)
-            #expect(tab.selection == [captures[1].id])
+            #expect(tab.selection == [captures[0].id])
             #expect(focusChanged.withLock { $0 })
             #expect(clipboardChanged.withLock { $0 })
             #expect(!modeChanged.withLock { $0 })

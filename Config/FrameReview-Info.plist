@@ -48,6 +48,73 @@
                 <string>public.folder</string>
             </array>
         </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Photograph</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>com.sony.arw-raw-image</string>
+                <string>com.canon.cr2-raw-image</string>
+                <string>com.canon.cr3-raw-image</string>
+                <string>com.canon.crw-raw-image</string>
+                <string>com.adobe.raw-image</string>
+                <string>com.nikon.raw-image</string>
+                <string>com.nikon.nrw-raw-image</string>
+                <string>com.fuji.raw-image</string>
+                <string>com.olympus.raw-image</string>
+                <string>com.panasonic.rw2-raw-image</string>
+                <string>com.pentax.raw-image</string>
+                <string>com.sony.sr2-raw-image</string>
+                <string>com.sony.raw-image</string>
+                <string>com.samsung.raw-image</string>
+                <string>com.hasselblad.3fr-raw-image</string>
+                <string>com.phaseone.raw-image</string>
+                <string>com.leafamerica.raw-image</string>
+                <string>com.sigma.x3f-raw-image</string>
+                <string>public.jpeg</string>
+                <string>com.degner.framereview.jfif</string>
+                <string>public.mpo-image</string>
+                <string>public.heic</string>
+                <string>public.heif</string>
+                <string>public.tiff</string>
+                <string>public.png</string>
+                <string>org.webmproject.webp</string>
+                <string>public.avif</string>
+                <string>public.jpeg-xl</string>
+                <string>com.adobe.photoshop-image</string>
+            </array>
+        </dict>
+    </array>
+    <key>UTImportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeIdentifier</key>
+            <string>com.sigma.x3f-raw-image</string>
+            <key>UTTypeConformsTo</key>
+            <array><string>public.camera-raw-image</string></array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array><string>x3f</string></array>
+            </dict>
+        </dict>
+        <dict>
+            <key>UTTypeIdentifier</key>
+            <string>com.degner.framereview.jfif</string>
+            <key>UTTypeDescription</key>
+            <string>JPEG File Interchange Format</string>
+            <key>UTTypeConformsTo</key>
+            <array><string>public.jpeg</string></array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array><string>jfif</string></array>
+            </dict>
+        </dict>
     </array>
 </dict>
 </plist>

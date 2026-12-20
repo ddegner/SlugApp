@@ -463,7 +463,7 @@ struct CaptionAdvanceTests {
             #expect(try await workspace.metadata.read(first.sidecar).metadata.caption == "Saved while loading")
             let slowLoad = workspace.focusedMetadataTask
             if moveAgain {
-                tab.focusKeepingMultipleSelection(on: third.id)
+                tab.inspect(third.id)
                 workspace.loadFocusedMetadata()
             } else {
                 // The preflight could not check an unfinished read. Change the
@@ -551,7 +551,7 @@ struct CaptionAdvanceTests {
             #expect(Set(cache.neighbors.keys) == [first.id, last.id])
             #expect(cache.neighbors[last.id] === next)
             #expect(dropped.isCancelled)
-            tab.focusKeepingMultipleSelection(on: last.id)
+            tab.inspect(last.id)
             workspace.loadFocusedMetadata()
             await workspace.focusedMetadataTask?.value
             #expect(cache.neighbors[last.id] == nil)
@@ -565,7 +565,7 @@ struct CaptionAdvanceTests {
             let first = photos[0], current = photos[1], next = photos[2]
             tab.selection = [first.id]
             try await editCaption("Still editing", for: first, in: workspace)
-            tab.focusKeepingMultipleSelection(on: current.id)
+            tab.inspect(current.id)
             workspace.marksStore.beginWrite(next.id)
             defer { workspace.marksStore.endWrite(next.id) }
             workspace.prepareMetadataNeighbors(in: tab, from: current.id, surfaceMode: .preview, editingCaption: false)
@@ -611,7 +611,7 @@ struct CaptionAdvanceTests {
             let empty = try await outside.read(next.sidecar)
             _ = try await outside.apply(XMPPatch(caption: .set("Updated outside Slug")), to: next.sidecar,
                                         expected: empty.version)
-            tab.focusKeepingMultipleSelection(on: next.id)
+            tab.inspect(next.id)
             workspace.loadFocusedMetadata()
             await workspace.focusedMetadataTask?.value
             await tab.scanTask?.value

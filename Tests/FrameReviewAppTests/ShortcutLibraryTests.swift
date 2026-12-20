@@ -24,7 +24,7 @@ struct ShortcutLibraryTests {
             let presets = library.presets
             #expect(presets.map(\.name) == ["Slug: Default", "Classic Culling", "Lightroom Classic", "Capture One", "Photoshop"])
             #expect(presets[1].id == "photo-mechanic")
-            #expect(ShortcutCommand.allCases.allSatisfy { !$0.title.isEmpty && $0.menuPath.hasSuffix($0.title) })
+            #expect(ShortcutCommand.allCases.allSatisfy { !$0.title.isEmpty && $0.menuPath.contains(" → ") })
 
             let standard = presets[0].bindings
             #expect(standard[.ingest] == chord("g", .command))
@@ -48,12 +48,24 @@ struct ShortcutLibraryTests {
             #expect(ShortcutCommand(rawValue: "openInEditor") == nil)
             #expect(standard[.showPreview] == chord("r"))
             #expect(standard[.showContactSheet] == chord("g"))
-            #expect(library.command(for: chord("r", .command), scope: .contactSheet) == nil)
+            #expect(library.command(for: chord("r", .command), scope: .contactSheet) == .rename)
             #expect(library.command(for: chord("1", [.option, .command]), scope: .preview) == nil)
             #expect(presets.allSatisfy { $0.bindings[.findCommands] == chord("k", .command) })
             #expect(standard[.recheckFolder] == chord("/", .command))
             #expect(standard[.survey] == chord("n"))
             #expect(standard[.surveyOnSecondDisplay] == chord("n", .shift))
+            #expect(ShortcutCommand.lightTableRows.menuPath == "View → Light Table Layout → Rows")
+            #expect(ShortcutCommand.lightTableColumns.menuPath == "View → Light Table Layout → Columns")
+            #expect(ShortcutCommand.selectAllPhotos.menuPath == "Edit → Select All")
+            #expect(ShortcutCommand.copyToClipboard.menuPath == "Edit → Copy")
+            #expect(ShortcutCommand.openParentFolder.menuPath == "File → Open Parent Folder")
+            #expect(ShortcutCommand.systemPreview.menuPath == "File → Open in macOS Preview")
+            #expect(ShortcutCommand.filterRating5.menuPath == "View → Filter Photos → Stars → " + ShortcutCommand.filterRating5.title)
+            #expect(ShortcutCommand.rate5.menuPath == "Review → Set Rating → " + ShortcutCommand.rate5.title)
+            #expect(ShortcutCommand.colorRed.menuPath == "Review → Set Color Label → Red")
+            #expect(ShortcutCommand.embedNEF.menuPath == "Metadata → Embed Saved Metadata → " + ShortcutCommand.embedNEF.title)
+            #expect(ShortcutCommand.toggleFilmstrip.menuPath(title: "Hide Filmstrip") == "View → Hide Filmstrip")
+            #expect(ShortcutCommand.metadataSettings.menuPath == "Settings → Metadata")
             #expect(ShortcutCommand.survey.menuPath == "View → Light Table")
             #expect(ShortcutCommand.surveyOnSecondDisplay.menuPath == "View → Light Table on Second Display")
             #expect(ShortcutCommand.removeFromSurvey.title == "Remove from Light Table")
@@ -66,7 +78,7 @@ struct ShortcutLibraryTests {
             #expect(standard[.zoomOut] == chord("-", .command))
             #expect(standard[.toggleDetails] == chord("i", .command))
             #expect(standard[.toggleFolders] == chord("i", [.command, .shift]))
-            #expect(standard[.rename] == chord("m", .command))
+            #expect(standard[.rename] == chord("r", .command))
             #expect(presets.allSatisfy { $0.bindings[.batchTemplate] == nil })
             #expect(ShortcutCommand.configurableCommands.contains(.toggleTag))
             #expect(!ShortcutCommand.configurableCommands.contains(.tag))
@@ -366,13 +378,14 @@ struct ShortcutLibraryTests {
             let preset = try library.duplicatePreset(library.activePresetID, name: "Field")
             try library.selectPreset(preset.id)
             try library.setBinding(nil, for: .saveMetadata, in: preset.id)
+            try library.setBinding(.windowMinimize, for: .rename, in: preset.id)
             let expected = library.activePreset
             var stored = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
             var sets = try #require(stored["customPresets"] as? [[String: Any]])
             var set = try #require(sets.first?["set"] as? [String: Any])
             let commands = try #require(set["commands"] as? [[String: Any]])
             let additions: Set<ShortcutCommand> = [
-                .systemPreview, .importPairedJPEG, .lightTableRows, .lightTableColumns, .resetLightTable,
+                .copyToClipboard, .systemPreview, .importPairedJPEG, .lightTableRows, .lightTableColumns, .resetLightTable,
                 .setCreatorDetails, .printKeyboardShortcuts, .customizeExportPlugins
             ]
             let names = Set(additions.map(\.rawValue))
@@ -384,6 +397,7 @@ struct ShortcutLibraryTests {
             let reopened = ShortcutLibrary(fileURL: url)
             #expect(reopened.loadError == nil)
             #expect(reopened.activePreset == expected)
+            #expect(reopened.binding(for: .rename) == .windowMinimize)
             #expect(additions.allSatisfy { reopened.binding(for: $0) == nil })
             let exported = try reopened.exportPreset(preset.id)
             let roundTrip = try #require(JSONSerialization.jsonObject(with: exported) as? [String: Any])

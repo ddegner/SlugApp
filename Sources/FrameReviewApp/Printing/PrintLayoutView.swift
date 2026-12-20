@@ -17,6 +17,7 @@ struct PrintLayoutView: View {
             .labelsHidden()
             .frame(maxWidth: 360)
             .accessibilityIdentifier("Print Page Type")
+            .commandOption(.pageType)
             .padding(12)
             .disabled(model.activity != nil)
 

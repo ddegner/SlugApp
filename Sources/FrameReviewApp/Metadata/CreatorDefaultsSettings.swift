@@ -123,12 +123,14 @@ struct CreatorDefaultsSettings: View {
                 Text("Creator Details").font(.headline)
                 Spacer()
                 InspectorEditButton(title: "Edit Fields") { editingFields = true }
+                    .commandOption(.creatorFields)
             }
             .padding([.horizontal, .top], 16)
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
                     MetadataFieldsGrid(workspace.metadataLayout(for: .creator).assignment) { field in
                         MetadataTemplateFieldRow(template: $template, field: field)
+                            .commandOption(.creator(field.title))
                     }
                 }
                 .padding(12)

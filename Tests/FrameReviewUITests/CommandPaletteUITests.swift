@@ -157,7 +157,7 @@ final class CommandPaletteUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts.matching(path).firstMatch.exists)
         app.typeKey(.return, modifierFlags: [])
         let review = app.windows["review"]
-        let first = review.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", ReviewUIFixture.filename(1))).firstMatch
+        let first = review.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", ReviewUIFixture.filename(1))).firstMatch
         try await fixture.wait { !done.exists && first.isHittable }
         XCTAssertTrue((first.value as? String)?.hasPrefix("Selected,") == true)
     }
@@ -240,6 +240,42 @@ final class CommandPaletteUITests: XCTestCase {
         try await fixture.wait { self.result("zoomToEye", in: app).exists }
         app.typeKey(.escape, modifierFlags: [])
         try await fixture.wait { !search.exists }
+    }
+
+    func testCommandBarOpensHiddenIngestNamingOptionsAndFocusesFileNames() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        try await fixture.start(openPreview: false)
+        let app = fixture.app
+        let search = try await openPalette(in: fixture)
+        search.typeText("file names")
+        let names = result("control-Ingest → Naming Options → File Names", in: app)
+        try await fixture.wait { names.exists && names.isHittable }
+        names.click()
+        let ingest = app.windows["ingest"]
+        let field = ingest.textFields["File Names"].firstMatch
+        try await fixture.wait { field.exists && field.isHittable }
+        app.typeKey("a", modifierFlags: .command)
+        app.typeText("Pilot")
+        try await fixture.wait { field.value as? String == "Pilot" }
+        XCTAssertTrue(ingest.buttons["Start"].exists)
+    }
+
+    func testCommandBarShowsMetadataPathAndOpensSettingsWithoutToggling() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        try await fixture.start(openPreview: false)
+        let app = fixture.app
+        _ = try await openPalette(in: fixture)
+        app.typeText("xmp sidecar")
+        let path = app.staticTexts["commandPaletteLocation"]
+        try await fixture.wait {
+            path.exists && (path.value as? String ?? path.label) == "Settings → Metadata → Save Metadata To → XMP Sidecar"
+        }
+        app.typeKey(.return, modifierFlags: [])
+        let sidecar = app.checkBoxes["metadataWriteXMPSidecar"]
+        try await fixture.wait { sidecar.exists && sidecar.isHittable }
+        XCTAssertEqual(sidecar.value as? Int, 1)
     }
 
     func testCommandSearchOffersFeatureAndBugActionsOnlyWithoutMatches() async throws {
@@ -447,6 +483,6 @@ final class CommandPaletteUITests: XCTestCase {
     }
 
     private func photo(_ index: Int, in app: XCUIApplication) -> XCUIElement {
-        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", ReviewUIFixture.filename(index))).firstMatch
+        app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", ReviewUIFixture.filename(index))).firstMatch
     }
 }

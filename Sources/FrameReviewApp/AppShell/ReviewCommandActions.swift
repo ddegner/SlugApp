@@ -263,6 +263,7 @@ extension Workspace {
 
     func paletteAction(_ result: CommandSearch.Result, surfaceMode: ReviewMode) -> ReviewCommandAction {
         switch result.choice {
+        case .option(let option): return optionAction(option, in: surfaceMode)
         case .sort(let preset):
             guard let tab = activeTab, saved.reviewSortPresets.contains(preset) else {
                 return .init(isEnabled: false, reason: "Open a folder with this sort available.") {}
@@ -295,6 +296,10 @@ extension Workspace {
         case .lightTableRows: result.isChecked = preferences.lightTableOrientation == .rows
         case .lightTableColumns: result.isChecked = preferences.lightTableOrientation == .columns
         case .resetLightTable: result.title = resetLightTableGroupsTitle
+        case .toggleFolders: result.title = ReviewSidePane.folders.actionTitle(visible: result.isChecked)
+        case .toggleDetails: result.title = ReviewSidePane.details.actionTitle(visible: result.isChecked)
+        case .toggleFilmstrip: result.title = result.isChecked ? "Hide Filmstrip" : "Show Filmstrip"
+        case .togglePanels: result.title = result.isChecked ? "Show Preview Panels" : "Hide Preview Panels"
         case .toggleTag:
             result.isChecked = result.isEnabled && !canSetReviewTag(true, surfaceMode: surfaceMode)
             result.title = result.isChecked ? "Untag" : "Tag"
@@ -340,6 +345,8 @@ extension Workspace {
                   windowRouter.window(for: window) === owner, permitsReviewCommands(in: owner) else { return .unavailable }
             return action { self.commandPalette = .manual(window) }
         }
+        if window == .preview, command == .selectAllPhotos || command == .deselectPhotos,
+           windowRouter.previewFocus.target == .filmstrip { return .unavailable }
         if command.scope == .preview, window != .preview { return .unavailable }
         if command.scope == .contactSheet, window != .contactSheet { return .unavailable }
         if let override = reviewShortcutSurfaces.action(command, in: window) { return override }
@@ -374,13 +381,13 @@ extension Workspace {
         }
 
         if let slot = ExportDestinationSlot.allCases.first(where: { $0.command == command }) {
-            return exportAction(for: selection(in: surfaceMode), mode: surfaceMode, slot: slot)
+            return exportAction(for: fileTargets(in: surfaceMode), mode: surfaceMode, slot: slot)
         }
 
         switch command {
         case .systemPreview:
             guard let tab else { return .unavailable }
-            return systemPreviewAction(for: tab.selectedCaptures(in: surfaceMode), in: tab)
+            return systemPreviewAction(for: fileTargets(in: surfaceMode), in: tab)
         case .importPairedJPEG:
             return action(canBeginPairedJPEGMetadataImport(in: surfaceMode)) { self.beginPairedJPEGMetadataImport(in: window) }
         case .lightTableRows, .lightTableColumns:
@@ -421,17 +428,22 @@ extension Workspace {
         case .ingest: return action(canBeginIngest) { self.beginIngest() }
         case .rename:
             guard let tab else { return .unavailable }
-            return renameAction(for: tab.selectedCaptures(in: surfaceMode), in: tab, window: window)
+            return renameAction(for: fileTargets(in: surfaceMode), in: tab, window: window)
         case .copyPhotos:
             return action(canBeginCopyPhotos(in: surfaceMode)) { self.beginCopyPhotos(in: surfaceMode) }
         case .printPhotos:
             return action(canBeginPrintLayout(in: surfaceMode)) { self.beginPrintLayout(in: surfaceMode) }
         case .revealInFinder:
-            guard let capture, canReview else { return .unavailable }
-            return action { NSWorkspace.shared.activateFileViewerSelecting([capture.primary.url]) }
+            let photos = fileTargets(in: surfaceMode, scope: .copyOrReveal)
+            return action(!photos.isEmpty) { self.revealPhotos(photos) }
         case .moveToTrash:
             guard let tab else { return .unavailable }
             return photoTrashAction(for: photoTrashTargets(in: surfaceMode), in: tab, window: window)
+        case .copyToClipboard:
+            let photos = fileTargets(in: surfaceMode, scope: .copyOrReveal)
+            return action(!photos.isEmpty && !photos.contains(where: \.hasAmbiguousCompanions)) {
+                self.copyToClipboard(photos)
+            }
         case .selectAllPhotos:
             return action(canReview && tab?.visible.isEmpty == false) { self.selectAll(surfaceMode: surfaceMode) }
         case .undoReview, .redoReview:

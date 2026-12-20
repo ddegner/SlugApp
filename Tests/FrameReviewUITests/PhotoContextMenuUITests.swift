@@ -14,7 +14,7 @@ final class PhotoContextMenuUITests: XCTestCase {
         let unrated = buttons["Unrated"].firstMatch
         let blue = buttons["Blue"].firstMatch
         let red = buttons["Red"].firstMatch
-        let photo = contactSheet.buttons.matching(
+        let photo = contactSheet.descendants(matching: .any).matching(
             NSPredicate(format: "label BEGINSWITH %@", ReviewUIFixture.filename(1))
         ).firstMatch
         try await fixture.wait { scope.isHittable && two.isEnabled && blue.isEnabled && photo.exists }
@@ -91,7 +91,7 @@ final class PhotoContextMenuUITests: XCTestCase {
         let app = fixture.app
         let contact = app.windows["review"]
         let secondName = ReviewUIFixture.filename(2)
-        let second = contact.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", secondName)).firstMatch
+        let second = contact.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", secondName)).firstMatch
         try await fixture.wait { second.exists && second.isHittable }
         XCUIElement.perform(withKeyModifiers: .command) { second.click() }
 
@@ -153,7 +153,7 @@ final class PhotoContextMenuUITests: XCTestCase {
 
         try await fixture.start(openPreview: false)
         let app = fixture.app
-        let photo = app.windows["review"].buttons.matching(
+        let photo = app.windows["review"].descendants(matching: .any).matching(
             NSPredicate(format: "label BEGINSWITH %@", image.lastPathComponent)).firstMatch
         try await fixture.wait { photo.exists && photo.isHittable }
         photo.click()

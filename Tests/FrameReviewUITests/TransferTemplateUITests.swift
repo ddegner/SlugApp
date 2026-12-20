@@ -34,7 +34,7 @@ final class TransferTemplateUITests: XCTestCase {
         let disclosure = sidebar.disclosureTriangles.firstMatch
         try await fixture.wait { disclosure.isHittable }
         XCTAssertEqual(review.title, fixture.root.lastPathComponent)
-        let first = review.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
+        let first = review.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
         XCTAssertTrue((first.value as? String)?.hasPrefix("Selected,") == true)
         disclosure.click()
         let selects = sidebar.buttons["Selects"]
@@ -128,7 +128,7 @@ final class TransferTemplateUITests: XCTestCase {
         try await fixture.start(openPreview: false)
         let app = fixture.app
         app.typeKey("a", modifierFlags: .command)
-        app.typeKey("m", modifierFlags: .command)
+        app.typeKey("r", modifierFlags: .command)
         let pattern = app.textFields["Filename"]
         let number = app.textFields["Sequence"]
         try await fixture.wait { pattern.isHittable && number.isHittable }

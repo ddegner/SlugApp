@@ -338,9 +338,9 @@ struct JobLogTransferActions: View {
     private func folderActions(_ recovery: TransferRecoverySnapshot) -> some View {
         Menu("Folders", systemImage: "folder") {
             if recovery.destinations.count == 1, let folder = recovery.destinations.first {
-                Button("Show in Finder") { reveal(folder) }
+                Button("Reveal in Finder") { reveal(folder) }
             } else {
-                Menu("Show in Finder") {
+                Menu("Reveal in Finder") {
                     ForEach(recovery.destinations, id: \.self) { folder in
                         Button(folderLabel(folder)) { reveal(folder) }
                     }

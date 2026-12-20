@@ -90,6 +90,7 @@ struct ShortcutPreset: Identifiable, Equatable, Sendable {
 
         return [
             preset(defaultID, defaultName, overriding: [
+                .rename: chord("r", .command),
                 .showContactSheet: chord("g"), .showPreview: chord("r"),
             ]),
             preset("photo-mechanic", "Classic Culling", overriding: classicCulling),
@@ -465,7 +466,7 @@ private struct ShortcutSetDocument: Codable {
             throw ShortcutLibraryError.incompleteSet
         }
         let individualAdditions: [ShortcutCommand] = [
-            .selectAllPhotos, .undoReview, .redoReview, .editFieldLayout, .openParentFolder, .shortcutSettings,
+            .copyToClipboard, .selectAllPhotos, .undoReview, .redoReview, .editFieldLayout, .openParentFolder, .shortcutSettings,
             .moveToTrash, .findCommands, .printPhotos, .exportSecondaryDestination, .exportThirdDestination,
             .exportFourthDestination, .setCreatorDetails,
             .printKeyboardShortcuts, .customizeExportPlugins

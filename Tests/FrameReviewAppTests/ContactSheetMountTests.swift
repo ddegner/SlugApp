@@ -41,8 +41,9 @@ struct ContactSheetMountTests {
     @Test func onlyTheCurrentSelectedTileHasFourRoundedCorners() throws {
         let mounts = ContactSheetMounts()
         let layers = try #require(mounts.layer?.sublayers?.compactMap { $0 as? CAShapeLayer })
-        try #require(layers.count == 2)
-        let corners = layers[1]
+        try #require(layers.count == 3)
+        mounts.applyAppearance(dark: true, increasedContrast: false)
+        let corners = layers[2]
         #expect(corners.fillColor == nil)
         #expect(corners.lineCap == .round)
         #expect(corners.lineWidth == 2)
@@ -82,6 +83,27 @@ struct ContactSheetMountTests {
         let middle = mount.width / 4
         #expect(!stroke.intersects(CGPath(rect: mount.insetBy(dx: middle, dy: 0), transform: nil)))
         #expect(!stroke.intersects(CGPath(rect: mount.insetBy(dx: 0, dy: middle), transform: nil)))
+    }
+
+    @Test func increasedContrastOutlinesTheGroupAndPreservesTheCurrentFrame() throws {
+        let mounts = ContactSheetMounts()
+        mounts.update(grid: grid, viewport: CGRect(x: 0, y: 0, width: grid.viewportWidth, height: 500),
+                      ids: ["a", "b"], selection: ["a", "b"], focus: "b", force: true)
+        let layers = try #require(mounts.layer?.sublayers?.compactMap { $0 as? CAShapeLayer })
+        try #require(layers.count == 3)
+        let original = try #require(layers[0].path)
+        for dark in [false, true] {
+            mounts.applyAppearance(dark: dark, increasedContrast: false)
+            let normal = try #require(layers[0].fillColor)
+            #expect(layers[1].path == nil)
+            mounts.applyAppearance(dark: dark, increasedContrast: true)
+            #expect(layers[0].fillColor != normal)
+            #expect(layers[0].path == original)
+            #expect(layers[1].strokeColor != nil)
+            #expect(layers[1].path?.boundingBoxOfPath == original.boundingBoxOfPath)
+            #expect(layers[2].lineWidth == 3)
+            #expect(layers[2].path == ContactSheetMounts.cornerPath(for: grid.frame(at: 1)))
+        }
     }
 
     @Test func reflowJoinsNewNeighborsWithoutASelectionChange() throws {

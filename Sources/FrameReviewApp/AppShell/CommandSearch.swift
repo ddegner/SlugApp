@@ -23,6 +23,7 @@ enum CommandSearch {
             case sort(ReviewCustomSortPreset)
             case recent(FolderReference, String)
             case instruction(String)
+            case option(CommandOption)
         }
 
         var choice: Choice?
@@ -42,6 +43,7 @@ enum CommandSearch {
             case .sort(let preset): "custom-\(preset.slot)"
             case .recent(let folder, _): "recent-\(folder.id)"
             case .instruction(let text): text
+            case .option(let option): "control-" + option.path
             case nil: command.rawValue
             }
         }
@@ -52,19 +54,26 @@ enum CommandSearch {
             case .sort(let preset): "Sort by \(preset.name)"
             case .recent(_, let name): "Open Recent → \(name)"
             case .instruction(let text): text
+            case .option(let option): option.title
             case nil: command.searchVocabulary.title
             }
         }
 
-        var menuPath: String {
+        var menuPath: String { menuPath(title: nil) }
+
+        func menuPath(title: String?) -> String {
             switch choice {
+            case .option(let option): option.path
+            case .destination(_, let name): "Export → " + name
             case .sort(let preset): "View → Sort By → \(preset.name)"
-            case .recent(let folder, _): folder.path
-            default: command.menuPath
+            case .recent(_, let name): "File → Open Recent → " + name
+            default: command.menuPath(title: title)
             }
         }
 
         var synonyms: [String] {
+            if case .recent(let folder, let name) = choice { return name == folder.path ? [] : [folder.path] }
+            if choice != nil { return [] }
             let names = command.searchVocabulary.aliases.map(\.title)
             guard let alias else { return names }
             return [alias.title] + names.filter { $0 != alias.title }
@@ -97,14 +106,15 @@ enum CommandSearch {
     fileprivate static let catalog = Dictionary(uniqueKeysWithValues: ShortcutCommand.allCases.map { ($0, Entry($0)) })
 
     static func results(for input: String, among commands: [ShortcutCommand],
-                        bindings: [ShortcutCommand: ShortcutChord], preferred: [ShortcutCommand] = []) -> [Result] {
+                        bindings: [ShortcutCommand: ShortcutChord], preferred: [ShortcutCommand] = [],
+                        options: OptionIndex? = nil) -> [Result] {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return commands.map { Result(command: $0, alias: nil) } }
 
         let words = normalizedWords(text)
         let shortcut = ShortcutQuery(text)
         typealias Match = (result: Result, score: Int, preference: Int, offset: Int)
-        return commands.enumerated().compactMap { offset, command -> Match? in
+        var matches = commands.enumerated().compactMap { offset, command -> Match? in
             guard let entry = catalog[command] else { return nil }
             if command == .deselectPhotos, words == "select all" || words.hasPrefix("select all ") { return nil }
             let chord = command.nativeChord ?? bindings[command]
@@ -133,16 +143,46 @@ enum CommandSearch {
             }
             guard rank > 0 else { return nil }
             return (Result(command: command, alias: alias), rank, preferred.firstIndex(of: command) ?? preferred.count, offset)
-        }.sorted { lhs, rhs in
+        }
+        if let options, words.count >= 2 {
+            for (index, match) in options.matches(words).enumerated() {
+                matches.append((match.result, match.score, preferred.count, commands.count + index))
+            }
+        }
+        return matches.sorted { lhs, rhs in
             if lhs.score != rhs.score { return lhs.score > rhs.score }
             if lhs.preference != rhs.preference { return lhs.preference < rhs.preference }
             return lhs.offset < rhs.offset
         }.map(\.result)
     }
 
+    struct OptionIndex {
+        private let entries: [(option: CommandOption, title: String, terms: [Substring])]
+
+        init(creatorFields: [String] = []) {
+            let controls = CommandOption.all + creatorFields.map(CommandOption.creator)
+            var seen = Set<String>()
+            entries = controls.filter { seen.insert($0.path).inserted }.map {
+                ($0, normalizedWords($0.title), normalizedWords($0.path + " " + $0.aliases).split(separator: " "))
+            }
+        }
+
+        fileprivate func matches(_ query: String) -> [(result: Result, score: Int)] {
+            let words = query.split(separator: " ")
+            return entries.compactMap { entry in
+                guard words.allSatisfy({ word in entry.terms.contains { $0.hasPrefix(word) } }) else { return nil }
+                // Favor an exact control label, but keep exact commands and familiar synonyms first.
+                let weight = max(score(query, in: entry.title, exact: 99), 49)
+                let result = Result(command: entry.option.command, alias: nil, choice: .option(entry.option), showsShortcut: false)
+                return (result, weight)
+            }
+        }
+    }
+
     private static let gestures = [
         "Use Option-Tab and Shift-Option-Tab to reach setup controls, checkboxes and hidden metadata. Tab moves between editing fields.",
         "Choose the new photo count below the Contact Sheet to jump to the latest arrival.",
+        "The filmstrip browses photos. Select photos in the Contact Sheet or Light Table.",
         "Pinch to resize thumbnails in the Contact Sheet.",
         "Pinch to zoom in or out in Preview.",
         "In Preview, double-click a detail to see it at 100%.",
@@ -156,7 +196,7 @@ enum CommandSearch {
         "Pull down at the top of the Contact Sheet to show the Folder Shelf.",
         "Double-click a filename in the Contact Sheet or filmstrip to rename a photo.",
         "Option-click or Command-click a color filter to isolate it. Drag across color filters to change several.",
-        "Drag a photo title or filename to Finder to share the file.",
+        "Drag the Preview filename to Finder to copy the current photo and its companion files.",
         "Hold Option in a copy conflict to reveal Skip when available.",
         "In Ingest or Copy Photos, use Command-1 through Command-5 for saved templates.",
         "To fix the capture time, use an EXIF editor before Ingest. Slug: keeps the original camera time.",

@@ -35,6 +35,7 @@ struct ShortcutSettingsView: View {
                 .textFieldStyle(.roundedBorder)
                 .focused($searchHasFocus)
                 .accessibilityLabel("Search keyboard shortcuts")
+                .commandOption(.shortcutSearch)
 
             let groups = ShortcutCommandGroup.matching(search, in: preset)
             if groups.isEmpty {
@@ -118,6 +119,7 @@ struct ShortcutSettingsView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .commandOption(.shortcutSet)
 
                 Button("Use Set") {
                     recording = nil
@@ -224,8 +226,10 @@ struct ShortcutSettingsView: View {
             Button("Import…", action: importSet)
                 .disabled(library.loadError != nil)
                 .help("Import a shortcut set without activating it.")
+                .commandOption(.importSet)
             Button("Export Active Set…", action: exportActiveSet)
                 .help("Export \(library.activePreset.name) as a shortcut set.")
+                .commandOption(.exportSet)
             Spacer(minLength: 8)
             if let error = library.loadError {
                 Text(error)

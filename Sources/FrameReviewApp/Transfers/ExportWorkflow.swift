@@ -597,7 +597,7 @@ extension Workspace {
     var canBeginExport: Bool { canBeginExport(in: activeReviewMode) }
 
     func canBeginExport(in mode: ReviewMode) -> Bool {
-        canBeginExport(for: selection(in: mode))
+        canBeginExport(for: fileTargets(in: mode))
     }
 
     func canBeginExport(for captures: [PhotoCapture]) -> Bool {
@@ -608,7 +608,7 @@ extension Workspace {
     func beginExport(in mode: ReviewMode? = nil, selecting slot: ExportDestinationSlot = .primary,
                      destinationID: UUID? = nil, targets: [PhotoCapture]? = nil) {
         let mode = mode ?? activeReviewMode
-        let photos = targets ?? selection(in: mode)
+        let photos = targets ?? fileTargets(in: mode)
         guard canBeginExport(for: photos) else { return }
         if let activity = exports.activity {
             if case .preparing = activity { presentExportWindow?() }

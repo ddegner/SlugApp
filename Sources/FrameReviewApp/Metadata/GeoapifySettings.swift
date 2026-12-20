@@ -93,6 +93,7 @@ struct GeoapifyLocationSettings: View {
         Section("Online Fallback") {
             HStack {
                 SecureField(hasKey ? "Replacement API key" : "Geoapify API key", text: $keyInput)
+                    .commandOption(.geoKey)
                     .onSubmit(saveKey)
                     .disabled(working)
                 Button(hasKey ? "Replace Key" : "Save Key", action: saveKey)
@@ -108,6 +109,7 @@ struct GeoapifyLocationSettings: View {
             if hasKey { Text("API key saved in the macOS Keychain").foregroundStyle(.secondary) }
             if let message { Text(message).foregroundStyle(.orange) }
             Toggle("Look up missing cities online", isOn: $enabled)
+                .commandOption(.online)
                 .onChange(of: enabled) { _, _ in onChange() }
             if !working {
                 Text(enabled && !hasKey

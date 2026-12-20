@@ -172,6 +172,7 @@ struct JobLogView: View {
                     Divider()
                     Button("Clear Log…", role: .destructive) { confirmsClear = true }
                 }
+                .commandOption(.events)
             }
         }
         .task(id: copiedFullLog) {
@@ -266,19 +267,23 @@ struct JobLogView: View {
                 }
             }
             .accessibilityLabel("Job")
+            .commandOption(.logJob)
             Picker("Workflow", selection: $query.workflow) {
                 Text("All Workflows").tag(nil as JobLogWorkflow?)
                 ForEach(JobLogWorkflow.allCases) { workflow in
                     Text(workflow.rawValue).tag(Optional(workflow))
                 }
             }
+            .commandOption(.workflow)
             Toggle("Errors Only", isOn: $query.errorsOnly)
+                .commandOption(.errors)
             Spacer(minLength: 0)
             Picker("Time Order", selection: $query.order) {
                 ForEach(JobLogQuery.Order.allCases) { order in
                     Text(order.rawValue).tag(order)
                 }
             }
+            .commandOption(.timeOrder)
             .labelsHidden()
         }
         .pickerStyle(.menu)

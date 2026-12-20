@@ -60,6 +60,7 @@ struct ReviewCommands: Commands {
         // menu and all its key equivalents when no WindowGroup owns it.
         CommandMenu("File") {
             item(.openFolder)
+            item(.openParentFolder)
             Menu("Open Recent") {
                 ForEach(CommandSearch.recentFolders(workspace.recents), id: \.rowID) { result in
                     if case .recent(let folder, let title) = result.choice {
@@ -83,6 +84,7 @@ struct ReviewCommands: Commands {
             item(.exportSecondaryDestination)
             item(.exportThirdDestination)
             item(.exportFourthDestination)
+            item(.systemPreview)
             item(.revealInFinder)
             Divider()
             item(.moveToTrash)
@@ -97,7 +99,7 @@ struct ReviewCommands: Commands {
         CommandGroup(before: .toolbar) {
             checked(.survey)
             item(.surveyOnSecondDisplay)
-            Menu("Light Table Layout") {
+            Menu(ShortcutCommand.Submenu.layout.rawValue) {
                 checked(.lightTableRows, title: LightTableOrientation.rows.title)
                 checked(.lightTableColumns, title: LightTableOrientation.columns.title)
             }
@@ -107,12 +109,12 @@ struct ReviewCommands: Commands {
             item(.folderForward)
             item(.jumpToNewest)
             Divider()
-            Menu("Preview Layout") {
+            Menu(ShortcutCommand.Submenu.preview.rawValue) {
                 checked(.singlePhoto)
                 checked(.compareHorizontally)
                 checked(.compareVertically)
             }
-            Menu("Zoom") {
+            Menu(ShortcutCommand.Submenu.zoom.rawValue) {
                 item(.zoomIn)
                 item(.zoomOut)
                 Divider()
@@ -130,15 +132,15 @@ struct ReviewCommands: Commands {
             sortMenu
         }
         CommandGroup(after: .sidebar) {
-            item(.toggleFolders, title: ReviewSidePane.folders.actionTitle(visible: isChecked(.toggleFolders)))
-            item(.toggleDetails, title: ReviewSidePane.details.actionTitle(visible: isChecked(.toggleDetails)))
-            item(.toggleFilmstrip, title: isChecked(.toggleFilmstrip) ? "Hide Filmstrip" : "Show Filmstrip")
-            Menu("Filmstrip Position") {
+            item(.toggleFolders)
+            item(.toggleDetails)
+            item(.toggleFilmstrip)
+            Menu(ShortcutCommand.Submenu.filmstrip.rawValue) {
                 checked(.filmstripBottom)
                 checked(.filmstripLeft)
             }
             .disabled(activeReviewWindow != .preview)
-            item(.togglePanels, title: isChecked(.togglePanels) ? "Show Preview Panels" : "Hide Preview Panels")
+            item(.togglePanels)
             item(.resetLayout)
         }
         CommandMenu("Review") {
@@ -151,10 +153,10 @@ struct ReviewCommands: Commands {
                 item(.resetLightTable)
             }
             item(.untagAll)
-            Menu("Set Rating") {
+            Menu(ShortcutCommand.Submenu.rating.rawValue) {
                 ForEach(ShortcutCommand.ratingCommands, id: \.self) { checked($0) }
             }
-            Menu("Set Color Label") {
+            Menu(ShortcutCommand.Submenu.label.rawValue) {
                 ForEach(ShortcutCommand.colorCommands, id: \.self) { checked($0) }
             }
         }
@@ -170,7 +172,7 @@ struct ReviewCommands: Commands {
             Divider()
             item(.batchTemplate)
             item(.setCreatorDetails)
-            Menu("Embed Saved Metadata") {
+            Menu(ShortcutCommand.Submenu.embed.rawValue) {
                 ForEach(ShortcutCommand.embedCommands, id: \.self) { item($0) }
             }
         }
@@ -198,14 +200,14 @@ struct ReviewCommands: Commands {
     }
 
     private var filterMenu: some View {
-        Menu("Filter Photos") {
-            Menu("Show") {
+        Menu(ShortcutCommand.Submenu.filter.rawValue) {
+            Menu(ShortcutCommand.Submenu.filterScope.rawValue) {
                 ForEach(ShortcutCommand.filterScopeCommands, id: \.self) { filterItem($0) }
             }
-            Menu("Stars") {
+            Menu(ShortcutCommand.Submenu.stars.rawValue) {
                 ForEach(ShortcutCommand.filterRatingCommands, id: \.self) { filterItem($0) }
             }
-            Menu("Color Labels") {
+            Menu(ShortcutCommand.Submenu.colors.rawValue) {
                 ForEach(ShortcutCommand.filterColorCommands, id: \.self) { filterItem($0) }
             }
             Divider()
@@ -215,7 +217,7 @@ struct ReviewCommands: Commands {
 
     private var sortMenu: some View {
         let groups = workspace.sortMenuGroups
-        return Menu("Sort By") {
+        return Menu(ShortcutCommand.Submenu.sort.rawValue) {
             ForEach(groups.indices, id: \.self) { index in
                 if index > 0 { Divider() }
                 ForEach(groups[index]) { choice in
@@ -244,10 +246,6 @@ struct ReviewCommands: Commands {
     private var canUseReviewCommands: Bool {
         guard let window = menuFocus.keyWindow else { return false }
         return workspace.permitsReviewCommands(in: window)
-    }
-
-    private func isChecked(_ command: ShortcutCommand) -> Bool {
-        windowCommands?.presentation[command]?.isChecked == true
     }
 
     private func commandAction(_ command: ShortcutCommand) -> ReviewCommandAction {

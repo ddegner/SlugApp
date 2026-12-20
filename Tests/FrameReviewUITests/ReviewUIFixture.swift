@@ -6,7 +6,11 @@ import XCTest
 /// Owns every resource used by a desktop test. The shipping application has no test hooks.
 @MainActor
 final class ReviewUIFixture {
-    let app = XCUIApplication(bundleIdentifier: "com.degner.framereview.uitesthost")
+    // A different build of the host can be open on the same desktop. Send Finder
+    // events to the exact app next to this runner.
+    private static let hostURL = Bundle.main.bundleURL.deletingLastPathComponent()
+        .appending(path: "FrameReviewUITestHost.app", directoryHint: .isDirectory)
+    let app = XCUIApplication(url: ReviewUIFixture.hostURL)
     let root: URL
     private let temporaryDirectory: URL
     private var pid: pid_t = 0
@@ -39,15 +43,26 @@ final class ReviewUIFixture {
 
     static func filename(_ index: Int) -> String { String(format: "Frame_%06d.jpg", index) }
 
-    func start(openPreview: Bool = true, selectFirstPhoto: Bool = true) async throws {
-        app.launch()
-        let running = try XCTUnwrap(NSWorkspace.shared.runningApplications.first {
-            $0.bundleIdentifier == "com.degner.framereview.uitesthost"
-        })
-        pid = running.processIdentifier
+    func openWith(_ urls: [URL]) async throws {
+        let running = try XCTUnwrap(NSRunningApplication(processIdentifier: pid))
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.createsNewApplicationInstance = false
-        _ = try await NSWorkspace.shared.open([root], withApplicationAt: running.bundleURL!, configuration: configuration)
+        let opened = try await NSWorkspace.shared.open(urls, withApplicationAt: XCTUnwrap(running.bundleURL), configuration: configuration)
+        XCTAssertEqual(opened.processIdentifier, pid)
+    }
+
+    func launch() throws {
+        app.launch()
+        let running = try XCTUnwrap(NSWorkspace.shared.runningApplications.first {
+            $0.bundleURL?.resolvingSymlinksInPath().path == Self.hostURL.resolvingSymlinksInPath().path
+        })
+        pid = running.processIdentifier
+    }
+
+    func start(openPreview: Bool = true, selectFirstPhoto: Bool = true) async throws {
+        try launch()
+        let running = try XCTUnwrap(NSRunningApplication(processIdentifier: pid))
+        try await openWith([root])
         try await wait { self.app.descendants(matching: .any).matching(
             NSPredicate(format: "label BEGINSWITH %@", Self.filename(1))).firstMatch.exists }
         if selectFirstPhoto {
@@ -76,7 +91,7 @@ final class ReviewUIFixture {
     }
 
     func expectPhoto(_ index: Int) async throws {
-        try await wait { self.preview.title.hasPrefix(String(Self.filename(index).dropLast(4))) }
+        try await wait { self.preview.exists && self.preview.title.hasPrefix(String(Self.filename(index).dropLast(4))) }
     }
 
     var deliveredInput: [[String: String]] {

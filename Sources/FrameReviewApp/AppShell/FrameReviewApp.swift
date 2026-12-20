@@ -96,6 +96,7 @@ struct FrameReviewApp: App {
             if let workspace {
                 TransferWindowScene(workspace: workspace, role: .ingest)
                     .frame(minWidth: 700, minHeight: 600)
+                    .commandOptionHost(workspace.commandGuide)
                     .modifier(ReviewUtilityWindowTheme(defaults: workspace.defaults))
             }
         }
@@ -109,6 +110,7 @@ struct FrameReviewApp: App {
             if let workspace {
                 TransferWindowScene(workspace: workspace, role: .copyPhotos)
                     .windowResizeAnchor(.top)
+                    .commandOptionHost(workspace.commandGuide)
                     .modifier(ReviewUtilityWindowTheme(defaults: workspace.defaults))
             }
         }
@@ -120,6 +122,7 @@ struct FrameReviewApp: App {
         Window("Export", id: "export") {
             if let workspace {
                 ExportWindowView(workspace: workspace)
+                    .commandOptionHost(workspace.commandGuide)
                     .modifier(ReviewUtilityWindowTheme(defaults: workspace.defaults))
             }
         }
@@ -132,6 +135,7 @@ struct FrameReviewApp: App {
         Window("Print Layout", id: PrintLayoutModel.windowID) {
             if let workspace {
                 PrintLayoutView(workspace: workspace)
+                    .commandOptionHost(workspace.commandGuide)
                     .modifier(ReviewUtilityWindowTheme(defaults: workspace.defaults))
             }
         }
@@ -145,6 +149,7 @@ struct FrameReviewApp: App {
             if let workspace {
                 JobLogView(workspace: workspace)
                     .frame(minWidth: 660, minHeight: 350)
+                    .commandOptionHost(workspace.commandGuide)
                     .modifier(ReviewUtilityWindowTheme(defaults: workspace.defaults))
             }
         }
@@ -180,6 +185,7 @@ struct FrameReviewApp: App {
             if let workspace {
                 SettingsView(workspace: workspace)
                     .padding(20)
+                    .commandOptionHost(workspace.commandGuide)
                     .modifier(ReviewUtilityWindowTheme(defaults: workspace.defaults))
             }
         }
@@ -245,24 +251,56 @@ private func updateReviewTitlebarSeparator(for window: NSWindow, dark: Bool) {
 }
 
 @MainActor
-private final class ReviewApplicationDelegate: NSObject, NSApplicationDelegate {
+private final class ReviewApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
+    // AppKit reaches the delegate only when the current responder has no Copy action.
+    private var photoCopy: ReviewCommandAction? {
+        guard let workspace, let window = NSApp.keyWindow,
+              let role = workspace.windowRouter.role(of: window), workspace.permitsReviewInteraction(in: window),
+              let target = workspace.focusCoordinator(for: role).actualTarget(in: window),
+              [.grid, .filmstrip, .canvas].contains(target) else { return nil }
+        return workspace.reviewCommandAction(.copyToClipboard, surfaceMode: workspace.reviewMode(for: role))
+    }
+
+    @objc func copy(_ sender: Any?) {
+        guard let action = photoCopy, action.isEnabled else { return }
+        action.perform()
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        menuItem.action != #selector(copy(_:)) || photoCopy?.isEnabled == true
+    }
+
     weak var workspace: Workspace?
-    private var pendingFolders: [FolderLease] = []
+    private var pendingDocuments: [FinderDocuments] = []
+    private var openingDocuments = false
+    var hasFinderRequest: Bool { openingDocuments || !pendingDocuments.isEmpty }
     private var shouldShowStartupCommandPalette = true
     private var isWaitingToQuit = false
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        pendingFolders.append(contentsOf: urls.compactMap(FolderLease.droppedFolder))
+        let documents = FinderDocuments(urls)
+        guard !documents.groups.isEmpty else { return }
+        pendingDocuments.append(documents)
         openPendingFolders()
     }
 
     func openPendingFolders() {
-        guard let workspace, workspace.presentReviewWindow != nil,
-              !workspace.hasReviewModal, !pendingFolders.isEmpty else { return }
-        let folders = pendingFolders
-        pendingFolders = []
+        guard let workspace, workspace.presentReviewWindow != nil, !openingDocuments,
+              !workspace.hasReviewModal, !workspace.isQuitting, !pendingDocuments.isEmpty else { return }
         shouldShowStartupCommandPalette = false
-        workspace.openDroppedFolders(folders)
+        if workspace.commandPalette == .startup { workspace.commandPalette = nil }
+        let documents = pendingDocuments.removeFirst()
+        if documents.groups.allSatisfy({ $0.photos.isEmpty }) {
+            workspace.openDroppedFolders(documents.groups.compactMap(\.lease))
+            openPendingFolders()
+            return
+        }
+        openingDocuments = true
+        Task {
+            await workspace.openFinderDocuments(documents)
+            openingDocuments = false
+            openPendingFolders()
+        }
     }
 
     func showStartupCommandPaletteIfNeeded() {
@@ -379,6 +417,7 @@ private struct PhotoReviewDialogs: ViewModifier {
         content
             .sheet(item: renameDraft) { draft in
                 TransferSheet(workspace: workspace, draft: draft)
+                    .commandOptionHost(workspace.commandGuide)
                     .fixedSize()
                     .onGeometryChange(for: CGSize.self, of: { $0.size }) { size in
                         // The attached sheet otherwise keeps the compact size when the form or plan appears.
@@ -599,7 +638,7 @@ private struct ReviewScene: ViewModifier {
         if role == .contactSheet {
             Task { @MainActor in
                 await Task.yield()
-                workspace.restoreFolderBrowserIfNeeded()
+                if !applicationDelegate.hasFinderRequest { workspace.restoreFolderBrowserIfNeeded() }
                 applicationDelegate.showStartupCommandPaletteIfNeeded()
             }
         }

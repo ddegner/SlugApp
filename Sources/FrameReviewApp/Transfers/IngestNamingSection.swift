@@ -10,6 +10,7 @@ struct IngestNamingSection: View {
     let highlightedField: IngestStartField?
 
     @Environment(\.colorScheme) private var colorScheme
+    @State private var revealedNamingOption: CommandOption?
 
     private var options: Binding<IngestOptions> {
         Binding(get: { draft.ingestOptions }, set: { options in
@@ -21,7 +22,7 @@ struct IngestNamingSection: View {
     var body: some View {
         let current = draft.ingestOptions
         let variables = workspace.ingestMetadataVariables(for: draft)
-        let needsSlug = current.needsSlug(for: variables)
+        let needsSlug = current.needsSlug(for: variables) || revealedNamingOption == .ingestSlug
         let usesSequence = current.usesSequence(for: variables)
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
@@ -40,9 +41,11 @@ struct IngestNamingSection: View {
                             .textFieldStyle(.roundedBorder)
                             .reviewInputOutline()
                             .focused(focus, equals: .slug)
+                            .accessibilityLabel(CommandOption.ingestSlug.title)
                             .help("Fills {slug} in folder names, filenames, and metadata.")
                             .ingestStartTarget(.slug, highlighted: highlightedField)
                             .ingestTabStop(.name)
+                            .commandOption(.ingestSlug)
                     }
                     if usesSequence && current.resetsSequenceDaily {
                         TimelineView(.everyMinute) { context in
@@ -71,6 +74,11 @@ struct IngestNamingSection: View {
                 namingOptions(usesSequence: usesSequence, usesIngestNumber: current.usesIngestNumber(for: variables))
                     .padding(.top, 4)
             }
+        }
+        .onChange(of: workspace.commandGuide.request?.id, initial: true) {
+            guard let option = workspace.commandGuide.request?.option, option.command == .ingest else { return }
+            // Keep a requested field visible while editing, even after its highlight fades.
+            revealedNamingOption = option
         }
     }
 
@@ -142,12 +150,14 @@ struct IngestNamingSection: View {
                         .textFieldStyle(.roundedBorder)
                         .reviewInputOutline()
                         .focused(focus, equals: .folderName)
+                        .accessibilityLabel(CommandOption.ingestFolder.title)
                         .help("Leave empty to use the destination folder.")
                     variableMenu(["slug", "ingestdate", "todaysort", "capturedate", "year4", "month0", "day0",
                                   "datesort", "ingestsequence"], pattern: options.folderPattern)
                         .accessibilityLabel("Add Folder Name Variable")
                 }
                 .ingestStartTarget(.folderName, highlighted: highlightedField)
+                .commandOption(.ingestFolder)
             }
             VStack(alignment: .leading, spacing: 4) {
                 fieldLabel("File Names")
@@ -156,18 +166,21 @@ struct IngestNamingSection: View {
                         .textFieldStyle(.roundedBorder)
                         .reviewInputOutline()
                         .focused(focus, equals: .fileNames)
+                        .accessibilityLabel(CommandOption.ingestNames.title)
                         .help("Leave empty to keep the original names.")
                     variableMenu(["slug", "ingestdate", "todaysort", "capturedate", "datesort", "original", "sequence"],
                                  pattern: options.filenamePattern, offersNumbering: !current.usesFilenameSequence)
                         .accessibilityLabel("Add File Name Variable")
                 }
                 .ingestStartTarget(.fileNames, highlighted: highlightedField)
+                .commandOption(.ingestNames)
             }
-            if usesSequence {
+            if usesSequence || revealedNamingOption == .ingestSequence {
                 Toggle("Number by capture date", isOn: Binding(get: { draft.ingestOptions.resetsSequenceDaily }, set: {
                     workspace.rememberIngestSetting(\.resetsSequenceDaily, $0, in: draft)
                 }))
                 .toggleStyle(.checkbox)
+                .commandOption(.ingestSequence)
                 .tint(Color(nsColor: .systemGray))
                 .help(current.resetsSequenceDaily
                       ? "Each capture date has its own counter. The number beside Slug is today’s next number."

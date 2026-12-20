@@ -342,7 +342,9 @@ private struct PreviewFilename: View {
         let capture = tab?.mode == .survey ? nil : tab?.previewFocused
         ReviewToolbarTitle(
             title: tab?.mode == .survey ? ReviewMode.survey.rawValue : capture?.storageStem ?? "Preview",
-            label: "Filename", representedURL: capture?.primary.url,
+            label: "Filename", dragTarget: tab.flatMap { tab in
+                capture.map { .photo(FrozenMenuTarget(workspace: workspace, tab: tab, capture: $0)) }
+            },
             rename: tab.flatMap { tab in
                 guard tab.canWrite, workspace.canStartInlinePhotoRename, let capture else { return nil }
                 return { name in workspace.renamePhotoInline(capture, stem: name, in: tab) }

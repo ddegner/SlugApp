@@ -77,7 +77,7 @@ struct ShortcutGuidePDFTests {
         let source = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appending(path: "output/shortcuts/Slug-Photo-Review.shortcuts.json")
         let imported = try library.importPreset(Data(contentsOf: source))
-        #expect(try card(workspace, named: "before-activation").text.contains("⌘MRenameselection"))
+        #expect(try card(workspace, named: "before-activation").text.contains("⌘RRenameselection"))
         try library.selectPreset(imported.id)
         let original = try workspace.makeShortcutGuide()
         defer { try? FileManager.default.removeItem(at: original) }

@@ -143,6 +143,10 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     private let sheet = GridSurface()
     private let mounts = ContactSheetMounts()
     private var gridIDs: [String] = []
+    private var mirroredSelection: Set<String>?
+    private var applyingSelection = false
+    private weak var trackedMenu: NSMenu?
+    private weak var contextTile: NSView?
     private let photoFocusOwner = UUID()
     private let scroll = GridScrollView()
     private let layout: OriginalAspectLayout
@@ -230,6 +234,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         sheet.owner = self
         sheet.isSelectable = true
         sheet.allowsMultipleSelection = true
+        sheet.allowsEmptySelection = true
         sheet.backgroundColors = [.clear]
         sheet.backgroundViewScrollsWithContent = true
         sheet.backgroundView = mounts
@@ -288,6 +293,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         removePhotoNavigationFocus()
         scroll.closeFolderShelf()
         sheet.cancelArrangementPointer()
+        endMenuOutline()
         pendingSelectionZoom = nil
         stopThumbnailZoom()
         contactSheetViewportIsReady = false
@@ -499,6 +505,8 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
                 data.apply(snapshot, animatingDifferences: false) { [weak self] in
                     guard let self, pendingLayoutSnapshot == snapshotID else { return }
                     pendingLayoutSnapshot = nil
+                    mirroredSelection = nil
+                    synchronizeNativeSelection()
                     layout.invalidateGeometry()
                     restoreContactSheetViewport()
                     restoreSelectionAfterZoom()
@@ -512,6 +520,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
             }
         }
         restoreSelectionAfterZoom()
+        synchronizeNativeSelection()
         // Rescans can change revisions while leaving the diffable IDs unchanged.
         #if FRAME_REVIEW_PROFILE_PREVIEW
         let visibleStarted = DispatchTime.now().uptimeNanoseconds
@@ -607,6 +616,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         }
         if tab.focus != previous || tab.selection != previousSelection {
             finishThumbnailZoomForInteraction()
+            synchronizeNativeSelection()
             refreshMounts(force: true)
         }
         if let focus = tab.focus, focus != previous, pendingLayoutSnapshot == nil,
@@ -1030,6 +1040,38 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         #endif
     }
 
+    private func synchronizeNativeSelection() {
+        guard pendingLayoutSnapshot == nil, !applyingSelection, mirroredSelection != tab.selection else { return }
+        applyingSelection = true
+        defer { applyingSelection = false }
+        // The diffable source includes planned ingest slots, so sheet indexes can differ from tab.position.
+        let paths = Set(tab.selection.compactMap { id -> IndexPath? in
+            guard tab.position[id] != nil else { return nil }
+            return data.indexPath(for: id)
+        })
+        mirroredSelection = tab.selection
+        if sheet.selectionIndexPaths != paths { sheet.selectionIndexPaths = paths }
+    }
+
+    func collectionView(_ collectionView: NSCollectionView, didSelectItemsAt indexPaths: Set<IndexPath>) {
+        acceptNativeSelection()
+    }
+
+    func collectionView(_ collectionView: NSCollectionView, didDeselectItemsAt indexPaths: Set<IndexPath>) {
+        acceptNativeSelection()
+    }
+
+    private func acceptNativeSelection() {
+        guard !applyingSelection, pendingLayoutSnapshot == nil, workspace.activeTab === tab else { return }
+        mirroredSelection = nil
+        guard !workspace.hasReviewModal, tab.canReviewPhotos else { synchronizeNativeSelection(); return }
+        let ids = Set(sheet.selectionIndexPaths.compactMap { capture(at: $0)?.id })
+        if ids != tab.visibleSelectionIDs {
+            workspace.applySheetSelection(ids, in: tab)
+        }
+        synchronizeNativeSelection()
+    }
+
     private func refreshMounts(force: Bool = false) {
         guard allowsThumbnailWork, thumbnailZoomPreview == nil else { return }
         mounts.update(grid: layout.thumbnailGrid, viewport: scroll.documentVisibleRect, ids: gridIDs,
@@ -1108,7 +1150,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         afterSelection: (@MainActor () -> Void)? = nil
     ) {
         workspace.select(id, modifiers: modifiers, surfaceMode: surfaceMode, afterSelection: afterSelection)
-
+        synchronizeNativeSelection()
     }
 
     var canReorderArrangement: Bool {
@@ -1154,6 +1196,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     }
 
     func collectionView(_ collectionView: NSCollectionView, didEndDisplaying item: NSCollectionViewItem, forRepresentedObjectAt indexPath: IndexPath) {
+        if item.view === contextTile { endMenuOutline() }
         (item as? PhotoTile)?.cancelVisible()
     }
 
@@ -1378,6 +1421,30 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         }
         let capture = tab.visible[position]
         let actions = PhotoContextActions(workspace: workspace, tab: tab, capture: capture, window: .contactSheet)
-        return NSHostingMenu(rootView: PhotoContextMenu(actions: actions))
+        let menu = NSHostingMenu(rootView: PhotoContextMenu(actions: actions))
+        endMenuOutline()
+        if !tab.selection.contains(id), let tile = sheet.item(at: index)?.view {
+            trackedMenu = menu
+            contextTile = tile
+            let notifications = NotificationCenter.default
+            notifications.addObserver(self, selector: #selector(beginMenuOutline), name: NSMenu.didBeginTrackingNotification, object: menu)
+            notifications.addObserver(self, selector: #selector(endMenuOutline), name: NSMenu.didEndTrackingNotification, object: menu)
+        }
+        return menu
+    }
+
+    @objc private func beginMenuOutline() {
+        guard let tile = contextTile else { return }
+        tile.effectiveAppearance.performAsCurrentDrawingAppearance {
+            tile.layer?.borderColor = NSColor.labelColor.withAlphaComponent(0.75).cgColor
+        }
+        tile.layer?.borderWidth = 1.5
+    }
+
+    @objc private func endMenuOutline() {
+        contextTile?.layer?.borderWidth = 0
+        if let menu = trackedMenu { NotificationCenter.default.removeObserver(self, name: nil, object: menu) }
+        trackedMenu = nil
+        contextTile = nil
     }
 }

@@ -113,9 +113,9 @@ struct ReviewKeyRouterTests {
         var grid = context(.grid)
         grid.verticalGridStep = -7
         #expect(ReviewKeyRouter.route(ReviewKeyEvent(chord: .init(key: "upArrow", modifiers: .shift)), in: grid)
-                == .intent(.move(delta: -7, extend: true, choosesSingle: false)))
+                == .intent(.move(delta: -7, extend: true, browsingStrip: false)))
         #expect(ReviewKeyRouter.route(ReviewKeyEvent(chord: .init(key: "rightArrow")), in: context(.filmstrip))
-                == .intent(.move(delta: 1, extend: false, choosesSingle: true)))
+                == .intent(.move(delta: 1, extend: false, browsingStrip: true)))
     }
 
     @Test func zoomFallbackDoesNotOverrideCustomBinding() {

@@ -191,7 +191,7 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
     case reviewSettings, metadataSettings, locationSettings
     case ingest, rename, copyPhotos, exportPhotos, exportSecondaryDestination, exportThirdDestination, exportFourthDestination
     case printPhotos, revealInFinder, moveToTrash
-    case selectAllPhotos, deselectPhotos, findByFilename, findCommands
+    case copyToClipboard, selectAllPhotos, deselectPhotos, findByFilename, findCommands
     case undoReview, redoReview, editFieldLayout, openParentFolder, shortcutSettings
     case singlePhoto, compareHorizontally, compareVertically, zoomIn, zoomOut, toggleFit, zoomToEye
     case fit, actualSize, linkZoom, pinReference
@@ -215,6 +215,7 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
 
     var nativeChord: ShortcutChord? {
         switch self {
+        case .copyToClipboard: ShortcutChord(key: "c", modifiers: .command)
         case .selectAllPhotos: ShortcutChord(key: "a", modifiers: .command)
         case .undoReview: ShortcutChord(key: "z", modifiers: .command)
         case .redoReview: ShortcutChord(key: "z", modifiers: [.command, .shift])
@@ -223,7 +224,7 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
     }
 
     static let configurableCommands = allCases.filter {
-        ![Self.tag, .untag, .selectAllPhotos, .undoReview, .redoReview].contains($0)
+        ![Self.tag, .untag, .copyToClipboard, .selectAllPhotos, .undoReview, .redoReview].contains($0)
     }
 
     static let ratingCommands: [Self] = [.rate0, .rate1, .rate2, .rate3, .rate4, .rate5]
@@ -308,7 +309,7 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
         case .openFolder, .closeFolder, .recheckFolder, .reconnectFolder, .includeSubfolders, .favoriteFolder,
              .ingest, .rename, .copyPhotos, .exportPhotos, .exportSecondaryDestination, .exportThirdDestination, .exportFourthDestination, .printPhotos,
              .revealInFinder, .moveToTrash, .systemPreview: "File"
-        case .selectAllPhotos, .deselectPhotos, .findByFilename, .findCommands, .undoReview, .redoReview: "Edit"
+        case .copyToClipboard, .selectAllPhotos, .deselectPhotos, .findByFilename, .findCommands, .undoReview, .redoReview: "Edit"
         case .openParentFolder: "File"
         case .shortcutSettings, .reviewSettings, .metadataSettings, .locationSettings: "Settings"
         case .duplicateFolder, .renameFolder, .trashFolder, .folderInfo, .openFolderInFinder, .copyFolderPath: "Folder Context Menu"
@@ -324,27 +325,60 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
         }
     }
 
-    var menuPath: String {
-        if self == .tag || self == .untag { return "Photo Context Menu → \(title)" }
-        let group: [String]
-        if rating != nil { group = ["Set Rating"] }
-        else if color != nil { group = ["Set Color Label"] }
-        else if embed != nil { group = ["Embed Saved Metadata"] }
-        else if Self.filterScopeCommands.contains(self) { group = ["Filter Photos", "Show"] }
-        else if Self.filterRatingCommands.contains(self) { group = ["Filter Photos", "Stars"] }
-        else if Self.filterColorCommands.contains(self) { group = ["Filter Photos", "Color Labels"] }
+    enum Submenu: String {
+        case layout = "Light Table Layout"
+        case preview = "Preview Layout"
+        case zoom = "Zoom"
+        case filmstrip = "Filmstrip Position"
+        case rating = "Set Rating"
+        case label = "Set Color Label"
+        case embed = "Embed Saved Metadata"
+        case filter = "Filter Photos"
+        case filterScope = "Show"
+        case stars = "Stars"
+        case colors = "Color Labels"
+        case sort = "Sort By"
+    }
+
+    var menuPath: String { menuPath(title: nil) }
+
+    func menuPath(title override: String?) -> String {
+        let title = override ?? self.title
+        switch self {
+        case .reviewSettings: return "Settings → Review"
+        case .metadataSettings: return "Settings → Metadata"
+        case .locationSettings: return "Settings → Location Data"
+        case .shortcutSettings: return "Settings → Keyboard Shortcuts"
+        case .selectAllPhotos: return "Edit → Select All"
+        case .tag, .untag: return "Photo Context Menu → \(self == .tag ? "Tag" : "Untag")"
+        case .editFieldLayout: return "Details → Metadata → Edit Fields"
+        default: break
+        }
+        let group: [Submenu]
+        if rating != nil { group = [.rating] }
+        else if color != nil { group = [.label] }
+        else if embed != nil { group = [.embed] }
+        else if Self.filterScopeCommands.contains(self) { group = [.filter, .filterScope] }
+        else if Self.filterRatingCommands.contains(self) { group = [.filter, .stars] }
+        else if Self.filterColorCommands.contains(self) { group = [.filter, .colors] }
         else {
             group = switch self {
-            case .singlePhoto, .compareHorizontally, .compareVertically: ["Preview Layout"]
-            case .fit, .actualSize, .toggleFit, .zoomToEye, .zoomIn, .zoomOut: ["Zoom"]
-            case .clearFilters: ["Filter Photos"]
+            case .lightTableRows, .lightTableColumns: [.layout]
+            case .singlePhoto, .compareHorizontally, .compareVertically: [.preview]
+            case .fit, .actualSize, .toggleFit, .zoomToEye, .zoomIn, .zoomOut: [.zoom]
+            case .clearFilters: [.filter]
             case .sortFilename, .sortCaptureTime, .sortModifiedTime, .sortColor, .sortRating, .sortArrangement,
-                 .editCustomSorts, .makeArrangement, .reverseSort: ["Sort By"]
-            case .filmstripBottom, .filmstripLeft: ["Filmstrip Position"]
+                 .editCustomSorts, .makeArrangement, .reverseSort: [.sort]
+            case .filmstripBottom, .filmstripLeft: [.filmstrip]
             default: []
             }
         }
-        return ([menuGroup] + group + [title]).joined(separator: " → ")
+        let leaf = switch self {
+        case .lightTableRows: LightTableOrientation.rows.title
+        case .lightTableColumns: LightTableOrientation.columns.title
+        default: title
+        }
+        return ([menuGroup] + group.map(\.rawValue) + [leaf]).joined(separator: " → ")
     }
 
     var title: String {
@@ -380,8 +414,9 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
         case .exportThirdDestination: "Export to Third Destination…"
         case .exportFourthDestination: "Export to Fourth Destination…"
         case .printPhotos: "Print…"
-        case .revealInFinder: "Reveal Frame in Finder"
+        case .revealInFinder: "Reveal in Finder"
         case .moveToTrash: "Move to Trash…"
+        case .copyToClipboard: "Copy"
         case .selectAllPhotos: "Select All Photos"
         case .undoReview: "Undo"
         case .redoReview: "Redo"

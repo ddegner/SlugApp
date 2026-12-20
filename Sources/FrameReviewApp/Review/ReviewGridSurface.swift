@@ -49,7 +49,7 @@ final class GridScrollView: NSScrollView {
 }
 
 @MainActor
-final class GridSurface: NSCollectionView {
+final class GridSurface: NSCollectionView, NSMenuItemValidation {
     private struct ArrangementPress {
         let id: String
         let location: NSPoint
@@ -68,6 +68,20 @@ final class GridSurface: NSCollectionView {
     private var photoPress: (capture: PhotoCapture, point: NSPoint, deferredSelection: Bool)?
     weak var owner: GridController?
     override var acceptsFirstResponder: Bool { true }
+
+    override func becomeFirstResponder() -> Bool {
+        guard super.becomeFirstResponder() else { return false }
+        enclosingScrollView?.wantsLayer = true
+        enclosingScrollView?.layer?.borderColor = NSColor.secondaryLabelColor.cgColor
+        enclosingScrollView?.layer?.borderWidth = 1
+        return true
+    }
+
+    override func resignFirstResponder() -> Bool {
+        guard super.resignFirstResponder() else { return false }
+        enclosingScrollView?.layer?.borderWidth = 0
+        return true
+    }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -280,6 +294,20 @@ final class GridSurface: NSCollectionView {
     override func keyDown(with event: NSEvent) {
         if owner?.handleGridKey(event) == true { return }
         super.keyDown(with: event)
+    }
+
+    private var photoCopy: ReviewCommandAction? {
+        guard let owner, owner.workspace.activeTab === owner.tab else { return nil }
+        return owner.workspace.reviewCommandAction(.copyToClipboard, surfaceMode: .grid)
+    }
+
+    @objc func copy(_ sender: Any?) {
+        guard let action = photoCopy, action.isEnabled else { return }
+        action.perform()
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        menuItem.action != #selector(copy(_:)) || photoCopy?.isEnabled == true
     }
 
     override func selectAll(_ sender: Any?) {

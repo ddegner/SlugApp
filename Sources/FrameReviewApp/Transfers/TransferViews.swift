@@ -148,10 +148,12 @@ struct TransferSheet: View {
             .toggleStyle(.checkbox)
             .tint(Color(nsColor: .systemGray))
             .help("Open this window when a memory card is connected.")
+            .commandOption(.cardInsertion)
             .disabled(draft.preparing || draft.committing)
             Toggle("Incremental Ingest", isOn: Binding(get: { draft.ingestOptions.incremental }, set: {
                 workspace.rememberIngestSetting(\.incremental, $0, in: draft)
             }))
+                .commandOption(.incremental)
                 .toggleStyle(.checkbox)
                 .tint(Color(nsColor: .systemGray))
                 .fixedSize()

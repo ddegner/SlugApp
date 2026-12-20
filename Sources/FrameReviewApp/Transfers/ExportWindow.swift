@@ -223,12 +223,14 @@ struct ExportWindowView: View {
                             .frame(width: 24, height: 24).contentShape(Rectangle())
                     }
                     .disabled(item == nil).help("Remove Destination")
+                    .commandOption(.removeDestination)
                     Button { editing = item.flatMap(draft.itemForSetup) } label: {
                         Label("Edit Destination", systemImage: "pencil")
                             .frame(width: 24, height: 24).contentShape(Rectangle())
                     }
                     .disabled(!draft.canEditSelectedDestination)
                     .help("Edit Destination")
+                    .commandOption(.editDestination)
                     exportOptions(draft)
                 }
                 Spacer(minLength: 0)
@@ -355,6 +357,7 @@ struct ExportWindowView: View {
         }
         .labelStyle(.iconOnly).menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
         .help("Add Destination")
+        .commandOption(.addDestination)
     }
 
     private func editNewDestination(_ destination: ExportDestination, in draft: ExportDraft) {
@@ -391,6 +394,7 @@ struct ExportWindowView: View {
         }
         .labelStyle(.iconOnly).menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
         .help("Export Options")
+        .commandOption(.exportOptions)
         .accessibilityIdentifier("export-options")
     }
 

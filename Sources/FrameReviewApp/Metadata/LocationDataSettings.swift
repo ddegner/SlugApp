@@ -111,6 +111,7 @@ struct LocationDataSettings: View {
         Form {
             Section {
                 Toggle("Look Up Missing Location Data", isOn: $automaticallyLooksUpLocation)
+                    .commandOption(.autoLocation)
                     .help("Use GPS coordinates to fill missing locations during Ingest.")
             }
             Section("Worldwide Coverage") {
@@ -118,6 +119,7 @@ struct LocationDataSettings: View {
                 Link("Natural Earth", destination: URL(string: "https://www.naturalearthdata.com/about/")!)
             }
             offlineCityData
+                .commandOption(.cities)
             GeoapifyLocationSettings(onChange: onChange)
                 .disabled(!automaticallyLooksUpLocation)
         }

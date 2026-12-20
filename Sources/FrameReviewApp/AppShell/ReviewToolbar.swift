@@ -157,7 +157,7 @@ enum ReviewToolbarTitleIcon {
 struct ReviewToolbarTitle: View {
     let title: String
     let label: String
-    let representedURL: URL?
+    let dragTarget: ReviewTitleDragTarget?
     let icon: ReviewToolbarTitleIcon
     var rename: ((String) -> Void)?
     @State private var renameSession: RenameSession?
@@ -168,11 +168,11 @@ struct ReviewToolbarTitle: View {
         let action: (String) -> Void
     }
 
-    init(title: String, label: String, representedURL: URL? = nil,
+    init(title: String, label: String, dragTarget: ReviewTitleDragTarget? = nil,
          icon: ReviewToolbarTitleIcon = .image, rename: ((String) -> Void)? = nil) {
         self.title = title
         self.label = label
-        self.representedURL = representedURL
+        self.dragTarget = dragTarget
         self.icon = icon
         self.rename = rename
     }
@@ -212,7 +212,7 @@ struct ReviewToolbarTitle: View {
         .contentShape(.rect)
         .overlay {
             if renameSession == nil {
-                ReviewToolbarTitleDragSource(url: representedURL, doubleClick: doubleClickAction)
+                ReviewToolbarTitleDragSource(target: dragTarget, doubleClick: doubleClickAction)
                     .accessibilityHidden(true)
             }
         }
@@ -222,7 +222,7 @@ struct ReviewToolbarTitle: View {
             }
         }
         .onHover { isHovered = $0 }
-        .help([title, representedURL == nil ? nil : "Drag to Finder or another app",
+        .help([title, dragTarget == nil ? nil : "Drag to Finder or another app",
                rename == nil ? nil : "Double-click to rename"].compactMap { $0 }.joined(separator: " · "))
     }
 
@@ -249,21 +249,34 @@ struct ReviewToolbarTitle: View {
 
 // SwiftUI stages file drags in its cache, including file representations that allow
 // opening in place. A native pasteboard writer preserves the original file URL.
+enum ReviewTitleDragTarget {
+    case folder(URL)
+    case photo(FrozenMenuTarget)
+
+    @MainActor func displayedCapture() -> PhotoDropSelection? {
+        guard case .photo(let frozen) = self, let capture = frozen.resolveVisible(), frozen.isStillFocused(capture),
+              frozen.workspace.fileTargets(in: frozen.tab.previewMode, scope: .copyOrReveal) == [capture]
+        else { return nil }
+        return PhotoDropSelection([capture], lease: frozen.lease)
+    }
+}
+
 private struct ReviewToolbarTitleDragSource: NSViewRepresentable {
-    let url: URL?
+    let target: ReviewTitleDragTarget?
     let doubleClick: (() -> Void)?
 
     func makeNSView(context: Context) -> DragView { DragView() }
 
     func updateNSView(_ view: DragView, context: Context) {
-        view.url = url
+        view.target = target
         view.doubleClick = doubleClick
     }
 
     final class DragView: NSView, NSDraggingSource {
-        var url: URL?
+        var target: ReviewTitleDragTarget?
         var doubleClick: (() -> Void)?
-        private var start: (event: NSEvent, url: URL)?
+        private var start: (event: NSEvent, target: ReviewTitleDragTarget)?
+        private let drag = ReviewPhotoDrag()
 
         override var mouseDownCanMoveWindow: Bool { false }
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -272,8 +285,8 @@ private struct ReviewToolbarTitleDragSource: NSViewRepresentable {
             start = nil
             if event.clickCount == 2, let doubleClick {
                 doubleClick()
-            } else if let url {
-                start = (event, url)
+            } else if let target {
+                start = (event, target)
             }
         }
 
@@ -282,10 +295,17 @@ private struct ReviewToolbarTitleDragSource: NSViewRepresentable {
                   hypot(event.locationInWindow.x - start.event.locationInWindow.x,
                         event.locationInWindow.y - start.event.locationInWindow.y) >= 3 else { return }
             self.start = nil
-            let item = NSDraggingItem(pasteboardWriter: start.url as NSURL)
+            if case .photo(let frozen) = start.target {
+                guard let selection = start.target.displayedCapture(), let photo = selection.captures.first else { return }
+                drag.begin(from: self, event: event, grabbed: photo, captures: selection.captures,
+                           lease: selection.lease, workspace: frozen.workspace, image: nil)
+                return
+            }
+            guard case .folder(let url) = start.target else { return }
+            let item = NSDraggingItem(pasteboardWriter: url as NSURL)
             let point = convert(event.locationInWindow, from: nil)
             item.setDraggingFrame(NSRect(x: point.x - 16, y: point.y - 16, width: 32, height: 32),
-                                  contents: NSWorkspace.shared.icon(forFile: start.url.path))
+                                  contents: NSWorkspace.shared.icon(forFile: url.path))
             beginDraggingSession(with: [item], event: event, source: self)
         }
 

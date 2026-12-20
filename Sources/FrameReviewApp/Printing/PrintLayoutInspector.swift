@@ -19,6 +19,7 @@ struct PrintLayoutInspector: View {
                     }
                 }
                 .accessibilityIdentifier("Print Format")
+                .commandOption(.printer)
                 paperControls
             }
             Section {
@@ -38,6 +39,7 @@ struct PrintLayoutInspector: View {
                             .tag(orientation)
                     }
                 }
+                .commandOption(.orientation)
                 if !isStrip {
                     sizeControls
                     Picker("Framing", selection: option(\.framing)) {
@@ -67,6 +69,7 @@ struct PrintLayoutInspector: View {
                     Text("Millimeters").tag(PrintLengthUnit.millimeters)
                     Text("Inches").tag(PrintLengthUnit.inches)
                 }
+                .commandOption(.units)
             }
         }
         .formStyle(.grouped)
@@ -77,6 +80,7 @@ struct PrintLayoutInspector: View {
     @ViewBuilder private var paperControls: some View {
         if isStrip, let roll = model.printer?.roll {
             LabeledContent("Paper", value: roll.label)
+                .commandOption(.paper)
         } else {
             Picker("Paper", selection: Binding(get: { model.roll?.id ?? model.paper.id }, set: model.choosePaper)) {
                 ForEach(model.papers) { paper in Text(paper.name).tag(paper.id) }
@@ -84,6 +88,7 @@ struct PrintLayoutInspector: View {
                 ForEach(model.rolls) { roll in Text(roll.label).tag(roll.id) }
             }
             .accessibilityIdentifier("Print Paper")
+            .commandOption(.paper)
         }
         if model.roll == nil {
             Picker("Paper Orientation", selection: setting(\.landscape)) {

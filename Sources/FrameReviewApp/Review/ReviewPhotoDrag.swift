@@ -7,10 +7,13 @@ import UniformTypeIdentifiers
 @MainActor
 final class ReviewPhotoDrag: NSObject, NSDraggingSource {
     private(set) var selection: PhotoDropSelection?
+    private var permitsExternalDrag = false
 
     func begin(from view: NSView, event: NSEvent, grabbed capture: PhotoCapture, captures: [PhotoCapture],
                lease: FolderLease, workspace: Workspace, image: NSImage?) {
         guard !captures.isEmpty, selection == nil, workspace.dropTransferTask == nil else { return }
+        // External recipients can read URLs immediately. Internal drops can wait for verified saves.
+        permitsExternalDrag = !captures.contains { workspace.deliveryHandoffBlock(for: $0) != nil }
         selection = workspace.freezePhotoDrag(captures, lease: lease)
         let point = view.convert(event.locationInWindow, from: nil)
         let files = Self.outboundFiles(for: captures)
@@ -33,7 +36,8 @@ final class ReviewPhotoDrag: NSObject, NSDraggingSource {
     }
 
     func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
-        ReviewFileDrag.sourceOperations(in: context)
+        if context == .outsideApplication, !permitsExternalDrag { return [] }
+        return ReviewFileDrag.sourceOperations(in: context)
     }
 
     func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
@@ -237,9 +241,30 @@ extension Workspace {
         !isQuitting && !hasReviewModal && !runningTransfer && dropTransferTask == nil && reviewFileReplayID == nil
     }
 
+    enum FileActionScope { case batch, copyOrReveal }
+
+    /// Resolve once at the command boundary. An explicit click always owns its target.
+    func fileTargets(in mode: ReviewMode, scope: FileActionScope = .batch, clicked: PhotoCapture? = nil) -> [PhotoCapture] {
+        guard let tab = activeTab, tab.canReviewPhotos else { return [] }
+        let inspecting = mode == .preview || mode == .compare
+        if let clicked {
+            guard tab.byID[clicked.id] == clicked else { return [] }
+            if inspecting && scope == .copyOrReveal { return [clicked] }
+            guard tab.selection.contains(clicked.id),
+                  (mode == .survey ? tab.survey.position : tab.position)[clicked.id] != nil else { return [clicked] }
+        } else if inspecting {
+            guard let frame = tab.focused, tab.isCandidate(frame, in: mode) else { return [] }
+            if let window = previewWindow, window.isVisible,
+               previewPresentation.window !== window || previewPresentation.readyTarget != PreviewMarkTarget(tab: tab, capture: frame) {
+                return []
+            }
+            if scope == .copyOrReveal || !tab.selection.contains(frame.id) { return [frame] }
+        }
+        return tab.selectedCaptures(in: mode)
+    }
+
     func capturesForDragging(_ capture: PhotoCapture, in mode: ReviewMode? = nil) -> [PhotoCapture] {
-        guard let tab = activeTab, tab.selection.contains(capture.id) else { return [capture] }
-        return tab.selectedCaptures(in: mode ?? activeReviewMode)
+        fileTargets(in: mode ?? activeReviewMode, clicked: capture)
     }
 
     func receiveNativePhotoDrop(_ sender: any NSDraggingInfo, into destination: PhotoDropDestination, opensFolders: Bool, move: Bool) -> Bool {

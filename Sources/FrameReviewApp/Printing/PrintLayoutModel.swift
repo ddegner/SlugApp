@@ -337,12 +337,12 @@ extension Workspace {
         guard let tab = activeTab, tab.canReviewPhotos, printLayout.activity == nil, presentPrintLayout != nil else {
             return false
         }
-        return tab.hasSelection(in: mode)
+        return !fileTargets(in: mode).isEmpty
     }
 
     func beginPrintLayout(in mode: ReviewMode) {
         guard canBeginPrintLayout(in: mode), let tab = activeTab else { return }
-        let selection = tab.selectedCaptures(in: mode)
+        let selection = fileTargets(in: mode)
         guard !selection.isEmpty else { return }
         printLayout.begin(PrintSelection(tab: tab, captures: selection, prefersPairedJPEG: preferences.preferPairedJPEG))
         presentPrintLayout?()

@@ -402,7 +402,7 @@ struct ReviewWindowTests {
         var renamed: [String] = []
         let firstURL = URL(filePath: "/tmp/First.jpg")
         let secondURL = URL(filePath: "/tmp/Second.jpg")
-        let host = NSHostingView(rootView: ReviewToolbarTitle(title: "First.jpg", label: label, representedURL: firstURL) {
+        let host = NSHostingView(rootView: ReviewToolbarTitle(title: "First.jpg", label: label, dragTarget: .folder(firstURL)) {
             renamed.append("First: " + $0)
         })
         let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 300, height: 80),
@@ -433,7 +433,7 @@ struct ReviewWindowTests {
         let field = try #require(descendants(host).compactMap { $0 as? NSTextField }.first { $0.isEditable })
         let editor = try #require(field.currentEditor() as? NSTextView)
         try await Task.sleep(for: .milliseconds(25))
-        host.rootView = ReviewToolbarTitle(title: "Second.jpg", label: label, representedURL: secondURL) {
+        host.rootView = ReviewToolbarTitle(title: "Second.jpg", label: label, dragTarget: .folder(secondURL)) {
             renamed.append("Second: " + $0)
         }
         host.layoutSubtreeIfNeeded()
@@ -709,12 +709,12 @@ struct ReviewWindowTests {
             await second.value
 
             let saved = try await workspace.metadata.read(focus.sidecar)
-            let expectedRating = finishesInCompare ? 4 : 2
+            let expectedRating = 4
             #expect(saved.metadata.rating == expectedRating)
             #expect(workspace.ratings[focus.id] == expectedRating)
-            if !finishesInCompare { #expect(try await workspace.metadata.read(next.sidecar).metadata.rating == 4) }
+            #expect(!FileManager.default.fileExists(atPath: next.sidecar.path))
             #expect(tab.focused?.id == next.id)
-            #expect(tab.selection == [next.id])
+            #expect(tab.selection == [focus.id])
             #expect(tab.pinned == reference)
         }
     }
@@ -767,7 +767,7 @@ struct ReviewWindowTests {
             #expect(tab.previewLayout == layout)
             #expect(tab.pinned == reference)
             #expect(tab.focused == candidate)
-            #expect(tab.selection == [candidate.id])
+            #expect(tab.selection == [reference.id])
         }
     }
 
@@ -879,7 +879,7 @@ struct ReviewWindowTests {
             #expect(tab.mode == .compare)
             workspace.moveFocus(by: 1, surfaceMode: .compare)
             #expect(tab.focused == next)
-            #expect(tab.selection == [next.id])
+            #expect(tab.selection == [candidate.id])
 
             #expect(workspace.handleReviewShortcut(alternate, surfaceMode: .compare))
             #expect(tab.previewLayout == (vFirst ? .horizontal : .vertical))
@@ -887,13 +887,13 @@ struct ReviewWindowTests {
             #expect(tab.previewLayout == (vFirst ? .horizontal : .vertical))
             #expect(tab.pinned == reference)
             #expect(tab.focused == next)
-            #expect(tab.selection == [next.id])
+            #expect(tab.selection == [candidate.id])
             #expect(workspace.handleReviewShortcut(single, surfaceMode: .compare))
             #expect(tab.mode == .preview)
             #expect(tab.previewLayout == .single)
             #expect(tab.pinned == reference)
             #expect(tab.focused == next)
-            #expect(tab.selection == [next.id])
+            #expect(tab.selection == [candidate.id])
             #expect(windows.isEmpty)
         }
     }
@@ -1054,7 +1054,7 @@ struct ReviewWindowTests {
             #expect(tab.sort == .captured)
             #expect(tab.reverse)
             #expect(tab.focused == reference)
-            #expect(tab.selection == [reference.id])
+            #expect(tab.selection.isEmpty)
             #expect(tab.contactSheetReveal?.captureID == reference.id)
         }
     }
@@ -1076,7 +1076,37 @@ struct ReviewWindowTests {
         }
     }
 
-    @Test func previewFilmstripClickChoosesOnePhotoAndMenuCannotMarkAnUndisplayedPhoto() async throws {
+    @Test(arguments: [0, 1, 2])
+    func inspectionLeavesSelectionAndAnchorIntact(count: Int) async throws {
+        try await withReview { workspace, tab, frames in
+            tab.mode = .preview
+            let selected = Array(frames.prefix(count))
+            tab.selection = Set(selected.map(\.id))
+            tab.anchor = selected.first?.id
+            tab.focus = frames[0].id
+            let original = tab.selection
+            let frame = frames[2]
+            for modifiers: NSEvent.ModifierFlags in [[], .shift, .command] {
+                FrozenMenuTarget(workspace: workspace, tab: tab, capture: frame).choosePreviewFrame(modifiers: modifiers)
+                #expect(tab.selection == original && tab.anchor == selected.first?.id)
+                #expect(tab.focus == frame.id)
+                #expect(workspace.fileTargets(in: .preview) == [frame])
+                #expect(workspace.fileTargets(in: .grid) == selected)
+                #expect(workspace.photoTrashTargets(in: .preview) == [frame])
+                workspace.moveFocus(by: -1, surfaceMode: .preview)
+                #expect(tab.selection == original && tab.anchor == selected.first?.id)
+            }
+            #expect(workspace.fileTargets(in: .preview) == (count == 2 ? selected : [frames[1]]))
+            #expect(workspace.fileTargets(in: .preview, scope: .copyOrReveal) == [frames[1]])
+            let menu = PhotoContextActions(workspace: workspace, tab: tab, capture: frames[0])
+            #expect(menu.revealTargets == [frames[0]])
+            #expect(workspace.fileTargets(in: .grid, scope: .copyOrReveal, clicked: frame) == [frame])
+            workspace.closePreview()
+            #expect(tab.selection == original && tab.anchor == selected.first?.id)
+        }
+    }
+
+    @Test func previewFilmstripPreservesSelectionAndMenuCannotMarkAnUndisplayedPhoto() async throws {
         try await withReview(sidecarTags: true) { workspace, tab, captures in
             let batch: Set<String> = [captures[0].id, captures[1].id]
             tab.mode = .preview; tab.focus = captures[0].id; tab.selection = batch
@@ -1087,12 +1117,12 @@ struct ReviewWindowTests {
             #expect(tab.selection == batch)
             let second = FrozenMenuTarget(workspace: workspace, tab: tab, capture: captures[1])
             second.choosePreviewFrame()
-            #expect(tab.focus == captures[1].id && tab.selection == [captures[1].id])
+            #expect(tab.focus == captures[1].id && tab.selection == batch)
             second.choosePreviewFrame()
-            #expect(tab.selection == [captures[1].id])
+            #expect(tab.selection == batch)
             tab.focus = captures[0].id; tab.selection = batch
             #expect(context.handle(ShortcutChord(key: "rightArrow", modifiers: .shift), workspace: workspace, filmstrip: true))
-            #expect(tab.focus == captures[1].id && tab.selection == [captures[1].id])
+            #expect(tab.focus == captures[1].id && tab.selection == batch)
             tab.focus = captures[0].id; tab.selection = batch
             // File operations retain the group. Marks require a displayed candidate.
             let menu = PhotoContextActions(workspace: workspace, tab: tab, capture: captures[1])
@@ -1105,7 +1135,7 @@ struct ReviewWindowTests {
             #expect(workspace.marksStore.entry(for: captures[1].id).isTagged != true)
             let third = FrozenMenuTarget(workspace: workspace, tab: tab, capture: captures[2])
             third.choosePreviewFrame(modifiers: .command)
-            #expect(tab.visibleSelectionIDs == batch.union([captures[2].id]))
+            #expect(tab.visibleSelectionIDs == batch && tab.focus == captures[2].id)
         }
     }
 
@@ -1687,7 +1717,7 @@ struct ReviewWindowTests {
 
             window.reportVisible(true)
             #expect(grid.numberOfItems(inSection: 0) == 2)
-            #expect(tab.selection == [captures[2].id])
+            #expect(tab.selection.isEmpty)
         }
     }
 
@@ -1721,14 +1751,14 @@ struct ReviewWindowTests {
             controller.update(generation: tab.layoutGeneration)
             #expect(data.snapshot().itemIdentifiers == [captures[0].id, captures[2].id, captures[3].id])
             #expect(tab.focus == captures[2].id)
-            #expect(tab.selection == [captures[2].id])
+            #expect(tab.selection.isEmpty)
 
             tab.reverse = true
             workspace.togglePick(surfaceMode: .preview)
             controller.update(generation: tab.layoutGeneration)
             #expect(data.snapshot().itemIdentifiers == [captures[3].id, captures[0].id])
             #expect(tab.focus == captures[3].id)
-            #expect(tab.selection == [captures[3].id])
+            #expect(tab.selection.isEmpty)
         }
     }
 
@@ -2810,6 +2840,12 @@ struct ReviewWindowTests {
             #expect(label.contains("Tagged"))
             #expect(label.contains("Red label"))
             #expect((second.view.accessibilityValue() as? String)?.hasPrefix("Selected,") == true)
+
+            #expect(grid.selectionIndexPaths == [IndexPath(item: 1, section: 0)])
+            #expect(second.isSelected && second.view.isAccessibilitySelected())
+            #expect(!first.isSelected && !first.view.isAccessibilitySelected())
+            #expect(second.view.accessibilityRole() == .cell)
+            #expect(grid.responds(to: #selector(NSText.copy(_:))))
 
             // Changing a mark alone must wake the grid, even with the same selection.
             workspace.marksStore.setRating(2, for: captures[0].id)

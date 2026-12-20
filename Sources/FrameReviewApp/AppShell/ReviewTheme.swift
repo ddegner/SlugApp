@@ -61,13 +61,17 @@ struct ReviewSubsectionHeading: View {
 
 @MainActor
 enum ReviewPasteboard {
-    @discardableResult static func copy(_ text: String) -> Bool {
+    static var destination: NSPasteboard {
         #if FRAME_REVIEW_UI_TEST_HOST
-        let board = ProcessInfo.processInfo.environment["FRAME_REVIEW_UI_PASTEBOARD"]
+        ProcessInfo.processInfo.environment["FRAME_REVIEW_UI_PASTEBOARD"]
             .map { NSPasteboard(name: .init($0)) } ?? .general
         #else
-        let board = NSPasteboard.general
+        NSPasteboard.general
         #endif
+    }
+
+    @discardableResult static func copy(_ text: String) -> Bool {
+        let board = destination
         board.clearContents()
         return board.setString(text, forType: .string)
     }

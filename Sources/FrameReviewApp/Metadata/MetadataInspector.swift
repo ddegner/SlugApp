@@ -63,6 +63,7 @@ struct MetadataInspector: View {
     @FocusState private var focusedGroupField: InspectorField?
     @FocusState private var focusedGroupIPTC: IPTCEditTarget?
     @State private var revealsCaption = false
+    @State private var guidedSection: InspectorSection?
     @State private var keywordEdit: KeywordEdit?
     @State private var rememberedField: (focus: FieldFocus, responder: ObjectIdentifier?)?
     @State private var focusRestoration: FocusRestoration?
@@ -371,6 +372,7 @@ struct MetadataInspector: View {
 
     private var sections: InspectorLayout {
         var layout = workspace.preferences.inspectorLayout ?? InspectorLayout()
+        if let guidedSection { layout.setExpanded(true, section: guidedSection) }
         if revealsCaption { layout.setExpanded(true, section: .metadata) }
         return layout
     }
@@ -474,12 +476,19 @@ struct MetadataInspector: View {
                                     .padding(.horizontal, Self.chromeInset)
                             }
                         }
+                        .commandOption(.details(section))
                     }
                     metadataActions(capture, snapshot: snapshot, writable: writable, autosaving: autosaving)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .paneDropContainer(sectionDrag)
+            .commandOptionHost(workspace.commandGuide, in: reviewWindow)
+            .onChange(of: workspace.commandGuide.request?.id, initial: true) {
+                guard let request = workspace.commandGuide.request, request.origin == reviewWindow,
+                      let section = InspectorSection.allCases.first(where: { .details($0) == request.option }) else { return }
+                guidedSection = section
+            }
         }
     }
 
@@ -534,6 +543,7 @@ struct MetadataInspector: View {
 
     private func expanded(_ section: InspectorSection) -> Binding<Bool> {
         Binding(get: { sections.expanded.contains(section) }, set: { isExpanded in
+            if guidedSection == section { guidedSection = nil }
             if section == .metadata { revealsCaption = false }
             layoutBinding.wrappedValue.setExpanded(isExpanded, section: section)
         })
