@@ -676,7 +676,7 @@ private struct PreviewContent {
         session.cancelInteractions()
         session.eyeZoomStatus = nil
         session.eyeZoomRequest = EyeZoomRequest(
-            capture: capture, leaseID: ObjectIdentifier(tab.lease),
+            capture: capture, leaseID: ObjectIdentifier(tab.lease), navigation: tab.navigationGeneration,
             magnification: session.magnification, anchor: session.candidate.anchor)
     }
 
@@ -690,7 +690,8 @@ private struct PreviewContent {
         session.eyeZoomRequest = nil
         guard workspace.keyReviewWindow == .preview, workspace.activeTab === tab,
             tab.previewFocused?.id == request.capture.id, tab.previewFocused?.primary == request.capture.primary,
-            ObjectIdentifier(tab.lease) == request.leaseID, !workspace.hasReviewModal, !workspace.isQuitting,
+            ObjectIdentifier(tab.lease) == request.leaseID, tab.navigationGeneration == request.navigation,
+            !workspace.hasReviewModal, !workspace.isQuitting,
             session.magnification == request.magnification, session.candidate.anchor == request.anchor
         else { return }
 
@@ -897,7 +898,17 @@ private struct PreviewPane: View {
     @State private var thumbnailLookahead = PreviewLookahead(.thumbnail)
     @State private var fitLookahead = PreviewLookahead(.fit)
 
+    private var eyePreparation: EyeFocusInput? {
+        guard acceptsKeys, navigation?.mode != .survey, magnification == .fit, !isInteracting,
+              !session.isSteppingFit, !isSplitResizing, workspace.previewPresentation.isActive,
+              !workspace.runningTransfer, !workspace.hasReviewModal, !workspace.isQuitting,
+              let capture, let rendered, rendered.request.representation == .fit,
+              rendered.leaseID == ObjectIdentifier(lease), rendered.belongs(to: capture) else { return nil }
+        return EyeFocusInput(capture: capture, lease: lease, rendered: rendered)
+    }
+
     var body: some View {
+        let preparation = eyePreparation
         VStack(spacing: 0) {
             viewport.overlay(alignment: .bottom) { marks }
             if let title {
@@ -918,25 +929,27 @@ private struct PreviewPane: View {
                 .accessibilityHidden(true)
             }
         }
+        .task(id: preparation?.key, priority: .utility) {
+            guard acceptsKeys, !Task.isCancelled else { return }
+            session.eyeFocus.cancel()
+            guard let preparation else { return }
+            // Single-photo Fit already waits for navigation to settle. Compare does not.
+            if navigation?.mode == .compare {
+                do { try await Task.sleep(for: PreviewSession.fitSettleDelay) } catch { return }
+            }
+            guard !Task.isCancelled, currentNavigation != nil, session.eyeZoomRequest == nil else { return }
+            session.eyeFocus.prepare(preparation, using: workspace.media)
+        }
+        .onDisappear {
+            if acceptsKeys { session.eyeFocus.cancel() }
+        }
         .task(id: eyeZoom) {
             guard let work = eyeZoom, capture?.id == work.capture.id, capture?.primary == work.capture.primary,
                 ObjectIdentifier(lease) == work.leaseID
             else { return }
-            defer { withExtendedLifetime(lease) {} }
             do {
-                let image: ReviewImage
-                let primary = work.capture.primary
-                if let rendered, rendered.belongs(to: work.capture), rendered.request.url == primary.url,
-                    rendered.request.representation != .thumbnail
-                {
-                    image = rendered.image
-                } else {
-                    // A companion JPEG may be cropped differently from the original.
-                    let request = reviewRequest(work.capture, representation: .fit, pixels: 1536, pairedJPEG: false)
-                    image = try await workspace.media.image(for: request, priority: .preview)
-                }
-                try Task.checkCancellation()
-                let eye = try await EyeFocusDetector.locate(in: image.image)
+                let input = EyeFocusInput(capture: work.capture, lease: lease, rendered: rendered)
+                let eye = try await session.eyeFocus.locate(input, using: workspace.media)
                 try Task.checkCancellation()
                 onEyeZoomComplete?(work, eye.map(EyeZoomResult.eye) ?? .noEye)
             } catch is CancellationError {

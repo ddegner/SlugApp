@@ -294,8 +294,9 @@ public actor MediaPipeline {
 
     private struct Subscriber {
         let traceID: UInt64
-        let priority: ReviewImagePriority
+        var priority: ReviewImagePriority
         let useLocalGridParallelism: Bool
+        let cacheResult: Bool
         let continuation: CheckedContinuation<ReviewImage, any Error>
     }
 
@@ -516,7 +517,8 @@ public actor MediaPipeline {
     public func image(
         for request: ReviewImageRequest,
         priority: ReviewImagePriority,
-        useLocalGridParallelism: Bool = false
+        useLocalGridParallelism: Bool = false,
+        cacheResult: Bool = true
     ) async throws -> ReviewImage {
         try Task.checkCancellation()
         ReviewTrace.record("decode_requested", id: ReviewTrace.interaction, capture: request.url.lastPathComponent)
@@ -548,6 +550,7 @@ public actor MediaPipeline {
                     traceID: ReviewTrace.interaction,
                     priority: priority,
                     useLocalGridParallelism: localVisibleThumbnail,
+                    cacheResult: cacheResult,
                     continuation: continuation
                 )
                 if var job = jobs[request] {
@@ -573,6 +576,17 @@ public actor MediaPipeline {
         }
         try Task.checkCancellation()
         return image
+    }
+
+    /// A command claiming a one-use sample should get a foreground slot even when
+    /// neighboring photos are still queued. Keep the existing decode and continuation.
+    public func prioritizeSample(for request: ReviewImageRequest) {
+        guard var job = jobs[request] else { return }
+        for (id, subscriber) in job.subscribers where !subscriber.cacheResult && subscriber.priority == .prefetch {
+            job.subscribers[id]?.priority = .preview
+        }
+        jobs[request] = job
+        if job.worker == nil { schedule() }
     }
 
     /// Returns the exact decoded image from memory without scheduling any work.
@@ -838,8 +852,13 @@ public actor MediaPipeline {
                 }
                 return
             }
-            evictDecodedImages(toFit: value.cost)
-            memory.withLock { $0.insert(value, for: request) }
+            // A one-use analysis sample can share a decode with a viewer. Only keep
+            // the pixels if at least one remaining subscriber needs the rendition cached.
+            let cacheResult = job.subscribers.values.contains(where: \.cacheResult)
+            if cacheResult {
+                evictDecodedImages(toFit: value.cost)
+                memory.withLock { $0.insert(value, for: request) }
+            }
             if memoryPressure != .normal {
                 let budget = memoryPressure == .critical ? 0 : memoryLimit / 4
                 let discarded = memory.withLock { $0.evict(to: budget) }
@@ -848,7 +867,7 @@ public actor MediaPipeline {
             for subscriber in job.subscribers.values {
                 subscriber.continuation.resume(returning: value)
             }
-            if !fromDisk {
+            if cacheResult && !fromDisk {
                 let preparesFit = priority == .previewFitLookahead || job.subscribers.values.contains {
                     $0.priority == .previewFitLookahead
                 }

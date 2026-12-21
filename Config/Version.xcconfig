@@ -1,6 +1,6 @@
 // The app and its embedded RAW preview service ship together.
-MARKETING_VERSION = 0.1.31
-CURRENT_PROJECT_VERSION = 37
+MARKETING_VERSION = 0.1.32
+CURRENT_PROJECT_VERSION = 38
 
 // The app bundle and About panel use this copy.
 APP_DISPLAY_NAME = Slug:

@@ -4,6 +4,20 @@ import Vision
 enum EyeFocusDetector {
     private static let maximumSampleSide = 1_792
 
+    // First use of Vision can take several seconds. Prime it once without opening a photo
+    // or making launch, navigation or a real request wait for this task.
+    private static let startup = Task.detached(priority: .utility) {
+        guard let context = CGContext(
+            data: nil, width: 256, height: 256, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ) else { return }
+        context.setFillColor(gray: 0.5, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 256, height: 256))
+        if let image = context.makeImage() { _ = try? await locate(in: image) }
+    }
+
+    static func warmUp() { _ = startup }
+
     /// Returns the eye location in the viewer's upper-left normalized coordinate space.
     @concurrent static func locate(in image: CGImage) async throws -> CGPoint? {
         try Task.checkCancellation()

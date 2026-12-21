@@ -27,6 +27,51 @@ struct MediaPipelineTests {
         #expect(replaced.cachedInspectionRequest() == nil)
     }
 
+    @Test func oneUseSamplesDoNotPopulateOrEvictAMatchingCachedPreview() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReview-Sample-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appending(path: "Photo.jpg")
+        try writeJPEG(at: url, orientation: .up)
+        let file = try #require(PhotoFile(url: url, kind: .raster))
+        let request = ReviewImageRequest(url: url, revision: file.revision, isRAW: false,
+                                         representation: .fit, maximumPixelSize: 1536)
+        let pipeline = MediaPipeline()
+        let sample = try await pipeline.image(for: request, priority: .prefetch, cacheResult: false)
+        #expect(sample.pixelWidth > 0)
+        #expect(pipeline.peekCachedImage(for: request) == nil)
+        let normal = try await pipeline.image(for: request, priority: .preview)
+        let reuse = try await pipeline.image(for: request, priority: .prefetch, cacheResult: false)
+        #expect(reuse.image === normal.image)
+        #expect(pipeline.peekCachedImage(for: request)?.image === normal.image)
+    }
+
+    @Test func claimingAPendingSampleKeepsItWhenBackgroundWorkIsCancelled() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReview-Claim-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appending(path: "Photo.jpg")
+        try writeJPEG(at: url, orientation: .up)
+        let file = try #require(PhotoFile(url: url, kind: .raster))
+        let request = ReviewImageRequest(url: url, revision: file.revision, isRAW: false,
+                                         representation: .fit, maximumPixelSize: 1536)
+
+        // Register both subscribers and apply pressure in one actor turn, before
+        // the decoder can deliver its result. Only the claimed sample should survive.
+        func claim(on pipeline: isolated MediaPipeline) async throws {
+            let background = Task.immediate { try await pipeline.image(for: request, priority: .prefetch) }
+            let sample = Task.immediate {
+                try await pipeline.image(for: request, priority: .prefetch, cacheResult: false)
+            }
+            pipeline.prioritizeSample(for: request)
+            pipeline.handleMemoryPressure(.critical)
+            await #expect(throws: CancellationError.self) { try await background.value }
+            #expect(try await sample.value.pixelWidth > 0)
+            #expect(pipeline.peekCachedImage(for: request) == nil)
+        }
+        try await claim(on: MediaPipeline())
+    }
+
     @Test func memoryPressureRetainsDisplayedImagesAndForegroundRequests() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "FrameReview-Pressure-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

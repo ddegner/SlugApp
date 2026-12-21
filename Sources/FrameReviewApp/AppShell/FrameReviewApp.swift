@@ -640,6 +640,7 @@ private struct ReviewScene: ViewModifier {
                 await Task.yield()
                 if !applicationDelegate.hasFinderRequest { workspace.restoreFolderBrowserIfNeeded() }
                 applicationDelegate.showStartupCommandPaletteIfNeeded()
+                EyeFocusDetector.warmUp()
             }
         }
     }

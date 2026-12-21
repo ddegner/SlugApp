@@ -97,6 +97,8 @@ struct PreviewNeighborReplayTests {
         }
         #expect(viewer.image?.width == fullPixels)
         #expect(workspace.previewSession?.isSteppingFit == false)
+        try await waitFor { workspace.previewSession?.eyeFocus.prepared?.key.captureID == settled.id }
+        #expect(workspace.previewSession?.eyeFocus.prepared?.key.request.maximumPixelSize == fullPixels)
 
         try await waitFor { cachedFit(initial, pixels: browsingPixels) != nil }
         let firstFull = try #require(cachedFit(initial, pixels: fullPixels))
@@ -203,6 +205,11 @@ struct PreviewNeighborReplayTests {
             return workspace.media.peekCachedImage(for: request)?.image
         }
         #expect(prefetched != nil, "Expected the actual arrow target in the Fit cache before stepping.")
+        let eye = try #require(await waitFor { workspace.previewSession?.eyeFocus.prepared })
+        #expect(eye.key.captureID == current.id)
+        #expect(eye.key.request.representation == .fit)
+        #expect(workspace.previewSession?.magnification == .fit)
+        #expect(workspace.previewSession?.eyeZoomStatus == nil)
         #expect(tab.focus == current.id)
         #expect(tab.pinned?.id == pin.id)
         let command: ShortcutCommand = direction > 0 ? .nextFrame : .previousFrame
@@ -260,6 +267,7 @@ struct PreviewNeighborReplayTests {
             return viewer.image === image.image && workspace.previewSession?.magnification == .pixels ? true : nil
         } == true)
         try #require(await waitFor { viewer.surface?.layer?.sublayers?.first?.contents == nil ? true : nil } == true)
+        #expect(workspace.previewSession?.eyeFocus.prepared == nil)
         window.reportVisible(false)
         try #require(await waitFor { viewer.isActive ? nil : true } == true)
         for _ in 0..<4 { await Task.yield() }

@@ -122,11 +122,14 @@ final class PreviewSession {
     func loader(isReference: Bool) -> PreviewLoader { isReference ? referenceLoader : candidateLoader }
     var focus: PreviewFocus = .canvas
     var focusRequest = UUID()
+    let eyeFocus = EyeFocusPreparation()
     var eyeZoomRequest: EyeZoomRequest?
     var eyeZoomStatus: String?
     var fitPercentage: CGFloat?
     var commandGeneration = 0
     @ObservationIgnored var filmstripVisibleIDs: [String] = []
+
+    static let fitSettleDelay = Duration.milliseconds(180)
 
     func updateFitNavigation(_ target: PreviewMarkTarget?) {
         if target == nil { navigationKeys.end() }
@@ -142,7 +145,7 @@ final class PreviewSession {
         }
         fitNavigation = isSteppingFit ? .repeating : .single
         fitSettleTask = Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
+            do { try await Task.sleep(for: Self.fitSettleDelay) } catch { return }
             guard let self, !Task.isCancelled, self.fitNavigationTarget == target else { return }
             self.fitNavigation = .idle
             self.fitSettleTask = nil
@@ -205,6 +208,7 @@ struct EyeZoomRequest: Equatable {
     let token = UUID()
     let capture: PhotoCapture
     let leaseID: ObjectIdentifier
+    let navigation: UInt64
     let magnification: PreviewMagnification
     let anchor: PreviewAnchor?
 }
