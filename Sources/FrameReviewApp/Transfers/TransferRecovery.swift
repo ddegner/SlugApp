@@ -115,6 +115,10 @@ extension Workspace {
         access.remember(lease, asRecent: false)
         jobLeases[jobID, default: []].removeAll { $0.url == lease.url }
         jobLeases[jobID, default: []].append(lease)
+        if transferWorkflow.stoppedIngest?.id == jobID {
+            transferWorkflow.stoppedIngest?.message = nil
+            return "Folder access updated. Use Continue in Activity when you’re ready."
+        }
         return "Folder access updated. Review the files in Finder. The interrupted rename remains stopped."
     }
 }

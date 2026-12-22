@@ -191,6 +191,48 @@ final class OperationJournal {
         }
     }
 
+    private static let summaryColumns = """
+        j.id, j.kind, j.created, p.total_count, p.completed_count, p.failed_count,
+        p.primary_destination, p.backup_destination, p.manual_photo_copy, p.copy_finish_action,
+        p.ingest_finish_action, p.auto_ingest_rule_id, p.manual_ingest
+        """
+
+    /// Select the latest accepted Ingest first. Even a completed successor retires
+    /// Continue, while a Copy, Rename or an unconfirmed preview leaves it alone.
+    func stoppedIngestSummary() throws -> FileJobSummary? {
+        try ensureSummaryProjection()
+        return try statement("""
+            SELECT \(Self.summaryColumns),
+                   json_extract(CAST(i.payload AS TEXT), '$.ingestEnding') = 'stopped'
+            FROM file_jobs j JOIN file_job_summaries p ON p.job_id = j.id
+              JOIN file_job_items i ON i.job_id = j.id AND i.ordinal = 0
+            WHERE j.kind = 'copy' AND p.manual_photo_copy = 0 AND p.copy_finish_action IS NULL
+              AND (p.manual_ingest = 1 OR p.ingest_finish_action IS NOT NULL OR p.auto_ingest_rule_id IS NOT NULL)
+              AND COALESCE(json_extract(CAST(i.payload AS TEXT), '$.reviewHistoryReplay'), 0) = 0
+            ORDER BY j.rowid DESC LIMIT 1
+            """) { stmt in
+            guard try next(stmt), sqlite3_column_int(stmt, 13) == 1 else { return nil }
+            let latest = try summary(stmt)
+            return latest.isComplete || latest.failedCount > 0 ? nil : latest
+        }
+    }
+
+    func restoreIngestReceipts(_ job: inout FileJob) throws {
+        guard try ingestSourceProjectionExists() else { return }
+        try statement("SELECT capture_group, payload FROM file_ingest_source_receipts WHERE job_id = ?") { stmt in
+            try bind(job.id.uuidString, to: stmt, at: 1)
+            let decoder = JSONDecoder()
+            while try next(stmt) {
+                try Task.checkCancellation()
+                guard let bytes = sqlite3_column_blob(stmt, 1) else { throw FileOperationError.invalidRecipe }
+                let data = Data(bytes: bytes, count: Int(sqlite3_column_bytes(stmt, 1)))
+                let record = try decoder.decode(IngestJournalSourcePayload.self, from: data)
+                job.ingestSourceReceipts[Int(sqlite3_column_int64(stmt, 0))] = record.receipt
+                job.ingestSourceRoute = record.route
+            }
+        }
+    }
+
     func ingestSourceRecords(for keys: [String]) throws -> [String: [IngestJournalSourceRecord]] {
         guard !keys.isEmpty, try ingestSourceProjectionExists() else { return [:] }
         let encodedKeys = try JSONEncoder().encode(Array(Set(keys)))
@@ -370,9 +412,7 @@ final class OperationJournal {
         if migrating { try ensureSummaryProjection() }
         let projection = try summaryProjectionExists() ? "file_job_summaries" : "(\(Self.summaryBackfillSQL))"
         return try statement("""
-            SELECT j.id, j.kind, j.created, p.total_count, p.completed_count, p.failed_count,
-                   p.primary_destination, p.backup_destination, p.manual_photo_copy, p.copy_finish_action,
-                   p.ingest_finish_action, p.auto_ingest_rule_id, p.manual_ingest
+            SELECT \(Self.summaryColumns)
             FROM file_jobs AS j JOIN \(projection) AS p ON j.id = p.job_id
             WHERE COALESCE((SELECT json_extract(CAST(i.payload AS TEXT), '$.reviewHistoryReplay')
                     FROM file_job_items AS i WHERE i.job_id = j.id AND i.ordinal = 0), 0) = 0
@@ -391,6 +431,9 @@ final class OperationJournal {
         try ensureSummaryProjection()
         if !job.ingestSourceReceipts.isEmpty { try ensureIngestSourceProjection() }
         try transaction {
+            if let prior = job.items.first?.continuedFrom, try stoppedIngestSummary()?.id != prior {
+                throw FileOperationError.invalidRecipe
+            }
             try statement("INSERT INTO file_jobs(id, kind, created) VALUES (?, ?, ?)") { stmt in
                 try bind(job.id.uuidString, to: stmt, at: 1)
                 try bind(job.kind.rawValue, to: stmt, at: 2)

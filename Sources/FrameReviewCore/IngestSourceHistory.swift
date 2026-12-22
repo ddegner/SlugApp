@@ -24,9 +24,6 @@ public enum IngestSourceHistoryMatch: Equatable, Sendable {
 public struct IngestSourceHistoryEntry: Sendable {
     public let receipt: IngestSourceCaptureReceipt?
     public let match: IngestSourceHistoryMatch
-    public var incompleteJobs: Set<UUID> = []
-    /// This capture's planned files in those jobs, so a new request can finish them.
-    public var incompleteItems: Set<UUID> = []
 }
 
 struct IngestSourceRoute: Codable, Sendable {
@@ -152,12 +149,16 @@ public struct IngestSourceCaptureReceipt: Codable, Sendable {
         }
         for member in members {
             try Task.checkCancellation()
-            guard try IngestSourceFileVersion.read(member.url) == member.version else {
-                throw FileOperationError.changed(member.url)
-            }
-            if verifyContents, !trustedLocalVersion {
+            // The same volume can get a new device number when the card is reinserted.
+            let current = try IngestSourceFileVersion.read(member.url)
+            let remounted = current.device != member.version.device
+            if remounted {
+                guard current.hasSamePersistentVersion(as: member.version),
+                      try SourceContext(sourceRoot)?.device == current.device else { throw FileOperationError.changed(member.url) }
+            } else if current != member.version { throw FileOperationError.changed(member.url) }
+            if (verifyContents || remounted), !trustedLocalVersion {
                 guard let expected = member.completeDigest,
-                      try FileOperations.ingestSourceDigest(member.url, version: member.version) == expected else {
+                      try FileOperations.ingestSourceDigest(member.url, version: current) == expected else {
                     throw FileOperationError.changed(member.url)
                 }
             }

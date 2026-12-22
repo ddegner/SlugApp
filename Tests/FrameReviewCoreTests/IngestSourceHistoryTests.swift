@@ -131,6 +131,59 @@ struct IngestSourceHistoryTests {
         #expect(throws: FileOperationError.self) { try skipped.revalidate(verifyContents: true) }
     }
 
+    @Test func onlyTheLatestAcceptedIngestCanContinue() async throws {
+        let f = try Fixture()
+        defer { f.remove() }
+        let worker = try FileOperations(journalURL: f.journal) { _, point in
+            if case .afterPublish = point { withUnsafeCurrentTask { $0?.cancel() } }
+        }
+        let source = try f.write("A.JPG", bytes: Data([1]))
+        let other = try f.write("B.JPG", bytes: Data([2]))
+        let plan = try await worker.previewIngest(groups: [IngestGroup(files: [source]), IngestGroup(files: [other])],
+                                                   primary: f.primary)
+        let job = try await worker.confirmIngest(plan)
+        let run = Task { try await worker.run(jobID: job.id) }
+        await #expect(throws: CancellationError.self) { try await run.value }
+        let stopped = try #require(try await worker.job(id: job.id))
+        _ = try await worker.planCopy(groups: [[other]], primary: f.second)
+        _ = try await worker.planRename(groups: [[other]], recipe: .init(prefix: "Renamed_"))
+        let fresh = try await worker.previewIngest(groups: [IngestGroup(files: [source])], primary: f.second)
+        let continuation = try await worker.prepareIngestContinuation(stopped)
+        #expect(try await worker.stoppedIngest()?.id == job.id)
+        _ = try await worker.confirmIngest(fresh)
+        #expect(try await worker.stoppedIngest() == nil)
+        await #expect(throws: FileOperationError.self) { try await worker.confirmIngest(continuation) }
+        #expect(!FileManager.default.fileExists(atPath: f.primary.appending(path: "B.JPG").path))
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["SLUG_MEASURE_INGEST"] == "1"),
+          arguments: [250, 500, 1000, 1500])
+    func continuationPlanning(size: Int) async throws {
+        let f = try Fixture()
+        defer { f.remove() }
+        let worker = try FileOperations(journalURL: f.journal) { _, point in
+            if case .afterPublish = point { withUnsafeCurrentTask { $0?.cancel() } }
+        }
+        let captures = try (0..<size).map { index in
+            let file = try f.write("Photo_\(index).JPG", bytes: Data(String(index).utf8))
+            return IngestSourceCapture(id: String(index), sourceRoot: f.source, members: [file])
+        }
+        let history = try await worker.ingestSourceHistory(for: captures, primary: f.primary, backup: nil, incremental: true)
+        let groups = captures.map { IngestGroup(files: $0.members, sourceRoot: f.source, sourceReceipt: history[$0.id]?.receipt) }
+        let start = ContinuousClock.now
+        let preview = try await worker.previewIngest(groups: groups, primary: f.primary, renamesNewConflicts: true)
+        let fresh = ContinuousClock.now - start
+        let job = try await worker.confirmIngest(preview)
+        let run = Task { try await worker.run(jobID: job.id) }
+        await #expect(throws: CancellationError.self) { try await run.value }
+        let resume = ContinuousClock.now
+        let stopped = try #require(try await worker.job(id: job.id))
+        let continued = try await worker.prepareIngestContinuation(stopped)
+        let elapsed = ContinuousClock.now - resume
+        #expect(continued.items.map(\.destination) == preview.items.map(\.destination))
+        print("Ingest planning for \(size) captures, fresh \(fresh), Continue including journal read \(elapsed)")
+    }
+
     private struct Fixture {
         let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
             .appendingPathComponent("FrameReviewSourceHistory-" + UUID().uuidString, isDirectory: true)

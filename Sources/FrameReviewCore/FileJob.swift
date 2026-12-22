@@ -136,6 +136,7 @@ public struct FileJobItem: Identifiable, Codable, Sendable {
     // Reporting and publication safety are independent. A partial pair can still
     // require protection after its one terminal event has reached the Log.
     var ingestEnding: IngestEnding?
+    var continuedFrom: UUID?
     var ingestReportPending: Bool?
     var needsIngestInspection: Bool?
     var publicationUncertain: Bool?
@@ -837,22 +838,17 @@ public struct IngestGroup: Sendable {
     public let relativeDirectory: [String]
     public let sourceRoot: URL?
     let sourceReceipt: IngestSourceCaptureReceipt?
-    let incompleteJobs: Set<UUID>
-    let incompleteItems: Set<UUID>
 
     public init(
         files: [URL], relativeDirectory: [String] = [], outputStem: String? = nil,
         metadata: PhotoCopyMetadata? = nil, expectedNoSidecar: URL? = nil, sourceRoot: URL? = nil,
-        reviewedCapture: PhotoCapture? = nil, sourceReceipt: IngestSourceCaptureReceipt? = nil,
-        incompleteJobs: Set<UUID> = [], incompleteItems: Set<UUID> = []
+        reviewedCapture: PhotoCapture? = nil, sourceReceipt: IngestSourceCaptureReceipt? = nil
     ) {
         copy = PhotoCopyGroup(files: files, outputStem: outputStem, metadata: metadata, expectedNoSidecar: expectedNoSidecar,
                               reviewedCapture: reviewedCapture)
         self.relativeDirectory = relativeDirectory
         self.sourceRoot = sourceRoot
         self.sourceReceipt = sourceReceipt
-        self.incompleteJobs = incompleteJobs
-        self.incompleteItems = incompleteItems
     }
 }
 

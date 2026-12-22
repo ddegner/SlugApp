@@ -118,8 +118,6 @@ public actor FileOperations {
         for (capture, receipt) in observed {
             try Task.checkCancellation()
             var match = IngestSourceHistoryMatch.new
-            var incompleteJobs = Set<UUID>()
-            var incompleteItems = Set<UUID>()
             for record in records[receipt.sourceKey] ?? [] {
                 try Task.checkCancellation()
                 let items = record.itemIDs.compactMap { outputs[$0] }
@@ -139,15 +137,11 @@ public actor FileOperations {
                     break
                 }
                 if Self.overlapsIngestRoute(record.route, items: items, primary: primary, backup: backup) {
-                    incompleteJobs.insert(record.jobID)
-                    incompleteItems.formUnion(record.itemIDs)
                     if match == .new { match = .incomplete(jobID: record.jobID) }
                 }
             }
             if match != .new {
-                history[capture.id] = IngestSourceHistoryEntry(receipt: receipt, match: match,
-                                                             incompleteJobs: match == .completed ? [] : incompleteJobs,
-                                                             incompleteItems: match == .completed ? [] : incompleteItems)
+                history[capture.id] = IngestSourceHistoryEntry(receipt: receipt, match: match)
             } else {
                 withoutReceipt.append((capture, receipt))
             }
@@ -163,8 +157,6 @@ public actor FileOperations {
             try Task.checkCancellation()
             let candidates = receipt.members.lazy.compactMap { legacy[$0.url.path] }.first ?? []
             var match = IngestSourceHistoryMatch.new
-            var incompleteJobs = Set<UUID>()
-            var incompleteItems = Set<UUID>()
             for candidate in candidates {
                 try Task.checkCancellation()
                 let completed = Self.isCompletedIngestCapture(candidate.items)
@@ -179,13 +171,9 @@ public actor FileOperations {
                                                                itemIDs: candidate.items.map(\.id)))
                     break
                 }
-                incompleteJobs.insert(candidate.jobID)
-                incompleteItems.formUnion(candidate.items.map(\.id))
                 if match == .new { match = .incomplete(jobID: candidate.jobID) }
             }
-            history[capture.id] = IngestSourceHistoryEntry(receipt: receipt, match: match,
-                                                         incompleteJobs: match == .completed ? [] : incompleteJobs,
-                                                         incompleteItems: match == .completed ? [] : incompleteItems)
+            history[capture.id] = IngestSourceHistoryEntry(receipt: receipt, match: match)
         }
         try journal.promoteIngestSourceRecords(promotions)
         return history
@@ -328,8 +316,6 @@ public actor FileOperations {
     ) throws -> (job: FileJob, destinations: CopyDestinations) {
         let lease = try journal.acquireExecutionLease()
         defer { withExtendedLifetime(lease) {} }
-        // Runs before the lease is released, including after a partial run.
-        defer { try? resolveIngestInspections(with: jobID) }
         guard var job = try journal.load(jobID) else { throw FileOperationError.unknownJob(jobID) }
         guard job.isHistoryReplay == historyReplay, !job.isManagedBatch, !job.items.isEmpty,
               job.items[0].started != true, job.items.allSatisfy({ $0.status == .pending && $0.stageIdentity == nil }) else {
@@ -342,25 +328,25 @@ public actor FileOperations {
         }
         job.items[0].started = true
         try journal.update(job.items[0], jobID: jobID)
+        let destinations: CopyDestinations
         do {
-            let result = try execute(&job, progress: progress)
+            destinations = try execute(&job, progress: progress)
             // Stop can arrive during the last publication. Keep its receipt,
             // but never launch a success-only follow-up for a stopped command.
-            if job.isComplete {
-                try Task.checkCancellation()
-                return result
-            }
+            if job.isComplete { try Task.checkCancellation() }
         } catch {
             try sealInterruptedBatch(&job, ending: error is CancellationError && job.failedCount == 0 ? .stopped : .failed)
+            try resolveIngestInspections(with: job)
             throw error
         }
-        try sealInterruptedBatch(&job, ending: .failed)
-        return (job, job.copyDestinations)
+        if !job.isComplete { try sealInterruptedBatch(&job, ending: .failed) }
+        try resolveIngestInspections(with: job)
+        return (job, job.isComplete ? destinations : job.copyDestinations)
     }
 
     func execute(
         _ job: inout FileJob, progress: @escaping @Sendable (TransferProgressUpdate) -> Void
-    ) throws -> (job: FileJob, destinations: CopyDestinations) {
+    ) throws -> CopyDestinations {
         var reporter = ProgressReporter(job: job, progress: progress)
         reporter.report(job, force: true)
         var captures = DestinationCaptureIndex(items: job.items)
@@ -470,7 +456,7 @@ public actor FileOperations {
                 if indexes.contains(where: { job.items[$0].status == .failed }) { break }
             }
         }
-        return (job, reporter.finish(job))
+        return reporter.finish(job)
     }
 
 }

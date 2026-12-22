@@ -402,6 +402,43 @@ extension Workspace {
         return transferTask
     }
 
+    var canContinueIngest: Bool {
+        canReconnectTransferFolders && !hasReviewModal && reviewFileReplayID == nil
+            && transferReservations != nil && transferWorkflow.stoppedIngest != nil
+    }
+
+    @discardableResult
+    func continueIngest(_ id: UUID) -> Task<Void, Never>? {
+        guard canContinueIngest, transferWorkflow.stoppedIngest?.id == id, let operations else { return nil }
+        let revision = ingestTabActivationRevision
+        transferWorkflow.stoppedIngest?.message = "Checking the original files and folders…"
+        let task = Task {
+            defer { transferWorkflow.commitTask = nil }
+            do {
+                guard let original = try await operations.historyReader.job(id: id) else {
+                    throw FileOperationError.unknownJob(id)
+                }
+                let folders = Set(original.items.flatMap {
+                    [$0.source.deletingLastPathComponent(), $0.destination.deletingLastPathComponent()]
+                })
+                let grants = access.authorizations(for: folders, retaining: jobLeases[id] ?? [])
+                let preview = try await operations.prepareIngestContinuation(original)
+                try Task.checkCancellation()
+                if let block = newTransferPlanBlock(for: preview.items.lazy.flatMap({ [$0.source, $0.destination] })) {
+                    throw HandoffAdmissionError(reason: block)
+                }
+                let job = try await operations.confirmIngest(preview)
+                try launchConfirmedIngest(job, sources: grants, primary: FolderLease(preview.primary),
+                                          backup: preview.backup.map { FolderLease($0) }, activationRevision: revision)
+            } catch {
+                guard transferWorkflow.stoppedIngest?.id == id else { return }
+                transferWorkflow.stoppedIngest?.message = error.localizedDescription
+            }
+        }
+        transferWorkflow.commitTask = task
+        return task
+    }
+
     func launchConfirmedIngest(
         _ job: FileJob, sources: [FolderLease], primary: FolderLease, backup: FolderLease?,
         activationRevision: UUID
@@ -549,6 +586,7 @@ extension Workspace {
                     }
                     if !Task.isCancelled { needsBatchRecovery = false }
                 }
+                let stopped = try await operations.stoppedIngest()
                 let jobs = try await operations.unfinishedJobs(kind: .rename)
                 var reservations = await Task.detached(priority: .utility) {
                     var reservations: [UUID: TransferReservation] = [:]
@@ -560,6 +598,9 @@ extension Workspace {
                 guard !Task.isCancelled else { return }
                 if let id = dropJobStatus?.id, let drop = transferWorkflow.reservations?[id] {
                     reservations[id] = drop
+                }
+                if stopped?.id != transferWorkflow.stoppedIngest?.id {
+                    transferWorkflow.stoppedIngest = stopped.map { .transfer($0, progress: nil, phase: .stopped) }
                 }
                 transferWorkflow.reservations = reservations
             }
@@ -690,6 +731,10 @@ extension Workspace {
         transferWorkflow.runningItems.removeAll()
         operationMessage = nil
         let isIngest = job.isIngest
+        if isIngest, let previous = transferWorkflow.stoppedIngest {
+            jobLeases.removeValue(forKey: previous.id)
+            transferWorkflow.stoppedIngest = nil
+        }
         // Only new jobs enter this worker. A reversal has its own journaled plan.
         let rename = job.kind == .rename
         let targets = rename ? reviewFileTargets(job.items)
@@ -852,7 +897,12 @@ extension Workspace {
                                               keepRenameReservation: latestJob != nil || !firstRun || currentJob?.id == job.id)
                 let stopped = latestJob?.ingestEnding.map { $0 == .stopped } ?? (error is CancellationError)
                 let reason = stopped ? "Stopped. Published files have been kept." : error.localizedDescription
-                operationMessage = [reason, (latestJob ?? job).resultCounts, job.freshStartMessage].compactMap { $0 }.joined(separator: " ")
+                let restart = stopped && isIngest ? nil : job.freshStartMessage
+                operationMessage = [reason, (latestJob ?? job).resultCounts, restart].compactMap { $0 }.joined(separator: " ")
+                if let latestJob, latestJob.ingestEnding == .stopped, !latestJob.isComplete {
+                    jobLeases[job.id] = leases
+                    transferWorkflow.stoppedIngest = .transfer(latestJob.summary, progress: liveTransferProgress, phase: .stopped)
+                }
                 let latest = currentJobSummary.flatMap { $0.id == job.id ? $0 : nil } ?? jobSummary
                 let failure: FileOperationFailure?
                 if case .journal = error as? FileOperationError { failure = .init(stage: .journal, error: error) }

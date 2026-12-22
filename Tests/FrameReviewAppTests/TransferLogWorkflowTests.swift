@@ -164,37 +164,22 @@ struct TransferLogWorkflowTests {
     }
 
     @Test(arguments: [false, true])
-    func incrementalIngestFinishesAStoppedJobInItsFolder(captioned: Bool) async throws {
-        let stops = OSAllocatedUnfairLock(initialState: true)
-        let fixture = try HistoryFixture { _, checkpoint in
-            // Stop after the first file, partway through the first capture.
-            if case .afterPublish = checkpoint, stops.withLock({ $0 }) {
-                withUnsafeCurrentTask { $0?.cancel() }
-            }
-        }
-        defer { fixture.remove() }
+    func continueFinishesAStoppedJobInItsFolder(captioned: Bool) async throws {
+        let names = captioned ? ["A.ARW", "B.ARW", "C.ARW"] : ["A.ARW", "A.JPG", "B.ARW", "C.ARW"]
+        let fixture = try await stoppedFixture(names, captioned: captioned)
         let workspace = fixture.workspace
-        defer { workspace.tabs.forEach(workspace.close) }
-        for name in ["A.ARW", "A.JPG", "B.ARW", "C.ARW"] { _ = try fixture.photo(name) }
-        if captioned { try FileManager.default.removeItem(at: fixture.source.appending(path: "A.JPG")) }
-        workspace.refreshHistory()
-        await workspace.historyTask?.value
-
-        let stopped = try await fixture.ingest(captioned: captioned)
-        await workspace.commitTransfer(stopped)?.value
-        await workspace.transferTask?.value
+        defer { workspace.tabs.forEach(workspace.close); fixture.remove() }
         let first = try #require(workspace.currentJob)
         try #require(first.completedCount == 1 && !first.isComplete)
         let published = try #require(first.items.first { $0.status == .complete }).destination
         let identity = try FileManager.default.attributesOfItem(atPath: published.path)[.systemFileNumber] as? Int
-        stops.withLock { $0 = false }
 
-        let resumed = try await fixture.ingest(captioned: captioned)
-        try #require(resumed.error == nil)
-        await workspace.commitTransfer(resumed)?.value
+        await (try #require(workspace.continueIngest(first.id))).value
         await workspace.transferTask?.value
         let second = try #require(workspace.currentJob)
         try #require(second.id != first.id && second.isComplete)
+        #expect(second.items.filter(\.canUndoCopy).count == second.items.count - 1)
+        #expect(!second.items.contains { $0.destination == published && $0.canUndoCopy })
         // The continuation keeps the stopped job's names, including its sequence numbers.
         #expect(Set(second.items.map(\.destination.path)) == Set(first.items.map(\.destination.path)))
         let folder = published.deletingLastPathComponent()
@@ -216,29 +201,17 @@ struct TransferLogWorkflowTests {
                                             identity: try #require(FolderScanRootIdentity.identity(at: folder)))
     }
 
-    @Test func incrementalIngestRefusesToFinishOverAChangedFile() async throws {
-        let stops = OSAllocatedUnfairLock(initialState: true)
-        let fixture = try HistoryFixture { _, checkpoint in
-            if case .afterPublish = checkpoint, stops.withLock({ $0 }) {
-                withUnsafeCurrentTask { $0?.cancel() }
-            }
-        }
-        defer { fixture.remove() }
+    @Test func continueRefusesToFinishOverAChangedFile() async throws {
+        let fixture = try await stoppedFixture(["A.ARW", "A.JPG"])
         let workspace = fixture.workspace
-        for name in ["A.ARW", "A.JPG"] { _ = try fixture.photo(name) }
-        workspace.refreshHistory()
-        await workspace.historyTask?.value
-        let stopped = try await fixture.ingest()
-        await workspace.commitTransfer(stopped)?.value
-        await workspace.transferTask?.value
+        defer { workspace.tabs.forEach(workspace.close); fixture.remove() }
         let first = try #require(workspace.currentJob)
         let published = try #require(first.items.first { $0.status == .complete }).destination
         try Data("other".utf8).write(to: published)
-        stops.withLock { $0 = false }
 
-        let resumed = try await fixture.ingest()
-        #expect(resumed.ingestPreview == nil)
-        #expect(resumed.error?.contains(published.lastPathComponent) == true)
+        await (try #require(workspace.continueIngest(first.id))).value
+        #expect(workspace.currentJob?.id == first.id)
+        #expect(workspace.transferWorkflow.stoppedIngest?.message?.contains(published.lastPathComponent) == true)
         #expect(try Data(contentsOf: published) == Data("other".utf8))
     }
 
@@ -281,6 +254,7 @@ struct TransferLogWorkflowTests {
             fresh.refreshHistory(recoveringBatches: true)
             await fresh.historyTask?.value
             let worker = try #require(fresh.operations)
+            #expect(fresh.transferWorkflow.stoppedIngest?.id == (stopped ? job.id : nil))
             #expect(try await worker.job(id: job.id)?.ingestEnding == job.ingestEnding)
             #expect(try await worker.unfinishedJobs().isEmpty)
             let snapshot = await fresh.jobLog.snapshot(matching: .init(jobID: job.id))
@@ -467,6 +441,211 @@ struct TransferLogWorkflowTests {
         #expect(workspace.jobLeases[rename2.id]?.contains { $0.url.resolvingSymlinksInPath().path == resolvedSource } == true)
     }
 
+    private func stoppedFixture(_ names: [String], after name: String? = nil, stops: Int = 1,
+                                pattern: String = "{sequence}", captioned: Bool = false,
+                                backup: URL? = nil) async throws -> HistoryFixture {
+        let remaining = OSAllocatedUnfairLock(initialState: stops)
+        let fixture = try HistoryFixture { item, checkpoint in
+            guard case .afterPublish = checkpoint, name == nil || item.source.lastPathComponent == name else { return }
+            if remaining.withLock({ count in
+                guard count > 0 else { return false }
+                count -= 1
+                return true
+            }) { withUnsafeCurrentTask { $0?.cancel() } }
+        }
+        for name in names { _ = try fixture.photo(name) }
+        let workspace = fixture.workspace
+        workspace.refreshHistory()
+        await workspace.historyTask?.value
+        let draft = try await fixture.ingest(captioned: captioned, pattern: pattern, backup: backup, start: true)
+        try #require(workspace.currentJob?.ingestEnding == .stopped, Comment(rawValue: draft.error ?? "Expected Stop"))
+        return fixture
+    }
+
+    @Test func continueAfterRelaunchKeepsOriginalCaptionAndCounterAndIgnoresNewPhotos() async throws {
+        let fixture = try await stoppedFixture(["A.ARW", "B.ARW"], captioned: true)
+        defer { fixture.remove() }
+        let first = try #require(fixture.workspace.currentJob)
+        let sidecar = try #require(first.items.first { $0.destination.pathExtension == "xmp" }?.destination)
+        fixture.workspace.tabs.forEach(fixture.workspace.close)
+        _ = try fixture.photo("New.JPG")
+        let workspace = testWorkspace(supportDirectory: fixture.root.appending(path: "Support"),
+                                      folderAccess: FolderAccess(defaults: fixture.defaults))
+        defer { workspace.tabs.forEach(workspace.close) }
+        workspace.refreshHistory(recoveringBatches: true)
+        await workspace.historyTask?.value
+        #expect(workspace.transferWorkflow.stoppedIngest?.id == first.id)
+        #expect(workspace.transferTask == nil)
+        #expect(TransferRecoverySnapshot(first).reconnectFolders.contains(fixture.source))
+        let message = workspace.recordTransferReconnectSelection(fixture.source, covering: fixture.source,
+                                                                  for: first, isSelected: { true })
+        #expect(message?.contains("Activity") == true)
+        #expect(workspace.transferTask == nil)
+        let counter = workspace.saved.ingestOptions?.sequenceStart
+        await (try #require(workspace.continueIngest(first.id))).value
+        await workspace.transferTask?.value
+        let second = try #require(workspace.currentJob)
+        try #require(second.isComplete)
+        #expect(second.items.map(\.destination) == first.items.map(\.destination))
+        #expect(try await workspace.metadata.read(sidecar).metadata.caption == "Frame 0001")
+        #expect(workspace.saved.ingestOptions?.sequenceStart == counter)
+        #expect(workspace.transferWorkflow.stoppedIngest == nil)
+        #expect(workspace.continueIngest(first.id) == nil)
+    }
+
+    @Test func repeatedStopsAndUndoKeepEarlierAttemptsFiles() async throws {
+        let fixture = try await stoppedFixture(["A.JPG", "B.JPG", "C.JPG"], stops: 2)
+        let workspace = fixture.workspace
+        defer { workspace.tabs.forEach(workspace.close); fixture.remove() }
+        let first = try #require(workspace.currentJob)
+        await (try #require(workspace.continueIngest(first.id))).value
+        await workspace.transferTask?.value
+        await workspace.historyTask?.value
+        let second = try #require(workspace.currentJob)
+        try #require(second.id != first.id && second.ingestEnding == .stopped)
+        #expect(workspace.continueIngest(first.id) == nil)
+        await (try #require(workspace.continueIngest(second.id))).value
+        await workspace.transferTask?.value
+        let third = try #require(workspace.currentJob)
+        try #require(third.isComplete && third.items.filter(\.canUndoCopy).count == 1)
+        workspace.runReviewHistory(.undo)
+        await workspace.reviewUndoTask?.value
+        for item in third.items {
+            #expect(FileManager.default.fileExists(atPath: item.destination.path) == !item.canUndoCopy)
+            #expect(try Data(contentsOf: item.source) == Data(item.source.lastPathComponent.utf8))
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func continueChecksEarlierCompleteCapturesIncludingTheirSources(changeSource: Bool) async throws {
+        let fixture = try await stoppedFixture(["A.JPG", "B.ARW", "B.JPG"])
+        let workspace = fixture.workspace
+        defer { workspace.tabs.forEach(workspace.close); fixture.remove() }
+        let first = try #require(workspace.currentJob)
+        let item = try #require(first.items.first { $0.status == .complete })
+        try #require(item.source.lastPathComponent == "A.JPG")
+        try FileManager.default.removeItem(at: item.destination)
+        if changeSource { try Data("new".utf8).write(to: item.source, options: .atomic) }
+        await (try #require(workspace.continueIngest(first.id))).value
+        await workspace.transferTask?.value
+        if changeSource {
+            #expect(workspace.currentJob?.id == first.id)
+            #expect(workspace.transferWorkflow.stoppedIngest?.message != nil)
+            #expect(first.items.allSatisfy { !FileManager.default.fileExists(atPath: $0.destination.path) })
+        } else {
+            #expect(workspace.currentJob?.isComplete == true)
+            #expect(try Data(contentsOf: item.destination) == Data("A.JPG".utf8))
+        }
+    }
+
+    @Test(arguments: ["Frame", "{sequence}"])
+    func newIncrementalReservesUniqueNamesAndRetiresContinueOnlyOnStart(pattern: String) async throws {
+        let fixture = try await stoppedFixture(["A.JPG", "B.JPG"], pattern: pattern)
+        let workspace = fixture.workspace
+        defer { workspace.tabs.forEach(workspace.close); fixture.remove() }
+        let first = try #require(workspace.currentJob)
+        let worker = try #require(workspace.operations)
+        let stale = try await worker.prepareIngestContinuation(first)
+        _ = try fixture.photo("C.JPG")
+        let draft = try await fixture.ingest(pattern: pattern)
+        let preview = try #require(draft.ingestPreview)
+        #expect(preview.skippedCaptureCount == 1)
+        #expect(Set(preview.items.map(\.destination)).count == 2)
+        workspace.cancelTransferDraft(draft, closeNativeWindow: false)
+        #expect(workspace.canContinueIngest)
+        _ = try await fixture.ingest(pattern: pattern, start: true)
+        #expect(workspace.currentJob?.isComplete == true)
+        #expect(workspace.transferWorkflow.stoppedIngest == nil)
+        #expect(try await worker.stoppedIngest() == nil)
+        await #expect(throws: FileOperationError.self) { try await worker.confirmIngest(stale) }
+    }
+
+    @Test(arguments: [false, true])
+    func newIncrementalUsesExactMatchesOrRenamesTheWholePair(conflict: Bool) async throws {
+        let fixture = try await stoppedFixture(["A.ARW", "A.JPG"], pattern: "Photo")
+        let workspace = fixture.workspace
+        defer { workspace.tabs.forEach(workspace.close); fixture.remove() }
+        let first = try #require(workspace.currentJob)
+        let original = try #require(first.items.first { $0.status == .complete }?.destination)
+        if conflict { try Data("different".utf8).write(to: original, options: .atomic) }
+        let before = try Data(contentsOf: original)
+        _ = try await fixture.ingest(pattern: "Photo", start: true)
+        let next = try #require(workspace.currentJob)
+        try #require(next.id != first.id && next.isComplete)
+        let stem = conflict ? "Photo_2" : "Photo"
+        #expect(Set(next.items.map(\.destination.lastPathComponent)) == [stem + ".ARW", stem + ".JPG"])
+        #expect(next.items.filter(\.canUndoCopy).count == (conflict ? 2 : 1))
+        #expect(try Data(contentsOf: original) == before)
+        let worker = try #require(workspace.operations)
+        #expect(try await worker.unfinishedJobs().contains { $0.id == first.id } == conflict)
+    }
+
+    @Test func anotherCardWithTheSameNamesCannotResolveASplitCapture() async throws {
+        let fixture = try await stoppedFixture(["A.ARW", "A.JPG"])
+        let workspace = fixture.workspace
+        defer { workspace.tabs.forEach(workspace.close); fixture.remove() }
+        let first = try #require(workspace.currentJob)
+        let worker = try #require(workspace.operations)
+        let other = fixture.root.appending(path: "Other", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: false)
+        for item in first.items { try FileManager.default.copyItem(at: item.source, to: other.appending(path: item.source.lastPathComponent)) }
+        _ = try await fixture.ingest(card: other, start: true)
+        let second = try #require(workspace.currentJob)
+        try #require(second.isComplete && second.items.map(\.destination) == first.items.map(\.destination))
+        #expect(try await worker.unfinishedJobs().contains { $0.id == first.id })
+    }
+
+    @Test func changedReviewedFileBlocksConfirmationBeforeEarlierWrites() async throws {
+        let fixture = try await stoppedFixture(["B.ARW", "B.JPG"], pattern: "{original}")
+        let workspace = fixture.workspace
+        defer { workspace.tabs.forEach(workspace.close); fixture.remove() }
+        let first = try #require(workspace.currentJob)
+        _ = try fixture.photo("A.JPG")
+        let planned = try await fixture.ingest(pattern: "{original}")
+        let earlier = try #require(planned.ingestPreview?.items.first { $0.source.lastPathComponent == "A.JPG" }?.destination)
+        let old = try #require(first.items.first { $0.status == .complete }?.destination)
+        try Data("other".utf8).write(to: old, options: .atomic)
+        await workspace.commitTransfer(planned)?.value
+        await workspace.transferTask?.value
+        #expect(!FileManager.default.fileExists(atPath: earlier.path))
+        #expect(workspace.currentJob?.id == first.id)
+        #expect(workspace.transferWorkflow.stoppedIngest?.id == first.id)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_BACKUP_VOLUME"] != nil),
+          arguments: ["missing file", "wrong file", "missing folder", "replacement folder"])
+    func continueRequiresOriginalBackupAndVerifiesEarlierPairs(change: String) async throws {
+        let path = try #require(ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_BACKUP_VOLUME"])
+        let backup = URL(filePath: path, directoryHint: .isDirectory).appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: backup, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: backup) }
+        let fixture = try await stoppedFixture(["A.JPG", "B.ARW", "B.JPG"], after: "B.ARW", backup: backup)
+        let workspace = fixture.workspace
+        defer { workspace.tabs.forEach(workspace.close); fixture.remove() }
+        let first = try #require(workspace.currentJob)
+        let old = try #require(first.items.first { $0.role == .backup && $0.status == .complete }?.destination)
+        let folder = old.deletingLastPathComponent()
+        switch change {
+        case "missing file": try FileManager.default.removeItem(at: old)
+        case "wrong file": try Data("WRONG".utf8).write(to: old, options: .atomic)
+        default:
+            try FileManager.default.moveItem(at: folder, to: backup.appending(path: "Held"))
+            if change == "replacement folder" { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false) }
+        }
+        await (try #require(workspace.continueIngest(first.id))).value
+        await workspace.transferTask?.value
+        if change == "missing file" {
+            #expect(workspace.currentJob?.isComplete == true)
+            #expect(try Data(contentsOf: old) == Data("A.JPG".utf8))
+            #expect(workspace.currentJob?.items.map(\.destination) == first.items.map(\.destination))
+        } else {
+            #expect(workspace.currentJob?.id == first.id)
+            #expect(workspace.transferWorkflow.stoppedIngest?.message != nil)
+            #expect(first.items.filter { $0.status != .complete }.allSatisfy { !FileManager.default.fileExists(atPath: $0.destination.path) })
+            if change == "wrong file" { #expect(try Data(contentsOf: old) == Data("WRONG".utf8)) }
+        }
+    }
+
     @MainActor private struct HistoryFixture {
         let root: URL
         let source: URL
@@ -493,18 +672,25 @@ struct TransferLogWorkflowTests {
             return url
         }
 
-        /// Open Ingest into the same folder with the same names, and wait for its preview.
-        func ingest(captioned: Bool = false) async throws -> IngestDraft {
+        func ingest(captioned: Bool = false, pattern: String = "{sequence}", card: URL? = nil,
+                    backup: URL? = nil, start: Bool = false) async throws -> IngestDraft {
             workspace.beginIngest()
             let draft = try #require(workspace.ingestDraft)
             draft.primary = FolderLease(output)
-            var options = IngestOptions(folderPattern: "Job", filenamePattern: "{sequence}")
+            draft.backup = backup.map { FolderLease($0) }
+            var options = IngestOptions(folderPattern: "Job", filenamePattern: pattern)
             options.incremental = true
-            if captioned { options.metadata.editTemplateText("A caption", for: .caption) }
+            if captioned { options.metadata.editTemplateText("Frame {sequence}", for: .caption) }
             draft.ingestOptions = options
-            workspace.addIngestFolders([FolderLease(source)], to: draft)
+            workspace.addIngestFolders([FolderLease(card ?? source)], to: draft)
             for scan in draft.ingestScans.values { await scan.value }
-            await workspace.previewTransfer(draft)?.value
+            if start {
+                await (try #require(workspace.startIngest(draft))).value
+                await workspace.transferTask?.value
+                await workspace.historyTask?.value
+            } else {
+                await workspace.previewTransfer(draft)?.value
+            }
             return draft
         }
 

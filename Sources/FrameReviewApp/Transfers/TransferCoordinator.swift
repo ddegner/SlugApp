@@ -64,7 +64,8 @@ final class TransferCoordinator {
     var currentJob: FileJob? { didSet { currentJobSummary = currentJob?.summary } }
     private(set) var currentJobSummary: FileJobSummary?
     var task: Task<Void, Never>?
-    @ObservationIgnored var commitTask: Task<Void, Never>?
+    var stoppedIngest: JobStatus?
+    var commitTask: Task<Void, Never>?
     @ObservationIgnored var ingestGrid: IngestGridSession?
     @ObservationIgnored weak var window: NSWindow?
     @ObservationIgnored var presentDraft: ((TransferDraft) -> Void)?

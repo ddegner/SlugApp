@@ -2350,9 +2350,7 @@ struct IngestWorkflowTests {
 
         let next = try #require(workspace.currentJob)
         try #require(next.id != interrupted.id && next.isComplete, Comment(rawValue: repeated.error ?? "Incomplete"))
-        // In the same folder the stopped job's names win over the new pattern.
-        let expected: Set = folder == "Original"
-            ? ["B.ARW", "B.xmp", "C.JPG"] : ["B_Revised.ARW", "B_Revised.xmp", "C_Revised.JPG"]
+        let expected: Set = ["B_Revised.ARW", "B_Revised.xmp", "C_Revised.JPG"]
         #expect(Set(next.items.map(\.destination.lastPathComponent)) == expected)
         let raw = fixture.destination.appending(path: "Original/B.ARW")
         #expect(try Data(contentsOf: raw) == Data("raw data".utf8))

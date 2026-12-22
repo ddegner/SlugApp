@@ -436,8 +436,6 @@ extension FileOperations {
         var sourceReceipts: [Int: IngestSourceCaptureReceipt] = [:]
         var nameIndexes: [String: PhotoCopyNameIndex] = [:]
         var checkedFolders = Set<URL>()
-        var unfinishedJobs: [UUID: FileJob] = [:]
-        var plannedCaptures = 0
         var nextCheckingUpdate = ContinuousClock.now
         for (index, group) in groups.enumerated() {
             try Task.checkCancellation()
@@ -449,57 +447,13 @@ extension FileOperations {
             guard group.relativeDirectory.allSatisfy(Self.validCopyLeaf) else { throw FileOperationError.invalidRecipe }
             let stem = input.stem(for: group.copy.outputStem, caseSensitive: needsUnifiedStems)
             let outputs = try targets.indices.map { try targets[$0].resolve(group.relativeDirectory) }
-            // A stopped job already named this capture. Finishing it in the same folder keeps that name.
-            var priorStem: String?
-            if !group.incompleteItems.isEmpty {
-                for id in group.incompleteJobs where unfinishedJobs[id] == nil { unfinishedJobs[id] = try journal.load(id) }
-                let folders = Set(outputs.map { $0.url.resolvingSymlinksInPath().standardizedFileURL })
-                priorStem = group.incompleteJobs.compactMap { unfinishedJobs[$0] }
-                    .sorted { $0.createdAt > $1.createdAt }.flatMap(\.items)
-                    .first {
-                        group.incompleteItems.contains($0.id)
-                            && PhotoFile.Kind.from(extension: $0.destination.pathExtension)?.isImage == true
-                            && folders.contains($0.destination.deletingLastPathComponent()
-                                .resolvingSymlinksInPath().standardizedFileURL)
-                    }?.destination.deletingPathExtension().lastPathComponent
+            for output in outputs where checkedFolders.insert(output.url).inserted {
+                try Self.checkIngestSourceOverlap(output.url, sources: sourceRoots)
             }
-            let names = if renamesNewConflicts, priorStem == nil {
-                try allocateIngestNames(for: input, stem: stem, outputs: outputs, targets: targets,
-                                        reservedFolders: reservedFolders, indexes: &nameIndexes)
-            } else {
-                try Self.copyNames(for: input.members, stem: priorStem ?? stem)
-            }
-            let metadata = try input.metadata?.plannedOutput()
-            var capture: [FileJobItem] = []
-            for roleIndex in targets.indices {
-                let output = outputs[roleIndex]
-                if checkedFolders.insert(output.url).inserted {
-                    try Self.checkIngestSourceOverlap(output.url, sources: sourceRoots)
-                }
-                var files: [FileJobItem] = []
-                appendCopyFiles(
-                    input, names: names, group: index, role: targets[roleIndex].role, at: output.url,
-                    identity: output.identity ?? targets[roleIndex].rootIdentity, volumeUUID: targets[roleIndex].volumeUUID,
-                    metadata: metadata, items: &files
-                )
-                // Read what is already there against this card. Only the missing files are copied.
-                if priorStem != nil, let folder = try targets[roleIndex].openIfPlanned(output) {
-                    var proofs: [Int: IngestSourceProof] = [:]
-                    if let conflict = try matchExistingCopyOutputs(&files, in: folder, sourceProofs: &proofs) {
-                        throw conflict
-                    }
-                }
-                capture += files
-            }
-            if let sidecar = group.copy.expectedNoSidecar {
-                try requireMissingCopySidecar(sidecar)
-            }
-            if priorStem != nil {
-                items.append(contentsOf: capture)
-                sourceReceipts[index] = group.sourceReceipt
-                plannedCaptures += 1
-                continue
-            }
+            let capture = try planIngestCapture(input, group: index, stem: stem, outputs: outputs,
+                                                targets: targets, incremental: renamesNewConflicts,
+                                                reservedFolders: reservedFolders, indexes: &nameIndexes)
+            if let sidecar = group.copy.expectedNoSidecar { try requireMissingCopySidecar(sidecar) }
             // A capture can only be skipped when every destination file already exists.
             // A fresh job folder therefore needs no historical transfer records at all.
             if incremental, receipts == nil, let first = capture.first,
@@ -518,7 +472,6 @@ extension FileOperations {
                 }
                 items.append(contentsOf: capture)
                 sourceReceipts[index] = group.sourceReceipt
-                plannedCaptures += 1
             }
         }
         guard !items.isEmpty || !proofs.isEmpty || !sourceHistorySkippedReceipts.isEmpty else { throw FileOperationError.noFiles }
@@ -528,43 +481,123 @@ extension FileOperations {
         onCheckingCaptures?(groups.count, groups.count)
         var job = FileJob(id: jobID, kind: .copy, createdAt: Date(), items: items)
         job.ingestSourceReceipts = sourceReceipts
+        return ingestPreview(job, targets: targets, proofs: proofs, skipped: sourceHistorySkippedReceipts)
+    }
+
+    private func ingestPreview(_ job: FileJob, targets: [IngestTargetTree],
+                               proofs: [IngestCaptureProof] = [], skipped: [IngestSourceCaptureReceipt] = []) -> IngestPreview {
+        let ranges = captureRanges(in: job.items)
         return IngestPreview(
-            items: items.map {
+            items: job.items.map {
                 IngestPreviewItem(id: $0.id, group: $0.group, role: $0.role, source: $0.source,
                                   destination: $0.destination, bytes: $0.plannedCopyBytes,
                                   embedsMetadata: $0.copyImageMetadata != nil, metadataIssue: $0.metadataIssue)
             },
-            captureRanges: captureRanges(in: items),
-            primary: targets[0].root, backup: targets.dropFirst().first?.root, captureCount: plannedCaptures,
-            skippedCaptureCount: sourceHistorySkippedReceipts.count + proofs.count,
-            job: job, targets: targets, proofs: proofs,
-            skippedSourceReceipts: sourceHistorySkippedReceipts
+            captureRanges: ranges, primary: targets[0].root, backup: targets.dropFirst().first?.root,
+            captureCount: ranges.count, skippedCaptureCount: skipped.count + proofs.count,
+            job: job, targets: targets, proofs: proofs, skippedSourceReceipts: skipped
         )
     }
 
-    private func allocateIngestNames(
-        for input: CopyCaptureInput, stem: String?, outputs: [IngestTargetTree.Node], targets: [IngestTargetTree],
+    public func stoppedIngest() throws -> FileJobSummary? {
+        try journal.stoppedIngestSummary()
+    }
+
+    /// Replay only the original instructions. Status, temporary files and Undo
+    /// belong to the attempt that created them.
+    public func prepareIngestContinuation(_ stopped: FileJob) throws -> IngestPreview {
+        guard stopped.ingestEnding == .stopped, let summary = try stoppedIngest(), summary.id == stopped.id,
+              let primary = summary.primaryDirectory else { throw FileOperationError.invalidRecipe }
+        var original = stopped
+        try journal.restoreIngestReceipts(&original)
+        let route = original.ingestSourceRoute ?? IngestSourceRoute(primary: primary, backup: summary.backupDirectory)
+        var targets = try Self.ingestTargets(primary: route.primary, backup: route.backup)
+        var job = FileJob(id: UUID(), kind: .copy, createdAt: Date(), items: [])
+        job.ingestSourceReceipts = original.ingestSourceReceipts
+        for receipt in job.ingestSourceReceipts.values { try receipt.revalidate(verifyContents: true) }
+        var folders: [URL: JobDirectory] = [:]
+        for range in captureRanges(in: original.items) {
+            var proofs: [Int: IngestSourceProof] = [:]
+            for i in targets.indices {
+                try Task.checkCancellation()
+                let members = original.items[range].filter { $0.role == targets[i].role }
+                guard let first = members.first else { throw FileOperationError.invalidRecipe }
+                let parent = first.destination.deletingLastPathComponent()
+                let root = targets[i].root.pathComponents
+                guard parent.pathComponents.starts(with: root) else { throw FileOperationError.changed(parent) }
+                let node = try targets[i].resolve(Array(parent.pathComponents.dropFirst(root.count)))
+                guard node.identity == first.folderIdentity else { throw FileOperationError.changed(parent) }
+                let folder = try validatedCopyDirectory(for: first, using: &folders)
+                var files = try members.enumerated().map { index, item in
+                    guard item.destination.deletingLastPathComponent() == parent,
+                          item.folderIdentity == folder.identity, item.volumeUUID == folder.volumeUUID,
+                          item.stageCleanupIssue == nil else { throw FileOperationError.changed(item.destination) }
+                    // A verified receipt already knows the exact bytes, including embedded metadata.
+                    if item.verifiedCopyVersion != nil, let digest = item.verifiedSHA256 {
+                        proofs[index] = IngestSourceProof(digest: digest, revalidate: { try item.checkPhotoCopySourceVersion() },
+                                                         metadataIssue: item.metadataIssue)
+                    }
+                    return FileJobItem(id: UUID(), group: item.group, source: item.source, destination: item.destination,
+                                       role: item.role, sourceVersion: item.sourceVersion, folderIdentity: folder.identity,
+                                       volumeUUID: item.volumeUUID, copyMetadata: item.copyMetadata,
+                                       copyImageMetadata: item.copyImageMetadata, metadataIssue: item.metadataIssue,
+                                       expectedNoSidecar: item.expectedNoSidecar)
+                }
+                if let conflict = try matchExistingCopyOutputs(&files, in: folder, sourceProofs: &proofs) {
+                    if case .duplicateDestination(let url) = conflict { throw FileOperationError.changed(url) }
+                    throw conflict
+                }
+                job.items += files
+            }
+        }
+        guard !job.items.isEmpty, job.items.count == original.items.count else { throw FileOperationError.invalidRecipe }
+        job.items[0].continuedFrom = original.id
+        job.items[0].ingestContext = original.items[0].ingestContext
+        job.items[0].ingestFinishAction = original.ingestFinishAction
+        job.items[0].manualIngest = true
+        try Self.checkIngestDestinations(of: job.items, targets: targets)
+        return ingestPreview(job, targets: targets)
+    }
+
+    /// A new request owns its numbers and settings. Only reuse an existing file
+    /// after comparing it with the bytes this command would publish.
+    private func planIngestCapture(
+        _ input: CopyCaptureInput, group: Int, stem: String?, outputs: [IngestTargetTree.Node],
+        targets: [IngestTargetTree], incremental: Bool,
         reservedFolders: [String: Set<String>], indexes: inout [String: PhotoCopyNameIndex]
-    ) throws -> [String] {
+    ) throws -> [FileJobItem] {
+        let metadata = try input.metadata?.plannedOutput()
         let paths = outputs.map(\.url.path)
-        for index in paths.indices where indexes[paths[index]] == nil {
-            let output = outputs[index]
-            let folder = try targets[index].openIfPlanned(output)
-            indexes[paths[index]] = try PhotoCopyNameIndex(output: folder, destination: output.url,
-                caseSensitive: targets[index].caseSensitive, reservedLeaves: reservedFolders[paths[index], default: []])
+        if incremental {
+            for i in paths.indices where indexes[paths[i]] == nil {
+                let folder = try targets[i].openIfPlanned(outputs[i])
+                indexes[paths[i]] = try PhotoCopyNameIndex(output: folder, destination: outputs[i].url,
+                    caseSensitive: targets[i].caseSensitive, reservedLeaves: reservedFolders[paths[i], default: []])
+            }
         }
-        var names = try Self.copyNames(for: input.members, stem: stem)
+        let original = try Self.copyNames(for: input.members, stem: stem)
         let extensionBytes = input.members.map { $0.pathExtension.utf8.count }.max() ?? 0
-        var suffix = 2
-        while try paths.contains(where: { try indexes[$0]?.conflict(names) != nil }) {
+        var proofs: [Int: IngestSourceProof] = [:]
+        candidate: for number in 1...Int.max {
             try Task.checkCancellation()
-            names = try numberedCopyNames(for: input.members, stem: stem ?? input.imageStem,
-                                          extensionBytes: extensionBytes, number: suffix)
-            guard suffix < Int.max else { throw FileOperationError.invalidRecipe }
-            suffix += 1
+            let names = try number == 1 ? original : numberedCopyNames(
+                for: input.members, stem: stem ?? input.imageStem, extensionBytes: extensionBytes, number: number
+            )
+            var capture: [FileJobItem] = []
+            for i in targets.indices {
+                if try indexes[paths[i]]?.conflict(names, allowsMatchingLeaves: true) != nil { continue candidate }
+                var files: [FileJobItem] = []
+                appendCopyFiles(input, names: names, group: group, role: targets[i].role, at: outputs[i].url,
+                                identity: outputs[i].identity ?? targets[i].rootIdentity, volumeUUID: targets[i].volumeUUID,
+                                metadata: metadata, items: &files)
+                if let folder = indexes[paths[i]]?.output,
+                   try matchExistingCopyOutputs(&files, in: folder, sourceProofs: &proofs) != nil { continue candidate }
+                capture += files
+            }
+            for path in paths { indexes[path]?.reserve(names) }
+            return capture
         }
-        for path in paths { indexes[path]?.reserve(names) }
-        return names
+        throw FileOperationError.invalidRecipe
     }
 
     public func previewIngestSample(
@@ -616,10 +649,12 @@ extension FileOperations {
                 guard let identity = folders[parent.path] else { throw FileOperationError.changed(parent) }
                 job.items[index].folderIdentity = identity
             }
-            job.items[0].ingestContext = context
-            job.items[0].manualIngest = autoIngestRuleID == nil ? true : nil
-            job.items[0].ingestFinishAction = finish
-            job.items[0].autoIngestRuleID = autoIngestRuleID
+            if job.items[0].continuedFrom == nil {
+                job.items[0].ingestContext = context
+                job.items[0].manualIngest = autoIngestRuleID == nil ? true : nil
+                job.items[0].ingestFinishAction = finish
+                job.items[0].autoIngestRuleID = autoIngestRuleID
+            }
             job.ingestSourceRoute = IngestSourceRoute(primary: preview.primary, backup: preview.backup)
             try persist(job)
             return job
@@ -706,15 +741,14 @@ extension FileOperations {
 
     /// Files already verified in place are neither new names nor conflicts for their companions.
     private static func checkIngestDestinations(of items: [FileJobItem], targets: [IngestTargetTree]) throws {
-        try checkIngestDestinations(
-            items.filter { $0.reviewedCopyOutput == nil }.map { ($0.destination, $0.group) }, targets: targets,
-            verified: Set(items.lazy.filter { $0.reviewedCopyOutput != nil }.map(\.destination.path))
-        )
+        let reviewed = items.compactMap { item in item.reviewedCopyOutput.map { (item.destination, $0.version) } }
+        try checkIngestDestinations(items.map { ($0.destination, $0.group) }, targets: targets,
+                                    reviewed: Dictionary(reviewed, uniquingKeysWith: { first, _ in first }))
     }
 
     private static func checkIngestDestinations(
         _ items: [(destination: URL, group: Int)], targets: [IngestTargetTree], checkExisting: Bool = true,
-        verified: Set<String> = []
+        reviewed: [URL: FileVersion] = [:]
     ) throws {
         let byFolder = Dictionary(grouping: items.indices) { items[$0].destination.deletingLastPathComponent().path }
         let reservedFolders = reservedIngestFolders(in: targets)
@@ -724,8 +758,7 @@ extension FileOperations {
                 guard let indexes = byFolder[node.url.path] else { continue }
                 let folder = try checkExisting ? tree.openIfPlanned(node) : nil
                 var names = try PhotoCopyNameIndex(output: folder, destination: node.url, caseSensitive: tree.caseSensitive,
-                                                   reservedLeaves: reservedFolders[node.url.path, default: []],
-                                                   verified: verified)
+                                                   reservedLeaves: reservedFolders[node.url.path, default: []])
                 // The per-folder indexes preserve capture order because preview appends one group at a time.
                 var start = 0
                 while start < indexes.count {
@@ -733,7 +766,15 @@ extension FileOperations {
                     var end = start + 1
                     while end < indexes.count, items[indexes[end]].group == capture { end += 1 }
                     let leaves = indexes[start..<end].map { items[$0].destination.lastPathComponent }
-                    if let conflict = try names.conflict(leaves) { throw conflict }
+                    if let conflict = try names.conflict(leaves, allowsMatchingLeaves: !reviewed.isEmpty) { throw conflict }
+                    if !reviewed.isEmpty {
+                        for index in indexes[start..<end] {
+                            let url = items[index].destination
+                            guard try folder?.version(url.lastPathComponent) == reviewed[url] else {
+                                throw FileOperationError.changed(url)
+                            }
+                        }
+                    }
                     names.reserve(leaves)
                     start = end
                 }
@@ -1599,8 +1640,7 @@ private struct PhotoCopyNameIndex {
     private var reservedLeaves: Set<String>
     private var reservedCompanions: [String: URL] = [:]
 
-    init(output: JobDirectory?, destination: URL, caseSensitive: Bool, reservedLeaves: Set<String> = [],
-         verified: Set<String> = []) throws {
+    init(output: JobDirectory?, destination: URL, caseSensitive: Bool, reservedLeaves: Set<String> = []) throws {
         self.output = output
         self.destination = destination
         self.caseSensitive = output?.caseSensitive ?? caseSensitive
@@ -1608,7 +1648,6 @@ private struct PhotoCopyNameIndex {
         if let output {
             try output.forEachLeaf { name in
                 try Task.checkCancellation()
-                if verified.contains(destination.appendingPathComponent(name).path) { return }
                 if let stem = output.captureStem(name) { existingCompanions[stem, default: []].append(name) }
             }
             for stem in existingCompanions.keys {

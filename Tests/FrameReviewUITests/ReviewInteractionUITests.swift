@@ -445,7 +445,7 @@ final class ReviewInteractionUITests: XCTestCase {
         let ingest = app.windows["ingest"]
         ingest.buttons[destinationName == nil ? "Add Folder…" : "Add Destination…"].click()
         let choose = ingest.sheets.buttons[destinationName == nil ? "Add" : "Choose Folder"].firstMatch
-        try await fixture.wait { choose.exists }
+        try await fixture.wait(timeout: .seconds(20)) { choose.exists }
         app.typeKey("g", modifierFlags: [.command, .shift])
         app.typeKey("a", modifierFlags: .command)
         app.typeText(url.path)
@@ -552,6 +552,59 @@ final class ReviewInteractionUITests: XCTestCase {
         ingest.buttons["Remove Archive from Destinations"].click()
         try await fixture.wait { self.hasCheckState(studio, checked: true) && !archive.exists }
         XCTAssertTrue(FileManager.default.fileExists(atPath: second.path))
+    }
+
+    func testStopAndContinueIngestInBothActivityPopovers() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        let source = fixture.root.appending(path: "Card", directoryHint: .isDirectory)
+        let output = fixture.root.appending(path: "Working", directoryHint: .isDirectory)
+        for folder in [source, output] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false) }
+        let names = (1...32).map(ReviewUIFixture.filename)
+        for name in names { try FileManager.default.copyItem(at: fixture.root.appending(path: name), to: source.appending(path: name)) }
+        let app = fixture.app
+        app.launchEnvironment["FRAME_REVIEW_UI_PACED_INGEST"] = "YES"
+        try await fixture.start(openPreview: false)
+        app.typeKey("g", modifierFlags: .command)
+        let ingest = app.windows["ingest"]
+        try await fixture.wait { ingest.exists }
+        try await chooseIngestFolder(source, in: fixture)
+        try await chooseIngestFolder(output, in: fixture, destinationName: "Working")
+        ingest.textFields.firstMatch.click()
+        ingest.textFields.firstMatch.typeText("Assignment")
+        ingest.buttons["Start"].click()
+        func copies() -> [URL] {
+            let files = FileManager.default.enumerator(at: output, includingPropertiesForKeys: nil)
+            return files?.compactMap { $0 as? URL }.filter { $0.pathExtension.lowercased() == "jpg" } ?? []
+        }
+        let stop = app.buttons["reviewFooterStopJob"].firstMatch
+        let resume = app.buttons["reviewFooterContinueIngest"].firstMatch
+        let contact = app.windows["review"]
+        try await fixture.wait(timeout: .seconds(15)) { !ingest.exists && !copies().isEmpty }
+        contact.buttons["reviewFooterActivity"].click()
+        try await fixture.wait { stop.exists && stop.isEnabled }
+        stop.click()
+        try await fixture.wait { resume.exists && resume.isEnabled }
+        XCTAssertFalse(stop.exists)
+        let kept = copies()
+        XCTAssertLessThan(kept.count, names.count)
+        resume.click()
+        try await fixture.wait { stop.exists && stop.isEnabled && copies().count > kept.count }
+        app.typeKey(.escape, modifierFlags: [])
+        let name = try XCTUnwrap(kept.first?.lastPathComponent)
+        let photo = contact.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
+        try await fixture.wait { photo.exists && photo.isHittable }
+        photo.click()
+        app.typeKey("r", modifierFlags: [])
+        let preview = app.windows.containing(.scrollView, identifier: "Photo viewer").firstMatch
+        try await fixture.wait { preview.exists }
+        preview.buttons["reviewFooterActivity"].click()
+        try await fixture.wait { stop.exists && stop.isEnabled }
+        stop.click()
+        try await fixture.wait { resume.exists && resume.isEnabled }
+        resume.click()
+        try await fixture.wait(timeout: .seconds(30)) { copies().count == names.count && !stop.exists && !resume.exists }
+        XCTAssertTrue(Set(kept).isSubset(of: Set(copies())))
     }
 
     func testIncrementalIngestSkipsACompletedCaptureAtANewDestination() async throws {

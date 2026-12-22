@@ -31,6 +31,13 @@ struct WorkspaceStartup: Sendable {
         let catalog = Result { try CaptureOneCatalogReceiptStore(url: root.appending(path: "CaptureOneCatalogs.json")).load() }
         receipts = catalog
         let protected = (try? catalog.get()).map { Set($0.values.flatMap(\.originals)) }
+        #if FRAME_REVIEW_UI_TEST_HOST
+        // Give the native Stop button a predictable window on fast disks.
+        let paced = ProcessInfo.processInfo.environment["FRAME_REVIEW_UI_PACED_INGEST"] == "YES"
+        let fault: FileOperations.FaultInjection = { _, checkpoint in
+            if paced, case .beforePublish = checkpoint { Thread.sleep(forTimeInterval: 0.4) }
+        }
+        #endif
         operations = Result {
             try manager.createDirectory(at: root, withIntermediateDirectories: true)
             return try FileOperations(journalURL: root.appending(path: "Transfers.sqlite"),

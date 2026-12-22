@@ -17,9 +17,8 @@ extension FileJob {
     }
 
     func canReconnectTransferFolder(_ folder: URL) -> Bool {
-        // Reconnecting authorizes inspection of an interrupted rename only.
-        guard kind == .rename, !isComplete else { return false }
-        return unfinishedRenameItems.contains { item in
+        guard !isComplete, kind == .rename || ingestEnding == .stopped else { return false }
+        return (kind == .rename ? unfinishedRenameItems : items).contains { item in
             item.source.deletingLastPathComponent().path == folder.path
                 || item.destination.deletingLastPathComponent().path == folder.path
         }
@@ -70,7 +69,7 @@ struct TransferRecoverySnapshot: Sendable {
             }
 
             destinations.insert(destination)
-            if unfinished.contains(item.group) {
+            if unfinished.contains(item.group) || (job.ingestEnding == .stopped && !summary.isComplete) {
                 reconnectFolders.insert(item.source.deletingLastPathComponent())
                 reconnectFolders.insert(destination)
             }
@@ -169,7 +168,7 @@ struct JobLogTransferActions: View {
                         }
                     }
                 }
-                if read.isRunning {
+                if read.isRunning, known?.isIngest == false {
                     Button(workspace.transferStopRequested ? "Stopping…" : "Stop") {
                         guard isSelected(), workspace.currentJobSummary?.id == jobID else { return }
                         workspace.stopTransfer()
@@ -330,7 +329,8 @@ struct JobLogTransferActions: View {
                     }
                 }
             }
-            if !recovery.reconnectFolders.isEmpty {
+            if !recovery.reconnectFolders.isEmpty,
+               !recovery.job.isIngest || workspace.transferWorkflow.stoppedIngest?.id == recovery.job.id {
                 if recovery.reconnectFolders.count == 1, let folder = recovery.reconnectFolders.first {
                     Button("Reconnect Folder…") { reconnect(folder, for: recovery.job) }
                         .disabled(!workspace.canReconnectTransferFolders)

@@ -39,19 +39,34 @@ extension FileOperations {
         return recovered
     }
 
-    /// A later Ingest that verified a stopped job's split capture settles it. Retain
-    /// the stopped job once nothing else needs inspection, so relaunch does not reopen it.
-    func resolveIngestInspections(with jobID: UUID) throws {
-        guard let finished = try journal.load(jobID), finished.isIngest else { return }
-        let verified = Set(finished.items.lazy.filter { $0.status == .complete }.map(\.destination.path))
+    private struct Capture: Hashable {
+        let role: FileJobRole
+        let index: Int
+    }
+
+    /// A matching name alone cannot settle another card's split capture.
+    func resolveIngestInspections(with finished: FileJob) throws {
+        guard finished.isIngest else { return }
+        var verified: [URL: FileJobItem] = [:]
+        for item in finished.items where item.verifiedCopyVersion != nil { verified[item.destination] = item }
         guard !verified.isEmpty else { return }
-        for var job in try journal.unfinished(kind: .copy) where job.id != jobID && job.isIngest {
+        for var job in try journal.unfinished(kind: .copy) where job.id != finished.id && job.isIngest {
             var changed = false
-            for index in job.items.indices where job.items[index].needsIngestInspection == true {
-                let item = job.items[index]
-                let capture = job.items.filter { $0.group == item.group && $0.role == item.role }
-                guard capture.allSatisfy({ verified.contains($0.destination.path) }) else { continue }
-                job.items[index].needsIngestInspection = false
+            let groups = Dictionary(grouping: job.items.indices) {
+                Capture(role: job.items[$0].role, index: job.items[$0].group)
+            }
+            for indexes in groups.values {
+                guard let first = indexes.first, job.items[first].needsIngestInspection == true,
+                      let capture = verified[job.items[first].destination] else { continue }
+                guard indexes.allSatisfy({ index in
+                    let old = job.items[index]
+                    guard let new = verified[old.destination] else { return false }
+                    return new.group == capture.group && new.role == old.role
+                        && new.source == old.source && new.sourceVersion == old.sourceVersion
+                        && new.folderIdentity == old.folderIdentity && new.volumeUUID == old.volumeUUID
+                        && (old.verifiedSHA256 == nil || old.verifiedSHA256 == new.verifiedSHA256)
+                }) else { continue }
+                for index in indexes { job.items[index].needsIngestInspection = false }
                 changed = true
             }
             guard changed else { continue }
@@ -122,9 +137,8 @@ extension FileOperations {
             if job.isIngest {
                 // A complete primary and an untouched backup are independent.
                 // A RAW without its requested sidecar is a split capture.
-                struct Group: Hashable { let role: FileJobRole; let index: Int }
                 let groups = Dictionary(grouping: job.items.indices) {
-                    Group(role: job.items[$0].role, index: job.items[$0].group)
+                    Capture(role: job.items[$0].role, index: job.items[$0].group)
                 }
                 for indexes in groups.values {
                     let complete = indexes.filter { job.items[$0].status == .complete }

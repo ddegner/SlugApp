@@ -1241,9 +1241,7 @@ extension Workspace {
                     },
                     expectedNoSidecar: capturePatch == nil && !files.contains(capture.sidecar) ? capture.sidecar : nil,
                     sourceRoot: root, reviewedCapture: capturePatch == nil && gpsLocations == nil ? nil : capture,
-                    sourceReceipt: source.history?.entries[capture.id]?.receipt,
-                    incompleteJobs: source.history?.entries[capture.id]?.incompleteJobs ?? [],
-                    incompleteItems: source.history?.entries[capture.id]?.incompleteItems ?? []
+                    sourceReceipt: source.history?.entries[capture.id]?.receipt
                 ))
             }
         }

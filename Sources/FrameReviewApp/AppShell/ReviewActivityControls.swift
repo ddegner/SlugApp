@@ -115,7 +115,9 @@ private struct ReviewProgressPopover: View {
         let active = statuses.filter { $0.phase.active && !$0.isQueued }
         let queued = statuses.filter(\.isQueued)
         let first = active.first { $0.workflow == .ingest } ?? active.first
-        let stopped = statuses.first { $0.phase == .stopped && $0.id == workspace.currentJobSummary?.id }
+        let stopped = workspace.transferWorkflow.stoppedIngest ?? statuses.first {
+            $0.phase == .stopped && $0.workflow != .ingest && $0.workflow != .autoIngest && $0.id == workspace.currentJobSummary?.id
+        }
         let additional = active.filter { $0.id != first?.id }
         let focused = workspace.focusedMetadataActivity(in: window)
 
@@ -171,6 +173,15 @@ private struct ReviewProgressPopover: View {
                         .accessibilityLabel(status.stopLabel)
                         .accessibilityIdentifier("reviewFooterStopJob")
                 } else if status.phase == .stopped {
+                    if status.id == workspace.transferWorkflow.stoppedIngest?.id {
+                        Button("Continue") { workspace.continueIngest(status.id) }
+                            .controlSize(.small)
+                            .buttonStyle(.bordered)
+                            .disabled(!workspace.canContinueIngest)
+                            .help("Check the original files and continue with the same names, settings and destinations.")
+                            .accessibilityLabel("Continue Ingest")
+                            .accessibilityIdentifier("reviewFooterContinueIngest")
+                    }
                     ReviewActivityIcon(glyph: "book", label: "Open " + status.actionName + " Log",
                                        help: "Show the completed and remaining work") { openLog(status.id) }
                 }
@@ -213,6 +224,7 @@ private struct ReviewProgressPopover: View {
     }
 
     private func statusLine(_ status: JobStatus) -> String? {
+        if status.id == workspace.transferWorkflow.stoppedIngest?.id, let message = status.message { return message }
         if status.phase == .stopped, let job = workspace.currentJob, job.id == status.id {
             return job.resultCounts
         }
