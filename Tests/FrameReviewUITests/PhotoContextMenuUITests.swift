@@ -84,7 +84,7 @@ final class PhotoContextMenuUITests: XCTestCase {
         try await fixture.wait { sort.value as? String == "Filename, reversed" }
     }
 
-    func testBatchTrashConfirmationFromTheContactSheetAndPreview() async throws {
+    func testTrashUsesGroupInContactSheetAndOnlyDisplayedPhotoInPreview() async throws {
         let fixture = try ReviewUIFixture()
         defer { fixture.stop() }
         try await fixture.start(openPreview: false)
@@ -97,7 +97,6 @@ final class PhotoContextMenuUITests: XCTestCase {
 
         let trash = app.menuItems["Move 2 Photos to Trash"]
         let confirm = app.buttons["Move to Trash"]
-        let cancel = app.buttons["Cancel"]
         second.rightClick()
         try await fixture.wait { trash.exists && trash.isEnabled }
         app.typeKey(.escape, modifierFlags: [])
@@ -105,36 +104,27 @@ final class PhotoContextMenuUITests: XCTestCase {
 
         XCUIElement.perform(withKeyModifiers: .control) { second.click() }
         try await fixture.wait { trash.exists && trash.isEnabled }
-        trash.click()
-        try await fixture.wait { confirm.exists && cancel.exists }
-        cancel.click()
-
+        app.typeKey(.escape, modifierFlags: [])
         app.typeKey("r", modifierFlags: [])
         let viewer = fixture.preview.scrollViews["Photo viewer"]
         try await fixture.wait { viewer.exists && viewer.isHittable }
+        try await fixture.expectPhoto(2)
+        let selected = (1...2).map { fixture.root.appending(path: ReviewUIFixture.filename($0)) }
+        let original = try selected.map { try Data(contentsOf: $0) }
         viewer.rightClick()
-        try await fixture.wait { trash.exists && trash.isEnabled }
-        trash.click()
-        try await fixture.wait { confirm.exists && cancel.exists }
-        cancel.click()
-        try await fixture.wait { !confirm.exists }
-
-        XCUIElement.perform(withKeyModifiers: .control) { viewer.click() }
-        try await fixture.wait { trash.exists && trash.isEnabled }
-        app.typeKey(.escape, modifierFlags: [])
-        try await fixture.wait { !trash.exists }
-
-        viewer.click()
-        app.typeKey(.delete, modifierFlags: .command)
-        try await fixture.wait { confirm.exists && cancel.exists }
-        cancel.click()
-        for index in 1...2 {
-            let file = fixture.root.appending(path: ReviewUIFixture.filename(index))
-            XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
-        }
+        let single = app.menuItems["Move to Trash"]
+        try await fixture.wait { single.exists && single.isEnabled }
+        XCTAssertFalse(trash.exists)
+        single.click()
+        try await fixture.wait { !FileManager.default.fileExists(atPath: selected[1].path) }
+        XCTAssertEqual(try Data(contentsOf: selected[0]), original[0])
+        XCTAssertFalse(confirm.exists)
+        app.typeKey("z", modifierFlags: .command)
+        try await fixture.wait { selected.allSatisfy { FileManager.default.fileExists(atPath: $0.path) } }
+        XCTAssertEqual(try selected.map { try Data(contentsOf: $0) }, original)
     }
 
-    func testConfirmMovesASelectedPhotoAndItsSidecarToTrash() async throws {
+    func testDeleteMovesASelectedPhotoAndItsSidecarToTrash() async throws {
         let fixture = try ReviewUIFixture()
         defer { fixture.stop() }
         let manager = FileManager.default
@@ -158,9 +148,7 @@ final class PhotoContextMenuUITests: XCTestCase {
         try await fixture.wait { photo.exists && photo.isHittable }
         photo.click()
         app.typeKey(.delete, modifierFlags: .command)
-        let move = app.buttons["Move to Trash"]
-        try await fixture.wait { move.exists && move.isEnabled }
-        move.click()
+        XCTAssertFalse(app.buttons["Move to Trash"].exists)
         try await fixture.wait {
             !manager.fileExists(atPath: image.path) && !manager.fileExists(atPath: sidecar.path)
         }

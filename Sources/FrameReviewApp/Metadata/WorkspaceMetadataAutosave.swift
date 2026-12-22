@@ -72,21 +72,21 @@ extension Workspace {
         guard !isQuitting, activeTab === tab, let current = tab.focused(in: surfaceMode ?? activeReviewMode),
               MetadataAutosave.matches(capture, current),
               editorialPastes[capture.id] == nil,
-              !pendingTrashCaptureIDs.contains(current.id), !trashingPhotoIDs.contains(current.id),
               canWriteMetadata(for: current, in: tab) else { return nil }
         return current
     }
 
     private func scheduleMetadataAutosave(_ capture: PhotoCapture, in tab: ReviewTab, surfaceMode: ReviewMode?) {
         metadataSaves.schedule(capture, in: tab, surfaceMode: surfaceMode, drafts: draftStore,
-                               marks: marksStore.entry(for: capture.id), cancel: { self.cancelMetadataAutosave(for: capture.id) },
+                               marks: marksStore.entry(for: capture.id), submitted: submittedInspectorMetadata[capture.id],
+                               cancel: { self.cancelMetadataAutosave(for: capture.id) },
                                begin: { self.beginReviewAction($0, leases: [tab.lease], targets: [capture.id]) }) { [weak self, id = capture.id] in
             self?.finishMetadataAutosave(for: id)
         }
     }
 
     func hasScheduledMetadataAutosave(for capture: PhotoCapture) -> Bool {
-        draftStore.session(for: capture.id).hasScheduledAutosave
+        draftStore.hasScheduledAutosave(for: capture.id)
             && draftStore.autosaves[capture.id]?.matches(capture) == true
     }
 
@@ -104,17 +104,16 @@ extension Workspace {
         }
         request.stopTimer()
         request.history = nil
-        reviewUndoHistory.orderAutosaveAfterOverlappingWrites(history)
         return history
     }
 
     func finishMetadataAutosave(for id: String, in tabID: UUID? = nil) {
         guard let request = draftStore.autosaves[id], tabID == nil || request.tab.id == tabID else { return }
         request.stopTimer()
-        if let history = request.history { reviewUndoHistory.orderAutosaveAfterOverlappingWrites(history) }
-        guard !marksStore.entry(for: id).isPending, !metadataSaves.hasAdmission(for: id) else { return }
-        guard let draft = draftStore.session(for: id).draft, draft.isDirty, draft.invalidKeywordInput == nil,
-              marksStore.entry(for: id).error == nil, editorialPastes[id] == nil else {
+        guard request.history != nil else { return }
+        guard let draft = draftStore.draft(for: id),
+              (submittedInspectorMetadata[id].map { $0 != draft.value } ?? draft.isDirty), draft.invalidKeywordInput == nil,
+              marksStore.error(for: id) == nil, editorialPastes[id] == nil else {
             cancelMetadataAutosave(for: id)
             return
         }
@@ -124,7 +123,7 @@ extension Workspace {
             failMetadataAutosave(request, reason: XMPStoreError.sourceChanged.localizedDescription)
             return
         }
-        guard canWriteMetadata(for: capture, in: tab) else {
+        guard canWriteMetadata(for: capture, in: tab, finishingAcceptedEdit: true) else {
             let reason = sidecarWriteProblem(for: capture) ?? transferBlock(for: capture)
                 ?? (tab.isDriveDisconnected ? "The photo’s drive is disconnected." : "The folder is no longer writable.")
             failMetadataAutosave(request, reason: reason)
@@ -135,14 +134,15 @@ extension Workspace {
 
     private func failMetadataAutosave(_ request: MetadataAutosave, reason: String) {
         cancelMetadataAutosave(for: request.capture.id)
-        marksStore.setError(reason, for: request.capture.id)
+        let id = request.capture.id
+        marksStore.setError(reason, for: id, failedWrite: draftStore.draft(for: id).map(changedFields))
         reportMetadataSaveIssue(reason, at: request.capture.sidecar)
     }
 
     func resumeMetadataAutosave(afterWriteTo id: String) {
         guard let request = draftStore.autosaves[id] else { return }
         let session = draftStore.session(for: id)
-        if !session.isDirty || session.invalidKeywordInput != nil || marksStore.entry(for: id).error != nil {
+        if !session.isDirty || session.invalidKeywordInput != nil || marksStore.error(for: id) != nil {
             cancelMetadataAutosave(for: id)
         } else if request.timer == nil {
             finishMetadataAutosave(for: id)
@@ -167,10 +167,10 @@ extension Workspace {
         await drainMetadataAutosaves(for: captures.map(\.id))
         try Task.checkCancellation()
         for capture in captures {
-            if let reason = marksStore.entry(for: capture.id).error {
+            if let reason = marksStore.error(for: capture.id) {
                 throw HandoffAdmissionError(reason: "\(capture.filename). \(reason)")
             }
-            if draftStore.session(for: capture.id).draft?.invalidKeywordInput != nil {
+            if draftStore.draft(for: capture.id)?.invalidKeywordInput != nil {
                 throw HandoffAdmissionError(reason: "\(capture.filename). Check keyword quotes in Details.")
             }
         }

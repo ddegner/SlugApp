@@ -263,6 +263,65 @@ final class ReviewInteractionUITests: XCTestCase {
         XCTAssertTrue(files.fileExists(atPath: copy.appending(path: photo).path))
     }
 
+    func testFinderFileDropUsesTheOpenFolderAndRespectsOption() async throws {
+        try await checkFinderDrop(from: FileManager.default.temporaryDirectory, acrossVolumes: false)
+    }
+
+    func testFinderFileDropAcrossVolumesRespectsCommand() async throws {
+        guard let path = ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_BACKUP_VOLUME"] else {
+            throw XCTSkip("Provide a disposable second volume to test a cross-volume drag.")
+        }
+        try await checkFinderDrop(from: URL(filePath: path, directoryHint: .isDirectory), acrossVolumes: true)
+    }
+
+    private func checkFinderDrop(from parent: URL, acrossVolumes: Bool) async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        let manager = FileManager.default
+        let folderName = "Slug-Finder-\(UUID())"
+        let source = parent.appending(path: folderName, directoryHint: .isDirectory)
+        try manager.createDirectory(at: source, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: source) }
+        let file = source.appending(path: "Assignment-\(UUID()).txt")
+        let output = fixture.root.appending(path: file.lastPathComponent)
+        let bytes = Data("Finder file contents".utf8)
+        try bytes.write(to: file)
+        try await fixture.start(openPreview: false)
+        let contact = fixture.app.windows["review"]
+        let finder = XCUIApplication(bundleIdentifier: "com.apple.finder")
+        let original = try XCTUnwrap(finderWindows())
+        defer { closeNewFinderWindow(named: folderName, preserving: original) }
+        NSWorkspace.shared.activateFileViewerSelecting([file])
+        let window = finder.windows[folderName]
+        try await fixture.wait { window.exists }
+        let item = window.descendants(matching: .any).matching(
+            NSPredicate(format: "value BEGINSWITH %@ OR title BEGINSWITH %@ OR label BEGINSWITH %@",
+                        file.deletingPathExtension().lastPathComponent, file.deletingPathExtension().lastPathComponent,
+                        file.deletingPathExtension().lastPathComponent)).firstMatch
+        try await fixture.wait { item.exists && item.isHittable }
+        let targets = [0.87, 0.2, 0.5].flatMap { x in [0.75, 0.32].map { y in
+            contact.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y))
+        } }
+        let point = try XCTUnwrap(targets.first { !window.frame.insetBy(dx: -10, dy: -10).contains($0.screenPoint) })
+        for copy in [true, false] {
+            finder.activate()
+            try await fixture.wait { item.exists && item.isHittable }
+            let modifiers: XCUIElement.KeyModifierFlags = acrossVolumes ? (copy ? [] : .command) : (copy ? .option : [])
+            XCUIElement.perform(withKeyModifiers: modifiers) {
+                item.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.5))
+                    .click(forDuration: 0.28, thenDragTo: point, withVelocity: .slow, thenHoldForDuration: 0.3)
+            }
+            try await fixture.wait { manager.fileExists(atPath: output.path) }
+            XCTAssertEqual(try Data(contentsOf: output), bytes)
+            if !copy { try await fixture.wait { !manager.fileExists(atPath: file.path) } }
+            XCTAssertEqual(manager.fileExists(atPath: file.path), copy)
+            fixture.app.activate()
+            fixture.app.typeKey("z", modifierFlags: .command)
+            try await fixture.wait { manager.fileExists(atPath: file.path) && !manager.fileExists(atPath: output.path) }
+            XCTAssertEqual(try Data(contentsOf: file), bytes)
+        }
+    }
+
     private func finderWindows() -> [AXUIElement]? {
         guard let finder = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first else {
             return []
@@ -637,8 +696,7 @@ final class ReviewInteractionUITests: XCTestCase {
         try await fixture.wait { contact.title == "Child" && second.exists }
         XCTAssertTrue(folders.debugDescription.contains("Keyboard Focused"))
         fixture.app.typeKey(.tab, modifierFlags: [])
-        fixture.app.typeKey(.rightArrow, modifierFlags: [])
-        try await fixture.wait { (second.value as? String)?.hasPrefix("Selected") == true }
+        try await fixture.moveInGrid(.rightArrow, to: second)
         fixture.app.typeKey(.tab, modifierFlags: .shift)
         fixture.app.typeKey(.upArrow, modifierFlags: [])
         XCTAssertEqual(contact.title, "Child")
@@ -678,10 +736,8 @@ final class ReviewInteractionUITests: XCTestCase {
             NSPredicate(format: "label BEGINSWITH %@", ReviewUIFixture.filename(1))).firstMatch
         let second = grid.descendants(matching: .any).matching(
             NSPredicate(format: "label BEGINSWITH %@", ReviewUIFixture.filename(2))).firstMatch
-        fixture.app.typeKey(.rightArrow, modifierFlags: [])
-        try await fixture.wait { (second.value as? String)?.hasPrefix("Selected") == true }
-        fixture.app.typeKey(.leftArrow, modifierFlags: [])
-        try await fixture.wait { (first.value as? String)?.hasPrefix("Selected") == true }
+        try await fixture.moveInGrid(.rightArrow, to: second)
+        try await fixture.moveInGrid(.leftArrow, to: first)
         fixture.app.typeKey(.tab, modifierFlags: .shift)
         try await fixture.wait { folders.debugDescription.contains("Keyboard Focused") }
         fixture.app.typeKey(.tab, modifierFlags: .shift)
@@ -699,10 +755,8 @@ final class ReviewInteractionUITests: XCTestCase {
         let tabModifiers: [XCUIElement.KeyModifierFlags] = [[], .shift, []]
         for modifiers in tabModifiers {
             fixture.app.typeKey(.tab, modifierFlags: modifiers)
-            fixture.app.typeKey(.rightArrow, modifierFlags: [])
-            try await fixture.wait { (second.value as? String)?.hasPrefix("Selected") == true }
-            fixture.app.typeKey(.leftArrow, modifierFlags: [])
-            try await fixture.wait { (first.value as? String)?.hasPrefix("Selected") == true }
+            try await fixture.moveInGrid(.rightArrow, to: second)
+            try await fixture.moveInGrid(.leftArrow, to: first)
         }
     }
 
@@ -1035,18 +1089,19 @@ final class ReviewInteractionUITests: XCTestCase {
             other.click()
             try await fixture.expectPhoto(2)
         } else {
+            try await fixture.wait { fixture.isCurrentGridPhoto(first) == true && first.isSelected }
             fixture.app.typeKey(.downArrow, modifierFlags: [])
-            try await fixture.wait { (first.value as? String)?.hasPrefix("Selected") == false }
+            try await fixture.wait { fixture.isCurrentGridPhoto(first) == false }
+            XCTAssertTrue(first.isSelected)
         }
 
         enum Finish { case escape, blur, submit }
         for finish in [Finish.escape, .blur, .submit] {
             try await fixture.wait { first.isHittable }
             if inPreview {
-                // Selection changes before the filmstrip recenters. Wait for the
-                // selected tile to settle before resolving the next click's position.
-                let selected = finish == .blur ? first : other
-                try await fixture.wait { abs(selected.frame.midX - center) <= 1 }
+                // Wait for the filmstrip to center on the current photo before clicking.
+                let current = finish == .blur ? first : other
+                try await fixture.wait { abs(current.frame.midX - center) <= 1 }
             }
             filenameBadge().doubleClick()
             try await fixture.wait { editor.exists && editor.value as? String == original.lastPathComponent }

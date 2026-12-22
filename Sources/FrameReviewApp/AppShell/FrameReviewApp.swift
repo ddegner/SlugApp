@@ -172,7 +172,7 @@ struct FrameReviewApp: App {
 
         Window(AppMetadata.helpTitle, id: "frame-review-help") {
             if let workspace {
-                FrameReviewHelpView()
+                FrameReviewHelpView(workspace: workspace)
                     .frame(minWidth: 480, minHeight: 340)
                     .modifier(ReviewUtilityWindowTheme(defaults: workspace.defaults))
             }
@@ -359,7 +359,7 @@ private final class ReviewApplicationDelegate: NSObject, NSApplicationDelegate, 
         alert.informativeText = "The exporter may still deliver photos. After reopening the app, check the result in Log or inspect the destination before resending."
         if includesTransfer {
             let transferMessage = isRename
-                ? " An interrupted rename can be finished from Log."
+                ? " Completed renames stay in place. Check the Log for any unfinished files."
                 : " Verified copies stay where they are. Start a new transfer from the original files."
             alert.informativeText += transferMessage
         }
@@ -381,7 +381,7 @@ private final class ReviewApplicationDelegate: NSObject, NSApplicationDelegate, 
         let alert = NSAlert()
         alert.messageText = "A transfer is in progress."
         alert.informativeText = isRename
-            ? "Finish the interrupted rename from Log after reopening the app."
+            ? "Completed renames stay in place. Check the Log for any unfinished files after reopening the app."
             : "Verified copies stay where they are. Start a new transfer from the original files after reopening the app."
         alert.addButton(withTitle: "Keep Working").keyEquivalent = "\u{1b}"
         alert.addButton(withTitle: "Stop and Quit").hasDestructiveAction = true
@@ -428,22 +428,12 @@ private struct PhotoReviewDialogs: ViewModifier {
                     .modifier(ReviewWindowSurface())
                     .presentationSizing(.fitted)
             }
-            .alert(workspace.photoTrashRequest?.title ?? "Move Photos to Trash?", isPresented: Binding(
-                get: { workspace.photoTrashRequest?.window == role },
-                set: { if !$0, workspace.photoTrashRequest?.window == role { workspace.photoTrashRequest = nil } }
-            ), presenting: workspace.photoTrashRequest) { request in
-                Button("Move to Trash", role: .destructive) { workspace.confirmPhotoTrash(request) }
-                Button("Cancel", role: .cancel) {}
-            } message: { request in
-                if let details = request.details { Text(verbatim: details) }
-            }
             .modifier(FolderActionDialogs(workspace: workspace, window: role))
     }
 
     private var renameDraft: Binding<TransferDraft?> {
         Binding(get: {
-            guard let draft = workspace.renameDraft, draft.renameWindow == role,
-                  draft.inlineRenameStem == nil else { return nil }
+            guard let draft = workspace.renameDraft, draft.renameWindow == role else { return nil }
             return draft
         }, set: { draft in
             if draft == nil, let current = workspace.renameDraft, current.renameWindow == role {
@@ -596,15 +586,6 @@ private struct ReviewScene: ViewModifier {
                     Text("Check the keyword quotes before saving.")
                 }
             }
-            .alert(workspace.metadataEmbeddingRequest?.format.confirmationTitle ?? "Embed Saved Metadata?", isPresented: Binding(
-                get: { workspace.metadataEmbeddingRequest?.window == role },
-                set: { if !$0, workspace.metadataEmbeddingRequest?.window == role { workspace.metadataEmbeddingRequest = nil } }
-            ), presenting: workspace.metadataEmbeddingRequest) { request in
-                Button("Embed Metadata") { workspace.embedMetadata(request) }
-                Button("Cancel", role: .cancel) {}
-            } message: { request in
-                Text(request.scopeText)
-            }
     }
 
     private func discardConfirmation(_ content: Content) -> some View {
@@ -646,7 +627,6 @@ private struct ReviewScene: ViewModifier {
     }
 
     private func unregisterScene() {
-        if workspace.metadataEmbeddingRequest?.window == role { workspace.metadataEmbeddingRequest = nil }
         if workspace.captureOneCatalogRequest?.window == role { workspace.catalogDelivery.dismissRequest() }
         if workspace.pairedJPEGImport?.window == role { workspace.pairedJPEGImport = nil }
         if workspace.customSortEditorWindow == role { workspace.customSortEditorWindow = nil }
@@ -722,10 +702,6 @@ private struct CaptureOneCatalogSheet: View {
                     TextField("Catalog Name", text: $request.name)
                         .labelsHidden()
                 }
-            }
-            if request.unmatchedCount > 0 {
-                Text(request.unmatchedMessage.trimmingCharacters(in: .whitespaces))
-                    .font(.callout)
             }
 
             HStack {

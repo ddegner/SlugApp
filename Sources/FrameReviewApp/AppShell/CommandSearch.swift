@@ -107,7 +107,7 @@ enum CommandSearch {
 
     static func results(for input: String, among commands: [ShortcutCommand],
                         bindings: [ShortcutCommand: ShortcutChord], preferred: [ShortcutCommand] = [],
-                        options: OptionIndex? = nil) -> [Result] {
+                        options: OptionIndex? = nil, destinations: [ExportDestination] = []) -> [Result] {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return commands.map { Result(command: $0, alias: nil) } }
 
@@ -148,6 +148,10 @@ enum CommandSearch {
             for (index, match) in options.matches(words).enumerated() {
                 matches.append((match.result, match.score, preferred.count, commands.count + index))
             }
+        }
+        // Named destinations beat partial command matches, never an exact title.
+        for (index, result) in self.destinations(for: text, in: destinations).enumerated() {
+            matches.append((result, 99, -1, index))
         }
         return matches.sorted { lhs, rhs in
             if lhs.score != rhs.score { return lhs.score > rhs.score }

@@ -9,25 +9,11 @@ struct ExportResolution: Sendable, Equatable {
 struct ExportValuePrompt: Error, Identifiable, Sendable {
     let id = UUID()
     let mixed: [String]
-    let missing: [String]
+    let missingFiles: [String: [String]]
+    let purposes: [String: String]
     let separate: Bool
+    var missing: [String] { missingFiles.keys.sorted() }
     var keys: [String] { Array(Set(missing + mixed)).sorted() }
-}
-
-struct ExportGroup: Sendable {
-    let destination: String
-    let options: [String: ExportOptionValue]
-    var captures: [PhotoCapture] = []
-    var stems: [String: String] = [:]
-    var metadata: [String: [String: [String]]] = [:]
-    var context: [String: String] = [:]
-    var filenameStem: ExportJobStager.FilenameStem? {
-        guard !stems.isEmpty else { return nil }
-        return { [stems] capture, _ in
-            guard let stem = stems[capture.id] else { throw TransferNamingError.invalidName }
-            return stem
-        }
-    }
 }
 
 /// Immutable input for both the editor preview and the final metadata read after saves settle.
@@ -151,7 +137,8 @@ struct ExportNaming: Sendable, Equatable {
     }
 
     /// One snapshot per photo. Only requested output keys leave Frame Review.
-    @concurrent func groups(_ captures: [PhotoCapture], preview: Bool = false, history: FileTransferHistoryReader? = nil) async throws -> [ExportGroup] {
+    @concurrent func groups(_ selection: [PhotoCapture], preview: Bool = false, history: FileTransferHistoryReader? = nil,
+                            movingOriginals: Bool = false) async throws -> [ExportGroup] {
         try validate()
         let shared = try Self.tokens(sharedPatterns)
         let perFile = try Self.tokens([filename], filename: true)
@@ -159,6 +146,9 @@ struct ExportNaming: Sendable, Equatable {
         let approved = preview ? Set<ExportMetadataField>() : enabled
         var fields = approved.union(tokens.compactMap(ExportMetadataField.init(rawValue:)))
         if tokens.contains("datesort") { fields.insert(.capturedate) }
+        // A plain move carries the current XMP. Metadata used to pick a folder stays pinned.
+        let captures = movingOriginals && !ExportMetadataField.readsXMP(fields)
+            ? try PhotoLibrary.currentCompanions(of: selection) : selection
         let reader = XMPStore(qos: .utility)
         let base: [String: String] = ["folder": source.lastPathComponent,
                                      "parentfolder": source.deletingLastPathComponent().lastPathComponent,
@@ -173,7 +163,7 @@ struct ExportNaming: Sendable, Equatable {
             if let available { context.merge(available) { existing, _ in existing } }
         }
         let separate = mixed == .separate || resolution.separate
-        var missing = Set<String>()
+        var missingFiles: [String: [String]] = [:]
         var conflicts = Set<String>()
         var first: [String: String] = [:]
         var photos: [[String: [String]]] = []
@@ -187,7 +177,9 @@ struct ExportNaming: Sendable, Equatable {
             for token in checked {
                 let raw = (base[token] ?? photo[token]?.first ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 if raw.isEmpty {
-                    if resolution.replacements[token]?.isEmpty != false { missing.insert(token) }
+                    if resolution.replacements[token]?.isEmpty != false {
+                        missingFiles[token, default: []].append(capture.filename)
+                    }
                 } else if shared.contains(token) {
                     if let existing = first[token], existing != raw { conflicts.insert(token) }
                     else { first[token] = raw }
@@ -197,10 +189,21 @@ struct ExportNaming: Sendable, Equatable {
         }
         // A mixture of filled and empty assignments can also be split. The
         // photographer supplies just the fallback for the unassigned captures.
-        conflicts.formUnion(missing.intersection(first.keys))
+        conflicts.formUnion(missingFiles.keys.filter { first[$0] != nil })
         let unresolved = conflicts.filter { resolution.replacements[$0]?.isEmpty != false }
-        if !missing.isEmpty || (!separate && !unresolved.isEmpty) {
-            throw ExportValuePrompt(mixed: unresolved.sorted(), missing: missing.sorted(), separate: separate)
+        if !missingFiles.isEmpty || (!separate && !unresolved.isEmpty) {
+            let purposes = Dictionary(uniqueKeysWithValues: missingFiles.keys.map { token in
+                let purpose: String
+                if templateTarget && target.contains("{\(token)}") {
+                    purpose = isCatalog ? "name the catalog" : "name the destination folder"
+                } else if perFile.contains(token) {
+                    purpose = "name the exported files"
+                } else {
+                    purpose = "fill in the destination options"
+                }
+                return (token, purpose)
+            })
+            throw ExportValuePrompt(mixed: unresolved.sorted(), missingFiles: missingFiles, purposes: purposes, separate: separate)
         }
         struct Key: Hashable { let path: String; let options: [String] }
         let optionKeys = textKeys.sorted()
@@ -230,7 +233,7 @@ struct ExportNaming: Sendable, Equatable {
             let index = indices[key] ?? output.count
             if index == output.count {
                 indices[key] = index
-                output.append(ExportGroup(destination: destination, options: resolved, context: context))
+                output.append(ExportGroup(destination: destination, options: resolved, fieldsRead: fields, context: context))
             }
             if !filename.isEmpty {
                 let stem = try TransferNaming(slug: "").render(filename, for: .filename(original: capture.storageStem, offset: offset),

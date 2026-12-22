@@ -29,7 +29,6 @@ extension Workspace {
                         $0.source != move.source && move.source.pathComponents.starts(with: $0.source.pathComponents)
                     }) else { return nil }
                 }
-                guard folderMoveBlock(transfers) == nil else { return nil }
             }
             return ReviewFolderDrop(action: action, transfers: transfers, sources: sources, destination: output, sourceParents: parents)
         } catch { return nil }
@@ -40,13 +39,11 @@ extension Workspace {
         func overlaps(_ id: String) -> Bool {
             roots.contains { PhotoLibrary.captureID(id, isWithin: $0) }
         }
-        guard !metadataSaves.writes.keys.contains(where: overlaps),
-              !metadataPending.contains(where: overlaps),
+        guard !reservedMetadataPhotoIDs.contains(where: overlaps),
               !drafts.contains(where: { overlaps($0.key) && $0.value.isDirty }),
-              !editorialPastes.keys.contains(where: overlaps),
+              !editorialPastes.contains(where: { $0.value.draft.hasPendingChanges && overlaps($0.key) }),
               !metadataSaves.interruptedSidecars.keys.contains(where: overlaps),
-              !metadataSaves.embeddingIssues.keys.contains(where: overlaps),
-              !folderCaptures(within: roots).contains(where: { metadataSaves.hasAdmission(for: $0.id) }) else {
+              !metadataSaves.embeddingIssues.keys.contains(where: overlaps) else {
             throw HandoffAdmissionError(reason: "Resolve unfinished metadata edits before copying this folder.")
         }
         transferWorkflow.snapshotRoots = roots
@@ -60,10 +57,6 @@ extension Workspace {
             directories[capture.directory] = included
             return included
         }
-    }
-
-    func folderMoveBlock(_ moves: [ReviewFolderTransfer]) -> String? {
-        folderMutationBlock(for: moves.map(\.source))
     }
 
     func folderMutationBlock(for folders: [URL]) -> String? {
@@ -82,10 +75,9 @@ extension Workspace {
         if drafts.contains(where: { includesCapture($0.key) && $0.value.isDirty }) {
             return "Save the metadata drafts in this folder before moving it."
         }
-        let reservedTrash = trashingPhotoIDs.union(pendingTrashCaptureIDs)
-        if metadataPending.contains(where: includesCapture)
-            || editorialPastes.keys.contains(where: includesCapture)
-            || reservedTrash.contains(where: includesCapture) {
+        if reservedMetadataPhotoIDs.contains(where: includesCapture)
+            || editorialPastes.contains(where: { $0.value.draft.hasPendingChanges && includesCapture($0.key) })
+            || pendingTrashCaptureIDs.contains(where: includesCapture) {
             return "Finish saving metadata in this folder before moving it."
         }
         for original in captureOneCatalogReceipts.values.flatMap(\.originals) {

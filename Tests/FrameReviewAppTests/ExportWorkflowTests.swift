@@ -13,9 +13,16 @@ struct ExportWorkflowTests {
         defer { fixture.remove() }
         let (workspace, tab, _) = try await openBatch(in: fixture)
         defer { workspace.close(tab) }
-        let draft = ExportDraft(source: tab.lease, captures: [])
-        workspace.exports.draft = draft
-        draft.destinations = .load(from: workspace.saved)
+        workspace.transferWorkflow.task = Task {}
+        tab.selection = []
+        workspace.beginExport(in: .preview)
+        #expect(workspace.exports.draft == nil)
+        workspace.selectAll()
+        workspace.beginExport()
+        let draft = try #require(workspace.exports.draft)
+        #expect(draft.captures == tab.captures)
+        defer { workspace.transferWorkflow.task = nil }
+        #expect(!workspace.canStartExport)
 
         var opened: [String] = []
         let launch: Workspace.ExportApplicationLauncher = { _, _, _ in
@@ -46,6 +53,15 @@ struct ExportWorkflowTests {
             #expect(throws: HandoffAdmissionError.self) {
                 try draft.destinations.put(.init(name: "Invalid", target: .website(address)))
             }
+        }
+        let empty = ExportDraft(source: tab.lease, captures: [])
+        try empty.destinations.put(.init(name: "Assignment", target: .website(custom)))
+        workspace.exports.draft = empty
+        await #expect(throws: HandoffAdmissionError.self) {
+            try await workspace.sendToApplication(empty, openWebsite: { _ in
+                Issue.record("Opened a website without a photo selection.")
+                return true
+            })
         }
         await workspace.writeTask?.value
     }
@@ -218,6 +234,8 @@ struct ExportWorkflowTests {
         let draft = try #require(workspace.exports.draft)
         #expect(draft.destinations.items.prefix(2).map(\.nativePlugin) == [.captureOneCatalog, .openInApplication])
         #expect(draft.destinations.items.map(\.name) == ["Capture One", "Adobe Photoshop", "SFTP", "WordPress", "Visura", "PhotoShelter"])
+        #expect(draft.destinations.selection == nil && !draft.canStart)
+        draft.chooseDestination(draft.destinations.moving(by: 1))
         #expect(draft.destinations.selected?.nativePlugin == .captureOneCatalog)
         #expect(draft.destinations.moving(by: -1) == draft.destinations.selection)
         draft.chooseDestination(draft.destinations.moving(by: 1))
@@ -301,13 +319,16 @@ struct ExportWorkflowTests {
         }
 
         let draft = try show(.exportPhotos)
-        #expect(draft.destinations.selected == editor)
+        #expect(draft.destinations.selection == nil && !draft.canStart)
+        #expect(workspace.saved.exportDestinations?.selection == fourth.id)
         #expect(draft.captures.map(\.id) == [tab.captures[0].id])
         workspace.select(tab.captures[1].id, surfaceMode: .grid)
         draft.plugins = [plugin]
+        #expect(try show(.exportPrimaryDestination).destinations.selected == editor)
         #expect(try show(.exportThirdDestination).destinations.selected == third)
         #expect(try show(.exportFourthDestination).destinations.selected == fourth)
         #expect(try show(.exportSecondaryDestination) === draft)
+        #expect(try show(.exportPhotos) === draft)
         #expect(draft.destinations.selected == outlet)
         #expect(draft.destination == "Finals")
         #expect(draft.options == ["profile": .text("Desk")])
@@ -316,7 +337,7 @@ struct ExportWorkflowTests {
         #expect(workspace.exports.activity == nil && workspace.exports.records.isEmpty)
 
         workspace.exports.openingApplication = true
-        _ = try show(.exportPhotos)
+        _ = try show(.exportPrimaryDestination)
         #expect(draft.destinations.selected == outlet)
         workspace.exports.openingApplication = false
 
@@ -324,7 +345,7 @@ struct ExportWorkflowTests {
         workspace.saveDestinations(draft)
         #expect(workspace.saved.exportDestinations?.items == [outlet, editor, third, fourth])
         workspace.exports.draft = nil
-        #expect(try show(.exportPhotos).destinations.selected == outlet)
+        #expect(try show(.exportPrimaryDestination).destinations.selected == outlet)
         workspace.exports.draft = nil
         #expect(try show(.exportSecondaryDestination).destinations.selected == editor)
 
@@ -333,7 +354,7 @@ struct ExportWorkflowTests {
         for command in [ShortcutCommand.exportSecondaryDestination, .exportThirdDestination, .exportFourthDestination] {
             let missing = try show(command)
             #expect(missing.destinations.selection == nil && !missing.canStart)
-            #expect(try show(.exportPhotos).destinations.selected == editor)
+            #expect(try show(.exportPrimaryDestination).destinations.selected == editor)
         }
         await workspace.writeTask?.value
     }
@@ -374,7 +395,7 @@ struct ExportWorkflowTests {
         draft.chooseDestination(draft.destinations.items.first(where: { $0.target == .editor(.captureOne) })?.id)
         try await workspace.sendToApplication(draft) { _, _, _ in Issue.record("Capture One requires catalog setup") }
         let request = try #require(workspace.captureOneCatalogRequest)
-        #expect(request.reviewedCaptures.map(\.id) == [tab.captures[0].id])
+        #expect(request.captures.map(\.id) == [tab.captures[0].id])
         #expect(workspace.saved.exportDestinations == preferred)
         workspace.catalogDelivery.request = nil
         await workspace.writeTask?.value
@@ -593,8 +614,7 @@ struct ExportWorkflowTests {
         var fields = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(legacy)) as? [String: Any])
         var retry = try #require(fields["retry"] as? [String: Any])
         var plugin = try #require(retry["plugin"] as? [String: Any])
-        let previousProof = plugin.removeValue(forKey: "packageMembers")
-        try #require(previousProof != nil)
+        plugin["packageMembers"] = Data("previous proof".utf8).base64EncodedString()
         retry["plugin"] = plugin
         fields["retry"] = retry
         try JSONSerialization.data(withJSONObject: fields).write(to: recordFile, options: .atomic)
@@ -602,7 +622,7 @@ struct ExportWorkflowTests {
         let reopened = ExportJobStore(root: fixture.root)
         let saved = try await reopened.record(jobID)
         #expect(saved.outcomes == [accepted])
-        #expect(saved.retry?.plugin.hasRetryProof == false)
+        #expect(saved.retry?.plugin == registration.plugin)
         let failed = ExportCaptureResult(id: fixture.manifest.captures[1].id, status: .failed, message: "Conflict")
         try fixture.writeResult(fixture.result([failed]))
         let checked = try await reopened.reconcile(jobID)
@@ -639,6 +659,60 @@ struct ExportWorkflowTests {
         let durable = try #require(try await fixture.store.recent().first)
         #expect(durable.accepted == 0)
         #expect(durable.pending == 3)
+    }
+
+    @Test func xmpOnlyEligibilityFollowsMetadataSavesAndUndoWhileExportIsOpen() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let (workspace, tab, source) = try await openBatch(in: fixture)
+        defer { workspace.close(tab) }
+        let draft = ExportDraft(source: tab.lease, captures: tab.captures)
+        draft.plugins = [try makeSetupPlugin(in: fixture, folderDestination: false, acceptedFileKinds: [.raster, .xmp])]
+        draft.select(draft.plugins.first?.id)
+        draft.fileTypes = [.xmp]
+        draft.destinationText = "Selected"
+        #expect(draft.eligibleCount == 0 && !draft.canStart)
+        let first = tab.captures[0]
+        try Data("Sidecar".utf8).write(to: first.sidecar)
+        for try await scan in PhotoLibrary.scan(source) where scan.isComplete {
+            let saved = try #require(scan.captures.first { $0.id == first.id })
+            draft.advanceMetadataCapture(first.id) { _ in saved }
+        }
+        #expect(draft.eligibleCount == 1 && draft.canStart)
+        #expect(draft.excludedIDs == [tab.captures[1].id])
+        draft.advanceMetadataCapture(first.id) { _ in first }
+        #expect(draft.eligibleCount == 0 && !draft.canStart)
+    }
+
+    @Test func exportOnlyFiltersTheExplicitlyReviewedFilesBeforeSubmission() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let (workspace, tab, source) = try await openBatch(in: fixture)
+        defer { workspace.close(tab) }
+        try Data("Original".utf8).write(to: source.appending(path: "First.ARW"))
+        workspace.scan(tab)
+        await tab.scanTask?.value
+        workspace.selectAll()
+        workspace.beginExport()
+        let draft = try #require(workspace.exports.draft)
+        draft.plugins = [try makeSetupPlugin(in: fixture, folderDestination: false, acceptedFileKinds: [.raw])]
+        draft.select(draft.plugins.first?.id)
+        draft.destinationText = "Selected"
+        try #require(draft.captures.count == 2 && draft.eligibleCount == 1)
+        #expect(draft.excludedIDs == Set(tab.captures.filter { $0.filename == "Second.JPG" }.map(\.id)))
+        workspace.startExport(draft) { _, _, _, _ in Issue.record("No subset was approved.") }
+        #expect(!workspace.exports.isWorking)
+        workspace.startExport(draft, excluding: draft.excludedIDs) { _, manifestURL, resultURL, verify in
+            try verify()
+            let job = try JSONDecoder().decode(ExportJobManifest.self, from: Data(contentsOf: manifestURL))
+            #expect(job.captures.count == 1)
+            #expect(job.captures.first?.files.first?.path.hasSuffix("/First.ARW") == true)
+            let receipt = ExportJobResult(jobID: job.jobID, extensionIdentifier: job.extensionIdentifier,
+                                          captures: job.captures.map { .init(id: $0.id, status: .accepted) })
+            try JSONEncoder().encode(receipt).write(to: resultURL)
+        }
+        try await waitForExport(workspace)
+        #expect(workspace.exports.records.first?.accepted == 1)
     }
 
     @Test func exportKeepsItsOriginalBatchAndClosesSetupAfterAcceptance() async throws {
@@ -758,7 +832,7 @@ struct ExportWorkflowTests {
         #expect(workspace.exports.draft == nil)
         #expect(workspace.exports.records.first?.accepted == 1)
 
-        // Reuse the same host as a SwiftUI Window scene can on the next Command-E.
+        // SwiftUI can reuse the same host the next time E opens Export.
         workspace.select(tab.captures[1].id, surfaceMode: .grid)
         workspace.beginExport()
         window.orderBack(nil)
@@ -772,6 +846,7 @@ struct ExportWorkflowTests {
             try await Task.sleep(for: .milliseconds(15))
         }
         try await Task.sleep(for: .milliseconds(30))
+        #expect(secondDraft.destinations.selection == nil && !secondDraft.canStart)
 
         // Cancel during preparation keeps setup open and does not dismiss.
         secondDraft.plugins = [plugin]
@@ -833,7 +908,7 @@ struct ExportWorkflowTests {
         draft.destinationText = "/chosen/output"
         draft.embedSavedXMP = embed
         workspace.exports.windowVisible = true
-        #expect(draft.scope.includedFiles == 1)
+        #expect(draft.eligibleCount == 1)
 
         let caption = "Caption corrected immediately before export"
         workspace.updateInspectorMetadata(first, in: tab, surfaceMode: .grid) { $0.caption = caption }
@@ -860,8 +935,8 @@ struct ExportWorkflowTests {
 
         #expect(draft.error == nil)
         #expect(workspace.exports.records.first?.accepted == 1)
-        #expect(draft.scope.includedFiles == (embed ? 1 : 2))
-        #expect(draft.scope.omittedFiles == (embed ? 1 : 0))
+        #expect(draft.eligibleCount == 1)
+        #expect(draft.captures.first?.files.count == 2)
         #expect(try await workspace.metadata.read(first.sidecar).metadata.caption == caption)
         #expect(try Data(contentsOf: first.primary.url) == jpeg)
         #expect(!FileManager.default.fileExists(atPath: second.sidecar.path))
@@ -959,10 +1034,10 @@ struct ExportWorkflowTests {
         #expect(workspace.transferBlock(for: other) == nil)
         workspace.updateMetadata(frozen) { $0.caption = "Edit during acceptance" }
         workspace.updateMetadata(other) { $0.caption = "Unrelated edit" }
-        workspace.togglePick(surfaceMode: .grid)
+        workspace.toggleReviewTag(surfaceMode: .grid)
         #expect(workspace.drafts[frozen.id]?.isDirty == false)
         #expect(workspace.drafts[other.id]?.isDirty == true)
-        #expect(workspace.marksStore.entry(for: other.id).isTagged)
+        #expect(workspace.marksStore.entry(for: other.id).displayedTag)
         workspace.releaseHandoffAdmission()
         workspace.updateMetadata(frozen) { $0.caption = "Edit after acceptance" }
         #expect(workspace.drafts[frozen.id]?.isDirty == true)
@@ -1067,6 +1142,7 @@ struct ExportWorkflowTests {
             try await Task.sleep(for: .milliseconds(5))
         }
         try #require(workspace.exports.isWorking && workspace.exports.draft == nil)
+        #expect(!workspace.canWriteMetadata(for: tab.captures[0], in: tab))
         let companion = source.appending(path: "first.xmp")
         let nestedOutput = output.appending(path: "Set/New.JPG")
         for file in [companion, nestedOutput] {
@@ -1089,6 +1165,7 @@ struct ExportWorkflowTests {
         try await waitForExport(workspace)
         #expect(workspace.exports.records.first?.accepted == tab.captures.count)
         #expect(workspace.newTransferPlanBlock(for: [companion, nestedOutput]) == nil)
+        #expect(workspace.canWriteMetadata(for: tab.captures[0], in: tab))
     }
 
     @Test(arguments: [false, true])
@@ -1260,7 +1337,7 @@ struct ExportWorkflowTests {
         #expect(!log.entries.contains { $0.step == "Awaiting export result" })
     }
 
-    @Test func cancellingBeforeRegistrationDoesNotCreateAnExportLogJob() async throws {
+    @Test func cancellingBeforeRegistrationReportsOneStopWithoutSending() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let (workspace, tab, _) = try await openBatch(in: fixture)
@@ -1273,8 +1350,7 @@ struct ExportWorkflowTests {
         draft.plugins = [try makeSetupPlugin(in: fixture, folderDestination: false)]
         draft.select(draft.plugins.first?.id)
         draft.destinationText = "/chosen/output"
-        workflow.start(draft, runPlugin: { _, _, _, _ in Issue.record("An unregistered job launched.") },
-                       admitRegistration: { throw CancellationError() })
+        workspace.startExport(draft, runPlugin: { _, _, _, _ in Issue.record("An unregistered job launched.") })
         let status = try #require(workspace.displayedJobStatus)
         #expect(status.phase == .preparing)
         workspace.stopJob(status)
@@ -1284,7 +1360,8 @@ struct ExportWorkflowTests {
         #expect(try await workflow.store.recent().isEmpty)
         await workspace.jobLog.flush()
         let log = await workspace.jobLog.snapshot(matching: .init(jobID: status.id))
-        #expect(log.entries.isEmpty)
+        #expect(log.entries.map(\.step) == ["Stopped"])
+        #expect(workspace.displayedJobStatus?.phase == .stopped)
     }
 
     @Test func missingHistoricalReceiptsHaveNoEffectOnTheNextExport() async throws {
@@ -1371,6 +1448,7 @@ struct ExportWorkflowTests {
         workspace.folderTabs.activate(tab.id)
         tab.isLoading = false
         for try await scan in PhotoLibrary.scan(source) where scan.isComplete {
+            tab.scanRootIdentity = scan.rootIdentity
             tab.replaceCaptures(scan.captures, complete: true, marks: [:], ratings: [:])
         }
         try #require(tab.captures.count == 2)
@@ -1475,7 +1553,14 @@ struct ExportWorkflowTests {
             let store = ExportJobStore(root: root)
             let staged = try await ExportJobStager.prepare(captures: captures, descriptor: descriptor, destination: "/output",
                                                            options: [:], jobID: UUID(), jobsRoot: store.jobsRoot)
-            let registration = ExportRetryRegistration(staging: staged.retryProof, plugin: plugin.identity, destination: nil)
+            // Old registrations are read-only. Build the legacy payload independently of current staging.
+            let proof = try JSONSerialization.data(withJSONObject: [
+                "jobID": staged.manifest.jobID.uuidString, "rootIdentity": "root", "jobIdentity": staged.directoryIdentity,
+                "filesIdentity": staged.preparedCopies.filesDirectory, "captures": [],
+                "manifestProof": ["device": 1, "inode": 1, "byteCount": 1, "digest": "AA=="]
+            ] as [String: Any])
+            let registration = ExportRetryRegistration(staging: try JSONDecoder().decode(ExportStagingRetryProof.self, from: proof),
+                                                       plugin: plugin.identity, destination: nil)
             ready = true
             return (Self(root: root, store: store, manifest: staged.manifest), registration)
         }

@@ -5,6 +5,54 @@ import Testing
 @testable import FrameReviewCore
 
 struct ExportJobStagingTests {
+    @Test func rawOnlyChecksXMPOnlyWhenItDeterminesOutput() async throws {
+        try await withFolders { source, jobs in
+            let xmp = source.appending(path: "Frame.xmp")
+            try Data([1]).write(to: source.appending(path: "Frame.NEF"))
+            try Data([2]).write(to: xmp)
+            let captures = try await readCaptures(source)
+            let descriptor = ExportPluginDescriptor(protocolVersion: 2, identifier: "org.example.raw", displayName: "RAW",
+                                                     destinationLabel: "Folder", acceptedFileKinds: [.raw],
+                                                     requestedFields: [.caption])
+            try Data([3]).write(to: xmp, options: .atomic)
+            let job = try await ExportJobStager.prepare(captures: captures, descriptor: descriptor, destination: "Output",
+                options: [:], jobID: UUID(), jobsRoot: jobs, fieldsRead: [.original, .folder]) { _, _ in
+                #expect(throws: Never.self) { try Data([4]).write(to: xmp, options: .atomic) }
+            }
+            try job.revalidate()
+            #expect(job.manifest.captures.first?.files.map(\.kind) == [.raw])
+            for disclosure in [false, true] {
+                await #expect(throws: ExportJobStagingError.changedCapture("Frame.NEF")) {
+                    try await ExportJobStager.prepare(captures: captures, descriptor: descriptor, destination: "Output",
+                        options: [:], jobID: UUID(), jobsRoot: jobs,
+                        disclosure: .init(enabled: disclosure ? [.caption] : []),
+                        fieldsRead: disclosure ? [] : [.jobid])
+                }
+            }
+        }
+    }
+
+    @Test func jpegOnlyChecksThePairedRawWhenItsMetadataIsUsed() async throws {
+        try await withFolders { source, jobs in
+            let raw = source.appending(path: "Pair.NEF")
+            try Data([1]).write(to: raw)
+            try Data([2]).write(to: source.appending(path: "Pair.JPG"))
+            let captures = try await readCaptures(source)
+            let descriptor = ExportPluginDescriptor(protocolVersion: 2, identifier: "org.example.photo", displayName: "Photo",
+                                                    destinationLabel: "Folder", acceptedFileKinds: [.raster])
+            try Data([3]).write(to: raw, options: .atomic)
+            let job = try await ExportJobStager.prepare(captures: captures, descriptor: descriptor, destination: "Output",
+                                                        options: [:], jobID: UUID(), jobsRoot: jobs, fileTypes: [.jpeg])
+            try job.revalidate()
+            #expect(job.manifest.captures.first?.files.map(\.kind) == [.raster])
+            await #expect(throws: ExportJobStagingError.changedCapture("Pair.NEF")) {
+                try await ExportJobStager.prepare(captures: captures, descriptor: descriptor, destination: "Output",
+                                                  options: [:], jobID: UUID(), jobsRoot: jobs, fileTypes: [.jpeg],
+                                                  fieldsRead: [.capturedate])
+            }
+        }
+    }
+
     @Test func stagesEachFileCombinationAndDisclosesOnlyChosenOriginalPaths() async throws {
         try await withFolders { source, jobs in
             for ext in ["JPG", "ARW", "xmp"] {
@@ -161,15 +209,8 @@ struct ExportJobStagingTests {
                     #expect(original.isCurrent())
                 }
             }
-            let proofData = try JSONEncoder().encode(stagedJob.retryProof)
-            let proofText = String(decoding: proofData, as: UTF8.self).replacingOccurrences(of: "\\/", with: "/")
-            #expect(!proofText.contains(source.path))
-            #expect(!proofText.contains(jobs.path))
-            let proof = try JSONDecoder().decode(ExportStagingRetryProof.self, from: proofData)
-
             try FileManager.default.removeItem(at: source)
             try stagedJob.revalidate()
-            try proof.revalidate(jobsRoot: jobs, jobID: jobID)
         }
     }
 
@@ -188,25 +229,24 @@ struct ExportJobStagingTests {
         }
     }
 
-    @Test(arguments: [false, true]) func newOrUpdatedSidecarStopsPublication(hadSidecar: Bool) async throws {
+    @Test func exportKeepsTheVerifiedSidecarCopy() async throws {
         try await withFolders { source, jobs in
-            let image = source.appendingPathComponent("Review.JPG")
+            try Data([1]).write(to: source.appendingPathComponent("Review.JPG"))
             let sidecar = source.appendingPathComponent("Review.xmp")
-            let initialBytes = Data([0x4F, 0x4C, 0x44])
-            let changedBytes = Data([0x4E, 0x45, 0x57])
-            try Data([1]).write(to: image)
-            if hadSidecar { try initialBytes.write(to: sidecar) }
+            let approved = Data("approved".utf8)
+            let later = Data("later".utf8)
+            try approved.write(to: sidecar)
             let captures = try await readCaptures(source)
             let jobID = UUID()
-            await #expect(throws: ExportJobStagingError.changedCapture("Review.JPG")) {
-                try await stage(captures, jobs: jobs, jobID: jobID) { complete, _ in
-                    guard complete == 1 else { return }
-                    #expect(throws: Never.self) { try changedBytes.write(to: sidecar, options: .atomic) }
-                }
+            let staged = try await stage(captures, jobs: jobs, jobID: jobID) { complete, total in
+                guard complete == total else { return }
+                #expect(throws: Never.self) { try later.write(to: sidecar, options: .atomic) }
             }
-            #expect(!FileManager.default.fileExists(atPath: jobs.appendingPathComponent(jobID.uuidString).path))
-            #expect(try Data(contentsOf: image) == Data([1]))
-            #expect(try Data(contentsOf: sidecar) == changedBytes)
+            try staged.revalidate()
+            let copy = try #require(staged.manifest.captures.first?.files.first(where: { $0.kind == .xmp }))
+            let output = jobs.appendingPathComponent(jobID.uuidString).appendingPathComponent(copy.path)
+            #expect(try Data(contentsOf: output) == approved)
+            #expect(try Data(contentsOf: sidecar) == later)
         }
     }
 
@@ -236,11 +276,13 @@ struct ExportJobStagingTests {
             #expect(try FileManager.default.destinationOfSymbolicLink(atPath: occupied.path) == source.path)
 
             let canceledID = UUID()
-            await #expect(throws: CancellationError.self) {
+            // Cancel the stage, leaving the test task alive to verify cleanup.
+            let staging = Task {
                 try await stage(captures, jobs: jobs, jobID: canceledID) { complete, _ in
                     if complete == 1 { withUnsafeCurrentTask { $0?.cancel() } }
                 }
             }
+            await #expect(throws: CancellationError.self) { try await staging.value }
             #expect(try FileManager.default.contentsOfDirectory(atPath: jobs.path) == [occupiedID.uuidString])
             #expect(try Data(contentsOf: image) == Data([1]))
         }
@@ -282,11 +324,6 @@ struct ExportJobStagingTests {
             let jobID = UUID()
             let staged = try await stage(captures, jobs: jobs, jobID: jobID)
             try staged.revalidate()
-            let proof = try JSONDecoder().decode(
-                ExportStagingRetryProof.self, from: JSONEncoder().encode(staged.retryProof)
-            )
-            try proof.revalidate(jobsRoot: jobs, jobID: jobID)
-
             let job = jobs.appendingPathComponent(jobID.uuidString)
             let capture = try #require(staged.manifest.captures.first)
             let prepared = try #require(capture.files.first)
@@ -317,7 +354,6 @@ struct ExportJobStagingTests {
                 expected = .couldNotVerify("Review.JPG")
             }
             #expect(throws: expected) { try staged.revalidate() }
-            #expect(throws: expected) { try proof.revalidate(jobsRoot: jobs, jobID: jobID) }
             if change == .jobDirectory {
                 let replacement = job.appendingPathComponent("unrelated")
                 try Data([3]).write(to: replacement)
@@ -326,27 +362,6 @@ struct ExportJobStagingTests {
                 #expect(try Data(contentsOf: jobs.appendingPathComponent("moved").appendingPathComponent(prepared.path))
                         == Data([1]))
             }
-        }
-    }
-
-    @Test func persistedRetryProofDoesNotCreateMissingStagingAndIsBoundToItsJob() async throws {
-        try await withFolders { source, jobs in
-            try Data([1]).write(to: source.appendingPathComponent("Review.JPG"))
-            let jobID = UUID()
-            let staged = try await stage(readCaptures(source), jobs: jobs, jobID: jobID)
-            let proof = try JSONDecoder().decode(
-                ExportStagingRetryProof.self, from: JSONEncoder().encode(staged.retryProof)
-            )
-            let differentID = UUID()
-            #expect(throws: ExportJobStagingError.invalidStagingFolder) {
-                try proof.revalidate(jobsRoot: jobs, jobID: differentID)
-            }
-            #expect(!FileManager.default.fileExists(atPath: jobs.appendingPathComponent(differentID.uuidString).path))
-            try FileManager.default.removeItem(at: jobs)
-            #expect(throws: ExportJobStagingError.invalidStagingFolder) {
-                try proof.revalidate(jobsRoot: jobs, jobID: jobID)
-            }
-            #expect(!FileManager.default.fileExists(atPath: jobs.path))
         }
     }
 

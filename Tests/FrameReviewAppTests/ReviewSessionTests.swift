@@ -334,9 +334,10 @@ struct ReviewSessionTests {
         defer { workspace.close(tab) }
         await tab.scanTask?.value
         let target = try #require(tab.focused)
+        workspace.select(target.id, surfaceMode: .grid)
         await workspace.flushReviewSessions()?.value
 
-        workspace.togglePick(surfaceMode: .grid)
+        workspace.toggleReviewTag(surfaceMode: .grid)
         #expect(workspace.flushReviewSessions() == nil)
         let writes = try #require(workspace.flushPendingSaves())
         #expect(await writes.value)

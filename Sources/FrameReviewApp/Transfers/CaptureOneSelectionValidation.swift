@@ -1,18 +1,10 @@
 import FrameReviewCore
 
 enum CaptureOneSelectionValidation {
-    static func changedCapture(in reviewed: [PhotoCapture], originals: [PhotoFile]) throws -> PhotoCapture? {
+    static func changedCapture(in reviewed: [PhotoCapture], readsXMP: Bool = false) throws -> PhotoCapture? {
+        if readsXMP { return try PhotoLibrary.firstChangedReviewedCapture(reviewed) }
+        // The group scan compares every original's revision and detects new companions.
         let changedGroups = try PhotoLibrary.changedCaptureGroups(reviewed)
-        let selectedOriginals = Set(originals)
-        for capture in reviewed {
-            try Task.checkCancellation()
-            if changedGroups.contains(capture.id) {
-                return capture
-            }
-            if capture.files.contains(where: { selectedOriginals.contains($0) && !$0.isCurrent() }) {
-                return capture
-            }
-        }
-        return nil
+        return reviewed.first { changedGroups.contains($0.id) }
     }
 }

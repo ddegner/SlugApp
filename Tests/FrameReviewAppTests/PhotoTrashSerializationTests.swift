@@ -6,24 +6,27 @@ import Testing
 
 @MainActor
 struct PhotoTrashSerializationTests {
-    @Test func trashConfirmationOnlyAddsDetailsWhenThereAreCompanions() async throws {
-        let fixture = try TrashFixture(names: ["A.JPG", "B.JPG", "Pair.NEF", "Pair.JPG"])
+    @Test func trashStartsImmediatelyAndUndoRestoresCurrentSidecars() async throws {
+        let fixture = try TrashFixture(names: ["Pair.NEF", "Pair.JPG", "Pair.acr", "Other.JPG"])
         defer { fixture.remove() }
         let (workspace, tab) = await fixture.open()
-        defer { workspace.close(tab) }
-        let singles = tab.captures.filter { $0.files.count == 1 }
         let pair = try #require(tab.captures.first { $0.isPair })
-        try #require(singles.count == 2)
-        func details(_ selection: [PhotoCapture]) throws -> String? {
-            workspace.requestPhotoTrash(selection, in: tab, window: .contactSheet)
-            defer { workspace.photoTrashRequest = nil }
-            return try #require(workspace.photoTrashRequest).details
-        }
-        #expect(try details([singles[0]]) == nil)
-        #expect(try details(singles) == nil)
-        let files = try #require(try details([pair]))
-        #expect(files.contains("Pair.NEF") && files.contains("Pair.JPG"))
-        #expect(try details(singles + [pair])?.contains("1 companion file") == true)
+        let adjustment = fixture.photos.appending(path: "Pair.acr")
+        let latest = Data("Outside edit".utf8)
+        try latest.write(to: adjustment, options: .atomic)
+        try latest.write(to: pair.sidecar, options: .atomic)
+        workspace.requestPhotoTrash([pair], in: tab, window: .contactSheet)
+        #expect(!workspace.hasReviewModal)
+        await workspace.dropTransferTask?.value
+        await tab.scanTask?.value
+        #expect(tab.captures.map(\.filename) == ["Other.JPG"])
+        #expect(!FileManager.default.fileExists(atPath: adjustment.path))
+        #expect(!FileManager.default.fileExists(atPath: pair.sidecar.path))
+        workspace.runReviewHistory(.undo)
+        await workspace.reviewUndoTask?.value
+        #expect(try Data(contentsOf: adjustment) == latest)
+        #expect(try Data(contentsOf: pair.sidecar) == latest)
+        #expect(try Data(contentsOf: pair.primary.url) == Data("Pair.NEF".utf8))
     }
 
     @Test func trashCannotStartWhileSamePhotoMetadataReplayIsRunning() async throws {
@@ -50,7 +53,7 @@ struct PhotoTrashSerializationTests {
         #expect(workspace.reviewHistoryBlocksWrites(to: a.id))
         #expect(!workspace.canMovePhotosToTrash([a], in: tab))
         workspace.requestPhotoTrash([a], in: tab, window: .contactSheet)
-        #expect(workspace.photoTrashRequest == nil)
+        #expect(workspace.dropTransferTask == nil)
 
         gate.resumeAll()
         await workspace.reviewUndoTask?.value
@@ -78,22 +81,23 @@ struct PhotoTrashSerializationTests {
 
         let prepGate = AsyncTrashGate()
         defer { prepGate.release() }
-        workspace.metadataSaves.writes[settledA.id] = Task { await prepGate.wait() }
+        workspace.enqueueMetadata(.save(UUID(), .sidecar), captures: [settledA]) { _ in
+            await prepGate.wait()
+        }
 
-        workspace.requestPhotoTrash([settledA], in: tab, window: .contactSheet)
-        let request = try #require(workspace.photoTrashRequest)
         let trashGate = AsyncTrashGate()
         defer { trashGate.release() }
 
-        workspace.confirmPhotoTrash(request) { captures, _, _ in
+        workspace.requestPhotoTrash([settledA], in: tab, window: .contactSheet) { captures, _, _ in
             await trashGate.wait()
             for file in captures.flatMap(\.files) {
                 try? FileManager.default.removeItem(at: file.url)
             }
-            return PhotoTrashResult(movedFileCount: captures.flatMap(\.files).count, failure: nil)
+            return PhotoTrashResult(captures: captures, movedFileCount: captures.flatMap(\.files).count, failure: nil)
         }
 
         // Phase 1: held in awaitMetadataForDelivery under pendingTrashCaptureIDs.
+        #expect(workspace.reviewUndoHistory.next(.undo)?.id == workspace.dropJobStatus?.id)
         #expect(workspace.pendingTrashCaptureIDs.contains(settledA.id))
         #expect(workspace.trashingPhotoIDs.isEmpty)
         workspace.runReviewHistory(.undo)
@@ -104,7 +108,6 @@ struct PhotoTrashSerializationTests {
 
         // Phase 2: release metadata preparation gate and enter active Trash execution (trashingPhotoIDs).
         prepGate.release()
-        workspace.metadataSaves.writes.removeValue(forKey: settledA.id)
         try await trashGate.waitUntilEntered()
         #expect(workspace.trashingPhotoIDs.contains(settledA.id))
         workspace.runReviewHistory(.undo)
@@ -114,7 +117,7 @@ struct PhotoTrashSerializationTests {
         // Disjoint tag mark + inspector edit + autosave on B proceed while A is actively trashing.
         tab.choose(b.id, extending: false, toggling: false)
         workspace.setPickedForSelection(true, surfaceMode: .grid)
-        #expect(workspace.marksStore.entry(for: b.id).isTagged)
+        #expect(workspace.marksStore.entry(for: b.id).displayedTag)
         await workspace.metadataSaves.drainWrites()
         let currentB = try #require(tab.byID[b.id])
         workspace.loadFocusedMetadata()
@@ -132,42 +135,128 @@ struct PhotoTrashSerializationTests {
         #expect(workspace.displayedJobStatus?.phase == .done)
     }
 
+    @Test(arguments: [false, true])
+    func trashWaitsForAnEarlierSaveAndUndoRestoresIt(closeTab: Bool) async throws {
+        let gate = PublishGate()
+        let fixture = try TrashFixture(names: ["A.JPG", "B.JPG"], metadataWriter: XMPStore(beforePublish: gate.pause))
+        defer { fixture.remove() }
+        let (workspace, tab) = await fixture.open()
+        let frame = try #require(tab.visible.first)
+        tab.choose(frame.id, extending: false, toggling: false)
+        gate.arm(pauses: 1)
+        defer { gate.resumeAll() }
+        let save = try #require(workspace.rate(4, surfaceMode: .grid))
+        try await gate.waitUntilEntered()
+        workspace.requestPhotoTrash([frame], in: tab, window: .contactSheet)
+        let requestID = try #require(workspace.dropJobStatus?.id)
+        #expect(!workspace.canWriteMetadata(for: frame, in: tab))
+        #expect(workspace.setLabel(.red, surfaceMode: .grid) == nil)
+        if closeTab { workspace.close(tab) }
+        gate.resumeAll()
+        await save.value
+        await workspace.dropTransferTask?.value
+        await tab.scanTask?.value
+        #expect(workspace.jobOutcomes.first(where: { $0.id == requestID })?.phase == .done)
+        #expect(!FileManager.default.fileExists(atPath: frame.primary.url.path))
+        #expect(!FileManager.default.fileExists(atPath: frame.sidecar.path))
+        workspace.runReviewHistory(.undo)
+        await workspace.reviewUndoTask?.value
+        #expect(try Data(contentsOf: frame.primary.url) == Data("A.JPG".utf8))
+        #expect(try await workspace.metadata.read(frame.sidecar).metadata.rating == 4)
+        if !closeTab {
+            await tab.scanTask?.value
+            workspace.runReviewHistory(.undo)
+            await workspace.reviewUndoTask?.value
+            #expect(try await workspace.metadata.read(frame.sidecar).metadata.rating == nil)
+            workspace.runReviewHistory(.redo)
+            await workspace.reviewUndoTask?.value
+            #expect(try await workspace.metadata.read(frame.sidecar).metadata.rating == 4)
+            workspace.runReviewHistory(.redo)
+            await workspace.reviewUndoTask?.value
+            #expect(!FileManager.default.fileExists(atPath: frame.primary.url.path))
+            #expect(!FileManager.default.fileExists(atPath: frame.sidecar.path))
+            workspace.runReviewHistory(.undo)
+            await workspace.reviewUndoTask?.value
+            #expect(try await workspace.metadata.read(frame.sidecar).metadata.rating == 4)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func undoDuplicateAfterRestoringFromTrashOnlyAcceptsSlugRevisions(outsideEdit: Bool) async throws {
+        let fixture = try TrashFixture(names: ["A.JPG"])
+        defer { fixture.remove() }
+        let (workspace, tab) = await fixture.open()
+        let original = try #require(tab.captures.first)
+        tab.selection = [original.id]
+        let duplicateAction = workspace.reviewCommandAction(.duplicatePhotos, surfaceMode: .grid)
+        try #require(duplicateAction.isEnabled)
+        tab.selection = []
+        duplicateAction.perform()
+        await workspace.dropTransferTask?.value
+        await tab.scanTask?.value
+        let duplicate = try #require(tab.captures.first { $0.id != original.id })
+        let copied = duplicate.primary.url
+        workspace.requestPhotoTrash([duplicate], in: tab, window: .contactSheet)
+        await workspace.dropTransferTask?.value
+        await tab.scanTask?.value
+        try #require(!FileManager.default.fileExists(atPath: copied.path))
+        workspace.runReviewHistory(.undo)
+        await workspace.reviewUndoTask?.value
+        await tab.scanTask?.value
+        try #require(try Data(contentsOf: copied) == Data("A.JPG".utf8))
+        if outsideEdit { try Data("Edit".utf8).write(to: copied, options: .atomic) }
+        workspace.runReviewHistory(.undo)
+        await workspace.reviewUndoTask?.value
+        #expect(try Data(contentsOf: original.primary.url) == Data("A.JPG".utf8))
+        #expect((try? Data(contentsOf: copied)) == (outsideEdit ? Data("Edit".utf8) : nil))
+        if !outsideEdit {
+            workspace.runReviewHistory(.redo)
+            await workspace.reviewUndoTask?.value
+            #expect(try Data(contentsOf: copied) == Data("A.JPG".utf8))
+        }
+    }
+
     @Test func partialCompanionFailureReportsCountSurvivingPathAndRecoversReservations() async throws {
         let fixture = try TrashFixture(names: ["Pair.NEF", "Pair.JPG"])
         defer { fixture.remove() }
         let (workspace, tab) = await fixture.open()
         defer { workspace.close(tab) }
         let pair = try #require(tab.captures.first)
-        let raw = fixture.photos.appending(path: "Pair.NEF")
-        let jpeg = fixture.photos.appending(path: "Pair.JPG")
-
         tab.choose(pair.id, extending: false, toggling: false)
         workspace.setPickedForSelection(true, surfaceMode: .grid)
         await workspace.metadataSaves.drainWrites()
         let tagged = try #require(tab.byID[pair.id])
-        workspace.requestPhotoTrash([tagged], in: tab, window: .contactSheet)
-        let request = try #require(workspace.photoTrashRequest)
-        workspace.confirmPhotoTrash(request) { _, _, _ in
-            try FileManager.default.removeItem(at: raw)
+        // Match the worker's actual companion order.
+        let images = tagged.files.filter { $0.kind.isImage }
+        try #require(images.count == 2)
+        let moved = images[0].url
+        let remaining = images[1].url
+        workspace.requestPhotoTrash([tagged], in: tab, window: .contactSheet) { captures, _, _ in
+            try FileManager.default.removeItem(at: moved)
             return PhotoTrashResult(
+                captures: captures,
                 movedFileCount: 1,
-                failure: "Couldn’t move \(jpeg.path) to the Trash."
+                failure: "Couldn’t move \(remaining.path) to the Trash."
             )
         }
         await workspace.dropTransferTask?.value
         await tab.scanTask?.value
 
-        #expect(!FileManager.default.fileExists(atPath: raw.path))
-        #expect(FileManager.default.fileExists(atPath: jpeg.path))
+        #expect(!FileManager.default.fileExists(atPath: moved.path))
+        #expect(FileManager.default.fileExists(atPath: remaining.path))
         let outcome = try #require(workspace.displayedJobStatus)
         #expect(outcome.phase == .failed)
         #expect(outcome.message?.contains("Moved 1 of 3 files to the Trash.") == true)
-        #expect(outcome.message?.contains(jpeg.path) == true)
+        #expect(outcome.message?.contains("1 failed, 1 unattempted.") == true)
+        #expect(outcome.message?.contains(remaining.path) == true)
+        let log = await workspace.jobLog.snapshot(matching: .init(jobID: outcome.id))
+        #expect(log.entries.first { $0.step == "Move to Trash · failed" }?.affectedPath == remaining.path)
+        #expect(log.entries.first { $0.step == "Move to Trash · unattempted" }?.affectedPath == tagged.sidecar.path)
         #expect(workspace.pendingTrashCaptureIDs.isEmpty)
         #expect(workspace.trashingPhotoIDs.isEmpty)
 
         let survivor = try #require(tab.captures.first)
-        #expect(survivor.filename == "Pair.JPG")
+        #expect(survivor.filename == remaining.lastPathComponent)
         #expect(workspace.marksStore.entry(for: survivor.id).isTagged)
         #expect(workspace.canMovePhotosToTrash([survivor], in: tab))
     }
@@ -181,7 +270,6 @@ struct PhotoTrashSerializationTests {
         let mark = LocalMark(picked: true, label: .green)
         workspace.marksStore.setLocalMark(mark, for: marked.id)
         workspace.requestPhotoTrash([marked], in: tab, window: .contactSheet)
-        workspace.confirmPhotoTrash(try #require(workspace.photoTrashRequest))
         await workspace.dropTransferTask?.value
         await tab.scanTask?.value
         #expect(workspace.marksStore.entry(for: marked.id).localMark == nil)
@@ -206,13 +294,11 @@ struct PhotoTrashSerializationTests {
         await workspace.metadataSaves.drainWrites()
         try #require(workspace.marksStore.entry(for: selected.id).isTagged)
         let tagged = try #require(tab.byID[selected.id])
-        workspace.requestPhotoTrash([tagged], in: tab, window: .contactSheet)
-        let request = try #require(workspace.photoTrashRequest)
         let discarded = fixture.root.appending(path: "Discarded.JPG")
-        workspace.confirmPhotoTrash(request) { captures, _, _ in
+        workspace.requestPhotoTrash([tagged], in: tab, window: .contactSheet) { captures, _, _ in
             try FileManager.default.moveItem(at: captures[0].primary.url, to: discarded)
             try FileManager.default.removeItem(at: captures[0].sidecar)
-            return PhotoTrashResult(movedFileCount: 2, failure: nil)
+            return PhotoTrashResult(captures: captures, movedFileCount: 2, failure: nil)
         }
         await workspace.dropTransferTask?.value
         await tab.scanTask?.value

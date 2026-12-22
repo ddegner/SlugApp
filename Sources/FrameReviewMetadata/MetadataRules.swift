@@ -2,6 +2,33 @@ import Foundation
 
 /// Resolve edits once per capture. Core supplies native readback for the final comparison.
 package enum MetadataRules {
+    /// Only literal edits can use the newest packet after an outside change.
+    /// Compare stored values and explicit clears, never rounded or inherited display values.
+    package static func matchesEditedFields(
+        _ patch: XMPPatch, baseline snapshot: XMPSnapshot, packet: XMPPacket, current: XMPSnapshot
+    ) -> Bool {
+        let latest = current.metadata
+        let old = snapshot.metadata
+        if patch.rating != .unchanged && old.ratingText != latest.ratingText { return false }
+        if patch.label != .unchanged || patch.iptc[.photoMechanicColorClass] != nil {
+            guard snapshot.hasExplicitLabel == current.hasExplicitLabel, old.label == latest.label,
+                  old.iptc[.photoMechanicColorClass] == latest.iptc[.photoMechanicColorClass] else { return false }
+        }
+        if patch.caption != .unchanged && old.caption != latest.caption { return false }
+        if patch.headline != .unchanged && old.headline != latest.headline { return false }
+        if patch.credit != .unchanged && old.credit != latest.credit { return false }
+        if patch.copyright != .unchanged && old.copyright != latest.copyright { return false }
+        if patch.keywords != .unchanged && (snapshot.hasExplicitKeywords != current.hasExplicitKeywords
+            || old.keywords != latest.keywords) { return false }
+        for field in patch.iptc.keys {
+            // A packed tag or an unreadable field needs an exact baseline.
+            guard old.iptc[field] == latest.iptc[field],
+                  old.iptc[field] != nil || (!packet.ownsEditorialField(field) && field != .photoMechanicTag)
+            else { return false }
+        }
+        return true
+    }
+
     package static func validateEmbeddedAuthority(_ recipe: MetadataProjectionRecipe, sidecar: XMPPacket) throws {
         if ownsEditedFields(recipe, packet: sidecar) { throw XMPStoreError.sidecarOverridesEmbeddedMetadata }
     }

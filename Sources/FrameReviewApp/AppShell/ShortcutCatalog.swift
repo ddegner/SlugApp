@@ -189,7 +189,8 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
     case folderBack, folderForward, jumpToNewest
     case openFolderInFinder, folderInfo, copyFolderPath, duplicateFolder, renameFolder, trashFolder
     case reviewSettings, metadataSettings, locationSettings
-    case ingest, rename, copyPhotos, exportPhotos, exportSecondaryDestination, exportThirdDestination, exportFourthDestination
+    case ingest, rename, copyPhotos, duplicatePhotos, exportPhotos
+    case exportPrimaryDestination, exportSecondaryDestination, exportThirdDestination, exportFourthDestination
     case printPhotos, revealInFinder, moveToTrash
     case copyToClipboard, selectAllPhotos, deselectPhotos, findByFilename, findCommands
     case undoReview, redoReview, editFieldLayout, openParentFolder, shortcutSettings
@@ -307,7 +308,8 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
     var menuGroup: String {
         switch self {
         case .openFolder, .closeFolder, .recheckFolder, .reconnectFolder, .includeSubfolders, .favoriteFolder,
-             .ingest, .rename, .copyPhotos, .exportPhotos, .exportSecondaryDestination, .exportThirdDestination, .exportFourthDestination, .printPhotos,
+             .ingest, .rename, .copyPhotos, .duplicatePhotos, .exportPhotos, .printPhotos,
+             .exportPrimaryDestination, .exportSecondaryDestination, .exportThirdDestination, .exportFourthDestination,
              .revealInFinder, .moveToTrash, .systemPreview: "File"
         case .copyToClipboard, .selectAllPhotos, .deselectPhotos, .findByFilename, .findCommands, .undoReview, .redoReview: "Edit"
         case .openParentFolder: "File"
@@ -386,7 +388,7 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
         if let color { return color == .none ? "No Color" : color.title }
         if let filter { return filter.title }
         if let sort { return sort == .colorClass ? "Color Label" : sort.rawValue }
-        if let embed { return "\(embed.rawValue)…" }
+        if let embed { return embed.rawValue }
         return switch self {
         case .openFolder: "Open Folder…"
         case .closeFolder: "Close Folder"
@@ -409,13 +411,15 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
         case .ingest: "Ingest…"
         case .rename: "Rename Selection…"
         case .copyPhotos: "Copy Photos…"
+        case .duplicatePhotos: "Duplicate Photos"
         case .exportPhotos: "Export Photos…"
+        case .exportPrimaryDestination: "Export to First Destination…"
         case .exportSecondaryDestination: "Export to Second Destination…"
         case .exportThirdDestination: "Export to Third Destination…"
         case .exportFourthDestination: "Export to Fourth Destination…"
         case .printPhotos: "Print…"
         case .revealInFinder: "Reveal in Finder"
-        case .moveToTrash: "Move to Trash…"
+        case .moveToTrash: "Move to Trash"
         case .copyToClipboard: "Copy"
         case .selectAllPhotos: "Select All Photos"
         case .undoReview: "Undo"

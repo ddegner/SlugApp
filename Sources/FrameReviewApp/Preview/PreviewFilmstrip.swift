@@ -430,7 +430,7 @@ private struct PreviewFilmstripTile: View, Equatable {
                 })
         .onChange(of: workspace.hasReviewModal) { _, presented in if presented { pointer?.cancel() } }
         .onDisappear { pointer?.cancel(); pointer = nil }
-        .modifier(PreviewOutgoingDrag(workspace: workspace, capture: capture, enabled: renameSession == nil, image: image?.image))
+        .modifier(PreviewOutgoingDrag(workspace: workspace, capture: capture, enabled: renameSession == nil, thumbnail: true, image: image?.image))
         .contextMenu {
             if workspace.activeTab === tab, !workspace.hasReviewModal {
                 PhotoContextMenu(actions: PhotoContextActions(workspace: workspace, tab: tab, capture: capture))
@@ -470,7 +470,7 @@ private struct PreviewFilmstripTile: View, Equatable {
 
     @ViewBuilder private func badges(for entry: ReviewMarksEntry) -> some View {
         let mark = entry.displayMark ?? LocalMark()
-        let rating = workspace.requestedRating(for: capture.id) ?? entry.rating ?? 0
+        let rating = entry.displayedRating ?? 0
         let color = LocalLabel.swatchColor(
             for: entry.displayedLabel ?? (mark.label == .none ? "" : mark.label.title))
         if mark.picked || color != nil || rating != 0 {

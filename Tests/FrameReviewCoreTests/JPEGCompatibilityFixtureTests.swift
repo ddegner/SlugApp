@@ -301,12 +301,12 @@ final class JPEGCompatibilityFixtureTests: XCTestCase {
         let store = XMPStore()
         let baseline = try await store.readJPEG(photo)
         XCTAssertEqual(baseline.metadata.rating, 0)
-        let caption = "Frame Review Panasonic MPF compatibility"
-        let published = try await store.embedJPEG(XMPPatch(rating: .set(4), caption: .set(caption)), in: photo,
+        // Rating and label fit the existing XMP slot without inserting an IPTC segment.
+        let published = try await store.embedJPEG(XMPPatch(rating: .set(4), label: .set("Blue")), in: photo,
                                                   expected: baseline.version)
         let embedded = try await store.readEmbedded(jpeg)
         XCTAssertEqual(embedded.rating, 4)
-        XCTAssertEqual(embedded.caption, caption)
+        XCTAssertEqual(embedded.label, "Blue")
         let subject = "uuid:d874e788-25f8-4d1d-947a-6e77822b5d6a"
         let packet = try XMPPacket(JPEGXMPLayout.readHeaderPacket(jpeg), jpegSubjectPolicy: .singleUUID)
         XCTAssertEqual(packet.namedImageSubject, subject)
@@ -317,12 +317,22 @@ final class JPEGCompatibilityFixtureTests: XCTestCase {
         XCTAssertTrue(current.prefix(upTo: slot.lowerBound).elementsEqual(original.prefix(upTo: slot.lowerBound)))
         XCTAssertTrue(current.suffix(from: slot.upperBound).elementsEqual(original.suffix(from: slot.upperBound)))
 
-        let tooLarge = String(repeating: "a", count: 1200)
-        let patch = XMPPatch(caption: .set(tooLarge))
+        // Even a short caption needs a new APP13 segment, which would change fixed offsets.
+        do {
+            _ = try await store.embedJPEG(XMPPatch(caption: .set("Desk")), in: published.image,
+                                          expected: published.snapshot.version)
+            XCTFail("Expected insertion of an IPTC segment to be refused")
+        } catch let error as XMPStoreError {
+            XCTAssertEqual(error, .multiPictureJPEGFixedOffsets)
+        }
+        XCTAssertEqual(try Data(contentsOf: jpeg), current)
+
+        let tooLarge = String(repeating: "a", count: slot.count + 1)
+        let patch = XMPPatch(label: .set(tooLarge))
         let sidecar = jpeg.deletingPathExtension().appendingPathExtension("xmp")
         let sidecarBefore = try await store.read(sidecar)
         let saved = try await store.apply(patch, to: sidecar, expected: sidecarBefore.version, sourceFiles: [published.image])
-        XCTAssertEqual(saved.metadata.caption, tooLarge)
+        XCTAssertEqual(saved.metadata.label, tooLarge)
         do {
             _ = try await store.embedJPEG(patch, in: published.image, expected: published.snapshot.version)
             XCTFail("Expected the oversized edit to stay on the sidecar route")
@@ -332,7 +342,7 @@ final class JPEGCompatibilityFixtureTests: XCTestCase {
         }
         XCTAssertEqual(try Data(contentsOf: jpeg), current)
         let sidecarAfter = try await store.read(sidecar)
-        XCTAssertEqual(sidecarAfter.metadata.caption, tooLarge)
+        XCTAssertEqual(sidecarAfter.metadata.label, tooLarge)
     }
 
     func testPublicCameraMPFPreservesEveryByteOutsideTheXMPSlot() async throws {

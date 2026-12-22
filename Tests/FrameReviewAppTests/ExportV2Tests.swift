@@ -302,21 +302,24 @@ struct ExportV2Tests {
         try FileManager.default.createDirectory(at: existing, withIntermediateDirectories: false)
         try Data().write(to: existing.appending(path: "Shoot.cocatalogdb"))
         let draft = try #require(shoot.workspace.exports.draft)
+        let root = try #require(shoot.tab.scanRootIdentity)
         for (offset, recipe) in catalog.presets.enumerated() {
             let item = try catalog.destination(recipe)
             let groups = try await draft.exportNaming(for: item).groups(draft.captures)
-            let plan = try shoot.workspace.catalogPlan(groups, tab: shoot.tab, window: .contactSheet,
-                                                       files: .primaryOriginal, behavior: .addOrCreate)
+            let plan = try await shoot.workspace.catalogPlan(groups, source: shoot.tab.lease, root: root,
+                                                             window: .contactSheet, files: .primaryOriginal, behavior: .addOrCreate, jobID: UUID())
             let step = try #require(plan.first)
-            #expect(step.path.lastPathComponent == (offset == 0 ? "Shoot.cocatalog" : "Shoot Selects.cocatalog"))
+            #expect(step.request.preferredName == (offset == 0 ? "Shoot" : "Shoot Selects"))
+            if offset != 0 { #expect(step.request.catalogName == "Shoot Selects") }
             #expect(step.existing == (offset == 0 ? existing : nil))
             #expect(step.request.originals.count == 2)
             #expect(item.files == .primaryOriginal)
         }
         try Data().write(to: shoot.photos.appending(path: "Shoot Selects.cocatalog"))
         let blocked = try await draft.exportNaming(for: catalog.destination(catalog.presets[1])).groups(draft.captures)
-        #expect(throws: HandoffAdmissionError.self) {
-            try shoot.workspace.catalogPlan(blocked, tab: shoot.tab, window: .contactSheet, files: .primaryOriginal, behavior: .addOrCreate)
+        await #expect(throws: HandoffAdmissionError.self) {
+            try await shoot.workspace.catalogPlan(blocked, source: shoot.tab.lease, root: root,
+                                                   window: .contactSheet, files: .primaryOriginal, behavior: .addOrCreate, jobID: UUID())
         }
         try Data().write(to: folder.appending(path: "CaptureOne/export"))
         let conflict = try ExportPluginRunner.discover(in: folder)
@@ -325,8 +328,8 @@ struct ExportV2Tests {
         #expect(throws: (any Error).self) { try ExportNaming.validateCatalog("{original}") }
     }
 
-    @Test(arguments: [false, true])
-    func groupedCatalogRequestsAdvanceOnlyAfterVerification(_ pending: Bool) async throws {
+    @Test(arguments: ["pending", "cancel", "refused", "success", "failed"])
+    func groupedCatalogRequestsAdvanceOnlyAfterVerification(_ result: String) async throws {
         let shoot = try await Shoot()
         defer { shoot.remove() }
         let workspace = shoot.workspace
@@ -345,28 +348,77 @@ struct ExportV2Tests {
         let first = try #require(workspace.captureOneCatalogRequest)
         let batch = try #require(first.batchID)
         #expect(first.originals.count == 1)
+        let other = ReviewTab(lease: FolderLease(shoot.root))
+        workspace.folderTabs.append(other)
+        defer { workspace.close(other) }
         let task = try #require(workspace.createCaptureOneCatalog(first) { name, folder, originals in
             #expect(originals == first.originals.map(\.url))
-            if pending { throw CaptureOneVerificationPending(message: "Check this import.") }
+            #expect(workspace.captureOneCatalogStatus?.id == batch)
+            workspace.folderTabs.activate(other.id)
+            if result == "pending" { throw CaptureOneVerificationPending(message: "Check this import.") }
             return folder.appending(path: name + ".cocatalog")
         })
         await task.value
         #expect(workspace.captureOneCatalogReceipts.count == 1)
         #expect(workspace.captureOneCatalogReceipts.values.first?.batchID == batch)
-        if pending {
+        if result == "pending" {
             #expect(workspace.captureOneCatalogRequest == nil)
             let record = try #require(workspace.captureOneCatalogReceipts.values.first)
-            #expect(record.phase == .needsAttention)
+            #expect(record.phase == .awaitingVerification)
             #expect(!record.canRetryImport)
-            #expect(workspace.checkCaptureOneResult(record.id) == nil)
-            #expect(record.unverifiedStatus == nil)
+            #expect(record.unverifiedStatus?.id == batch)
+            let issue = try #require(workspace.jobOutcomes.first { $0.id == batch })
+            #expect(issue.message?.contains("0 accepted · 0 failed · 1 unconfirmed · 1 unsent") == true)
+            #expect(workspace.catalogDelivery.receipt(for: batch)?.id == record.id)
+            let check = try #require(workspace.checkCaptureOneResult(batch) { catalog, urls, _ in
+                #expect(urls == first.originals.map(\.url))
+                return catalog
+            })
+            await check.value
+            #expect(workspace.captureOneCatalogReceipts[record.id]?.phase == .verified)
+            #expect(workspace.captureOneCatalogRequest == nil)
+            #expect(workspace.captureOneCatalogReceipts.count == 1)
+            let checked = try #require(workspace.jobOutcomes.first { $0.id == batch })
+            #expect(checked.phase == .failed)
+            #expect(checked.message?.contains("1 accepted · 1 unsent") == true)
         } else {
+            #expect(!workspace.jobOutcomes.contains { $0.workflow == .captureOneCatalog })
             let second = try #require(workspace.captureOneCatalogRequest)
             #expect(second.batchID == batch)
+            #expect(workspace.activeTab === other && second.source === shoot.tab.lease)
             #expect(Set([first.name, second.name]) == ["Alpha Selects", "Beta Selects"])
             #expect(second.originals.count == 1 && second.originals.first?.url != first.originals.first?.url)
-            workspace.catalogDelivery.dismissRequest()
+            #expect(workspace.createCaptureOneCatalog(first) { _, _, _ in
+                Issue.record("An old chooser submitted the same handoff twice.")
+                return shoot.photos
+            } == nil)
+            if result == "cancel" {
+                workspace.catalogDelivery.dismissRequest()
+            } else if result == "refused" {
+                second.name = "/"
+                #expect(workspace.createCaptureOneCatalog(second) { _, _, _ in
+                    Issue.record("An invalid destination was submitted.")
+                    return shoot.photos
+                } == nil)
+            } else {
+                let task = try #require(workspace.createCaptureOneCatalog(second) { name, folder, originals in
+                    #expect(workspace.captureOneCatalogStatus?.id == batch)
+                    #expect(originals == second.originals.map(\.url))
+                    if result == "failed" { throw CaptureOneHandoffNotStarted(detail: "Unavailable.") }
+                    return folder.appending(path: name + ".cocatalog")
+                })
+                await task.value
+            }
+            let status = try #require(workspace.jobOutcomes.first { $0.id == batch })
+            #expect(status.phase == (result == "success" ? .done : result == "cancel" ? .stopped : .failed))
+            #expect(status.message?.contains(result == "success" ? "2 accepted" : "1 accepted") == true)
+            #expect(status.message?.contains(result == "failed" ? "1 failed" : "0 failed") == true)
+            #expect(status.message?.contains(result == "cancel" || result == "refused" ? "1 unsent" : "0 unsent") == true)
+            #expect(workspace.captureOneCatalogReceipts.count == (result == "success" ? 2 : 1))
+            #expect(workspace.captureOneCatalogReceipts.values.allSatisfy { $0.batchID == batch })
         }
+        #expect(workspace.jobOutcomes.count { $0.workflow == .captureOneCatalog } == 1)
+        #expect(workspace.catalogDelivery.queue == nil)
         #expect(workspace.handoffAdmissionCaptureIDs.isEmpty)
     }
 
@@ -479,22 +531,41 @@ struct ExportV2Tests {
         defer { shoot.remove() }
         let draft = try shoot.configure()
         draft.filenamePattern = "{original}_{sequence}"
-        let naming = draft.exportNaming()
-        do {
-            _ = try await naming.groups(draft.captures)
-            Issue.record("Expected a missing job prompt")
-        } catch let prompt as ExportValuePrompt {
-            #expect(prompt.missing == ["jobid"] && prompt.mixed == ["jobid"])
-        }
-        draft.resolution = .init(replacements: ["jobid": "Both"])
-        let groups = try await draft.exportNaming().groups(draft.captures)
-        #expect(groups.map(\.destination) == ["Editorial/Both"])
-        #expect(groups.first?.stems.count == 2)
+        let workspace = shoot.workspace
+        let selected = draft.captures
+        let destination = draft.destinations.selected
+        let sidecar = shoot.photos.appending(path: "Photo0.xmp")
+        let image = shoot.photos.appending(path: "Photo1.jpg")
+        let bytes = try [sidecar, image].map { try Data(contentsOf: $0) }
+        workspace.startExport(draft) { _, _, _, _ in Issue.record("Missing input sent to the exporter.") }
+        try await wait(workspace)
+        let prompt = try #require(draft.valuePrompt)
+        #expect(prompt.missingFiles == ["jobid": ["Photo1.jpg"]])
+        #expect(prompt.purposes["jobid"] == "name the destination folder")
+        #expect(prompt.mixed == ["jobid"])
+        #expect(draft.captures == selected && draft.destinations.selected == destination)
+        #expect(workspace.exports.records.isEmpty)
+        draft.valuePrompt = nil
         draft.resolution = .init(replacements: ["jobid": "Other"], separate: true)
         let split = try await draft.exportNaming().groups(draft.captures)
         #expect(Set(split.map(\.destination)) == ["Editorial/Alpha", "Editorial/Other"])
         draft.resolution = .init(replacements: ["jobid": "../wrong"])
         await #expect(throws: TransferNamingError.self) { try await draft.exportNaming().groups(draft.captures) }
+        draft.resolution = .init(replacements: ["jobid": "Both"])
+        workspace.startExport(draft) { _, manifest, output, verify in
+            try verify()
+            let job = try JSONDecoder().decode(ExportJobManifest.self, from: Data(contentsOf: manifest))
+            #expect(job.destination == "Editorial/Both")
+            #expect(job.captures.count == selected.count)
+            #expect(job.options["album"] == .text("Shoot Album"))
+            let result = ExportJobResult(protocolVersion: 2, jobID: job.jobID, extensionIdentifier: job.extensionIdentifier,
+                                         captures: job.captures.map { .init(id: $0.id, status: .accepted) })
+            try JSONEncoder().encode(result).write(to: output)
+        }
+        try await wait(workspace)
+        #expect(workspace.exports.records.first?.hasConfirmedDelivery == true)
+        #expect(try [sidecar, image].map { try Data(contentsOf: $0) } == bytes)
+        #expect(!FileManager.default.fileExists(atPath: shoot.photos.appending(path: "Photo1.xmp").path))
     }
 
     /// Opt in to reading an installed preset. Only the test launcher sees prepared files.
@@ -563,7 +634,7 @@ struct ExportV2Tests {
         #expect(shoot.workspace.reviewStatusMessage.text == "Link copied")
     }
 
-    @Test(arguments: ["success", "manual", "missing", "invalid", "unverified", "stopped", "failed", "interrupted"])
+    @Test(arguments: ["success", "manual", "newerCopy", "missing", "invalid", "unverified", "stopped", "failed", "interrupted"])
     func copyVerifiedLinksOnce(_ mode: String) async throws {
         let shoot = try await Shoot()
         defer { shoot.remove() }
@@ -572,6 +643,7 @@ struct ExportV2Tests {
         draft.resolution.separate = true
         var copies: [String] = []
         workspace.exports.copyLinks = { copies.append($0); return true }
+        workspace.exports.clipboardChangeCount = { 0 }
         let original = try #require(draft.destinations.selected)
         var duplicate = draft.destinations.duplicate(original)
         duplicate.copyLinkAutomatically = false
@@ -594,10 +666,11 @@ struct ExportV2Tests {
             try JSONEncoder().encode(receipt).write(to: result)
             if mode == "interrupted" { throw CocoaError(.fileReadCorruptFile) }
         }
+        if mode == "newerCopy" { workspace.exports.clipboardChangeCount = { 1 } }
         try await wait(workspace)
         let records = workspace.exports.records.reversed()
         let record = try #require(records.first)
-        if mode == "success" || mode == "manual" {
+        if mode == "success" || mode == "manual" || mode == "newerCopy" {
             #expect(records.count == 2)
             let links = records.compactMap(\.finishedLink)
             #expect(links.count == 2)
@@ -670,7 +743,7 @@ struct ExportV2Tests {
         #expect(request.requestID != make(address, body: "Hi\n" + link)?.requestID)
     }
 
-    @Test(arguments: ["success", "pending", "failed", "stop"])
+    @Test(arguments: ["success", "pending", "failed", "stop", "stopPending"])
     func separateDestinationsStopAtTheFirstUnconfirmedHandoff(_ mode: String) async throws {
         let shoot = try await Shoot()
         defer { shoot.remove() }
@@ -702,8 +775,11 @@ struct ExportV2Tests {
             #expect(!String(decoding: bytes, as: UTF8.self).contains("originalPaths"))
             #expect(input.destination == (index == 0 ? "Editorial/Alpha" : "Editorial/Beta"))
             let isFirst = input.destination.hasSuffix(firstName)
-            if isFirst && mode == "pending" { return }
-            if isFirst && mode == "stop" { await workspace.exports.stop() }
+            let statuses = await workspace.displayedJobStatuses
+            let active = try #require(statuses.first { $0.workflow == .export })
+            #expect(active.id == input.batchID)
+            if isFirst, mode == "stop" || mode == "stopPending" { await workspace.exports.stop(jobID: active.id) }
+            if isFirst, mode == "pending" || mode == "stopPending" { return }
             let status: ExportCaptureStatus = isFirst && mode == "failed" ? .failed : .accepted
             let output = ExportJobResult(protocolVersion: 2, jobID: input.jobID, extensionIdentifier: input.extensionIdentifier,
                                          captures: [.init(id: capture.id, status: status, outputIdentifier: "remote-\(index)")],
@@ -713,11 +789,16 @@ struct ExportV2Tests {
         }
         try await wait(workspace)
         let records = try await workspace.exports.store.recent()
-        #expect(records.count == (mode == "pending" || mode == "stop" || mode == "failed" ? 1 : 2))
+        #expect(records.count == (mode == "success" ? 2 : 1))
         #expect(Set(records.compactMap(\.batchID)).count == 1)
         let parent = try #require(records.first?.batchID)
+        await workspace.jobLog.flush()
+        let log = await workspace.jobLog.snapshot(matching: .init(jobID: parent))
+        #expect(log.entries.count { $0.step == "Start" } == records.count)
+        #expect(log.entries.count { $0.step == "Stop requested" } == (mode.hasPrefix("stop") ? 1 : 0))
         let result = try #require(workspace.jobOutcomes.first { $0.id == parent })
-        #expect(result.phase == (mode == "success" ? .done : (mode == "stop" ? .stopped : .failed)))
+        #expect(result.phase == (mode == "success" ? .done : (mode.hasPrefix("stop") ? .stopped : .failed)))
+        if mode == "stopPending" { #expect(result.message?.contains("1 unconfirmed · 1 unsent") == true) }
         #expect(result.message?.contains(mode == "success" ? "2 accepted" : "1 unsent") == true)
         #expect(workspace.jobOutcomes.allSatisfy { status in !records.contains { $0.id == status.id } })
         #expect(records.filter { $0.failed == 1 }.count == (mode == "failed" ? 1 : 0))

@@ -37,8 +37,11 @@ extension Workspace {
              (.columns, "leftArrow"), (.columns, "rightArrow"): true
         default: false
         }
-        if let id = activeTab?.survey.destination(delta, acrossGroups: acrossGroups, orientation: orientation) {
-            chooseSurvey(id, modifiers: extend ? .shift : [])
+        guard let tab = activeTab, let id = tab.survey.destination(delta, acrossGroups: acrossGroups, orientation: orientation) else { return }
+        if extend { chooseSurvey(id, modifiers: .shift) }
+        else {
+            tab.inspect(id, in: .survey)
+            loadFocusedMetadata()
         }
     }
 
@@ -109,13 +112,12 @@ extension Workspace {
     }
 
     func untagAll() {
-        guard let tab = activeTab, canUntagAll else { return }
-        setPicked(false, for: tab.captures, in: tab, surfaceMode: activeReviewMode, clearingFolder: true)
+        reviewCommandAction(.untagAll, surfaceMode: activeReviewMode).perform()
     }
 
-    func removeSurveyPhoto(_ capture: PhotoCapture) {
-        guard let tab = activeTab, tab.mode == .survey,
-              let i = tab.survey.position[capture.id], tab.survey.frames[i] == capture else { return }
-        setPicked(false, for: [capture], in: tab, surfaceMode: .survey)
+    func removeSurveyAction(_ capture: PhotoCapture, in mode: ReviewMode = .survey) -> ReviewCommandAction {
+        guard let tab = activeTab, tab.mode == .survey, !hasReviewModal, !isQuitting, !transferReconnectIsKey,
+              let i = tab.survey.position[capture.id], tab.survey.frames[i] == capture else { return .unavailable }
+        return markCommand(.untag, targets: [capture], tab: tab, mode: mode)
     }
 }

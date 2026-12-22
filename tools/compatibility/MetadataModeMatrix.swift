@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 import FrameReviewCore
 
-/// Run against one writable-format JPEG followed by supported RAW originals.
+/// Run against one writable-format JPEG followed by RAW originals, including sidecar-only formats.
 /// Every operation uses a new disposable capture. Originals are read only.
 @main
 struct MetadataModeMatrix {
@@ -48,16 +48,17 @@ struct MetadataModeMatrix {
         for try await scan in PhotoLibrary.scan(folder) where scan.isComplete {
             guard scan.captures.count == 1, let capture = scan.captures.first,
                   capture.isPair == (originals.count == 2) else { throw Failure.missingCapture }
-            let targets = capture.files.filter {
+            let requested = capture.files.filter {
                 ($0.kind == .raw && policy.embedsRAW) || ($0.kind == .raster && policy.embedsJPEG)
             }.sorted { $0.kind == .raw && $1.kind == .raster }
-            // The seed owns Credit only. An image-only write may target either
-            // member of a pair if no earlier source owns the edited headline.
-            let expectRefusal = !policy.writesSidecar && targets.isEmpty
+            let targets = requested.filter { MetadataEmbeddingFormat(image: $0) != nil }
+            let unsupported = !policy.writesSidecar && targets.count != requested.count
+            let noDestination = !policy.writesSidecar && requested.isEmpty
             let plan: CaptureMetadataWritePlan
             do {
                 plan = try await store.planCaptureWrite(patch, to: capture, policy: policy, readOrder: .sidecarJPEGRAW)
-            } catch XMPStoreError.requiresAuthoritativeEmbedding where expectRefusal {
+            } catch XMPStoreError.requiresAuthoritativeEmbedding where noDestination,
+                    XMPStoreError.unsupportedMetadataProjection where unsupported {
                 guard try Data(contentsOf: sidecar) == seed else { throw Failure.changedBystander }
                 for input in originals {
                     guard try digest(input) == digest(folder.appending(path: "Frame." + input.pathExtension)) else {
@@ -66,7 +67,7 @@ struct MetadataModeMatrix {
                 }
                 return "refused"
             }
-            guard !expectRefusal else { throw Failure.wrongPlan }
+            guard !noDestination && !unsupported else { throw Failure.wrongPlan }
             try await store.validate(plan)
             let projections: [CaptureMetadataProjection]
             switch plan.mode {

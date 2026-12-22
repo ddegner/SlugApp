@@ -4,38 +4,14 @@ import FrameReviewCore
 extension Workspace {
     /// Keep the editor's input list in review order even if naming groups the
     /// captures by client. Move all companions of matching photos as one job.
-    func moveForApplication(_ draft: ExportDraft, item: ExportDestination,
-                            originals: [PhotoFile], open: @MainActor ([URL], FolderLease) async throws -> Void) async throws {
-        guard let move = item.applicationMove, let folder = draft.destinationFolder,
-              let root = draft.destinationSnapshot, root.url.path == move.folder?.path,
-              draft.subfolderPattern == move.subfolderPattern else {
-            throw HandoffAdmissionError(reason: "Choose the folder again in Edit Destination.")
-        }
-        guard let operations, let tab = activeTab, tab.lease === draft.source,
-              tab.canWrite, tab.canReviewPhotos, !tab.isLoading, let identity = tab.scanRootIdentity else {
+    func moveForApplication(jobID: UUID, selection: [PhotoCapture], originals: [PhotoFile], naming: ExportNaming,
+                            source: FolderLease, sourceRoot: FolderScanRootIdentity, folder: FolderLease,
+                            root: IngestDirectorySnapshot,
+                            open: @MainActor ([URL], FolderLease) async throws -> Void) async throws {
+        guard let operations else {
             throw HandoffAdmissionError(reason: "Move and Open needs a writable APFS source folder.")
         }
-        let files = item.files ?? .primaryOriginal
-        let selection = draft.captures
-        guard selection.allSatisfy({ !files.files(for: $0).isEmpty }) else {
-            throw HandoffAdmissionError(reason: "Every selected photo must match the destination.")
-        }
-        let matches = selection
-        let naming = draft.exportNaming(for: item)
-        func checkSelection() throws {
-            try Task.checkCancellation()
-            guard exports.draft === draft, draft.destinations.selected == item,
-                  draft.destinationFolder === folder, draft.exportNaming() == naming,
-                  tab === activeTab, tab.lease === draft.source, tab.scanRootIdentity == identity,
-                  tab.canReviewPhotos, tab.canWrite, !tab.isLoading, draft.captures == selection,
-                  selection.allSatisfy({ tab.byID[$0.id] == $0 }), exportPrerequisitesMet, !exports.isWorking,
-                  dropTransferTask == nil, reviewUndoTask == nil, handoffAdmissionCaptureIDs.isEmpty else {
-                throw HandoffAdmissionError(reason: "The selection or folder changed. Reopen Export to move photos.")
-            }
-        }
-        try checkSelection()
-        let groups = try await naming.groups(matches)
-        try checkSelection()
+        let groups = try await naming.groups(selection, movingOriginals: true)
         let privateDirectory = URL(filePath: PhotoLibrary.canonicalPath(for: exports.store.jobsRoot.deletingLastPathComponent()),
                                    directoryHint: .isDirectory)
         var outputs: [IngestDirectorySnapshot] = []
@@ -44,23 +20,24 @@ extension Workspace {
             outputs.append(output)
         }
         let targets = zip(outputs, groups).map { (folder: $0.url, captures: $1.captures) }
-        let plan = try await operations.previewPhotoMove(targets, under: draft.source.url, expectedRoot: identity)
-        try checkSelection()
-        if let reason = newTransferPlanBlock(for: plan.items.lazy.flatMap({ [$0.source, $0.destination] })) {
+        let plan = try await operations.previewPhotoMove(targets, under: source.url, expectedRoot: sourceRoot, jobID: jobID)
+        let opening = try await Self.applicationPaths(for: originals, plan: plan, folder: folder, root: root, outputs: outputs)
+        try Task.checkCancellation()
+        guard dropTransferTask == nil, reviewUndoTask == nil, handoffAdmissionCaptureIDs.isEmpty else {
+            throw HandoffAdmissionError(reason: "Finish the current operation first.")
+        }
+        if let reason = newTransferPlanBlock(for: plan.items.lazy.flatMap({ [$0.source, $0.destination] }), forAcceptedExport: true) {
             throw HandoffAdmissionError(reason: reason)
         }
-        let opening = try await Self.applicationPaths(for: originals, plan: plan, folder: folder, root: root, outputs: outputs)
-        try checkSelection()
-        _ = try item.applicationURL()
-        try admitHandoff(matches)
+        try admitHandoff(selection)
+        transferWorkflow.reservations?[jobID] = TransferReservation(job: plan)
         defer {
+            transferWorkflow.reservations?[jobID] = nil
             releaseHandoffAdmission()
             dropJobStatus = nil
         }
-        try await performApplicationMove(plan, opening: Set(opening), operations: operations, source: draft.source, folder: folder)
+        try await performApplicationMove(plan, opening: Set(opening), operations: operations, source: source, folder: folder)
         try await open(opening, folder)
-        recordJobLog(jobID: plan.id, workflow: .application, step: "Open in Application",
-                     message: "macOS accepted all \(opening.count) files.", affectedPath: folder.url.path)
     }
 
     @concurrent private static func applicationPaths(
@@ -87,7 +64,7 @@ extension Workspace {
     private func performApplicationMove(_ plan: FileJob, opening: Set<URL>, operations: FileOperations,
                                         source: FolderLease, folder: FolderLease) async throws {
         let id = plan.id
-        let history = beginReviewAction("photo move", leases: [source, folder], targets: reviewFileTargets(plan.items))
+        let history = beginReviewAction("photo move", leases: [source, folder], targets: reviewFileTargets(plan.items), id: id)
         defer {
             reviewUndoHistory.finish(history, with: nil)
             let touched = Set(plan.items.flatMap { [$0.source.deletingLastPathComponent(), $0.destination.deletingLastPathComponent()] })
@@ -145,17 +122,23 @@ extension Workspace {
     func finishPhotoMove(_ copy: FileJob, operations: FileOperations, history: ReviewHistoryAction,
                          statusID: UUID, groups: Set<Int>? = nil, opening: Set<URL> = []) async throws {
         do {
-            let receipt = try await operations.fileHistoryReceipt(for: copy, groups: groups, opening: opening)
+            let receipt = copy.isFileDrop ? nil : try await operations.fileHistoryReceipt(for: copy, groups: groups, opening: opening)
             let log = jobLog
             try await operations.trashVerifiedCopySources(copy, groups: groups) { member in
                 log.record(.init(jobID: statusID, workflow: .application, severity: .info, step: "Verified move source retired",
                                  message: member.source.path, affectedPath: member.trashLocation?.path ?? member.source.path))
             }
+            // Finder may have moved just the JPEG, leaving a RAW and its marks in place.
+            // Replay only the exact files and Trash locations recorded by the worker.
+            guard let receipt else {
+                reviewUndoHistory.finish(history, with: .copies(copy.id))
+                return
+            }
             // Replaying a replacement uses the locations journal, so preserve
             // the changed local marks alongside the displaced file receipts.
             let replacing = copy.items.contains(where: \.restoredByLocation)
             let before = replacing ? history.targets.map { ($0, marksStore.entry(for: $0).localMark) } : []
-            updateMarksAfterRename(copy, tabs: tabs, selectionTab: nil, movedGroups: receipt.relocatedCaptureGroups)
+            updateMarksAfterRename(copy, tabs: tabs, movedGroups: receipt.relocatedCaptureGroups)
             for (id, old) in before {
                 let new = marksStore.entry(for: id).localMark
                 if old != new { history.locationMarks[id] = (old, new) }

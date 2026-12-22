@@ -212,21 +212,13 @@ package enum MetadataRenderer {
         var verifiesStagedJPEG = false
         switch layout {
         case .jpeg(let jpeg):
+            // The patch already contains every field requested by Embed. Other edits must
+            // leave independent IPTC values alone, even if the image's XMP disagrees.
             let legacyFields = try packet.legacyJPEGFields(authoredBy: patch, creatorSequence: legacyCreatorSequence)
-            let reconcilesStoredFields = savedFields != nil || !legacyFields.isEmpty
-                || (replacement != nil && !jpeg.containsMultiplePictures)
-            let storedFields: [UInt8: JPEGIPTC.FieldEdit]?
-            if !metadataReaderVersion.writesMissingJPEGLegacyFields {
-                storedFields = nil
-            } else if packet.namedImageSubject == nil, reconcilesStoredFields {
-                let stored = (updatedXMP?.snapshot ?? before).embeddingPatch
-                let creators = try packet.creatorNames()
-                storedFields = try packet.legacyJPEGFields(authoredBy: stored, creatorSequence: creators.isEmpty ? nil : creators)
-            } else {
-                storedFields = [:]
-            }
-            output = try jpeg.replacingMetadata(replacement, legacyFields: legacyFields, storedLegacyFields: storedFields, in: data,
-                                                namedImageSubject: packet.namedImageSubject)
+            output = try jpeg.replacingMetadata(
+                replacement, legacyFields: legacyFields, writesMissingFields: metadataReaderVersion.writesMissingJPEGLegacyFields,
+                in: data, namedImageSubject: packet.namedImageSubject
+            )
             verifiesStagedJPEG = packet.namedImageSubject != nil || jpeg.requiresStagedVerification(replacingWith: replacement)
         case .dng(let dng):
             output = try replacement.map { try dng.replacingPacket($0, in: data) }

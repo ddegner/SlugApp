@@ -267,8 +267,8 @@ class ReviewPhotoDropContainer: NSView {
                 guard payload.hasOriginals, payload.folderCount == payload.urls.count,
                       let drop = self.folderDrop(for: payload.urls, sender: sender, anchor: anchor, action: action) else { return nil }
                 folderDrop = drop
-            } else if action == .move,
-                      payload.sourceParents == [folder.resolvingSymlinksInPath().path] {
+            } else if action == .move, payload.sourceParents.count == 1,
+                      payload.sourceParents.first == folder.resolvingSymlinksInPath().path {
                 return nil
             }
         }
@@ -298,12 +298,17 @@ class ReviewPhotoDropContainer: NSView {
         let urls = files && !promises ? (sender.draggingPasteboard.readObjects(
             forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]
         ) as? [URL] ?? []) : []
-        let items = urls.map { url in (url: url, info: Self.fileInfo(at: url)) }
-        let firstDevice = items.first?.info?.device
-        let sameDevice = items.allSatisfy { $0.info?.device == firstDevice } ? firstDevice : nil
-        let folderCount = items.count { $0.info?.isDirectory ?? $0.url.hasDirectoryPath }
+        var parents = Set<URL>()
+        var folderCount = 0
+        var sameDevice: Int32?
+        for (index, url) in urls.enumerated() {
+            let info = Self.fileInfo(at: url)
+            if index == 0 { sameDevice = info?.device }
+            else if info?.device != sameDevice { sameDevice = nil }
+            if info?.isDirectory ?? url.hasDirectoryPath { folderCount += 1 }
+            parents.insert(url.deletingLastPathComponent())
+        }
         let hasOriginals = !urls.isEmpty && urls.count >= (sender.draggingPasteboard.pasteboardItems?.count ?? 0)
-        let parents = Set(urls.map { $0.deletingLastPathComponent() })
         let payload = Payload(sequence: sequence, pasteboardChange: change, urls: urls,
                               sourceParents: Set(parents.map { $0.resolvingSymlinksInPath().path }), folderCount: folderCount,
                               sourceDevice: sameDevice, hasOriginals: hasOriginals, canImport: files || promises || images)
@@ -323,8 +328,7 @@ class ReviewPhotoDropContainer: NSView {
               workspace.canAcceptFolderTransfer else { return nil }
         if let cached = cachedFolderDrop, cached.sequence == sender.draggingSequenceNumber,
            cached.pasteboardChange == sender.draggingPasteboard.changeCount, cached.destination == destination,
-           cached.workspace == ObjectIdentifier(workspace), cached.drop.action == action, cached.drop.transfers.allSatisfy(\.isCurrent),
-           action == .copy || workspace.folderMoveBlock(cached.drop.transfers) == nil {
+           cached.workspace == ObjectIdentifier(workspace), cached.drop.action == action, cached.drop.transfers.allSatisfy(\.isCurrent) {
             return cached.drop
         }
         cachedFolderDrop = nil

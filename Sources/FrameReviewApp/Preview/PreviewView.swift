@@ -717,12 +717,8 @@ private struct PreviewMarkOverlay: View {
     let mode: ReviewMode
 
     var body: some View {
-        let writable = workspace.canWriteMetadata(for: capture, in: tab)
-        let pending = workspace.marksStore.entry(for: capture.id).isPending
-        let canEditMarks = writable && (!pending || workspace.metadataSaves.pendingMarks[capture.id] != nil
-                                        || workspace.submittedInspectorMetadata[capture.id] != nil)
-        let labelControls = tagAndColor(canLabel: canEditMarks)
-        let ratingControls = stars(canRate: canEditMarks)
+        let labelControls = tagAndColor()
+        let ratingControls = stars()
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 8) {
                 labelControls.fixedSize()
@@ -737,7 +733,7 @@ private struct PreviewMarkOverlay: View {
         .padding(10)
         .controlSize(.small)
         .environment(\.colorScheme, .dark)
-        .disabled(!canMark)
+        .disabled(!canMark || !workspace.canWriteMetadata(for: capture, in: tab))
     }
 
     private var canMark: Bool {
@@ -745,20 +741,18 @@ private struct PreviewMarkOverlay: View {
             && !tab.marksSelection(in: mode) && tab.markingTargets(in: mode).first?.id == capture.id
     }
 
-    private func tagAndColor(canLabel: Bool) -> some View {
+    private func mark(_ command: ShortcutCommand) {
+        guard canMark else { return }
+        workspace.performMarkButton(command, in: mode)
+    }
+
+    private func tagAndColor() -> some View {
         let mark = workspace.marksStore.entry(for: capture.id).displayMark ?? LocalMark()
         let label = workspace.marksStore.entry(for: capture.id).displayedLabel ?? (mark.label == .none ? "" : mark.label.title)
         return HStack(spacing: 8) {
-            ReviewMarkTagButton(picked: mark.picked) {
-                guard canMark, workspace.permitsPreviewMark(in: mode, for: capture) else { return }
-                workspace.toggleReviewTag(surfaceMode: mode)
-            }
-            InspectorLabelPicker(current: label) {
-                guard canMark, workspace.permitsPreviewMark(in: mode, for: capture) else { return }
-                workspace.setLabel($0, surfaceMode: mode)
-            }
-            .disabled(!canLabel)
-            .id(capture.id)
+            ReviewMarkTagButton(workspace: workspace, picked: mark.picked) { self.mark(.toggleTag) }
+            InspectorLabelPicker(workspace: workspace, current: label, choose: self.mark)
+                .id(capture.id)
         }
         .buttonStyle(.borderless)
         .padding(.horizontal, 9)
@@ -768,13 +762,9 @@ private struct PreviewMarkOverlay: View {
         .accessibilityIdentifier("preview-marks-tag-color")
     }
 
-    private func stars(canRate: Bool) -> some View {
-        let rating = workspace.requestedRating(for: capture.id) ?? workspace.marksStore.entry(for: capture.id).rating ?? 0
-        return ReviewMarkRatingButtons(workspace: workspace, rating: rating) { number in
-            guard canMark, workspace.permitsPreviewMark(in: mode, for: capture) else { return }
-            workspace.toggleRating(number, surfaceMode: mode)
-        }
-        .disabled(!canRate)
+    private func stars() -> some View {
+        let rating = workspace.marksStore.entry(for: capture.id).displayedRating ?? 0
+        return ReviewMarkRatingButtons(workspace: workspace, rating: rating, choose: mark)
         .padding(.horizontal, 6)
         .frame(height: 30)
         .background(.black.opacity(0.72), in: Capsule())

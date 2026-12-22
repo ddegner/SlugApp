@@ -28,13 +28,7 @@ struct ARWEmbeddingTests {
         #expect(captures[0].raster?.url == pairedJPEG)
         workspace.selectAll()
         tab.focus = captures[0].id
-        workspace.requestMetadataEmbedding(in: .arw)
-        let request = try #require(workspace.metadataEmbeddingRequest)
-        #expect(request.format.commandTitle == "Embed Saved Metadata in Sony ARWs…")
-        #expect(request.format.confirmationTitle == "Embed Saved Metadata in Sony ARWs?")
-        #expect(request.scopeText.contains("verified Sony camera layout"))
-        #expect(request.scopeText.contains("1 selected frame has no Sony ARW"))
-        #expect(request.selectionIDs == captures.map(\.id))
+        let request = try #require(workspace.embeddingRequest(in: .arw))
         let candidates = [captures[0].id, captures[1].id]
         #expect(request.captures.map(\.id) == candidates)
 
@@ -51,34 +45,8 @@ struct ARWEmbeddingTests {
         #expect(workspace.displayedJobStatus?.message?.contains("A.ARW.") == true)
         #expect(try untouched.map { try Data(contentsOf: $0) } == before)
         #expect(!FileManager.default.fileExists(atPath: fixture.sidecar(for: noSidecar).path))
-        #expect(tab.selection == Set(request.selectionIDs))
+        #expect(tab.selection == Set(captures.map(\.id)))
         #expect(tab.focus == captures[0].id)
-    }
-
-    @Test func staleARWConfirmationDoesNotUseANewEligibleSelection() async throws {
-        let fixture = try Fixture()
-        defer { fixture.remove() }
-        let first = try fixture.makeFile("A.ARW")
-        let second = try fixture.makeFile("B.ARW")
-        let sidecars = try await [fixture.writeSidecar(for: first), fixture.writeSidecar(for: second)]
-        let files = [first, second] + sidecars
-        let originals = try files.map { try Data(contentsOf: $0) }
-        let (workspace, tab) = try await fixture.open()
-        defer { workspace.close(tab) }
-        let captures = tab.captures
-        try #require(captures.map(\.filename) == ["A.ARW", "B.ARW"])
-        workspace.select(captures[0].id)
-        workspace.requestMetadataEmbedding(in: .arw)
-        let request = try #require(workspace.metadataEmbeddingRequest)
-
-        workspace.select(captures[1].id)
-        #expect(workspace.canEmbedMetadata(in: .arw))
-        #expect(workspace.embedMetadata(request) == nil)
-        #expect(workspace.metadataPending.isEmpty)
-        #expect(workspace.metadataEmbeddingRequest == nil)
-        #expect(workspace.metadataEmbeddingProgress == nil)
-        #expect(workspace.notice?.contains("The selected files changed") == true)
-        #expect(try files.map { try Data(contentsOf: $0) } == originals)
     }
 
     @Test(.serialized, arguments: ["FRAME_REVIEW_TEST_SONY_ARW", "FRAME_REVIEW_TEST_SONY_A1_ARW",
@@ -110,8 +78,7 @@ struct ARWEmbeddingTests {
         workspace.selectAll()
         tab.focus = pair.id
         let selected = tab.selection
-        workspace.requestMetadataEmbedding(in: .arw)
-        let request = try #require(workspace.metadataEmbeddingRequest)
+        let request = try #require(workspace.embeddingRequest(in: .arw))
         #expect(request.captures == [pair])
         let operation = try #require(workspace.embedMetadata(request))
         await operation.value
@@ -187,8 +154,7 @@ struct ARWEmbeddingTests {
         let originalPreviews = try await loadEmbeddedPreviews(for: before, from: workspace.media)
 
         workspace.select(before.id)
-        workspace.requestMetadataEmbedding(in: .arw)
-        let request = try #require(workspace.metadataEmbeddingRequest)
+        let request = try #require(workspace.embeddingRequest(in: .arw))
         let task = try #require(workspace.embedMetadata(request))
         defer { release.signal() }
         let deadline = ContinuousClock.now + .seconds(5)
@@ -202,7 +168,7 @@ struct ARWEmbeddingTests {
         _ = try fixture.makeJPEG("B.jpg")
         workspace.scan(tab)
         while let scan = tab.scanTask { await scan.value }
-        #expect(workspace.metadataEmbeddingProgress?.processed == 0)
+        #expect(workspace.metadataEmbeddingProgress?.verified == 0)
         #expect(Set(tab.captures.map(\.filename)) == ["A.ARW", "B.jpg"])
         let during = try #require(tab.byID[before.id])
         #expect(during.primary == before.primary)
@@ -222,7 +188,7 @@ struct ARWEmbeddingTests {
             let outsidePreviews = try await loadEmbeddedPreviews(for: outside, from: workspace.media)
             for (old, fresh) in zip(originalPreviews, outsidePreviews) { #expect(old !== fresh) }
 
-            #expect(workspace.metadataEmbeddingProgress?.processed == 0)
+            #expect(workspace.metadataEmbeddingProgress?.verified == 0)
             release.signal()
             await task.value
             #expect(workspace.displayedJobStatus?.message?.contains("0 Sony ARWs updated, 0 unchanged, 1 couldn’t be verified.") == true)

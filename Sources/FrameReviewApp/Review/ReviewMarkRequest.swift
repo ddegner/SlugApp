@@ -1,6 +1,5 @@
 import Foundation
 import FrameReviewCore
-import Observation
 
 enum ReviewMarkValue: Equatable {
     case rating(Int)
@@ -41,36 +40,3 @@ enum ReviewMarkValue: Equatable {
         }
     }
 }
-
-struct ReviewMarkRequest {
-    let value: ReviewMarkValue
-    let surfaceMode: ReviewMode
-    let policy: MetadataWritePolicy
-    let readOrder: MetadataReadOrder
-    let history: History
-
-    /// Each accepted command owns its Undo receipt. Group commands share one receipt.
-    enum History {
-        case individual(ReviewHistoryAction)
-        case selection(ReviewHistoryAction)
-
-        var action: ReviewHistoryAction {
-            switch self {
-            case .individual(let action), .selection(let action): action
-            }
-        }
-    }
-}
-
-/// Every accepted edit is written in order. Only presentation looks ahead.
-@MainActor @Observable
-final class ReviewMarkWrite {
-    var current: ReviewMarkRequest
-    var queued: [ReviewMarkRequest] = []
-    @ObservationIgnored var embeddingID: UUID?
-
-    init(_ current: ReviewMarkRequest) { self.current = current }
-
-    var requestedRating: Int? { queued.reversed().lazy.compactMap(\.value.rating).first ?? current.value.rating }
-}
-

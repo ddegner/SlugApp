@@ -141,8 +141,8 @@ extension FileOperations {
         try checkUnfinishedJobs(affecting: plan.source,
                                 message: "Inspect the interrupted transfer in Log before moving this folder.")
         try checkCaptureOneReferences(in: plan.source)
-        try parent.checkCaptureOne()
-        if parent !== output { try output.checkCaptureOne() }
+        // A transfer validated both directories together. Rename has one parent.
+        if parent === output { try parent.checkCaptureOne() }
         try write.prepare(.relocation(plan))
         try parent.move(plan.source.lastPathComponent, to: plan.destination.lastPathComponent,
                         expectedSource: FileIdentity(state), in: output)
@@ -189,11 +189,11 @@ extension FileOperations {
         guard let current = try parent.state(folder.lastPathComponent), FileIdentity(current) == FileIdentity(state) else {
             throw FileOperationError.changed(source)
         }
-        var result: NSURL?
-        try FileManager.default.trashItem(at: folder, resultingItemURL: &result)
-        guard let trash = result as URL? else { throw FileOperationError.unverified(folder) }
+        try Task.checkCancellation()
+        write.item.outcome = .uncertain
+        let trash = try moveItemToTrash(folder)
         let receipt = FolderLocationReceipt(original: folder, trash: trash, parent: parent.identity,
-                                            volume: parent.volumeUUID, snapshot: snapshot)
+                                            volume: parent.volumeUUID, snapshot: snapshot, supportsRestore: parent.canPublish)
         try write.finish(trash: receipt, syncing: parent)
     }
 
@@ -268,9 +268,20 @@ extension FileOperations {
                                    opening: Set<URL> = []) throws -> ReviewFileHistoryReceipt {
         guard completed.isComplete || completed.kind == .rename else { throw FileOperationError.invalidRecipe }
         let isRename = completed.kind == .rename
-        let incompleteGroups = Set(completed.items.lazy.filter { $0.status != .complete }.map(\.group))
+        // Restore a split group only when every remaining original is still
+        // exactly where it was. These files are evidence, never replay targets.
+        var siblings: [Int: [PhotoFile]] = [:]
+        var unsafe = Set<Int>()
+        for item in completed.items where item.outcome != .verified {
+            guard isRename, item.outcome != .uncertain,
+                  let file = renameSources[item.source], file.isCurrent() else {
+                unsafe.insert(item.group)
+                continue
+            }
+            siblings[item.group, default: []].append(file)
+        }
         let items = completed.items.filter {
-            $0.status == .complete && !incompleteGroups.contains($0.group)
+            $0.outcome == .verified && !unsafe.contains($0.group)
                 && (groups?.contains($0.group) ?? true) && $0.source != $0.destination
         }
         let members = try items.map { item -> ReviewFileHistoryReceipt.Member in
@@ -283,13 +294,12 @@ extension FileOperations {
             let original: PhotoFile
             if isRename {
                 guard let source = renameSources[item.source],
-                      try FileVersion.read(item.destination, matching: moved).matchesAfterRename(item.sourceVersion),
-                      try validatedDirectory(for: item).version(item.source.lastPathComponent, distinctFrom: item.destination.lastPathComponent) == nil else {
+                      try item.matchesPublishedRename(FileVersion.read(item.destination, matching: moved)) else {
                     throw FileOperationError.changed(item.destination)
                 }
                 original = source
             } else {
-                guard try item.completedCopyProof() != nil, moved.isCurrent() else {
+                guard try FileVersion.read(item.destination, matching: moved) == item.verifiedCopyVersion else {
                     throw FileOperationError.changed(item.destination)
                 }
                 guard let file = PhotoFile(url: item.source, kind: kind),
@@ -300,7 +310,7 @@ extension FileOperations {
             }
             var member = ReviewFileHistoryReceipt.Member(group: item.group, original: original, moved: moved,
                 originalFolder: originalFolder, movedFolder: movedFolder,
-                destinationAlreadyExisted: item.reviewedCopyOutput != nil)
+                destinationAlreadyExisted: item.reviewedCopyOutput != nil, rejoining: siblings[item.group])
             if opening.contains(item.destination), let digest = item.verifiedSHA256 {
                 member.openedFile = (try FileVersion.read(item.destination, matching: moved), digest)
             }
@@ -324,8 +334,7 @@ extension FileOperations {
         }
         var latest = plan
         do {
-            latest = try run(jobID: plan.id, callback: .updates(progress),
-                             historyReplay: true).job
+            latest = try run(jobID: plan.id, progress: progress, historyReplay: true).job
             guard latest.isComplete else {
                 let item = latest.items.first { $0.status == .failed }
                 throw FileOperationError.unavailable(item?.source ?? plan.items[0].source,
@@ -373,7 +382,7 @@ extension FileOperations {
             }
             // A split capture would collide with its own companion on the next rename.
             // Keep independent captures whose entire group was verified.
-            renames.removeAll { incompleteGroups.contains($0.group) }
+            renames.removeAll { incompleteGroups.contains($0.group) || $0.rejoining != nil }
             throw FileHistoryReplayFailure(reason: reason, files: files, stopped: stopped,
                 verifiedRenames: renames.isEmpty ? nil : .init(members: renames, isRename: true),
                 verifiedLocations: restores + copies)
@@ -424,6 +433,10 @@ extension FileOperations {
                                    role: receipt.isRename ? .rename : .primary, sourceVersion: version,
                                    folderIdentity: output.identity, volumeUUID: output.volumeUUID,
                                    manualPhotoCopy: !receipt.isRename, reviewHistoryReplay: true)
+            if let rejoining = member.rejoining {
+                guard direction == .undo, receipt.isRename else { throw FileOperationError.invalidRecipe }
+                item.rejoining = rejoining
+            }
             if direction == .redo, member.destinationAlreadyExisted {
                 let expected = try FileVersion.read(destination.url, matching: destination)
                 var candidates = [item]
@@ -469,22 +482,15 @@ extension FileOperations {
         guard reversalFoldersMatch(item, member: member, direction: direction) else { return .uncertain }
         do {
             if kind == .rename {
-                let folder = try validatedDirectory(for: item)
-                let from = item.source.lastPathComponent
-                let to = item.destination.lastPathComponent
-                let source = try folder.version(from, distinctFrom: to)
-                let destination = try folder.version(to, distinctFrom: from)
-                if source == item.sourceVersion, destination == nil { return .unchanged }
-                if source == nil, let destination, item.matchesPublishedRename(destination) { return .moved }
-                return .uncertain
+                switch observedRenameOutcome(item) {
+                case .verified: return .moved
+                case .failed, .unattempted: return .unchanged
+                case .uncertain: return .uncertain
+                }
             }
             let source = try FileVersion.readIfPresent(item.source)
             if source == item.sourceVersion, try FileVersion.readIfPresent(item.destination) == nil { return .unchanged }
-            // Stop can cancel a second checksum pass. A verified output whose
-            // complete version still matches already carries that proof.
-            let published = item.publishedCopyVersion ?? item.reviewedCopyOutput?.version
-            if let published, item.status == .complete,
-               try FileVersion.readIfPresent(item.destination) == published {
+            if let published = item.verifiedCopyVersion, try FileVersion.readIfPresent(item.destination) == published {
                 if source == item.sourceVersion { return .copied }
                 if source == nil { return .copiedWithSourceAbsent }
             }
@@ -501,7 +507,6 @@ extension FileOperations {
         guard job.isComplete, job.isHistoryReplay, job.items.count == receipt.members.count else {
             throw FileOperationError.invalidRecipe
         }
-        var copies: [UUID: IngestFileProof] = [:]
         var preservedSources = Set<UUID>()
         for (item, member) in zip(job.items, receipt.members) {
             try Task.checkCancellation()
@@ -511,22 +516,10 @@ extension FileOperations {
                   reversalFoldersMatch(item, member: member, direction: direction) else {
                 throw FileOperationError.changed(item.source)
             }
-            if job.kind == .copy {
-                let version = try FileVersion.readIfPresent(item.source)
-                guard let copy = try item.completedCopyProof() else { throw FileOperationError.changed(item.destination) }
-                guard version == item.sourceVersion else { throw FileOperationError.changed(item.source) }
-                copies[item.id] = copy
-                if direction == .undo, member.destinationAlreadyExisted { preservedSources.insert(item.id) }
-            } else {
-                let folder = try validatedDirectory(for: item)
-                guard try folder.version(item.source.lastPathComponent, distinctFrom: item.destination.lastPathComponent) == nil,
-                      try item.matchesPublishedRename(FileVersion.read(item.destination)) else {
-                    throw FileOperationError.changed(item.destination)
-                }
-            }
+            if direction == .undo, member.destinationAlreadyExisted { preservedSources.insert(item.id) }
         }
         if job.kind == .copy {
-            try retirePhotoCopySources(job, groups: nil, skipping: preservedSources, copies: copies, didRetire: didRetire)
+            try trashVerifiedCopySources(job, skipping: preservedSources, didRetire: didRetire)
         }
         var result = receipt
         for (index, item) in job.items.enumerated() {
@@ -535,10 +528,8 @@ extension FileOperations {
             guard let restored = PhotoFile(url: expected.url, kind: expected.kind) else {
                 throw FileOperationError.changed(item.destination)
             }
-            if let copy = copies[item.id] {
-                try copy.revalidate()
-                guard restored.isCurrent() else { throw FileOperationError.changed(item.destination) }
-            } else if try !item.matchesPublishedRename(FileVersion.read(restored.url, matching: restored)) {
+            let version = try FileVersion.read(restored.url, matching: restored)
+            guard job.kind == .copy ? item.verifiedCopyVersion == version : item.matchesPublishedRename(version) else {
                 throw FileOperationError.changed(item.destination)
             }
             if direction == .undo { result.members[index].original = restored }
@@ -550,24 +541,28 @@ extension FileOperations {
         return result
     }
 
-    /// Move exactly the files reviewed for Trash, including the companions of each capture.
+    /// Move the current companions with each selected photograph, regardless of their author.
     public func movePhotosToTrash(
-        _ captures: [PhotoCapture], under root: URL, expectedRoot: FolderScanRootIdentity?
+        _ selection: [PhotoCapture], under root: URL, expectedRoot: FolderScanRootIdentity?
     ) throws -> PhotoTrashResult {
-        guard !captures.isEmpty else { throw FileOperationError.noFiles }
+        try movePhotosToTrash(selection, under: root, expectedRoot: expectedRoot, using: moveItemToTrash)
+    }
+
+    func movePhotosToTrash(
+        _ selection: [PhotoCapture], under root: URL, expectedRoot: FolderScanRootIdentity?,
+        using trashItem: (URL) throws -> URL
+    ) throws -> PhotoTrashResult {
+        guard !selection.isEmpty else { throw FileOperationError.noFiles }
         try checkCaptureOneProtectionAvailable()
         let root = root.resolvingSymlinksInPath()
         if let expectedRoot, FolderScanRootIdentity.identity(at: root) != expectedRoot {
             throw FileOperationError.changed(root)
         }
-        if let changed = try PhotoLibrary.firstChangedReviewedCapture(captures) {
-            throw FileOperationError.changed(changed.primary.url)
-        }
-
+        let captures = try PhotoLibrary.currentCompanions(of: selection)
         let files = captures.flatMap(\.files)
         var folders: [URL: JobDirectory] = [:]
         var sources = Set<URL>()
-        var reviewed: [(file: PhotoFile, folder: JobDirectory, source: URL)] = []
+        var reviewed: [FileLocationReceipt] = []
         reviewed.reserveCapacity(files.count)
         for file in files {
             try Task.checkCancellation()
@@ -587,29 +582,34 @@ extension FileOperations {
             let source = folder.url.appendingPathComponent(file.url.lastPathComponent, isDirectory: false)
             guard sources.insert(source).inserted else { throw FileOperationError.duplicateSource(source) }
             try checkCaptureOneSource(source, in: folder)
-            try checkTrashSource(file, in: folder)
-            reviewed.append((file, folder, source))
+            let version = try checkTrashSource(file, in: folder)
+            reviewed.append(FileLocationReceipt(original: source, folder: folder, version: version))
         }
 
-        var movedFileCount = 0
         var receipts: [FileLocationReceipt] = []
-        for (file, folder, source) in reviewed {
+        for item in reviewed {
+            var submitted = false
             do {
                 try Task.checkCancellation()
-                try checkTrashSource(file, in: folder)
-                let version = try FileVersion.read(source, matching: file)
-                let receipt = try FileLocationReceipt(original: source, folder: folder, version: version).moveToTrash()
-                receipts.append(receipt)
-                movedFileCount += 1
+                receipts.append(try item.moveToTrash(using: { url in
+                    try Task.checkCancellation()
+                    submitted = true
+                    return try trashItem(url)
+                }))
             } catch {
-                return PhotoTrashResult(movedFileCount: movedFileCount,
-                                        failure: "\(file.url.lastPathComponent). \(error.localizedDescription)", receipts: receipts)
+                if !submitted, error is CancellationError { break }
+                return PhotoTrashResult(captures: captures, movedFileCount: receipts.count,
+                                        failure: "\(item.original.lastPathComponent). \(error.localizedDescription)",
+                                        receipts: receipts, uncertain: submitted)
             }
         }
-        return PhotoTrashResult(movedFileCount: movedFileCount, failure: nil, receipts: receipts)
+        let stopped = Task.isCancelled || receipts.count < reviewed.count
+        return PhotoTrashResult(captures: captures, movedFileCount: receipts.count,
+                                failure: stopped ? "Stopped." : nil, receipts: receipts, stopped: stopped)
     }
 
-    func checkTrashSource(_ file: PhotoFile, in folder: JobDirectory) throws {
+    @discardableResult
+    func checkTrashSource(_ file: PhotoFile, in folder: JobDirectory) throws -> FileVersion {
         try folder.checkPathIdentity()
         guard let state = try folder.state(file.url.lastPathComponent), state.st_mode & S_IFMT == S_IFREG,
               PhotoFile(url: file.url, kind: file.kind, fileState: state) == file else {
@@ -618,17 +618,14 @@ extension FileOperations {
         guard state.st_flags & UInt32(UF_IMMUTABLE | SF_IMMUTABLE | UF_APPEND | SF_APPEND) == 0 else {
             throw FileOperationError.unavailable(file.url, "Unlock this file in Finder before moving it to the Trash.")
         }
+        return try FileVersion(state: state, url: file.url)
     }
 
-    /// A requested move can retire the originals only after proving every copy and source again.
+    /// Check the whole group before the first retirement, then the two exact
+    /// versions involved in each removal. No second checksum pass is needed.
     public func trashVerifiedCopySources(_ completed: FileJob, groups: Set<Int>? = nil,
                                          skipping retired: Set<UUID> = [],
                                          didRetire: (@Sendable (FileJobItem) -> Void)? = nil) throws {
-        try retirePhotoCopySources(completed, groups: groups, skipping: retired, copies: [:], didRetire: didRetire)
-    }
-
-    private func retirePhotoCopySources(_ completed: FileJob, groups: Set<Int>?, skipping retired: Set<UUID>,
-                                        copies: [UUID: IngestFileProof], didRetire: (@Sendable (FileJobItem) -> Void)?) throws {
         guard completed.kind == .copy, completed.isComplete, !completed.items.isEmpty,
               completed.items.allSatisfy({ !$0.transformsCopy && $0.role == .primary }) else {
             throw FileOperationError.invalidRecipe
@@ -638,7 +635,7 @@ extension FileOperations {
         try checkCaptureOneProtectionAvailable()
         let groupsByIndex = Dictionary(grouping: completed.items.indices) { completed.items[$0].group }
         var verifiedStems = Set<String>()
-        var outputs: [IngestFileProof] = []
+        var outputs: [(FileLocationReceipt, FileLocationReceipt)] = []
         outputs.reserveCapacity(originals.count)
         for item in originals {
             try Task.checkCancellation()
@@ -646,26 +643,31 @@ extension FileOperations {
             try folder.checkCaptureOne()
             try checkCaptureOneSource(item.source, in: folder)
             try item.checkPhotoCopySourceVersion()
-            if let indices = groupsByIndex[item.group], verifiedStems.insert(CopyDestinations.captureID(for: item.source)).inserted {
+            if item.explicitFile != true, let indices = groupsByIndex[item.group],
+               verifiedStems.insert(CopyDestinations.captureID(for: item.source)).inserted {
                 try checkRenameSource(item, indexes: indices, in: completed, folder: folder)
             }
-            guard let copy = try copies[item.id] ?? item.completedCopyProof() else {
-                throw FileOperationError.changed(item.destination)
-            }
-            outputs.append(copy)
+            let source = FileLocationReceipt(original: item.source, folder: folder, version: item.sourceVersion)
+            outputs.append((source, try verifiedCopyLocation(item)))
         }
-        for (item, copy) in zip(originals, outputs) {
+        for (item, (source, copy)) in zip(originals, outputs) {
             try Task.checkCancellation()
-            try copy.revalidate()
-            try item.checkPhotoCopySourceVersion()
-            let source = try JobDirectory(url: item.source.deletingLastPathComponent(), writable: true)
-            let receipt = try FileLocationReceipt(original: item.source, folder: source, version: item.sourceVersion).moveToTrash()
             var retired = item
+            // If Finder moved the original but its receipt couldn't be saved,
+            // Undo must never remove the only remaining visible copy.
+            let receipt = try source.moveToTrash(beforeTrash: {
+                retired.retirementPending = true
+                try journal.update(retired, jobID: completed.id)
+                _ = try copy.validate()
+            })
+            retired.retirementPending = nil
             retired.trashLocation = receipt.trash
             retired.sourceRetirement = receipt
             didRetire?(retired)
+            try fault(retired, .afterSourceTrash)
             try journal.update(retired, jobID: completed.id)
         }
-        for copy in outputs { try copy.revalidate() }
+        // Keep the final receipt before deciding whether a handoff may start.
+        try Task.checkCancellation()
     }
 }

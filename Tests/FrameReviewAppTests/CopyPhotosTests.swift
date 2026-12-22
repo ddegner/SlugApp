@@ -8,6 +8,32 @@ import Testing
 
 @MainActor
 struct CopyPhotosTests {
+    @Test(arguments: [ReviewMode.grid, .preview, .compare])
+    func copyAndPrintKeepTheApprovedPhotosAcrossCommandDismissal(_ mode: ReviewMode) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try fixture.writeSources(["A.JPG": try jpeg(.green), "B.JPG": try jpeg(.blue), "C.JPG": try jpeg(.red)])
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        workspace.presentPrintLayout = {}
+        let frames = tab.visible
+        tab.selection = [frames[0].id, frames[1].id]
+        tab.focus = frames[0].id
+        let copy = workspace.reviewCommandAction(.copyPhotos, surfaceMode: mode)
+        let print = workspace.reviewCommandAction(.printPhotos, surfaceMode: mode)
+        try #require(copy.isEnabled && print.isEnabled)
+        tab.selection = [frames[2].id]
+        tab.focus = frames[2].id
+        print.perform()
+        copy.perform()
+        let expected = Array(frames.prefix(2))
+        #expect(workspace.copyDraft?.source === tab.lease)
+        #expect(workspace.copyDraft?.copyCaptures == expected)
+        #expect(workspace.printLayout.selection?.lease === tab.lease)
+        #expect(workspace.printLayout.selection?.photos.map(\.filename) == expected.map(\.filename))
+        workspace.printLayout.close()
+    }
+
     @Test func clipboardIncludesTheFirstVerifiedSidecarEvenIfSelectionChangesDuringSave() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
@@ -68,6 +94,42 @@ struct CopyPhotosTests {
         #expect(try await workspace.metadata.read(xmpURL).metadata.caption == caption)
         #expect(try await workspace.metadata.readEmbedded(jpegURL).caption == caption)
         #expect(try Data(contentsOf: first.primary.url) == original)
+    }
+
+    @Test func stoppingCopyWhileWaitingForMetadataLeavesTheSaveAndReviewIntact() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try fixture.writeSources(["Frame.JPG": try jpeg(.green)])
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        let frame = try #require(tab.visible.first)
+        workspace.select(frame.id, surfaceMode: .grid)
+        workspace.beginCopyPhotos()
+        let draft = try #require(workspace.copyDraft)
+        try await #require(workspace.previewTransfer(draft)).value
+        let plan = try #require(draft.copyPreview)
+
+        let (stream, gate) = AsyncStream<Void>.makeStream()
+        defer { gate.finish() }
+        var saveFinished = false
+        let save = workspace.enqueueMetadata(.save(UUID(), .sidecar), captures: [frame]) { _ in
+            for await _ in stream { break }
+            saveFinished = !Task.isCancelled
+        }
+        let commit = try #require(workspace.commitTransfer(draft))
+        await Task.yield()
+        #expect(draft.waitingForCopyMetadata)
+        workspace.stopTransfer()
+        gate.finish()
+        await save.value
+        await commit.value
+
+        #expect(saveFinished)
+        #expect(!draft.committing && !draft.waitingForCopyMetadata)
+        #expect(draft.copyPreview != nil && draft.error == nil)
+        #expect(!FileManager.default.fileExists(atPath: plan.destination.path))
+        let operations = try #require(workspace.operations)
+        #expect(try await operations.jobs().isEmpty)
     }
 
     @Test func copyRequiresARevisedPlanWhenMetadataChangesAfterReview() async throws {
@@ -263,7 +325,7 @@ struct CopyPhotosTests {
     }
 
     @Test(arguments: ["dirty", "pending", "history", "reservation", "policy", "destination"])
-    func copyRechecksAdmissionWhileWaitingForTheFileOperationsActor(_ change: String) async throws {
+    func copyHonorsItsAcceptedPolicyAndRejectsConflictingWrites(_ change: String) async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         try fixture.writeSources(["Frame.JPG": try jpeg(.green)])
@@ -288,7 +350,7 @@ struct CopyPhotosTests {
         let holder = try await operations.planCopy(groups: [[holderSource]], primary: holderDestination)
         workspace.beginCopyPhotos()
         let draft = try #require(workspace.copyDraft)
-        workspace.setCopyPhotoOptions(CopyPhotoOptions(destination: .sourceSubfolder, subfolderPattern: "Proofs"), for: draft)
+        workspace.setCopyPhotoOptions(CopyPhotoOptions(destination: .sourceSubfolder, subfolderPattern: "Proofs", embedSavedXMP: true), for: draft)
         try await #require(workspace.previewTransfer(draft)).value
         let preview = try #require(draft.copyPreview)
 
@@ -305,7 +367,7 @@ struct CopyPhotosTests {
         switch change {
         case "policy":
             workspace.preferences.metadataWriteMode = workspace.preferences.metadataWriteMode == .sidecar ? .sidecarAndJPEG : .sidecar
-            error = "Metadata settings changed"
+            error = ""
         case "destination":
             draft.copyOptions.subfolderPattern = "Different"
             error = "Copy settings changed"
@@ -331,12 +393,44 @@ struct CopyPhotosTests {
         await commit.value
         await workspace.transferTask?.value
         await workspace.historyTask?.value
+        if change == "policy" {
+            #expect(workspace.currentJob?.isComplete == true)
+            #expect(try Data(contentsOf: preview.destination.appending(path: "Frame.JPG")) == Data(contentsOf: capture.primary.url))
+            return
+        }
         #expect(workspace.dialog === draft)
         #expect(draft.error?.contains(error) == true)
         #expect(try await operations.jobs().map(\.id) == [holder.id])
         #expect(!FileManager.default.fileExists(atPath: preview.destination.path))
         workspace.marksStore.endWrite(capture.id)
         _ = await workspace.flushPendingSaves()?.value
+    }
+
+    @Test(arguments: [true, false])
+    func plainCopyCarriesCurrentSidecarsAndIgnoresPreferencesThatCannotChangeBytes(embeddingEnabled: Bool) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try fixture.writeSources(["Frame.ARW": Data([1]), "Frame.xmp": Data(Self.sidecar.utf8)])
+        let (workspace, _) = try await fixture.open()
+        defer { workspace.tabs.forEach(workspace.close) }
+        workspace.selectAll()
+        workspace.beginCopyPhotos()
+        let draft = try #require(workspace.copyDraft)
+        draft.copyOptions.embedSavedXMP = embeddingEnabled
+        let edited = Data("Camera Raw edits".utf8)
+        for name in ["Frame.xmp", "Frame.acr"] {
+            try edited.write(to: fixture.photos.appending(path: name), options: .atomic)
+        }
+        try await #require(workspace.previewTransfer(draft)).value
+        let preview = try #require(draft.copyPreview)
+        workspace.preferences.metadataWriteMode = .sidecarAndJPEG
+        workspace.preferences.metadataReadOrder = .sidecarRAWJPEG
+        try await #require(workspace.commitTransfer(draft)).value
+        await workspace.transferTask?.value
+        for name in ["Frame.xmp", "Frame.acr"] {
+            #expect(try Data(contentsOf: preview.destination.appending(path: name)) == edited)
+        }
+        #expect(try Data(contentsOf: preview.destination.appending(path: "Frame.ARW")) == Data([1]))
     }
 
     @Test(arguments: [true, false])
@@ -402,6 +496,8 @@ struct CopyPhotosTests {
         case .jpegOnly: ["Alone.JPG", "Pair.jpg", "Pair.xmp"]
         }
         #expect(workspace.dialog == nil)
+        #expect(workspace.currentJob?.id == draft.id)
+        #expect(workspace.reviewUndoHistory.next(.undo)?.id == draft.id)
         #expect(workspace.tabs.count == 2)
         #expect(workspace.tabs.contains { $0.lease.url.path == target.standardizedFileURL.path })
         #expect(workspace.activeTab?.lease.url.resolvingSymlinksInPath().path == fixture.photos.resolvingSymlinksInPath().path)
@@ -792,7 +888,6 @@ struct CopyPhotosTests {
         let failed = try #require(workspace.currentJob)
         let output = fixture.photos.appending(path: "Edit", directoryHint: .isDirectory)
         #expect(!failed.isComplete)
-        #expect(!failed.canResumeTransfer)
         #expect(sounds == 1)
         #expect(try fixture.contents(of: output) == ["First.JPG": try #require(originals["First.JPG"]), "Second.JPG": external])
         for (name, data) in originals {
@@ -855,7 +950,7 @@ struct CopyPhotosTests {
         )
         let job = try await operations.confirmPhotoCopy(preview, after: .open)
 
-        workspace.retry(job)
+        #expect(try await workspace.readTransferRecovery(jobID: job.id)?.job.id == job.id)
         #expect(workspace.transferTask == nil)
         workspace.selectAll()
         workspace.beginCopyPhotos()
@@ -1132,7 +1227,7 @@ struct CopyPhotosTests {
         #expect(unfinished.completedCount == 0)
         #expect(unfinished.items.map(\.destination) == [published])
         let logged = try #require(try await reopened.readTransferRecovery(jobID: unfinished.id))
-        #expect(!logged.canResume)
+        #expect(logged.unfinishedFiles.count == 1)
         reopened.selectAll()
         reopened.beginCopyPhotos()
         let freshDraft = try #require(reopened.copyDraft)

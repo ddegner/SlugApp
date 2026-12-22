@@ -301,7 +301,7 @@ struct QualifiedRAWCompatibilityTests {
             #expect(MetadataEmbeddingFormat(image: capture.primary) == nil)
             let withSidecar = try await scanCapture(folder)
             let sidecarBytes = try Data(contentsOf: withSidecar.sidecar)
-            await #expect(throws: XMPStoreError.requiresAuthoritativeEmbedding(image.pathExtension)) {
+            await #expect(throws: XMPStoreError.unsupportedMetadataProjection(image.pathExtension)) {
                 try await store.planCaptureWrite(XMPPatch(rating: .set(5)), to: withSidecar, policy: .raw)
             }
             #expect(try Data(contentsOf: image) == original)

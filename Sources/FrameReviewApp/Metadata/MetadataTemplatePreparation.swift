@@ -155,26 +155,17 @@ struct MetadataTemplatePlaces: Sendable {
 
 extension Workspace {
     func prepareMetadataTemplatePlaces(
-        _ metadata: MetadataTemplatePreparation, for captures: [PhotoCapture], retaining prior: MetadataTemplatePlaces? = nil,
-        readOrder: MetadataReadOrder? = nil
+        _ metadata: MetadataTemplatePreparation, for captures: [PhotoCapture],
+        readOrder: MetadataReadOrder? = nil, lookupAllowed requested: Bool = true
     ) async throws -> MetadataTemplatePlaces {
-        let lookupAllowed = prior?.lookupAllowed ?? preferences.automaticLocationLookupEnabled
+        let lookupAllowed = requested && preferences.automaticLocationLookupEnabled
         let looksUpGPS = lookupAllowed && !metadata.requestedGPSFields.isEmpty
         let reports = metadata.needsPlace ? try await MetadataTemplatePreparation.readReports(
             captures, includesGPS: looksUpGPS, readOrder: readOrder ?? metadata.readOrder
         ) : [:]
-        if let prior {
-            if looksUpGPS, captures.contains(where: { reports[$0.id] != prior.reports[$0.id] }) {
-                throw BatchTemplateReviewError("A source location changed. Open Batch Template again to review the current locations.")
-            }
-            return MetadataTemplatePlaces(reports: reports, lookupAllowed: lookupAllowed, results: prior.results)
-        }
         let candidates = looksUpGPS ? metadata.lookupCandidates(reports) : []
         let results = candidates.isEmpty ? nil : await resolveTemplateLocations(candidates, onlineCity: metadata.gpsFields.contains(.city))
         try Task.checkCancellation()
-        if !metadata.requestedGPSFields.isEmpty, lookupAllowed != preferences.automaticLocationLookupEnabled {
-            throw BatchTemplateReviewError("Location lookup settings changed. Review the template again.")
-        }
         return MetadataTemplatePlaces(reports: reports, lookupAllowed: lookupAllowed, results: results)
     }
 }

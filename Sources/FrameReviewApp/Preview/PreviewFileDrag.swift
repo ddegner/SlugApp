@@ -3,15 +3,45 @@ import FrameReviewCore
 import SwiftUI
 
 extension Workspace {
-    func openPhotosInPreview(_ captures: [PhotoCapture], lease: FolderLease) {
-        guard !captures.isEmpty,
-              let application = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Preview") else {
-            return
+    @discardableResult
+    func openPhotosInPreview(_ captures: [PhotoCapture], lease: FolderLease,
+                             launch: ExportApplicationLauncher? = nil) -> Task<Void, Never>? {
+        guard !captures.isEmpty else { return nil }
+        guard let application = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Preview") else {
+            notice = "Couldn’t find Preview."
+            return nil
         }
-        NSWorkspace.shared.open(
-            captures.map { $0.raster?.url ?? $0.primary.url }, withApplicationAt: application,
-            configuration: .init()
-        ) { _, _ in withExtendedLifetime(lease) {} }
+        let request = PhotoFileSelection(captures, lease: lease)
+        let id = UUID()
+        transferWorkflow.previewRequests[id] = request
+        // Preview only reads one image. A preference change cannot redirect an
+        // accepted write or turn a sidecar-only save into a dependency.
+        let edits = metadataSaves.acceptedEdits
+        let pending = captures.filter { capture in
+            let image = capture.raster ?? capture.primary
+            if edits.contains(where: { $0.writes(image, in: capture) }) { return true }
+            return hasScheduledMetadataAutosave(for: capture)
+                && preferences.metadataWriteMode.requestsProjection(of: image.kind, extension: image.url.pathExtension)
+        }
+        return Task {
+            defer { transferWorkflow.previewRequests[id] = nil }
+            do {
+                if !pending.isEmpty { try await awaitMetadataForDelivery(pending) }
+                let images = request.captures.map { $0.raster ?? $0.primary }
+                for image in images {
+                    guard image.isCurrent() else { throw FileOperationError.changed(image.url) }
+                }
+                try Task.checkCancellation()
+                let paths = images.map(\.url)
+                if let launch { try await launch(paths, application, lease) }
+                else { try await openExternalFiles(paths, application, lease, afterMove: false) }
+            } catch {
+                if !(error is CancellationError) {
+                    showJobOutcome(JobStatus(id: id, workflow: .application, phase: .failed, message: error.localizedDescription,
+                                             titleOverride: "Couldn’t Open in Preview"))
+                }
+            }
+        }
     }
 
     func revealPhotos(_ captures: [PhotoCapture]) {
@@ -26,6 +56,7 @@ struct PreviewOutgoingDrag: ViewModifier {
     let workspace: Workspace
     let capture: PhotoCapture?
     let enabled: Bool
+    var thumbnail = false
     var image: CGImage? = nil
     @State private var source = PreviewFileDragSource()
 
@@ -35,7 +66,7 @@ struct PreviewOutgoingDrag: ViewModifier {
             .simultaneousGesture(
                 DragGesture(minimumDistance: 5).onChanged { _ in
                     guard enabled, let capture else { return }
-                    source.begin(workspace: workspace, capture: capture, image: image)
+                    source.begin(workspace: workspace, capture: capture, thumbnail: thumbnail, image: image)
                 })
     }
 }
@@ -45,14 +76,15 @@ private final class PreviewFileDragSource {
     weak var view: NSView?
     private let drag = ReviewPhotoDrag()
 
-    func begin(workspace: Workspace, capture: PhotoCapture, image: CGImage?) {
+    func begin(workspace: Workspace, capture: PhotoCapture, thumbnail: Bool, image: CGImage?) {
         guard let view, let window = view.window, let event = NSApp.currentEvent,
             event.type == .leftMouseDragged, event.window === window,
             workspace.permitsReviewInteraction(in: window), let tab = workspace.activeTab,
             tab.byID[capture.id] == capture
         else { return }
+        let photos = thumbnail ? workspace.capturesForDragging(capture, in: tab.previewMode) : [capture]
         drag.begin(
-            from: view, event: event, grabbed: capture, captures: workspace.capturesForDragging(capture, in: tab.previewMode), lease: tab.lease, workspace: workspace,
+            from: view, event: event, grabbed: capture, captures: photos, lease: tab.lease, workspace: workspace,
             image: image.map { NSImage(cgImage: $0, size: .zero) })
     }
 }

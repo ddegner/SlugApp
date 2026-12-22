@@ -14,7 +14,7 @@ struct ReviewKeyRouterTests {
             if let alias {
                 for surface in [ReviewKeySurface.grid, .canvas, .filmstrip] {
                     let keys = ReviewKeyContext(surface: surface, alternateExportShortcut: alias, bindings: preset.bindings)
-                    #expect(ReviewKeyRouter.route(.init(chord: alias), in: keys) == .intent(.command(.exportPhotos)))
+                    #expect(ReviewKeyRouter.route(.init(chord: alias), in: keys) == .intent(.command(.exportPrimaryDestination)))
                     #expect(ReviewKeyRouter.route(.init(chord: alias, repeating: true), in: keys) == .consumed)
                 }
             }
@@ -48,7 +48,7 @@ struct ReviewKeyRouterTests {
 
     @Test func exportLettersOnlyActOnPhotosAndNeverRepeat() {
         let keys: [(ShortcutChord, ShortcutCommand)] = [
-            (.init(key: "e"), .exportPhotos), (.init(key: "e", modifiers: .shift), .exportSecondaryDestination),
+            (.init(key: "e"), .exportPhotos), (.init(key: "e", modifiers: .shift), .exportPrimaryDestination),
         ]
         for (chord, command) in keys {
             for surface in [ReviewKeySurface.grid, .canvas, .filmstrip] {

@@ -30,7 +30,7 @@ struct IngestPlannerTests {
         #expect(job.items.map(\.destination) == preview.items.map(\.destination))
         let reopened = try FileOperations(journalURL: fixture.journal)
         #expect(try await reopened.job(id: job.id)?.ingestFinishAction == .openFirstInBackground)
-        let written = try await reopened.runReportingDestinations(jobID: job.id) { _, _ in }
+        let written = try await reopened.runReportingProgress(jobID: job.id) { _ in }
         #expect(written.job.isComplete)
         #expect(written.destinations.primary.completed == 3)
         #expect(written.destinations.primary.total == 3)

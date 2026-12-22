@@ -3,6 +3,25 @@ import Darwin
 import Foundation
 
 extension FileOperations {
+    /// An error can arrive after rename(2) succeeded. Only an exact recorded
+    /// destination and a vacant source prove that this job made the change.
+    func observedRenameOutcome(_ item: FileJobItem) -> OperationOutcome {
+        do {
+            let folder = try validatedDirectory(for: item)
+            let from = item.source.lastPathComponent
+            let to = item.destination.lastPathComponent
+            let source = try folder.version(from, distinctFrom: to)
+            let destination = try folder.version(to, distinctFrom: from)
+            if source == item.sourceVersion, destination == nil {
+                return item.status == .pending ? .unattempted : .failed
+            }
+            if source == nil, let published = item.publishedRenameVersion, destination == published {
+                return .verified
+            }
+        } catch { return .uncertain }
+        return .uncertain
+    }
+
     /// An interrupted publication is terminal. Never move or unlink published files
     /// during inspection. Only clean a private staging file with matching proof.
     public func recoverPhotoBatches() throws -> [FileJob] {
@@ -30,25 +49,36 @@ extension FileOperations {
     }
 
     func sealInterruptedBatch(_ job: inout FileJob, ending: IngestEnding) throws {
-        guard !job.isComplete, !job.items.isEmpty else { return }
+        guard !job.items.isEmpty else { return }
         if job.isIngest && job.ingestEnding == nil {
             job.items[0].ingestEnding = ending
             job.items[0].ingestReportPending = true
             try journal.update(job.items[0], jobID: job.id)
         }
+        guard !job.isComplete else { return }
         if job.kind == .rename {
             guard job.isManagedBatch else { return }
+            // A running worker already recorded the failed operation. After a crash,
+            // only the first unfinished rename could have reached the filesystem.
+            if let index = job.items.firstIndex(where: { $0.status != .complete }) {
+                let item = job.items[index]
+                if item.observedRename == nil && (ending == .interrupted || item.publishedRenameVersion != nil) {
+                    job.items[index].observedRename = observedRenameOutcome(item)
+                }
+            }
             job.items[0].batchPublication = .retained
         } else {
             var unresolved = false
             var directories: [URL: JobDirectory] = [:]
             for index in job.items.indices where job.items[index].status != .complete {
                 let item = job.items[index]
+                // The worker journals the private file before it can publish anything.
+                // A missing volume says nothing about the items we never started.
+                guard item.stageIdentity != nil else { continue }
                 do {
                     let folder = try validatedCopyDirectory(for: item, using: &directories)
-                    try folder.checkPathIdentity()
-                    if item.stageIdentity != nil, item.reviewedReplacement == nil, item.unpublishedStageCleaned != true {
-                        try removePrivateStage(item)
+                    if item.reviewedReplacement == nil, item.unpublishedStageCleaned != true {
+                        try removePrivateStage(item, in: folder)
                         job.items[index].unpublishedStageCleaned = true
                     }
                     // After a lost acknowledgment, an existing output cannot be counted as a
@@ -60,7 +90,7 @@ extension FileOperations {
                     unresolved = unresolved || unknown || item.stageCleanupIssue != nil
                 } catch {
                     job.items[index].publicationUncertain = true
-                    if item.stageIdentity != nil, item.unpublishedStageCleaned != true {
+                    if item.unpublishedStageCleaned != true {
                         job.items[index].stageCleanupIssue = "Check the temporary copy. \(error.localizedDescription)"
                     }
                     unresolved = true
@@ -108,9 +138,8 @@ extension FileOperations {
         try journal.updateBatch(job.items, jobID: job.id)
     }
 
-    private func removePrivateStage(_ item: FileJobItem) throws {
+    private func removePrivateStage(_ item: FileJobItem, in folder: JobDirectory) throws {
         guard let identity = item.stageIdentity else { return }
-        let folder = try validatedDirectory(for: item)
         if let state = try folder.state(item.stageName) {
             guard state.st_nlink == 1, FileIdentity(state) == identity else { throw FileOperationError.changed(item.destination) }
             guard let digest = item.verifiedSHA256, item.stageVerified == true else {

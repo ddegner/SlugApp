@@ -111,7 +111,8 @@ struct ShortcutGuidePDF: Sendable {
             row(.batchTemplate, "Batch template"), row(.saveMetadata, "Save metadata")
         ])
         card.section("Files", x: 395, y: 268, rows: [
-            row(.rename, "Rename selection"), row(.copyPhotos, "Copy photos to a folder"), row(.printPhotos, "Print")
+            row(.rename, "Rename selection"), row(.copyPhotos, "Copy photos to a folder"),
+            row(.exportPhotos, "Open Export"), row(.printPhotos, "Print")
         ])
 
         card.rule(162)

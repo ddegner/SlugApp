@@ -39,6 +39,8 @@ Try *collection* to learn how to group photos with tags, or *fix the capture tim
 | *show picks* | Show Tagged | Filter the view to tagged photos. |
 | *compare picks* | Light Table | Bring the folder’s tagged photos together. |
 | *check focus* | Zoom to Eye | Inspect an eye in Preview. |
+| *open export window* | Export Photos… | Open Export with no destination selected. |
+| *primary export* | Export to First Destination… | Open Export with the first saved preset selected. |
 | *secondary export* | Export to Second Destination… | Open Export with the second saved preset selected. |
 | *rate five* | Set 5 Stars | Change the rating. |
 | *show five stars* | Toggle 5-Star Filter | Turn the five-star category on or off alongside the other active ratings. |

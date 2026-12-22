@@ -24,11 +24,7 @@ struct MetadataSavePresentation: Equatable {
         if let issues {
             for (file, issue) in issues.sorted(by: { $0.key.path < $1.key.path }) {
                 var detail = issue.message
-                // A queued mark failure can include the same file error plus a second sentence.
-                if let error = editorError, error == detail || error.hasPrefix(detail + " ") {
-                    detail = error
-                    editorError = nil
-                }
+                if editorError == detail { editorError = nil }
                 let name = file.lastPathComponent
                 let prefix = name + ". "
                 if detail.hasPrefix(prefix) { detail.removeFirst(prefix.count) }

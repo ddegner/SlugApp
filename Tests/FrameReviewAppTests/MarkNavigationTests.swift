@@ -29,6 +29,27 @@ struct MarkNavigationTests {
         }
     }
 
+    @Test func previewChecksOnlyTheRequestedImageAndReportsAnOpenFailure() async throws {
+        try await withReview(files: ["A.ARW", "A.JPG", "A.XMP", "B.JPG", "C.JPG", "D.JPG"]) { workspace, tab, captures in
+            workspace.preferences.metadataWriteMode = .sidecar
+            let photo = try #require(captures.first)
+            let jpeg = try #require(photo.raster)
+            try Data([1, 2]).write(to: photo.sidecar, options: .atomic)
+            var opened: [URL] = []
+            await workspace.openPhotosInPreview([photo], lease: tab.lease) { urls, _, _ in
+                opened = urls
+                throw HandoffAdmissionError(reason: "Preview declined the handoff")
+            }?.value
+            #expect(opened == [jpeg.url])
+            #expect(workspace.displayedJobStatus?.message == "Preview declined the handoff")
+            try Data([3, 4]).write(to: jpeg.url, options: .atomic)
+            await workspace.openPhotosInPreview([photo], lease: tab.lease) { _, _, _ in
+                Issue.record("Preview received a replacement file")
+            }?.value
+            #expect(workspace.displayedJobStatus?.phase == .failed)
+        }
+    }
+
     @Test func externalEditorOpensAllSelectedSourcesWithoutStartingATransfer() async throws {
         try await withReview(files: ["A.ARW", "A.JPG", "A.XMP", "B.JPG", "C.JPG", "D.JPG"]) { workspace, tab, captures in
             tab.replaceCaptures(captures, complete: true, marks: [:], ratings: [:])
@@ -38,7 +59,7 @@ struct MarkNavigationTests {
             let editor = try makeTestEditor(in: tab.lease.url.deletingLastPathComponent())
             let item = try ExportDestination.application(editor)
             workspace.saved.exportDestinations = .init(items: [item], selection: item.id)
-            workspace.beginExport()
+            workspace.beginExport(selecting: .primary)
             let draft = try #require(workspace.exports.draft)
 
             var opened: [URL] = []
@@ -63,7 +84,7 @@ struct MarkNavigationTests {
             let editor = try makeTestEditor(in: tab.lease.url.deletingLastPathComponent())
             let item = try ExportDestination.application(editor)
             workspace.saved.exportDestinations = .init(items: [item], selection: item.id)
-            workspace.beginExport()
+            workspace.beginExport(selecting: .primary)
             let draft = try #require(workspace.exports.draft)
             try Data([4, 5]).write(to: captures[1].primary.url, options: .atomic)
 
@@ -116,7 +137,8 @@ struct MarkNavigationTests {
             let left = try keyEvent(123, characters: "\u{F702}", modifiers: .numericPad)
             #expect(workspace.handleReviewShortcut(left, surfaceMode: .grid))
             #expect(tab.focused == captures[1])
-            #expect(tab.selection == [captures[1].id])
+            #expect(tab.selection == [captures[1].id, captures[2].id])
+            #expect(tab.anchor == captures[1].id)
 
             let selectAll = try keyEvent(0, characters: "a", modifiers: .command)
             #expect(workspace.handleReviewShortcut(selectAll, surfaceMode: .preview))
@@ -316,16 +338,16 @@ struct MarkNavigationTests {
                 let preview = mode == .preview ? try makePresentedPreviewWindow(workspace, tab: tab, capture: target) : nil
                 defer { preview?.contentView = nil }
                 #expect(workspace.handleReviewShortcut(fiveStars, surfaceMode: mode))
-                await workspace.metadataSaves.writes[target.id]?.value
+                await workspace.metadataSaves.write(for: target.id)?.value
                 #expect(try await workspace.metadata.read(target.sidecar).metadata.rating == 5)
                 #expect(workspace.handleReviewShortcut(trash, surfaceMode: mode))
-                await workspace.metadataSaves.writes[target.id]?.value
+                await workspace.metadataSaves.write(for: target.id)?.value
                 #expect(try await workspace.metadata.read(target.sidecar).metadata.label == "Trash")
                 #expect(workspace.handleReviewShortcut(clearColor, surfaceMode: mode))
-                await workspace.metadataSaves.writes[target.id]?.value
+                await workspace.metadataSaves.write(for: target.id)?.value
                 #expect(try await workspace.metadata.read(target.sidecar).metadata.label == nil)
                 #expect(workspace.handleReviewShortcut(clearRating, surfaceMode: mode))
-                await workspace.metadataSaves.writes[target.id]?.value
+                await workspace.metadataSaves.write(for: target.id)?.value
                 #expect(try await workspace.metadata.read(target.sidecar).metadata.rating == 0)
                 #expect(tab.enabledRatings == ReviewTab.allRatings)
                 #expect(tab.enabledColors == ReviewTab.allColors)
@@ -420,14 +442,14 @@ struct MarkNavigationTests {
             #expect(workspace.reviewCommandAction(.toggleTag, surfaceMode: mode).isChecked)
             #expect(!workspace.reviewCommandAction(.toggleTag, surfaceMode: .grid).isChecked)
             #expect(workspace.handleReviewShortcut(rate, surfaceMode: mode))
-            await workspace.metadataSaves.writes[current.id]?.value
+            await workspace.metadataSaves.write(for: current.id)?.value
             #expect(workspace.reviewCommandAction(.rate4, surfaceMode: mode).isChecked)
             #expect(!workspace.reviewCommandAction(.rate4, surfaceMode: .grid).isChecked)
             // Publishing the rating added a sidecar to the displayed capture.
             let refreshed = try #require(tab.focused(in: mode))
             let menu = PhotoContextActions(workspace: workspace, tab: tab, capture: refreshed)
-            menu.perform(.color(.blue))
-            await workspace.metadataSaves.writes[current.id]?.value
+            menu.perform(.colorBlue)
+            await workspace.metadataSaves.write(for: current.id)?.value
             #expect(workspace.reviewCommandAction(.colorBlue, surfaceMode: mode).isChecked)
             let saved = try await workspace.metadata.read(current.sidecar)
             #expect(saved.metadata.rating == 4)
@@ -440,8 +462,8 @@ struct MarkNavigationTests {
             #expect(undone.metadata.label != LocalLabel.blue.title)
             #expect(undone.metadata.rating == 4)
             #expect(tab.selection == batch)
-            workspace.toggleRating(4, surfaceMode: mode)
-            await workspace.metadataSaves.writes[current.id]?.value
+            workspace.performMarkButton(.rate4, in: mode)
+            await workspace.metadataSaves.write(for: current.id)?.value
             #expect(try await workspace.metadata.read(current.sidecar).metadata.rating == 0)
             for other in photos where other != current {
                 #expect(!FileManager.default.fileExists(atPath: other.sidecar.path))
@@ -470,7 +492,7 @@ struct MarkNavigationTests {
             presentation.stage(PreviewMarkTarget(tab: tab, capture: photos[1]))
             presentation.acknowledge(at: CACurrentMediaTime())
             old.perform()
-            #expect(workspace.metadataSaves.writes.isEmpty)
+            #expect(!workspace.metadataSaves.hasWork)
         }
     }
 
@@ -488,8 +510,8 @@ struct MarkNavigationTests {
             #expect(tab.focused?.id == captures[1].id)
             workspace.rate(4, surfaceMode: .preview)
             #expect(tab.focused?.id == captures[2].id)
-            #expect(workspace.isRatingWritePending(captures[0].id))
-            #expect(workspace.isRatingWritePending(captures[1].id))
+            #expect(workspace.marksStore.entry(for: captures[0].id).queuedRating != nil)
+            #expect(workspace.marksStore.entry(for: captures[1].id).queuedRating != nil)
 
             let flushed = try #require(workspace.flushPendingSaves())
             #expect(await flushed.value)
@@ -516,7 +538,7 @@ struct MarkNavigationTests {
 
             presentation.stage(PreviewMarkTarget(tab: tab, capture: captures[0]))
             #expect(workspace.handleReviewShortcut(rateTwo, surfaceMode: .preview))
-            #expect(workspace.metadataSaves.writes.isEmpty)
+            #expect(!workspace.metadataSaves.hasWork)
             #expect(workspace.previewMarkNotice != nil)
             #expect(workspace.notice == nil)
             presentation.acknowledge(at: CACurrentMediaTime())
@@ -529,11 +551,11 @@ struct MarkNavigationTests {
             presentation.acknowledge(at: previousFrame)
             #expect(workspace.handleReviewShortcut(rateFour, surfaceMode: .preview))
             #expect(workspace.handleReviewShortcut(tag, surfaceMode: .preview))
-            #expect(!workspace.isRatingWritePending(captures[1].id))
+            #expect(workspace.marksStore.entry(for: captures[1].id).queuedRating == nil)
             #expect(workspace.marksStore.localSnapshot[captures[1].id]?.picked != true)
             #expect(tab.focus == captures[1].id)
             presentation.acknowledge(at: CACurrentMediaTime())
-            #expect(!workspace.isRatingWritePending(captures[1].id))
+            #expect(workspace.marksStore.entry(for: captures[1].id).queuedRating == nil)
             #expect(workspace.handleReviewShortcut(rateFour, surfaceMode: .preview))
             #expect(tab.focus == captures[2].id)
 
@@ -630,8 +652,8 @@ struct MarkNavigationTests {
 
     @Test(arguments: RatingCase.allCases)
     func verifiedRatingFollowsTheVisibleReviewOrder(_ scenario: RatingCase) async throws {
-        try await withReview { workspace, tab, captures in
-            for capture in captures {
+        try await withReview { workspace, tab, originals in
+            for capture in originals {
                 let before = try await workspace.metadata.read(capture.sidecar)
                 _ = try await workspace.metadata.apply(
                     XMPPatch(rating: .set(5)), to: capture.sidecar, expected: before.version,
@@ -639,6 +661,8 @@ struct MarkNavigationTests {
                 )
                 workspace.marksStore.setRating(5, for: capture.id)
             }
+            let captures = try await scanTestCaptures(in: tab.lease.url)
+            try #require(captures.map(\.id) == originals.map(\.id))
             tab.enabledRatings = Set(4...5)
             tab.replaceCaptures(captures, complete: true, marks: workspace.marksStore.localSnapshot, ratings: workspace.ratings)
             let focused = captures[scenario == .lastDowngrade ? 3 : 1]
@@ -650,18 +674,20 @@ struct MarkNavigationTests {
             if scenario == .latestCorrection {
                 workspace.registerReviewMark(.rating(5), for: [focused], in: tab, mode: .preview)
             }
-            try #require(workspace.isRatingWritePending(focused.id))
+            try #require(workspace.marksStore.entry(for: focused.id).queuedRating != nil)
             let deadline = ContinuousClock.now + .seconds(5)
-            while workspace.isRatingWritePending(focused.id), ContinuousClock.now < deadline {
+            while workspace.marksStore.entry(for: focused.id).queuedRating != nil, ContinuousClock.now < deadline {
                 try await Task.sleep(for: .milliseconds(5))
             }
-            try #require(!workspace.isRatingWritePending(focused.id))
+            try #require(workspace.marksStore.entry(for: focused.id).queuedRating == nil)
 
             let saved = try await workspace.metadata.read(focused.sidecar)
             let expectedRating = scenario == .latestCorrection ? 5 : 2
             #expect(saved.metadata.rating == expectedRating)
             #expect(workspace.ratings[focused.id] == expectedRating)
-            #expect(tab.visible == (scenario == .latestCorrection ? captures : captures.filter { $0.id != focused.id }))
+            let verified = try await scanTestCaptures(in: tab.lease.url)
+            #expect(verified.map(\.id) == captures.map(\.id))
+            #expect(tab.visible == (scenario == .latestCorrection ? verified : verified.filter { $0.id != focused.id }))
             #expect(tab.focused == expected)
             #expect(tab.selection.isEmpty)
         }
@@ -771,5 +797,34 @@ private final class PreviewPresentationDriver {
         if let target = workspace.previewPresentation.acknowledge(owner: owner, generation: generation, at: timestamp) {
             workspace.lastPresentedPreviewTarget = target
         }
+    }
+}
+
+// Worker tests can await completion without presenting a Preview window.
+extension Workspace {
+    func toggleReviewTag(surfaceMode: ReviewMode) {
+        reviewCommandAction(.toggleTag, surfaceMode: surfaceMode).perform()
+    }
+
+    func setPickedForSelection(_ picked: Bool, surfaceMode: ReviewMode? = nil) {
+        guard let tab = activeTab else { return }
+        let mode = surfaceMode ?? activeReviewMode
+        setPicked(picked, for: tab.selectedCaptures(in: mode), in: tab, surfaceMode: mode)
+    }
+
+    @discardableResult
+    func setLabel(_ label: LocalLabel, surfaceMode: ReviewMode? = nil) -> Task<Void, Never>? {
+        submitReviewMark(.label(label), surfaceMode: surfaceMode)
+    }
+
+    @discardableResult
+    func rate(_ number: Int, surfaceMode: ReviewMode? = nil) -> Task<Void, Never>? {
+        submitReviewMark(.rating(number), surfaceMode: surfaceMode)
+    }
+
+    private func submitReviewMark(_ value: ReviewMarkValue, surfaceMode: ReviewMode?) -> Task<Void, Never>? {
+        guard let tab = activeTab else { return nil }
+        let mode = surfaceMode ?? (tab.mode == .survey ? activeReviewMode : tab.mode)
+        return registerReviewMark(value, for: tab.markingTargets(in: mode), in: tab, mode: mode)
     }
 }

@@ -5,10 +5,11 @@ import FrameReviewMetadata
 
 public struct StagedExportJob: Sendable {
     public let manifest: ExportJobManifest
-    public let retryProof: ExportStagingRetryProof
     public let preparedCopies: ExportPreparedCopiesOwnership
     public var directoryIdentity: String { job.identity }
 
+    private let captures: [ExportStageCaptureProof]
+    private let manifestProof: ExportStageManifestProof
     private let root: ExportStageDirectory
     private let job: ExportStageDirectory
     private let files: ExportStageDirectory
@@ -25,16 +26,17 @@ public struct StagedExportJob: Sendable {
             filesDirectory: files.identity,
             captureDirectories: Dictionary(uniqueKeysWithValues: captures.map { ($0.directory, $0.identity) })
         )
-        retryProof = ExportStagingRetryProof(
-            jobID: manifest.jobID, rootIdentity: root.identity, jobIdentity: job.identity,
-            filesIdentity: files.identity, captures: captures, manifestProof: manifestProof
-        )
+        self.captures = captures
+        self.manifestProof = manifestProof
     }
 
     /// Check the approved staging tree again immediately before handing it to the extension.
     /// This performs filesystem I/O and should run off the main actor.
     public func revalidate() throws {
-        try retryProof.revalidate(root: root, job: job, files: files)
+        try Task.checkCancellation()
+        try Self.verifyDirectories(root: root, job: job, files: files)
+        try Self.verifyCaptures(captures, in: files)
+        try job.verifyManifest(manifestProof)
     }
 
     /// Remove this job's staging only while the caller can rule out a launch.
@@ -51,11 +53,10 @@ public struct StagedExportJob: Sendable {
         }
     }
 
-    fileprivate static func verifyCaptures(_ captures: [ExportStageCaptureProof], in files: ExportStageDirectory) throws {
+    private static func verifyCaptures(_ captures: [ExportStageCaptureProof], in files: ExportStageDirectory) throws {
         for capture in captures {
             try Task.checkCancellation()
-            guard UUID(uuidString: capture.directory)?.uuidString == capture.directory,
-                  let folder = try? files.openChild(capture.directory), folder.identity == capture.identity else {
+            guard let folder = try? files.openChild(capture.directory), folder.identity == capture.identity else {
                 throw ExportJobStagingError.invalidStagingFolder
             }
             for member in capture.members {
@@ -63,7 +64,6 @@ public struct StagedExportJob: Sendable {
                     throw ExportJobStagingError.couldNotVerify(member.name)
                 }
             }
-            guard folder.isLinked(in: files) else { throw ExportJobStagingError.invalidStagingFolder }
         }
     }
 }
@@ -73,47 +73,14 @@ public struct ExportPreparedCopiesOwnership: Codable, Sendable {
     public let captureDirectories: [String: String]
 }
 
-/// The identity and revisions of the private staging approved for one export job.
-public struct ExportStagingRetryProof: Codable, Sendable {
+/// Preserve receipts written by older versions. A new command always stages its own copies.
+struct ExportStagingRetryProof: Codable, Sendable {
     private let jobID: UUID
     private let rootIdentity: String
     private let jobIdentity: String
     private let filesIdentity: String
     private let captures: [ExportStageCaptureProof]
     private let manifestProof: ExportStageManifestProof
-
-    fileprivate init(
-        jobID: UUID, rootIdentity: String, jobIdentity: String, filesIdentity: String,
-        captures: [ExportStageCaptureProof], manifestProof: ExportStageManifestProof
-    ) {
-        self.jobID = jobID
-        self.rootIdentity = rootIdentity
-        self.jobIdentity = jobIdentity
-        self.filesIdentity = filesIdentity
-        self.captures = captures
-        self.manifestProof = manifestProof
-    }
-
-    /// Reopen and check the originally prepared staging before retrying. No paths are created.
-    public func revalidate(jobsRoot: URL, jobID: UUID) throws {
-        try Task.checkCancellation()
-        guard self.jobID == jobID,
-              let root = try? ExportStageDirectory.openExistingRoot(jobsRoot), root.identity == rootIdentity,
-              let job = try? root.openChild(jobID.uuidString), job.identity == jobIdentity,
-              let files = try? job.openChild("files"), files.identity == filesIdentity else {
-            throw ExportJobStagingError.invalidStagingFolder
-        }
-        try revalidate(root: root, job: job, files: files)
-    }
-
-    fileprivate func revalidate(root: ExportStageDirectory, job: ExportStageDirectory, files: ExportStageDirectory) throws {
-        try Task.checkCancellation()
-        try StagedExportJob.verifyDirectories(root: root, job: job, files: files)
-        try StagedExportJob.verifyCaptures(captures, in: files)
-        try job.verifyManifest(manifestProof)
-        try StagedExportJob.verifyDirectories(root: root, job: job, files: files)
-        try Task.checkCancellation()
-    }
 }
 
 public enum ExportJobStager {
@@ -121,31 +88,12 @@ public enum ExportJobStager {
 
     /// The caller retains the reviewed source-folder grants until staging finishes.
     /// Progress reports the number of verified captures, with intermediate updates coalesced.
-    public static func prepare(
+    @concurrent public static func prepare(
         captures: [PhotoCapture], descriptor: ExportPluginDescriptor, destination: String,
         options: [String: ExportOptionValue], jobID: UUID, jobsRoot: URL, embedSavedJPEG: Bool = false,
         filenameStem: FilenameStem? = nil, disclosure: ExportDisclosure = .init(), batchID: UUID? = nil,
-        fileTypes: Set<ExportFileType>? = nil,
+        fileTypes: Set<ExportFileType>? = nil, fieldsRead: Set<ExportMetadataField> = [],
         progress: @escaping @Sendable (Int, Int) -> Void = { _, _ in }
-    ) async throws -> StagedExportJob {
-        let worker = Task.detached(priority: .utility) {
-            try await prepareOnWorker(captures: captures, descriptor: descriptor, destination: destination,
-                                      options: options, jobID: jobID, jobsRoot: jobsRoot, embedSavedJPEG: embedSavedJPEG,
-                                      filenameStem: filenameStem, disclosure: disclosure, batchID: batchID,
-                                      fileTypes: fileTypes, progress: progress)
-        }
-        return try await withTaskCancellationHandler {
-            try await worker.value
-        } onCancel: {
-            worker.cancel()
-        }
-    }
-
-    private static func prepareOnWorker(
-        captures: [PhotoCapture], descriptor: ExportPluginDescriptor, destination: String,
-        options: [String: ExportOptionValue], jobID: UUID, jobsRoot: URL, embedSavedJPEG: Bool,
-        filenameStem: FilenameStem?, disclosure: ExportDisclosure, batchID: UUID?, fileTypes: Set<ExportFileType>?,
-        progress: @Sendable (Int, Int) -> Void
     ) async throws -> StagedExportJob {
         try Task.checkCancellation()
         try descriptor.validate()
@@ -166,7 +114,8 @@ public enum ExportJobStager {
             guard !members.isEmpty else {
                 throw ExportJobStagingError.unsupportedCapture(capture.filename)
             }
-            let sidecar = embedSavedJPEG && selected.contains(.jpeg) && !selected.contains(.xmp) ? capture.sidecar : nil
+            let embeds = embedSavedJPEG && !selected.contains(.xmp) && members.contains { ExportFileType($0) == .jpeg }
+            let sidecar = embeds ? capture.sidecar : nil
             let stem = try filenameStem?(capture, index)
             let names = try members.map { file in
                 guard let stem else { return file.url.lastPathComponent }
@@ -199,7 +148,7 @@ public enum ExportJobStager {
         }
         let originalManifest = try makeManifest(for: plans.map { $0.prepared() })
         let originalManifestData = try encode(originalManifest)
-        try recheck(captures)
+        try validateSources(captures, plans: plans, selected: selected, fieldsRead: fieldsRead.union(disclosure.enabled))
 
         let root = try ExportStageDirectory.openRoot(jobsRoot)
         let job = try root.create(jobID.uuidString)
@@ -237,9 +186,7 @@ public enum ExportJobStager {
 
         let orderedProofs = stagedCaptures.compactMap { $0 }
         guard orderedProofs.count == plans.count else { throw ExportJobStagingError.invalidStagingFolder }
-        try recheck(captures)
         try StagedExportJob.verifyDirectories(root: root, job: job, files: files)
-        try StagedExportJob.verifyCaptures(orderedProofs, in: files)
         try files.synchronize()
         let manifest = try changedCaptures.isEmpty ? originalManifest : makeManifest(
             for: originalManifest.captures.enumerated().map { changedCaptures[$0.offset] ?? $0.element }
@@ -289,8 +236,24 @@ public enum ExportJobStager {
         }
     }
 
-    private static func recheck(_ captures: [PhotoCapture]) throws {
-        if let changed = try PhotoLibrary.firstChangedReviewedCapture(captures) {
+    private static func validateSources(_ captures: [PhotoCapture], plans: [CapturePlan], selected: Set<ExportFileType>,
+                                        fieldsRead: Set<ExportMetadataField>) throws {
+        let readsXMP = ExportMetadataField.readsXMP(fieldsRead)
+        let readsImages = !fieldsRead.isDisjoint(with: [.capturedate, .slug, .templateName])
+        var metadataSources: [PhotoCapture] = []
+        for (capture, plan) in zip(captures, plans) {
+            try Task.checkCancellation()
+            if readsXMP || plan.sidecarToEmbed != nil {
+                metadataSources.append(capture)
+                continue
+            }
+            // Copy checks each opened file. Only inspect other inputs used for names or disclosure.
+            guard readsImages else { continue }
+            for file in capture.files where file.kind.isImage && !selected.contains(ExportFileType(file)) {
+                guard file.isCurrent() else { throw ExportJobStagingError.changedCapture(capture.filename) }
+            }
+        }
+        if let changed = try PhotoLibrary.firstChangedReviewedCapture(metadataSources) {
             throw ExportJobStagingError.changedCapture(changed.filename)
         }
     }
@@ -338,7 +301,7 @@ public enum ExportJobStager {
                 try writer.write(contentsOf: bytes)
             }
         }
-        guard rendered != nil || byteCount == source.bytes, sourceIsCurrent(), source.isCurrent() else {
+        guard sourceIsCurrent(), rendered == nil ? byteCount == source.bytes : source.isCurrent() else {
             throw ExportJobStagingError.changedCapture(leaf)
         }
         try writer.synchronize()
@@ -550,10 +513,8 @@ private final class ExportStageDirectory: Sendable {
         try synchronize()
         var written = stat()
         guard fstat(file, &written) == 0 else { throw Self.ioError() }
-        let proof = ExportStageManifestProof(device: written.st_dev, inode: written.st_ino, byteCount: data.count,
-                                             digest: Data(SHA256.hash(data: data)))
-        try verifyManifest(proof)
-        return proof
+        return ExportStageManifestProof(device: written.st_dev, inode: written.st_ino, byteCount: data.count,
+                                        digest: Data(SHA256.hash(data: data)))
     }
 
     func verifyManifest(_ proof: ExportStageManifestProof) throws {

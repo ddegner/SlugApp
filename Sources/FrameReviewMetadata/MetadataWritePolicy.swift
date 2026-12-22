@@ -40,7 +40,10 @@ public enum MetadataWritePolicy: String, Codable, CaseIterable, Sendable {
     }
 
     public func requestsProjection(of kind: MediaFileKind, extension fileExtension: String) -> Bool {
-        if kind == .raw { return embedsRAW }
+        if kind == .raw {
+            // With XMP selected, also embed in supported RAW formats. Without XMP the RAW write is required.
+            return embedsRAW && (!writesSidecar || MetadataEmbeddingFormat(fileExtension: fileExtension, kind: kind) != nil)
+        }
         return embedsJPEG && kind == .raster && MediaFileKind.isJPEGExtension(fileExtension)
     }
 

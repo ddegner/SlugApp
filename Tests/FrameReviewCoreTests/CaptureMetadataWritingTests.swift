@@ -228,6 +228,25 @@ struct CaptureMetadataWritingTests {
         }
     }
 
+    @Test func disjointEditCanUseFreshSidecarOnlyBeforePlanning() async throws {
+        try await withPair { capture in
+            let store = XMPStore()
+            let old = try await store.read(capture.sidecar)
+            let outside = try await store.apply(XMPPatch(credit: .set("New credit")), to: capture.sidecar, expected: old.version)
+            let plan = try await store.planCaptureWrite(XMPPatch(caption: .set("Reviewed")), to: capture,
+                                                        policy: .sidecarAndJPEG, baseline: old)
+            #expect(plan.expectedVersion == outside.version)
+            let later = try await store.apply(XMPPatch(credit: .set("Later credit")), to: capture.sidecar, expected: outside.version)
+            await #expect(throws: XMPStoreError.conflict) { try await store.validate(plan) }
+            await #expect(throws: XMPSidecarWriteFailure.self) { try await store.applyCaptureSidecar(plan) }
+            await #expect(throws: XMPStoreError.conflict) {
+                try await store.planCaptureWrite(XMPPatch(credit: .set("Mine")), to: capture, policy: .sidecar,
+                                                 baseline: old)
+            }
+            #expect(try await store.read(capture.sidecar) == later)
+        }
+    }
+
     @Test func durableProjectionReceiptPrecedesSidecarPublication() async throws {
         try await withPair { capture in
             let store = XMPStore()
@@ -260,6 +279,7 @@ struct CaptureMetadataWritingTests {
             #expect(saved.snapshot.version == saved.projections.first?.sidecarVersion)
 
             let noChange = try await store.planCaptureWrite(XMPPatch(rating: .set(1)), to: capture, policy: .sidecarAndRAW)
+            #expect(noChange.expectedVersion == saved.snapshot.version)
             let unchanged = try await store.applyCaptureSidecar(noChange) { projections in
                 staged.withLock { $0 = projections }
             }

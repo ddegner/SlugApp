@@ -25,8 +25,9 @@ struct ShortcutPreset: Identifiable, Equatable, Sendable {
                 .openFolder: chord("o", .command), .recheckFolder: chord("/", .command),
                 .ingest: chord("g", .command), .rename: .windowMinimize, .moveToTrash: chord("delete", .command),
                 .copyPhotos: chord("y", .command), .printPhotos: chord("p", .command),
-                .exportPhotos: chord("e"), .exportSecondaryDestination: chord("e", .shift),
-                .exportThirdDestination: chord("e", .command), .exportFourthDestination: chord("e", [.command, .shift]),
+                .exportPhotos: chord("e"), .exportPrimaryDestination: chord("e", .shift),
+                .exportSecondaryDestination: chord("e", .command), .exportThirdDestination: chord("e", [.command, .shift]),
+                .exportFourthDestination: chord("e", [.command, .control]),
                 .deselectPhotos: chord("d", .command),
                 .findByFilename: chord("f", .command), .findCommands: chord("k", .command), .singlePhoto: chord("o"),
                 .survey: chord("n"), .surveyOnSecondDisplay: chord("n", .shift),
@@ -419,7 +420,6 @@ private struct ShortcutSetDocument: Codable {
     private static let addedMetadataCommands: [ShortcutCommand] = [
         .focusCaption, .copyMetadata, .pasteMetadata, .saveAndPrevious,
     ]
-    private static let addedFolderHistoryCommands: [ShortcutCommand] = [.folderBack, .folderForward]
 
     var format: String
     var schemaVersion: Int
@@ -451,35 +451,40 @@ private struct ShortcutSetDocument: Codable {
                 throw ShortcutLibraryError.conflict(conflict)
             }
         }
-        var missing = Set(ShortcutCommand.allCases).subtracting(seen)
-        // A file saved before a release is missing that entire group of unassigned
-        // actions. A partial group means an incomplete file, not an older preset.
-        let unassignedGroups: [Set<ShortcutCommand>] = [
+        let missing = Set(ShortcutCommand.allCases).subtracting(seen)
+        let surveyCommands: [ShortcutCommand] = [.survey, .surveyOnSecondDisplay, .untagAll, .removeFromSurvey]
+        // A previous release can omit an entire group. Reject truncated groups.
+        let groups: [Set<ShortcutCommand>] = [
+            [.folderBack, .folderForward], Set(Self.addedMetadataCommands), Set(surveyCommands),
             [.systemPreview, .importPairedJPEG, .lightTableRows, .lightTableColumns, .resetLightTable],
             [.jumpToNewest, .openFolderInFinder, .folderInfo, .copyFolderPath, .duplicateFolder,
              .renameFolder, .trashFolder, .reviewSettings, .metadataSettings, .locationSettings]
         ]
-        for group in unassignedGroups where group.isSubset(of: missing) { missing.subtract(group) }
-        let surveyCommands: [ShortcutCommand] = [.survey, .surveyOnSecondDisplay, .untagAll, .removeFromSurvey]
-        let missingSurvey = missing.intersection(surveyCommands)
-        guard missingSurvey.isEmpty || missingSurvey.count == surveyCommands.count else {
-            throw ShortcutLibraryError.incompleteSet
-        }
         let individualAdditions: [ShortcutCommand] = [
             .copyToClipboard, .selectAllPhotos, .undoReview, .redoReview, .editFieldLayout, .openParentFolder, .shortcutSettings,
-            .moveToTrash, .findCommands, .printPhotos, .exportSecondaryDestination, .exportThirdDestination,
-            .exportFourthDestination, .setCreatorDetails,
-            .printKeyboardShortcuts, .customizeExportPlugins
+            .moveToTrash, .findCommands, .printPhotos, .setCreatorDetails,
+            .exportPrimaryDestination, .exportSecondaryDestination, .exportThirdDestination, .exportFourthDestination,
+            .printKeyboardShortcuts, .customizeExportPlugins, .duplicatePhotos
         ]
-        let legacyMissing = missing.subtracting(individualAdditions).subtracting(surveyCommands)
-        let addedMetadata = Set(Self.addedMetadataCommands)
-        let addedHistory = Set(Self.addedFolderHistoryCommands)
-        guard legacyMissing.isEmpty || legacyMissing == addedMetadata || legacyMissing == addedHistory
-                || legacyMissing == addedMetadata.union(addedHistory) else {
-            throw ShortcutLibraryError.incompleteSet
-        }
+        var unknown = missing.subtracting(individualAdditions)
+        for group in groups where group.isSubset(of: unknown) { unknown.subtract(group) }
+        guard unknown.isEmpty else { throw ShortcutLibraryError.incompleteSet }
         // Preserve the photographer’s bindings, including commands they explicitly cleared.
         let defaults = ShortcutLibrary.basePreset(id: basePresetID).bindings
+        if missing.contains(.exportPrimaryDestination) {
+            // Older copies used Export Photos for row one. Move the old defaults
+            // from the last row up so each move frees the next key without replacing a custom binding.
+            let previous: [(ShortcutCommand, ShortcutModifiers)] = [
+                (.exportFourthDestination, [.command, .shift]), (.exportThirdDestination, .command),
+                (.exportSecondaryDestination, .shift)
+            ]
+            for (command, modifiers) in previous where bindings[command] == ShortcutChord(key: "e", modifiers: modifiers) {
+                guard let binding = defaults[command],
+                      ShortcutLibrary.conflicts(for: binding, command: command, bindings: bindings).isEmpty
+                else { continue }
+                bindings[command] = binding
+            }
+        }
         for command in Self.addedMetadataCommands + individualAdditions + surveyCommands where missing.contains(command) {
             guard let binding = defaults[command],
                   ShortcutLibrary.conflicts(for: binding, command: command, bindings: bindings).isEmpty

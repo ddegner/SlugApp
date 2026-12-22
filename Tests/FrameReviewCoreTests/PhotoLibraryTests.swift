@@ -917,6 +917,7 @@ struct PhotoLibraryTests {
             let mateName = PhotoLibrary.caseSensitiveNames(at: root) ? "Café.ARW" : "CAFÉ.ARW"
             let mate = root.appendingPathComponent(mateName)
             try Data([2]).write(to: mate)
+            #expect(throws: FileOperationError.self) { try PhotoLibrary.currentCompanions(of: reviewed) }
             #expect(try PhotoLibrary.changedCaptureGroups(reviewed) == [capture.id])
             #expect(try PhotoLibrary.captureGroupHasChanged(capture))
             try FileManager.default.removeItem(at: mate)
@@ -943,10 +944,12 @@ struct PhotoLibraryTests {
 
             let latest = try #require(try await readAll(root, recursive: false).first)
             try Data([3]).write(to: latest.sidecar, options: .atomic)
+            #expect(try PhotoLibrary.currentCompanions(of: [latest]).first?.metadataFilesAreCurrent() == true)
             #expect(try PhotoLibrary.changedCaptureGroups([latest]).isEmpty)
             #expect(try !PhotoLibrary.captureGroupHasChanged(latest))
 
             try FileManager.default.removeItem(at: latest.sidecar)
+            #expect(throws: FileOperationError.self) { try PhotoLibrary.currentCompanions(of: [latest]) }
             #expect(try PhotoLibrary.changedCaptureGroups([latest]).isEmpty)
             #expect(try !PhotoLibrary.captureGroupHasChanged(latest))
             try Data([4]).write(to: root.appendingPathComponent("Frame.XmP"))
@@ -977,6 +980,7 @@ struct PhotoLibraryTests {
             #expect(try !PhotoLibrary.captureGroupHasChanged(reviewed))
 
             try Data([4]).write(to: root.appendingPathComponent("Frame.HeIc"))
+            #expect(throws: FileOperationError.self) { try PhotoLibrary.currentCompanions(of: [reviewed]) }
             #expect(try PhotoLibrary.changedCaptureGroups([reviewed]) == [reviewed.id])
             #expect(try PhotoLibrary.captureGroupHasChanged(reviewed))
         }

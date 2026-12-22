@@ -125,9 +125,6 @@ public enum PrintPhotoPDF {
                 pdf.endPDFPage()
             }
             pdf.closePDF()
-            if let i = photos.firstIndex(where: { !$0.file.isCurrent() }) {
-                throw PrintPhotoFailure.unavailable(index: i, filename: photos[i].filename)
-            }
             return url
         } catch {
             try? FileManager.default.removeItem(at: url)

@@ -54,7 +54,6 @@ struct ContactSheetFolderDrawerView: View {
         let folder = tab.lease.url
         let parent = folder.deletingLastPathComponent()
         ContactSheetFolderShelf(
-            style: .cards,
             parent: parent.path == folder.path ? nil : FolderReference(path: parent.path, bookmark: nil),
             children: tab.folderDrawer.children,
             open: { reference in

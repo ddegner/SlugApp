@@ -835,8 +835,8 @@ struct ReviewTabTests {
             tab.selection = Set(captures.map(\.id))
             tab.focus = first.id
 
-            #expect(workspace.canSetPickedForSelection(true))
-            #expect(!workspace.canSetPickedForSelection(false))
+            #expect(workspace.reviewCommandAction(.tag, surfaceMode: .grid).isEnabled)
+            #expect(!workspace.reviewCommandAction(.untag, surfaceMode: .grid).isEnabled)
             workspace.setPickedForSelection(true)
             await workspace.metadataSaves.drainWrites()
             #expect(workspace.marksStore.entry(for: first.id).isTagged)
@@ -844,8 +844,8 @@ struct ReviewTabTests {
             #expect(workspace.marksStore.entry(for: middle.id).isTagged)
             #expect(workspace.marksStore.localSnapshot[hidden.id] == hiddenMark)
             #expect(tab.focus == first.id)
-            #expect(!workspace.canSetPickedForSelection(true))
-            #expect(workspace.canSetPickedForSelection(false))
+            #expect(!workspace.reviewCommandAction(.tag, surfaceMode: .grid).isEnabled)
+            #expect(workspace.reviewCommandAction(.untag, surfaceMode: .grid).isEnabled)
 
             await workspace.metadataSaves.drainWrites()
             for capture in [first, middle] {
@@ -899,7 +899,7 @@ struct ReviewTabTests {
             #expect(tab.focused == remaining)
             #expect(tab.selection.isEmpty)
             #expect(workspace.currentSelection.isEmpty)
-            #expect(!workspace.canSetPickedForSelection(false))
+            #expect(!workspace.reviewCommandAction(.untag, surfaceMode: .grid).isEnabled)
         }
     }
 

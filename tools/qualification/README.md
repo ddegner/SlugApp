@@ -14,6 +14,8 @@ tools/qualification/run-ui-tests.sh \
   -only-testing:FrameReviewUITests/PhotoContextMenuUITests/testFilterMenusUseTheClickedStarAndSwatch
 ```
 
+The Finder tests drag a disposable text file into an open Contact Sheet, verify both paths and Undo, and close only the Finder window opened for that fixture. Set `TEST_RUNNER_FRAME_REVIEW_TEST_BACKUP_VOLUME` to the root of a writable disposable second volume for the cross-volume and Command-drag cases.
+
 If macOS displays “XCTest is trying to Enable UI Automation,” approve the request in that dialog using the Mac login password or the authentication option shown. An automation setup timeout happens before any test case starts. Use `xcrun xcresulttool get test-results tests --path RESULT.xcresult` to distinguish a runner failure from a failed test assertion.
 
 `run-model-tests.py OUTPUT` builds/discovers tests, runs pure models concurrently, then runs workflow and native suites serially in fresh processes. It bounds each test process and records every result. The fresh-process boundary avoids sharing NSApplication, responders, and native window state between suites. `--skip-build` reuses a build whose sources have already been verified.
@@ -50,6 +52,31 @@ swiftc -target arm64-apple-macosx27.0 -parse-as-library -O -I "$products" \
 The tool copies 750 generated images to each simulated card, runs Ingest, selects every 25th photo, assigns ratings and captions, and corrects one caption. It measures the first verified capture released to the app separately from completion of all 1,500. This is a worker measurement. Observe the first usable frame separately in the desktop UI.
 
 The tool verifies 60 delivered image and sidecar pairs, then injects a disk-full failure before pair 31 at a fresh destination. It reopens the journal and checks the published files, captions, ratings and source bytes. A failed guard exits the tool. Keep the output directory for inspection.
+
+### Working through an assignment during Ingest
+
+[SimulatedAssignmentTests](../../Tests/FrameReviewAppTests/SimulatedAssignmentTests.swift) drives the app's workspace with two cards of 750 distinct JPEGs, a working folder, a separate backup volume and a local receiving extension. It rates and captions 60 selects as photos arrive, corrects a caption immediately before Rename, changes the selection for Undo and Redo, and corrects another caption just before exporting JPEGs. A second export loses the acknowledgment for photo 31. After quit preparation a fresh workspace checks the Log and receipts.
+
+From the repository root, set `FRAME_REVIEW_TEST_BACKUP_VOLUME` to a writable disposable second volume. A mounted APFS disk image works. Use Python 3 and ExifTool for the [independent file checks](verify-assignment.py). The receiver runs locally with the system Python. No account is needed.
+
+```sh
+export FRAME_REVIEW_TEST_BACKUP_VOLUME="${FRAME_REVIEW_TEST_BACKUP_VOLUME:?Choose a disposable second volume}"
+trial="$(mktemp -d "${TMPDIR:-/tmp}/Slug-Assignment.XXXXXXXX")"
+export SLUG_ASSIGNMENT_FIXTURES="$trial/Fixtures"
+swiftc -O -parse-as-library tools/qualification/MakePhotoFixtures.swift -o "$trial/generate"
+"$trial/generate" "$SLUG_ASSIGNMENT_FIXTURES" 1500 --unique
+export SLUG_ASSIGNMENT_OUTPUT="$trial/Complete"
+swift test --no-parallel --filter SimulatedAssignmentTests
+python3 tools/qualification/verify-assignment.py "$SLUG_ASSIGNMENT_OUTPUT" "$SLUG_ASSIGNMENT_FIXTURES"
+export SLUG_ASSIGNMENT_OUTPUT="$trial/Failure"
+SLUG_ASSIGNMENT_INTERRUPT=1 swift test --skip-build --no-parallel --filter SimulatedAssignmentTests
+python3 tools/qualification/verify-assignment.py "$SLUG_ASSIGNMENT_OUTPUT" "$SLUG_ASSIGNMENT_FIXTURES" --interrupted
+unset SLUG_ASSIGNMENT_OUTPUT SLUG_ASSIGNMENT_FIXTURES
+```
+
+The failure run simulates a full disk before backup 751 and caption 31, checks the saved prefix, and undoes the published captions. Both runs keep their files. Each output directory must be new. Its `backup.txt` names the corresponding folder on the second volume. Verify before unmounting it.
+
+The `ASSIGNMENT` log lines give monotonic timestamps in nanoseconds and elapsed seconds from opening Ingest. For a separate paced run, set `SLUG_ASSIGNMENT_CARD_MS=75` to delay each primary publication by 75 ms and use a fresh output path. Record native input and display timing separately. The workspace test measures model availability and automated commands.
 
 ## Standalone tools
 

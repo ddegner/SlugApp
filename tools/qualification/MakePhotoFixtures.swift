@@ -13,7 +13,7 @@ private func makeJPEG(_ variant: Int) throws -> Data {
     ) else { throw BenchmarkError.fixtureEncoding }
     for row in 0..<12 {
         for column in 0..<18 {
-            let red = CGFloat((column * 11 + row * 7 + variant * 13) % 255) / 255
+            let red = CGFloat((column * 11 + row * 7 + variant * 13 + variant / 255 * 31) % 255) / 255
             let green = CGFloat((column * 17 + row * 13 + variant * 9) % 255) / 255
             let blue = CGFloat((column * 7 + row * 23 + variant * 11) % 255) / 255
             canvas.setFillColor(red: red, green: green, blue: blue, alpha: 1)
@@ -33,14 +33,17 @@ private func makeJPEG(_ variant: Int) throws -> Data {
 
 
 @main struct FixtureGenerator {
- static func main() throws {
-  let a=CommandLine.arguments
-  let folder=URL(filePath:a[1]);let count=Int(a[2])!
-  try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
-  let variants=try (0..<128).map(makeJPEG)
-  for number in 1...count {
-   try variants[number % variants.count].write(to:folder.appending(path:String(format:"Frame_%06d.jpg",number)),options:.withoutOverwriting)
-  }
-  print("Generated \(count) JPEGs with 128 distinct variants")
- }
+    static func main() throws {
+        let args = CommandLine.arguments
+        let folder = URL(filePath: args[1])
+        let count = Int(args[2])!
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let unique = args.dropFirst(3).contains("--unique")
+        let variants = try unique ? [] : (0..<128).map(makeJPEG)
+        for number in 1...count {
+            let data = try unique ? makeJPEG(number) : variants[number % variants.count]
+            try data.write(to: folder.appending(path: String(format: "Frame_%06d.jpg", number)), options: .withoutOverwriting)
+        }
+        print("Generated \(count) JPEGs with \(unique ? count : variants.count) variants")
+    }
 }

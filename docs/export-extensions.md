@@ -1,13 +1,15 @@
 # Export extensions
 
-Select photos and open **File → Export Photos**. In every built-in shortcut set, the following keys open Export with one row selected. Press ↑ or ↓ to change the selection, Return to use it or Escape to cancel. Export keeps the photos selected when you opened the window.
+Select photos and press **E** or choose **File → Export Photos**. Export opens with no destination selected. Use ↑ or ↓ to choose a row, Return to use it or Escape to cancel. If Export is already open, bringing it forward keeps your choice and the original photos.
+
+In every built-in shortcut set, these keys select a row whether Export is open or closed. Press Return to confirm.
 
 | Shortcut | Row | New list | What happens on Return |
 |---|---|---|---|
-| E | 1 | Capture One | Choose a catalog for your originals. |
-| ⇧E | 2 | Adobe Photoshop | Open primary originals in place. |
-| ⌘E | 3 | SFTP | Set up the destination on first use. After setup, start an export. |
-| ⇧⌘E | 4 | WordPress | Open existing JPEGs in WP Media Uploader. Complete the upload in the app. |
+| ⇧E | 1 | Capture One | Choose a catalog for your originals. |
+| ⌘E | 2 | Adobe Photoshop | Open primary originals in place. |
+| ⇧⌘E | 3 | SFTP | Set up the destination on first use. After setup, start an export. |
+| ⌃⌘E | 4 | WordPress | Open existing JPEGs in WP Media Uploader. Complete the upload in the app. |
 
 Saved lists keep their order. Choose **… → Move Destination Up** or **Move Destination Down** to reassign the shortcuts. A shortcut for a missing row leaves the selection empty. If Photoshop or WP Media Uploader is missing, its row offers **Choose Application…**.
 
@@ -26,10 +28,10 @@ To reuse a destination, select its row and choose **+ → Duplicate Destination�
 | Capture One Catalog | Client A · Selects | Uses the matching catalog or creates it in the review folder when **Add or Create** is selected. |
 | Open Website | Visura, PhotoShelter | Opens the preset’s upload page in your default browser. |
 
-**Open in Application** lets you choose any installed app that accepts the selected format. Choose a compatible installed app from the menu, or use **Other Application…** to locate one. To add an app, choose **+ → Open in Application…**, select the app, name the destination and choose the images to open. Each preset waits for pending metadata saves.
+**Open in Application** lets you choose any installed app that accepts the selected format. Choose a compatible installed app from the menu, or use **Other Application…** to locate one. To add an app, choose **+ → Open in Application…**, select the app, name the destination and choose the images to open. The picker shows how many photos match the requested files. Check this count before starting. Wait for pending saves that affect the handoff. A website preset opens its URL directly.
 
 - **Open in Place** is the default for existing and new presets. It sends the original paths and leaves the files where they are. WP Media Uploader defaults to **JPEG Only**. Use JPEG embedding if the receiving app needs a caption inside the file.
-- **Move and Open** requires a writable APFS folder. Choose **Move to** and optionally set **Subfolder** to a pattern such as `{folder} Selects` or `{client}/{jobid}`. Slug: keeps filenames, paired originals, XMP, adjustments and audio together. For instance, **JPEG Only** moves a RAW and JPEG pair with its companions, opens only the JPEG and leaves RAW-only captures in place.
+- **Move and Open** requires a writable APFS folder. Choose **Move to** and optionally set **Subfolder** to a pattern such as `{folder} Selects` or `{client}/{jobid}`. Slug: keeps filenames, paired originals, XMP, adjustments and audio together. For instance, **JPEG Only** moves a RAW and JPEG pair with its companions, opens only the JPEG and excludes RAW-only captures before you start.
 
 The move checks all groups for conflicts before copying. It verifies the copies before putting the source files in the Trash. Existing files are never replaced. A failed copy leaves the originals in place and any completed copies at the destination. A successful move supports **Edit → Undo** while the files are unchanged. If the app cannot open a moved photo, the files stay in the destination. Opening a photo in another app does not confirm an upload.
 
@@ -37,7 +39,7 @@ The move checks all groups for conflicts before copying. It verifies the copies 
 
 To add more catalog presets, install the [Capture One package](../Sources/FrameReviewCore/Resources/ExportPlugins/CaptureOne/extension.json) and choose **+ → Capture One**. For a folder called `Harbor`, the package’s **Capture One** preset uses `Harbor.cocatalog` and **Capture One Selects** uses `Harbor Selects.cocatalog`.
 
-Both plugins save **Primary Original** (RAW in a pair), **RAW Only**, **JPEG Only** or **All Image Originals** per destination. The last choice passes both images in a pair. RAW Only and JPEG Only skip captures that lack a match. These plugins do not render JPEGs from RAW files.
+Both plugins save **Primary Original** (RAW in a pair), **RAW Only**, **JPEG Only** or **All Image Originals** per destination. The last choice passes both images in a pair. RAW Only and JPEG Only show how many photos match before you submit. Every accepted photo must reach the destination. These plugins do not render JPEGs from RAW files.
 
 ### Open Website
 
@@ -89,7 +91,7 @@ Slug: waits for metadata saves and checks every selected photo. **Ask Once** let
 
 ## Plugin deliveries
 
-Slug: prepares independent copies of only the selected file types. The source folder grant stays with the app. Preparation verifies the image and companion revisions. Changes discovered during staging stop the job before dispatch. The helper receives the paths of the job manifest and result file. The manifest contains opaque job and capture IDs, the selected destination, and relative paths to prepared copies.
+Slug: prepares independent copies of only the selected file types. The source folder grant stays with the app. Preparation verifies the files and metadata used for output, naming, grouping, disclosure and embedding. Recheck these inputs before dispatch. A change to an unused sidecar has no bearing on an originals-only transfer. A changed input stops dispatch. The helper receives the paths of the job manifest and result file. The manifest contains opaque job and capture IDs, the selected destination, and relative paths to prepared copies.
 
 One press of Return initiates one delivery per resolved destination. The helper checks access, input files and naming conflicts before its first write. It submits each file once and writes a final receipt before exiting. Slug: records that receipt, releases owned staging files after the helper exits and never resumes or replays an earlier job.
 

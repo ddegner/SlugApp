@@ -10,6 +10,27 @@ import UniformTypeIdentifiers
 @MainActor
 struct MetadataReliabilityBenchmarks {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["SLUG_METADATA_BENCHMARK"] == "1"))
+    func applyingACaptionTemplateToFiveHundredPhotos() async throws {
+        try await withFrames(count: 500, writer: XMPStore()) { workspace, tab, frames in
+            workspace.preferences.metadataWriteMode = .sidecar
+            tab.mode = .grid
+            tab.selection = Set(frames.map(\.id))
+            let template = CaptionTemplate(caption: "Assignment")
+            let start = ContinuousClock.now
+            let execution = try workspace.startBatchTemplate(template)
+            let accepted = start.duration(to: .now)
+            await workspace.metadataSaves.drainWrites()
+            let completed = start.duration(to: .now)
+            print("SLUG template 500 accepted \(accepted) completed \(completed)")
+            #expect(execution.result?.isSuccessful == true)
+            #expect(execution.verified == frames.count)
+            for frame in frames {
+                #expect(try await workspace.metadata.read(frame.sidecar).metadata.caption == "Assignment")
+            }
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["SLUG_METADATA_BENCHMARK"] == "1"))
     func twoThousandPhotoWorkload() async throws {
         try await withFrames(count: 2_000, writer: XMPStore()) { workspace, tab, frames in
             workspace.preferences.autoAdvance = false

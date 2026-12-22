@@ -22,7 +22,7 @@ import UniformTypeIdentifiers
             }
         }
         var starts = blocked.stream.makeAsyncIterator()
-        let started = await starts.next()
+        let started: Void? = await starts.next()
         #expect(started != nil)
         let expired = await RawPreviewService.runFactsRequest(deadline: .now() + .milliseconds(40)) { _, _ in
             neverRun.withLock { $0 = false }
@@ -53,7 +53,7 @@ import UniformTypeIdentifiers
             }
         }
         var starts = blocked.stream.makeAsyncIterator()
-        let started = await starts.next()
+        let started: Void? = await starts.next()
         #expect(started != nil)
         first.cancel()
         #expect(await first.value == nil)

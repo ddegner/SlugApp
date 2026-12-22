@@ -95,6 +95,14 @@ public struct ExportDisclosure: Sendable {
 }
 
 public extension ExportMetadataField {
+    private static let locations: Set<Self> = [.city, .state, .country, .gps]
+    private static let editorial: Set<Self> = [.creator, .caption, .headline, .keywords, .credit, .copyright,
+                                               .rating, .label, .jobid, .event]
+
+    static func readsXMP(_ fields: Set<Self>) -> Bool {
+        !fields.isDisjoint(with: locations) || !fields.isDisjoint(with: editorial)
+    }
+
     /// Read only data used by the approved fields or by a name template.
     static func photoValues(_ fields: Set<Self>, for capture: PhotoCapture, accepted: Set<ExportFileKind>,
                             date: Date, timeZone: TimeZone, reader: XMPStore,
@@ -111,7 +119,7 @@ public extension ExportMetadataField {
             }.map(\.url.path)
         }
         if fields.contains(.capturedate) { put(.capturedate, CaptureTemplateDate(capture).day(on: date, timeZone: timeZone)) }
-        if !fields.isDisjoint(with: [.city, .state, .country, .gps]) {
+        if !fields.isDisjoint(with: locations) {
             let report = try CaptureGPSReport.read(for: capture, includesGPS: fields.contains(.gps), readOrder: readOrder)
             if !report.hasConflictingLocations {
                 put(.city, report.savedPlaceValue(for: .city))
@@ -122,8 +130,7 @@ public extension ExportMetadataField {
                 put(.gps, "\(coordinate.latitude),\(coordinate.longitude)")
             }
         }
-        if !fields.isDisjoint(with: [.creator, .caption, .headline, .keywords, .credit, .copyright,
-                                     .rating, .label, .jobid, .event]) {
+        if !fields.isDisjoint(with: editorial) {
             let review = try await reader.readReviewMetadata(for: capture, readOrder: readOrder)
             if let error = review.sidecarWriteError { throw error }
             let xmp = review.values

@@ -222,27 +222,10 @@ struct MetadataByteChanges: Sendable {
         // Bound the working allocation for a single image while encoding its delta.
         let scratch = MetadataHistoryBudget(limit: min(budget.limit, MetadataChangeRecorder.byteLimit), spillLimit: 0)
         guard let delta = MetadataByteChanges(from: before, to: after, budget: scratch) else { throw XMPStoreError.tooLarge }
-        stored = try StoredMetadataDelta(delta.archive(), budget: budget)
+        stored = try StoredMetadataDelta(PropertyListEncoder().encode(delta.blocks), budget: budget)
         blocks = []
         reservation = nil
         byteCount = 0
-    }
-
-    func archive() throws -> Data {
-        if let stored { return try stored.read() }
-        return try PropertyListEncoder().encode(blocks)
-    }
-
-    init(archive: Data) throws {
-        let values = try PropertyListDecoder().decode([Block].self, from: archive)
-        let count = values.reduce(512) { $0 + $1.before.count + $1.after.count + 64 }
-        guard let receipt = MetadataHistoryBudget(limit: MetadataChangeRecorder.byteLimit).reserve(count) else {
-            throw XMPStoreError.tooLarge
-        }
-        stored = nil
-        blocks = values
-        reservation = receipt
-        byteCount = count
     }
 
     func applying(_ direction: ReviewHistoryDirection, to original: Data) throws -> Data {

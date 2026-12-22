@@ -25,11 +25,6 @@ struct FileIdentity: Codable, Equatable {
         inode = state.st_ino
         created = FileTimestamp(state.st_birthtimespec)
     }
-
-    func matchesStage(_ stage: FileIdentity, restoredModification: FileTimestamp) -> Bool {
-        // APFS can also move birth time back when restoring an earlier modification time.
-        inode == stage.inode && (created == stage.created || created == restoredModification)
-    }
 }
 
 struct FileVersion: Codable, Equatable {
@@ -90,6 +85,7 @@ final class JobDirectory {
     let device: Int32
     let volumeUUID: String?
     let caseSensitive: Bool
+    let canPublish: Bool
 
     static let maximumCompanionSuffixUnits = PhotoFile.Kind.extensions.map { $0.utf16.count }.max() ?? 0
 
@@ -113,12 +109,9 @@ final class JobDirectory {
             let values = try resolved.resourceValues(forKeys: [
                 .volumeUUIDStringKey, .volumeSupportsExclusiveRenamingKey, .volumeSupportsCaseSensitiveNamesKey,
             ])
-            if writable {
-                guard fileSystem == "apfs", fs.f_flags & UInt32(MNT_RDONLY) == 0,
-                      values.volumeSupportsExclusiveRenaming == true else {
-                    throw FileOperationError.requiresAPFS(resolved)
-                }
-            }
+            canPublish = fileSystem == "apfs" && fs.f_flags & UInt32(MNT_RDONLY) == 0
+                && values.volumeSupportsExclusiveRenaming == true
+            if writable && !canPublish { throw FileOperationError.requiresAPFS(resolved) }
             self.url = resolved
             self.descriptor = descriptor
             identity = FileIdentity(status)
@@ -161,7 +154,7 @@ final class JobDirectory {
         return folder
     }
 
-    private static func descriptorURL(_ descriptor: Int32, directory: URL) throws -> URL {
+    static func descriptorURL(_ descriptor: Int32, directory: URL) throws -> URL {
         var path = [CChar](repeating: 0, count: Int(PATH_MAX))
         guard fcntl(descriptor, F_GETPATH, &path) == 0 else { throw ioError(directory) }
         return path.withUnsafeBufferPointer {
@@ -472,15 +465,9 @@ final class ReadFile {
         _ = fcntl(descriptor, F_RDADVISE, &advisory)
     }
 
-    func consume(overlapHashing: Bool = false, cancellable: Bool = true) throws -> String {
-        var failures: [Int: FileOperationError] = [:]
-        return try consume(writers: [], failures: &failures, overlapHashing: overlapHashing, cancellable: cancellable)
-    }
-
     func consume(
-        writers: [(index: Int, writer: CopyWriter)], failures: inout [Int: FileOperationError],
-        stopOnFailure: Bool = false, overlapHashing: Bool = false, sonyEdit: SonyARWXMPLayout.Edit? = nil,
-        cancellable: Bool = true
+        writers: [(index: Int, writer: CopyWriter)] = [],
+        overlapHashing: Bool = false, sonyEdit: SonyARWXMPLayout.Edit? = nil, cancellable: Bool = true
     ) throws -> String {
         let bufferSize = Int(min(1_048_576, max(4_096, version.byteCount)))
         let hashWorker = overlapHashing && version.byteCount >= 8 * 1024 * 1024 ? CopyHashWorker() : nil
@@ -503,12 +490,11 @@ final class ReadFile {
             } else {
                 hash.update(bufferPointer: chunk)
             }
-            for (index, writer) in writers where failures[index] == nil {
+            for (index, writer) in writers {
                 do throws(FileOperationError) {
                     try writer.write(chunk)
                 } catch {
-                    if stopOnFailure { throw CopyWriteFailure(index: index, error: error) }
-                    failures[index] = error
+                    throw CopyWriteFailure(index: index, error: error)
                 }
             }
             if let nextBuffer = spare {
@@ -566,48 +552,26 @@ final class CopyWriter {
     let identity: FileIdentity
     let url: URL
     let descriptor: Int32
-    private let ownsThisAttempt: Bool
 
     init(folder: JobDirectory, item: FileJobItem) throws {
         self.folder = folder
         url = folder.url.appendingPathComponent(item.stageName)
         let flags = O_WRONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK
-        let created = openat(folder.descriptor, item.stageName, flags | O_CREAT | O_EXCL, mode_t(S_IRUSR | S_IWUSR))
-        let isNew = created >= 0
-        ownsThisAttempt = isNew
-        let descriptor: Int32
-        if isNew {
-            descriptor = created
-        } else {
-            let code = errno
-            guard code == EEXIST, item.stageIdentity != nil else { throw ioError(url, code) }
-            descriptor = openat(folder.descriptor, item.stageName, flags)
-            guard descriptor >= 0 else { throw ioError(url) }
-        }
-        do {
-            var state = stat()
-            guard fstat(descriptor, &state) == 0 else { throw ioError(url) }
-            let version = try FileVersion(state: state, url: url)
-            if !isNew {
-                guard let recorded = item.stageIdentity,
-                      version.identity.matchesStage(recorded, restoredModification: item.sourceVersion.modified),
-                      state.st_nlink == 1 else {
-                    throw FileOperationError.changed(url)
-                }
-                guard ftruncate(descriptor, 0) == 0 else { throw ioError(url) }
-            }
-            self.identity = version.identity
-            self.descriptor = descriptor
-        } catch {
+        let descriptor = openat(folder.descriptor, item.stageName, flags | O_CREAT | O_EXCL, mode_t(S_IRUSR | S_IWUSR))
+        guard descriptor >= 0 else { throw ioError(url) }
+        var state = stat()
+        guard fstat(descriptor, &state) == 0 else {
+            let error = ioError(url)
             _ = close(descriptor)
             throw error
         }
+        self.identity = FileIdentity(state)
+        self.descriptor = descriptor
     }
 
     deinit { _ = close(descriptor) }
 
     func removeUnpublishedStage() throws {
-        guard ownsThisAttempt else { throw FileOperationError.changed(url) }
         try folder.removePrivateFile(url, opened: descriptor)
     }
 

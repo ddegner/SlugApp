@@ -98,12 +98,22 @@
           "shift"
         ]
       },
+      "command" : "exportPrimaryDestination"
+    },
+    {
+      "binding" : {
+        "key" : "e",
+        "modifiers" : [
+          "command"
+        ]
+      },
       "command" : "exportSecondaryDestination"
     },
     {
       "binding" : {
         "key" : "e",
         "modifiers" : [
+          "shift",
           "command"
         ]
       },
@@ -113,7 +123,7 @@
       "binding" : {
         "key" : "e",
         "modifiers" : [
-          "shift",
+          "control",
           "command"
         ]
       },

@@ -19,7 +19,7 @@ struct PortableLabelTests {
         defer { workspace.close(tab) }
         let selected = try #require(tab.captures.first)
         tab.choose(selected.id, extending: false, toggling: false)
-        workspace.togglePick()
+        workspace.toggleReviewTag(surfaceMode: .grid)
         await workspace.metadataSaves.drainWrites()
         let capture = try #require(tab.byID[selected.id])
         let initial = try await workspace.metadata.read(capture.sidecar)
@@ -51,7 +51,7 @@ struct PortableLabelTests {
         #expect(workspace.drafts[capture.id]?.isDirty == true)
 
         workspace.saveMetadata(capture)
-        let save = try #require(workspace.metadataSaves.writes[capture.id])
+        let save = try #require(workspace.metadataSaves.write(for: capture.id))
         await save.value
         let saved = try await workspace.metadata.read(capture.sidecar)
         #expect(saved.hasExplicitLabel)

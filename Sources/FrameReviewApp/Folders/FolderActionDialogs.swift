@@ -55,6 +55,8 @@ struct FolderActionDialogs: ViewModifier {
                    presenting: trash) { request in
                 Button("Move to Trash", role: .destructive) { workspace.confirmFolderTrash(request) }
                 Button("Cancel", role: .cancel) {}
+            } message: { _ in
+                Text("\(AppMetadata.displayName) can’t undo this move on this volume.")
             }
     }
 }

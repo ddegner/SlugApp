@@ -3,8 +3,8 @@ import FrameReviewCore
 import Observation
 
 /// Retain the original source lease and accept only exact, verified metadata replacements.
-@MainActor
-final class PhotoDropSelection {
+@MainActor @Observable
+final class PhotoFileSelection {
     private(set) var captures: [PhotoCapture]
     let lease: FolderLease
     private let positions: [String: Int]
@@ -18,18 +18,27 @@ final class PhotoDropSelection {
         positions = Dictionary(captures.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
     }
 
-    func advance(_ id: String, updating update: (PhotoCapture) -> PhotoCapture) {
-        if let index = positions[id] { captures[index] = update(captures[index]) }
+    @discardableResult
+    func advance(_ id: String, updating update: (PhotoCapture) -> PhotoCapture) -> (PhotoCapture, PhotoCapture)? {
+        guard let index = positions[id] else { return nil }
+        let previous = captures[index]
+        let updated = update(previous)
+        guard updated != previous else { return nil }
+        captures[index] = updated
+        return (previous, updated)
     }
 }
 
 @MainActor @Observable
 final class TransferCoordinator {
     @ObservationIgnored var ingestVolumes = IngestVolumeDiscovery()
-    @ObservationIgnored weak var pendingClipboard: PhotoDropSelection?
-    @ObservationIgnored weak var pendingDrop: PhotoDropSelection?
+    @ObservationIgnored var previewRequests: [UUID: PhotoFileSelection] = [:]
+    @ObservationIgnored weak var pendingClipboard: PhotoFileSelection?
+    @ObservationIgnored weak var pendingDrop: PhotoFileSelection?
+    var pendingTrash: PhotoFileSelection?
     var snapshotRoots: [URL] = []
-    var pendingInlineRename: PhotoCapture?
+    var pendingInlineRename: PhotoFileSelection?
+    var inlineRenameProgress: JobStatus?
     var draft: TransferDraft? {
         didSet {
             guard oldValue !== draft else { return }
@@ -49,13 +58,12 @@ final class TransferCoordinator {
     func admit(_ captures: [PhotoCapture]) { admittedCaptureIDs = Set(captures.map(\.id)) }
     func releaseAdmission() { admittedCaptureIDs.removeAll() }
 
-    var isRunning = false
     var stopRequested = false
-    var liveProgress: LiveTransferProgress?
+    var liveProgress: TransferProgressUpdate?
     var runningItems: [UUID: FileJobItem] = [:]
     var currentJob: FileJob? { didSet { currentJobSummary = currentJob?.summary } }
     private(set) var currentJobSummary: FileJobSummary?
-    @ObservationIgnored var task: Task<Void, Never>?
+    var task: Task<Void, Never>?
     @ObservationIgnored var commitTask: Task<Void, Never>?
     @ObservationIgnored var ingestGrid: IngestGridSession?
     @ObservationIgnored weak var window: NSWindow?

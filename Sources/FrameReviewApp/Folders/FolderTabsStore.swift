@@ -21,8 +21,4 @@ final class FolderTabsStore {
     }
 
     @discardableResult func remove(at index: Int) -> ReviewTab { tabs.remove(at: index) }
-
-    func move(_ ids: [UUID], before target: UUID?) {
-        _ = tabs.moveSidebarItems(ids, before: target, by: \.id)
-    }
 }

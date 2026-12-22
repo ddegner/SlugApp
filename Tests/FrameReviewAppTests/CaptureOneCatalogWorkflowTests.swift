@@ -157,8 +157,7 @@ struct CaptureOneCatalogWorkflowTests {
         let original = fixture.photos.appending(path: "Selected.NEF")
         let legacy = CaptureOneCatalogReceipt(
             id: id, catalog: catalog, originals: [original], folderBookmark: nil, startedAt: .now,
-            phase: .needsAttention,
-            detail: "Capture One created the catalog at a different location. Capture One created \(catalog.path)."
+            phase: .needsAttention, detail: "Configuration stopped before submission.", importNotSubmitted: true
         )
         let store = CaptureOneCatalogReceiptStore(url: fixture.support.appending(path: "CaptureOneCatalogs.json"))
         try store.save([id: legacy])
@@ -379,7 +378,7 @@ struct CaptureOneCatalogWorkflowTests {
         let version = try await workspace.metadata.read(capture.sidecar).version
         workspace.editorialPastes[capture.id] = SingleEditorialPaste(
             tabID: tab.id, capture: capture, expectedSidecarVersion: version,
-            clipboard: EditorialClipboard(sourceName: capture.filename, snapshot: snapshot)
+            clipboard: EditorialClipboard(sourceName: capture.filename, snapshot: snapshot), fields: [.metadata(.caption)]
         )
 
         #expect(!workspace.canBeginExport)

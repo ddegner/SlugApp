@@ -7,9 +7,8 @@ struct PrintSelection: Sendable {
     let lease: FolderLease
     let photos: [PrintPhoto]
 
-    @MainActor
-    init(tab: ReviewTab, captures: [PhotoCapture], prefersPairedJPEG: Bool) {
-        lease = tab.lease
+    init(lease: FolderLease, captures: [PhotoCapture], prefersPairedJPEG: Bool) {
+        self.lease = lease
         photos = captures.map {
             PrintPhoto(file: prefersPairedJPEG ? $0.raster ?? $0.primary : $0.primary, filename: $0.filename)
         }
@@ -216,10 +215,17 @@ final class PrintLayoutModel {
         }
     }
 
-    func printPhotos(progress: (_ count: Int, _ total: Int, _ pdf: URL?) -> Void = { _, _, _ in },
-                     onFailure: (String) -> Void) async {
-        guard canPrint, let selection, let window, let first = plan.pages.first else { return }
-        let approved = plan
+    struct PrintRequest {
+        let window: NSWindow
+        let selection: PrintSelection
+        let plan: PhotoPrintLayout.Plan
+        let sources: [PhotoPrintLayout.Source]
+        let info: NSPrintInfo
+        let isRoll: Bool
+    }
+
+    func beginPrinting() -> PrintRequest? {
+        guard canPrint, let selection, let window, let first = plan.pages.first else { return nil }
         let printRoll = roll
         let info = retryPrintInfo ?? NSPrintInfo(dictionary: [:])
         retryPrintInfo = nil
@@ -231,11 +237,19 @@ final class PrintLayoutModel {
             info.orientation = settings.landscape ? .landscape : .portrait
             if !PrintNative.sizesMatch(info.paperSize, first.size) { info.paperSize = first.size }
         }
-        PrintNative.configure(info, pageCount: approved.pages.count)
+        PrintNative.configure(info, pageCount: plan.pages.count)
         activity = .panel
         notice = nil
+        return PrintRequest(window: window, selection: selection, plan: plan, sources: sources, info: info, isRoll: printRoll != nil)
+    }
+
+    func printPhotos(_ request: PrintRequest, progress: (_ count: Int, _ total: Int, _ pdf: URL?) -> Void,
+                     onFailure: (String) -> Void) async {
         defer { activity = nil }
-        guard await PrintNative.chooseSettings(info, in: window, isRoll: printRoll != nil) else { return }
+        let approved = request.plan
+        let info = request.info
+        let selection = request.selection
+        guard !Task.isCancelled, await PrintNative.chooseSettings(info, in: request.window, isRoll: request.isRoll) else { return }
         guard validateAcceptedSettings(info, approved: approved) else {
             if let notice {
                 self.notice = nil
@@ -248,10 +262,10 @@ final class PrintLayoutModel {
         activity = .rendering
         progress(0, 0, nil)
         do {
-            let url = try await PrintPhotoPDF.render(plan: approved, photos: selection.photos, sources: sources, media: media)
+            let url = try await PrintPhotoPDF.render(plan: approved, photos: selection.photos, sources: request.sources, media: media)
             defer { try? FileManager.default.removeItem(at: url) }
             activity = .sending
-            try await PrintNative.deliver(url, plan: approved, info: info, roll: deliveryRoll, window: window, accepted: progress)
+            try await PrintNative.deliver(url, plan: approved, info: info, roll: deliveryRoll, window: request.window, accepted: progress)
         } catch let failure as PrintPhotoFailure {
             if case .unavailable(let index, _) = failure, sources.indices.contains(index) {
                 sources[index] = .init(pixels: nil, filename: sources[index].filename)
@@ -333,36 +347,32 @@ final class PrintLayoutModel {
 }
 
 extension Workspace {
-    func canBeginPrintLayout(in mode: ReviewMode) -> Bool {
-        guard let tab = activeTab, tab.canReviewPhotos, printLayout.activity == nil, presentPrintLayout != nil else {
-            return false
+    func printPhotosAction(in mode: ReviewMode) -> ReviewCommandAction {
+        guard printLayout.activity == nil, let presentPrintLayout else { return .unavailable }
+        if printLayout.selection != nil { return .init(isEnabled: true, perform: presentPrintLayout) }
+        guard let lease = activeTab?.lease else { return .unavailable }
+        let photos = fileTargets(in: mode)
+        let prefersJPEG = preferences.preferPairedJPEG
+        return .init(isEnabled: !photos.isEmpty) {
+            self.printLayout.begin(PrintSelection(lease: lease, captures: photos, prefersPairedJPEG: prefersJPEG))
+            presentPrintLayout()
         }
-        return !fileTargets(in: mode).isEmpty
     }
 
-    func beginPrintLayout(in mode: ReviewMode) {
-        guard canBeginPrintLayout(in: mode), let tab = activeTab else { return }
-        let selection = fileTargets(in: mode)
-        guard !selection.isEmpty else { return }
-        printLayout.begin(PrintSelection(tab: tab, captures: selection, prefersPairedJPEG: preferences.preferPairedJPEG))
-        presentPrintLayout?()
-    }
-}
-
-extension Workspace {
     func submitPrintJob() {
-        guard printTask == nil else { return }
         let model = printLayout
+        guard printTask == nil, let request = model.beginPrinting() else { return }
+        let id = UUID()
         printTask = Task { [self] in
-            let id = UUID()
             defer {
                 printTask = nil
                 if printJobStatus?.id == id { printJobStatus = nil }
             }
             var receipt = ""
-            await model.printPhotos(progress: { count, total, pdf in
+            await model.printPhotos(request, progress: { count, total, pdf in
                 let status = JobStatus(id: id, workflow: .printPhotos, phase: total == 0 ? .preparing : .running,
                                        progress: total == 0 ? nil : .init(completed: count, total: total),
+                                       destination: pdf?.path,
                                        canStop: !Task.isCancelled && (total == 0 || count + 1 < total))
                 printJobStatus = status
                 guard total > 0 else { return }
@@ -371,18 +381,16 @@ extension Workspace {
                     recordJobLog(jobID: id, workflow: .printPhotos, step: pdf == nil ? "Accepted" : "Verified",
                                            message: receipt, affectedPath: pdf?.path)
                 }
-                if count == total {
-                    showJobOutcome(JobStatus(id: id, workflow: .printPhotos, phase: .done,
-                                                       progress: status.progress, destination: pdf?.path, message: receipt))
-                }
             }, onFailure: { issue in
+                printJobStatus = nil
                 showJobOutcome(JobStatus(id: id, workflow: .printPhotos, phase: .failed,
                                                    message: receipt.isEmpty ? issue : "\(receipt) \(issue)"))
             })
-            if Task.isCancelled, let status = printJobStatus, status.progress?.completed != status.progress?.total || status.progress == nil {
-                showJobOutcome(JobStatus(id: id, workflow: .printPhotos, phase: .stopped,
-                                         message: receipt.isEmpty ? "Print preparation stopped." : receipt))
-            }
+            guard var status = printJobStatus else { return }
+            status.phase = Task.isCancelled ? .stopped : .done
+            status.canStop = false
+            status.message = receipt.isEmpty ? "Print preparation stopped." : receipt
+            showJobOutcome(status)
         }
     }
 }

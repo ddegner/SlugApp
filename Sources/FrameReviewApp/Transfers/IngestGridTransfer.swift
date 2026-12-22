@@ -90,7 +90,7 @@ extension Workspace {
                 }
                 if path == grid.earlyDirectory, activeID == existing.id,
                    browser.current.map({ ingestGridPath($0.reference.url) }) != path {
-                    recordExternalFolderVisit(existing.lease, addsRoot: false)
+                    recordExternalFolderVisit(folderReference(for: existing.lease))
                 }
             } else {
                 openIngestFolder(folder, inBackground: true, root: grid.primary)
@@ -155,7 +155,7 @@ extension Workspace {
             releaseFolderBrowserContext(provisional)
         } else {
             registerVerifiedIngestGridTab(provisional)
-            if activeID == provisional.id { recordExternalFolderVisit(provisional.lease, addsRoot: false) }
+            if activeID == provisional.id { recordExternalFolderVisit(folderReference(for: provisional.lease)) }
         }
     }
 
@@ -179,8 +179,7 @@ extension Workspace {
 
     private func registerVerifiedIngestGridTab(_ tab: ReviewTab) {
         tab.isProvisionalIngestTab = false
-        access.remember(tab.lease, asRecent: true)
-        _ = sidebarRoots.add(folderReference(for: tab.lease))
+        sidebarRoots.add(access.remember(tab.lease, asRecent: true))
     }
 
     private func ingestGridTab(at path: String) -> ReviewTab? {

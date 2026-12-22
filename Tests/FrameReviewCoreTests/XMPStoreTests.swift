@@ -898,6 +898,83 @@ final class XMPStoreTests: XCTestCase {
         }
     }
 
+    func testStopAfterFinalPublicationKeepsBatchAndHistoryReceiptsWithoutAWorkspace() async throws {
+        try await withFixture { sidecar in
+            let folder = sidecar.deletingLastPathComponent()
+            let jpeg = folder.appending(path: "One.jpg")
+            try writeJPEG(jpeg)
+            var photos: [PhotoCapture] = []
+            for try await result in PhotoLibrary.scan(folder) where result.isComplete { photos = result.captures }
+            let photo = try XCTUnwrap(photos.first)
+            let store = XMPStore()
+            let batch = MetadataBatchJournal(root: folder.appending(path: "History"), folder: folder, id: UUID())
+            let recorder = MetadataChangeRecorder(budget: .init(limit: 8192), batch: batch)
+            let writer = CaptureMetadataWriter(store: store, images: store, journal: .init(folder: folder.appending(path: "Pending")),
+                                               folder: folder, recordingChanges: recorder)
+            let targets = try await store.planEdits(.init(rating: .set(4)), to: photos, policy: .sidecar, readOrder: .default)
+            let job = MetadataBatch(targets: targets, reviewed: false, writer: writer)
+            let result = try await Task {
+                try await job.run(progress: { event in
+                    if case .verified = event { withUnsafeCurrentTask { $0?.cancel() } }
+                })
+            }.value
+            XCTAssertTrue(result.stopped)
+            XCTAssertFalse(result.isSuccessful)
+            XCTAssertEqual(result.outcomes.map(\.status), [.saved])
+            let saved = try Data(contentsOf: photo.sidecar)
+            let changes = recorder.changes
+            do {
+                _ = try await Task {
+                    try await store.replayHistory(changes, captures: [photo], direction: .undo) { event in
+                        if case .verified = event { withUnsafeCurrentTask { $0?.cancel() } }
+                    }
+                }.value
+                XCTFail("An explicit Stop must not become a successful Undo.")
+            } catch let failure as MetadataReplayFailure {
+                XCTAssertTrue(failure.stopped)
+                XCTAssertTrue(failure.unattempted.isEmpty)
+                XCTAssertEqual(failure.verified.map(\.url), [photo.sidecar])
+                XCTAssertFalse(FileManager.default.fileExists(atPath: photo.sidecar.path))
+                _ = try await store.replayHistory(failure.verified, captures: [photo], direction: .redo)
+                XCTAssertEqual(try Data(contentsOf: photo.sidecar), saved)
+            }
+        }
+    }
+
+    func testCancelledEffectiveReadbackPreservesTheVerifiedExchangeWithoutStartingTheNextPhoto() async throws {
+        try await withFixture { sidecar in
+            let folder = sidecar.deletingLastPathComponent()
+            for name in ["A.jpg", "B.jpg"] { try writeJPEG(folder.appendingPathComponent(name)) }
+            var photos: [PhotoCapture] = []
+            for try await scan in PhotoLibrary.scan(folder) where scan.isComplete { photos = scan.captures }
+            XCTAssertEqual(photos.count, 2)
+            let store = XMPStore()
+            let batch = MetadataBatchJournal(root: folder.appending(path: "History"), folder: folder, id: UUID())
+            let changes = MetadataChangeRecorder(budget: .init(limit: 8_192), batch: batch)
+            let journal = MetadataEmbeddingJournal(folder: folder.appending(path: "Pending"))
+            let writer = CaptureMetadataWriter(store: store, images: store, journal: journal, folder: folder,
+                                               recordingChanges: changes) { event in
+                if case .verified = event { withUnsafeCurrentTask { $0?.cancel() } }
+            }
+            var targets: [MetadataBatchTarget] = []
+            for capture in photos {
+                let patch = XMPPatch(caption: .set("Accepted"))
+                let plan = try await store.planCaptureWrite(patch, to: capture, policy: .jpeg)
+                targets.append(.init(capture: capture, write: plan, patch: patch))
+            }
+            let job = MetadataBatch(targets: targets, reviewed: false, writer: writer)
+            let outcomes = try await Task { try await job.run() }.value.outcomes
+            XCTAssertEqual(outcomes.map(\.status), [.uncertain, .unwritten])
+            XCTAssertEqual(outcomes[0].files(in: targets[0].write).map { $0.1 }, [.verified])
+            XCTAssertEqual(outcomes[1].files(in: targets[1].write).map { $0.1 }, [.unattempted])
+            XCTAssertEqual(changes.changes.map(\.url), [photos[0].primary.url])
+            let first = try await store.readEmbedded(photos[0].primary.url)
+            let second = try await store.readEmbedded(photos[1].primary.url)
+            XCTAssertEqual(first.caption, "Accepted")
+            XCTAssertNil(second.caption)
+        }
+    }
+
     func testExhaustedSharedHistoryBudgetStoresSidecarAndJPEGReceiptsOnDisk() async throws {
         try await withFixture { sidecar in
             let jpeg = sidecar.deletingPathExtension().appendingPathExtension("jpg")

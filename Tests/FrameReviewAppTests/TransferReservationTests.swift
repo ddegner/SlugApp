@@ -163,7 +163,6 @@ struct TransferReservationTests {
         #expect(workspace.operationMessage?.contains(message) == true)
         #expect(!savedJob.wasReversed)
         #expect(savedJob.completedCount == 2)
-        #expect(!savedJob.canResumeTransfer)
         #expect(!manager.fileExists(atPath: raw.path))
         #expect(!manager.fileExists(atPath: jpeg.path))
         #expect(try Data(contentsOf: target) == rawBytes)
@@ -264,7 +263,6 @@ struct TransferReservationTests {
         #expect(partial.items.map(\.status) == [.failed, .pending, .pending, .pending])
 
         let workspace = testWorkspace(supportDirectory: support)
-        workspace.retry(partial)
         #expect(workspace.operationMessage == nil)
         workspace.refreshHistory()
         #expect(workspace.transferTask == nil)
@@ -272,11 +270,10 @@ struct TransferReservationTests {
         await historyRefresh.value
         let service = try #require(workspace.operations)
         let persisted = try #require(try await service.job(id: plan.id))
-        let copyToResume = try #require(try await service.job(id: olderCopy.id))
+        let interruptedCopy = try #require(try await service.job(id: olderCopy.id))
 
-        workspace.retry(copyToResume)
         #expect(workspace.transferTask == nil)
-        #expect(workspace.transferReservations?[copyToResume.id] == nil)
+        #expect(workspace.transferReservations?[interruptedCopy.id] == nil)
         #expect(olderCopy.items.allSatisfy { !manager.fileExists(atPath: $0.destination.path) })
 
         let tab = ReviewTab(lease: FolderLease(source))
@@ -295,7 +292,7 @@ struct TransferReservationTests {
         #expect(manager.fileExists(atPath: neighbor.path))
         tab.choose(oldJPEG.id, extending: false, toggling: false)
         tab.reference = oldJPEG.id
-        workspace.retry(persisted)
+        #expect(try await workspace.readTransferRecovery(jobID: persisted.id)?.job.id == persisted.id)
         #expect(workspace.transferTask == nil)
         #expect(tab.focused == oldJPEG && tab.pinned == oldJPEG)
         #expect(try await service.job(id: plan.id)?.items.map(\.status) == partial.items.map(\.status))

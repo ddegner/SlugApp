@@ -80,7 +80,7 @@ struct BatchTemplateReviewTests {
             workspace.editSelectionMetadata(city, value: .text("Boston"))
             #expect(draft.checked == [caption, headline, city])
             draft.setAll(false)
-            #expect(draft.canDiscard && !session.canSave && !session.isDirty)
+            #expect(draft.canDiscard && !session.canSave && session.isDirty)
             #expect(session.value(for: caption) == .shared(.text("Proposed caption")))
             workspace.saveSelectionMetadata()
             #expect(session.saveTask == nil)
@@ -195,6 +195,7 @@ struct BatchTemplateReviewTests {
     @Test func filteringPreviewMarkProtectsTheBatchDraftAndCannotFollowALaterFocus() async throws {
         try await withFrames { workspace, tab, frames in
             tab.mode = .preview
+            for frame in frames { workspace.marksStore.setRating(0, for: frame.id) }
             tab.enabledRatings = [0]
             tab.selection = [frames[0].id, frames[1].id]
             tab.focus = frames[0].id
@@ -212,8 +213,12 @@ struct BatchTemplateReviewTests {
             let deferred = try #require(workspace.selectionMetadataState.departure)
             tab.focus = frames[1].id
             workspace.resolveSelectionMetadataDeparture(deferred, decision: .discard)
-            #expect(workspace.metadataSaves.writes.isEmpty)
-            #expect(try folderBytes(tab) == before)
+            await workspace.metadataSaves.drainWrites()
+            let target = frames[0].sidecar
+            #expect(try await workspace.metadata.read(target).metadata.rating == 4)
+            #expect(tab.focus == frames[1].id)
+            let after = try folderBytes(tab)
+            #expect(after.filter { $0.key != target.lastPathComponent } == before.filter { $0.key != target.lastPathComponent })
         }
     }
 
@@ -342,6 +347,32 @@ struct BatchTemplateReviewTests {
         }
     }
 
+    @Test func acceptedSelectionEditKeepsItsOriginalPhotosAndOutsideRating() async throws {
+        try await withFrames { workspace, tab, frames in
+            let first = frames[0], second = frames[1], third = frames[2]
+            tab.selection = [first.id, second.id]
+            let session = try await readySelection(in: workspace)
+            workspace.editSelectionMetadata(.metadata(.caption), value: .text("Deadline"), in: session.scope)
+            let writer = XMPStore()
+            let old = try await writer.read(second.sidecar)
+            _ = try await writer.apply(XMPPatch(rating: .set(4)), to: second.sidecar, expected: old.version)
+            let outside = try Data(contentsOf: second.sidecar)
+            let untouched = try Data(contentsOf: third.sidecar)
+            workspace.saveSelectionMetadata(in: session.scope)
+            tab.selection = [second.id, third.id]
+            try await #require(session.saveTask).value
+            #expect(!session.isDirty)
+            #expect(try await writer.read(first.sidecar).metadata.caption == "Deadline")
+            let saved = try await writer.read(second.sidecar)
+            #expect(saved.metadata.caption == "Deadline")
+            #expect(saved.metadata.rating == 4)
+            #expect(try Data(contentsOf: third.sidecar) == untouched)
+            workspace.runReviewHistory(.undo)
+            await workspace.reviewUndoTask?.value
+            #expect(try Data(contentsOf: second.sidecar) == outside)
+        }
+    }
+
     @Test func selectionInspectorRejectsSidecarChangesAfterReadingItsBaseline() async throws {
         try await withFrames { workspace, tab, frames in
             let first = frames[0], second = frames[1]
@@ -456,13 +487,13 @@ struct BatchTemplateReviewTests {
             let session = try #require(workspace.selectionMetadataSession)
             let paste = session.draft
             try #require(paste.isPaste)
-            #expect(session.isLoading && !workspace.canPasteEditorialMetadata)
+            #expect(session.isLoading && !session.isDirty && !workspace.canPasteEditorialMetadata)
             paste.setAll(true)
             #expect(paste.checked == Set(InspectorField.editorialFields))
             #expect(!paste.checked.contains(.metadata(.label)))
             #expect(!paste.checked.contains(.iptc(.photoMechanicTag)))
             paste.setAll(false)
-            #expect(!session.canSave)
+            #expect(!session.canSave && !session.isDirty)
             workspace.editSelectionMetadata(.metadata(.headline), value: .text("Edited headline"))
             workspace.editSelectionMetadata(.iptc(.city), value: .text("Cambridge"))
             workspace.editSelectionKeywords("\"incomplete", in: session.scope)
@@ -514,12 +545,12 @@ struct BatchTemplateReviewTests {
             #expect(hidden.items.map(\.id) == [.iptc(.altText)])
             #expect(!workspace.metadataSaveAction(in: .grid, displayed: target).isEnabled)
             workspace.saveMetadata(target)
-            #expect(workspace.metadataSaves.writes[target.id] == nil)
+            #expect(workspace.metadataSaves.write(for: target.id) == nil)
             #expect(try await workspace.metadata.read(target.sidecar).metadata.caption == caption(for: target.primary.url))
             paste.setChecked(false, for: .iptc(.altText))
             #expect(!workspace.needsHiddenReview(paste))
             workspace.saveMetadata(target)
-            try await #require(workspace.metadataSaves.writes[target.id]).value
+            try await #require(workspace.metadataSaves.write(for: target.id)).value
             #expect(try await workspace.metadata.read(target.sidecar).metadata.caption == caption(for: source.primary.url))
             #expect(workspace.preferences.metadataPasteFields == [.metadata(.caption)])
         }
@@ -545,7 +576,7 @@ struct BatchTemplateReviewTests {
             #expect(workspace.inspectorDraft(for: target)?.isDirty == false)
             #expect(!workspace.hasScheduledMetadataAutosave(for: target))
             workspace.saveMetadata(target)
-            try await #require(workspace.metadataSaves.writes[target.id]).value
+            try await #require(workspace.metadataSaves.write(for: target.id)).value
             let values = try await workspace.metadata.read(target.sidecar).metadata
             #expect(values.caption == "" && values.headline == nil)
             #expect(values.keywords == ["Portrait", "Boston, MA"])
@@ -563,7 +594,7 @@ struct BatchTemplateReviewTests {
             let targetVersion = try await workspace.metadata.read(first.sidecar).version
             workspace.editorialPastes[first.id] = SingleEditorialPaste(
                 tabID: tab.id, capture: first, expectedSidecarVersion: targetVersion,
-                clipboard: EditorialClipboard(sourceName: source.filename, snapshot: sourceSnapshot)
+                clipboard: EditorialClipboard(sourceName: source.filename, snapshot: sourceSnapshot), fields: [.metadata(.caption)]
             )
             let original = try folderBytes(tab)
 
@@ -571,8 +602,8 @@ struct BatchTemplateReviewTests {
             workspace.saveSelectionMetadata(in: session.scope)
             try await #require(session.saveTask).value
             #expect(session.isDirty && session.message?.contains(first.filename) == true)
-            await #expect(throws: BatchTemplateReviewError.self) {
-                try await workspace.startBatchTemplate(CaptionTemplate(caption: "Template caption"))
+            #expect(throws: BatchTemplateReviewError.self) {
+                try workspace.startBatchTemplate(CaptionTemplate(caption: "Template caption"))
             }
             #expect(workspace.editorialPastes[first.id] != nil)
             #expect(try folderBytes(tab) == original)
@@ -599,7 +630,7 @@ struct BatchTemplateReviewTests {
             let targetVersion = try await workspace.metadata.read(first.sidecar).version
             workspace.editorialPastes[first.id] = SingleEditorialPaste(
                 tabID: tab.id, capture: first, expectedSidecarVersion: targetVersion,
-                clipboard: EditorialClipboard(sourceName: source.filename, snapshot: sourceSnapshot)
+                clipboard: EditorialClipboard(sourceName: source.filename, snapshot: sourceSnapshot), fields: [.metadata(.caption)]
             )
             let original = try folderBytes(tab)
             #expect(workspace.commitTransfer(draft) == nil)
@@ -607,6 +638,28 @@ struct BatchTemplateReviewTests {
             #expect(try folderBytes(tab) == original)
             workspace.discardEditorialPaste(for: first)
             workspace.cancelTransferDraft(draft)
+        }
+    }
+
+    @Test func templateApplySurvivesClosingItsTabBeforePlanning() async throws {
+        try await withFrames { workspace, tab, frames in
+            tab.selection = [frames[0].id, frames[1].id]
+            let selection = try #require(BatchTemplateSelection(tab: tab))
+            let template = CaptionTemplate(caption: "Original selection")
+            let editor = workspace.batchEditor
+            editor.load(template, origin: .current, details: CaptionTemplate())
+            let fields = BatchTemplateFields(layout: workspace.metadataLayout(for: .batch), template: template,
+                                             lookupAllowed: workspace.preferences.automaticLocationLookupEnabled)
+            let untouched = try Data(contentsOf: frames[2].sidecar)
+            editor.apply(fields, to: selection, in: workspace)
+            let preparation = try #require(editor.preparation)
+            workspace.close(tab)
+            await preparation.value
+            #expect(workspace.activeTab == nil)
+            #expect(editor.status == nil && editor.issues == nil)
+            #expect(try await workspace.metadata.read(frames[0].sidecar).metadata.caption == "Original selection")
+            #expect(try await workspace.metadata.read(frames[1].sidecar).metadata.caption == "Original selection")
+            #expect(try Data(contentsOf: frames[2].sidecar) == untouched)
         }
     }
 
@@ -619,7 +672,7 @@ struct BatchTemplateReviewTests {
             let original = try folderBytes(tab)
 
             let template = CaptionTemplate(caption: "Selected frame")
-            let execution = try await workspace.startBatchTemplate(template, matching: displayed)
+            let execution = try workspace.startBatchTemplate(template, matching: displayed)
             workspace.setFilenameQuery("", in: tab)
             tab.selection = [frames[1].id]
 
@@ -643,13 +696,15 @@ struct BatchTemplateReviewTests {
             let initial = try await workspace.metadata.read(first.sidecar)
             _ = try await workspace.metadata.apply(XMPPatch(keywords: .replace(["Cambridge, MA"])),
                                                    to: first.sidecar, expected: initial.version)
+            let reviewed = try await scanTestCaptures(in: tab.lease.url)
+            tab.replaceCaptures(reviewed, complete: true, marks: workspace.marksStore.localSnapshot, ratings: workspace.ratings)
             let current = CaptionTemplate(caption: "Saved Current Template")
             _ = workspace.templateLibrary.saveCurrentCaptionTemplate(current)
             var template = CaptionTemplate(caption: suffix, keywordText: "Cambridge, MA", appendKeywords: false)
             template.setAction(.append, for: .caption)
             let original = try folderBytes(tab)
 
-            let execution = try await workspace.startBatchTemplate(template)
+            let execution = try workspace.startBatchTemplate(template)
             #expect(workspace.displayedJobStatus == nil)
             #expect(execution.jobStatus.phase == .checking)
             #expect(execution.jobStatus.progressLabel == "0 of 5 photos checked")
@@ -675,6 +730,21 @@ struct BatchTemplateReviewTests {
         }
     }
 
+    @Test func aNewCompanionAfterPlanningPreventsEveryWrite() async throws {
+        try await withFrames { workspace, tab, frames in
+            let review = try await workspace.prepareBatchTemplate(appendTemplate())
+            let changed = frames[1]
+            let companion = changed.primary.url.deletingPathExtension().appendingPathExtension("acr")
+            try Data("Outside adjustment".utf8).write(to: companion)
+            let before = try folderBytes(tab)
+            let execution = try workspace.applyBatchTemplate(review)
+            let result = try await waitForResult(execution, in: workspace)
+            #expect(execution.verified == 0)
+            #expect(result.outcomes.first { $0.id == changed.id }?.status == .conflict)
+            #expect(try folderBytes(tab) == before)
+        }
+    }
+
     @Test func changedSidecarPreventsEveryWrite() async throws {
         try await withFrames { workspace, tab, frames in
             let selected = Array(frames.prefix(5))
@@ -693,8 +763,8 @@ struct BatchTemplateReviewTests {
             let execution = try workspace.applyBatchTemplate(review)
             let result = try await waitForResult(execution, in: workspace)
 
-            #expect(execution.checked == selected.count)
-            #expect(execution.processed == 0)
+            #expect(execution.checked == 1) // Preflight stopped at the second photo.
+            #expect(execution.verified == 0 && !execution.isWriting)
             #expect(result.outcomes.map(\.id) == selected.map(\.id))
             for outcome in result.outcomes {
                 #expect(outcome.status == (outcome.id == drifted.id ? .conflict : .unwritten))
@@ -716,11 +786,10 @@ struct BatchTemplateReviewTests {
             let original = try folderBytes(tab)
             var sounds = 0
             workspace.reviewActivity.failureSound = { sounds += 1 }
-            let batch = try await workspace.startBatchTemplate(appendTemplate(), sequenceStart: 37)
+            let batch = try workspace.startBatchTemplate(appendTemplate(), sequenceStart: 37)
             let result = try await waitForResult(batch, in: workspace)
 
             #expect(!result.isSuccessful)
-            #expect(result.retryableIDs.isEmpty)
             #expect(result.outcomes.map(\.status) == [.saved, .failed, .unwritten, .unwritten, .unwritten])
             let retained = try folderBytes(tab)
             let filename = frames[0].sidecar.lastPathComponent
@@ -756,7 +825,7 @@ struct BatchTemplateReviewTests {
         defer { resume.signal() }
         try await withFrames(metadataWriter: writer) { workspace, tab, frames in
             tab.selection = Set(frames.prefix(3).map(\.id))
-            let batch = try await workspace.startBatchTemplate(appendTemplate())
+            let batch = try workspace.startBatchTemplate(appendTemplate())
             _ = try await waitForResult(batch, in: workspace)
             if direction == .redo {
                 workspace.runReviewHistory(.undo)
@@ -814,13 +883,13 @@ struct BatchTemplateReviewTests {
             for _ in 0..<2 {
                 let fresh = testWorkspace(supportDirectory: workspace.batchUndoRoot.deletingLastPathComponent())
                 let reopened = ReviewTab(lease: FolderLease(folder))
-                try await fresh.recoverInterruptedTemplates(in: reopened, lease: reopened.lease)
+                try await fresh.recoverInterruptedMetadataBatches(in: reopened, lease: reopened.lease)
                 let log = await fresh.jobLog.snapshot(matching: .init(jobID: batch.id))
-                #expect(log.entries.count { $0.step == "Interrupted template" } == 1)
-                #expect(log.entries.count { $0.step == "Template · verified" } == (externalEdit ? 1 : 2))
-                #expect(log.entries.count { $0.step == "Template · unattempted" } == 3)
-                #expect(log.entries.count { $0.step == "Template · uncertain" } == (externalEdit ? 1 : 0))
-                #expect(Set(log.entries.filter { $0.step.hasPrefix("Template ·") }.compactMap(\.affectedPath))
+                #expect(log.entries.count { $0.step == "Interrupted metadata batch" } == 1)
+                #expect(log.entries.count { $0.step == "Metadata · verified" } == (externalEdit ? 1 : 2))
+                #expect(log.entries.count { $0.step == "Metadata · unattempted" } == 3)
+                #expect(log.entries.count { $0.step == "Metadata · uncertain" } == (externalEdit ? 1 : 0))
+                #expect(Set(log.entries.filter { $0.step.hasPrefix("Metadata ·") }.compactMap(\.affectedPath))
                         == Set(frames.prefix(5).map(\.sidecar.path)))
                 #expect(fresh.reviewUndoHistory.next(.undo) == nil && fresh.reviewUndoHistory.next(.redo) == nil)
                 #expect(try await fresh.metadata.pendingBatches(root: fresh.batchUndoRoot, folder: folder).isEmpty)
@@ -840,7 +909,7 @@ struct BatchTemplateReviewTests {
             try #require(await workspace.jobLog.recorded(event))
             let fresh = testWorkspace(supportDirectory: workspace.batchUndoRoot.deletingLastPathComponent())
             let reopened = ReviewTab(lease: FolderLease(folder))
-            try await fresh.recoverInterruptedTemplates(in: reopened, lease: reopened.lease)
+            try await fresh.recoverInterruptedMetadataBatches(in: reopened, lease: reopened.lease)
             let log = await fresh.jobLog.snapshot(matching: .init(jobID: batch.id))
             #expect(log.entries.map(\.id) == [event.id])
             #expect(try await fresh.metadata.pendingBatches(root: fresh.batchUndoRoot, folder: folder).isEmpty)
@@ -877,43 +946,6 @@ struct BatchTemplateReviewTests {
             let result = try await store.inspectBatch(batch)
             #expect(result.map(\.outcome) == [.verified, .verified])
             #expect(try folderBytes(tab) == snapshot)
-        }
-    }
-
-    @Test func reopeningAnInterruptedTemplateUndoesOnlyItsOwnWrites() async throws {
-        try await withFrames { workspace, tab, frames in
-            let folder = tab.lease.url
-            let before = try folderBytes(tab)
-            let review = try await workspace.prepareBatchTemplate(appendTemplate())
-            let batch = MetadataBatchJournal(root: workspace.batchUndoRoot, folder: folder, id: UUID())
-            let changes = MetadataChangeRecorder(budget: .init(limit: MetadataChangeRecorder.byteLimit), batch: batch)
-            _ = try await workspace.metadata.applyCaptureSidecar(review.targets[0].write, recordingChanges: changes)
-            #expect(try Data(contentsOf: frames[0].sidecar) != before[frames[0].sidecar.lastPathComponent])
-
-            // A fresh store has no in-memory undo stack and must be able to use the durable receipt.
-            let relaunched = XMPStore()
-            let pending = try await relaunched.pendingBatches(root: workspace.batchUndoRoot, folder: folder)
-            #expect(pending.map(\.id) == [batch.id])
-            let recovered = try await relaunched.reverseBatch(#require(pending.first))
-            #expect(recovered.map(\.url) == [frames[0].sidecar])
-            #expect(try folderBytes(tab) == before)
-            #expect(try await relaunched.pendingBatches(root: workspace.batchUndoRoot, folder: folder).isEmpty)
-        }
-    }
-
-    @Test func interruptedTemplateNeverOverwritesAnExternalEdit() async throws {
-        try await withFrames { workspace, tab, frames in
-            let review = try await workspace.prepareBatchTemplate(appendTemplate())
-            let batch = MetadataBatchJournal(root: workspace.batchUndoRoot, folder: tab.lease.url, id: UUID())
-            let changes = MetadataChangeRecorder(budget: .init(limit: MetadataChangeRecorder.byteLimit), batch: batch)
-            _ = try await workspace.metadata.applyCaptureSidecar(review.targets[0].write, recordingChanges: changes)
-            let other = XMPStore()
-            let sidecar = frames[0].sidecar
-            let snapshot = try await other.read(sidecar)
-            let external = try await other.apply(XMPPatch(caption: .set("Later edit")), to: sidecar, expected: snapshot.version)
-            await #expect(throws: XMPStoreError.sourceChanged) { try await other.reverseBatch(batch) }
-            #expect(try await other.read(sidecar) == external)
-            #expect(try await other.pendingBatches(root: workspace.batchUndoRoot, folder: tab.lease.url).count == 1)
         }
     }
 
@@ -982,8 +1014,8 @@ struct BatchTemplateReviewTests {
             workspace.editSelectionMetadata(.metadata(.headline), value: .text("Correction"), in: session.scope)
             #expect(!editor.canApply(fields, to: target, in: workspace))
             let before = try folderBytes(tab)
-            await #expect(throws: BatchTemplateReviewError.self) {
-                _ = try await workspace.startBatchTemplate(template, matching: target)
+            #expect(throws: BatchTemplateReviewError.self) {
+                _ = try workspace.startBatchTemplate(template, matching: target)
             }
             #expect(try folderBytes(tab) == before)
             #expect(session.isDirty)
@@ -1020,7 +1052,7 @@ struct BatchTemplateReviewTests {
             try #require(workspace.currentSelection.map(\.id) == [last.id, first.id])
             var template = CaptionTemplate()
             template.editTemplateText("Frame {seqn}", for: .headline)
-            let execution = try await workspace.startBatchTemplate(template)
+            let execution = try workspace.startBatchTemplate(template)
             let result = try await waitForResult(execution, in: workspace)
             #expect(result.isSuccessful)
             #expect(try await workspace.metadata.read(last.sidecar).metadata.headline == "Frame 00001")
@@ -1034,7 +1066,7 @@ struct BatchTemplateReviewTests {
             let first = frames[0], second = frames[1]
             tab.selection = [first.id, second.id]
             let original = try await workspace.metadata.read(first.sidecar)
-            let execution = try await workspace.startBatchTemplate(CaptionTemplate(caption: caption(for: first.primary.url)))
+            let execution = try workspace.startBatchTemplate(CaptionTemplate(caption: caption(for: first.primary.url)))
             let result = try await waitForResult(execution, in: workspace)
             #expect(result.outcomes.map(\.status) == [.unchanged, .saved])
             #expect(execution.verified == 2)
@@ -1049,6 +1081,8 @@ struct BatchTemplateReviewTests {
             let original = try await workspace.metadata.read(explicit.sidecar)
             _ = try await workspace.metadata.apply(XMPPatch(label: .set("Blue")), to: explicit.sidecar,
                                                    expected: original.version)
+            let reviewed = try await scanTestCaptures(in: tab.lease.url)
+            tab.replaceCaptures(reviewed, complete: true, marks: workspace.marksStore.localSnapshot, ratings: workspace.ratings)
             tab.sort = .colorClass
             workspace.changeFilters()
             await tab.allRatingsTask?.value
@@ -1066,7 +1100,7 @@ struct BatchTemplateReviewTests {
             tab.selection = [first.id, explicit.id, third.id]
 
             let patch = XMPPatch(iptc: [.photoMechanicColorClass: .set(.text("1"))])
-            let execution = try await workspace.startBatchTemplate(CaptionTemplate(importing: patch))
+            let execution = try workspace.startBatchTemplate(CaptionTemplate(importing: patch))
             let result = try await waitForResult(execution, in: workspace)
             #expect(result.outcomes.map(\.status) == [.saved, .saved, .saved])
             #expect(workspace.portableLabels[first.id] == "Red")
@@ -1089,7 +1123,7 @@ struct BatchTemplateReviewTests {
 
             workspace.updateMetadata(capture) { $0.iptc[.photoMechanicColorClass] = .text("1") }
             workspace.saveMetadata(capture)
-            let task = try #require(workspace.metadataSaves.writes[capture.id])
+            let task = try #require(workspace.metadataSaves.write(for: capture.id))
             await task.value
 
             #expect(workspace.portableLabels[capture.id] == "Red")
@@ -1132,9 +1166,8 @@ struct BatchTemplateReviewTests {
         _ execution: BatchTemplateExecution, in workspace: Workspace
     ) async throws -> BatchTemplateResult {
         if execution.result == nil {
-            try #require(workspace.metadataSaves.writes.count == 1)
-            let task = try #require(workspace.metadataSaves.writes.values.first)
-            await task.value
+            try #require(workspace.metadataSaves.acceptedEdits.count == 1)
+            await execution.waitForCompletion()
         }
         await workspace.focusedMetadataTask?.value
         #expect(workspace.metadataPending.isEmpty)

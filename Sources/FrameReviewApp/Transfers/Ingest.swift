@@ -106,21 +106,6 @@ extension IngestDraft {
     }
 }
 
-struct IngestEjectVolume: Hashable, Sendable {
-    let url: URL
-    let uuid: String
-
-    static func mounted(containing url: URL) -> Self? {
-        let keys: Set<URLResourceKey> = [
-            .volumeURLKey, .volumeUUIDStringKey, .volumeIsEjectableKey, .volumeIsInternalKey, .volumeIsRemovableKey, .volumeIsLocalKey
-        ]
-        guard let values = try? url.resourceValues(forKeys: keys), values.volumeIsEjectable == true,
-              values.volumeIsLocal == true, values.volumeIsRemovable == true || values.volumeIsInternal != true,
-              let root = values.volume, let uuid = values.volumeUUIDString else { return nil }
-        return Self(url: root, uuid: uuid)
-    }
-}
-
 enum IngestStartField: Hashable {
     case sources, source(String), primaryDestination, backupDestination, destination(String)
     case slug, sequence, folderName, fileNames, metadata
@@ -736,7 +721,8 @@ extension Workspace {
         let pendingHistory = initialSources.compactMap { draft.ingestHistoryWork[$0.id]?.task }
         if !mayGeocode { draft.cancelIngestGPSLookup() }
         return draft.preparePreview(onFinish: { [weak self, weak draft] in
-            guard startWhenReady, let self, let draft, self.dialog === draft, draft.isStartingIngest else { return }
+            guard startWhenReady, let self, let draft, self.dialog === draft,
+                  draft.isStartingIngest, !draft.preparing else { return }
             if self.isStoppingTransferForQuit {
                 self.cancelTransferDraft(draft)
             } else {
@@ -807,7 +793,7 @@ extension Workspace {
                 let (preview, locationSummary, sequenceNumbers) = try await self.planIngestWithLocations(
                     sources: inventory, options: options, metadata: rules.preparation, date: date, writePolicy: writePolicy,
                     primary: primary, backup: backup, operations: operations, locations: locations,
-                    onCheckingCaptures: onCheckingCaptures
+                    jobID: request, onCheckingCaptures: onCheckingCaptures
                 )
                 guard draft.isCurrentPreview(request), self.dialog === draft, draft.ingestOptions == options,
                       draft.ingestLocationOverrides.trimmed == locationOverrides,
@@ -816,14 +802,14 @@ extension Workspace {
                     draft.ingestNotice = "No new captures to ingest. \(preview.skippedCaptureCount.formatted()) already ingested."
                 }
                 if startWhenReady, preview.items.isEmpty {
-                    self.recordJobLog(jobID: nil, workflow: .ingest, step: "No new captures",
+                    self.recordJobLog(jobID: request, workflow: .ingest, step: "No new captures",
                                       message: "\(preview.skippedCaptureCount.formatted()) already ingested. No files copied.",
                                       affectedPath: primary.url.path)
                     return
                 }
                 draft.review = ReviewedIngest(
                     preview: preview, sequences: sequenceNumbers, primary: primary, backup: backup,
-                    options: options, writePolicy: writePolicy, readOrder: rules.preparation.readOrder, overrides: locationOverrides,
+                    options: options, overrides: locationOverrides,
                     template: .init(name: metadataName, hasChanges: rules.preparation.hasWork),
                     metadataVariables: metadataVariables, locations: locationSummary
                 )
@@ -1036,7 +1022,7 @@ extension Workspace {
     private func planIngestWithLocations(
         sources: [IngestSourceEntry], options: IngestOptions, metadata: MetadataTemplatePreparation, date: Date, writePolicy: MetadataWritePolicy,
         primary: FolderLease, backup: FolderLease?, operations: FileOperations, locations: IngestPlaceResults?,
-        onCheckingCaptures: (@Sendable (Int, Int) -> Void)? = nil
+        jobID: UUID = UUID(), onCheckingCaptures: (@Sendable (Int, Int) -> Void)? = nil
     ) async throws -> (IngestPreview, IngestLocationSummary, IngestSequenceNumbers) {
         let route = IngestHistoryRoute(primary: primary.url, backup: backup?.url)
         let skipped = try Self.skippedIngestReceipts(sources, route: options.incremental ? route : nil)
@@ -1059,10 +1045,9 @@ extension Workspace {
         let preview = try await operations.previewIngest(
             groups: groups, primary: primary.url, backup: backup?.url,
             sourceRoots: sources.map(\.lease.url), sourceHistorySkippedReceipts: skipped,
-            renamesNewConflicts: options.incremental, date: date,
+            renamesNewConflicts: options.incremental, date: date, jobID: jobID,
             onCheckingCaptures: onCheckingCaptures
         )
-        try await Self.recheckIngestSources(sources)
         return (preview, locationSummary, sequenceNumbers)
     }
 
@@ -1071,18 +1056,6 @@ extension Workspace {
     ) async throws {
         try checkIngestSources(sources, captures: captures)
         try Task.checkCancellation()
-    }
-
-    func confirmPreparedIngest(
-        _ preview: IngestPreview, sources: [IngestSourceEntry], finish: IngestFinishAction?,
-        operations: FileOperations, context: ExportIngestContext? = nil, validate: @MainActor () throws -> Void
-    ) async throws -> FileJob {
-        try await Self.recheckIngestSources(sources, captures: preview.skippedCaptureCount > 0)
-        try validate()
-        if let block = newTransferPlanBlock(for: preview.items.lazy.flatMap({ [$0.source, $0.destination] })) {
-            throw HandoffAdmissionError(reason: block)
-        }
-        return try await operations.confirmIngest(preview, after: finish, context: context)
     }
 
     nonisolated private static func checkIngestSources(_ sources: [IngestSourceEntry], captures: Bool = false) throws {
@@ -1106,17 +1079,13 @@ extension Workspace {
             draft.ingestStartFeedback = .init(field: .metadata, message: "Review the hidden metadata changes before starting.")
             return nil
         }
-        guard review.matches(draft, policy: preferences.metadataWriteMode, order: preferences.metadataReadOrder) else {
+        guard review.matches(draft) else {
             draft.invalidatePlan()
             draft.error = Self.ingestOptionsChanged
             return nil
         }
         let preview = review.preview
         let primary = review.primary
-        if let block = newTransferPlanBlock(for: preview.items.lazy.flatMap({ [$0.source, $0.destination] })) {
-            draft.error = block
-            return nil
-        }
         let sources = draft.ingestSources
         let backup = review.backup
         let locationSummary = review.locations
@@ -1129,19 +1098,17 @@ extension Workspace {
             }
             do {
                 let context = ExportIngestContext(slug: review.options.slug, templateName: review.template.name)
-                let job = try await confirmPreparedIngest(preview, sources: sources, finish: .openFirst,
-                                                         operations: operations, context: context) {
-                    guard self.dialog === draft, draft.ingestPreview != nil else { throw CancellationError() }
-                    guard review.matches(draft, policy: self.preferences.metadataWriteMode, order: self.preferences.metadataReadOrder) else {
-                        draft.invalidatePlan()
-                        throw HandoffAdmissionError(reason: Self.ingestOptionsChanged)
-                    }
+                try await Self.recheckIngestSources(sources, captures: preview.skippedCaptureCount > 0)
+                guard self.dialog === draft, draft.ingestPreview != nil else { throw CancellationError() }
+                if let block = newTransferPlanBlock(for: preview.items.lazy.flatMap({ [$0.source, $0.destination] })) {
+                    throw HandoffAdmissionError(reason: block)
                 }
+                let job = try await operations.confirmIngest(preview, after: .openFirst, context: context)
                 guard job.items.contains(where: { $0.role == .primary }) else {
                     throw FileOperationError.noFiles
                 }
                 try launchConfirmedIngest(job, sources: sources.map(\.lease), primary: primary, backup: backup,
-                                          ejectWhenComplete: false, activationRevision: activationRevision)
+                                          activationRevision: activationRevision)
                 if preview.skippedCaptureCount > 0 {
                     let count = preview.skippedCaptureCount
                     let captures = count == 1 ? "capture" : "captures"
@@ -1194,18 +1161,6 @@ extension Workspace {
 }
 
 extension Workspace {
-    func openVerifiedIngestFolder(
-        _ action: IngestFinishAction?, folder: URL, atCompletion: Bool, root: FolderLease?
-    ) {
-        let background: Bool
-        switch (action, atCompletion) {
-        case (.openFirst, false), (.openAtCompletion, true): background = false
-        case (.openFirstInBackground, false), (.openAtCompletionInBackground, true): background = true
-        default: return
-        }
-        openIngestFolder(folder, inBackground: background, root: root)
-    }
-
     func openIngestFolder(_ folder: URL, inBackground background: Bool, root: FolderLease?) {
         let path = folder.resolvingSymlinksInPath().path
         if let existing = tabs.first(where: { $0.lease.url.resolvingSymlinksInPath().path == path }) {
@@ -1217,27 +1172,8 @@ extension Workspace {
         }
         let parent = root ?? (try? access.authorization(for: folder))
         let lease = FolderLease.reusing(parent, for: folder)
-        access.remember(lease, asRecent: true)
-        addTab(lease, activateTab: !background)
+        addTab(lease, reference: access.remember(lease, asRecent: true), activateTab: !background)
         if !background { showGrid() }
-    }
-
-    func ejectCompletedIngestVolumes(_ volumes: Set<IngestEjectVolume>) {
-        guard !volumes.isEmpty else { return }
-        Task {
-            let failures = await Task.detached(priority: .utility) {
-                volumes.compactMap { volume -> String? in
-                    guard IngestEjectVolume.mounted(containing: volume.url) == volume else { return nil }
-                    do {
-                        try NSWorkspace.shared.unmountAndEjectDevice(at: volume.url)
-                        return nil
-                    } catch {
-                        return "\(volume.url.lastPathComponent). \(error.localizedDescription)"
-                    }
-                }
-            }.value
-            if !failures.isEmpty { notice = "Files were verified. Some source volumes could not be ejected.\n\n" + failures.joined(separator: "\n") }
-        }
     }
 
     private func ingestSourceOverlaps(_ lease: FolderLease, in draft: IngestDraft) -> Bool {

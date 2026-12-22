@@ -173,7 +173,8 @@ final class FolderAccess {
         return lease
     }
 
-    func remember(_ lease: FolderLease, asRecent: Bool, recordedPath: String? = nil) {
+    @discardableResult
+    func remember(_ lease: FolderLease, asRecent: Bool, recordedPath: String? = nil) -> FolderReference {
         let path = recordedPath ?? lease.url.path
         let renewed = try? lease.bookmarkData()
         // A destination opened through its parent's scope may be unable to renew its own bookmark.
@@ -190,7 +191,9 @@ final class FolderAccess {
         if asRecent {
             let recentReference = FolderReference(path: path, bookmark: renewed ?? previousRecent ?? savedBookmark)
             upsert(recentReference, in: .reviewFolders, limit: 16)
+            return recentReference
         }
+        return reference
     }
 
     func open(_ reference: FolderReference) async throws -> FolderLease {
@@ -203,13 +206,8 @@ final class FolderAccess {
             : nil
         let reference = known ?? reference
         let resolved = try await Task.detached(priority: .userInitiated) { () throws -> (FolderLease?, Data?) in
-            if let bookmark = reference.bookmark {
-                let (lease, stale) = try Self.resolveBookmark(bookmark)
-                guard lease.url.resolvingSymlinksInPath().path == url.resolvingSymlinksInPath().path else {
-                    throw FolderAccessError.reconnect(reference.name)
-                }
-                try Self.requireReadableDirectory(lease.url)
-                let renewal = stale ? try? lease.bookmarkData() : nil
+            if reference.bookmark != nil {
+                let (lease, renewal) = try Self.resolveExactBookmark(reference)
                 return (lease.url.path == url.path ? lease : FolderLease(url, parent: lease), renewal)
             }
             return ((try? Self.requireReadableDirectory(url)).map { FolderLease(url) }, nil)
@@ -235,6 +233,7 @@ final class FolderAccess {
     func openBrowserFolder(_ reference: FolderReference) async throws -> FolderLease {
         do { return try await open(reference) }
         catch {
+            try Task.checkCancellation()
             guard let bookmark = reference.bookmark else { throw error }
             let known = load(.authorizedFolders).first { $0.path == reference.path }
             let lease = try await Task.detached(priority: .userInitiated) {
@@ -350,17 +349,12 @@ final class FolderAccess {
     }
 
     private func openExactAuthorization(_ reference: FolderReference) throws -> FolderLease {
-        let url = URL(filePath: reference.path, directoryHint: .isDirectory)
-        guard let bookmark = reference.bookmark else {
-            try Self.requireReadableDirectory(url)
-            return FolderLease(url)
+        guard reference.bookmark != nil else {
+            try Self.requireReadableDirectory(reference.url)
+            return FolderLease(reference.url)
         }
-        let (lease, stale) = try Self.resolveBookmark(bookmark)
-        guard lease.url.resolvingSymlinksInPath().path == url.resolvingSymlinksInPath().path else {
-            throw FolderAccessError.reconnect(reference.name)
-        }
-        try Self.requireReadableDirectory(lease.url)
-        if stale { refreshSavedBookmark(reference, at: reference.path, bookmark: try? lease.bookmarkData()) }
+        let (lease, renewal) = try Self.resolveExactBookmark(reference)
+        refreshSavedBookmark(reference, at: reference.path, bookmark: renewal)
         return lease
     }
 
@@ -372,14 +366,18 @@ final class FolderAccess {
     }
 
     func restoredPinnedDestination(_ reference: FolderReference) throws -> (lease: FolderLease, renewal: Data?) {
+        let result = try Self.resolveExactBookmark(reference)
+        guard result.lease.hasSecurityScope else { throw FolderAccessError.reconnect(reference.name) }
+        return result
+    }
+
+    private nonisolated static func resolveExactBookmark(_ reference: FolderReference) throws -> (lease: FolderLease, renewal: Data?) {
         guard let bookmark = reference.bookmark else { throw FolderAccessError.reconnect(reference.name) }
-        let (lease, stale) = try Self.resolveBookmark(bookmark)
-        let expected = URL(filePath: reference.path, directoryHint: .isDirectory)
-        guard lease.hasSecurityScope,
-              lease.url.resolvingSymlinksInPath().path == expected.resolvingSymlinksInPath().path else {
+        let (lease, stale) = try resolveBookmark(bookmark)
+        guard lease.url.resolvingSymlinksInPath().path == reference.url.resolvingSymlinksInPath().path else {
             throw FolderAccessError.reconnect(reference.name)
         }
-        try Self.requireReadableDirectory(lease.url)
+        try requireReadableDirectory(lease.url)
         return (lease, stale ? try? lease.bookmarkData() : nil)
     }
 
@@ -420,35 +418,10 @@ final class FolderAccess {
         }
     }
 
-    func addBrowseFolder(_ lease: FolderLease) {
-        remember(lease, asRecent: false)
-        var roots = load(.browseFolders)
-        guard !roots.contains(where: { $0.path == lease.url.path }) else { return }
-        let reference = load(.authorizedFolders).first { $0.path == lease.url.path }
-            ?? FolderReference(path: lease.url.path, bookmark: nil)
-        roots.append(reference)
-        save(roots, key: .browseFolders)
-    }
-
-    func removeBrowseFolder(_ reference: FolderReference) {
-        save(load(.browseFolders).filter { $0.path != reference.path }, key: .browseFolders)
-    }
-
     func moveFavorites(_ paths: [String], before target: String?) {
         var items = load(.favoriteFolders)
         guard items.moveSidebarItems(paths, before: target, by: \.path) else { return }
         save(items, key: .favoriteFolders)
-    }
-
-    func moveBrowseFolders(_ paths: [String], before target: String?) {
-        var items = load(.browseFolders)
-        guard items.moveSidebarItems(paths, before: target, by: \.path) else { return }
-        save(items, key: .browseFolders)
-    }
-
-    func reconnectBrowseFolder(_ reference: FolderReference, lease: FolderLease) {
-        guard load(.browseFolders).contains(where: { $0.path == reference.path }) else { return }
-        remember(lease, asRecent: false, recordedPath: reference.path)
     }
 
     func refreshSavedBookmark(_ reference: FolderReference, at path: String, bookmark: Data?) {
@@ -486,14 +459,15 @@ final class FolderAccess {
     private func replaceSavedReference(at path: String, with item: FolderReference, in key: ListKey) {
         var items = load(key)
         if item.path != path { items.removeAll { $0.path == item.path } }
-        guard let index = items.firstIndex(where: { $0.path == path }) else { return }
+        guard let index = items.firstIndex(where: { $0.path == path }), items[index] != item else { return }
         items[index] = item
         save(items, key: key)
     }
 
     private func upsert(_ item: FolderReference, in key: ListKey, limit: Int) {
-        let previous = load(key).filter { $0.id != item.id }
-        save([item] + Array(previous.prefix(limit - 1)), key: key)
+        let previous = load(key)
+        guard previous.first != item || previous.count > limit else { return }
+        save([item] + previous.lazy.filter { $0.id != item.id }.prefix(limit - 1), key: key)
     }
 
     private func decoded(_ key: ListKey) -> [FolderReference]? {

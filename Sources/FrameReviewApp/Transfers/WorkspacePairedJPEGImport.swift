@@ -82,7 +82,7 @@ struct PairedJPEGImportView: View {
     }
 
     private var approvedReview: BatchTemplateReview? {
-        guard let review, case .pairedJPEGImport(let reviewedMode) = review.edit, reviewedMode == mode, issue == nil,
+        guard let review, review.importMode == mode, issue == nil,
               review.targets.contains(where: { $0.jpegImport?.changes.isEmpty == false }) else { return nil }
         return review
     }

@@ -15,41 +15,28 @@ final class MetadataReadCache {
         private let generation: Int
         private let order: MetadataReadOrder
         private weak var lease: FolderLease?
-        private(set) var pending: Task<XMPReviewMetadata, Error>?
-        private enum State { case reading, ready, checked }
-        private var state = State.reading
+        let pending: Task<XMPReviewMetadata, Error>
 
         fileprivate init(_ capture: PhotoCapture, lease: FolderLease, workspace: Workspace, reader: XMPStore) {
             self.capture = capture
             self.lease = lease
             generation = workspace.metadataSaves.generations[capture.id, default: 0]
             order = workspace.preferences.metadataReadOrder
-            pending = Task.immediate { [weak self, order] in
+            pending = Task.immediate { [order] in
                 defer { withExtendedLifetime(lease) {} }
-                let result = try await reader.readReviewMetadata(for: capture, readOrder: order)
-                self?.state = .ready
-                return result
+                return try await reader.readReviewMetadata(for: capture, readOrder: order)
             }
         }
 
-        deinit { pending?.cancel() }
+        deinit { pending.cancel() }
 
         fileprivate func matches(_ photo: PhotoCapture, lease: FolderLease, workspace: Workspace) -> Bool {
             capture == photo && self.lease === lease && order == workspace.preferences.metadataReadOrder
                 && generation == workspace.metadataSaves.generations[photo.id, default: 0]
         }
 
-        // Save & Next can check a completed read just before moving. A slow read
-        // never holds up navigation and is checked by the loader when it finishes.
-        func checkIfReady() async -> Bool {
-            guard state == .ready else { return true }
-            guard await MetadataReadCache.filesAreCurrent(capture) else { return false }
-            state = .checked
-            return true
-        }
-
         func value() async -> XMPReviewMetadata? {
-            guard let pending else { return nil }
+            let pending = pending
             // A speculative failure is a miss. Only the focused read can report an error.
             let result = await withTaskCancellationHandler {
                 try? await pending.value
@@ -97,22 +84,16 @@ final class MetadataReadCache {
 
     fileprivate func prepare(_ photos: [PhotoCapture], in tab: ReviewTab, workspace: Workspace) {
         var next: [String: Read] = [:]
-        for photo in photos {
-            next[photo.id] = read(for: photo, in: tab, workspace: workspace, reader: background)
+        for photo in photos where !photo.hasAmbiguousCompanions && !workspace.marksStore.isWriting(photo.id)
+            && !workspace.draftStore.hasDraft(for: photo.id) && !workspace.draftStore.recoveredIDs.contains(photo.id) {
+            next[photo.id] = take(photo, lease: tab.lease, workspace: workspace)
+                ?? Read(photo, lease: tab.lease, workspace: workspace, reader: background)
         }
         neighbors = next
     }
 
-    func read(for photo: PhotoCapture, in tab: ReviewTab, workspace: Workspace, reader: XMPStore? = nil) -> Read? {
-        guard !photo.hasAmbiguousCompanions, !workspace.marksStore.isWriting(photo.id),
-              !workspace.draftStore.hasDraft(for: photo.id), !workspace.draftStore.recoveredIDs.contains(photo.id)
-        else { return nil }
-        return take(photo, lease: tab.lease, workspace: workspace)
-            ?? Read(photo, lease: tab.lease, workspace: workspace, reader: reader ?? workspace.focusedMetadataReader)
-    }
-
-    func take(_ photo: PhotoCapture, prepared: Read? = nil, lease: FolderLease, workspace: Workspace) -> Read? {
-        let cached = prepared ?? neighbors.removeValue(forKey: photo.id)
+    func take(_ photo: PhotoCapture, lease: FolderLease, workspace: Workspace) -> Read? {
+        let cached = neighbors.removeValue(forKey: photo.id)
         guard let cached, cached.matches(photo, lease: lease, workspace: workspace) else { return nil }
         return cached
     }

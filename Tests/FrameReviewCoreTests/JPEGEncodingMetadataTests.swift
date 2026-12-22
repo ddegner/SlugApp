@@ -78,7 +78,7 @@ final class JPEGEncodingMetadataTests: XCTestCase {
         XCTAssertEqual(unequal, 0)
     }
 
-    func testReadsStoredMetadataAndSavesSidecarForUnqualifiedJPEGCoding() async throws {
+    func testUnqualifiedJPEGCodingRequiresAnExplicitSidecarOnlySave() async throws {
         guard let path = ProcessInfo.processInfo.environment["FRAME_REVIEW_JPEG_ENCODING_FIXTURES"] else {
             throw XCTSkip("Generate the optional JPEG encoding fixtures with tools/compatibility/jpeg-fixtures.py")
         }
@@ -111,16 +111,18 @@ final class JPEGEncodingMetadataTests: XCTestCase {
             XCTAssertEqual(metadata.values.keywords, ["original keyword"], name)
 
             let patch = XMPPatch(rating: .set(4), keywords: .replace([]))
-            let plan = try await store.planCaptureWrite(patch, to: capture, policy: .sidecarAndJPEG)
-            let saved = try await store.applyCaptureSidecar(plan)
-            let projection = try XCTUnwrap(saved.projections.first)
             do {
-                _ = try await store.applyCaptureProjection(projection, capture: capture)
-                XCTFail("Expected encoder-specific fallback for \(name)")
-            } catch let failure as MetadataProjectionWriteFailure {
-                XCTAssertEqual(failure.publication, .notPublished, name)
-                XCTAssertEqual(failure.underlyingError as? XMPStoreError, .unsupportedJPEG, name)
+                _ = try await store.planCaptureWrite(patch, to: capture, policy: .sidecarAndJPEG)
+                XCTFail("Expected unsupported JPEG encoding for \(name)")
+            } catch let error as XMPStoreError {
+                XCTAssertEqual(error, .unsupportedJPEG, name)
             }
+            XCTAssertFalse(FileManager.default.fileExists(atPath: capture.sidecar.path), name)
+            XCTAssertEqual(try Data(contentsOf: url), original, name)
+
+            let plan = try await store.planCaptureWrite(patch, to: capture, policy: .sidecar)
+            let saved = try await store.applyCaptureSidecar(plan)
+            XCTAssertTrue(saved.projections.isEmpty, name)
             let sidecar = try await store.read(capture.sidecar)
             XCTAssertEqual(sidecar.metadata.rating, 4, name)
             XCTAssertTrue(sidecar.hasExplicitKeywords, name)

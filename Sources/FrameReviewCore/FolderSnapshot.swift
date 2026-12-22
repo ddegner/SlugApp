@@ -7,16 +7,16 @@ struct FolderSnapshot: Codable, Equatable, Sendable {
     private(set) var directories: [String: FileIdentity] = [:]
     private(set) var files: [String: FileVersion] = [:]
 
-    init(_ root: JobDirectory, cancellable: Bool = true) throws {
-        try enumerate(root, prefix: "", cancellable: cancellable)
+    init(_ root: JobDirectory) throws {
+        try enumerate(root, prefix: "")
     }
 
-    private mutating func enumerate(_ folder: JobDirectory, prefix: String, cancellable: Bool) throws {
+    private mutating func enumerate(_ folder: JobDirectory, prefix: String) throws {
         try folder.checkPathIdentity()
         directories[prefix] = folder.identity
         try folder.forEachLeaf(requiringValidNames: true) { name in
             guard name != ".", name != ".." else { return }
-            if cancellable { try Task.checkCancellation() }
+            try Task.checkCancellation()
             let path = prefix + name
             let url = folder.url.appendingPathComponent(name)
             guard let state = try folder.state(name) else { throw FileOperationError.changed(url) }
@@ -28,7 +28,7 @@ struct FolderSnapshot: Codable, Equatable, Sendable {
                 guard directories[path + "/"] == nil,
                       let child = try folder.openSubfolderIfPresent(name, writable: false),
                       child.identity == FileIdentity(state) else { throw FileOperationError.changed(url) }
-                try enumerate(child, prefix: path + "/", cancellable: cancellable)
+                try enumerate(child, prefix: path + "/")
             default:
                 throw FileOperationError.unavailable(url, "This folder contains a link or special file that cannot be copied safely.")
             }
@@ -136,12 +136,13 @@ public struct FolderLocationReceipt: Codable, Sendable {
     let parent: FileIdentity
     let volume: String?
     let snapshot: FolderSnapshot
+    var supportsRestore: Bool?
     public var byteCount: Int {
         512 + snapshot.files.keys.reduce(0) { $0 + 256 + $1.utf8.count }
             + snapshot.directories.keys.reduce(0) { $0 + 128 + $1.utf8.count }
     }
 
-    func validate(cancellable: Bool = true, forReversal: Bool = true) throws -> JobDirectory {
+    func validate(forReversal: Bool = true) throws -> JobDirectory {
         // Finder can move to Trash on volumes that do not support our exclusive restore operation.
         let root = try JobDirectory(url: original.deletingLastPathComponent(), writable: forReversal)
         let vacant = try !root.contains(original.lastPathComponent)
@@ -156,7 +157,7 @@ public struct FolderLocationReceipt: Codable, Sendable {
             folder = try root.openSubfolderIfPresent(original.lastPathComponent, writable: false)
         }
         guard let folder, folder.device == root.device, folder.identity == snapshot.directories[""],
-              try FolderSnapshot(folder, cancellable: cancellable) == snapshot else {
+              try FolderSnapshot(folder) == snapshot else {
             throw FileOperationError.changed(current)
         }
         return root

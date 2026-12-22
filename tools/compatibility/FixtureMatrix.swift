@@ -106,6 +106,28 @@ struct FixtureMatrix {
         }
     }
 
+    // The human message may change with branding or localization. Test the reason itself.
+    private static func recordRefusal(_ error: Error, in row: inout [String: Any]) {
+        row["embeddingRefusal"] = error.localizedDescription
+        let cause = (error as? MetadataProjectionWriteFailure)?.underlyingError ?? error
+        guard let refusal = cause as? XMPStoreError else { return }
+        let code: String
+        switch refusal {
+        case .unsupportedHDRJPEG: code = "unsupportedHDRJPEG"
+        case .unsupportedNamedJPEGXMPSubject: code = "unsupportedNamedJPEGXMPSubject"
+        case .unsupportedJPEG: code = "unsupportedJPEG"
+        case .protectedJPEG: code = "protectedJPEG"
+        case .malformedJPEG: code = "malformedJPEG"
+        case .ambiguousJPEGXMP: code = "ambiguousJPEGXMP"
+        case .invalidStandardJPEGXMP: code = "invalidStandardJPEGXMP"
+        case .unindexedJPEGTrailingData: code = "unindexedJPEGTrailingData"
+        case .multiPictureJPEGFixedOffsets: code = "multiPictureJPEGFixedOffsets"
+        case .unsupportedLegacyIPTC("the JPEG character encoding"): code = "unsupportedIPTCEncoding"
+        default: return
+        }
+        row["embeddingRefusalCode"] = code
+    }
+
     private static func check(_ capture: PhotoCapture, store: XMPStore, pipeline: MediaPipeline,
                               hasFixtureSidecar: Bool, sidecarOnly: Bool, row: inout [String: Any]) async {
         let primary = capture.primary
@@ -149,12 +171,16 @@ struct FixtureMatrix {
                 row["fixtureSidecar"] = try digest(capture.sidecar) == before
                 row["embedding"] = published.revision != primary.revision
             } catch {
-                row["embeddingRefusal"] = error.localizedDescription
+                recordRefusal(error, in: &row)
             }
             await pipeline.discardDecodedImages()
             return
         }
-        let patch = XMPPatch(rating: .set(4), caption: .set("Frame Review compatibility receipt"), keywords: .replace([]))
+        let caption = "Frame Review compatibility receipt"
+        let patch = XMPPatch(rating: .set(4), caption: .set(caption), keywords: .replace([]))
+        func matchesEdit(_ values: XMPMetadata) -> Bool {
+            values.rating == 4 && values.caption == caption && values.keywords.isEmpty
+        }
         do {
             let policy: MetadataWritePolicy = sidecarOnly ? .sidecar : .sidecarRAWAndJPEG
             let plan: CaptureMetadataWritePlan
@@ -167,22 +193,21 @@ struct FixtureMatrix {
                       !FileManager.default.fileExists(atPath: capture.sidecar.path) else {
                     throw refusal
                 }
-                row["embeddingRefusal"] = refusal.localizedDescription
+                recordRefusal(refusal, in: &row)
                 row["refusedBeforePublication"] = true
                 plan = try await store.planCaptureWrite(patch, to: capture, policy: .sidecar)
             }
             let saved = try await store.applyCaptureSidecar(plan)
             let sidecar = try await store.read(capture.sidecar)
-            row["sidecar"] = sidecar.metadata.rating == 4 && sidecar.metadata.caption == "Frame Review compatibility receipt"
+            row["sidecar"] = matchesEdit(sidecar.metadata)
             if sidecarOnly || row["refusedBeforePublication"] != nil, !saved.projections.isEmpty { throw MatrixError.unexpectedSidecarOnlyProjection }
             if let projection = saved.projections.first {
                 do {
                     let updated = try await store.applyCaptureProjection(projection, capture: capture)
                     let values = try await store.readEmbedded(updated.url)
-                    row["embedding"] = updated.revision != primary.revision && values.rating == 4
-                        && values.caption == "Frame Review compatibility receipt" && values.keywords.isEmpty
+                    row["embedding"] = updated.revision != primary.revision && matchesEdit(values)
                 } catch {
-                    row["embeddingRefusal"] = error.localizedDescription
+                    recordRefusal(error, in: &row)
                 }
             } else if row["embeddingRefusal"] == nil {
                 row["embedding"] = "sidecar only"

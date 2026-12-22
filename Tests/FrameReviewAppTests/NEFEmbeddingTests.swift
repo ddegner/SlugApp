@@ -26,12 +26,7 @@ struct NEFEmbeddingTests {
         let focused = tab.captures[0]
         workspace.selectAll()
         tab.focus = focused.id
-        workspace.requestMetadataEmbedding(in: .nef)
-        let request = try #require(workspace.metadataEmbeddingRequest)
-        #expect(request.format.commandTitle == "Embed Saved Metadata in Nikon NEFs…")
-        #expect(request.format.confirmationTitle == "Embed Saved Metadata in Nikon NEFs?")
-        #expect(request.scopeText.contains("existing writable XMP packet in a verified Nikon camera layout"))
-        #expect(request.scopeText.contains("1 selected frame has no Nikon NEF"))
+        let request = try #require(workspace.embeddingRequest(in: .nef))
         #expect(request.captures.map(\.primary.url) == [unsupported, withoutSidecar])
         #expect(request.captures.first?.raster?.url == jpeg)
 
@@ -43,7 +38,7 @@ struct NEFEmbeddingTests {
         #expect(workspace.displayedJobStatus?.message?.contains("A.NEF.") == true)
         #expect(workspace.metadataPending.isEmpty)
         #expect(workspace.metadataEmbeddingProgress == nil)
-        #expect(tab.selection == Set(request.selectionIDs))
+        #expect(tab.selection == Set(tab.captures.map(\.id)))
         #expect(tab.focus == focused.id)
         #expect(try files.map { try Data(contentsOf: $0) } == before)
     }
@@ -73,8 +68,7 @@ struct NEFEmbeddingTests {
         try #require(pair.isPair)
         workspace.select(pair.id)
         let sources = try await renditions(for: pair, pipeline: workspace.media)
-        workspace.requestMetadataEmbedding(in: .nef)
-        let request = try #require(workspace.metadataEmbeddingRequest)
+        let request = try #require(workspace.embeddingRequest(in: .nef))
         #expect(request.captures == [pair])
         await (try #require(workspace.embedMetadata(request))).value
         while let scan = tab.scanTask { await scan.value }

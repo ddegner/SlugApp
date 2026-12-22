@@ -54,9 +54,7 @@ struct CR3EmbeddingTests {
         let capture = try #require(tab.captures.first)
         workspace.select(capture.id)
         let originalRenditions = try await renditions(for: capture, from: workspace.media)
-        workspace.requestMetadataEmbedding(in: .cr3)
-        let request = try #require(workspace.metadataEmbeddingRequest)
-        #expect(request.format.commandTitle == "Embed Saved Metadata in Canon CR3s…")
+        let request = try #require(workspace.embeddingRequest(in: .cr3))
         #expect(request.captures == [capture])
         await (try #require(workspace.embedMetadata(request))).value
         while let scan = tab.scanTask { await scan.value }

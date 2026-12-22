@@ -304,7 +304,7 @@ struct FolderBrowserNavigationTests {
         let version = try await workspace.metadata.read(target.sidecar).version
         workspace.editorialPastes[target.id] = SingleEditorialPaste(
             tabID: first.id, capture: target, expectedSidecarVersion: version,
-            clipboard: EditorialClipboard(sourceName: source.filename, snapshot: snapshot)
+            clipboard: EditorialClipboard(sourceName: source.filename, snapshot: snapshot), fields: [.metadata(.caption)]
         )
         for index in 0..<19 {
             let folder = try fixture.folder("Visit \(index)", photos: ["Frame.JPG"])

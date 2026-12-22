@@ -44,7 +44,7 @@ struct TransferReconnectFileImporter: ViewModifier {
 }
 
 extension Workspace {
-    var canResumeTransfers: Bool {
+    var canReconnectTransferFolders: Bool {
         dialog == nil && transferReconnectRequest == nil && !isQuitting && !runningTransfer
             && !exports.isWorking && transferCommitTask == nil && captureOneCatalogStatus == nil
     }
@@ -70,7 +70,7 @@ extension Workspace {
         _ folder: URL, for job: FileJob,
         isSelected: @escaping @MainActor () -> Bool, report: @escaping @MainActor (String) -> Void
     ) -> TransferReconnectRequest? {
-        guard canResumeTransfers, isSelected(), job.canReconnectTransferFolder(folder),
+        guard canReconnectTransferFolders, isSelected(), job.canReconnectTransferFolder(folder),
               jobLogWindow?.attachedSheet == nil else { return nil }
         let request = TransferReconnectRequest(job: job, folder: folder, isSelected: isSelected, report: report)
         transferReconnectRequest = request

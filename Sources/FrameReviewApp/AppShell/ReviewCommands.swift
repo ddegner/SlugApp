@@ -80,10 +80,9 @@ struct ReviewCommands: Commands {
             item(.ingest)
             item(.rename)
             item(.copyPhotos)
+            item(.duplicatePhotos)
             item(.exportPhotos)
-            item(.exportSecondaryDestination)
-            item(.exportThirdDestination)
-            item(.exportFourthDestination)
+            ForEach(ExportDestinationSlot.allCases, id: \.self) { item($0.command) }
             item(.systemPreview)
             item(.revealInFinder)
             Divider()
@@ -196,19 +195,21 @@ struct ReviewCommands: Commands {
             item(.showShortcutHelp)
             item(.printKeyboardShortcuts)
             item(.customizeExportPlugins)
+            Divider()
+            Link("Privacy Policy", destination: URL(string: "https://ddegner.github.io/slug/privacy/")!)
         }
     }
 
     private var filterMenu: some View {
         Menu(ShortcutCommand.Submenu.filter.rawValue) {
             Menu(ShortcutCommand.Submenu.filterScope.rawValue) {
-                ForEach(ShortcutCommand.filterScopeCommands, id: \.self) { filterItem($0) }
+                ForEach(ShortcutCommand.filterScopeCommands, id: \.self) { checked($0) }
             }
             Menu(ShortcutCommand.Submenu.stars.rawValue) {
-                ForEach(ShortcutCommand.filterRatingCommands, id: \.self) { filterItem($0) }
+                ForEach(ShortcutCommand.filterRatingCommands, id: \.self) { checked($0) }
             }
             Menu(ShortcutCommand.Submenu.colors.rawValue) {
-                ForEach(ShortcutCommand.filterColorCommands, id: \.self) { filterItem($0) }
+                ForEach(ShortcutCommand.filterColorCommands, id: \.self) { checked($0) }
             }
             Divider()
             item(.clearFilters)
@@ -222,7 +223,7 @@ struct ReviewCommands: Commands {
                 if index > 0 { Divider() }
                 ForEach(groups[index]) { choice in
                     if let command = choice.command {
-                        if choice.isChecked(in: workspace.activeTab) != nil {
+                        if choice.isToggle {
                             checked(command)
                         } else {
                             item(command)
@@ -237,10 +238,6 @@ struct ReviewCommands: Commands {
                 }
             }
         }
-    }
-
-    private func filterItem(_ command: ShortcutCommand) -> some View {
-        return checked(command)
     }
 
     private var canUseReviewCommands: Bool {
@@ -315,6 +312,8 @@ struct ReviewCommands: Commands {
 }
 
 struct FrameReviewHelpView: View {
+    let workspace: Workspace
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
@@ -325,7 +324,10 @@ struct FrameReviewHelpView: View {
                 Text("While editing metadata, Escape returns keyboard control to the photo and keeps Details open. Composition, completion menus, and dialogs handle Escape first. Tab and Shift-Tab follow the displayed metadata fields.")
                 Text("Pull down at the top of the Contact Sheet to show subfolder icons and Up One Folder.")
                 Text("Folders and Favorites share one browser. Select a folder to show its photos. Use Back, Forward, or the path in the status bar to navigate. Removing a sidebar location keeps its photos open.")
-                Text("Choose File → Copy Photos to copy the selection to a folder. With photos in focus, E, ⇧E, ⌘E and ⇧⌘E select the first four Export destinations in order in the built-in sets. Press Return to use the highlighted destination. Window → Log shows the job history.")
+                Text("Choose File → Copy Photos to copy the selection to a folder. \(workspace.shortcutHelp("Export", for: .exportPhotos)) opens with no destination selected. Press Return to use the highlighted destination. Window → Log shows the job history.")
+                ForEach(ExportDestinationSlot.allCases, id: \.command) { slot in
+                    Text(verbatim: workspace.shortcutHelp(slot.command.title, for: slot.command))
+                }
                 Text("Use Help → Keyboard Shortcuts to see the active set, or Settings → Keyboard Shortcuts to change it.")
             }
             .padding(24)
@@ -342,12 +344,7 @@ struct ReviewSortMenuChoice: Identifiable {
     var id: String { command.map { String(describing: $0) } ?? "custom-\(preset?.slot ?? 0)" }
     var title: String { command?.title ?? preset?.name ?? "" }
 
-    @MainActor func isChecked(in tab: ReviewTab?) -> Bool? {
-        if let preset { return tab?.sort == .custom && tab?.customSortSlot == preset.slot }
-        if command == .reverseSort { return tab?.reverse == true }
-        if let sort = command?.sort { return tab?.sort == sort }
-        return nil
-    }
+    var isToggle: Bool { preset != nil || command == .reverseSort || command?.sort != nil }
 }
 
 extension Workspace {

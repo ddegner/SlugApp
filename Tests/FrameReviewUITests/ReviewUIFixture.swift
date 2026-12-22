@@ -94,6 +94,28 @@ final class ReviewUIFixture {
         try await wait { self.preview.exists && self.preview.title.hasPrefix(String(Self.filename(index).dropLast(4))) }
     }
 
+    // The grid exposes the current frame in AXHelp, independently of AXSelected.
+    func isCurrentGridPhoto(_ tile: XCUIElement) -> Bool? {
+        guard tile.exists else { return nil }
+        let frame = tile.frame
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(AXUIElementCreateApplication(pid), Float(frame.midX),
+                                              Float(frame.midY), &hit) == .success, let hit else { return nil }
+        var label: CFTypeRef?
+        AXUIElementCopyAttributeValue(hit, kAXDescriptionAttribute as CFString, &label)
+        guard label as? String == tile.label else { return nil }
+        var help: CFTypeRef?
+        AXUIElementCopyAttributeValue(hit, kAXHelpAttribute as CFString, &help)
+        return (help as? String)?.hasPrefix("Current frame") == true
+    }
+
+    func moveInGrid(_ key: XCUIKeyboardKey, to tile: XCUIElement) async throws {
+        let wasSelected = tile.isSelected
+        app.typeKey(key, modifierFlags: [])
+        try await wait { self.isCurrentGridPhoto(tile) == true }
+        XCTAssertEqual(tile.isSelected, wasSelected)
+    }
+
     var deliveredInput: [[String: String]] {
         guard let data = try? Data(contentsOf: root.appending(path: "input-events.json")) else { return [] }
         if let records = try? JSONSerialization.jsonObject(with: data) as? [[String: String]] { return records }

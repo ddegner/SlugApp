@@ -61,7 +61,7 @@ struct CustomSortWorkflowTests {
         workspace.selectCustomSort(workspace.saved.reviewSortPresets[2], in: tab)
         await tab.customSortTask?.value
         #expect(tab.visible.map(\.filename) == ["take A.jpg", "take B.jpg", "take C.jpg"])
-        workspace.togglePick(surfaceMode: .grid)
+        workspace.toggleReviewTag(surfaceMode: .grid)
         await workspace.metadataSaves.drainWrites()
         await tab.customSortTask?.value
         #expect(tab.visible.map(\.filename) == ["take B.jpg", "take C.jpg", "take A.jpg"])
@@ -69,7 +69,7 @@ struct CustomSortWorkflowTests {
 
         tab.sort = .filename
         workspace.changeFilters()
-        workspace.togglePick(surfaceMode: .grid)
+        workspace.toggleReviewTag(surfaceMode: .grid)
         await workspace.metadataSaves.drainWrites()
         workspace.selectCustomSort(workspace.saved.reviewSortPresets[2], in: tab)
         await tab.customSortTask?.value

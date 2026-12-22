@@ -435,7 +435,6 @@ struct MetadataInspector: View {
         let mark = snapshot.mark
         let label = snapshot.label
         let rating = snapshot.rating
-        let pending = snapshot.pending
         let autosaving = deferredSnapshot == nil && workspace.hasScheduledMetadataAutosave(for: capture)
         let availableDraft = snapshot.availableDraft
         let transferBlock = snapshot.transferBlock
@@ -465,11 +464,10 @@ struct MetadataInspector: View {
                                 photoInfo(camera, metadata: availableDraft?.value)
                             case .marks:
                                 markingControls(capture, mark: mark, label: label, rating: rating,
-                                                writable: writable, pending: pending,
-                                                canQueueMarks: snapshot.canQueueMarks)
+                                                writable: writable)
                             case .metadata:
                                 metadataFields(capture, layout: layout, camera: camera,
-                                               editable: writable && snapshot.hasEditableDraft(autosaving: autosaving),
+                                               editable: writable && availableDraft != nil,
                                                readOnlyValue: writeProblem == nil ? nil : availableDraft?.value)
                             case .histogram:
                                 histogram(for: capture, compact: false)
@@ -626,12 +624,10 @@ struct MetadataInspector: View {
     }
 
     private func markingControls(
-        _ capture: PhotoCapture, mark: LocalMark, label: String, rating: Int, writable: Bool,
-        pending: Bool, canQueueMarks: Bool
+        _ capture: PhotoCapture, mark: LocalMark, label: String, rating: Int, writable: Bool
     ) -> some View {
         InspectorMarksSection(workspace: workspace, capture: capture, surfaceMode: surfaceMode,
             picked: mark.picked, label: label, rating: rating, writable: writable,
-            pending: pending, canQueueMarks: canQueueMarks,
             permitsEditing: { permitsEditing(capture) })
     }
 
@@ -804,10 +800,13 @@ struct MetadataInspector: View {
     }
 
     private func textField(
-        _ field: InspectorMetadataField, in capture: PhotoCapture, binding: Binding<String>
+        _ field: InspectorMetadataField, in capture: PhotoCapture, binding: @autoclosure () -> Binding<String>
     ) -> some View {
         let focus = fieldFocus(.metadata(field), in: capture)
-        return InspectorMetadataInput(field: field, text: binding, isFocused: focusedField == focus)
+        // While the draft is unavailable the mounted editor is disabled and always empty.
+        // Bind it to the photo only once it has a draft to display.
+        let text: Binding<String> = displayedDraft(for: capture) == nil ? .constant("") : binding()
+        return InspectorMetadataInput(field: field, text: text, isFocused: focusedField == focus)
             .focused($focusedField, equals: focus)
             .reviewMetadataFocus(.metadata(field), scope: capture.id, isFocused: focusedField == focus) {
                 focusedIPTC = nil

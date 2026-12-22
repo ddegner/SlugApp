@@ -1,16 +1,18 @@
 import Darwin
 import Foundation
-import FrameReviewCore
 
 /// Walk only descendants of the chosen folder. Never follow links supplied in a client folder.
-enum ExportSubfolder {
-    @concurrent static func prepare(_ destination: String, in root: IngestDirectorySnapshot,
+public enum ExportSubfolder {
+    @concurrent public static func prepare(_ destination: String, in root: IngestDirectorySnapshot,
                                     excluding privateDirectory: URL) async throws -> IngestDirectorySnapshot {
         let target = URL(filePath: destination, directoryHint: .isDirectory)
         let error = ExportProtocolError.invalidManifest("Check the export subfolder and choose the destination again.")
         guard target.pathComponents.starts(with: root.url.pathComponents),
-              !target.pathComponents.starts(with: privateDirectory.pathComponents),
-              IngestDirectorySnapshot(root.url) == root else { throw error }
+              !target.pathComponents.starts(with: privateDirectory.pathComponents) else { throw error }
+        guard IngestDirectorySnapshot(root.url) == root else {
+            throw ExportProtocolError.invalidManifest("The destination changed. Choose it again before exporting.")
+        }
+        if target.path == root.url.path { return root }
         let flags = O_DIRECTORY | O_RDONLY | O_NOFOLLOW | O_CLOEXEC
         var descriptor = open(root.url.path, flags)
         guard descriptor >= 0 else { throw error }

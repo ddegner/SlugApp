@@ -52,9 +52,7 @@ struct DNGEmbeddingTests {
         workspace.selectAll()
         tab.focus = originalPair.id
 
-        workspace.requestMetadataEmbedding(in: .dng)
-        let request = try #require(workspace.metadataEmbeddingRequest)
-        #expect(request.selectionIDs == originalCaptures.map(\.id))
+        let request = try #require(workspace.embeddingRequest(in: .dng))
         #expect(request.captures.map(\.id) == [originalPair.id, originalCaptures[3].id])
         let operation = try #require(workspace.embedMetadata(request))
         #expect(workspace.metadataEmbeddingProgress?.format == .dng)
@@ -67,13 +65,12 @@ struct DNGEmbeddingTests {
         #expect(workspace.metadataEmbeddingProgress == nil)
         #expect(workspace.displayedJobStatus?.phase == .needsAttention)
         #expect(workspace.displayedJobStatus?.message?.contains("D.DNG") == true)
-        #expect(tab.captures.map(\.id) == request.selectionIDs)
-        #expect(tab.selection == Set(request.selectionIDs))
+        #expect(tab.captures.map(\.id) == originalCaptures.map(\.id))
+        #expect(tab.selection == Set(originalCaptures.map(\.id)))
         #expect(try Data(contentsOf: dng) == originalDNG)
         #expect(try untouched.map { try Data(contentsOf: $0) } == untouchedBytes)
         tab.choose(originalPair.id, extending: false, toggling: false)
-        workspace.requestMetadataEmbedding(in: .dng)
-        let fresh = try #require(workspace.metadataEmbeddingRequest)
+        let fresh = try #require(workspace.embeddingRequest(in: .dng))
         try await #require(workspace.embedMetadata(fresh)).value
         let refreshed = try #require(tab.byID[originalPair.id])
         #expect(tab.focused == refreshed)
@@ -150,8 +147,7 @@ struct DNGEmbeddingTests {
         }
 
         workspace.select(capture.id)
-        workspace.requestMetadataEmbedding(in: .dng)
-        let request = try #require(workspace.metadataEmbeddingRequest)
+        let request = try #require(workspace.embeddingRequest(in: .dng))
         await (try #require(workspace.embedMetadata(request))).value
         while let scan = tab.scanTask { await scan.value }
         let refreshed = try #require(tab.byID[capture.id])

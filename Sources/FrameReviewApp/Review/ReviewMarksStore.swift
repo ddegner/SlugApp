@@ -8,7 +8,6 @@ final class ReviewMarksEntry {
     fileprivate(set) var localMark: LocalMark?
     /// A nil flag still allows a pick saved by an older version of Slug: to appear.
     fileprivate(set) var portableTag: Bool?
-    fileprivate(set) var pendingTag: Bool?
     /// nil is unread; zero is a verified unrated value.
     fileprivate(set) var rating: Int?
     /// An empty string is a verified clear; nil permits a legacy local-label fallback.
@@ -16,27 +15,20 @@ final class ReviewMarksEntry {
     fileprivate(set) var isLoading = false
     fileprivate(set) var isPending = false
     fileprivate(set) var error: String?
-    // A refresh can clear the visible error while a delivery is waiting for the file.
-    @ObservationIgnored fileprivate(set) var lastFailureRevision: UInt64 = 0
-
+    // A reread can clear the inspector message. Only a verified write settles failed fields.
+    fileprivate(set) var failedFields: Set<MetadataTemplateField> = []
     init(captureID: String) { self.captureID = captureID }
 
-    // Presentation only. Neither a later toggle nor a file write reads these
-    // provisional values as though they had already been verified.
-    fileprivate(set) var queuedRating: Int?
-    fileprivate(set) var queuedLabel: String?
-    fileprivate(set) var queuedTag: Bool?
+    // A completed save must never erase a later correction to the same field.
+    fileprivate var pendingRating: (id: UUID, value: Int)?
+    fileprivate var pendingLabel: (id: UUID, value: String)?
+    fileprivate var pendingTag: (id: UUID, value: Bool)?
+    var queuedRating: Int? { pendingRating?.value }
     var displayedRating: Int? { queuedRating ?? rating }
-    var displayedLabel: String? { queuedLabel ?? portableLabel }
-    var displayedTag: Bool { queuedTag ?? isTagged }
-
-    var isTagged: Bool { pendingTag ?? portableTag ?? localMark?.picked ?? false }
-
-    var displayMark: LocalMark? { mark(showing: queuedTag ?? pendingTag ?? portableTag) }
-
-    // A speculative toggle can paint the badge immediately. Filtering and
-    // auto-advance must move together once the actual source tag is known.
-    fileprivate var filterMark: LocalMark? { mark(showing: pendingTag ?? portableTag) }
+    var displayedLabel: String? { pendingLabel?.value ?? portableLabel }
+    var displayedTag: Bool { pendingTag?.value ?? isTagged }
+    var isTagged: Bool { portableTag ?? localMark?.picked ?? false }
+    var displayMark: LocalMark? { mark(showing: pendingTag?.value ?? portableTag) }
 
     private func mark(showing value: Bool?) -> LocalMark? {
         guard let tag = value else { return localMark }
@@ -57,8 +49,8 @@ final class ReviewMarksStore {
     private var tagRevision: UInt64 = 0
     private var ratingRevision: UInt64 = 0
     private var labelRevision: UInt64 = 0
-    private(set) var errorRevision: UInt64 = 0
-    private var pendingRevision: UInt64 = 0
+    private var errorRevision: UInt64 = 0
+    private(set) var pendingIDs: Set<String> = []
     private var queuedRevision: UInt64 = 0
 
     // The Contact Sheet reads individual entries as tiles appear. Observing these
@@ -72,20 +64,21 @@ final class ReviewMarksStore {
     }
 
     func hasTags(in photos: [PhotoCapture]) -> Bool {
-        _ = (localRevision, tagRevision)
-        return photos.contains { entries[$0.id]?.isTagged == true }
+        _ = (localRevision, tagRevision, queuedRevision)
+        return photos.contains { entries[$0.id]?.displayedTag == true }
     }
 
-    func deliveryError(for captures: [PhotoCapture], since revision: UInt64? = nil) -> String? {
-        guard errorRevision != 0 else { return nil }
-        for capture in captures {
-            guard let entry = entries[capture.id] else { continue }
-            if !entry.isPending, let error = entry.error { return "\(capture.filename). \(error)" }
-            if let revision, entry.lastFailureRevision > revision {
-                return "Metadata could not be verified for \(capture.filename). Check the photo and try again."
-            }
-        }
-        return nil
+    func hasFailedWrite(for id: String) -> Bool { entries[id]?.failedFields.isEmpty == false }
+
+    func verified(_ patch: XMPPatch, for id: String) {
+        guard hasFailedWrite(for: id) else { return }
+        verifiedFields(patch.writtenTemplateFields, for: id)
+    }
+
+    func verifiedFields(_ fields: Set<MetadataTemplateField>, for id: String) {
+        guard !fields.isEmpty, let entry = entries[id], !entry.failedFields.isEmpty else { return }
+        entry.failedFields.subtract(fields)
+        if entry.failedFields.isEmpty { removeError(for: id) }
     }
 
     func entry(for id: String) -> ReviewMarksEntry {
@@ -106,22 +99,31 @@ final class ReviewMarksStore {
         setLocalMark(mark, for: id)
     }
 
-    func showQueuedMark(_ value: ReviewMarkValue, on entry: ReviewMarksEntry) {
+    func showQueuedMark(_ value: ReviewMarkValue, command: UUID, for id: String) {
+        let entry = entry(for: id)
         switch value {
-        case .rating(let number): entry.queuedRating = number
-        case .label(let label): entry.queuedLabel = label == .none ? "" : label.title
-        case .tag(let tag): entry.queuedTag = tag
+        case .rating(let number): entry.pendingRating = (command, number)
+        case .label(let label): entry.pendingLabel = (command, label == .none ? "" : label.title)
+        case .tag(let tag): entry.pendingTag = (command, tag)
         }
         queuedRevision &+= 1
     }
 
-    func clearQueuedMarks(for id: String) {
+    func finishQueuedMark(_ command: UUID, for id: String) -> Bool {
         let entry = entry(for: id)
-        guard entry.queuedRating != nil || entry.queuedLabel != nil || entry.queuedTag != nil else { return }
-        entry.queuedRating = nil
-        entry.queuedLabel = nil
-        entry.queuedTag = nil
+        let changed: Bool
+        if entry.pendingRating?.id == command {
+            changed = entry.displayedRating != entry.rating
+            entry.pendingRating = nil
+        } else if entry.pendingLabel?.id == command {
+            changed = entry.displayedLabel != entry.portableLabel
+            entry.pendingLabel = nil
+        } else if entry.pendingTag?.id == command {
+            changed = entry.displayedTag != entry.isTagged
+            entry.pendingTag = nil
+        } else { return false }
         queuedRevision &+= 1
+        return changed
     }
 
     func setRating(_ value: Int?, for id: String) {
@@ -145,24 +147,11 @@ final class ReviewMarksStore {
         return changed
     }
 
-    @discardableResult
-    func setPendingTag(_ value: Bool?, for id: String) -> Bool {
-        let entry = entry(for: id)
-        guard entry.pendingTag != value else { return false }
-        let wasTagged = entry.isTagged
-        entry.pendingTag = value
-        let changed = wasTagged != entry.isTagged
-        if changed { tagRevision &+= 1 }
-        return changed
-    }
-
-    func setError(_ value: String?, for id: String) {
-        let entry = entry(for: id)
-        // A retry can fail with the same text before the inspector refreshes.
-        guard value != nil || entry.error != nil else { return }
+    func setError(_ value: String?, for id: String, failedWrite: XMPPatch? = nil) {
+        if let failedWrite { entry(for: id).failedFields.formUnion(failedWrite.writtenTemplateFields) }
+        guard entries[id]?.error != value else { return }
+        entry(for: id).error = value
         errorRevision &+= 1
-        if value != nil { entry.lastFailureRevision = errorRevision }
-        if entry.error != value { entry.error = value }
     }
 
     func setLoading(_ value: Bool, for id: String) {
@@ -189,43 +178,37 @@ final class ReviewMarksStore {
 
     func setPending(_ value: Bool, for id: String) {
         let entry = entry(for: id)
-        if entry.isPending != value { entry.isPending = value; pendingRevision &+= 1 }
+        guard entry.isPending != value else { return }
+        entry.isPending = value
+        if value { pendingIDs.insert(id) } else { pendingIDs.remove(id) }
     }
+
+    func error(for id: String) -> String? { entries[id]?.error }
 
     func isWriting(_ id: String) -> Bool { entries[id]?.isPending == true }
 
-    var pendingIDs: Set<String> {
-        _ = pendingRevision
-        return Set(entries.compactMap { $0.value.isPending ? $0.key : nil })
+    @discardableResult func beginWrite(_ id: String) -> Bool {
+        guard !isWriting(id) else { return false }
+        setPending(true, for: id)
+        return true
     }
 
-    @discardableResult func beginWrite(_ id: String) -> (inserted: Bool, memberAfterInsert: String) {
-        let inserted = !entry(for: id).isPending
-        if inserted { setPending(true, for: id) }
-        return (inserted, id)
-    }
-
-    @discardableResult func endWrite(_ id: String) -> String? {
-        guard entry(for: id).isPending else { return nil }
-        setPending(false, for: id)
-        writesReleased?([id])
-        return id
-    }
+    func endWrite(_ id: String) { endWrites([id]) }
 
     func beginWrites(_ ids: some Sequence<String>) { for id in ids { beginWrite(id) } }
     func endWrites(_ ids: some Sequence<String>) {
         var released: Set<String> = []
-        for id in ids where entry(for: id).isPending { setPending(false, for: id); released.insert(id) }
+        for id in ids where isWriting(id) { setPending(false, for: id); released.insert(id) }
         if !released.isEmpty { writesReleased?(released) }
     }
 
     var localSnapshot: [String: LocalMark] { _ = localRevision; return entries.compactMapValues(\.localMark) }
     var displaySnapshot: [String: LocalMark] {
-        _ = (localRevision, tagRevision)
-        return entries.compactMapValues(\.filterMark)
+        _ = (localRevision, tagRevision, queuedRevision)
+        return entries.compactMapValues(\.displayMark)
     }
-    var ratingSnapshot: [String: Int] { _ = ratingRevision; return entries.compactMapValues(\.rating) }
-    var labelSnapshot: [String: String] { _ = labelRevision; return entries.compactMapValues(\.portableLabel) }
+    var ratingSnapshot: [String: Int] { _ = (ratingRevision, queuedRevision); return entries.compactMapValues(\.displayedRating) }
+    var labelSnapshot: [String: String] { _ = (labelRevision, queuedRevision); return entries.compactMapValues(\.displayedLabel) }
     var tagSnapshot: [String: Bool] { entries.compactMapValues(\.portableTag) }
     var errorSnapshot: [String: String] { _ = errorRevision; return entries.compactMapValues(\.error) }
 
@@ -266,7 +249,7 @@ final class ReviewMarksStore {
     }
 
     @discardableResult func removeError(for id: String) -> String? {
-        let previous = entry(for: id).error
+        let previous = entries[id]?.error
         setError(nil, for: id)
         return previous
     }

@@ -99,7 +99,7 @@ Edit the entire filename stem in one field. The Variables menu inserts date, ori
 
 ## Export to an editor
 
-**E**, **⇧E**, **⌘E** and **⇧⌘E** select the first four export destinations in order. Use the arrow keys to choose a different preset and Return to confirm. Manage editors in Export. Primary Original uses the RAW member of a paired capture. Hold the source folder authorization while Launch Services opens the file, and recheck the source revision after the chooser closes. [Camera Bits launching preferences](https://docs.camerabits.com/support/solutions/articles/48001145596-launching-preferences)
+**E** opens Export with no destination selected. **⇧E**, **⌘E**, **⇧⌘E** and **⌃⌘E** select the first four destinations in order. Use the arrow keys to choose a preset and Return to confirm. Manage editors in Export. Primary Original uses the RAW member of a paired capture. Hold the source folder authorization while Launch Services opens the file, and recheck the source revision after the chooser closes. [Camera Bits launching preferences](https://docs.camerabits.com/support/solutions/articles/48001145596-launching-preferences)
 
 ## Metadata compatibility
 

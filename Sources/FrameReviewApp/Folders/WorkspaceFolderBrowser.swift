@@ -50,21 +50,20 @@ extension Workspace {
         let known = recents.first { $0.path == lease.url.path }
             ?? favorites.first { $0.path == lease.url.path }
             ?? sidebarRoots.root(containing: lease.url)?.reference
-        return FolderReference(path: lease.url.path, bookmark: (try? lease.bookmarkData())
-                               ?? (known?.path == lease.url.path ? known?.bookmark : nil))
+        if let known, known.path == lease.url.path, known.bookmark != nil { return known }
+        return FolderReference(path: lease.url.path, bookmark: try? lease.bookmarkData())
     }
 
-    func browserLocation(for lease: FolderLease, authorization: FolderReference? = nil) -> FolderBrowserLocation {
-        let root = authorization ?? sidebarRoots.root(containing: lease.url)?.reference
+    func browserLocation(for reference: FolderReference) -> FolderBrowserLocation {
+        let root = sidebarRoots.root(containing: reference.url)?.reference
             ?? browser.current?.authorization.flatMap { grant in
-                lease.url.pathComponents.starts(with: grant.url.pathComponents) ? grant : nil
+                reference.url.pathComponents.starts(with: grant.url.pathComponents) ? grant : nil
             }
-        return FolderBrowserLocation(reference: folderReference(for: lease), authorization: root)
+        return FolderBrowserLocation(reference: reference, authorization: root)
     }
 
-    func recordExternalFolderVisit(_ lease: FolderLease, addsRoot: Bool = true) {
-        if addsRoot { _ = sidebarRoots.add(folderReference(for: lease)) }
-        let location = browserLocation(for: lease)
+    func recordExternalFolderVisit(_ reference: FolderReference) {
+        let location = browserLocation(for: reference)
         browser.commit(location, origin: .external)
         revealCurrentBrowserFolder()
         trimFolderBrowserContexts()
@@ -139,8 +138,7 @@ extension Workspace {
                 guard let self, let selected = urls.first,
                       selected.standardizedFileURL.path == reference.path,
                       let lease = FolderLease.droppedFolder(selected) else { return }
-                access.remember(lease, asRecent: true)
-                addTab(lease)
+                addTab(lease, reference: access.remember(lease, asRecent: true))
             }
         })
     }
@@ -163,12 +161,12 @@ extension Workspace {
                 reconnectMovedBrowserFolder(root.reference)
                 return
             }
-            access.remember(lease, asRecent: false)
-            sidebarRoots.replaceReference(id: root.id, reference: folderReference(for: lease))
+            let renewed = access.remember(lease, asRecent: false)
+            sidebarRoots.replaceReference(id: root.id, reference: renewed)
             folderReconnectProblems[root.path] = nil
             browseFolderRevision += 1
             if let current = browser.current, current.reference.url.pathComponents.starts(with: root.url.pathComponents) {
-                requestFolderNavigation(FolderBrowserLocation(reference: current.reference, authorization: folderReference(for: lease)),
+                requestFolderNavigation(FolderBrowserLocation(reference: current.reference, authorization: renewed),
                                         origin: browser.preferredSelection ?? .external, forceAuthorization: true)
             }
         }
@@ -186,13 +184,12 @@ extension Workspace {
                 reconnectMovedBrowserFolder(reference, favorite: true)
                 return
             }
-            access.remember(lease, asRecent: onExpand == nil)
+            let renewed = access.remember(lease, asRecent: onExpand == nil)
             browseFolderRevision += 1
             if let onExpand {
                 onExpand()
                 return
             }
-            let renewed = favorites.first { $0.path == reference.path } ?? folderReference(for: lease)
             requestFolderNavigation(FolderBrowserLocation(reference: renewed, authorization: renewed),
                                     origin: .favorite(rootPath: renewed.path, path: renewed.path),
                                     addRoot: renewed, forceAuthorization: true)
@@ -211,11 +208,11 @@ extension Workspace {
                                         forceAuthorization: true)
                 return
             }
-            access.remember(lease, asRecent: true)
+            let renewed = access.remember(lease, asRecent: true)
             if let root = sidebarRoots.roots.first(where: { $0.path == target.path }) {
-                sidebarRoots.replaceReference(id: root.id, reference: folderReference(for: lease))
+                sidebarRoots.replaceReference(id: root.id, reference: renewed)
             }
-            requestFolderNavigation(FolderBrowserLocation(reference: folderReference(for: lease)),
+            requestFolderNavigation(FolderBrowserLocation(reference: renewed),
                                     origin: browser.preferredSelection ?? .external, forceAuthorization: true)
         }
     }
@@ -330,7 +327,7 @@ extension Workspace {
         } ?? location
         let origin = move?.relocated(origin) ?? origin
         let addRoot = addRoot.map { move?.relocated($0) ?? $0 }
-        access.remember(lease, asRecent: history == .visit)
+        let renewed = access.remember(lease, asRecent: history == .visit)
         finishMetadataAutosavesLeavingFocus()
         let previewMode = previewWindow?.isVisible == true ? activeTab?.mode : nil
         addTab(lease, reauthorizing: reauthorizing, restoringPosition: true, recordsBrowserVisit: false)
@@ -340,9 +337,9 @@ extension Workspace {
             context.mode = previewMode
             refreshSurvey(in: context)
         }
-        if let addRoot { _ = sidebarRoots.add(addRoot) }
+        if let addRoot { sidebarRoots.add(addRoot.path == renewed.path ? renewed : addRoot) }
         folderReconnectProblems[location.reference.path] = nil
-        let resolved = FolderBrowserLocation(reference: folderReference(for: lease), authorization: location.authorization)
+        let resolved = FolderBrowserLocation(reference: renewed, authorization: location.authorization)
         browser.commit(resolved, origin: origin, history: history)
         revealCurrentBrowserFolder()
         trimFolderBrowserContexts()
@@ -375,11 +372,9 @@ extension Workspace {
     }
 
     private func canApplyBrowserFolderMove(_ move: BrowserFolderMove) -> Bool {
-        let affected = tabs.filter { move.contains($0.lease.url) }
-        guard metadataEmbeddingProgress.map({ job in affected.contains { $0.id == job.tabID } }) != true,
-              !editorialPastes.values.contains(where: { move.contains($0.capture.primary.url) }) else { return false }
-        return !affected.contains { tab in
-            tab.captures.contains { metadataSaves.hasAdmission(for: $0.id) || metadataSaves.writes[$0.id] != nil || marksStore.entry(for: $0.id).isPending }
+        guard !editorialPastes.values.contains(where: { $0.draft.hasPendingChanges && move.contains($0.capture.primary.url) }) else { return false }
+        return !reservedMetadataPhotoIDs.contains { id in
+            PhotoLibrary.captureID(id, isWithin: move.source) || PhotoLibrary.captureID(id, isWithin: move.canonicalSource)
         }
     }
 
@@ -442,18 +437,18 @@ extension Workspace {
     }
 
     func trimFolderBrowserContexts() {
-        let clean = tabs.filter { tab in
-            guard activeID != tab.id, !tab.isRenaming, !tab.isProvisionalIngestTab,
+        let inactive = tabs.filter { $0.id != activeID }
+        let evictions = browser.contextsToEvict(from: inactive) { tab in
+            guard !tab.isRenaming, !tab.isProvisionalIngestTab,
                   !hasUncommittedSelectionMetadata(in: tab.id),
                   metadataSaves.recoveryTasks[tab.id] == nil,
-                  metadataEmbeddingProgress?.tabID != tab.id,
-                  !editorialPastes.values.contains(where: { $0.tabID == tab.id }) else { return false }
+                  !editorialPastes.values.contains(where: { $0.tabID == tab.id && $0.draft.hasPendingChanges }) else { return false }
             return !tab.captures.contains { capture in
-                metadataSaves.hasAdmission(for: capture.id) || metadataSaves.writes[capture.id] != nil || marksStore.entry(for: capture.id).isPending
-                    || draftStore.session(for: capture.id).draft?.isDirty == true
+                metadataSaves.write(for: capture.id) != nil || marksStore.isWriting(capture.id)
+                    || draftStore.draft(for: capture.id)?.isDirty == true
             }
         }
-        for tab in browser.contextsToEvict(from: clean) {
+        for tab in evictions {
             releaseFolderBrowserContext(tab)
         }
         browser.trimSnapshots(openTabs: tabs)

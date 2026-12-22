@@ -2,6 +2,58 @@
 
 Local signed builds and app tests used Apple silicon with macOS 27.2.1. App tests used generated or public camera fixtures and temporary destinations.
 
+## Command rules and queue order · 21 December 2026
+
+The Release app and its RAW preview service both report **0.1.32 (38)**. The comparison used the working tree at the start of this change, including local edits. After the queue and file handling simplifications, all 96 groups passed in one [qualification run](../tools/qualification/run-model-tests.py), including all seven required camera checks. The run skipped 37 optional tests. Five of those ran separately on supported camera samples during the earlier compatibility review.
+
+- **Queue order.** [The test](../Tests/FrameReviewAppTests/MetadataBackgroundWritesTests.swift) paused each JPEG write. A rating on a third photograph appeared immediately but wrote nothing while the first two were saving. Both earlier ratings were on disk before the third finished. Undo removed only the third rating.
+- **File scope.** The [drop tests](../Tests/FrameReviewAppTests/FolderDropTests.swift) verified exact file membership through Undo and Redo. AppKit tests used real temporary folders and a second mounted volume. They covered same-volume moves, cross-volume copies and the Option and Command overrides. The [live Finder tests](../Tests/FrameReviewUITests/ReviewInteractionUITests.swift) compiled, but macOS timed out enabling UI automation twice before the first gesture.
+- **Compatibility.** Before the [compatibility fixes](#the-36-compatibility-discrepancies), both builds matched 88 of 124 expectations. Ingest verified 97 pairs and 27 images without sidecars. The validator counted only the 176 files in the 88 passing rows.
+- **Metadata.** The save mode matrix returned 58 verified writes and five expected refusals across 63 combinations. Separate camera tests verified Canon RAW and compressed RAW timestamps, the Canon R6 III packet, a Fujifilm rating and two Nikon Z8 packets. Four Z6III samples lacked a verified writable packet on both builds. Their sidecar results matched.
+
+### The 36 compatibility discrepancies
+
+**All 36 resolved.** The Release build and a separate build with the three JPEG qualification flags each matched all **124 of 124** samples in the [manifest](../tools/compatibility/fixture-sources.json). Every input matched its original checksum. Ingest verified all **248 files** in each run. The other 88 samples had the same Release results as before. All 96 test groups passed, including the seven required camera tests. The run skipped 29 optional tests.
+
+**27 RAW files.** The [RAW setting](../Sources/FrameReviewApp/AppShell/WorkspaceView.swift#L889) applies to supported originals. Previously, choosing XMP and RAW together blocked even the sidecar when the format had no RAW writer. The [save policy](../Sources/FrameReviewMetadata/MetadataWritePolicy.swift#L42) now writes the XMP and leaves those originals byte for byte intact. A selected JPEG in a pair still receives the edit.
+
+| Format | Count | Samples |
+| --- | ---: | --- |
+| Sigma X3F | 11 | DP0 Quattro, DP1 Merrill, DP1, DP2 Merrill, DP2 Quattro, DP3 Merrill, SD Quattro H, SD Quattro, SD1 Merrill, SD14, SD15 |
+| Pentax PEF | 5 | 4677, 5832, 5833, 5834, 5835 |
+| Canon CR2 | 5 | 980, 981, 982, 983, 986 |
+| Olympus ORF | 3 | 5283, 5284, 5285 |
+| Canon CRW | 1 | EOS D60 |
+| Sony SRF and SR2 | 2 | DSC-F828 and DSC-R1 |
+
+The [save mode test](../tools/compatibility/MetadataModeMatrix.swift) exercised all seven settings with one JPEG and 34 RAW files, each RAW alone and paired with the JPEG. All 483 cases matched, with 328 verified saves and 155 expected refusals. The original 63 results were identical. With XMP off, a required RAW write still fails before changing any file if the format lacks a writer. A broken layout in a supported format still stops the [Ingest request](../Tests/FrameReviewCoreTests/PhotoCopyMetadataTests.swift).
+
+**Eight JPEGs.** The [validator](../tools/compatibility/validate-matrix.py) now compares the reason for refusal independently of the app name. Changing the message alone passed. A wrong reason, a missing sidecar and a wrong sidecar hash each failed. In all eight cases the combined edit stopped before writing. A separate XMP save succeeded and Ingest verified both files.
+
+- Seven HDR gain maps stayed intact on the iPhone 16 Pro Warsaw, iPhone 17 Pro Solar Farm, Samsung S24 Ultra Paris, Samsung S25 Ultra Krakow, Xiaomi 17, Eric Chan Display P3 ISO HDR 02 and Android ISO-only samples.
+- The Panasonic DC-S1RM2-PB-01 JPEG has a named XMP subject and an indexed preview. The experimental writer can fit a rating in the existing XMP space. The full edit needs a legacy IPTC caption that could move the preview.
+
+**One IPTC reference JPEG.** The [legacy writer](../Sources/FrameReviewMetadata/JPEGIPTC.swift#L448) now leaves existing subject references alone unless the photographer edits them. Both a rating alone and the combined rating, caption and keyword edit succeeded. ExifTool confirmed all three original codes in both XMP and legacy IPTC. The [JPEG verifier](../tools/compatibility/verify-jpeg.py) confirmed identical compressed scans, pixels and color profile. The sample's pre-existing zero IPTC digest and associated ExifTool warning remained unchanged.
+
+### What the simplification changed
+
+Fresh ratings, labels and tags now use the metadata the writer opens. The [rating test](../Tests/FrameReviewAppTests/MetadataBackgroundWritesTests.swift) verifies that changing three stars to five leaves the label and caption intact and that Undo restores the previous sidecar byte for byte. The same suite checks that a pending caption remains a separate draft.
+
+[Copy](../Tests/FrameReviewCoreTests/FileOperationsTests.swift) uses the chosen files without rescanning all their siblings before publishing every file. Move still checks the group before removing originals. A [staged export](../Tests/FrameReviewCoreTests/ExportJobStagingTests.swift) verifies the prepared files. A [finished PDF](../Sources/FrameReviewCore/PrintPhotoPDF.swift) needs no further pass over the originals. Repeating the 124 compatibility samples and 63 save mode cases produced identical results to the preceding build.
+
+Photo Trash removes one dialog and one click. Queued edits follow the previous entry without searching earlier entries for matching photos. Copy confirmation no longer repeats a separate missing-sidecar check for each group. Ingest checks a shared source once when confirming two destinations. Each destination still gets its own verification.
+
+The [assignment benchmark](../tools/qualification/AssignmentBenchmark.swift) ran twice on disposable copies from two simulated cards for each build. The second pair reversed the build order. Each column averages two runs. The first available photo measures when the app received a verified item. It does not measure when a photographer could interact with the window.
+
+| Milestone | Starting build | Revised build |
+| --- | ---: | ---: |
+| First verified photo available | 193 ms | 187 ms |
+| All 1,500 verified | 9.74 s | 10.69 s |
+| All 60 image and caption pairs delivered locally | 703 ms | 778 ms |
+| Interrupted delivery settled at 30 of 60 pairs | 426 ms | 421 ms |
+
+Every run verified all 1,500 source and working images. Full ingest took 0.95 seconds longer on average. A separate profiled pair took 10.11 and 10.08 seconds respectively. Both spent most of the sampled worker time synchronizing the SQLite journal. These timings show no reliable speed improvement. The durability settings are unchanged.
+
 ## Default view shortcuts
 
 In the Release UI test app, **H** and **V** opened side-by-side and stacked comparisons directly from Contact Sheet. **G** brought Contact Sheet forward and **R** returned to the same comparison. **O** showed one photo and **Escape** closed Preview. Find and Caption accepted all four view letters as text. [Native view tests](../Tests/FrameReviewUITests/ReviewInteractionUITests.swift) · [Shortcut set and conflict tests](../Tests/FrameReviewAppTests/ShortcutLibraryTests.swift)

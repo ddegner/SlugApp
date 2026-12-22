@@ -70,7 +70,7 @@ struct FolderSidebarTests {
         let first = try #require(workspace.activeTab)
         let invalid = FolderReference(path: favorite.path, bookmark: Data([0, 1, 2]))
 
-        workspace.openSidebarFolder(invalid)
+        workspace.openSidebarRoot(workspace.sidebarRoots.add(invalid))
         await workspace.sidebarFolderTask?.value
         #expect(workspace.activeTab === first)
         #expect(workspace.folderReconnectProblems[favorite.path] != nil)
@@ -79,7 +79,7 @@ struct FolderSidebarTests {
         workspace.setFolderFavorite(true, at: favorite)
         workspace.setFolderFavorite(true, at: favorite)
         #expect(workspace.favorites.map(\.path) == [favorite.path])
-        workspace.openSidebarFolder(FolderReference(path: favorite.path, bookmark: nil))
+        workspace.openSidebarFavorite(try #require(workspace.favorites.first))
         await workspace.sidebarFolderTask?.value
         #expect(workspace.activeTab?.lease.url.path == favorite.path)
         #expect(workspace.folderReconnectProblems[favorite.path] == nil)
@@ -138,15 +138,14 @@ struct FolderSidebarTests {
         try Data([1]).write(to: first.appending(path: "A.JPG"))
         try Data([1]).write(to: folder.appending(path: "Loose.JPG"))
         try FileManager.default.createSymbolicLink(at: folder.appending(path: "Link"), withDestinationURL: outside)
-        workspace.access.addBrowseFolder(FolderLease(folder))
-        let root = try #require(workspace.browseFolders.first)
-
-        let children = try await workspace.browseFolderChildren(root, within: root)
+        let lease = FolderLease(folder)
+        let root = workspace.sidebarRoots.add(workspace.access.remember(lease, asRecent: false))
+        let children = try FolderAccess.browseChildren(of: lease)
         #expect(children.map(\.name) == ["Ingest 2", "Ingest 10"])
         #expect(workspace.tabs.isEmpty)
         #expect(workspace.recents.isEmpty)
 
-        workspace.openSidebarFolder(try #require(children.first), within: root)
+        workspace.openSidebarRoot(root, selectionPath: try #require(children.first).path)
         await workspace.sidebarFolderTask?.value
         let tab = try #require(workspace.activeTab)
         await tab.scanTask?.value
@@ -154,8 +153,7 @@ struct FolderSidebarTests {
         #expect(tab.captures.map(\.filename) == ["A.JPG"])
         #expect(workspace.recents.map(\.path) == [first.path])
 
-        let outsideReference = FolderReference(path: outside.path, bookmark: nil)
-        workspace.openSidebarFolder(outsideReference, within: root)
+        workspace.openSidebarRoot(root, selectionPath: outside.path)
         await workspace.sidebarFolderTask?.value
         #expect(workspace.activeTab === tab)
         #expect(workspace.tabs.count == 1)
@@ -174,7 +172,7 @@ struct FolderSidebarTests {
         workspace.addTab(FolderLease(root))
         let parent = try #require(workspace.activeTab)
         await parent.scanTask?.value
-        #expect(workspace.listsSidebarChildren(in: parent))
+        #expect(!workspace.isSidebarFolderUnavailable(parent))
         #expect(workspace.browseFolders.isEmpty)
 
         var listed: [FolderReference] = []
@@ -184,10 +182,11 @@ struct FolderSidebarTests {
         }
         let reference = try #require(listed.first)
         #expect(listed.map { $0.url.standardizedFileURL.path } == [child.standardizedFileURL.path])
-        workspace.openSidebarChild(FolderReference(path: outside.path, bookmark: nil), of: parent)
+        let sidebarRoot = try #require(workspace.sidebarRoots.root(containing: parent.lease.url))
+        workspace.openSidebarRoot(sidebarRoot, selectionPath: outside.path)
         #expect(workspace.sidebarFolderTask == nil)
 
-        workspace.openSidebarChild(reference, of: parent)
+        workspace.openSidebarRoot(sidebarRoot, selectionPath: reference.path)
         await workspace.sidebarFolderTask?.value
         let opened = try #require(workspace.activeTab)
         await opened.scanTask?.value
@@ -198,13 +197,13 @@ struct FolderSidebarTests {
         #expect(opened.captures.map(\.filename) == ["Child.JPG"])
 
         workspace.activate(parent)
-        workspace.openSidebarChild(reference, of: parent)
+        workspace.openSidebarRoot(sidebarRoot, selectionPath: reference.path)
         await workspace.sidebarFolderTask?.value
         #expect(workspace.activeTab === opened)
         #expect(workspace.tabs.count == 2)
 
         workspace.setFolderIncludesSubfolders(true, at: root)
-        #expect(workspace.listsSidebarChildren(in: parent))
+        #expect(!workspace.isSidebarFolderUnavailable(parent))
         await parent.scanTask?.value
     }
 
@@ -215,24 +214,22 @@ struct FolderSidebarTests {
         let first = try fixture.makeFolder("First")
         let second = try fixture.makeFolder("Second")
         for folder in [first, second] {
-            workspace.access.addBrowseFolder(FolderLease(folder))
             workspace.setFolderFavorite(true, at: folder)
             workspace.addTab(FolderLease(folder))
         }
-        let firstTab = try #require(workspace.tabs.first)
+        let originalOrder = workspace.tabs.map(\.id)
         let active = try #require(workspace.activeTab)
         let favorites = workspace.favorites.map(\.path)
-        let browseRoots = workspace.browseFolders.map(\.path)
+        let roots = workspace.sidebarRoots.roots.map(\.id)
 
-        workspace.moveOpenFolders([active.id], before: firstTab.id)
+        workspace.moveSidebarRoots([try #require(roots.last)], before: roots.first)
         workspace.moveFavorites([try #require(favorites.last)], before: favorites.first)
-        workspace.moveBrowseFolders([try #require(browseRoots.last)], before: browseRoots.first)
 
         #expect(workspace.activeTab === active)
-        #expect(workspace.tabs.map(\.id) == [active.id, firstTab.id])
+        #expect(workspace.tabs.map(\.id) == originalOrder)
         let restored = FolderAccess(defaults: fixture.defaults)
         #expect(restored.favorites.map(\.path) == Array(favorites.reversed()))
-        #expect(restored.browseFolders.map(\.path) == Array(browseRoots.reversed()))
+        #expect(SidebarRootStore(defaults: fixture.defaults).roots.map(\.id) == Array(roots.reversed()))
     }
 
     @Test func folderShelfCanOpenChildrenEvenWhenSubfoldersAreIncluded() async throws {
@@ -372,7 +369,8 @@ struct FolderSidebarTests {
             root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
             defaultsDomain = "FrameReviewSidebar.\(root.lastPathComponent)"
             defaults = try #require(UserDefaults(suiteName: defaultsDomain))
-            workspace = testWorkspace(supportDirectory: root.appending(path: "Support"), folderAccess: FolderAccess(defaults: defaults))
+            workspace = testWorkspace(supportDirectory: root.appending(path: "Support"), defaults: defaults,
+                                      folderAccess: FolderAccess(defaults: defaults))
         }
 
         func makeFolder(_ parent: String) throws -> URL {

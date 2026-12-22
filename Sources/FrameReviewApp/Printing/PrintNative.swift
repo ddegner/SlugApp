@@ -54,54 +54,86 @@ enum PrintNative {
             }
             try await savePDF(url, count: plan.pages.count, range: range, to: target)
             accepted(1, 1, target)
+            try Task.checkCancellation()
             return
         }
-        guard let document = PDFDocument(url: url), document.pageCount == plan.pages.count else {
-            throw PrintPhotoFailure.couldNotCreatePDF
-        }
-        if let roll, info.jobDisposition == .spool, range.contains(where: { !sizesMatch(plan.pages[$0].size, info.paperSize) }) {
-            // One job handles every uniform roll. Distinct paper lengths require separate native jobs.
-            // Validate all sizes and prepare all PDFs before handing off the first one.
-            var segments: [(PDFDocument, NSPrintInfo)] = []
-            for index in range {
-                guard let segmentInfo = info.copy() as? NSPrintInfo else { throw PrintPhotoFailure.couldNotPrint }
-                let size = plan.pages[index].size
-                segmentInfo.setRollPaper(size: size, roll: roll)
-                guard sizesMatch(segmentInfo.paperSize, size) else { throw PrintPhotoFailure.couldNotPrint }
-                segmentInfo.dictionary()[NSPrintInfo.AttributeKey.allPages] = true
-                segmentInfo.dictionary()[NSPrintInfo.AttributeKey.firstPage] = 1
-                segmentInfo.dictionary()[NSPrintInfo.AttributeKey.lastPage] = 1
-                PMSetPageRange(OpaquePointer(segmentInfo.pmPrintSettings()), 1, 1)
-                segmentInfo.updateFromPMPrintSettings()
-                segments.append((try extract(index..<(index + 1), from: document), segmentInfo))
-            }
-            accepted(0, segments.count, nil)
-            for (index, segment) in segments.enumerated() {
+        // One job handles a uniform roll. Validate every distinct length before the first handoff.
+        let split = info.jobDisposition == .spool && roll != nil
+            && range.contains { !sizesMatch(plan.pages[$0].size, info.paperSize) }
+        let settings: [NSPrintInfo]
+        if split, let roll {
+            settings = try range.map { index in
                 try Task.checkCancellation()
-                guard await run(segment.0, info: segment.1, window: window) else { throw PrintPhotoFailure.couldNotPrint }
-                accepted(index + 1, segments.count, nil)
+                guard let segment = info.copy() as? NSPrintInfo else { throw PrintPhotoFailure.couldNotPrint }
+                let size = plan.pages[index].size
+                segment.setRollPaper(size: size, roll: roll)
+                guard sizesMatch(segment.paperSize, size) else { throw PrintPhotoFailure.couldNotPrint }
+                segment.dictionary()[NSPrintInfo.AttributeKey.allPages] = true
+                segment.dictionary()[NSPrintInfo.AttributeKey.firstPage] = 1
+                segment.dictionary()[NSPrintInfo.AttributeKey.lastPage] = 1
+                PMSetPageRange(OpaquePointer(segment.pmPrintSettings()), 1, 1)
+                segment.updateFromPMPrintSettings()
+                return segment
             }
-            return
+        } else {
+            settings = [info]
+        }
+        try await submit(url, count: plan.pages.count, split: split ? range : nil, accepted: accepted) { document, index in
+            await run(document, info: settings[index], window: window)
+        }
+    }
+
+    /// Prepare all artwork before macOS can accept any of it. A late Stop cannot erase a receipt.
+    static func submit(
+        _ url: URL, count: Int, split: Range<Int>?,
+        accepted: (Int, Int, URL?) -> Void,
+        send: (PDFDocument, Int) async -> Bool
+    ) async throws {
+        let documents = try await prepare(url, count: count, split: split)
+        accepted(0, documents.count, nil)
+        for (index, document) in documents.enumerated() {
+            try Task.checkCancellation()
+            guard await send(document, index) else { throw PrintPhotoFailure.couldNotPrint }
+            accepted(index + 1, documents.count, nil)
         }
         try Task.checkCancellation()
-        accepted(0, 1, nil)
-        guard await run(document, info: info, window: window) else { throw PrintPhotoFailure.couldNotPrint }
-        accepted(1, 1, nil)
+    }
+
+    @concurrent private static func prepare(_ url: URL, count: Int, split: Range<Int>?) async throws -> sending [PDFDocument] {
+        try Task.checkCancellation()
+        guard let document = PDFDocument(url: url), document.pageCount == count else {
+            throw PrintPhotoFailure.couldNotCreatePDF
+        }
+        guard let split else { return [document] }
+        guard !split.isEmpty, split.lowerBound >= 0, split.upperBound <= count else {
+            throw PrintPhotoFailure.couldNotCreatePDF
+        }
+        return try split.map { index in
+            try Task.checkCancellation()
+            return try extract(index..<(index + 1), from: document)
+        }
     }
 
     @concurrent static func savePDF(_ source: URL, count: Int, range: Range<Int>, to target: URL) async throws {
+        try Task.checkCancellation()
         guard !range.isEmpty, range.lowerBound >= 0, range.upperBound <= count,
               let document = PDFDocument(url: source), document.pageCount == count else {
             throw PrintPhotoFailure.couldNotCreatePDF
         }
-        let output = range.count == count ? document : try extract(range, from: document)
-        guard let data = output.dataRepresentation(), PDFDocument(data: data)?.pageCount == range.count else {
-            throw PrintPhotoFailure.couldNotCreatePDF
+        let data: Data
+        if range.count == count {
+            // The approved PDF is already complete. Keep its graphics and page boxes intact.
+            data = try Data(contentsOf: source, options: .mappedIfSafe)
+        } else {
+            guard let subset = try extract(range, from: document).dataRepresentation() else {
+                throw PrintPhotoFailure.couldNotCreatePDF
+            }
+            data = subset
         }
         try Task.checkCancellation()
         try data.write(to: target, options: .atomic)
-        guard let reopened = PDFDocument(url: target), reopened.pageCount == range.count,
-              try Data(contentsOf: target, options: .mappedIfSafe) == data else {
+        guard let reopened = CGPDFDocument(target as CFURL), reopened.numberOfPages == range.count,
+              (1...range.count).allSatisfy({ reopened.page(at: $0) != nil }) else {
             throw HandoffAdmissionError(reason: "Could not verify the saved PDF at \(target.path). Check the file before printing.")
         }
     }
@@ -117,6 +149,7 @@ enum PrintNative {
     nonisolated private static func extract(_ range: Range<Int>, from document: PDFDocument) throws -> PDFDocument {
         let result = PDFDocument()
         for index in range {
+            try Task.checkCancellation()
             guard let page = document.page(at: index)?.copy() as? PDFPage else { throw PrintPhotoFailure.couldNotCreatePDF }
             result.insert(page, at: result.pageCount)
         }

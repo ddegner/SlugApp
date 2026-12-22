@@ -45,10 +45,10 @@ public struct FolderJob: Sendable {
             }
         }
 
-        func verify(cancellable: Bool, forReversal: Bool = false) throws {
+        func verify(forReversal: Bool = false) throws {
             switch self {
             case .location(let receipt):
-                _ = try receipt.validate(cancellable: cancellable, forReversal: forReversal)
+                _ = try receipt.validate(forReversal: forReversal)
             case .relocation(let plan):
                 let original = try JobDirectory(url: plan.source.deletingLastPathComponent(), writable: false)
                 let moved = try JobDirectory(url: plan.destination.deletingLastPathComponent(), writable: false)
@@ -83,6 +83,12 @@ public struct FolderJob: Sendable {
     public var problem: String? { error?.localizedDescription ?? items.lazy.compactMap(\.problem).first }
     public var complete: Bool { !stopped && problem == nil && items.allSatisfy { $0.outcome == .verified } }
     public var receipts: [Receipt] { verified.compactMap(\.receipt) }
+    public var reversibleReceipts: [Receipt] {
+        receipts.filter {
+            if case .location(let receipt) = $0 { return receipt.supportsRestore != false }
+            return true
+        }
+    }
     public var locations: [FolderLocationReceipt] {
         verified.compactMap { if case .location(let location) = $0.receipt { location } else { nil } }
     }
@@ -120,14 +126,18 @@ final class FolderPublication {
 
     func prepare(_ receipt: FolderJob.Receipt?) throws {
         item.receipt = receipt
-        item.outcome = .uncertain
-        try save()
+        // After a crash this checkpoint alone cannot tell whether publication
+        // started. The running worker still knows when Stop precedes the call.
+        var checkpoint = item
+        checkpoint.outcome = .uncertain
+        try journal.writeFolderItem(checkpoint, job: job, at: index)
         try probe(item, .prepared)
         try Task.checkCancellation()
     }
 
     func finish(trash: FolderLocationReceipt? = nil, syncing directories: JobDirectory...) throws {
         published = true
+        item.outcome = .uncertain
         // Finder chooses the Trash path. Never infer it from a filename on relaunch.
         if let trash {
             item.destination = trash.trash
@@ -138,14 +148,18 @@ final class FolderPublication {
         for (index, directory) in directories.enumerated() where index == 0 || directory !== directories.first {
             try directory.sync()
         }
-        guard let receipt = item.receipt else { throw FileOperationError.unverified(item.source) }
-        try receipt.verify(cancellable: false)
+        // The exclusive rename or Finder's returned Trash URL completes publication.
+        // Reopen the receipt only for interrupted work or a later Undo.
         item.outcome = .verified
         item.staging = nil
     }
 }
 
 extension FileOperations {
+    public nonisolated static func supportsFolderUndo(at folder: URL) throws -> Bool {
+        try JobDirectory(url: folder, writable: false).canPublish
+    }
+
     public func performFolderJob(id: UUID, requests: [FolderRequest]) throws -> FolderJob {
         try performFolderJob(id: id, requests: requests) { _, _ in }
     }
@@ -156,33 +170,32 @@ extension FileOperations {
         let lease = try journal.acquireExecutionLease()
         defer { withExtendedLifetime(lease) {} }
         // Reject a changed Undo set before reversing even its first folder.
-        for case .reverse(let receipt) in requests { try receipt.verify(cancellable: true, forReversal: true) }
+        for case .reverse(let receipt) in requests { try receipt.verify(forReversal: true) }
         var job = FolderJob(id: id, items: requests.map(\.intent))
         try journal.beginFolderJob(job)
-        var work = JobCoordinator(JobPlan(id: id, targets: Array(requests.indices)))
-        while let index = work.next() {
+        for (index, request) in requests.enumerated() {
+            if Task.isCancelled { break }
             let write = FolderPublication(job.items[index], journal: journal, job: id, index: index, probe: probe)
             do {
                 write.item.outcome = .failed
                 try write.save()
-                try applyFolderRequest(requests[index], write: write)
-                work.record(.verified)
+                try applyFolderRequest(request, write: write)
             } catch {
                 job.error = error
                 write.item.stopped = error is CancellationError
                 write.item.problem = error.localizedDescription
-                if !write.published && write.item.kind != .trash {
-                    write.item.outcome = .failed
+                if write.item.stopped && write.item.outcome == .failed {
+                    write.item.outcome = .unattempted
                 }
-                work.record(write.item.stopped ? .stopped : (write.item.outcome == .uncertain ? .uncertain : .failed))
             }
             job.items[index] = write.item
             do { try write.save() }
-            catch { job.error = error; break }
+            catch { job.error = error }
+            if job.error != nil { break }
         }
         if job.error == nil, Task.isCancelled {
             // A Stop during the last publication is still a Stop, even when every folder verifies.
-            let index = min(work.result.verified, job.items.count - 1)
+            let index = job.items.firstIndex { $0.outcome == .unattempted } ?? job.items.count - 1
             job.items[index].stopped = true
             job.error = CancellationError()
             do { try journal.writeFolderItem(job.items[index], job: id, at: index) }
@@ -217,7 +230,7 @@ extension FileOperations {
                     continue
                 }
                 do {
-                    try receipt.verify(cancellable: true)
+                    try receipt.verify()
                     result.items[index].outcome = .verified
                 } catch is CancellationError { throw CancellationError() }
                 catch {

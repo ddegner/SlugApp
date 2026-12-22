@@ -20,7 +20,7 @@ struct JPEGEmbeddingTests {
         workspace.preferences.embedInJPEGs = embed
         let capture = try #require(tab.captures.first)
         tab.choose(capture.id, extending: false, toggling: false)
-        workspace.togglePick(surfaceMode: .grid)
+        workspace.toggleReviewTag(surfaceMode: .grid)
         #expect(workspace.needsDeliveryMetadataWait(for: [capture]))
         await workspace.metadataSaves.drainWrites()
         if let flush = workspace.flushPendingSaves() { #expect(await flush.value) }
@@ -77,7 +77,7 @@ struct JPEGEmbeddingTests {
         #expect(capture.isPair == paired)
         tab.choose(capture.id, extending: false, toggling: false)
         workspace.rate(4)
-        let write = try #require(workspace.metadataSaves.writes[capture.id])
+        let write = try #require(workspace.metadataSaves.write(for: capture.id))
         await write.value
         if let flush = workspace.flushPendingSaves() { #expect(await flush.value) }
 
@@ -394,8 +394,8 @@ struct JPEGEmbeddingTests {
 
         var invalid = template
         invalid.caption = "{unsupportedVariable}"
-        await #expect(throws: CaptionTemplate.ValidationError.self) {
-            try await workspace.startBatchTemplate(invalid)
+        #expect(throws: CaptionTemplate.ValidationError.self) {
+            try workspace.startBatchTemplate(invalid)
         }
         #expect(!workspace.saveCurrentCaptionTemplate(invalid))
         #expect(try Data(contentsOf: firstSidecar) == originalSidecar)
@@ -501,7 +501,7 @@ struct JPEGEmbeddingTests {
         #expect(try document.nodes(forXPath: "//*[local-name()='UsageTerms']//*[@xml:lang='fr']").first?.stringValue == "Conditions conservées")
         #expect(try document.nodes(forXPath: "//@*[local-name()='OfficeHours']").first?.stringValue == "Weekdays")
         #expect(try document.nodes(forXPath: "//@*[local-name()='Marked']").first?.stringValue == "True")
-        #expect(result.review.template?.xmpPatch == imported)
+        #expect(template.xmpPatch == imported)
         #expect(result.outcomes.map(\.status) == [.saved])
         #expect(try Data(contentsOf: image) == original)
     }
@@ -524,7 +524,7 @@ struct JPEGEmbeddingTests {
 
         let result = try await finishBatch(workspace.startBatchTemplate(template), in: workspace)
         #expect(workspace.metadataPending.isEmpty)
-        #expect(result.review.template?.xmpPatch.dateCreatedSource == .captureTime)
+        #expect(template.xmpPatch.dateCreatedSource == .captureTime)
         let saved = try await workspace.metadata.read(fixture.sidecar(for: dated))
         let preserved = try await workspace.metadata.read(missingSidecar)
         #expect(saved.metadata.iptc[.dateCreated] == .text("2026-11-25T06:28:17-05:00"))
@@ -552,8 +552,8 @@ struct JPEGEmbeddingTests {
         template.editIPTC(.dateCreated, value: .text("2030-02-30"))
         template.editIPTC(.city, value: .text("Cambridge"))
 
-        await #expect(throws: CaptionTemplate.ValidationError.invalidFixedDay) {
-            try await workspace.startBatchTemplate(template)
+        #expect(throws: CaptionTemplate.ValidationError.invalidFixedDay) {
+            try workspace.startBatchTemplate(template)
         }
         #expect(!workspace.saveCurrentCaptionTemplate(template))
         #expect(workspace.metadataPending.isEmpty)
@@ -568,7 +568,7 @@ struct JPEGEmbeddingTests {
         #expect(savedFirst.metadata.iptc[.dateCreated] == .text("2032-02-29T14:06:09.004+05:45"))
         #expect(savedSecond.metadata.iptc[.dateCreated] == .text("2032-02-29T20:41:04-04:00"))
         #expect(savedSecond.metadata.iptc[.city] == .text("Cambridge"))
-        #expect(result.review.template?.xmpPatch.dateCreatedSource == .fixedDay("2032-02-29"))
+        #expect(template.xmpPatch.dateCreatedSource == .fixedDay("2032-02-29"))
         #expect(result.outcomes.map(\.status) == [.saved, .saved])
         #expect(try images.map { try Data(contentsOf: $0) } == originalImages)
     }
@@ -669,7 +669,7 @@ struct JPEGEmbeddingTests {
         template.setIPTCAction(.today, for: .dateCreated)
         let timeZone = TimeZone.current
         let beforeApply = template.xmpPatch.resolvingToday(in: timeZone)
-        let execution = try await workspace.startBatchTemplate(template)
+        let execution = try workspace.startBatchTemplate(template)
         let afterApply = template.xmpPatch.resolvingToday(in: timeZone)
         let result = try await finishBatch(execution, in: workspace)
 
@@ -687,7 +687,7 @@ struct JPEGEmbeddingTests {
     }
 
     private func finishBatch(_ execution: BatchTemplateExecution, in workspace: Workspace) async throws -> BatchTemplateResult {
-        await workspace.metadataSaves.writes[execution.jobID.uuidString]?.value
+        await execution.waitForCompletion()
         return try #require(execution.result)
     }
 
@@ -768,7 +768,7 @@ struct JPEGEmbeddingTests {
             #expect(!workspace.canWriteMetadata(for: capture, in: tab))
             #expect(!workspace.canHandoff)
             #expect(!workspace.canRename)
-            #expect(!workspace.canEmbedMetadata(in: .jpeg))
+            #expect(workspace.embeddingRequest(in: .jpeg) == nil)
             workspace.updateMetadata(capture) { $0.caption = "Attempted edit" }
             #expect(workspace.drafts[capture.id]?.isDirty == false)
         }
@@ -810,12 +810,8 @@ struct JPEGEmbeddingTests {
         let previewPixels = try await workspace.media.image(for: previewRequest, priority: .preview).image
         workspace.selectAll()
         tab.focus = original[1].id
-        workspace.requestMetadataEmbedding(in: .jpeg)
-
-        let request = try #require(workspace.metadataEmbeddingRequest)
-        #expect(request.selectionIDs == original.map(\.id))
+        let request = try #require(workspace.embeddingRequest(in: .jpeg))
         #expect(request.captures.map(\.id) == [original[0].id, original[1].id, original[3].id])
-        #expect(request.scopeText.contains("1 selected frame has no JPEG"))
         let write = try #require(workspace.embedMetadata(request))
         #expect(workspace.metadataEmbeddingProgress?.total == 3)
         let jobID = try #require(workspace.metadataEmbeddingProgress?.jobID)
@@ -833,14 +829,14 @@ struct JPEGEmbeddingTests {
         #expect(log.entries.last?.message.contains("2 JPEGs updated, 1 unchanged") == true)
         #expect(log.entries.allSatisfy { $0.workflow == .embedMetadata && $0.affectedPath == tab.lease.url.path })
         let refreshed = tab.captures
-        try #require(refreshed.map(\.id) == request.selectionIDs)
+        try #require(refreshed.map(\.id) == original.map(\.id))
         #expect(refreshed[0].primary.revision != original[0].primary.revision)
         #expect(refreshed[1].raster?.revision != original[1].raster?.revision)
         #expect(refreshed[1].primary == original[1].primary)
         #expect(refreshed[2] == original[2])
         #expect(refreshed[3] == original[3])
         #expect(tab.focused == refreshed[1])
-        #expect(tab.selection == Set(request.selectionIDs))
+        #expect(tab.selection == Set(original.map(\.id)))
         let refreshedGrid = reviewRequest(refreshed[0], representation: .thumbnail, pixels: 384, pairedJPEG: true)
         let refreshedPreview = reviewRequest(refreshed[1], representation: .fit, pixels: 2048, pairedJPEG: true)
         #expect(workspace.media.peekCachedImage(for: refreshedGrid)?.image === gridPixels)
@@ -899,8 +895,7 @@ struct JPEGEmbeddingTests {
         defer { workspace.close(tab) }
 
         workspace.select(capture.id)
-        workspace.requestMetadataEmbedding(in: .jpeg)
-        let request = try #require(workspace.metadataEmbeddingRequest)
+        let request = try #require(workspace.embeddingRequest(in: .jpeg))
         let embedding = try #require(workspace.embedMetadata(request))
         await embedding.value
         while let scan = tab.scanTask { await scan.value }
@@ -948,20 +943,21 @@ struct JPEGEmbeddingTests {
         let (workspace, tab) = try await fixture.open()
         defer { workspace.close(tab) }
         workspace.selectAll()
-        workspace.requestMetadataEmbedding(in: .jpeg)
-        let request = try #require(workspace.metadataEmbeddingRequest)
+        let request = try #require(workspace.embeddingRequest(in: .jpeg))
         try #require(request.captures.map(\.filename) == ["A malformed.jpg", "B healthy.jpg"])
         let embedding = try #require(workspace.embedMetadata(request))
         let jobID = try #require(workspace.metadataEmbeddingProgress?.jobID)
         await embedding.value
 
         let error = XMPStoreError.unsupportedProperty("dc:title").localizedDescription
-        #expect(workspace.displayedJobStatus?.message == "A malformed.jpg. \(error)\nEmbedding stopped. 0 JPEGs updated, 0 unchanged, 1 couldn’t be updated. 1 not attempted.")
+        #expect(workspace.displayedJobStatus?.message == "A malformed.jpg. \(error)\n0 JPEGs updated, 0 unchanged, 1 couldn’t be updated. 1 not attempted.")
         #expect(workspace.displayedJobStatus?.id == jobID && workspace.displayedJobStatus?.phase == .needsAttention)
         #expect(workspace.displayedJobStatus?.progressLabel == "0 of 2 files verified" && workspace.notice == nil)
         await workspace.jobLog.flush()
         let log = await workspace.jobLog.snapshot(matching: .init(jobID: jobID, errorsOnly: true, order: .oldestFirst))
-        #expect(log.entries.map(\.step) == ["Check JPEG", "Needs attention"])
+        #expect(log.entries.map(\.step) == ["Needs attention"])
+        let details = await workspace.jobLog.snapshot(matching: .init(jobID: jobID, order: .oldestFirst))
+        #expect(details.entries.filter { $0.step.hasPrefix("Embed · ") }.map(\.step) == ["Embed · failed", "Embed · unattempted"])
         #expect(log.entries.first?.affectedPath == request.captures.first?.primary.url.path)
         #expect(log.entries.first?.message.contains(error) == true)
         #expect(workspace.metadataPending.isEmpty)
@@ -970,8 +966,7 @@ struct JPEGEmbeddingTests {
         #expect(try Data(contentsOf: healthy) == originalHealthy)
         let healthyCapture = try #require(tab.captures.first { $0.filename == healthy.lastPathComponent })
         tab.choose(healthyCapture.id, extending: false, toggling: false)
-        workspace.requestMetadataEmbedding(in: .jpeg)
-        let retry = try #require(workspace.metadataEmbeddingRequest)
+        let retry = try #require(workspace.embeddingRequest(in: .jpeg))
         try await #require(workspace.embedMetadata(retry)).value
         let saved = try await workspace.metadata.readEmbedded(healthy)
         #expect(saved.headline == "Healthy sidecar headline")
@@ -985,8 +980,7 @@ struct JPEGEmbeddingTests {
         let (workspace, tab) = try await fixture.open()
         defer { workspace.close(tab) }
         workspace.selectAll()
-        workspace.requestMetadataEmbedding(in: .jpeg)
-        let request = try #require(workspace.metadataEmbeddingRequest)
+        let request = try #require(workspace.embeddingRequest(in: .jpeg))
         let job = try #require(workspace.embedMetadata(request))
         let bytes = try Data(contentsOf: image)
         try bytes.write(to: image, options: .atomic)
@@ -998,7 +992,7 @@ struct JPEGEmbeddingTests {
         #expect(workspace.notice == nil)
     }
 
-    @Test func confirmationRefusesSelectionThatChangedWhenAFrameWasFilteredOut() async throws {
+    @Test func embeddingKeepsTheOriginalGroupThroughAFilterChangeAndCanUndoIt() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let first = try fixture.makeJPEG("A.jpg")
@@ -1009,17 +1003,16 @@ struct JPEGEmbeddingTests {
         let (workspace, tab) = try await fixture.open()
         defer { workspace.close(tab) }
         workspace.selectAll()
-        workspace.requestMetadataEmbedding(in: .jpeg)
-        let request = try #require(workspace.metadataEmbeddingRequest)
-        try #require(request.selectionIDs.count == 2)
+        let request = try #require(workspace.embeddingRequest(in: .jpeg))
+        try #require(request.captures.count == 2)
 
         workspace.setFilenameQuery("A.jpg", in: tab)
         #expect(tab.selection == Set(tab.visible.map(\.id)))
         #expect(workspace.currentSelection.map(\.filename) == ["A.jpg"])
-        #expect(workspace.canEmbedMetadata(in: .jpeg))
-        #expect(workspace.embedMetadata(request) == nil)
-        #expect(workspace.metadataEmbeddingRequest == nil)
-        #expect(workspace.notice?.contains("selected files changed") == true)
+        try await #require(workspace.embedMetadata(request)).value
+        for image in [first, last] { #expect(try await workspace.metadata.readEmbedded(image).rating == 5) }
+        workspace.runReviewHistory(.undo)
+        await workspace.reviewUndoTask?.value
         #expect(try [first, last].map { try Data(contentsOf: $0) } == original)
         await workspace.focusedMetadataTask?.value
     }
@@ -1036,8 +1029,7 @@ struct JPEGEmbeddingTests {
         workspace.select(before.id)
         let preview = reviewRequest(before, representation: .fit, pixels: 2048, pairedJPEG: true)
         let pixels = try await workspace.media.image(for: preview, priority: .preview).image
-        workspace.requestMetadataEmbedding(in: .jpeg)
-        let request = try #require(workspace.metadataEmbeddingRequest)
+        let request = try #require(workspace.embeddingRequest(in: .jpeg))
         try await #require(workspace.embedMetadata(request)).value
         let embeddedBytes = try Data(contentsOf: jpeg)
         try #require(embeddedBytes != originalBytes)
@@ -1098,8 +1090,7 @@ struct JPEGEmbeddingTests {
         let previewPixels = try await workspace.media.image(for: preview, priority: .preview).image
 
         workspace.select(before.id)
-        workspace.requestMetadataEmbedding(in: .jpeg)
-        let request = try #require(workspace.metadataEmbeddingRequest)
+        let request = try #require(workspace.embeddingRequest(in: .jpeg))
         let task = try #require(workspace.embedMetadata(request))
         defer { release.signal() }
         let deadline = ContinuousClock.now + .seconds(5)
@@ -1122,7 +1113,7 @@ struct JPEGEmbeddingTests {
             }
         }
 
-        #expect(workspace.metadataEmbeddingProgress?.processed == 0)
+        #expect(workspace.metadataEmbeddingProgress?.verified == 0)
         #expect(Set(tab.captures.map(\.filename)) == ["A.jpg", "B.jpg"])
         while let arrangement = tab.arrangementTask { await arrangement.value }
         if !recursive { #expect(tab.visible.map(\.filename) == ["A.jpg", "B.jpg"]) }
@@ -1164,7 +1155,7 @@ struct JPEGEmbeddingTests {
         #expect(outsidePixels.pixelHeight == 8)
 
         if replaceDuringPublication {
-            #expect(workspace.metadataEmbeddingProgress?.processed == 0)
+            #expect(workspace.metadataEmbeddingProgress?.verified == 0)
             release.signal()
             await task.value
             #expect(workspace.displayedJobStatus?.message?.contains("0 JPEGs updated, 0 unchanged, 1 couldn’t be verified.") == true)
@@ -1173,8 +1164,9 @@ struct JPEGEmbeddingTests {
         }
     }
 
-    @Test(arguments: [false, true])
-    func closingTheSourceTabOrUsingFooterStopPreservesVerifiedWrites(stopFromFooter: Bool) async throws {
+    @Test(arguments: [0, 1, 3])
+    func closingTheSourceTabContinuesEmbeddingAndOnlyFooterStopInterruptsIt(stopAt: Int) async throws {
+        let stopFromFooter = stopAt > 0
         let fixture = try Fixture()
         defer { fixture.remove() }
         let originals = try ["A.jpg", "B.jpg", "C.jpg"].map { try fixture.makeJPEG($0) }
@@ -1202,15 +1194,14 @@ struct JPEGEmbeddingTests {
         await other.scanTask?.value
 
         workspace.selectAll()
-        workspace.requestMetadataEmbedding(in: .jpeg)
-        let request = try #require(workspace.metadataEmbeddingRequest)
+        let request = try #require(workspace.embeddingRequest(in: .jpeg))
         let task = try #require(workspace.embedMetadata(request))
         defer {
             task.cancel()
             release.signal()
         }
         let id = try #require(workspace.metadataEmbeddingProgress?.jobID)
-        await workspace.metadataJobRevealTasks[id]?.value
+        try await waitForJobProgress(workspace, [id])
         let status = try #require(workspace.displayedJobStatus)
         #expect(status.canStop)
         func awaitPublish(_ count: Int) async throws {
@@ -1223,6 +1214,10 @@ struct JPEGEmbeddingTests {
         try await awaitPublish(1)
         workspace.activate(other)
         if stopFromFooter {
+            for count in 1..<stopAt {
+                release.signal()
+                try await awaitPublish(count + 1)
+            }
             workspace.stopJob(status)
             let stopping = try #require(workspace.displayedJobStatuses.first { $0.id == status.id })
             #expect(stopping.phase == .stopping && !stopping.canStop)
@@ -1230,28 +1225,44 @@ struct JPEGEmbeddingTests {
         } else {
             release.signal()
             try await awaitPublish(2)
-            #expect(workspace.metadataEmbeddingProgress?.processed == 1)
+            #expect(workspace.metadataEmbeddingProgress?.verified == 1)
             workspace.close(tab)
+            #expect(request.captures.allSatisfy { workspace.metadataSaves.write(for: $0.id) != nil })
+            #expect(workspace.folderMutationBlock(for: [fixture.photos]) != nil)
+            release.signal()
+            try await awaitPublish(3)
         }
         release.signal()
         await task.value
 
         #expect(workspace.activeTab === other)
         #expect(workspace.metadataEmbeddingProgress == nil)
+        #expect(request.captures.allSatisfy { workspace.metadataSaves.write(for: $0.id) == nil })
         #expect(workspace.metadataPending.isEmpty)
-        #expect(workspace.metadataSaves.writes.isEmpty)
-        #expect(workspace.displayedJobStatus?.id == status.id && workspace.displayedJobStatus?.phase == .stopped)
-        #expect(workspace.displayedJobStatus?.progressLabel == "1 of 3 files verified" && workspace.notice == nil)
-        #expect(workspace.displayedJobStatus?.message == "Embedding stopped. 1 JPEG updated, 0 unchanged, 0 couldn’t be updated. 2 not attempted.")
+        #expect(!workspace.metadataSaves.hasWork)
+        #expect(workspace.notice == nil)
+        await workspace.jobLog.flush()
+        let log = await workspace.jobLog.snapshot(matching: .init(jobID: status.id, order: .oldestFirst))
         if stopFromFooter {
-            #expect(entered.withLock { $0 } == 1)
-            await workspace.jobLog.flush()
-            let log = await workspace.jobLog.snapshot(matching: .init(jobID: status.id, order: .oldestFirst))
-            #expect(log.entries.map(\.step) == ["Started", "Stop requested", "Stopped"])
+            #expect(workspace.displayedJobStatus?.id == status.id && workspace.displayedJobStatus?.phase == .stopped)
+            #expect(workspace.displayedJobStatus?.progressLabel == "\(stopAt) of 3 files verified")
+            let expected = stopAt == 1 ? "1 JPEG updated, 0 unchanged, 0 couldn’t be updated. 2 not attempted."
+                : "3 JPEGs updated, 0 unchanged, 0 couldn’t be updated."
+            #expect(workspace.displayedJobStatus?.message == "Embedding stopped. " + expected)
+            #expect(entered.withLock { $0 } == stopAt)
+            #expect(log.entries.map(\.step) == ["Started", "Stop requested"] + Array(repeating: "Embed · verified", count: stopAt)
+                + Array(repeating: "Embed · unattempted", count: 3 - stopAt) + ["Stopped"])
+            #expect(workspace.reviewUndoHistory.next(.undo) != nil)
+        } else {
+            #expect(log.entries.last?.step == "Done")
+            #expect(entered.withLock { $0 } == 3)
         }
         let currentImages = try originals.map { try Data(contentsOf: $0) }
-        #expect(currentImages[0] != originalImages[0])
-        #expect(currentImages.dropFirst() == originalImages.dropFirst())
+        for index in originals.indices {
+            let changed = !stopFromFooter || index < stopAt
+            #expect((currentImages[index] != originalImages[index]) == changed)
+            if changed { #expect(try await workspace.metadata.readEmbedded(originals[index]).rating == 5) }
+        }
         #expect(try sidecars.map { try Data(contentsOf: $0) } == originalSidecars)
         let saved = try await workspace.metadata.readEmbedded(originals[0])
         #expect(saved.rating == 5)
@@ -1259,7 +1270,7 @@ struct JPEGEmbeddingTests {
         #expect(!folderNames.contains { $0.hasPrefix(".frame-review-xmp-") })
     }
 
-    @Test func unsavedCaptionPreventsRequestAndInvalidatesAnOpenConfirmation() async throws {
+    @Test func unsavedCaptionProtectsAnEarlierMenuTarget() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let image = try fixture.makeJPEG("A.jpg")
@@ -1272,15 +1283,11 @@ struct JPEGEmbeddingTests {
         workspace.loadFocusedMetadata()
         await workspace.focusedMetadataTask?.value
         try #require(workspace.drafts[capture.id]?.value.caption == "Verified sidecar caption")
-        workspace.requestMetadataEmbedding(in: .jpeg)
-        let request = try #require(workspace.metadataEmbeddingRequest)
+        let request = try #require(workspace.embeddingRequest(in: .jpeg))
 
         workspace.updateMetadata(capture) { $0.caption = "Unsaved caption" }
-        #expect(!workspace.canEmbedMetadata(in: .jpeg))
+        #expect(workspace.embeddingRequest(in: .jpeg) == nil)
         #expect(workspace.embedMetadata(request) == nil)
-        workspace.notice = nil
-        workspace.requestMetadataEmbedding(in: .jpeg)
-        #expect(workspace.metadataEmbeddingRequest == nil)
         #expect(workspace.drafts[capture.id]?.isDirty == true)
         #expect(workspace.drafts[capture.id]?.value.caption == "Unsaved caption")
         #expect(try await workspace.metadata.read(capture.sidecar).metadata.caption == "Verified sidecar caption")

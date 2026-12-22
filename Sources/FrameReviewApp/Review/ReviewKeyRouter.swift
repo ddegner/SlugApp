@@ -29,7 +29,7 @@ struct ReviewKeyContext: Sendable {
 enum ReviewKeyIntent: Equatable, Sendable {
     case command(ShortcutCommand)
     case move(delta: Int, extend: Bool, browsingStrip: Bool)
-    case selectAll, openPreview, closePreview, closeFind, dismissActivity, focusPhoto, applyCheckedMetadata
+    case openPreview, closePreview, closeFind, dismissActivity, focusPhoto, applyCheckedMetadata
 }
 
 enum ReviewKeyResult: Equatable, Sendable {
@@ -64,7 +64,7 @@ enum ReviewKeyRouter {
             return event.repeating ? .consumed : .intent(.applyCheckedMetadata)
         }
         if chord == context.alternateExportShortcut {
-            return event.repeating ? .consumed : .intent(.command(.exportPhotos))
+            return event.repeating ? .consumed : .intent(.command(.exportPrimaryDestination))
         }
         if chord == ShortcutChord(key: "return"), context.surface == .grid, context.singleSelection {
             return event.repeating ? .consumed : .intent(.openPreview)
@@ -73,7 +73,7 @@ enum ReviewKeyRouter {
             return event.repeating ? .consumed : .intent(.command(.copyToClipboard))
         }
         if chord == ShortcutChord(key: "a", modifiers: .command) {
-            return event.repeating || context.surface == .filmstrip ? .consumed : .intent(.selectAll)
+            return event.repeating || context.surface == .filmstrip ? .consumed : .intent(.command(.selectAllPhotos))
         }
         let direction: Int?
         switch (chord.key, chord.modifiers) {

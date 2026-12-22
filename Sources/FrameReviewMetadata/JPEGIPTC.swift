@@ -202,22 +202,23 @@ package enum JPEGIPTC {
     struct Reconciliation {
         var existing: [Int: Data] = [:]
         var added: Data?
-
     }
 
     /// Check for competing XMP and reconcile one IPTC resource across complete Photoshop APP13 segments.
-    /// A nil storedFields retains the previous writer for already accepted transfer recipes.
     static func replacing(
-        _ fields: [UInt8: FieldEdit], storedFields: [UInt8: FieldEdit]?, in payloads: [Data]
+        _ fields: [UInt8: FieldEdit], writesMissingFields: Bool, in payloads: [Data]
     ) throws -> Reconciliation {
-        let changesIPTC = !fields.isEmpty || storedFields?.isEmpty == false
+        if fields.isEmpty {
+            guard try !containsPhotoshopXMP(in: payloads) else { throw XMPStoreError.unsupportedJPEG }
+            return Reconciliation()
+        }
         var iptc: Resource?
         var placeholder: Resource?
         var placeholderDigests: [Resource] = []
         var digest: Resource?
         for (segmentIndex, payload) in payloads.enumerated() {
             let resources = try readResources(payload, segmentIndex: segmentIndex)
-            let containsEmptyPlaceholder = changesIPTC && resources.contains { $0.id == metadataResource && $0.value.isEmpty }
+            let containsEmptyPlaceholder = resources.contains { $0.id == metadataResource && $0.value.isEmpty }
                 && !resources.contains { $0.id == metadataResource && !$0.value.isEmpty }
             if containsEmptyPlaceholder, placeholder == nil {
                 placeholder = resources.first { $0.id == metadataResource && $0.value.isEmpty }
@@ -225,7 +226,6 @@ package enum JPEGIPTC {
             }
             for resource in resources {
                 guard resource.id != xmpResource else { throw XMPStoreError.unsupportedJPEG }
-                if !changesIPTC { continue }
                 switch resource.id {
                 case metadataResource:
                     guard !resource.value.isEmpty else { continue }
@@ -240,10 +240,10 @@ package enum JPEGIPTC {
                 }
             }
         }
-        guard iptc != nil || storedFields != nil else { return Reconciliation() }
+        guard iptc != nil || writesMissingFields else { return Reconciliation() }
         let target = iptc ?? placeholder
         let original = target.map { payloads[$0.segmentIndex].subdata(in: $0.value) } ?? Data()
-        guard let updated = try replacingDatasets(fields, storedFields: storedFields, in: original) else {
+        guard let updated = try replacingDatasets(fields, writesMissingFields: writesMissingFields, in: original) else {
             return Reconciliation()
         }
 
@@ -415,27 +415,17 @@ package enum JPEGIPTC {
     }
 
     private static func replacingDatasets(
-        _ fields: [UInt8: FieldEdit], storedFields: [UInt8: FieldEdit]?, in data: Data
+        _ fields: [UInt8: FieldEdit], writesMissingFields: Bool, in data: Data
     ) throws -> Data? {
         let datasets = try readDatasets(data)
         let application = Dictionary(grouping: datasets.filter { $0.record == 2 }, by: \.id)
-        let writesMissingFields = storedFields != nil
-        let stored = storedFields ?? [:]
         let charsets = datasets.filter(\.designatesCharset)
         let charset = charsets.count == 1 ? data[charsets[0].value] : nil
         var updates: [Range<Int>: DatasetEdit] = [:]
         var additions: [(id: UInt8, value: Data)] = []
-        for id in Set(fields.keys).union(stored.keys).sorted() {
-            let authored = fields[id]
-            guard let field = Field.byID[id], var edit = authored ?? stored[id] else { continue }
+        for (id, edit) in fields.sorted(by: { $0.key < $1.key }) {
+            guard let field = Field.byID[id] else { continue }
             var oldDatasets = application[id] ?? []
-            // A new legacy byline can carry the full XMP sequence. Existing titles keep their author positions.
-            if id == 80, oldDatasets.isEmpty, let byline = stored[id] {
-                edit = byline
-            } else if id == 80, authored == nil, case .creatorSequence(let names) = edit {
-                guard let first = names.first else { continue }
-                edit = .values([first])
-            }
             if !writesMissingFields, oldDatasets.isEmpty {
                 if let sibling = temporalSibling(of: field.format), fields[sibling] != nil,
                    let anchor = application[sibling]?.last, case .values(let requested) = edit, !requested.isEmpty {
@@ -453,14 +443,15 @@ package enum JPEGIPTC {
                 oldDatasets = try genreDatasets(oldDatasets, field: field, in: data)
                 if !writesMissingFields, oldDatasets.isEmpty { continue }
             }
-            // Leave unrepresentable inherited values alone and keep new optional values in XMP.
+            // Keep unrepresentable new optional values in XMP.
             // An identifier must round-trip unchanged even if it is the first value in the IIM record.
-            let allowsOmission = writesMissingFields && !field.isRoutingIdentifier && (authored == nil || oldDatasets.isEmpty)
+            let allowsOmission = writesMissingFields && !field.isRoutingIdentifier && oldDatasets.isEmpty
             let requested: [String]
             var keepsLaterValues = field.keepsLaterValues
             switch edit {
             case .values(let values):
-                requested = values
+                // Only a new byline needs the full XMP list. Preserve existing coauthors and their titles.
+                requested = keepsLaterValues && !oldDatasets.isEmpty ? Array(values.prefix(1)) : values
             case .creatorSequence(let names):
                 guard id == 80 else { throw XMPStoreError.unsupportedLegacyIPTC(field.title) }
                 requested = names
@@ -486,7 +477,6 @@ package enum JPEGIPTC {
             case .objectAttribute: wireValues = requested.map { "000:\($0)" }
             case .subjectReference:
                 guard requested.allSatisfy({ isSubjectCode($0.utf8) }) else {
-                    if authored == nil { continue }
                     throw XMPStoreError.unsupportedLegacyIPTC(field.title)
                 }
                 var seen = Set<String>()

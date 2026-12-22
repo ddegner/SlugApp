@@ -160,7 +160,7 @@ enum ExportDestinationSlot: Int, CaseIterable {
 
     var command: ShortcutCommand {
         switch self {
-        case .primary: .exportPhotos
+        case .primary: .exportPrimaryDestination
         case .secondary: .exportSecondaryDestination
         case .third: .exportThirdDestination
         case .fourth: .exportFourthDestination

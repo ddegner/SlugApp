@@ -65,7 +65,6 @@ struct JobStatus: Equatable, Identifiable {
     var destination: String?
     var backupDestination: String?
     var message: String?
-    var failedCount: Int?
     var canStop = false
     var isQueued = false
     var titleOverride: String?
@@ -79,7 +78,7 @@ struct JobStatus: Equatable, Identifiable {
     }
 
     var showsProgressImmediately: Bool {
-        [.ingest, .saveMetadata, .batchMetadata, .embedMetadata].contains(workflow)
+        workflow == .ingest
     }
 
     var headline: String {
@@ -97,8 +96,11 @@ struct JobStatus: Equatable, Identifiable {
         guard let progress else { return nil }
         let singular = progress.total == 1
         let units = switch workflow {
-        case .export: singular ? "photo prepared" : "photos prepared"
+        case .export where phase.active: singular ? "photo prepared" : "photos prepared"
+        case .export: singular ? "group accepted" : "groups accepted"
+        case .printPhotos: singular ? "print segment accepted" : "print segments accepted"
         case .ingest where phase == .preparing: singular ? "capture checked" : "captures checked"
+        case .ingest, .autoIngest, .copyPhotos: singular ? "copy verified" : "copies verified"
         case .batchMetadata:
             "\(singular ? "photo" : "photos") \(phase == .checking ? "checked" : "verified")"
         default: singular ? "file verified" : "files verified"
@@ -106,7 +108,7 @@ struct JobStatus: Equatable, Identifiable {
         return "\(progress.completed) of \(progress.total) \(units)"
     }
 
-    static func transfer(_ summary: FileJobSummary, progress: LiveTransferProgress?, phase: Phase, message: String? = nil,
+    static func transfer(_ summary: FileJobSummary, progress: TransferProgressUpdate?, phase: Phase, message: String? = nil,
                          destinations: CopyDestinations? = nil) -> Self {
         let matching = progress.flatMap { $0.jobID == summary.id ? $0 : nil }
         let live = phase.active ? matching : nil
@@ -126,7 +128,7 @@ struct JobStatus: Equatable, Identifiable {
             id: summary.id, workflow: workflow, phase: phase, progress: count,
             primary: primary, backup: backup,
             destination: summary.primaryDirectory?.path, backupDestination: summary.backupDirectory?.path,
-            message: message, failedCount: live?.failedCount ?? summary.failedCount,
+            message: message,
             canStop: phase == .running && [.ingest, .autoIngest, .copyPhotos, .rename].contains(workflow)
         )
     }
@@ -220,7 +222,7 @@ extension Workspace {
     }
 
     func monitorJobActivity() {
-        jobActivityClock.observe { [weak self] in self?.activeJobStatuses() ?? [] }
+        jobActivityClock.observe { [weak self] in self?.activeJobStatuses(includingBriefMetadataJobs: true) ?? [] }
     }
 
     private func activeJobStatuses(includingBriefMetadataJobs: Bool = false) -> [JobStatus] {
@@ -238,14 +240,19 @@ extension Workspace {
             status.canStop = dropTransferTask != nil && status.phase != .stopping
             statuses.append(status)
         }
-        if var status = reviewUndoProgress, includingBriefMetadataJobs || visibleMetadataJobs.contains(status.id) {
+        if var status = reviewUndoProgress, includingBriefMetadataJobs || jobActivityClock.visibleIDs.contains(status.id) {
             status.canStop = reviewUndoTask != nil && status.phase != .stopping
             statuses.append(status)
         }
+        if let rename = transferWorkflow.inlineRenameProgress { statuses.append(rename) }
+        if let draft = dialog, let action = draft.acceptedAction {
+            statuses.append(JobStatus(id: action.id, workflow: draft.rename ? .rename : .copyPhotos,
+                                      phase: .preparing, destination: (draft.primary ?? draft.source)?.url.path))
+        }
         if runningTransfer, let summary = currentJobSummary {
             statuses.append(.transfer(summary, progress: liveTransferProgress, phase: transferStopRequested ? .stopping : .running))
-        } else if let draft = ingestDraft, draft.isStartingIngest {
-            statuses.append(JobStatus(id: draft.id, workflow: .ingest, phase: .preparing,
+        } else if let draft = ingestDraft, draft.isStartingIngest, let request = draft.previewRequest {
+            statuses.append(JobStatus(id: request, workflow: .ingest, phase: .preparing,
                                       progress: draft.committing ? nil : draft.ingestPreparationProgress,
                                       destination: draft.primary?.url.path,
                                       titleOverride: draft.committing ? "Starting copy…" : "Preparing ingest…"))
@@ -253,73 +260,33 @@ extension Workspace {
         if let activity = exports.activity {
             switch activity {
             case let .preparing(id, completed, total):
-                statuses.append(JobStatus(id: id, workflow: .export, phase: .preparing,
+                let stopping = exports.stoppingPreparation
+                statuses.append(JobStatus(id: id, workflow: .export, phase: stopping ? .stopping : .preparing,
                                           progress: .init(completed: completed, total: total),
-                                          destination: exports.draft?.destination, canStop: true))
+                                          destination: exports.draft?.destination, canStop: !stopping))
             case let .sending(id, stopRequested):
-                statuses.append(JobStatus(id: id, workflow: .export, phase: stopRequested ? .stopping : .running,
-                                          destination: exports.records.first { $0.id == id }?.manifest.destination,
+                let record = exports.record(for: id)
+                statuses.append(JobStatus(id: record?.batchID ?? id, workflow: .export, phase: stopRequested ? .stopping : .running,
+                                          destination: record?.manifest.destination,
                                           message: exports.jobError(for: id), canStop: !stopRequested))
             }
         }
         if let catalog = captureOneCatalogStatus { statuses.append(catalog) }
-        if let embedding = metadataEmbeddingProgress, includingBriefMetadataJobs || visibleMetadataJobs.contains(embedding.jobID) {
-            statuses.append(embedding.jobStatus)
+        for (position, edit) in metadataSaves.acceptedEdits.enumerated() {
+            guard includingBriefMetadataJobs || jobActivityClock.visibleIDs.contains(edit.id) else { continue }
+            var status = edit.jobStatus
+            status.isQueued = position > 0
+            statuses.append(status)
         }
-        statuses.append(contentsOf: batchTemplateExecutions.reversed()
-            .filter { includingBriefMetadataJobs || visibleMetadataJobs.contains($0.jobID) }.map(\.jobStatus))
         if includingBriefMetadataJobs {
-            for (id, description) in metadataSaves.queuedEdits {
-                statuses.append(JobStatus(id: id, workflow: .saveMetadata, phase: .preparing,
-                                          message: description, isQueued: true))
+            let pending = Set(draftStore.pendingAutosaveIDs).subtracting(marksStore.pendingIDs)
+            if !pending.isEmpty {
+                let message = pending.count == 1 ? pending.first.flatMap { id in tabs.lazy.compactMap { $0.byID[id]?.filename }.first } : nil
+                statuses.append(JobStatus(id: metadataSaves.queuedActivityID, workflow: .saveMetadata, phase: .preparing,
+                                          message: message ?? "\(pending.count) photos pending", isQueued: true))
             }
-            let ids = metadataSaves.pendingReviewPhotoIDs(marks: marksStore, drafts: draftStore)
-            if reviewMetadataActivity != nil || (!ids.isEmpty && metadataSaves.queuedEdits.isEmpty) {
-                let message: String?
-                if ids.count == 1, let id = ids.first {
-                    message = tabs.lazy.compactMap { $0.byID[id]?.filename }.first ?? "1 photo pending"
-                } else {
-                    message = ids.isEmpty ? nil : "\(ids.count) photos pending"
-                }
-                statuses.append(JobStatus(id: reviewMetadataActivity ?? metadataSaves.queuedActivityID,
-                                          workflow: .saveMetadata, phase: .running, message: message))
-            }
-        } else if let id = reviewMetadataActivity, visibleMetadataJobs.contains(id) {
-            statuses.append(JobStatus(id: id, workflow: .saveMetadata, phase: .running))
         }
         return statuses
-    }
-
-    func startMetadataJobProgress(_ id: UUID) {
-        guard !visibleMetadataJobs.contains(id), metadataJobRevealTasks[id] == nil else { return }
-        let delay = metadataProgressDelay
-        metadataJobRevealTasks[id] = Task { [weak self] in
-            do { try await Task.sleep(for: delay) }
-            catch { return }
-            guard let self, !Task.isCancelled else { return }
-            self.metadataJobRevealTasks.removeValue(forKey: id)
-            self.visibleMetadataJobs.insert(id)
-        }
-    }
-
-    func stopMetadataJobProgress(_ id: UUID) {
-        metadataJobRevealTasks.removeValue(forKey: id)?.cancel()
-        visibleMetadataJobs.remove(id)
-    }
-
-    func beginReviewMetadataWrite() {
-        reviewMetadataWriteCount += 1
-        guard reviewMetadataActivity == nil else { return }
-        let id = UUID()
-        reviewMetadataActivity = id
-        startMetadataJobProgress(id)
-    }
-
-    func endReviewMetadataWrite() {
-        reviewMetadataWriteCount -= 1
-        guard reviewMetadataWriteCount == 0, let id = reviewMetadataActivity else { return }
-        stopMetadataJobProgress(id)
-        reviewMetadataActivity = nil
     }
 
     @discardableResult
@@ -372,10 +339,15 @@ extension Workspace {
             printJobStatus?.phase = .stopping
             printJobStatus?.canStop = false
             printTask?.cancel()
-        case .batchMetadata:
-            batchTemplateExecutions.first { $0.jobID == current.id }?.stopRequested = true
-        case .embedMetadata:
-            stopMetadataEmbedding(jobID: status.id)
+        case .batchMetadata, .embedMetadata:
+            switch metadataSaves.acceptedEdits.first(where: { $0.id == current.id })?.operation {
+            case let .batch(batch, _): batch.stopRequested = true
+            case let .embed(progress):
+                progress.stopRequested = true
+                recordJobLog(jobID: current.id, workflow: .embedMetadata, step: "Stop requested",
+                             message: "Will stop after the current file is verified.", affectedPath: progress.destination)
+            default: break
+            }
         case .ingest, .autoIngest, .copyPhotos, .rename:
             stopTransfer()
         default:

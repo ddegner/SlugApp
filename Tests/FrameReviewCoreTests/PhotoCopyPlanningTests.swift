@@ -3,6 +3,28 @@ import Testing
 import FrameReviewCore
 
 struct PhotoCopyPlanningTests {
+    @Test func moveDropKeepsExplicitCompanionsTogetherAndOnlyMovesOriginals() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let jpeg = try fixture.write("Frame.jpg", to: fixture.source, contents: "jpeg")
+        let xmp = try fixture.write("Frame.xmp", to: fixture.source, contents: "sidecar")
+        _ = try fixture.write("Frame.ARW", to: fixture.source, contents: "not dragged")
+        let staged = try fixture.write("Promise.jpg", to: fixture.root, contents: "staged")
+        let local = try fixture.write("Existing.jpg", to: fixture.output, contents: "already here")
+        let alias = fixture.root.appendingPathComponent("Alias", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: fixture.output)
+        let identity = try #require(FolderScanRootIdentity.identity(at: alias))
+        let drop = try await PhotoDropPlan.prepare(.files([xmp, local, jpeg, jpeg]), staged: [staged],
+                                                   move: true, destination: alias, identity: identity)
+        let plan = try #require(drop)
+        #expect(plan.groups.map(\.files) == [[xmp, jpeg], [staged]])
+        #expect(plan.originalGroupCount == 1)
+        #expect(!plan.copyInPlace)
+        let copy = try await PhotoDropPlan.prepare(.files([local]), staged: [], move: false,
+                                                   destination: alias, identity: identity)
+        #expect(copy?.copyInPlace == true)
+    }
+
     @Test func previewFreezesFilteredFilesAndCreatesItsSubfolderOnlyAtCommit() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }

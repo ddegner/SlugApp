@@ -16,7 +16,7 @@ enum CommandPaletteRequest: Equatable {
 struct ReviewCommandPalettePresentation: ViewModifier {
     let workspace: Workspace
     let role: ReviewWindow
-    @State private var pendingCommand: (result: CommandSearch.Result, context: ReviewCommandContext, action: ReviewCommandAction)?
+    @State private var pendingCommand: (result: CommandSearch.Result, context: ReviewCommandContext?, action: ReviewCommandAction)?
 
     private var isPresented: Binding<Bool> {
         Binding(get: { workspace.commandPalette?.window == role }, set: { showing in
@@ -34,7 +34,8 @@ struct ReviewCommandPalettePresentation: ViewModifier {
             }
             .sheet(isPresented: isPresented, onDismiss: performPendingCommand) {
                 ReviewCommandPalette(workspace: workspace, role: role, atLaunch: workspace.commandPalette == .startup) { command, action in
-                    pendingCommand = (command, ReviewCommandContext(workspace.activeTab, mode: surfaceMode), action)
+                    let context = ReviewCommandContext(command.command, tab: workspace.activeTab, mode: surfaceMode)
+                    pendingCommand = (command, context, action)
                     workspace.commandPalette = nil
                 }
                 .onGeometryChange(for: CGSize.self, of: { $0.size }) { size in
@@ -61,11 +62,9 @@ struct ReviewCommandPalettePresentation: ViewModifier {
         guard let request = pendingCommand, let window = workspace.windowRouter.window(for: role),
               window.attachedSheet == nil else { return }
         pendingCommand = nil
-        guard window.isVisible, request.context.window == role, request.context.matches(workspace.activeTab, mode: surfaceMode),
+        guard !workspace.isQuitting, window.isVisible,
+              request.context?.matches(workspace.activeTab, mode: surfaceMode) != false,
               workspace.permitsReviewCommands(in: window) else { return }
-        // Recheck availability, then execute the action accepted before dismissal.
-        // A photo arriving while the sheet closes must not change the jump target.
-        guard workspace.paletteAction(request.result, surfaceMode: surfaceMode).isEnabled else { return }
         if request.result.choice == nil { workspace.recordCommandChoice(request.result.command) }
         request.action.perform()
     }
@@ -142,9 +141,8 @@ private struct ReviewCommandPalette: View {
         }
         let actions = CommandSearch.results(for: query, among: commands,
                                             bindings: workspace.shortcutLibrary.activePreset.bindings,
-                                            preferred: suggestions, options: options)
-        return CommandSearch.destinations(for: query, in: destinations)
-            + actions
+                                            preferred: suggestions, options: options, destinations: destinations)
+        return actions
             + CommandSearch.savedChoices(for: query, sorts: workspace.saved.reviewSortPresets, recents: workspace.recents)
             + CommandSearch.instructions(for: query)
     }

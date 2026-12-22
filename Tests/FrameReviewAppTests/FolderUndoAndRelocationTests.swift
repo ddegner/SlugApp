@@ -7,6 +7,42 @@ import UniformTypeIdentifiers
 
 @MainActor
 struct FolderUndoAndRelocationTests {
+    @Test func reversibleFolderTrashNeedsNoPromptAndUndoRestoresTheEntireTree() async throws {
+        let root = try makeRoot()
+        let files = FileManager.default
+        let source = root.appending(path: "SlugTrash-\(UUID())", directoryHint: .isDirectory)
+        let trash = try files.url(for: .trashDirectory, in: .userDomainMask, appropriateFor: root, create: false)
+        defer {
+            try? files.removeItem(at: trash.appending(path: source.lastPathComponent))
+            try? files.removeItem(at: root)
+        }
+        let empty = source.appending(path: "Empty", directoryHint: .isDirectory)
+        try files.createDirectory(at: empty, withIntermediateDirectories: true)
+        let bytes = try makeJPEG()
+        try bytes.write(to: source.appending(path: "Frame.JPG"))
+        try Data([2]).write(to: source.appending(path: ".hidden"))
+        let workspace = testWorkspace(supportDirectory: root.appending(path: "Support"))
+        let authorization = workspace.access.remember(FolderLease(root), asRecent: false)
+        workspace.transferWorkflow.reservations = [:]
+        let location = FolderBrowserLocation(reference: FolderReference(path: source.path, bookmark: nil),
+                                             authorization: authorization)
+        workspace.requestFolderMutation(.trash, at: location, in: .contactSheet)
+        for _ in 0..<300 where workspace.jobOutcomes.isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        await workspace.dropTransferTask?.value
+        #expect(workspace.folderActionPrompt == nil)
+        let outcome = try #require(workspace.jobOutcomes.first)
+        try #require(outcome.phase == .done, "\(outcome.message ?? outcome.headline)")
+        #expect(!files.fileExists(atPath: source.path))
+        #expect(workspace.reviewUndoHistory.next(.undo)?.id == outcome.id)
+        workspace.runReviewHistory(.undo)
+        await workspace.reviewUndoTask?.value
+        #expect(try Data(contentsOf: source.appending(path: "Frame.JPG")) == bytes)
+        #expect(try Data(contentsOf: source.appending(path: ".hidden")) == Data([2]))
+        #expect(try files.contentsOfDirectory(atPath: empty.path).isEmpty)
+    }
+
     @Test func dirtyDraftAndPendingWriteBlockFolderUndoAndKeepEntryForRetry() async throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -50,8 +86,7 @@ struct FolderUndoAndRelocationTests {
 
         // 2. Pending write also blocks folder Undo while preserving the entry for retry.
         workspace.setMetadataDraft(nil, for: capture.id)
-        let token = workspace.marksStore.beginWrite(capture.id)
-        #expect(token.inserted)
+        #expect(workspace.marksStore.beginWrite(capture.id))
         workspace.runReviewHistory(.undo)
         await workspace.reviewUndoTask?.value
         #expect(FileManager.default.fileExists(atPath: moved.appending(path: "Frame.JPG").path))

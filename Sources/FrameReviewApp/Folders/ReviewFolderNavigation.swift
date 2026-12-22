@@ -25,34 +25,6 @@ extension Workspace {
         browser.cancelRequest()
     }
 
-    func openSidebarFolder(_ reference: FolderReference, within root: FolderReference? = nil) {
-        let location = FolderBrowserLocation(reference: reference, authorization: root)
-        requestFolderNavigation(location, origin: .external, addRoot: root ?? reference,
-                                available: { [weak self] in
-            guard let root else { return true }
-            return self?.browseFolders.contains { $0.path == root.path } == true
-        })
-    }
-
-    /// Compatibility entry point for folder shelf clients; hierarchy roots never own sessions.
-    func openSidebarChild(_ reference: FolderReference, of tab: ReviewTab) {
-        let parent = tab.lease
-        let path = reference.url.standardizedFileURL.pathComponents
-        guard path.count > parent.url.pathComponents.count, path.starts(with: parent.url.pathComponents) else { return }
-        let root = sidebarRoots.root(containing: reference.url)
-        let origin: FolderBrowserOrigin = root.map { .folders(rootID: $0.id, path: reference.url.standardizedFileURL.path) } ?? .external
-        requestFolderNavigation(FolderBrowserLocation(reference: reference, authorization: folderReference(for: parent)),
-                                origin: origin, available: { [weak self, weak tab] in
-            guard let self, let tab else { return false }
-            return tab.lease === parent && tabs.contains { $0 === tab } && tab.canReviewPhotos
-        }, resolve: { try await FolderAccess.openDescendant(reference, within: parent) })
-    }
-
-    func openSidebarFavoriteChild(_ reference: FolderReference, within root: FolderReference) {
-        guard reference.url.standardizedFileURL.pathComponents.count > root.url.standardizedFileURL.pathComponents.count else { return }
-        openSidebarFavorite(reference, within: root)
-    }
-
     func openContactSheetShelfFolder(_ reference: FolderReference, from tab: ReviewTab) {
         guard activeTab === tab, tab.canReviewPhotos else { return }
         let parent = tab.lease
@@ -82,64 +54,11 @@ extension Workspace {
         }
     }
 
-    func chooseBrowseFolders() {
-        guard !hasReviewModal, !isQuitting else { return }
-        pickFolders("Add Browse Folder", prompt: "Add", multiple: true, allowingNewFolders: false) { [weak self] urls in
-            guard let self else { return }
-            for lease in urls.compactMap(FolderLease.droppedFolder) { access.addBrowseFolder(lease) }
-        }
-    }
-
-    func removeBrowseFolder(_ reference: FolderReference) {
-        access.removeBrowseFolder(reference)
-    }
-
-    func setBrowseFolderFavorite(_ favorite: Bool, _ folder: FolderReference, within root: FolderReference) {
-        guard !hasReviewModal, !isQuitting else { return }
-        if !favorite {
-            setFolderFavorite(false, at: folder.url)
-            return
-        }
-        Task { [weak self, access] in
-            do {
-                let lease = try await access.openBrowseFolder(folder, within: root)
-                guard let self, !isQuitting, browseFolders.contains(where: { $0.path == root.path }) else { return }
-                access.remember(lease, asRecent: false)
-                setFolderFavorite(true, at: lease.url)
-            } catch {
-                guard let self, !isQuitting else { return }
-                notice = error.localizedDescription
-            }
-        }
-    }
-
-    func browseFolderChildren(_ folder: FolderReference, within root: FolderReference) async throws -> [FolderReference] {
-        let lease = try await access.openBrowseFolder(folder, within: root)
-        let children = try await Task.detached(priority: .userInitiated) {
-            try FolderAccess.browseChildren(of: lease)
-        }.value
-        try Task.checkCancellation()
-        return children
-    }
-
-    func browseFolderUpdates(
-        _ folder: FolderReference, within root: FolderReference
-    ) -> AsyncThrowingStream<[FolderReference], any Error> {
-        sidebarFolderUpdates(name: folder.name) { [access] in try await access.openBrowseFolder(folder, within: root) }
-    }
-
     func openFolderChildrenUpdates(_ lease: FolderLease) -> AsyncThrowingStream<[FolderReference], any Error> {
-        sidebarFolderUpdates(name: lease.url.lastPathComponent) { lease }
-    }
-
-    private func sidebarFolderUpdates(
-        name: String, resolve: @escaping @MainActor () async throws -> FolderLease
-    ) -> AsyncThrowingStream<[FolderReference], any Error> {
         let (stream, continuation) = AsyncThrowingStream<[FolderReference], any Error>
             .makeStream(bufferingPolicy: .bufferingNewest(1))
         let task = Task {
             do {
-                let lease = try await resolve()
                 let budget = folderObservationBudget
                 let ticket = budget.acquire()
                 let observation: BrowseFolderObservation?
@@ -167,7 +86,7 @@ extension Workspace {
                     try await publishChildren()
                     if let observation {
                         for await change in observation.changes {
-                            if case .directoryUnavailable = change { throw FolderAccessError.reconnect(name) }
+                            if case .directoryUnavailable = change { throw FolderAccessError.reconnect(lease.url.lastPathComponent) }
                             try await Task.sleep(for: .milliseconds(150))
                             try await publishChildren()
                         }
@@ -192,29 +111,12 @@ extension Workspace {
         return stream
     }
 
-    func moveOpenFolders(_ ids: [UUID], before target: UUID?) {
-        let rootIDs = ids.compactMap { id in
-            tabs.first { $0.id == id }.flatMap { sidebarRoots.root(containing: $0.lease.url)?.id }
-        }
-        let before = target.flatMap { id in tabs.first { $0.id == id }.flatMap { sidebarRoots.root(containing: $0.lease.url)?.id } }
-        sidebarRoots.move(rootIDs, before: before)
-        folderTabs.move(ids, before: target)
-    }
-
     func moveFavorites(_ paths: [String], before target: String?) {
         access.moveFavorites(paths, before: target)
     }
 
-    func moveBrowseFolders(_ paths: [String], before target: String?) {
-        access.moveBrowseFolders(paths, before: target)
-    }
-
     func isSidebarFolderUnavailable(_ tab: ReviewTab) -> Bool {
         !tab.canReviewPhotos || folderReconnectProblems[tab.lease.url.path] != nil
-    }
-
-    func listsSidebarChildren(in tab: ReviewTab) -> Bool {
-        !isSidebarFolderUnavailable(tab)
     }
 
     func setFolderFavorite(_ favorite: Bool, at url: URL) {
@@ -250,29 +152,6 @@ extension Workspace {
         }
     }
 
-    func reconnectBrowseFolder(_ root: FolderReference) {
-        guard !hasReviewModal, !isQuitting else { return }
-        pickFolders("Reconnect “\(root.name)”", prompt: "Reconnect", startingAt: root.url,
-                    allowingNewFolders: false) { [weak self] urls in
-            if let chosen = urls.first { self?.completeBrowseFolderReconnect(chosen, for: root) }
-        }
-    }
-
-    func completeBrowseFolderReconnect(_ chosen: URL, for root: FolderReference) {
-        guard !isQuitting, !hasReviewModal, browseFolders.contains(where: { $0.path == root.path }) else { return }
-        guard let lease = FolderLease.droppedFolder(chosen),
-              lease.url.resolvingSymlinksInPath().path == root.url.resolvingSymlinksInPath().path else {
-            notice = "Choose the original folder at \(root.path)."
-            return
-        }
-        access.reconnectBrowseFolder(root, lease: lease)
-        let components = root.url.pathComponents
-        folderReconnectProblems = folderReconnectProblems.filter { path, _ in
-            !URL(filePath: path, directoryHint: .isDirectory).pathComponents.starts(with: components)
-        }
-        browseFolderRevision += 1
-    }
-
     func completeSidebarFolderReconnect(_ chosen: URL, at path: String) {
         guard !isQuitting, !hasReviewModal else { return }
         let folder = URL(filePath: path, directoryHint: .isDirectory)
@@ -282,10 +161,10 @@ extension Workspace {
             return
         }
         let lease = grant.url == folder ? grant : FolderLease(folder, parent: grant)
-        access.remember(grant, asRecent: true, recordedPath: path)
+        let reference = access.remember(grant, asRecent: true, recordedPath: path)
         folderReconnectProblems[path] = nil
         browseFolderRevision += 1
-        addTab(lease, reauthorizing: true)
+        addTab(lease, reference: reference, reauthorizing: true)
         refreshHistory()
     }
 }

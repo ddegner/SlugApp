@@ -131,8 +131,9 @@ struct InspectorSwatch: View {
 }
 
 struct InspectorLabelPicker: View {
+    let workspace: Workspace
     let current: String
-    let choose: (LocalLabel) -> Void
+    let choose: (ShortcutCommand) -> Void
     @State private var isShowing = false
 
     var body: some View {
@@ -156,11 +157,12 @@ struct InspectorLabelPicker: View {
         .help("Choose a color label")
         .popover(isPresented: $isShowing, arrowEdge: .bottom) {
             LazyVGrid(columns: Array(repeating: GridItem(.fixed(28), spacing: 3), count: 4), spacing: 3) {
-                ForEach(LocalLabel.allCases) { label in
+                ForEach(ShortcutCommand.colorCommands, id: \.self) { command in
+                    let label = command.color ?? LocalLabel.none
                     let selected = label.matches(current)
                     Button {
                         isShowing = false
-                        choose(label)
+                        choose(command)
                     } label: {
                         InspectorSwatch(color: label.swatchColor, size: 15)
                             .frame(width: 26, height: 26)
@@ -173,6 +175,7 @@ struct InspectorLabelPicker: View {
                     }
                     .buttonStyle(.borderless)
                     .accessibilityLabel(label == .none ? "No color label" : label.title)
+                    .help(workspace.shortcutHelp(command.title, for: command))
                     .accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
@@ -182,12 +185,14 @@ struct InspectorLabelPicker: View {
 }
 
 struct ReviewMarkTagButton: View {
+    let workspace: Workspace
     let picked: Bool
     let toggle: () -> Void
 
     var body: some View {
         PaneIconButton(title: picked ? "Untag Frame" : "Tag Frame",
-                       symbol: picked ? "tag.fill" : "tag", action: toggle)
+                       symbol: picked ? "tag.fill" : "tag",
+                       help: workspace.shortcutHelp(picked ? "Untag" : "Tag", for: .toggleTag), action: toggle)
             .accessibilityValue(picked ? "Tagged" : "Untagged")
     }
 }
@@ -195,14 +200,14 @@ struct ReviewMarkTagButton: View {
 struct ReviewMarkRatingButtons: View {
     let workspace: Workspace
     let rating: Int
-    let choose: (Int) -> Void
+    let choose: (ShortcutCommand) -> Void
 
     var body: some View {
         HStack(spacing: 2) {
             ForEach(1...5, id: \.self) { number in
                 let filled = number <= rating
                 Button {
-                    choose(number)
+                    choose(ShortcutCommand.ratingCommands[number])
                 } label: {
                     Image(systemName: filled ? "star.fill" : "star")
                         .foregroundStyle(Color(nsColor: .labelColor))
@@ -214,7 +219,7 @@ struct ReviewMarkRatingButtons: View {
                 .accessibilityAddTraits(number == rating ? .isSelected : [])
                 .help(number == rating
                       ? workspace.shortcutHelp("Remove this rating", for: .rate0)
-                      : workspace.shortcutHelp("Set the focused frame’s rating",
+                      : workspace.shortcutHelp("Set rating",
                                                for: ShortcutCommand.ratingCommands[number]))
             }
         }

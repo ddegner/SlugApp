@@ -35,7 +35,8 @@ final class EditorialMetadataDraft {
     }
 
     var canApply: Bool { !checked.isEmpty && !hasInvalidKeywords }
-    var canDiscard: Bool { isPaste || !edits.isEmpty || keywordInput != nil }
+    var hasPendingChanges: Bool { !checked.isEmpty || !edits.isEmpty || invalidKeywords }
+    var canDiscard: Bool { isPaste || hasPendingChanges }
 
     func value(for field: InspectorField, original: SelectionMetadataFieldState = .empty) -> SelectionMetadataFieldState {
         switch edits[field] {

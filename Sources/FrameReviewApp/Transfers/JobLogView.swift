@@ -371,24 +371,22 @@ struct JobLogView: View {
                     .id(job.id)
             }
         case .captureOneCatalog:
-            if let receipt = workspace.captureOneCatalogReceipts[job.id], receipt.phase == .verified {
+            if let receipt = workspace.catalogDelivery.receipt(for: job.id), receipt.phase == .verified {
                 Divider()
                 Button("Reveal Catalog") {
                     if isSelected(job.id, focus: focus) { NSWorkspace.shared.activateFileViewerSelecting([receipt.catalog]) }
                 }
                 .padding(10)
-            } else if let receipt = workspace.captureOneCatalogReceipts[job.id] {
+            } else if let receipt = workspace.catalogDelivery.receipt(for: job.id) {
                 Divider()
                 HStack {
                     Text(verbatim: receipt.catalog.path).lineLimit(1).truncationMode(.middle).help(receipt.catalog.path)
                     Spacer()
-                    if receipt.batchID == nil {
-                        Button("Check Result") {
-                            guard isSelected(job.id, focus: focus) else { return }
-                            workspace.checkCaptureOneResult(job.id)
-                        }
-                        .disabled(!workspace.canCheckCaptureOneResult)
+                    Button("Check Result") {
+                        guard isSelected(job.id, focus: focus) else { return }
+                        workspace.checkCaptureOneResult(job.id)
                     }
+                    .disabled(!workspace.canCheckCaptureOneResult)
                 }
                 .padding(10)
             }

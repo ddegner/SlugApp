@@ -86,7 +86,8 @@ struct CommandSearchTests {
         ("caption multiple photos", .batchTemplate), ("add caption", .focusCaption),
         ("paste IPTC", .pasteMetadata), ("export selection", .exportPhotos),
         ("export selected photos", .exportPhotos), ("copy originals", .copyPhotos),
-        ("primary export", .exportPhotos), ("secondary export", .exportSecondaryDestination),
+        ("open export window", .exportPhotos), ("primary export", .exportPrimaryDestination),
+        ("export 1", .exportPrimaryDestination), ("secondary export", .exportSecondaryDestination),
         ("plugins", .customizeExportPlugins), ("export plugins", .customizeExportPlugins),
         ("plugin source", .customizeExportPlugins), ("ai", .customizeExportPlugins),
         ("open photos", .openFolder), ("incremental ingest", .ingest), ("byline", .setCreatorDetails),
@@ -101,10 +102,25 @@ struct CommandSearchTests {
         #expect(search(query).first?.command == command)
     }
 
+    @Test func exactCommandPrecedesMatchingExportDestinations() {
+        let items = [ExportDestination(name: "Photoshop", target: .editor(.photoshop)),
+                     ExportDestination(name: "PhotoShelter", target: .website("https://example.com/"))]
+        func matches(_ text: String) -> [CommandSearch.Result] {
+            CommandSearch.results(for: text, among: ShortcutCommand.allCases, bindings: [:], destinations: items)
+        }
+        let results = matches("Export Photos")
+        #expect(results.first?.command == .exportPhotos)
+        #expect(results.first?.choice == nil)
+        #expect(results.compactMap(\.destinationID) == items.map(\.id))
+        #expect(matches("Photoshop").first?.destinationID == items[0].id)
+        #expect(matches("PhotoShelter").first?.destinationID == items[1].id)
+    }
+
     @Test func destinationsMatchNamesApplicationsAndProtocolsWithoutReusingRowIDs() {
         let items = [ExportDestination(name: "Sports Desk", target: .editor(.photoshop)),
                      ExportDestination(name: "Sports Wire", target: .sftp)]
         #expect(CommandSearch.destinations(for: "sports", in: items).map(\.rowID) == items.map { $0.id.uuidString })
+        #expect(CommandSearch.destinations(for: "sports", in: items).map(\.command) == [.exportPrimaryDestination, .exportSecondaryDestination])
         #expect(CommandSearch.destinations(for: "Photoshop", in: items).first?.destinationID == items[0].id)
         #expect(CommandSearch.destinations(for: "FTP", in: items).first?.destinationID == items[1].id)
         #expect(!search("select all").contains { $0.command == .deselectPhotos })
@@ -369,6 +385,10 @@ struct CommandSearchTests {
         #expect(search("cmd+right arrow", in: lightroom).first?.command == .nextFrame)
         #expect(search("command+option+1", in: ShortcutPreset.builtIns[1]).first?.command == .showContactSheet)
         #expect(search("E", in: lightroom).first?.command == .exportPhotos)
+        #expect(search("⇧E", in: standard).first?.command == .exportPrimaryDestination)
+        #expect(search("⌘E", in: standard).first?.command == .exportSecondaryDestination)
+        #expect(search("⇧⌘E", in: standard).first?.command == .exportThirdDestination)
+        #expect(search("⌃⌘E", in: standard).first?.command == .exportFourthDestination)
         #expect(search("⌘/", in: standard).first?.command == .recheckFolder)
         #expect(search("Preview").first?.command == .showPreview)
         #expect(search("Preview").first?.alias == nil)

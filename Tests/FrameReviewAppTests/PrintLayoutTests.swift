@@ -102,6 +102,51 @@ struct PrintLayoutTests {
         }
     }
 
+    @Test(arguments: ["complete", "failure", "stop", "stopLast", "badRange"])
+    func splitPrintSubmitsOnlyPreparedPagesAndKeepsPriorReceipts(_ mode: String) async throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: "Print-Segments-\(UUID()).pdf")
+        defer { try? FileManager.default.removeItem(at: url) }
+        var box = CGRect(x: 0, y: 0, width: 100, height: 100)
+        let pdf = try #require(CGContext(url as CFURL, mediaBox: &box, nil))
+        for height in [100, 200, 300] {
+            box.size.height = CGFloat(height)
+            let size = Data(bytes: &box, count: MemoryLayout<CGRect>.size)
+            pdf.beginPDFPage([kCGPDFContextMediaBox: size] as CFDictionary)
+            pdf.fill(box)
+            pdf.endPDFPage()
+        }
+        pdf.closePDF()
+        let task = Task {
+            var receipts = [Int]()
+            var pages = [CGFloat]()
+            do {
+                let selected = mode == "badRange" ? 1..<4 : 1..<3
+                try await PrintNative.submit(url, count: 3, split: selected, accepted: { count, total, destination in
+                    #expect(total == 2 && destination == nil)
+                    receipts.append(count)
+                }, send: { document, index in
+                    #expect(document.pageCount == 1)
+                    pages.append(document.page(at: 0)?.bounds(for: .mediaBox).height ?? 0)
+                    if mode == "stop" || (mode == "stopLast" && index == 1) {
+                        withUnsafeCurrentTask { $0?.cancel() }
+                    }
+                    return mode != "failure" || index == 0
+                })
+                #expect(mode == "complete")
+            } catch is CancellationError {
+                #expect(mode == "stop" || mode == "stopLast")
+            } catch PrintPhotoFailure.couldNotPrint {
+                #expect(mode == "failure")
+            } catch PrintPhotoFailure.couldNotCreatePDF {
+                #expect(mode == "badRange")
+            }
+            return (pages, receipts)
+        }
+        let (pages, receipts) = try await task.value
+        #expect(pages == (mode == "badRange" ? [] : mode == "stop" ? [200] : [200, 300]))
+        #expect(receipts == (mode == "badRange" ? [] : (mode == "complete" || mode == "stopLast") ? [0, 1, 2] : [0, 1]))
+    }
+
     @Test func pdfContainsApprovedRollPageBoxesAndRejectsAChangedOriginal() async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: "Slug-PDF-Test-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -135,6 +180,13 @@ struct PrintLayoutTests {
             #expect(abs(mediaBox.width - page.size.width) < 0.01)
             #expect(abs(mediaBox.height - page.size.height) < 0.01)
         }
+        let saved = directory.appending(path: "Selected.pdf")
+        try await PrintNative.savePDF(url, count: 2, range: 0..<2, to: saved)
+        #expect(try Data(contentsOf: saved) == Data(contentsOf: url))
+        try await PrintNative.savePDF(url, count: 2, range: 1..<2, to: saved)
+        let subset = try #require(CGPDFDocument(saved as CFURL))
+        #expect(subset.numberOfPages == 1)
+        #expect(subset.page(at: 1)?.getBoxRect(.mediaBox) == pdf.page(at: 2)?.getBoxRect(.mediaBox))
         let first = try #require(pdf.page(at: 1))
         let page = plan.pages[0]
         let photosOnPage = page.placements

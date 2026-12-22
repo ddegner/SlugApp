@@ -180,6 +180,35 @@ struct NativeFolderDropTests {
         }
     }
 
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_BACKUP_VOLUME"] != nil),
+          arguments: [false, true])
+    func crossVolumeFileDropCopiesByDefaultAndMovesWithCommand(move: Bool) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let path = try #require(ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_BACKUP_VOLUME"])
+        let parent = URL(filePath: path, directoryHint: .isDirectory).appending(path: UUID().uuidString)
+        let manager = FileManager.default
+        try manager.createDirectory(at: parent, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: parent) }
+        let source = parent.appending(path: "Notes.txt")
+        let output = fixture.output.appending(path: source.lastPathComponent)
+        try fixture.bytes.write(to: source)
+        fixture.host.rootView = AnyView(Color.clear.reviewPhotoDrop(
+            workspace: fixture.workspace, into: fixture.output, opensFolders: true))
+        let sender = try fixture.sender(urls: [source])
+        fixture.modifiers = move ? .command : []
+        await fixture.layout()
+        try #require(fixture.container.draggingEntered(sender) == (move ? .move : .copy))
+        try #require(fixture.container.performDragOperation(sender))
+        await fixture.workspace.dropTransferTask?.value
+        #expect(try Data(contentsOf: output) == fixture.bytes)
+        #expect(manager.fileExists(atPath: source.path) == !move)
+        fixture.workspace.runReviewHistory(.undo)
+        await fixture.workspace.reviewUndoTask?.value
+        #expect(try Data(contentsOf: source) == fixture.bytes)
+        #expect(!manager.fileExists(atPath: output.path))
+    }
+
     @Test func moveRelocatesOpenTabsFavoritesAndReviewMarks() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
@@ -203,7 +232,6 @@ struct NativeFolderDropTests {
                                                   caseSensitive: PhotoLibrary.caseSensitiveNames(at: canonicalSource))
             .dropLast("/identifier-placeholder".count)
         #expect(original.id.hasPrefix(String(sourcePrefix) + "/"))
-        #expect(workspace.folderMoveBlock([plan]) == nil)
         let drop = try #require(workspace.previewFolderDrop([fixture.source], into: fixture.output))
         try #require(workspace.transferDroppedFolders(drop))
         await workspace.dropTransferTask?.value

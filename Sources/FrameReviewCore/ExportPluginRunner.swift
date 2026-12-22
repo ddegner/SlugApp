@@ -1,4 +1,3 @@
-import CryptoKit
 import Darwin
 import Foundation
 
@@ -8,13 +7,12 @@ public struct InstalledExportPlugin: Identifiable, Sendable {
     public var id: String { descriptor.identifier }
     public var identity: ExportPluginIdentity {
         ExportPluginIdentity(executable: executable, package: packageVersion,
-                             declaration: descriptorVersion, script: executableVersion, packageMembers: packageMembers)
+                             declaration: descriptorVersion, script: executableVersion)
     }
 
     fileprivate let packageVersion: ExportPluginFileVersion
     fileprivate let descriptorVersion: ExportPluginFileVersion
     fileprivate let executableVersion: ExportPluginFileVersion
-    fileprivate let packageMembers: Data?
 }
 
 public struct ExportPluginDiscovery<Native: Identifiable & Sendable>: Sendable where Native.ID == String {
@@ -166,123 +164,17 @@ public enum ExportPluginRunner {
             let executableVersion = ExportPluginFileVersion(scriptState)
             let descriptor = try decoder.decode(ExportPluginDescriptor.self, from: data)
             try descriptor.validate()
-            let packageMembers: Data? = if descriptor.supportsRetry == true {
-                try? PackageMemberProof.digest(in: directory)
-            } else { nil }
             guard try state(at: package).map(ExportPluginFileVersion.init) == packageVersion,
                   try state(named: "extension.json", in: directory).map(ExportPluginFileVersion.init) == descriptorVersion,
                   try state(named: "export", in: directory).map(ExportPluginFileVersion.init) == executableVersion else {
                 throw RunnerError.changedPackage(name)
             }
             return InstalledExportPlugin(descriptor: descriptor, executable: script, packageVersion: packageVersion,
-                                         descriptorVersion: descriptorVersion, executableVersion: executableVersion,
-                                         packageMembers: packageMembers)
+                                         descriptorVersion: descriptorVersion, executableVersion: executableVersion)
         } catch let error as RunnerError {
             throw error
         } catch {
             throw RunnerError.invalidPackage(name, error.localizedDescription)
-        }
-    }
-
-    private struct PackageMemberProof {
-        private var hasher = SHA256()
-        private var remainingEntries = 1024
-
-        static func digest(in directory: Int32) throws -> Data {
-            var proof = Self()
-            try proof.include(directory, depth: 0)
-            return Data(proof.hasher.finalize())
-        }
-
-        private mutating func include(_ directory: Int32, depth: Int) throws {
-            guard depth <= 8 else { throw POSIXError(.EOVERFLOW) }
-            var opened = stat()
-            guard fstat(directory, &opened) == 0 else { throw currentPOSIXError() }
-            include("\(opened.st_dev):\(opened.st_ino):\(opened.st_birthtimespec.tv_sec):\(opened.st_birthtimespec.tv_nsec)")
-
-            for name in try memberNames(in: directory) {
-                try Task.checkCancellation()
-                guard let member = try state(named: name, in: directory) else { throw POSIXError(.ESTALE) }
-                let kind = member.st_mode & S_IFMT
-                if name == ".DS_Store" {
-                    if kind == S_IFREG {
-                        try verifyMember(member, named: name, in: directory)
-                        continue
-                    }
-                    try reserveEntry()
-                }
-                include("entry")
-                include(name)
-                switch kind {
-                case S_IFREG:
-                    include("file")
-                    let version = ExportPluginFileVersion(member)
-                    include("\(version.device):\(version.inode):\(version.size)")
-                    include("\(version.modifiedSeconds):\(version.modifiedNanoseconds)")
-                    include("\(version.changedSeconds):\(version.changedNanoseconds)")
-                case S_IFDIR:
-                    include("directory")
-                    let child = openat(directory, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-                    guard child >= 0 else { throw currentPOSIXError() }
-                    defer { close(child) }
-                    var confirmed = stat()
-                    guard fstat(child, &confirmed) == 0,
-                          ExportPluginFileVersion(confirmed) == ExportPluginFileVersion(member) else { throw POSIXError(.ESTALE) }
-                    try include(child, depth: depth + 1)
-                default:
-                    // Arbitrary links or device files cannot be verified as package-owned files.
-                    throw POSIXError(.EINVAL)
-                }
-                try verifyMember(member, named: name, in: directory)
-            }
-            var confirmed = stat()
-            guard fstat(directory, &confirmed) == 0,
-                  ExportPluginFileVersion(confirmed) == ExportPluginFileVersion(opened) else { throw POSIXError(.ESTALE) }
-            include("end")
-        }
-
-        private mutating func memberNames(in directory: Int32) throws -> [String] {
-            let listing = openat(directory, ".", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-            guard listing >= 0 else { throw currentPOSIXError() }
-            guard let entries = fdopendir(listing) else {
-                let error = currentPOSIXError()
-                close(listing)
-                throw error
-            }
-            defer { closedir(entries) }
-            var names: [String] = []
-            while true {
-                errno = 0
-                guard let entry = readdir(entries) else {
-                    if errno != 0 { throw currentPOSIXError() }
-                    break
-                }
-                let length = Int(entry.pointee.d_namlen) + 1
-                let name = withUnsafePointer(to: &entry.pointee.d_name) {
-                    $0.withMemoryRebound(to: CChar.self, capacity: length) { String(validatingCString: $0) }
-                }
-                guard let name else { throw POSIXError(.EILSEQ) }
-                guard name != ".", name != ".." else { continue }
-                if name != ".DS_Store" { try reserveEntry() }
-                names.append(name)
-            }
-            return names.sorted { $0.utf8.lexicographicallyPrecedes($1.utf8) }
-        }
-
-        private mutating func reserveEntry() throws {
-            guard remainingEntries > 0 else { throw POSIXError(.EOVERFLOW) }
-            remainingEntries -= 1
-        }
-
-        private func verifyMember(_ expected: stat, named name: String, in directory: Int32) throws {
-            guard let current = try state(named: name, in: directory),
-                  current.st_mode & S_IFMT == expected.st_mode & S_IFMT,
-                  ExportPluginFileVersion(current) == ExportPluginFileVersion(expected) else { throw POSIXError(.ESTALE) }
-        }
-
-        private mutating func include(_ part: String) {
-            hasher.update(data: Data(part.utf8))
-            hasher.update(data: [UInt8(0)])
         }
     }
 

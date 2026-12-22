@@ -43,7 +43,8 @@ extension Workspace {
         let path = lease.url.path
         let index = saved.ingestDestinations.firstIndex { $0.id == path }
         let existing = index.map { saved.ingestDestinations[$0] }
-        let folder = FolderReference(path: path, bookmark: (try? lease.bookmarkData()) ?? existing?.folder.bookmark)
+        let granted = access.remember(lease, asRecent: false)
+        let folder = granted.bookmark == nil ? existing?.folder ?? granted : granted
         let entry = IngestDestination(name: name ?? existing?.name ?? IngestDestination.suggestedName(for: lease.url),
                                       folder: folder)
         if let index { saved.ingestDestinations[index] = entry }
@@ -53,7 +54,6 @@ extension Workspace {
     func addIngestDestination(_ lease: FolderLease, name: String, to draft: IngestDraft) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canEditTransferDraft(draft), !trimmed.isEmpty else { return }
-        access.remember(lease, asRecent: false)
         rememberIngestDestination(lease, name: trimmed)
         var checked = Set(draft.ingestOptions.destinationPaths)
         if checked.count < 2 { checked.insert(lease.url.path) }

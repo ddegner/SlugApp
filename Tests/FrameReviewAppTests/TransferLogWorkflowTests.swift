@@ -35,9 +35,8 @@ struct TransferLogWorkflowTests {
 
         workspace.refreshHistory()
         await workspace.historyTask?.value
-        workspace.retry(second)
+        #expect(try await workspace.readTransferRecovery(jobID: second.id)?.job.id == second.id)
         #expect(workspace.transferTask == nil)
-        #expect(!second.canResumeTransfer)
         #expect(workspace.jobLogRequest.jobID == complete.id)
         #expect(try await operations.job(id: second.id)?.completedCount == 0)
         let saved = try #require(try await workspace.readTransferRecovery(jobID: complete.id))
@@ -122,7 +121,7 @@ struct TransferLogWorkflowTests {
     }
 
     @Test(arguments: [TransferPurpose?.some(.ingest), .some(.copyPhotos), .some(.rename), nil])
-    func reconnectCompletionRecordsAccessWhileAnotherWorkflowKeepsResumeLocked(_ setupPurpose: TransferPurpose?) async throws {
+    func reconnectCompletionRecordsAccessWhileAnotherWorkflowIsActive(_ setupPurpose: TransferPurpose?) async throws {
         let fixture = try HistoryFixture()
         defer { fixture.remove() }
         let workspace = fixture.workspace
@@ -155,13 +154,12 @@ struct TransferLogWorkflowTests {
         #expect(try reopenedAccess.authorization(for: fixture.source).url.path == fixture.source.path)
         #expect(workspace.dialog === setup)
         #expect(workspace.exports.activity == export)
-        #expect(!workspace.canResumeTransfers)
-        workspace.resumeLoggedTransfer(job)
+        #expect(!workspace.canReconnectTransferFolders)
         #expect(workspace.transferTask == nil)
         #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.output.path).isEmpty)
         if let setup { workspace.cancelTransferDraft(setup, closeNativeWindow: false) }
         else { workspace.exports.activity = nil }
-        #expect(workspace.canResumeTransfers)
+        #expect(workspace.canReconnectTransferFolders)
     }
 
     @Test(arguments: [true, false])
@@ -261,7 +259,6 @@ struct TransferLogWorkflowTests {
         let unavailable = try await workspace.readTransferRecovery(jobID: UUID())
         #expect(unavailable == nil)
         let recovery = try #require(try await workspace.readTransferRecovery(jobID: interrupted.id))
-        #expect(!recovery.canResume)
         #expect(recovery.primary.verified == 1 && recovery.primary.total == 2)
         #expect(recovery.unfinishedFiles.map(\.destination) == [secondOutput])
         #expect(recovery.unfinishedFiles.first?.error?.contains("Simulated card removal") == true)
@@ -271,7 +268,6 @@ struct TransferLogWorkflowTests {
         #expect(recovery.reconnectFolders.isEmpty)
         #expect(workspace.transferReservations?[interrupted.id] == nil)
         #expect(workspace.jobLeases[interrupted.id] == nil)
-        workspace.resumeLoggedTransfer(recovery.job)
         #expect(workspace.transferTask == nil)
 
         let fresh = try await ingest(into: "Fresh Run")
@@ -307,15 +303,12 @@ struct TransferLogWorkflowTests {
         await workspace.historyTask?.value
 
         let copyRecovery = try #require(try await workspace.readTransferRecovery(jobID: copy.id))
-        #expect(!copyRecovery.canResume)
         #expect(copyRecovery.reconnectFolders.isEmpty)
         #expect(!copyRecovery.job.canReconnectTransferFolder(fixture.output.resolvingSymlinksInPath()))
         #expect(copyRecovery.destinations.map(\.path) == [fixture.output.resolvingSymlinksInPath().path])
-        workspace.resumeLoggedTransfer(copyRecovery.job)
         #expect(workspace.transferTask == nil)
 
         let renameRecovery = try #require(try await workspace.readTransferRecovery(jobID: rename.id))
-        #expect(!renameRecovery.canResume)
         #expect(renameRecovery.reconnectFolders.map(\.path) == [fixture.source.resolvingSymlinksInPath().path])
         #expect(renameRecovery.job.canReconnectTransferFolder(fixture.source.resolvingSymlinksInPath()))
     }
@@ -339,11 +332,11 @@ struct TransferLogWorkflowTests {
         let request = try #require(rawRequest)
 
         #expect(workspace.transferReconnectRequest?.id == request.id)
-        #expect(!workspace.canResumeTransfers)
+        #expect(!workspace.canReconnectTransferFolders)
         #expect(!workspace.permitsReviewInteraction(in: log))
         workspace.jobLogWindowDidClose()
         #expect(workspace.transferReconnectRequest == nil)
-        #expect(workspace.canResumeTransfers)
+        #expect(workspace.canReconnectTransferFolders)
     }
 
     @Test func reconnectRequestBlocksConcurrencyAndIgnoresStaleCompletions() async throws {

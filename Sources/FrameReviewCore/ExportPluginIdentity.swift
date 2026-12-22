@@ -6,24 +6,21 @@ public struct ExportPluginIdentity: Codable, Equatable, Sendable {
     private let package: ExportPluginFileVersion
     private let declaration: ExportPluginFileVersion
     private let script: ExportPluginFileVersion
+    // Retain opaque member proofs in legacy job records. New handoffs never replay a package.
     private let packageMembers: Data?
 
     init(executable: URL, package: ExportPluginFileVersion, declaration: ExportPluginFileVersion,
-                script: ExportPluginFileVersion, packageMembers: Data?) {
+         script: ExportPluginFileVersion) {
         self.executable = executable
         self.package = package
         self.declaration = declaration
         self.script = script
-        self.packageMembers = packageMembers
+        self.packageMembers = nil
     }
 
-    public var hasRetryProof: Bool { packageMembers != nil }
-
     public static func == (lhs: Self, rhs: Self) -> Bool {
-        guard lhs.executable == rhs.executable, lhs.declaration == rhs.declaration,
-              lhs.script == rhs.script, lhs.packageMembers == rhs.packageMembers else { return false }
-        // The member proof includes the package directory identity and ignores Finder metadata.
-        return lhs.hasRetryProof || lhs.package == rhs.package
+        lhs.executable == rhs.executable && lhs.declaration == rhs.declaration && lhs.script == rhs.script
+            && lhs.package.device == rhs.package.device && lhs.package.inode == rhs.package.inode
     }
 }
 

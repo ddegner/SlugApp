@@ -39,7 +39,7 @@ struct ReviewToolbarSortMenu: View {
         if let command = choice.command {
             let action = workspace.reviewCommandAction(command, surfaceMode: workspace.reviewMode(for: window))
             Group {
-                if choice.isChecked(in: tab) != nil {
+                if choice.isToggle {
                     Toggle(choice.title, isOn: Binding(get: { action.isChecked }, set: { _ in action.perform() }))
                 } else {
                     Button(choice.title, action: action.perform)

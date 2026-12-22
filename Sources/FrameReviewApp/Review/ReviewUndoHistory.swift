@@ -76,10 +76,10 @@ enum ReviewHistoryEffect {
 
 @MainActor @Observable
 final class ReviewHistoryAction {
-    let id = UUID()
+    let id: UUID
     var name: String
     var sequence: UInt64 = 0
-    let leases: [FolderLease]
+    private(set) var leases: [FolderLease]
     var targets: Set<String>
     @ObservationIgnored let recorder: MetadataChangeRecorder
     var effect: ReviewHistoryEffect?
@@ -87,11 +87,13 @@ final class ReviewHistoryAction {
     @ObservationIgnored private var waiters: [CheckedContinuation<Bool, Never>] = []
     @ObservationIgnored var writeFailed = false
     @ObservationIgnored var locationMarks: [String: (before: LocalMark?, after: LocalMark?)] = [:]
+    @ObservationIgnored var restoredFiles: [URL: FileLocationReceipt.Restoration] = [:]
     @ObservationIgnored var previousLabels: [String: LocalLabel] = [:]
     @ObservationIgnored var metadataCaptures: [PhotoCapture] = []
     @ObservationIgnored var overhead: MetadataHistoryBudget.Reservation?
 
-    init(name: String, leases: [FolderLease], targets: Set<String>, recorder: MetadataChangeRecorder) {
+    init(name: String, leases: [FolderLease], targets: Set<String>, recorder: MetadataChangeRecorder, id: UUID = UUID()) {
+        self.id = id
         self.name = name
         self.leases = leases
         self.targets = targets
@@ -100,6 +102,12 @@ final class ReviewHistoryAction {
 
     var captureByteCount: Int {
         metadataCaptures.reduce(locationMarks.count * 256) { $0 + 384 + $1.files.count * 384 }
+    }
+
+    /// Provider URLs arrive after acceptance but before the worker gets its targets.
+    func retainDropSources(_ sources: [FolderLease]) {
+        guard !settled, targets.isEmpty else { return }
+        leases.append(contentsOf: sources)
     }
 
     func finish(_ effect: ReviewHistoryEffect?) {
@@ -164,15 +172,6 @@ final class ReviewUndoHistory {
         applied.append(action)
     }
 
-    /// Preserve the request order for unrelated edits. An autosave must follow a newer action
-    /// on the same capture when that action acquired the writer first.
-    func orderAutosaveAfterOverlappingWrites(_ action: ReviewHistoryAction) {
-        guard let index = applied.firstIndex(where: { $0 === action }),
-              applied.dropFirst(index + 1).contains(where: { !$0.targets.isDisjoint(with: action.targets) }) else { return }
-        applied.remove(at: index)
-        begin(action)
-    }
-
     func reserveMetadataScope(for action: ReviewHistoryAction) {
         let bytes = action.captureByteCount + action.metadataCaptures.count * ReviewLocalLabelChange.byteCost
         guard (action.overhead?.count ?? 0) < bytes else { return }
@@ -220,7 +219,7 @@ final class ReviewUndoHistory {
         switch direction {
         case .undo:
             applied.removeAll { $0 === action }
-            if latestCommittedSequence <= started {
+            if action.effect != nil && latestCommittedSequence <= started {
                 reversed.append(Reversal(action: action, issuedThrough: started))
             } else {
                 action.discard()
@@ -313,8 +312,18 @@ final class ReviewUndoHistory {
         for index in action.metadataCaptures.indices where action.metadataCaptures[index].files.contains(expected) {
             action.metadataCaptures[index] = action.metadataCaptures[index].replacingFile(expected, with: actual)
         }
-        if case .files(let files) = action.effect {
-            files.rebind(expected, to: actual)
+        switch action.effect {
+        case .files(let files): files.rebind(expected, to: actual)
+        case .copies, .locations:
+            // Large copies retain a journal ID. Keep only the revisions Slug:
+            // itself restored between publication and a later Undo or Redo.
+            let url = expected.url
+            guard action !== replaying, url == actual.url,
+                  action.targets.contains(CopyDestinations.captureID(for: url))
+                    || action.targets.contains(PhotoLibrary.captureID(for: url, caseSensitive: true)) else { return }
+            let first = action.restoredFiles[url].flatMap { $0.after == expected ? $0.before : nil }
+            action.restoredFiles[url] = (first ?? expected, actual)
+        default: break
         }
     }
 

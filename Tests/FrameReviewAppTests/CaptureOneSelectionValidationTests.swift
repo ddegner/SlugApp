@@ -4,21 +4,30 @@ import Testing
 @testable import FrameReviewApp
 
 struct CaptureOneSelectionValidationTests {
-    @Test(arguments: [ExternalEditorFiles.primaryOriginal, .rawOnly])
-    func arrivingRawInvalidatesTheReviewedSelection(files: ExternalEditorFiles) async throws {
+    @Test func changedSidecarMattersWhenItSuppliedTheCatalogName() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try fixture.write("Selected.NEF")
+        try fixture.write("Selected.xmp")
+        let captures = try await fixture.reviewedCaptures()
+        let photo = try #require(captures.first)
+        try fixture.write("Selected.xmp", options: .atomic)
+        #expect(try CaptureOneSelectionValidation.changedCapture(in: captures) == nil)
+        #expect(try CaptureOneSelectionValidation.changedCapture(in: captures, readsXMP: true) == photo)
+    }
+
+    @Test func arrivingRawInvalidatesTheReviewedSelection() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         try fixture.write("Selected.JPG")
         try fixture.write("Other.NEF")
         let captures = try await fixture.reviewedCaptures()
         let jpeg = try #require(captures.first { $0.filename == "Selected.JPG" })
-        let originals = captures.flatMap { files.files(for: $0) }
-        #expect(originals.contains(jpeg.primary) == (files == .primaryOriginal))
-        #expect(try CaptureOneSelectionValidation.changedCapture(in: captures, originals: originals) == nil)
+        #expect(try CaptureOneSelectionValidation.changedCapture(in: captures) == nil)
 
         try fixture.write("Selected.ARW")
         #expect(jpeg.primary.isCurrent())
-        #expect(try CaptureOneSelectionValidation.changedCapture(in: captures, originals: originals) == jpeg)
+        #expect(try CaptureOneSelectionValidation.changedCapture(in: captures) == jpeg)
     }
 
     @Test func returnsTheFirstChangedCaptureInReviewOrder() async throws {
@@ -29,13 +38,12 @@ struct CaptureOneSelectionValidationTests {
         let captures = try await fixture.reviewedCaptures()
         let raw = try #require(captures.first { $0.filename == "A.ARW" })
         let jpeg = try #require(captures.first { $0.filename == "B.JPG" })
-        let originals = [raw.primary, jpeg.primary]
 
         try fixture.write("A.ARW", options: .atomic)
         try fixture.write("B.ARW")
         #expect(!raw.primary.isCurrent())
-        #expect(try CaptureOneSelectionValidation.changedCapture(in: [jpeg, raw], originals: originals) == jpeg)
-        #expect(try CaptureOneSelectionValidation.changedCapture(in: [raw, jpeg], originals: originals) == raw)
+        #expect(try CaptureOneSelectionValidation.changedCapture(in: [jpeg, raw]) == jpeg)
+        #expect(try CaptureOneSelectionValidation.changedCapture(in: [raw, jpeg]) == raw)
     }
 
     private struct Fixture {

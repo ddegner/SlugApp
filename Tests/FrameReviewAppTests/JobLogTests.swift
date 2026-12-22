@@ -223,7 +223,7 @@ struct JobLogTests {
         #expect(released == nil)
     }
 
-    @MainActor @Test func activityClockDelaysCopyAndExportButShowsIngestAndMetadataImmediately() {
+    @MainActor @Test func activityClockDelaysBriefWorkAndShowsIngestImmediately() {
         let clock = ReviewJobActivityClock()
         let copy = JobStatus(id: UUID(), workflow: .copyPhotos, phase: .running)
         let export = JobStatus(id: UUID(), workflow: .export, phase: .preparing)
@@ -233,11 +233,11 @@ struct JobLogTests {
         clock.update(active: [copy], now: start)
         #expect(clock.visibleIDs.isEmpty)
         clock.update(active: [copy, export, ingest, metadata], now: start.advanced(by: .milliseconds(499)))
-        #expect(clock.visibleIDs == [ingest.id, metadata.id])
+        #expect(clock.visibleIDs == [ingest.id])
         clock.update(active: [copy, export, ingest, metadata], now: start.advanced(by: .milliseconds(500)))
-        #expect(clock.visibleIDs == [copy.id, ingest.id, metadata.id])
-        clock.update(active: [export], now: start.advanced(by: .milliseconds(999)))
-        #expect(clock.visibleIDs == [export.id])
+        #expect(clock.visibleIDs == [copy.id, ingest.id])
+        clock.update(active: [export, metadata], now: start.advanced(by: .milliseconds(999)))
+        #expect(clock.visibleIDs == [export.id, metadata.id])
         clock.update(active: [])
     }
 

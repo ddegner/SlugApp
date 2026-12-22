@@ -302,6 +302,30 @@ struct ReviewFolderMoveTests {
         #expect(try Data(contentsOf: destination.appending(path: "Keep.JPG")) == (replaced == "member" ? Data([8]) : fixture.bytes))
     }
 
+    @Test(arguments: [true, false])
+    func stopBeforeFolderPublicationKeepsTheWholeRequestUnattempted(trashing: Bool) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let journal = fixture.root.appending(path: "Files.sqlite")
+        let ops = try FileOperations(journalURL: journal)
+        let identity = try #require(FolderScanRootIdentity.identity(at: fixture.source))
+        let first: FolderRequest = trashing ? .trash(fixture.source, identity) : .duplicate(fixture.source, identity)
+        let job = try await Task {
+            try await ops.performFolderJob(id: UUID(), requests: [first, .duplicate(fixture.source, identity)]) { _, step in
+                if step == .prepared { withUnsafeCurrentTask { $0?.cancel() } }
+            }
+        }.value
+        #expect(job.stopped)
+        #expect(job.items.map(\.outcome) == [.unattempted, .unattempted])
+        #expect(job.receipts.isEmpty)
+        let reopened = try FileOperations(journalURL: journal)
+        let recovered = try #require(try await reopened.recoverFolderJobs().first)
+        #expect(recovered.stopped)
+        #expect(recovered.items.map(\.outcome) == job.items.map(\.outcome))
+        #expect(try Data(contentsOf: fixture.source.appending(path: "Keep.JPG")) == fixture.bytes)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.source.deletingLastPathComponent().path) == ["Source"])
+    }
+
     @Test(arguments: [1, 2])
     func stopAfterPublicationVerifiesTheCurrentCopyAndDoesNotStartTheNext(count: Int) async throws {
         let fixture = try Fixture()

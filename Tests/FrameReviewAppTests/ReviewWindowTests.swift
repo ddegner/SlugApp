@@ -566,7 +566,7 @@ struct ReviewWindowTests {
             #expect(workspace.handleReviewShortcut(left, surfaceMode: .preview))
             #expect(tab.focus == captures[0].id)
             #expect(workspace.transferReconnectRequest?.id == request.id)
-            #expect(!workspace.canResumeTransfers)
+            #expect(!workspace.canReconnectTransferFolders)
         }
     }
 
@@ -640,7 +640,7 @@ struct ReviewWindowTests {
         }
     }
 
-    @Test func contactSheetCanSelectThePinnedFrameWhileCompareSkipsIt() async throws {
+    @Test func contactSheetCanFocusThePinnedFrameWhileCompareSkipsIt() async throws {
         try await withReview { workspace, tab, captures in
             let first = captures[0]
             let reference = captures[1]
@@ -658,13 +658,13 @@ struct ReviewWindowTests {
             workspace.moveFocus(by: 1, surfaceMode: .grid)
 
             #expect(tab.focused == reference)
-            #expect(tab.selection == [reference.id])
+            #expect(tab.selection == [first.id, candidate.id])
             #expect(tab.pinned == reference)
             #expect(tab.mode == .compare)
         }
     }
 
-    @Test func contactSheetPickTargetsFocusAndComparePickAutoAdvances() async throws {
+    @Test func contactSheetTagTargetsSelectionAndCompareTagAutoAdvances() async throws {
         try await withReview(sidecarTags: true) { workspace, tab, captures in
             // Exercise synchronous projection of already displayed tags. The
             // uncached path is covered by MetadataBackgroundWritesTests.
@@ -676,16 +676,18 @@ struct ReviewWindowTests {
             tab.choose(candidate.id, extending: false, toggling: false)
             tab.choose(first.id, extending: false, toggling: true)
 
-            workspace.togglePick(surfaceMode: .grid)
+            workspace.toggleReviewTag(surfaceMode: .grid)
 
-            #expect(workspace.marksStore.entry(for: first.id).isTagged == true)
-            #expect(workspace.marksStore.localSnapshot[candidate.id] == nil)
+            #expect(workspace.marksStore.entry(for: first.id).displayedTag)
+            #expect(workspace.marksStore.entry(for: candidate.id).displayedTag)
             #expect(tab.focused == first)
 
-            workspace.togglePick(surfaceMode: .compare)
+            let window = try makePresentedPreviewWindow(workspace, tab: tab, capture: first)
+            defer { window.contentView = nil }
+            workspace.toggleReviewTag(surfaceMode: .compare)
 
-            #expect(workspace.marksStore.entry(for: first.id).isTagged == false)
-            #expect(workspace.marksStore.localSnapshot[candidate.id] == nil)
+            #expect(!workspace.marksStore.entry(for: first.id).displayedTag)
+            #expect(workspace.marksStore.entry(for: candidate.id).displayedTag)
             #expect(tab.focused == candidate)
             #expect(tab.selection == [first.id, candidate.id])
         }
@@ -1076,6 +1078,63 @@ struct ReviewWindowTests {
         }
     }
 
+    @Test(arguments: [ReviewMode.preview, .compare])
+    func inspectionEditsOneFrameAndExportKeepsItsOrderedSelection(_ mode: ReviewMode) async throws {
+        try await withReview { workspace, tab, photos in
+            let (a, b, c, d) = (photos[0], photos[1], photos[2], photos[3])
+            tab.mode = mode
+            if mode == .compare { tab.reference = a.id }
+            let website = ExportDestination(name: "Gallery", target: .website("https://example.com/"))
+            workspace.saved.exportDestinations = .init(items: [website], selection: nil)
+            let result = CommandSearch.Result(command: .exportPrimaryDestination, alias: nil,
+                                              choice: .destination(website.id, website.name))
+            tab.selection = []
+            tab.focus = c.id
+            for command in [ShortcutCommand.exportPhotos] + ExportDestinationSlot.allCases.map(\.command) {
+                #expect(!workspace.reviewCommandAction(command, surfaceMode: mode).isEnabled)
+            }
+            workspace.paletteAction(result, surfaceMode: mode).perform()
+            #expect(workspace.exports.draft == nil)
+
+            tab.selection = [a.id, b.id]
+            for candidate in [c, b] {
+                tab.inspect(candidate.id, in: mode)
+                #expect(tab.markingTargets(in: mode) == [candidate])
+                workspace.reviewCommandAction(.rename, surfaceMode: mode).perform()
+                let rename = try #require(workspace.renameDraft)
+                #expect(rename.renameCaptures == [candidate])
+                workspace.cancelTransferDraft(rename)
+                workspace.reviewCommandAction(.exportPhotos, surfaceMode: mode).perform()
+                #expect(workspace.exports.draft?.captures == [a, b])
+                workspace.exports.draft = nil
+                let menu = PhotoContextActions(workspace: workspace, tab: tab, capture: candidate)
+                menu.perform(.exportPhotos)
+                if candidate == c { #expect(workspace.exports.draft == nil) }
+                else { #expect(workspace.exports.draft?.captures == [a, b]) }
+                workspace.exports.draft = nil
+                menu.perform(.rename)
+                let contextual = try #require(workspace.renameDraft)
+                #expect(contextual.renameCaptures == [candidate])
+                workspace.cancelTransferDraft(contextual)
+                #expect(tab.selection == [a.id, b.id])
+            }
+
+            let accepted = workspace.paletteAction(result, surfaceMode: mode)
+            try #require(accepted.isEnabled)
+            tab.selection = [c.id, d.id]
+            tab.inspect(d.id, in: mode)
+            accepted.perform()
+            let draft = try #require(workspace.exports.draft)
+            #expect(draft.captures == [a, b])
+            #expect(draft.source === tab.lease)
+            #expect(draft.destinations.selection == website.id)
+            tab.selection = []
+            workspace.beginExport(in: mode)
+            #expect(workspace.exports.draft === draft)
+            #expect(draft.captures == [a, b])
+        }
+    }
+
     @Test(arguments: [0, 1, 2])
     func inspectionLeavesSelectionAndAnchorIntact(count: Int) async throws {
         try await withReview { workspace, tab, frames in
@@ -1092,7 +1151,7 @@ struct ReviewWindowTests {
                 #expect(tab.focus == frame.id)
                 #expect(workspace.fileTargets(in: .preview) == [frame])
                 #expect(workspace.fileTargets(in: .grid) == selected)
-                #expect(workspace.photoTrashTargets(in: .preview) == [frame])
+                #expect(workspace.fileTargets(in: .preview, scope: .marks) == [frame])
                 workspace.moveFocus(by: -1, surfaceMode: .preview)
                 #expect(tab.selection == original && tab.anchor == selected.first?.id)
             }
@@ -1128,7 +1187,7 @@ struct ReviewWindowTests {
             let menu = PhotoContextActions(workspace: workspace, tab: tab, capture: captures[1])
             #expect(menu.captures == Array(captures.prefix(2)))
             #expect(tab.selection == batch)
-            menu.perform(.tag)
+            menu.perform(.toggleTag)
             await workspace.metadataSaves.drainWrites()
             #expect(tab.focus == captures[0].id && tab.selection == batch)
             #expect(workspace.marksStore.entry(for: captures[0].id).isTagged != true)
@@ -1170,7 +1229,7 @@ struct ReviewWindowTests {
             }
             if filmstrip {
                 let menu = PhotoContextActions(workspace: workspace, tab: tab, capture: reference)
-                menu.perform(.tag)
+                menu.perform(.toggleTag)
                 await workspace.metadataSaves.drainWrites()
                 #expect(workspace.selectionMetadataState.departure == nil)
                 #expect(tab.focus == candidate.id && tab.selection == batch && draft.isDirty)
@@ -1203,7 +1262,7 @@ struct ReviewWindowTests {
             #expect(tab.focused == candidate && tab.selection == [candidate.id])
             pin.choosePreviewFrame()
             #expect(tab.focused == candidate && tab.selection == [candidate.id])
-            PhotoContextActions(workspace: workspace, tab: tab, capture: reference).perform(.tag)
+            PhotoContextActions(workspace: workspace, tab: tab, capture: reference).perform(.toggleTag)
             await workspace.metadataSaves.drainWrites()
             #expect(tab.mode == .compare)
             #expect(tab.focused?.id == candidate.id && tab.selection == [candidate.id])
@@ -1258,34 +1317,32 @@ struct ReviewWindowTests {
         }
     }
 
-    @Test func photoMenuAndDeleteShortcutConfirmTheIntendedPhotos() async throws {
+    @Test(arguments: ["selected", "unselected", "shortcut"])
+    func photoMenuAndDeleteShortcutMoveOnlyTheIntendedPhotos(_ source: String) async throws {
         try await withReview { workspace, tab, captures in
             let batch = Array(captures.prefix(2))
             tab.mode = .preview
             tab.focus = batch[0].id
             tab.selection = Set(batch.map(\.id))
-
-            let menu = PhotoContextActions(workspace: workspace, tab: tab, capture: batch[1])
-            menu.perform(.trash)
-            let group = try #require(workspace.photoTrashRequest)
-            #expect(group.window == .preview && group.captures == batch)
-            #expect(group.fileCount == 2)
-            workspace.photoTrashRequest = nil
-            #expect(batch.allSatisfy { $0.primary.isCurrent() })
-
-            let unselected = captures[2]
-            PhotoContextActions(workspace: workspace, tab: tab, capture: unselected).perform(.trash)
-            #expect(workspace.photoTrashRequest?.captures == [unselected])
+            let expected = source == "unselected" ? [captures[2]] : [batch[0]]
+            if source == "shortcut" {
+                let delete = ReviewKeyEvent(chord: ShortcutChord(key: "delete", modifiers: .command))
+                #expect(!workspace.routeReviewKey(delete, surface: .metadata, mode: .preview))
+                #expect(workspace.dropTransferTask == nil)
+                #expect(workspace.routeReviewKey(delete, surface: .canvas, mode: .preview))
+            } else {
+                PhotoContextActions(workspace: workspace, tab: tab, capture: expected.last!).perform(.moveToTrash)
+            }
+            #expect(workspace.pendingTrashCaptureIDs == Set(expected.map(\.id)))
             #expect(tab.selection == Set(batch.map(\.id)))
-            workspace.photoTrashRequest = nil
-
-            let delete = ReviewKeyEvent(chord: ShortcutChord(key: "delete", modifiers: .command))
-            #expect(!workspace.routeReviewKey(delete, surface: .metadata, mode: .preview))
-            #expect(workspace.photoTrashRequest == nil)
-            #expect(workspace.routeReviewKey(delete, surface: .canvas, mode: .preview))
-            #expect(workspace.photoTrashRequest?.captures == batch)
-            workspace.photoTrashRequest = nil
-            #expect(captures.allSatisfy { $0.primary.isCurrent() })
+            await workspace.dropTransferTask?.value
+            await tab.scanTask?.value
+            for photo in captures {
+                #expect(FileManager.default.fileExists(atPath: photo.primary.url.path) == !expected.contains(photo))
+            }
+            workspace.runReviewHistory(.undo)
+            await workspace.reviewUndoTask?.value
+            #expect(captures.allSatisfy { FileManager.default.fileExists(atPath: $0.primary.url.path) })
         }
     }
 
@@ -1342,7 +1399,7 @@ struct ReviewWindowTests {
                 let preview = mode == .preview ? try makePresentedPreviewWindow(workspace, tab: tab, capture: frame) : nil
                 defer { preview?.contentView = nil }
                 #expect(workspace.handleReviewShortcut(commandOne, surfaceMode: mode))
-                await workspace.metadataSaves.writes[frame.id]?.value
+                await workspace.metadataSaves.write(for: frame.id)?.value
                 #expect(try await workspace.metadata.read(frame.sidecar).metadata.label == color.title)
             }
             #expect(!workspace.handleReviewShortcut(optionCommandOne, surfaceMode: .preview))
@@ -1432,7 +1489,7 @@ struct ReviewWindowTests {
                     try verify([4, 0, 2, 1, 5, 3], focus: 5, visibleBatch: [], sort: .custom)
                 }
             }
-            #expect(workspace.metadataSaves.writes.isEmpty)
+            #expect(!workspace.metadataSaves.hasWork)
             for (url, bytes) in sidecars { #expect(try Data(contentsOf: url) == bytes) }
         }
     }
@@ -1492,10 +1549,10 @@ struct ReviewWindowTests {
             tab.selection = [captures[0].id]
             let original = try #require(BatchTemplateSelection(tab: tab))
             tab.selection = [captures[1].id]
-            await #expect(throws: BatchTemplateReviewError.self) {
-                _ = try await workspace.startBatchTemplate(CaptionTemplate(caption: "Story"), matching: original)
+            #expect(throws: BatchTemplateReviewError.self) {
+                _ = try workspace.startBatchTemplate(CaptionTemplate(caption: "Story"), matching: original)
             }
-            #expect(workspace.batchTemplateExecutions.isEmpty)
+            #expect(workspace.metadataSaves.acceptedEdits.isEmpty)
             #expect(!captures.contains { FileManager.default.fileExists(atPath: $0.sidecar.path) })
         }
     }
@@ -1708,7 +1765,7 @@ struct ReviewWindowTests {
             try #require(grid.numberOfItems(inSection: 0) == 4)
             window.reportVisible(false)
             for _ in 0..<2 {
-                workspace.togglePick(surfaceMode: .preview)
+                workspace.registerReviewMark(nil, for: tab.markingTargets(in: .preview), in: tab, mode: .preview)
                 controller.update(generation: tab.layoutGeneration)
                 #expect(grid.numberOfItems(inSection: 0) == 4)
             }
@@ -1747,14 +1804,14 @@ struct ReviewWindowTests {
             window.reportVisible(true)
             try #require(data.snapshot().itemIdentifiers == captures.map(\.id))
 
-            workspace.togglePick(surfaceMode: .preview)
+            workspace.registerReviewMark(nil, for: tab.markingTargets(in: .preview), in: tab, mode: .preview)
             controller.update(generation: tab.layoutGeneration)
             #expect(data.snapshot().itemIdentifiers == [captures[0].id, captures[2].id, captures[3].id])
             #expect(tab.focus == captures[2].id)
             #expect(tab.selection.isEmpty)
 
             tab.reverse = true
-            workspace.togglePick(surfaceMode: .preview)
+            workspace.registerReviewMark(nil, for: tab.markingTargets(in: .preview), in: tab, mode: .preview)
             controller.update(generation: tab.layoutGeneration)
             #expect(data.snapshot().itemIdentifiers == [captures[3].id, captures[0].id])
             #expect(tab.focus == captures[3].id)
@@ -2036,14 +2093,19 @@ struct ReviewWindowTests {
             try await withPinchGrid(workspace, tab) { _, scroll, _, layout in
                 try #require(layout.collectionViewContentSize.height > scroll.documentVisibleRect.height)
                 try #require(scroll.documentVisibleRect.minY == 0)
-                scroll.scrollWheel(with: TestContactSheetWheelEvent(delta: 6, time: 0))
+                // Each notch is smaller than the threshold. Together they form one pull.
+                for step in 0..<3 {
+                    #expect(!tab.folderDrawer.isOpen)
+                    scroll.scrollWheel(with: TestContactSheetWheelEvent(delta: 1, time: Double(step) * 0.1))
+                }
                 #expect(tab.folderDrawer.isOpen)
                 #expect(scroll.contentInsets.top == 0)
-                scroll.scrollWheel(with: TestContactSheetWheelEvent(delta: -6, time: 0.5))
+                // The next gesture begins half a second after the last notch.
+                scroll.scrollWheel(with: TestContactSheetWheelEvent(delta: -6, time: 0.7))
                 #expect(!tab.folderDrawer.isOpen)
                 #expect(scroll.contentInsets.top == 0)
                 #expect(scroll.documentVisibleRect.minY > 0)
-                scroll.scrollWheel(with: TestContactSheetWheelEvent(delta: 6, time: 0.6))
+                scroll.scrollWheel(with: TestContactSheetWheelEvent(delta: 6, time: 0.8))
                 #expect(scroll.contentInsets.top == 0)
             }
         }
@@ -2693,12 +2755,12 @@ struct ReviewWindowTests {
             let plainS = try keyEvent(1, characters: "s", modifiers: [])
             #expect(workspace.handleReviewShortcut(plainS, surfaceMode: .grid))
             #expect(tab.reverse == !initialReverse)
-            #expect(ReviewSortMenuChoice(command: .reverseSort).isChecked(in: tab) == !initialReverse)
+            #expect(workspace.reviewCommandAction(.reverseSort, surfaceMode: .grid).isChecked == !initialReverse)
 
             let ratingChord = try keyEvent(1, characters: "s", modifiers: [.command, .option])
             #expect(workspace.handleReviewShortcut(ratingChord, surfaceMode: .grid))
             #expect(tab.sort == .rating)
-            #expect(ReviewSortMenuChoice(command: .sortRating).isChecked(in: tab) == true)
+            #expect(workspace.reviewCommandAction(.sortRating, surfaceMode: .grid).isChecked == true)
 
             // Down arrow in Preview still advances to the next photo in visible order.
             tab.mode = .preview
@@ -3165,7 +3227,7 @@ struct ReviewWindowTests {
         }
         #expect(tab.focused == tab.visible[1])
         #expect((window.firstResponder as? NSTextView)?.string == "Second caption")
-        await workspace.metadataSaves.writes[tab.visible[0].id]?.value
+        await workspace.metadataSaves.write(for: tab.visible[0].id)?.value
         #expect(try await metadata.read(photos.appending(path: "First.xmp")).metadata.caption == "First caption edited")
 
         let secondCaption = try #require(window.firstResponder as? NSTextView)
@@ -3183,7 +3245,7 @@ struct ReviewWindowTests {
         }
         #expect(tab.focused == tab.visible[0])
         #expect((window.firstResponder as? NSTextView)?.string == "First caption edited")
-        await workspace.metadataSaves.writes[tab.visible[1].id]?.value
+        await workspace.metadataSaves.write(for: tab.visible[1].id)?.value
         #expect(try await metadata.read(photos.appending(path: "Second.xmp")).metadata.caption == "Second caption edited")
     }
 
@@ -3458,5 +3520,19 @@ struct ReviewWindowTests {
             #expect(workspace.routeReviewKey(.init(chord: .init(key: "return")), surface: .grid, mode: .grid))
             try await #require(session.saveTask).value
         }
+    }
+}
+
+extension PhotoContextActions {
+    func perform(_ command: ShortcutCommand) {
+        for entry in entries {
+            switch entry {
+            case .item(let item) where item.action == command: return perform(item)
+            case .submenu(_, let items):
+                if let item = items.first(where: { $0.action == command }) { return perform(item) }
+            default: continue
+            }
+        }
+        Issue.record("Missing photo menu command \(command)")
     }
 }

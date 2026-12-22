@@ -53,6 +53,12 @@ public struct ExportJobRecord: Codable, Identifiable, Sendable {
         allCapturesAccepted && cooperativeStopRequested != true && interruptedOnQuit != true
     }
 
+    public var groupOutcome: OperationOutcome {
+        if failed > 0 || refusedBeforeLaunch == true { return .failed }
+        if stoppedBeforeLaunch { return .unattempted }
+        return allCapturesAccepted ? .verified : .uncertain
+    }
+
     public func outcome(for result: ExportCaptureResult?) -> OperationOutcome {
         switch result?.status {
         case .accepted: .verified

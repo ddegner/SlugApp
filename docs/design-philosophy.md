@@ -2,65 +2,115 @@
 
 The photographer using Slug: is usually on deadline and concentrating hard, making hundreds of quick judgments in a row while ingesting, culling, handing photos to an editor, captioning and delivering to a client. Every interruption, delay or surprise breaks that concentration and costs more than the seconds it takes. The photographs are also the photographer's livelihood. Some mistakes, such as a caption on the wrong photo or a delivery missing twelve images, are found only after they can no longer be fixed. So the app has to be fast and quiet, and it also has to be exact and dependable.
 
+## How a command works
+
+**Do exactly what the photographer asked. Leave everything else alone.**
+
+Every command has two steps.
+
+### 1. Understand
+
+Keep the photographs, files, fields, order and destination the photographer chose. Remember decisions already made. Ask only for a choice or value the command needs.
+
+**Selection and focus are independent.** Selection identifies the photographs the photographer has chosen. Focus identifies the photograph they are looking at. Navigation moves focus and preserves the selection.
+
+**Export always uses the selection.** Every destination requires at least one selected photograph.
+
+Ratings, tags, color labels, Rename and Move to Trash act on the selection when working with thumbnails in Contact Sheet or Light Table. When inspecting a single photograph in Preview, Compare or Light Table, they act on that photograph alone.
+
+Suppose A and B are selected. In Preview, the photographer rates C and moves back to B. The rating belongs to C. Export still uses A and B. Move to Trash would move only B.
+
+Where a drag begins determines what was selected.
+
+- **From Finder — operate on the explicitly dragged files.**
+- **From Slug: — operate on the photograph and its companions.**
+
+The photographer chooses fields as well as files. Ingest writes every checked field, including defaults. Unchecked fields stay as they are.
+
+### 2. Execute
+
+Show the intended change immediately so the photographer can keep working. Within each queue, finish commands in the order they were accepted, one at a time. Independent workers can continue.
+
+If the photographer finishes a caption and immediately chooses Rename or Export, save the caption first.
+
+Use the file as it is when the command runs. Time spent waiting in a queue is no reason to check it again.
+
+**Trust the worker. Verify only what the underlying operation cannot reliably report. Prove everything else through testing.**
+
+If work fails or is interrupted, establish what changed. Preserve completed work and unfinished drafts. Say what remains and offer one Undo for the changes that can safely be reversed.
+
 ## Principles in order of priority
 
 Most decisions involve no conflict. When one does, an agreed order keeps the app consistent, so the outcome does not depend on whoever argues hardest.
 
 1. **Protect the photographs and the archive.** Lost time can be made up. A damaged archive often cannot be repaired.
-2. **Do what was commanded, and verify it.** If the photographer cannot believe the app, they have to check its work, and that costs more than any speed gained.
+2. **Do what was commanded.** If the photographer cannot believe the app, they have to check its work, and that costs more than any speed gained.
 3. **Make changes reversible wherever possible.** Undo is what lets the app act without asking for confirmation.
 4. **Protect attention and place.** If the selection moves unexpectedly, the next keystroke can land on the wrong photo.
 5. **Minimize the time and effort of the whole assignment.** Remember decisions. Automate whatever the photographer has already decided, and nothing they have not.
 6. **Teach through the interface.** A feature nobody finds saves no time, but teaching must never slow down an experienced photographer.
 7. **Keep the interface visually quiet.** Quiet exists to serve clarity, so when an icon is ambiguous, use a word.
 
-Implementing each rule once and separating the interface from the worker are architectural requirements that support all seven priorities. Departures require a written technical justification.
+Two architectural decisions support all seven priorities. Define each command once. Separate the interface from the worker.
 
 Schedule pressure is a reason to build less. It is never a reason to put a lower priority ahead of a higher one.
 
 ## Making a hard decision
 
+Ask four questions when designing a command.
+
+- **What did the photographer ask for?** Which photographs, files or fields did they choose?
+- **What information does this action need?** Has the photographer already supplied it?
+- **What should change?** What must stay exactly as it is?
+- **What counts as success?** Does the operation already tell us enough?
+
+When priorities conflict, use their order to decide.
+
 1. Describe the situation in the photographer's terms. What are they doing? How often? What can go wrong when they are interrupted, when something fails or when the action repeats hundreds of times?
-2. Look for a design that satisfies both priorities. Undo can eliminate a confirmation. A remembered decision can eliminate a prompt. Report an error without taking focus. Put a hint in the Command Bar. Acknowledge a command immediately and verify it afterward.
+2. Look for a design that satisfies both priorities. Undo can eliminate a confirmation. A remembered decision can eliminate a prompt. Report an error without taking focus. Put a hint in the Command Bar. Show a rating immediately while the worker saves it.
 3. **Decide at the highest level where the options actually differ.** The higher priority wins only if you can name how an option would cause harm. Then choose the option that costs the lower priorities least.
-4. Measure the whole assignment. Count keystrokes, pointer trips, interruptions, repeated decisions and time spent waiting. From the moment a command is issued, measure separately how soon the photographer can keep working and when the result is verified.
-5. Write down the decision and the priority that settled it.
+4. Measure the whole assignment. Count keystrokes, pointer trips, interruptions, repeated decisions and time spent waiting. From the moment a command is issued, measure separately how soon the photographer can keep working and when the work finishes.
+5. Ask whether the same result is possible with less code, fewer steps or fewer interruptions. Write down the decision and the priority that settled it.
 
 Suppose new photos arrive from a tethered camera while the photographer is captioning. Jumping to each new frame could send a caption or rating to the wrong photo, violating priorities 2 and 4. Adding the frames quietly, with a count and a key that jumps to the newest, keeps the photographer's place and teaches the shortcut.
 
 ## 1. Protect the photographs and the archive
 
-Writing metadata must preserve image data and unrelated metadata. Imports, moves and renames follow the photographer's naming and folder rules. Move and rename paired files and sidecars together.
+Writing metadata must preserve image data and unrelated metadata. Changing a rating leaves the caption, credit, subject codes and image untouched.
+
+Imports, moves and renames follow the photographer's naming and folder rules. When the photographer moves or renames a photograph, keep its companions with it. Respect explicit choices about which parts to copy or deliver.
+
+A Contact Sheet represents a folder. What the folder can hold is independent of what the Contact Sheet can show. Accept any files dragged from Finder and follow Finder’s rules for moving or copying them. A lone XMP goes into the folder even though it has no thumbnail of its own.
 
 Follow the open standards for XMP, IPTC and Exif. Accommodate other apps without breaking those standards. Keep metadata in the files or standard sidecars so the photos stay useful even if Slug: is no longer installed.
 
-Test every command across the formats it supports, including RAW files and sidecars, and against failures such as a card pulled out or a dropped network connection.
-
-## 2. Do what was commanded, and verify it
+## 2. Do what was commanded
 
 The photographer must be able to issue a command and move on. A command applies to exactly the photos, fields and destinations targeted when it was issued, even if the selection, filter or sort changes a moment later.
 
-The worker reads back the result. It checks the intended changes, verifies that unrelated metadata and image data stayed intact, compares checksums for exact copies and checks the server's acknowledgment of each upload. Once a handoff is confirmed, the receiving app or plugin is responsible for subsequent work.
+What counts as completion depends on the request. A successful rename is enough. Opening a photograph in another application is complete when that application accepts the handoff. A backup promises an exact copy, so the worker compares checksums. For an upload, the worker needs confirmation for each photograph.
 
-**Success requires verification of the whole request.** If 499 of 500 files copy and the last one fails, the job failed. If the photographer stopped it, report it as stopped.
+**Success means completing the whole request.** If 499 of 500 files copy and the last one fails, the job failed. If the photographer stopped it, report it as stopped. If a connection drops before the last upload is acknowledged, say that its outcome is unknown.
 
-On failure or Stop, start no new work in that job. Safely complete or interrupt operations already underway. Discard only the job's own unpublished temporary files when safe. Keep what was already published and any unfinished drafts.
+On failure or Stop, start no new work in that job. Safely complete or interrupt operations already underway. Keep completed changes and unfinished drafts. Discard only the job’s own unpublished temporary files when safe.
 
-Report and log errors immediately without taking focus. Report each change as verified, failed, uncertain or unattempted. Never retry, skip ahead, resume or reverse changes on the app's own initiative.
+Use the results already recorded. Investigate only what remains uncertain. Report what succeeded, what failed, what is unknown and what never started. Never retry, skip ahead, resume or reverse changes on the app's own initiative.
 
 ## 3. Make changes reversible wherever possible
 
-Undo lets the photographer work fast without fear, but only if they can predict what it will do. Follow macOS conventions. One reversible command is one Undo step, and the Edit menu names it.
+Undo lets the photographer work fast without fear, but only if they can predict what it will do. Follow macOS conventions. One reversible command is one Undo step, and the Edit menu names it. When the scope is clear, move the photos to Trash immediately and offer Undo.
 
 Undo puts back each original value on the original photos, whatever is selected now. Redo reapplies exactly what was undone to those same photos. Both preserve the photographer's place. If another app has changed a value since, leave it alone and explain the conflict.
 
-After a failed or stopped job, offer an explicit Undo for the verified changes that can safely be reversed. Undo and Redo follow the same verification and failure rules as the original command. Commands that cannot be undone, such as sending an email, say so before they run.
+Slug: must recognize its own changes. If the photographer rates a photo and then moves it to Trash, the first Undo restores the photo and the second restores its previous rating.
+
+After a failed or stopped job, offer one Undo for the completed changes that can safely be reversed. Undo and Redo follow the same execution and failure rules as the original command. Commands that cannot be undone, such as sending an email, say so before they run.
 
 ## 4. Protect attention and place
 
 Concentration is the photographer's scarcest resource, and their hands often run a keystroke ahead of their eyes. Background work, new photos, finished jobs and errors never change the current photo, selection, focus, scroll position or unfinished text.
 
-An error goes into the activity queue and stays visible until acknowledged. It interrupts only when the photographer is about to act on something it affects, such as sending a gallery link to an incomplete gallery.
+Report an error in Activity as soon as it is known. Keep it visible until acknowledged. A single failed command calls for one acknowledgment, with the individual file results available for inspection. Interrupt only when the photographer needs to make a decision, such as whether to share a link to an incomplete gallery.
 
 With Auto-advance enabled, a rating or tag advances immediately using the order visible at the keystroke. A later save, refresh or failure must never advance again or pull focus back.
 
@@ -70,9 +120,17 @@ Ingesting, culling, handing off, captioning and delivering can all be done from 
 
 Remember decisions where the photographer makes them. Creator details and preferences apply across jobs. A slug and an ordinary template are enough to carry an assignment across cards and reuse a client’s conventions. Do not build client or assignment databases. A correction to an individual photograph belongs to that photograph.
 
-The more specific choice wins without changing the general default. A missing value can inherit a default. A deliberate blank stays blank. Read each saved field from the files in the photographer’s chosen priority order.
+The more specific choice wins without changing the general default. When filling in a form, a missing value can inherit a default. A deliberate blank stays blank. When reading a photograph, use the photographer’s chosen priority order for each field.
 
-Fill in what the photographer has authorized from templates, variables and embedded date, time and GPS data. Never guess. Metadata is optional. Missing fields never prompt a warning or block delivery.
+During Ingest, the checkmark is the instruction to write. Suppose Creator Details fills in Credit. Leaving it checked replaces an existing credit or a deliberate blank on the ingested copy. Unchecking it preserves the incoming value.
+
+Fill in what the photographer has authorized from templates, variables and embedded date, time and GPS data. Never guess.
+
+**Metadata is optional unless required by the chosen operation.**
+
+Slug: maintains no client-specific list of required fields. If a command needs missing metadata, explain which photographs are affected, what is missing and why it is needed. Preserve the photographer’s setup so they can correct it and continue.
+
+A missing caption shouldn’t prevent a photograph from being exported. A missing Job ID should pause the export if the destination folder name depends on it.
 
 The photographer initiates delivery. Keep the plugin API general. Client-specific delivery automation is outside the product. A template, folder or previous delivery grants no permission to send.
 
@@ -80,9 +138,9 @@ The photographer initiates delivery. Keep the plugin API general. Client-specifi
 
 A clean interface hides things, and photographers on deadline do not read manuals. The Command Bar does the teaching. First it guides setup, then it teaches shortcuts for commands the photographer runs by name or from a menu. Later it suggests customizations based on what they actually do.
 
-Every command is discoverable through the Command Bar. It understands terms from other photo apps, such as “pick,” “flag” and “collection,” and maps them to the corresponding Slug: commands.
+Every command is discoverable through the Command Bar. Searching for a command by name puts it first. The Command Bar understands terms from other photo apps, such as “pick,” “flag” and “collection,” and maps them to the corresponding Slug: commands.
 
-Follow macOS conventions for menu placement. Contextual menus act on whatever was clicked. Files and folders drag, drop and rename the way they do in Finder. Every gesture or hidden feature is explained somewhere the photographer will come across it.
+Follow macOS conventions for menu placement. Contextual menus make clear whether a command applies to the clicked photo or the selection. Files and folders drag, drop and rename the way they do in Finder. Every gesture or hidden feature is explained somewhere the photographer will come across it.
 
 ## 7. Keep the interface visually quiet
 
@@ -92,16 +150,38 @@ Every actionable icon has a clear tooltip explaining its function and showing an
 
 ## Architectural requirements
 
-### Implement each rule once
+### Define each command once
 
-If the menu, the shortcut, the button and the Command Bar each had their own code, they would drift apart and the app would become unpredictable. One engine reads metadata and one engine writes it. Let photographers arrange the supported fields. Do not build custom metadata field editors.
+If the menu, the shortcut, the button and the Command Bar each decided what a command meant, they would drift apart and the app would become unpredictable.
 
-Every way of issuing a command shares one system for targeting, availability, execution, verification, error reporting and Undo. Extend the shared system whenever possible.
+Each command defines what it acts on, when it is available, what it changes, what counts as success and how to undo it. Every way of issuing that command uses the same definition. The interface presents it. The worker executes it. Neither adds its own rules.
+
+One engine reads metadata and one engine writes it. The command decides which fields to write. The writer knows how to store them. Let photographers arrange the supported fields. Do not build custom metadata field editors.
+
+Implement each rule once. Correct it at its source and remove superseded code. Extend the shared system whenever possible. Document the technical reason for any departure.
 
 ### Separate the interface from the worker
 
-The interface shows the intended result at once so the photographer can keep going. Track pending work internally until the worker verifies it. A successful save needs no message or field label. Report a failed or uncertain save without taking focus. Preserve unfinished text and show what the file actually contains when known.
+The interface captures the photographer’s choices and remains ready for the next command while the worker is busy. The worker uses those choices even if the photographer moves on or closes the window.
 
-The activity queue shows what is pending, running, done, stopped and failed. Operations on the same file run in the order requested, and independent work can run at the same time. The worker does not depend on the Mac interface, so it could later run remotely using the same rules.
+If the photographer rates a frame four stars and immediately changes it to five, show five at once. The worker saves four and then five. Completion of the first save must never put four stars back on screen.
+
+Track pending work internally. A successful save needs no message or field label. Report a failed or uncertain save without taking focus. Preserve unfinished text and show what the file actually contains when known.
+
+The activity queue shows what is pending, running, done, stopped and failed. The worker does not depend on the Mac interface, so it could later run remotely using the same rules.
+
+### Keep safeguards proportionate
+
+**What mistake by Slug: does this check prevent?** Keep the simplest protection where that mistake could happen. Trust the operating system and the worker to perform their responsibilities. Remove duplicate checks.
+
+Don’t add checks or tests for the possibility that another app might edit a file while a command waits in the queue. Protect an unfinished draft or a later edit that Undo could erase.
+
+### Test the software
+
+Test the result the photographer expects. Exercise the supported formats, including RAW files and sidecars, and real failures such as a card pulled out or a dropped network connection.
+
+Prove in tests that rating a photograph preserves its caption and image data. Repeating that comparison on every keystroke adds unnecessary work. If a test requires the wrong behavior, correct the test alongside the code.
 
 The [design reference](design-reference.md) includes worked decisions, implementation details and tests for these principles.
+
+**The photographer should be able to give an instruction, trust Slug: to carry it out and move on.**

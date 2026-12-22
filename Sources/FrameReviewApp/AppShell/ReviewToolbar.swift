@@ -253,11 +253,11 @@ enum ReviewTitleDragTarget {
     case folder(URL)
     case photo(FrozenMenuTarget)
 
-    @MainActor func displayedCapture() -> PhotoDropSelection? {
+    @MainActor func displayedCapture() -> PhotoFileSelection? {
         guard case .photo(let frozen) = self, let capture = frozen.resolveVisible(), frozen.isStillFocused(capture),
               frozen.workspace.fileTargets(in: frozen.tab.previewMode, scope: .copyOrReveal) == [capture]
         else { return nil }
-        return PhotoDropSelection([capture], lease: frozen.lease)
+        return PhotoFileSelection([capture], lease: frozen.lease)
     }
 }
 
@@ -552,7 +552,7 @@ struct ReviewToolbarActionButton: View {
         let label: (title: String, symbol: String, help: String) = switch action {
         case .openFolder: ("Open Folder", "folder", "Open Folder")
         case .ingest: ("Ingest", "sdcard", "Ingest")
-        case .rename: ("Rename", "pencil.and.outline", "Rename Selection")
+        case .rename: ("Rename", "pencil.and.outline", workspace.activeTab?.marksSelection(in: mode) == false ? "Rename the displayed photo" : "Rename selected photos")
         case .copyPhotos: ("Copy Photos", "document.on.document", "Copy the selected photos in view")
         case .exportPhotos: ("Export Photos", "square.and.arrow.up", "Export the selected photos in view")
         case .findFilename: ("Find", "magnifyingglass", query.map { "Find filter (\($0))" } ?? "Find by Filename")

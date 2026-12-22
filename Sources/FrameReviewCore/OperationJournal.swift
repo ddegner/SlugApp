@@ -300,16 +300,21 @@ final class OperationJournal {
     func unfinished(kind: FileJobKind?, batchesOnly: Bool = false, includePendingReports: Bool = false) throws -> [FileJob] {
         try ensureSummaryProjection()
         let publication = batchesOnly ? "IN ('applying','reversing')" : "NOT IN ('reversed','retained')"
+        // A late Stop can leave all files verified and the terminal Log event pending.
         let pending = includePendingReports ? """
-            OR (SELECT json_extract(CAST(i.payload AS TEXT), '$.ingestReportPending')
-                FROM file_job_items AS i WHERE i.job_id = j.id AND i.ordinal = 0) = 1
+            OR ((s.manual_ingest = 1 OR s.ingest_finish_action IS NOT NULL OR s.auto_ingest_rule_id IS NOT NULL)
+                AND (SELECT json_extract(CAST(i.payload AS TEXT), '$.ingestReportPending')
+                     FROM file_job_items AS i WHERE i.job_id = j.id AND i.ordinal = 0) = 1)
             """ : ""
         let kindFilter = kind.map { " AND j.kind = '\($0.rawValue)'" } ?? ""
         return try list("""
             SELECT j.id, j.kind, j.created, s.manual_ingest FROM file_job_summaries AS s JOIN file_jobs AS j ON j.id = s.job_id
-            WHERE s.completed_count < s.total_count\(kindFilter)
-              AND (COALESCE((SELECT json_extract(CAST(i.payload AS TEXT), '$.batchPublication')
-                    FROM file_job_items AS i WHERE i.job_id = j.id AND i.ordinal = 0), '') \(publication) \(pending))
+            WHERE (
+                (s.completed_count < s.total_count
+                 AND COALESCE((SELECT json_extract(CAST(i.payload AS TEXT), '$.batchPublication')
+                               FROM file_job_items AS i WHERE i.job_id = j.id AND i.ordinal = 0), '') \(publication))
+                \(pending)
+              )\(kindFilter)
               AND COALESCE((SELECT json_extract(CAST(i.payload AS TEXT), '$.reviewHistoryReplay')
                     FROM file_job_items AS i WHERE i.job_id = j.id AND i.ordinal = 0), 0) = 0
             ORDER BY j.created DESC, j.rowid

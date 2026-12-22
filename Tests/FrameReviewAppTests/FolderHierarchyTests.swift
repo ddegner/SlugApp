@@ -53,7 +53,8 @@ struct FolderHierarchyTests {
         for level in 0..<levels.count {
             let row = rootRow + level
             try await wait(host) { isExpandable(outline, row: row) }
-            outline.expandItem(try #require(outline.item(atRow: row)))
+            let item: Any = try #require(outline.item(atRow: row))
+            outline.expandItem(item)
             try await wait(host) { outline.numberOfRows == baseRows + level + 1 }
             let child = try #require(outline.item(atRow: row + 1))
             #expect(outline.level(forItem: child) == rootLevel + level + 1)
@@ -75,7 +76,8 @@ struct FolderHierarchyTests {
             let arrival = levels.last!.appending(path: "Arrival", directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: arrival, withIntermediateDirectories: false)
             try await wait(host) { isExpandable(outline, row: deepestRow) }
-            outline.expandItem(try #require(outline.item(atRow: deepestRow)))
+            let deepest: Any = try #require(outline.item(atRow: deepestRow))
+            outline.expandItem(deepest)
             try await wait(host) { outline.numberOfRows == baseRows + levels.count + 1 }
             try FileManager.default.removeItem(at: arrival)
             try await wait(host) { outline.numberOfRows == baseRows + levels.count }
@@ -88,9 +90,11 @@ struct FolderHierarchyTests {
         outline.selectRowIndexes(IndexSet(integer: deepestRow), byExtendingSelection: false)
         await layout(host)
         let ancestorRow = rootRow + 3
-        outline.collapseItem(try #require(outline.item(atRow: ancestorRow)))
+        let ancestor: Any = try #require(outline.item(atRow: ancestorRow))
+        outline.collapseItem(ancestor)
         try await wait(host) { outline.numberOfRows == baseRows + 3 && outline.selectedRow == 2 }
-        outline.collapseItem(try #require(outline.item(atRow: rootRow)))
+        let currentRoot: Any = try #require(outline.item(atRow: rootRow))
+        outline.collapseItem(currentRoot)
         try await wait(host) { outline.numberOfRows == baseRows && outline.selectedRow == 2 }
         #expect(workspace.activeTab === parent)
         #expect(workspace.sidebarFolderTask == nil)
@@ -112,12 +116,12 @@ struct FolderHierarchyTests {
         let parent = try #require(workspace.activeTab)
         await parent.scanTask?.value
         defer { for tab in workspace.tabs { workspace.close(tab) } }
-        #expect(workspace.listsSidebarChildren(in: parent))
+        #expect(!workspace.isSidebarFolderUnavailable(parent))
         let parentCaptures = parent.captures.map(\.id)
         #expect(parentCaptures.count == 3)
 
-        let target = FolderReference(path: deep.path, bookmark: nil)
-        workspace.openSidebarChild(target, of: parent)
+        let sidebarRoot = try #require(workspace.sidebarRoots.root(containing: root))
+        workspace.openSidebarRoot(sidebarRoot, selectionPath: deep.path)
         await workspace.sidebarFolderTask?.value
         let child = try #require(workspace.activeTab)
         await child.scanTask?.value
@@ -129,12 +133,12 @@ struct FolderHierarchyTests {
         #expect(parent.captures.map(\.id) == parentCaptures)
 
         workspace.activate(parent)
-        workspace.openSidebarChild(target, of: parent)
+        workspace.openSidebarRoot(sidebarRoot, selectionPath: deep.path)
         await workspace.sidebarFolderTask?.value
         #expect(workspace.activeTab === child)
         #expect(workspace.tabs.map(\.id) == [parent.id, child.id])
         let outside = try fixture.folder("Outside")
-        workspace.openSidebarChild(FolderReference(path: outside.path, bookmark: nil), of: parent)
+        workspace.openSidebarRoot(sidebarRoot, selectionPath: outside.path)
         await workspace.sidebarFolderTask?.value
         #expect(workspace.activeTab === child)
         #expect(workspace.tabs.count == 2)
@@ -206,7 +210,8 @@ struct FolderHierarchyTests {
         try await wait(host) { descendants(host).contains { $0 is NSOutlineView } }
         let outline = try #require(descendants(host).compactMap { $0 as? NSOutlineView }.first)
         try await wait(host) { outline.numberOfRows == 6 && isExpandable(outline, row: 2) }
-        outline.expandItem(try #require(outline.item(atRow: 2)))
+        let originalItem: Any = try #require(outline.item(atRow: 2))
+        outline.expandItem(originalItem)
         try await wait(host) { outline.numberOfRows == 7 }
         outline.selectRowIndexes(IndexSet(integer: 3), byExtendingSelection: false)
         await layout(host)
@@ -223,9 +228,11 @@ struct FolderHierarchyTests {
         #expect(tab.lease.url.path == destination.path)
         // The root keeps its identity and disclosure while its location is updated.
         try await wait(host) { outline.numberOfRows == 7 && isExpandable(outline, row: 2) && outline.selectedRow == 2 }
-        outline.expandItem(try #require(outline.item(atRow: 2)))
+        let renamedItem: Any = try #require(outline.item(atRow: 2))
+        outline.expandItem(renamedItem)
         try await wait(host) { outline.numberOfRows == 7 }
-        workspace.openSidebarChild(FolderReference(path: destination.appending(path: "Child").path, bookmark: nil), of: tab)
+        let renamedRoot = try #require(workspace.sidebarRoots.root(containing: destination))
+        workspace.openSidebarRoot(renamedRoot, selectionPath: destination.appending(path: "Child").path)
         await workspace.sidebarFolderTask?.value
         let opened = try #require(workspace.activeTab)
         await opened.scanTask?.value
@@ -251,7 +258,7 @@ struct FolderHierarchyTests {
         let root = try #require(workspace.favorites.first)
         #expect(workspace.browseFolders.isEmpty)
         let descendant = FolderReference(path: deep.path, bookmark: nil)
-        workspace.openSidebarFavoriteChild(descendant, within: root)
+        workspace.openSidebarFavorite(descendant, within: root)
         await workspace.sidebarFolderTask?.value
         let opened = try #require(workspace.activeTab)
         await opened.scanTask?.value
@@ -260,17 +267,17 @@ struct FolderHierarchyTests {
         #expect(workspace.tabs.map { $0.lease.url.path } == [current.path, deep.path])
 
         workspace.activate(initial)
-        workspace.openSidebarFavoriteChild(descendant, within: root)
+        workspace.openSidebarFavorite(descendant, within: root)
         await workspace.sidebarFolderTask?.value
         #expect(workspace.activeTab === opened)
         #expect(workspace.tabs.count == 2)
-        workspace.openSidebarFavoriteChild(FolderReference(path: current.path, bookmark: nil), within: root)
+        workspace.openSidebarFavorite(FolderReference(path: current.path, bookmark: nil), within: root)
         await workspace.sidebarFolderTask?.value
         #expect(workspace.activeTab === opened)
 
         workspace.setFolderFavorite(false, at: saved)
         workspace.activate(initial)
-        workspace.openSidebarFavoriteChild(descendant, within: root)
+        workspace.openSidebarFavorite(descendant, within: root)
         await workspace.sidebarFolderTask?.value
         #expect(workspace.activeTab === initial)
         #expect(workspace.tabs.count == 2)

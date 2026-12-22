@@ -391,7 +391,7 @@ private struct ContactSheetGridHost: View {
     var body: some View {
         VStack(spacing: 0) {
             ContactSheetFolderDrawerView(workspace: workspace, tab: tab)
-                .frame(height: tab.folderDrawer.isOpen ? ContactSheetFolderShelfStyle.cards.height : 0)
+                .frame(height: tab.folderDrawer.isOpen ? ContactSheetFolderShelf.height : 0)
                 .clipped()
                 .allowsHitTesting(tab.folderDrawer.isOpen)
                 .accessibilityHidden(!tab.folderDrawer.isOpen)

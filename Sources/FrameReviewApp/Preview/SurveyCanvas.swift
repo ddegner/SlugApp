@@ -79,7 +79,7 @@ struct SurveyCanvas: View {
                 } else if held == nil, let hover, let i = survey.position[hover], tiles.indices.contains(i) {
                     let capture = captures[i]
                     Button {
-                        workspace.removeSurveyPhoto(capture)
+                        workspace.removeSurveyAction(capture).perform()
                     } label: {
                         Image(systemName: "xmark").font(.system(size: 11, weight: .bold))
                             .foregroundStyle(.white).frame(width: 24, height: 24)
@@ -245,7 +245,7 @@ private struct SurveyPhoto: View {
         let cached = workspace.media.peekCachedImage(for: plan.fit)
         let retained = frame.flatMap { $0.leaseID == ObjectIdentifier(lease) && $0.belongs(to: capture) ? $0.image : nil }
         let image = cached ?? retained ?? workspace.media.peekCachedThumbnail(for: plan.quick)
-        let rating = workspace.requestedRating(for: capture.id) ?? workspace.marksStore.entry(for: capture.id).rating ?? 0
+        let rating = workspace.marksStore.entry(for: capture.id).displayedRating ?? 0
         ZStack {
             Color(white: 0.12)
             if let image {
@@ -278,7 +278,7 @@ private struct SurveyPhoto: View {
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction { workspace.chooseSurvey(capture.id) }
         .accessibilityAction(named: Text(ShortcutCommand.removeFromSurvey.title)) {
-            workspace.removeSurveyPhoto(capture)
+            workspace.removeSurveyAction(capture).perform()
         }
         .onChange(of: image?.pixelWidth, initial: true) { _, _ in
             if let image { measured(CGFloat(image.pixelWidth) / CGFloat(max(1, image.pixelHeight))) }
@@ -340,9 +340,6 @@ struct SurveyPointerSurface: NSViewRepresentable {
             guard let input, let window, input.workspace.permitsReviewInteraction(in: window),
                   let index = input.tiles.firstIndex(where: { $0.contains(point) }) else { return nil }
             let photo = input.photos[index]
-            if !input.tab.selection.contains(photo.id), !input.workspace.hasUncommittedSelectionMetadata(in: input.tab.id) {
-                input.workspace.chooseSurvey(photo.id)
-            }
             let actions = PhotoContextActions(workspace: input.workspace, tab: input.tab, capture: photo)
             return NSHostingMenu(rootView: PhotoContextMenu(actions: actions))
         }

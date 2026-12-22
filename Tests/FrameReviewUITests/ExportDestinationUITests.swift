@@ -8,7 +8,7 @@ final class ExportDestinationUITests: XCTestCase {
         try await fixture.start(openPreview: false)
         let app = fixture.app
         let window = app.windows["Export"]
-        app.typeKey("e", modifierFlags: .command)
+        app.typeKey("e", modifierFlags: [])
         try await fixture.wait { window.exists }
 
         for name in ["Visura", "PhotoShelter"] {
@@ -34,7 +34,7 @@ final class ExportDestinationUITests: XCTestCase {
         app.activate()
         app.descendants(matching: .any).matching(
             NSPredicate(format: "label BEGINSWITH %@", ReviewUIFixture.filename(1))).firstMatch.click()
-        app.typeKey("e", modifierFlags: .shift)
+        app.typeKey("e", modifierFlags: .command)
         let window = app.windows["Export"]
         try await fixture.wait { window.exists && window.buttons["Edit Destination"].isHittable }
         window.buttons["Edit Destination"].click()
@@ -57,7 +57,7 @@ final class ExportDestinationUITests: XCTestCase {
         let app = fixture.app
         let window = app.windows["Export"]
         let rows = window.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "export-destination-"))
-        app.typeKey("e", modifierFlags: [.command, .shift])
+        app.typeKey("e", modifierFlags: [.command, .control])
         try await fixture.wait { window.exists && rows.count == 6 }
         for count in (4...6).reversed() {
             window.buttons["Remove Destination"].click()
@@ -66,9 +66,9 @@ final class ExportDestinationUITests: XCTestCase {
             remove.click()
             try await fixture.wait { rows.count == count - 1 }
         }
-        app.typeKey("e", modifierFlags: [])
+        app.typeKey("e", modifierFlags: .shift)
         try await fixture.wait { rows.element(boundBy: 0).isSelected }
-        app.typeKey("e", modifierFlags: [.command, .shift])
+        app.typeKey("e", modifierFlags: [.command, .control])
         try await fixture.wait { !rows.element(boundBy: 0).isSelected && !window.buttons["Export"].isEnabled }
         app.typeKey(.return, modifierFlags: [])
         XCTAssertTrue(window.exists)
@@ -100,36 +100,50 @@ final class ExportDestinationUITests: XCTestCase {
             app.typeKey(.escape, modifierFlags: [])
             try await fixture.wait { !window.exists }
         }
-        try await select([], catalog)
+        func openPicker() async throws {
+            app.typeKey("e", modifierFlags: [])
+            try await fixture.wait { window.exists && window.buttons["Export"].exists }
+            XCTAssertFalse(window.buttons["Export"].isEnabled)
+            let rows = window.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "export-destination-"))
+            XCTAssertFalse(rows.allElementsBoundByIndex.contains { $0.isSelected })
+            app.typeKey(.return, modifierFlags: [])
+            XCTAssertTrue(window.exists)
+            XCTAssertFalse(app.buttons["Create Catalog"].exists)
+        }
+        try await openPicker()
+        app.typeKey(.downArrow, modifierFlags: [])
+        try await fixture.wait { catalog.isSelected }
         app.typeKey(.downArrow, modifierFlags: [])
         try await fixture.wait { application.isSelected }
         app.typeKey(.upArrow, modifierFlags: [])
         try await fixture.wait { catalog.isSelected }
-        try await select(.shift, application)
-        try await select(.command, sftp)
-        try await select([.command, .shift], wordpress)
-        try await select([], catalog)
+        try await select(.command, application)
+        try await select([.command, .shift], sftp)
+        try await select([.command, .control], wordpress)
+        try await select(.shift, catalog)
         let snapshot = XCTAttachment(screenshot: window.screenshot())
         snapshot.name = "Destinations"
         snapshot.lifetime = .keepAlways
         add(snapshot)
         try await close()
-        try await select(.command, sftp)
+        try await select([.command, .shift], sftp)
         try await close()
-        try await select([.command, .shift], wordpress)
+        try await select([.command, .control], wordpress)
         try await close()
-        try await select(.shift, application)
+        try await select(.command, application)
 
         window.menuButtons["export-options"].click()
         app.menuItems["Move Destination Up"].click()
         try await fixture.wait { application.frame.minY < catalog.frame.minY && application.isSelected }
-        try await select(.shift, catalog)
+        try await select(.command, catalog)
         try await close()
         app.typeKey("r", modifierFlags: [])
         try await fixture.wait { fixture.preview.exists }
-        try await select([], application)
+        try await openPicker()
         try await close()
-        try await select(.shift, catalog)
+        try await select(.shift, application)
+        try await close()
+        try await select(.command, catalog)
         app.typeKey(.return, modifierFlags: [])
         try await fixture.wait { !window.exists && app.buttons["Create Catalog"].exists }
         app.typeKey(.escape, modifierFlags: [])

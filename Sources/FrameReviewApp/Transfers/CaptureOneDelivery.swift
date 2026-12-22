@@ -17,6 +17,9 @@ final class CaptureOneDelivery {
     @ObservationIgnored let store: CaptureOneCatalogReceiptStore
     @ObservationIgnored let readError: String?
     @ObservationIgnored var task: Task<Void, Never>?
+    /// Only the first remaining catalog may be submitted. Slice indices retain the original group positions.
+    @ObservationIgnored var queue: ArraySlice<CatalogExportStep>?
+    @ObservationIgnored var receiptID: UUID?
     @ObservationIgnored var stage: CaptureOneSubmissionStage = .preflight
     var submitted: Bool { stage == .importSubmitted }
 
@@ -38,8 +41,14 @@ final class CaptureOneDelivery {
     }
 
     func dismissRequest() {
-        request?.afterVerification = nil
+        let onDismiss = request?.onDismiss
         request = nil
+        onDismiss?()
     }
+
+    func receipt(for id: UUID) -> CaptureOneCatalogReceipt? {
+        receipts[id] ?? receipts.values.first { $0.batchID == id && $0.phase != .verified }
+    }
+
     func publishReceipts(_ value: [UUID: CaptureOneCatalogReceipt]) { receipts = value }
 }

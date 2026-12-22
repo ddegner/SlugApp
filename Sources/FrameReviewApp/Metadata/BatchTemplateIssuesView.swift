@@ -25,11 +25,11 @@ struct BatchTemplateIssuesView: View {
     private func row(_ issue: BatchTemplateResult.Outcome) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack {
-                Text(verbatim: issue.filename)
+                Text(verbatim: issue.affectedFile?.lastPathComponent ?? issue.filename)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer(minLength: 5)
-                Text(issue.status.rawValue)
+                Text(issue.status.title)
             }
             .font(.callout.weight(.medium))
             if let detail = issue.detail {

@@ -1,20 +1,25 @@
 import Darwin
 import Foundation
-import FrameReviewCore
 
 /// Shared token parser for previews, ingest, export and planned paths.
-struct TransferNaming: Sendable {
-    enum Target {
+public struct TransferNaming: Sendable {
+    public enum Target {
         case folderOrPrefix
         case ingestFolder
         case filename(original: String, offset: Int)
     }
 
-    let slug: String
-    var sequenceStart = 1
-    var sequenceDigits = 4
+    public let slug: String
+    public var sequenceStart = 1
+    public var sequenceDigits = 4
 
-    func sequenceValue(at offset: Int) throws -> String {
+    public init(slug: String, sequenceStart: Int = 1, sequenceDigits: Int = 4) {
+        self.slug = slug
+        self.sequenceStart = sequenceStart
+        self.sequenceDigits = sequenceDigits
+    }
+
+    public func sequenceValue(at offset: Int) throws -> String {
         do {
             return try FilenameSequence(start: sequenceStart, digits: sequenceDigits).number(at: offset)
         } catch {
@@ -22,7 +27,7 @@ struct TransferNaming: Sendable {
         }
     }
 
-    func render(
+    public func render(
         _ pattern: String, for target: Target, on date: Date, timeZone: TimeZone,
         additionalVariable: (String) throws -> String? = { _ in nil }
     ) throws -> String {
@@ -33,7 +38,7 @@ struct TransferNaming: Sendable {
         return result
     }
 
-    static func expand(_ pattern: String, value: (String) throws -> String?) throws -> String {
+    public static func expand(_ pattern: String, value: (String) throws -> String?) throws -> String {
         var result = ""
         try parse(pattern, literal: { result += $0 }) { name in
             guard let replacement = try value(name) else { throw TransferNamingError.unknownVariable(name) }
@@ -42,7 +47,7 @@ struct TransferNaming: Sendable {
         return result
     }
 
-    static func parse(_ pattern: String, literal: (Substring) -> Void, variable: (String) throws -> Void) throws {
+    public static func parse(_ pattern: String, literal: (Substring) -> Void, variable: (String) throws -> Void) throws {
         var remainder = pattern[...]
         while let opening = remainder.firstIndex(where: { $0 == "{" || $0 == "}" }) {
             guard remainder[opening] == "{",
@@ -57,14 +62,14 @@ struct TransferNaming: Sendable {
         literal(remainder)
     }
 
-    static func validateComponent(_ result: String) throws {
+    public static func validateComponent(_ result: String) throws {
         guard !result.isEmpty, result != ".", result != "..", !result.utf8.contains(47), !result.utf8.contains(58),
               result.rangeOfCharacter(from: .controlCharacters) == nil, result.utf8.count <= Int(NAME_MAX) else {
             throw TransferNamingError.invalidName
         }
     }
 
-    func namingValue(
+    public func namingValue(
         _ name: String, on date: Date, target: Target, timeZone: TimeZone
     ) throws -> String? {
         switch name {
@@ -93,12 +98,12 @@ struct TransferNaming: Sendable {
         }
     }
 
-    static func day(_ date: Date, in timeZone: TimeZone) -> String {
+    public static func day(_ date: Date, in timeZone: TimeZone) -> String {
         Date.ISO8601FormatStyle(timeZone: timeZone).year().month().day().dateSeparator(.dash).format(date)
     }
 }
 
-enum TransferNamingError: LocalizedError {
+public enum TransferNamingError: LocalizedError {
     case missingSubfolder
     case unbalancedBraces
     case unknownVariable(String)
@@ -107,7 +112,7 @@ enum TransferNamingError: LocalizedError {
     case invalidSequence
     case invalidName
 
-    var errorDescription: String? {
+    public var errorDescription: String? {
         switch self {
         case .missingSubfolder:
             "Enter a name for the destination subfolder."

@@ -28,7 +28,7 @@ enum SelectionMetadataFieldEdit: Equatable {
 struct SelectionMetadataBaseline: Sendable {
     struct Target: Sendable {
         let capture: PhotoCapture
-        let version: XMPVersion
+        let snapshot: XMPSnapshot
     }
 
     let fields: [InspectorField: SelectionMetadataFieldState]
@@ -43,7 +43,7 @@ struct SelectionMetadataBaseline: Sendable {
         var writeProblem: String?
         for capture in captures {
             try Task.checkCancellation()
-            let review: (values: XMPMetadata, version: XMPVersion, sidecarWriteError: XMPStoreError?)
+            let review: (values: XMPMetadata, version: XMPVersion, sidecarWriteError: XMPStoreError?, snapshot: XMPSnapshot)
             do {
                 review = try await reader.readSelectionEditorialMetadata(for: capture, readOrder: readOrder)
             } catch is CancellationError {
@@ -51,7 +51,7 @@ struct SelectionMetadataBaseline: Sendable {
             } catch {
                 throw BatchTemplateReviewError("\(capture.filename). \(error.localizedDescription)")
             }
-            targets[capture.id] = Target(capture: capture, version: review.version)
+            targets[capture.id] = Target(capture: capture, snapshot: review.snapshot)
             if writeProblem == nil {
                 if let problem = review.sidecarWriteError {
                     writeProblem = "\(capture.filename). \(problem.localizedDescription)"
@@ -92,20 +92,16 @@ final class SelectionMetadataSession {
 
     var isLoading: Bool { baseline == nil && readError == nil }
     var hasInvalidKeywords: Bool { draft.hasInvalidKeywords }
-    var isDirty: Bool { draft.isPaste || !draft.checked.isEmpty }
+    var isDirty: Bool { draft.hasPendingChanges }
     var message: String? {
         saveError ?? readError ?? baseline?.writeProblem
             ?? (!isLoading && !canWrite ? "Metadata edits need a writable APFS volume." : nil)
     }
     var canEdit: Bool { acceptsEdits && (draft.isPaste || baseline != nil) }
     var canSave: Bool { canEdit && draft.canApply }
-    var canRetry: Bool { false }
-    var canStagePaste: Bool { acceptsEdits && !isDirty }
+    var canStagePaste: Bool { acceptsEdits && !draft.isPaste && !isDirty }
     private var acceptsEdits: Bool {
         canWrite && !isSaving && execution == nil && readError == nil && baseline?.writeProblem == nil
-    }
-    private var isReady: Bool {
-        baseline != nil && baseline?.writeProblem == nil && canWrite && !isSaving
     }
 
     fileprivate func original(for field: InspectorField) -> SelectionMetadataFieldState {
@@ -324,12 +320,12 @@ extension Workspace {
     }
 
     func advanceSelectionBaselineForMark(
-        replacing previous: PhotoCapture, version: XMPVersion, with capture: PhotoCapture, version updated: XMPVersion
+        replacing previous: PhotoCapture, version: XMPVersion, with capture: PhotoCapture, snapshot: XMPSnapshot
     ) {
         for session in selectionMetadataState.sessions.values {
             guard let target = session.baseline?.targets[capture.id],
-                  target.capture == previous, target.version == version else { continue }
-            session.baseline?.targets[capture.id] = .init(capture: capture, version: updated)
+                  target.capture == previous, target.snapshot.version == version else { continue }
+            session.baseline?.targets[capture.id] = .init(capture: capture, snapshot: snapshot)
         }
     }
 
@@ -417,13 +413,7 @@ extension Workspace {
 
     func saveSelectionMetadata(in expectedScope: SelectionMetadataScope? = nil) {
         guard let session = activeSelectionMetadataSession(in: expectedScope), session.canSave, !needsHiddenReview(session.draft) else { return }
-        performSelectionMetadataSave(session, retrying: nil)
-    }
-
-    func retrySelectionMetadata(in expectedScope: SelectionMetadataScope? = nil) {
-        guard let session = activeSelectionMetadataSession(in: expectedScope), session.canRetry,
-              let result = session.execution?.result else { return }
-        performSelectionMetadataSave(session, retrying: result)
+        performSelectionMetadataSave(session)
     }
 
     private func synchronizeSelectionMetadataScope(_ scope: SelectionMetadataScope?) {
@@ -483,62 +473,66 @@ extension Workspace {
                 } onCancel: {
                     read.cancel()
                 }
-                guard !Task.isCancelled, state.loadGeneration == generation,
-                      self?.selectionMetadataScope(in: session.origin) == session.scope else { return }
+                guard !Task.isCancelled, session.isSaving || (state.loadGeneration == generation
+                      && self?.selectionMetadataScope(in: session.origin) == session.scope) else { return }
                 session.baseline = baseline
             } catch is CancellationError {
                 return
             } catch {
-                guard state.loadGeneration == generation, self?.selectionMetadataScope(in: session.origin) == session.scope else { return }
+                guard session.isSaving || (state.loadGeneration == generation
+                      && self?.selectionMetadataScope(in: session.origin) == session.scope) else { return }
                 session.readError = error.localizedDescription
             }
         }
     }
 
-    private func performSelectionMetadataSave(_ session: SelectionMetadataSession, retrying prior: BatchTemplateResult?) {
-        guard activeTab?.canWrite == true else { return }
+    private func performSelectionMetadataSave(_ session: SelectionMetadataSession) {
+        guard let input = MetadataBatchInput(self, surface: session.origin), input.tab.canWrite else { return }
         // Paste can be confirmed immediately while the exact target versions are still being read.
         let load = session.isLoading ? selectionMetadataLoadTask : nil
         guard session.baseline != nil || load != nil else { return }
+        if load != nil {
+            // Apply owns this read now. Browsing away must not cancel it.
+            selectionMetadataState.loadTask = nil
+            selectionMetadataState.loadGeneration = UUID()
+        }
         let edit = session.batchEdit
-        if session.draft.isPaste, prior == nil { rememberMetadataPasteFields(session.draft.checked) }
+        if session.draft.isPaste { rememberMetadataPasteFields(session.draft.checked) }
         session.isSaving = true
         session.saveError = nil
-        session.saveTask = Task { [weak self] in
+        let issue = batchScopeIssue(input.tab, lease: input.lease, captures: input.selected, acceptingSelection: true)
+        let execution = enqueueMetadataBatch(input: input, targets: input.selected, template: false) { [self] photos, execution in
+            if let issue { throw issue }
+            await load?.value
+            guard let baseline = session.baseline, baseline.writeProblem == nil else {
+                throw BatchTemplateReviewError(session.message ?? "Couldn’t read the selected photos.")
+            }
+            return try await prepareBatchMetadata(edit, in: input.timeZone, input: input, baseline: baseline.targets,
+                                                  accepted: photos, stop: execution.shouldStop)
+        }
+        session.execution = execution
+        session.saveTask = Task { [self] in
             defer {
                 session.isSaving = false
                 session.saveTask = nil
-                if let self, !tabs.contains(where: { $0.id == session.scope.tabID }) {
+                if !tabs.contains(where: { $0.id == session.scope.tabID }) {
                     selectionMetadataState.sessions.removeValue(forKey: session.scope)
                 }
             }
-            guard let self else { return }
-            await load?.value
-            guard activeSelectionMetadataSession(in: session.scope) === session, !isQuitting, session.baseline?.writeProblem == nil,
-                  session.baseline != nil else { return }
-            await metadataSaves.drainAdmissions(for: session.scope.captureIDs)
-            let markWrites = session.scope.captureIDs.compactMap { id in
-                metadataSaves.pendingMarks[id] == nil ? nil : metadataSaves.writes[id]
-            }
-            for write in markWrites { await write.value }
-            guard let baseline = session.baseline else { return }
-            do {
-                let execution = try await startSelectionMetadataBatch(
-                    edit, scope: session.scope, mode: session.origin, baseline: baseline.targets, retrying: prior
-                )
-                session.execution = execution
-                await metadataSaves.writes[execution.jobID.uuidString]?.value
-                guard execution.result?.isSuccessful == true else { return }
-                session.draft = EditorialMetadataDraft()
+            await execution.waitForCompletion()
+            if let error = execution.preparationError {
                 session.execution = nil
-                session.baseline = nil
-                if selectionMetadataScope(in: session.origin) == session.scope {
-                    loadSelectionMetadata(session, captures: selection(in: session.origin))
-                } else {
-                    selectionMetadataState.sessions.removeValue(forKey: session.scope)
-                }
-            } catch {
-                session.saveError = error.localizedDescription
+                session.saveError = error
+                return
+            }
+            guard execution.result?.isSuccessful == true else { return }
+            session.draft = EditorialMetadataDraft()
+            session.execution = nil
+            session.baseline = nil
+            if selectionMetadataScope(in: session.origin) == session.scope {
+                loadSelectionMetadata(session, captures: selection(in: session.origin))
+            } else {
+                selectionMetadataState.sessions.removeValue(forKey: session.scope)
             }
         }
     }

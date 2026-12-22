@@ -413,7 +413,7 @@ struct PhotoCopyMetadataTests {
     }
 
     @Test(arguments: ["raf", "dng"])
-    func unsupportedRAWLayoutStopsIngestBeforePublishing(fileExtension: String) async throws {
+    func ingestWritesXMPForSidecarFormatsAndRejectsBrokenEmbeddingTargets(fileExtension: String) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "FrameReviewCopyUnsupported-\(UUID())")
         let source = root.appending(path: "Source")
         let destination = root.appending(path: "Destination")
@@ -431,11 +431,20 @@ struct PhotoCopyMetadataTests {
         let preview = try await service.previewIngest(
             groups: [IngestGroup(files: [raw], metadata: metadata, sourceRoot: source)], primary: destination
         )
-        #expect((preview.items.first?.metadataIssue?.isSkipped == true) == (fileExtension == "raf"))
-        await #expect(throws: FileOperationError.self) { _ = try await service.confirmIngest(preview) }
+        let output = destination.appending(path: raw.lastPathComponent)
+        let xmp = destination.appending(path: "Frame.xmp")
+        if fileExtension == "raf" {
+            let job = try await service.confirmIngest(preview)
+            #expect(try await service.run(jobID: job.id).isComplete)
+            #expect(try Data(contentsOf: output) == original)
+            #expect(try await XMPStore().read(xmp).metadata.caption == "Assigned")
+        } else {
+            await #expect(throws: FileOperationError.self) { _ = try await service.confirmIngest(preview) }
+            #expect(!FileManager.default.fileExists(atPath: output.path))
+            #expect(!FileManager.default.fileExists(atPath: xmp.path))
+        }
         #expect(try Data(contentsOf: raw) == original)
-        #expect(!FileManager.default.fileExists(atPath: destination.appending(path: raw.lastPathComponent).path))
-        #expect(!FileManager.default.fileExists(atPath: destination.appending(path: "Frame.xmp").path))
+        #expect(!FileManager.default.fileExists(atPath: sidecar.path))
     }
 
     @Test func copyReviewBlocksPartialDeliveryWhenAnImageCannotEmbed() async throws {
@@ -1147,7 +1156,7 @@ struct PhotoCopyMetadataTests {
     }
 
     @Test(arguments: [false, true])
-    func plainCopyRechecksAbsentSidecarAtPublication(paired: Bool) async throws {
+    func plainCopyPublishesOnlyConfirmedMembers(paired: Bool) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "FrameReviewPlainCopyLateXMP-\(UUID())")
         let source = root.appending(path: "Source", directoryHint: .isDirectory)
         let destination = root.appending(path: "Destination", directoryHint: .isDirectory)
@@ -1170,11 +1179,12 @@ struct PhotoCopyMetadataTests {
             if step == .beforePublish { try lateBytes.write(to: sidecar, options: .atomic) }
         }
         let result = try await reopened.run(jobID: job.id)
-        #expect(result.completedCount == 0)
-        #expect(result.failedCount == 1)
-        #expect(result.items.first?.error == FileOperationError.changed(sidecar).localizedDescription)
-        #expect(result.items.dropFirst().allSatisfy { $0.status == .pending })
-        #expect(try FileManager.default.contentsOfDirectory(atPath: destination.path).allSatisfy { $0.hasPrefix(".") })
+        #expect(result.isComplete)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: destination.path).sorted() ==
+            group.files.map(\.lastPathComponent).sorted())
+        for file in group.files {
+            #expect(try Data(contentsOf: destination.appending(path: file.lastPathComponent)) == Data(contentsOf: file))
+        }
         #expect(try Data(contentsOf: sidecar) == lateBytes)
     }
 

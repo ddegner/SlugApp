@@ -34,30 +34,20 @@ struct InspectorMarksSection: View {
     let label: String
     let rating: Int
     let writable: Bool
-    let pending: Bool
-    let canQueueMarks: Bool
     let permitsEditing: () -> Bool
 
-    private var canMark: Bool { permitsEditing() && workspace.permitsPreviewMark(in: surfaceMode, for: capture) }
+    private func mark(_ command: ShortcutCommand) {
+        guard permitsEditing(), canMarkDisplayedPhoto else { return }
+        workspace.performMarkButton(command, in: surfaceMode ?? workspace.activeReviewMode)
+    }
 
     var body: some View {
         HStack(spacing: 6) {
-            ReviewMarkTagButton(picked: picked) {
-                guard canMark else { return }
-                workspace.toggleReviewTag(surfaceMode: surfaceMode ?? workspace.activeReviewMode)
-            }
-            InspectorLabelPicker(current: label) {
-                guard canMark else { return }
-                workspace.setLabel($0, surfaceMode: surfaceMode)
-            }
-            .disabled(!writable || (pending && !canQueueMarks))
-            ReviewMarkRatingButtons(workspace: workspace, rating: rating) {
-                guard canMark else { return }
-                workspace.toggleRating($0, surfaceMode: surfaceMode)
-            }
-            .disabled(!writable || (pending && !canQueueMarks))
+            ReviewMarkTagButton(workspace: workspace, picked: picked) { mark(.toggleTag) }
+            InspectorLabelPicker(workspace: workspace, current: label, choose: mark)
+            ReviewMarkRatingButtons(workspace: workspace, rating: rating, choose: mark)
         }
-        .disabled(!canMarkDisplayedPhoto)
+        .disabled(!writable || !canMarkDisplayedPhoto)
         .controlSize(.small).padding(.horizontal, 8)
     }
 

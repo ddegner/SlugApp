@@ -195,6 +195,7 @@ struct FolderDropTests {
             let photo = root.appendingPathComponent("Source.jpg")
             let bytes = Data("Frame Review drag test".utf8)
             try bytes.write(to: photo)
+            for extra in ["Source.NEF", "Source.xmp"] { try bytes.write(to: root.appending(path: extra)) }
             let lease = try #require(FolderLease.droppedFolder(folder))
             workspace.openDroppedFolders([lease])
             await workspace.activeTab?.scanTask?.value
@@ -205,6 +206,80 @@ struct FolderDropTests {
             try #require(await eventually(timeout: .seconds(6)) { workspace.jobOutcomes.contains { $0.headline == "Photos Copied" } })
             #expect(try Data(contentsOf: copy) == bytes)
             #expect(try Data(contentsOf: photo) == bytes)
+            #expect(!FileManager.default.fileExists(atPath: folder.appending(path: "Source.NEF").path))
+            #expect(!FileManager.default.fileExists(atPath: folder.appending(path: "Source.xmp").path))
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func rejectedTransferLeavesNoPendingJournalEntry(duplicate: Bool) async throws {
+        try await withWorkspace { workspace, root in
+            let folder = try makeFolder("Destination", in: root)
+            let photo = (duplicate ? folder : root).appending(path: "Frame.JPG")
+            let output = folder.appending(path: duplicate ? "Frame copy.JPG" : "Frame.JPG")
+            try Data([1]).write(to: photo)
+            workspace.openDroppedFolders([FolderLease(folder)])
+            let tab = try #require(workspace.activeTab)
+            await tab.scanTask?.value
+            await workspace.loadPhotoTransferHistory()
+            await workspace.metadataSaves.recoveryTasks[tab.id]?.value
+            let reserved = try #require(TransferReservation(
+                captureIDs: [CopyDestinations.captureID(for: output)], kind: .copy))
+            workspace.transferWorkflow.reservations = [UUID(): reserved]
+            if duplicate {
+                tab.selection = [try #require(tab.captures.first?.id)]
+                workspace.reviewCommandAction(.duplicatePhotos, surfaceMode: .grid).perform()
+            } else {
+                let provider = NSItemProvider(object: photo as NSURL)
+                try #require(workspace.receivePhotoDrop([provider], into: folder, opensFolders: false, move: false))
+            }
+            let id = try #require(workspace.dropJobStatus?.id)
+            await workspace.dropTransferTask?.value
+            let operations = try #require(workspace.operations)
+            #expect(workspace.jobOutcomes.first { $0.id == id }?.phase == .failed)
+            #expect(try await operations.job(id: id) == nil)
+            #expect(workspace.reviewUndoHistory.next(.undo) == nil)
+            #expect(!FileManager.default.fileExists(atPath: output.path))
+        }
+    }
+
+    @Test(arguments: ["copy", "cancel", "missing"])
+    func delayedFileDropReservesUndoBeforeTheNextRating(_ outcome: String) async throws {
+        try await withWorkspace { workspace, root in
+            let destination = try makeFolder("Destination", in: root)
+            let source = root.appending(path: "Incoming.JPG")
+            try Data([1]).write(to: destination.appending(path: "Review.JPG"))
+            if outcome == "copy" { try Data([2]).write(to: source) }
+            workspace.preferences.metadataWriteMode = .sidecar
+            workspace.openDroppedFolders([FolderLease(destination)])
+            let tab = try #require(workspace.activeTab)
+            await tab.scanTask?.value
+            // A late history load starts embedding recovery after the folder scan.
+            await workspace.loadPhotoTransferHistory()
+            await workspace.metadataSaves.recoveryTasks[tab.id]?.value
+            let frame = try #require(tab.captures.first)
+            tab.choose(frame.id, extending: false, toggling: false)
+            let provider = DeferredFileURLProvider()
+            try #require(workspace.receivePhotoDrop([provider.provider], into: destination, opensFolders: false, move: false))
+            let drop = try #require(workspace.dropJobStatus?.id)
+            try #require(workspace.reviewUndoHistory.next(.undo)?.id == drop)
+            try #require(await eventually { provider.isWaiting })
+            let rating = try #require(workspace.rate(3, surfaceMode: .grid))
+            await rating.value
+            let edit = try #require(workspace.reviewUndoHistory.next(.undo))
+            try #require(edit.id != drop)
+            if outcome == "cancel" { workspace.dropTransferTask?.cancel() }
+            try #require(provider.deliver(source))
+            await workspace.dropTransferTask?.value
+            await tab.scanTask?.value
+            let result = try #require(workspace.jobOutcomes.first { $0.id == drop })
+            #expect(result.phase == (outcome == "copy" ? .done : outcome == "cancel" ? .stopped : .failed))
+            #expect(workspace.reviewUndoHistory.next(.undo) === edit)
+            workspace.runReviewHistory(.undo)
+            await workspace.reviewUndoTask?.value
+            #expect(try await workspace.metadata.read(frame.sidecar).metadata.rating == nil)
+            #expect(workspace.reviewUndoHistory.next(.undo)?.id == (outcome == "copy" ? drop : nil))
+            #expect(FileManager.default.fileExists(atPath: destination.appending(path: "Incoming.JPG").path) == (outcome == "copy"))
         }
     }
 
@@ -287,7 +362,7 @@ struct FolderDropTests {
         }
     }
 
-    @Test(arguments: [nil, .keepBoth, .skip] as [PhotoTransferConflictChoice?], [false, true])
+    @Test(arguments: [nil, .keepBoth, .replace] as [PhotoTransferConflictChoice?], [false, true])
     func sidebarTransfersShareConflictChoicesAndApplyToAll(_ choice: PhotoTransferConflictChoice?, move: Bool) async throws {
         try await withWorkspace { workspace, root in
             let source = try makeFolder("Source", in: root)
@@ -305,7 +380,7 @@ struct FolderDropTests {
             for (index, original) in originals.enumerated() {
                 let bytes = Data([UInt8(index + 1)])
                 try bytes.write(to: original)
-                try bytes.write(to: destination.appending(path: original.lastPathComponent))
+                try Data([99]).write(to: destination.appending(path: original.lastPathComponent))
             }
             _ = workspace.access.authorize(root)
             workspace.openDroppedFolders([FolderLease(destination)])
@@ -322,30 +397,26 @@ struct FolderDropTests {
             #expect(alert.buttons.map(\.title) == ["Keep Both", "Stop", "Replace"])
             #expect(alert.suppressionButton?.title == "Apply to All")
             #expect(try FileManager.default.contentsOfDirectory(atPath: destination.path).count == 2)
-            if choice == .skip {
-                let option = try #require(NSEvent.keyEvent(with: .flagsChanged, location: .zero, modifierFlags: .option,
-                                                          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: alert.window.windowNumber,
-                                                          context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 58))
-                NSApp.sendEvent(option)
-                #expect(alert.buttons[0].title == "Keep Both")
-            }
-            if choice == nil || choice == .skip {
+            if choice == nil {
                 alert.buttons[1].performClick(nil)
             } else {
                 alert.suppressionButton?.state = .on
-                alert.buttons[0].performClick(nil)
+                alert.buttons[choice == .keepBoth ? 0 : 2].performClick(nil)
             }
             try #require(await eventually { workspace.dropTransferTask == nil })
             for (index, original) in originals.enumerated() {
                 let bytes = Data([UInt8(index + 1)])
-                #expect(try Data(contentsOf: destination.appending(path: original.lastPathComponent)) == bytes)
+                #expect(try Data(contentsOf: destination.appending(path: original.lastPathComponent)) == (choice == .replace ? bytes : Data([99])))
+                #expect((try? Data(contentsOf: original)) == (move && choice != nil ? nil : bytes))
                 let kept = destination.appending(path: stems[index] + " copy.JPG")
-                if choice != .keepBoth {
-                    #expect(try Data(contentsOf: original) == bytes)
-                    #expect(!FileManager.default.fileExists(atPath: kept.path))
-                } else {
-                    #expect(FileManager.default.fileExists(atPath: original.path) != move)
-                    #expect(try Data(contentsOf: kept) == bytes)
+                #expect((try? Data(contentsOf: kept)) == (choice == .keepBoth ? bytes : nil))
+            }
+            if choice == .replace {
+                workspace.runReviewHistory(.undo)
+                await workspace.reviewUndoTask?.value
+                for (index, original) in originals.enumerated() {
+                    #expect(try Data(contentsOf: destination.appending(path: original.lastPathComponent)) == Data([99]))
+                    #expect(try Data(contentsOf: original) == Data([UInt8(index + 1)]))
                 }
             }
         }
@@ -360,12 +431,140 @@ struct FolderDropTests {
             await workspace.activeTab?.scanTask?.value
             let capture = try #require(workspace.activeTab?.captures.first)
             for _ in 0..<2 {
-                workspace.duplicateSelectedPhotos([capture])
+                workspace.activeTab?.selection = [capture.id]
+                let duplicateAction = workspace.reviewCommandAction(.duplicatePhotos, surfaceMode: .grid)
+                try #require(duplicateAction.isEnabled)
+                workspace.activeTab?.selection = []
+                duplicateAction.perform()
                 await workspace.dropTransferTask?.value
                 await workspace.activeTab?.scanTask?.value
             }
             let names = try FileManager.default.contentsOfDirectory(atPath: source.path)
             #expect(Set(names) == ["Frame.JPG", "Frame copy.JPG", "Frame copy 2.JPG"])
+        }
+    }
+
+    @Test(arguments: [false, true], [["JPG"], ["xmp"], ["txt", ""], ["JPG", "PDF", "MOV", "txt", "xmp", ""]])
+    func finderDropUsesOnlyTheDraggedFilesThroughUndoAndRedo(move: Bool, extensions: [String]) async throws {
+        try await withWorkspace { workspace, root in
+            let source = try makeFolder("Source", in: root)
+            let destination = try makeFolder("Destination", in: root)
+            let stem = "FileDrop-\(UUID())"
+            let manager = FileManager.default
+            defer {
+                if let trash = try? manager.url(for: .trashDirectory, in: .userDomainMask, appropriateFor: source, create: false),
+                   let paths = try? manager.contentsOfDirectory(at: trash, includingPropertiesForKeys: nil) {
+                    for url in paths where url.lastPathComponent.hasPrefix(stem) { try? manager.removeItem(at: url) }
+                }
+            }
+            func file(_ ext: String, in folder: URL) -> URL {
+                folder.appending(path: stem + (ext.isEmpty ? "" : "." + ext))
+            }
+            let all = ["NEF", "JPG", "xmp", "acr", "WAV", "PDF", "MOV", "txt", ""]
+            for ext in all { try Data(ext.utf8).write(to: file(ext, in: source)) }
+            let first = try #require(extensions.first)
+            let original = file(first, in: source)
+            let attribute = "com.example.slug-drop"
+            var tag: UInt8 = 42
+            try #require(setxattr(original.path, attribute, &tag, 1, 0, 0) == 0)
+            let modified = Date(timeIntervalSince1970: 1_000_000_000)
+            try manager.setAttributes([.posixPermissions: 0o640, .modificationDate: modified], ofItemAtPath: original.path)
+            let created = try manager.attributesOfItem(atPath: original.path)[.creationDate] as? Date
+            _ = workspace.access.authorize(root)
+            workspace.openDroppedFolders([FolderLease(destination)])
+            await workspace.historyTask?.value
+            await workspace.activeTab?.scanTask?.value
+            let pasteboard = NSPasteboard.withUniqueName()
+            defer { pasteboard.releaseGlobally() }
+            #expect(pasteboard.writeObjects(extensions.map { file($0, in: source) as NSURL }))
+            try #require(workspace.receivePhotoDrop(pasteboard, into: destination, opensFolders: false, move: move))
+            await workspace.dropTransferTask?.value
+
+            func verify(transferred: Bool) throws {
+                for ext in all {
+                    let included = transferred && extensions.contains(ext)
+                    let expected = Data(ext.utf8)
+                    #expect((try? Data(contentsOf: file(ext, in: source))) == (move && included ? nil : expected))
+                    #expect((try? Data(contentsOf: file(ext, in: destination))) == (included ? expected : nil))
+                }
+                let url = file(first, in: transferred ? destination : source)
+                let values = try manager.attributesOfItem(atPath: url.path)
+                #expect((values[.posixPermissions] as? NSNumber)?.intValue == 0o640)
+                #expect(values[.creationDate] as? Date == created)
+                #expect(values[.modificationDate] as? Date == modified)
+                var copied: UInt8 = 0
+                #expect(getxattr(url.path, attribute, &copied, 1, 0, 0) == 1)
+                #expect(copied == tag)
+            }
+
+            @MainActor func replay(_ direction: ReviewHistoryDirection) async throws {
+                let action = try #require(workspace.reviewUndoHistory.next(direction))
+                workspace.runReviewHistory(direction)
+                await workspace.reviewUndoTask?.value
+                let opposite: ReviewHistoryDirection = direction == .undo ? .redo : .undo
+                let problem = workspace.jobOutcomes.first { $0.phase == .failed }?.message ?? workspace.reviewStatusMessage.text
+                try #require(workspace.reviewUndoHistory.next(opposite) === action,
+                             "\(direction.name) did not finish. \(problem ?? "No status recorded.")")
+            }
+
+            let drop = try #require(workspace.jobOutcomes.first)
+            try #require(drop.phase == .done, "\(drop.message ?? drop.headline)")
+            let recorded = try #require(try await workspace.operations?.job(id: drop.id))
+            #expect(recorded.items.map(\.source.lastPathComponent) == extensions.map { file($0, in: source).lastPathComponent })
+            #expect(workspace.reviewUndoHistory.next(.undo)?.id == drop.id)
+            await workspace.activeTab?.scanTask?.value
+            #expect(workspace.activeTab?.captures.count == (extensions.contains("JPG") ? 1 : 0))
+            try verify(transferred: true)
+            try await replay(.undo)
+            try verify(transferred: false)
+            try await replay(.redo)
+            try verify(transferred: true)
+
+            if extensions == ["JPG"] {
+                try await replay(.undo)
+                try verify(transferred: false)
+                let newSidecar = file("xmp", in: destination)
+                try Data([9]).write(to: newSidecar)
+                workspace.runReviewHistory(.redo)
+                await workspace.reviewUndoTask?.value
+                #expect(workspace.jobOutcomes.contains { $0.phase == .failed && $0.message?.contains(newSidecar.lastPathComponent) == true })
+                #expect(try Data(contentsOf: newSidecar) == Data([9]))
+                #expect(try Data(contentsOf: original) == Data(first.utf8))
+                #expect(!manager.fileExists(atPath: file(first, in: destination).path))
+            }
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func finderDropKeepsSeparateSourcesAndExistingCompanionsApart(existingSidecar: Bool) async throws {
+        try await withWorkspace { workspace, root in
+            let source = try makeFolder("Source", in: root)
+            let other = try makeFolder("Other", in: root)
+            let destination = try makeFolder("Destination", in: root)
+            let image = source.appending(path: "Frame.NEF")
+            let sidecar = other.appending(path: "Frame.xmp")
+            let notes = source.appending(path: "Notes")
+            try Data([1]).write(to: image)
+            try Data([2]).write(to: sidecar)
+            try Data([3]).write(to: notes)
+            try Data([4]).write(to: destination.appending(path: "Notes"))
+            let existing = destination.appending(path: "Frame.xmp")
+            if existingSidecar { try Data([5]).write(to: existing) }
+            let operations = try #require(workspace.operations)
+            let preview = try await operations.previewPhotoTransfer(
+                groups: [PhotoCopyGroup(files: [image]), PhotoCopyGroup(files: [sidecar]), PhotoCopyGroup(files: [notes])],
+                destination: destination
+            )
+            let blocked = try #require(preview.conflicts.first { $0.id == (existingSidecar ? 0 : 1) })
+            #expect(blocked.replacementBlock != nil)
+            let job = try #require(try await operations.confirmPhotoTransfer(preview, choices: preview.keepBothChoices))
+            let result = try await operations.run(jobID: job.id)
+            try #require(result.isComplete)
+            let names = result.items.map { $0.destination.lastPathComponent }
+            #expect(names == (existingSidecar ? ["Frame copy.NEF", "Frame copy 2.xmp", "Notes copy"]
+                                             : ["Frame.NEF", "Frame copy.xmp", "Notes copy"]))
+            #expect(try Data(contentsOf: destination.appending(path: "Notes")) == Data([4]))
+            if existingSidecar { #expect(try Data(contentsOf: existing) == Data([5])) }
         }
     }
 
@@ -390,10 +589,9 @@ struct FolderDropTests {
             workspace.transferWorkflow.reservations = [:]
             workspace.openDroppedFolders([FolderLease(destination)])
             await workspace.activeTab?.scanTask?.value
-            let pasteboard = NSPasteboard.withUniqueName()
-            defer { pasteboard.releaseGlobally() }
-            #expect(pasteboard.writeObjects([files[1] as NSURL]))
-            try #require(workspace.receivePhotoDrop(pasteboard, into: destination, opensFolders: false, move: true))
+            let photo = try #require(try PhotoLibrary.currentCapture(containing: files[1]))
+            let selection = PhotoFileSelection([photo], lease: FolderLease(source))
+            try #require(workspace.receivePhotoDrop(selection, into: PhotoDropDestination(destination, workspace: workspace), move: true))
             await workspace.dropTransferTask?.value
             let action = try #require(workspace.reviewUndoHistory.next(.undo))
             #expect(action.name == "photo move")
@@ -583,8 +781,8 @@ private final class DeferredFileURLProvider {
 }
 
 extension FolderDropTests {
-    @Test(arguments: [false, true])
-    func internalDropRevalidatesFrozenFilesAfterWaitingForMetadata(replaced: Bool) async throws {
+    @Test(arguments: [nil, .copy, .move] as [FileTransferAction?])
+    func internalDropIncludesSidecarFromEarlierQueuedSave(folderAction: FileTransferAction?) async throws {
         try await withWorkspace { w, root in
             let source = try makeFolder("Source", in: root)
             let destination = try makeFolder("Dest", in: root)
@@ -597,30 +795,30 @@ extension FolderDropTests {
             await w.historyTask?.value
             let original = try #require(tab.captures.first)
             // Hold the metadata queue for this capture until after the drop is accepted.
-            let edit = PendingMetadataEdit([original], value: .rating(1), policy: .sidecar,
-                                           order: .sidecarRAWJPEG, lease: tab.lease)
             let gate = AsyncStream<Void>.makeStream()
             defer { gate.continuation.finish() }
-            let waiting = w.metadataSaves.enqueue(edit) {
+            let waiting = w.enqueueMetadata(.save(UUID(), .sidecar), captures: [original]) { _ in
                 for await _ in gate.stream { break }
-            } finished: { _ in }
-            try #require(w.receivePhotoDrop(PhotoDropSelection([original], lease: tab.lease),
-                                            into: PhotoDropDestination(destination, workspace: w), move: false))
+                try? Data([5]).write(to: source.appending(path: "Frame.xmp"))
+            }
+            let output: URL
+            if let folderAction {
+                let drop = try #require(w.previewFolderDrop([source], into: destination, action: folderAction))
+                try #require(w.transferDroppedFolders(drop))
+                output = destination.appending(path: source.lastPathComponent)
+            } else {
+                try #require(w.receivePhotoDrop(PhotoFileSelection([original], lease: tab.lease),
+                                                into: PhotoDropDestination(destination, workspace: w), move: false))
+                output = destination
+            }
             await Task.yield()
             try #require(w.dropTransferTask != nil)
-            if replaced {
-                try Data([7, 8, 9]).write(to: photo, options: .atomic)
-                w.refresh()
-                await tab.scanTask?.value
-                let current = try #require(tab.captures.first)
-                try #require(current.id == original.id && current.primary != original.primary)
-            }
             gate.continuation.finish()
             await waiting.value
             await w.dropTransferTask?.value
-            let output = try? Data(contentsOf: destination.appending(path: "Frame.JPG"))
-            if replaced { #expect(output == nil) }
-            else { #expect(output == Data([1])) }
+            #expect(try Data(contentsOf: output.appending(path: "Frame.JPG")) == Data([1]))
+            #expect(try Data(contentsOf: output.appending(path: "Frame.xmp")) == Data([5]))
+            #expect(FileManager.default.fileExists(atPath: source.path) == (folderAction != .move))
         }
     }
 }
@@ -672,13 +870,11 @@ extension FolderDropTests {
             await tab.scanTask?.value
             await workspace.historyTask?.value
             let photo = try #require(tab.captures.first)
-            let edit = PendingMetadataEdit([photo], value: .rating(2), policy: .sidecar,
-                                           order: .sidecarRAWJPEG, lease: tab.lease)
             let gate = AsyncStream<Void>.makeStream()
             defer { gate.continuation.finish() }
-            let waiting = workspace.metadataSaves.enqueue(edit) {
+            let waiting = workspace.enqueueMetadata(.save(UUID(), .sidecar), captures: [photo]) { _ in
                 for await _ in gate.stream { break }
-            } finished: { _ in }
+            }
             let board = NSPasteboard.withUniqueName()
             defer { board.releaseGlobally() }
             let copy = try #require(workspace.copyToClipboard([photo], board: board))
@@ -708,12 +904,15 @@ extension FolderDropTests {
             let targets = w.fileTargets(in: .grid, scope: .copyOrReveal)
             let board = NSPasteboard.withUniqueName()
             defer { board.releaseGlobally() }
+            try Data("Outside edit".utf8).write(to: sidecar, options: .atomic)
+            let added = folder.appending(path: "東京.XMP")
+            try Data([4]).write(to: added)
             let copy = try #require(w.copyToClipboard(targets, board: board))
             w.clearSelection(surfaceMode: .grid)
             #expect(await copy.value, "Copy failed. \(w.notice ?? "No notice")")
             let urls = try #require(board.readObjects(forClasses: [NSURL.self]) as? [URL])
-            #expect(urls == ReviewPhotoDrag.outboundFiles(for: targets).map(\.url))
-            #expect(Set(urls.map(\.lastPathComponent)) == Set(names))
+            #expect(Set(urls.map(\.lastPathComponent)) == Set(names + [added.lastPathComponent]))
+            #expect(urls.first == targets.first?.primary.url)
             #expect(board.string(forType: .string) == targets.map(\.filename).joined(separator: "\n"))
             let unchanged = board.changeCount
             try Data([3, 4]).write(to: targets[0].primary.url, options: .atomic)

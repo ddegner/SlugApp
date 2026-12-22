@@ -225,8 +225,8 @@ struct IngestWorkflowTests {
 
         workspace.folderTabs.activate(originals.id)
         workspace.selectAll()
-        let batch = try await workspace.startBatchTemplate(preset.template)
-        if let writing = workspace.metadataSaves.writes[batch.jobID.uuidString] { await writing.value }
+        let batch = try workspace.startBatchTemplate(preset.template)
+        await batch.waitForCompletion()
         #expect(batch.result?.isSuccessful == true)
 
         for folder in [copies, fixture.destination, fixture.review] {
@@ -276,8 +276,8 @@ struct IngestWorkflowTests {
         #expect(copied.iptc[.locationCreated]?.capturePlaceText(.locationStateOrProvince) == nil)
 
         template.editTemplateText("Country: {country}", for: .caption)
-        let batch = try await workspace.startBatchTemplate(template)
-        if let writing = workspace.metadataSaves.writes[batch.jobID.uuidString] { await writing.value }
+        let batch = try workspace.startBatchTemplate(template)
+        await batch.waitForCompletion()
         #expect(batch.result?.isSuccessful == true)
         let metadata = try await workspace.metadata.read(fixture.review.appending(path: "GPS.xmp")).metadata
         #expect(metadata.caption == (lookupAllowed ? "Country: United States of America" : "Country: "))
@@ -869,7 +869,7 @@ struct IngestWorkflowTests {
     }
 
     @Test(arguments: ["policy", "destination", "slug"])
-    func changedIngestSettingsDiscardTheEntirePlanBeforeWriting(_ change: String) async throws {
+    func ingestKeepsAcceptedPreferencesAndRejectsChangedSetup(_ change: String) async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let card = try fixture.folder("Card")
@@ -892,6 +892,17 @@ struct IngestWorkflowTests {
             draft.primary = FolderLease(try fixture.folder("Second"))
         default:
             draft.ingestOptions.slug = "Second"
+        }
+        if change == "policy" {
+            try await #require(workspace.commitTransfer(draft)).value
+            await workspace.transferTask?.value
+            let job = try #require(workspace.currentJob)
+            #expect(job.isComplete)
+            let target = try #require(job.items.first)
+            #expect(target.source.resolvingSymlinksInPath().path == original.resolvingSymlinksInPath().path)
+            #expect(target.destination.lastPathComponent.hasPrefix("First_"))
+            #expect(try Data(contentsOf: target.destination) == Data("raw".utf8))
+            return
         }
         #expect(workspace.commitTransfer(draft) == nil)
         #expect(draft.review == nil)
@@ -1249,7 +1260,6 @@ struct IngestWorkflowTests {
                 backup: TransferFileProgress(completed: 0, total: 0), completedCount: completed,
                 failedCount: 0, totalCount: 2, verifiedPrimaryDirectory: folder,
                 newlyVerifiedPrimaryDirectories: folder.map { [$0] } ?? [],
-                initialWaitingCaptureIDs: completed == 0 ? waiting : nil,
                 releasedCaptureIDs: Set(released), updatedItems: updated
             ))
         }
@@ -1257,14 +1267,12 @@ struct IngestWorkflowTests {
         let batch = mailbox.take()
         #expect(batch.progress?.jobID == job.id)
         #expect(batch.progress?.completedCount == 2)
-        #expect(batch.initialWaitingCaptureIDs == waiting)
         #expect(batch.releasedCaptureIDs == waiting)
         #expect(Set(batch.itemsByID.keys) == Set(items.map(\.id)))
         #expect(batch.firstVerifiedPrimaryDirectory == firstVerifiedDirectory)
         #expect(batch.newlyVerifiedPrimaryDirectories == [firstVerifiedDirectory, originalDirectory])
         let drained = mailbox.take()
         #expect(drained.progress == nil)
-        #expect(drained.initialWaitingCaptureIDs == nil)
         #expect(drained.releasedCaptureIDs.isEmpty)
         #expect(drained.itemsByID.isEmpty)
         #expect(drained.firstVerifiedPrimaryDirectory == nil)
@@ -1664,6 +1672,7 @@ struct IngestWorkflowTests {
         workspace.addIngestFolders([FolderLease(card)], to: draft)
         for scan in draft.ingestScans.values { await scan.value }
         let starting = try #require(workspace.startIngest(draft))
+        let request = try #require(draft.previewRequest)
         if changesTabsBeforeFirst {
             let otherFolder = try fixture.folder("Other Review")
             workspace.addTab(FolderLease(otherFolder))
@@ -1687,7 +1696,8 @@ struct IngestWorkflowTests {
             let firstTab = try #require(workspace.tabs.first { $0.lease.url.path == folders[0].path })
             let activity = try #require(workspace.displayedJobStatuses.first { $0.workflow == .ingest })
             #expect(activity.phase == .running)
-            #expect(activity.id != draft.id)
+            #expect(activity.id == request)
+            #expect(workspace.currentJob?.id == request)
             #expect(activity.progress?.completed == 0)
             #expect((activity.progress?.total ?? 0) > 0)
             #expect(workspace.runningTransfer)
@@ -3159,6 +3169,45 @@ struct IngestWorkflowTests {
         #expect(draft.ingestGPSLookup == nil)
     }
 
+    @Test(arguments: [false, true])
+    func restartingCanceledIngestPreparationGivesOnlyTheNewCommandAJob(stopAtPublication: Bool) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let card = try fixture.folder("Card")
+        _ = try fixture.write("Frame.JPG", under: card, contents: "original")
+        let (workspace, _) = try await fixture.open(transferFault: { _, checkpoint in
+            if stopAtPublication, case .afterPublish = checkpoint {
+                withUnsafeCurrentTask { $0?.cancel() }
+            }
+        })
+        defer { workspace.tabs.forEach(workspace.close) }
+        workspace.beginIngest()
+        let draft = try #require(workspace.ingestDraft)
+        draft.primary = FolderLease(fixture.destination)
+        workspace.addIngestFolders([FolderLease(card)], to: draft)
+        for scan in draft.ingestScans.values { await scan.value }
+
+        let canceled = try #require(workspace.startIngest(draft))
+        let initial = try #require(draft.previewRequest)
+        canceled.cancel()
+        await canceled.value
+        #expect(draft.previewRequest == nil)
+        #expect(workspace.currentJob == nil)
+        let restarted = try #require(workspace.startIngest(draft))
+        let next = try #require(draft.previewRequest)
+        #expect(next != initial)
+        await restarted.value
+        await workspace.transferTask?.value
+        let worker = try #require(workspace.operations)
+        #expect(try await worker.jobs().map(\.id) == [next])
+        let log = await workspace.jobLog.snapshot(matching: .init(jobID: next))
+        #expect(log.entries.contains { $0.step == "Start" })
+        #expect(workspace.currentJob?.id == next)
+        #expect(workspace.currentJob?.completedCount == 1)
+        #expect(workspace.reviewUndoHistory.next(.undo)?.id == next)
+        #expect(workspace.jobOutcomes.first { $0.id == next }?.phase == (stopAtPublication ? .stopped : .done))
+    }
+
     @Test func startFromInventoryWaitsForRequestedPhotoCoordinatesInTheFooter() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
@@ -3192,7 +3241,8 @@ struct IngestWorkflowTests {
         let start = try #require(workspace.startIngest(draft))
         #expect(draft.windowPresentationID == nil)
         #expect(!workspace.canBeginIngest)
-        let activity = try #require(workspace.displayedJobStatuses.first { $0.id == draft.id })
+        let activity = try #require(workspace.displayedJobStatuses.first { $0.workflow == .ingest })
+        #expect(activity.id == draft.previewRequest)
         #expect(activity.workflow == .ingest)
         #expect(activity.phase == .preparing)
         #expect(activity.headline == "Preparing ingest…")
@@ -3206,7 +3256,9 @@ struct IngestWorkflowTests {
         await start.value
         await workspace.transferTask?.value
         #expect(workspace.currentJob?.isComplete == true)
-        #expect(workspace.displayedJobStatuses.allSatisfy { $0.id != draft.id })
+        #expect(workspace.currentJob?.id == activity.id)
+        #expect(workspace.reviewUndoHistory.next(.undo)?.id == activity.id)
+        #expect(workspace.jobOutcomes.first { $0.id == activity.id }?.phase == .done)
         let written = try await workspace.metadata.read(fixture.destination.appending(path: "GPS.xmp"))
         #expect(written.metadata.iptc[.locationCreated] == .records([IPTCRecord(fields: [
             .locationCountry: .text("United States of America"), .locationCountryCode: .text("US"),

@@ -73,7 +73,9 @@ class TransferDraft: Identifiable {
     let namingTimeZone = TimeZone.current
     var error: String?
     var committing = false
-    private var previewRequest: UUID?
+    var acceptedAction: ReviewHistoryAction?
+    // A new Start gets a fresh ID even when setup reuses this draft.
+    private(set) var previewRequest: UUID?
     @ObservationIgnored private var previewTask: Task<Void, Never>?
 
     var preparing: Bool { previewRequest != nil }
@@ -133,8 +135,8 @@ class TransferDraft: Identifiable {
 }
 
 @Observable final class RenameDraft: TransferDraft {
-    let renameCaptures: [PhotoCapture]
-    var inlineRenameStem: String?
+    let selection: PhotoFileSelection?
+    var renameCaptures: [PhotoCapture] { selection?.captures ?? [] }
     var renameWindow = ReviewWindow.contactSheet
     var renamePattern: String
     var prefix: String {
@@ -149,10 +151,11 @@ class TransferDraft: Identifiable {
     override var setupIssue: String? { renameIssue }
     override var qualifies: Bool { super.qualifies && !renameCaptures.isEmpty }
 
-    init(prefix: String = "", renameCaptures: [PhotoCapture] = []) {
+    init(prefix: String = "", selection: PhotoFileSelection? = nil) {
         self.renamePattern = prefix + "{sequence}"
-        self.renameCaptures = renameCaptures
+        self.selection = selection
         super.init(purpose: .rename)
+        source = selection?.lease
     }
 
     override func invalidatePlan() {
@@ -170,7 +173,6 @@ class TransferDraft: Identifiable {
     }
 
     func renameRecipe() throws -> RenameRecipe {
-        if let inlineRenameStem { return RenameRecipe(prefix: "", exactStem: inlineRenameStem) }
         return try renameTemplate.recipe(on: namingDate, in: namingTimeZone, slug: renameSlug)
     }
 
@@ -190,10 +192,9 @@ class TransferDraft: Identifiable {
     var copyOptions = CopyPhotoOptions()
     var enteredCopyPath: String?
     let canCopyToSource: Bool
-    private(set) var copyCaptures: [PhotoCapture]
-    private let copyCapturePositions: [String: Int]
+    let selection: PhotoFileSelection?
+    var copyCaptures: [PhotoCapture] { selection?.captures ?? [] }
     var waitingForCopyMetadata = false
-    @ObservationIgnored var copyMetadataWait: Task<Void, Never>?
     var review: ReviewedCopy?
     var copyPreview: PhotoCopyPreview? { review?.preview }
     override var hasReview: Bool { review != nil }
@@ -202,12 +203,11 @@ class TransferDraft: Identifiable {
         super.qualifies && !copyCaptures.isEmpty && copyDestinationRoot != nil && enteredCopyPath == nil
     }
 
-    init(copyCaptures: [PhotoCapture] = [], canCopyToSource: Bool = false) {
-        self.copyCaptures = copyCaptures
+    init(selection: PhotoFileSelection? = nil, canCopyToSource: Bool = false) {
+        self.selection = selection
         self.canCopyToSource = canCopyToSource
-        copyCapturePositions = Dictionary(copyCaptures.enumerated().map { ($0.element.id, $0.offset) },
-                                          uniquingKeysWith: { first, _ in first })
         super.init(purpose: .copyPhotos)
+        source = selection?.lease
     }
 
     var copyDestinationRoot: FolderLease? {
@@ -226,13 +226,6 @@ class TransferDraft: Identifiable {
 
     var copyNeedsDestinationReconnect: Bool {
         copyOptions.destination == .chosenFolder && copyOptions.chosenFolderPath != nil && primary == nil
-    }
-
-    func advanceCopyMetadataCapture(_ id: String, updating update: (PhotoCapture) -> PhotoCapture) {
-        guard let index = copyCapturePositions[id] else { return }
-        let capture = copyCaptures[index]
-        let updated = update(capture)
-        if updated != capture { copyCaptures[index] = updated }
     }
 
     override func cancelPreview() {

@@ -126,16 +126,8 @@ public struct FileJobItem: Identifiable, Codable, Sendable {
     var reviewedReplacement: FileVersion?
     var displacedDestination: FileLocationReceipt?
     public var restoredByLocation: Bool { displacedDestination != nil }
-    var reviewedMembers: [PhotoFile]?
-
-    /// The selection may intentionally copy only some file types. Revalidate
-    /// the entire reviewed group, including companions that were not requested.
-    func verifyPublicationSource() throws {
-        try checkPhotoCopySourceVersion()
-        guard let reviewedMembers, let image = reviewedMembers.first(where: { $0.kind.isImage }) else { return }
-        guard let current = try PhotoLibrary.currentCapture(containing: image.url, in: image.url.deletingLastPathComponent()),
-              Set(current.files) == Set(reviewedMembers) else { throw FileOperationError.changed(image.url) }
-    }
+    /// A file drop names the exact files. An absent value keeps older jobs' whole-photo move checks.
+    var explicitFile: Bool?
     var expectedNoSidecar: URL?
     var verifiedOutputByteCount: Int64?
     // The first item carries the transaction marker in the existing durable journal.
@@ -147,11 +139,13 @@ public struct FileJobItem: Identifiable, Codable, Sendable {
     var ingestReportPending: Bool?
     var needsIngestInspection: Bool?
     var publicationUncertain: Bool?
+    var retirementPending: Bool?
     var sourceRetirement: FileLocationReceipt?
 
     /// Preserve original status values for old journals and summary triggers.
     public var outcome: OperationOutcome {
         if status == .complete { return .verified }
+        if let observedRename { return observedRename }
         if publicationUncertain == true || residualStage != nil { return .uncertain }
         if status == .failed { return .failed }
         return stageIdentity != nil && unpublishedStageCleaned != true ? .uncertain : .unattempted
@@ -162,6 +156,9 @@ public struct FileJobItem: Identifiable, Codable, Sendable {
     var manualPhotoCopy: Bool?
     var reviewHistoryReplay: Bool?
     var publishedRenameVersion: FileVersion?
+    // An interrupted rename can leave companions at the name Undo will restore.
+    var rejoining: [PhotoFile]?
+    var observedRename: OperationOutcome?
     var ingestContext: ExportIngestContext?
     var manualIngest: Bool?
     var copyFinishAction: PhotoCopyFinishAction?
@@ -188,12 +185,20 @@ public struct FileJobItem: Identifiable, Codable, Sendable {
     }
 
     func matchesPublishedRename(_ version: FileVersion) -> Bool {
-        reviewHistoryReplay == true ? version == publishedRenameVersion : version.matchesAfterRename(sourceVersion)
+        if let publishedRenameVersion { return version == publishedRenameVersion }
+        return reviewHistoryReplay != true && version.matchesAfterRename(sourceVersion)
     }
 
     func matchesPublishedCopy(_ version: FileVersion) -> Bool {
         stageVerified != false && verifiedSHA256 != nil && version.identity == stageIdentity
             && version.byteCount == (verifiedOutputByteCount ?? sourceVersion.byteCount) && version.modified == sourceVersion.modified
+    }
+
+    /// A Move and its Undo use this job's already verified bytes. A new Ingest
+    /// or Copy request must independently establish equality with its own inputs.
+    var verifiedCopyVersion: FileVersion? {
+        guard status == .complete, verifiedSHA256 != nil, stageVerified != false else { return nil }
+        return publishedCopyVersion ?? reviewedCopyOutput?.version
     }
 
     func checkPhotoCopySourceVersion() throws {
@@ -250,6 +255,7 @@ public struct FileJobItem: Identifiable, Codable, Sendable {
             guard version == reviewed.version, digest == reviewed.digest else { return nil }
         } else {
             guard version.identity == stageIdentity,
+                  explicitFile != true || version == publishedCopyVersion,
                   version.byteCount == (verifiedOutputByteCount ?? sourceVersion.byteCount) else { return nil }
         }
         guard try output.consume(overlapHashing: true) == digest, try folder.version(name) == version else { return nil }
@@ -499,14 +505,20 @@ public struct ReviewFileHistoryReceipt: Sendable {
         let movedFolder: FolderScanRootIdentity
         let destinationAlreadyExisted: Bool
         var openedFile: (version: FileVersion, digest: String)?
+        var rejoining: [PhotoFile]?
     }
 
     public internal(set) var members: [Member]
     let isRename: Bool
 
+    /// Redo may repeat a complete change, but must never recreate a split photograph.
+    public mutating func excludeRepairedGroups() {
+        members.removeAll { $0.rejoining != nil }
+    }
+
     /// A capture already at the destination keeps its own local marks and review position.
     public var relocatedCaptureGroups: Set<Int> {
-        let existing = members.lazy.filter { $0.destinationAlreadyExisted && $0.moved.kind.isImage }.map(\.group)
+        let existing = members.lazy.filter { $0.rejoining != nil || ($0.destinationAlreadyExisted && $0.moved.kind.isImage) }.map(\.group)
         return Set(members.map(\.group)).subtracting(existing)
     }
 
@@ -559,6 +571,7 @@ public struct FileJob: Identifiable, Sendable {
     public var completedCount: Int { items.count { $0.status == .complete } }
     public var failedCount: Int { items.filter { $0.status == .failed }.count }
     var isHistoryReplay: Bool { items.first?.reviewHistoryReplay == true }
+    public var isFileDrop: Bool { !items.isEmpty && items.allSatisfy { $0.explicitFile == true } }
     public var isPhotoCopy: Bool { items.first?.manualPhotoCopy == true || copyFinishAction != nil }
     public var copyFinishAction: PhotoCopyFinishAction? { items.first?.copyFinishAction }
     public var ingestFinishAction: IngestFinishAction? { items.first?.ingestFinishAction }
@@ -720,11 +733,9 @@ public struct TransferProgressUpdate: Sendable {
     public let verifiedPrimaryDirectory: URL?
 
     /// Primary folders whose first image capture cleared all companion reservations, in readiness order.
-    /// Includes already verified folders in the initial update; each folder is reported once per run.
+    /// Each folder is reported once per run.
     public let newlyVerifiedPrimaryDirectories: [URL]
 
-    /// The copy job's waiting reservations at the start of this run. Nil on subsequent updates and for renames.
-    public let initialWaitingCaptureIDs: Set<String>?
     /// Reservations whose last waiting group verified since the previous update.
     public let releasedCaptureIDs: Set<String>
     /// The latest durable status for each item that changed since the previous update.
@@ -775,7 +786,6 @@ public struct PhotoTransferPreview: Sendable {
     let job: FileJob
     let destinationIdentity: FileIdentity
     let volumeUUID: String?
-    let reviewedCaptures: [Int: PhotoCapture]
 
     public var keepBothChoices: [Int: PhotoTransferConflictChoice] {
         Dictionary(uniqueKeysWithValues: conflicts.map { ($0.id, .keepBoth) })
@@ -818,8 +828,8 @@ public struct PhotoCopyPreview: Sendable {
     let volumeUUID: String?
     let subfolder: String?
     let destinationIdentity: FileIdentity?
-    let absentSidecars: [URL]
     let reviewedCaptures: [PhotoCapture]
+    let metadataGroups: Set<Int>
 }
 
 public struct IngestGroup: Sendable {
@@ -870,7 +880,6 @@ public struct IngestPreview: Sendable {
 
     let job: FileJob
     let targets: [IngestTargetTree]
-    let absentSidecars: [URL]
     let proofs: [IngestCaptureProof]
     let skippedSourceReceipts: [IngestSourceCaptureReceipt]
 
@@ -886,13 +895,29 @@ public struct IngestPreview: Sendable {
 }
 
 public enum FileOperationCheckpoint: Sendable {
-    case afterStageSync, beforePublish, afterPublish
+    case afterStageSync, beforePublish, afterPublish, afterSourceTrash
+}
+
+public enum OperationOutcome: String, Codable, Sendable {
+    case verified, failed, uncertain, unattempted
 }
 
 public struct PhotoTrashResult: Sendable {
+    /// The groups the worker actually planned, in move order.
+    public let captures: [PhotoCapture]
     public let movedFileCount: Int
     public let failure: String?
     public internal(set) var receipts: [FileLocationReceipt] = []
+    public internal(set) var stopped = false
+    var uncertain = false
+
+    /// The worker stops at the first interruption. Only the next file could
+    /// have reached Finder without a receipt.
+    public func outcome(at index: Int) -> OperationOutcome {
+        if index < movedFileCount { return .verified }
+        guard index == movedFileCount, !stopped, failure != nil else { return .unattempted }
+        return uncertain ? .uncertain : .failed
+    }
 }
 
 public struct FileOperationFailure: Codable, Hashable, Sendable {
@@ -945,7 +970,6 @@ public enum FileOperationError: LocalizedError, Sendable {
     case changed(URL)
     case changedRenameSelection(URL)
     case changedCopySelection(URL)
-    case originalSourceRequired(URL)
     case unverified(URL)
     case unknownJob(UUID)
     case journal(String)
@@ -964,7 +988,6 @@ public enum FileOperationError: LocalizedError, Sendable {
         case .overlappingDestinations, .ingestDestinationWithinSource: "overlappingFolders"
         case .unfinishedIngestFolder: "unfinishedIngestFolder"
         case .changed, .changedRenameSelection, .changedCopySelection: "fileChanged"
-        case .originalSourceRequired: "originalSourceRequired"
         case .unverified: "verificationFailed"
         case .unknownJob: "unknownJob"
         case .journal: "journal"
@@ -993,7 +1016,6 @@ public enum FileOperationError: LocalizedError, Sendable {
         case let .changed(url): "\(url.lastPathComponent) changed since the operation was planned. Review the files and make a new plan."
         case let .changedRenameSelection(url): "\(url.lastPathComponent) changed. Review the current files and reopen Rename."
         case let .changedCopySelection(url): "\(url.lastPathComponent) changed. Review the current files and reopen Copy Photos."
-        case let .originalSourceRequired(url): "Reconnect the original source for \(url.lastPathComponent), then resume. The verified copy’s contents have changed."
         case let .unverified(url): "The contents of \(url.lastPathComponent) could not be verified."
         case let .unknownJob(id): "File operation \(id.uuidString) could not be found."
         case let .journal(why): "The file-operation journal could not be saved or read. \(why)"

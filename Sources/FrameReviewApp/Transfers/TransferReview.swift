@@ -17,8 +17,7 @@ struct ReviewedCopy {
     let captures: [PhotoCapture]
     let root: FolderLease
     let options: CopyPhotoOptions
-    let writePolicy: MetadataWritePolicy
-    var readOrder: MetadataReadOrder = .default
+    let embedsSavedXMP: Bool
     let template: ReviewedTemplate
     let gpsFields: Set<IPTCField>
     let locationWarning: String?
@@ -39,15 +38,13 @@ struct ReviewedIngest {
     let primary: FolderLease
     let backup: FolderLease?
     let options: IngestOptions
-    let writePolicy: MetadataWritePolicy
-    var readOrder: MetadataReadOrder = .default
     let overrides: TemplateLocations
     let template: ReviewedTemplate
     let metadataVariables: Set<String>
     let locations: IngestLocationSummary
 
-    @MainActor func matches(_ draft: IngestDraft, policy: MetadataWritePolicy, order: MetadataReadOrder = .default) -> Bool {
+    @MainActor func matches(_ draft: IngestDraft) -> Bool {
         draft.primary === primary && draft.backup === backup && draft.ingestOptions == options
-            && draft.ingestLocationOverrides.trimmed == overrides && writePolicy == policy && readOrder == order
+            && draft.ingestLocationOverrides.trimmed == overrides
     }
 }

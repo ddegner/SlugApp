@@ -115,13 +115,13 @@ final class JPEGXMPStoreTests: XCTestCase {
         }
     }
 
-    func testEditorialSaveReconcilesStoredXMPWithMissingAndStaleLegacyFields() async throws {
+    func testRatingPreservesIndependentIPTCAndOnlyEmbedSynchronizesSavedFields() async throws {
         let packet = Data("""
         <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
           <rdf:Description rdf:about="" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/"
             xmlns:dc="http://purl.org/dc/elements/1.1/" photoshop:Source="NYT-004821"
             photoshop:TransmissionReference="0000412" photoshop:DateCreated="2024-11-20T14:31:19-05:00"
-            photoshop:Instructions="File for the picture desk.">
+            photoshop:Instructions="File for the picture desk." xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Label="Blue">
             <dc:description><rdf:Alt><rdf:li xml:lang="x-default">Current caption.</rdf:li></rdf:Alt></dc:description>
             <dc:creator><rdf:Seq><rdf:li>Alex Rivera</rdf:li><rdf:li>Morgan Chen</rdf:li></rdf:Seq></dc:creator>
           </rdf:Description>
@@ -141,6 +141,15 @@ final class JPEGXMPStoreTests: XCTestCase {
                 let store = XMPStore()
                 let patch = XMPPatch(rating: .set(4))
                 let saved = try await store.embedJPEG(patch, in: image, expected: store.readJPEG(image).version)
+                let rated = try await store.readJPEG(saved.image)
+                XCTAssertEqual(rated.metadata.rating, 4)
+                XCTAssertEqual(rated.metadata.label, "Blue")
+                XCTAssertEqual(rated.metadata.caption, "Current caption.")
+                XCTAssertEqual(try splitXMP(from: Data(contentsOf: image.url)).remainder, original)
+
+                let sidecar = image.url.deletingPathExtension().appendingPathExtension("xmp")
+                try packet.write(to: sidecar)
+                let embedded = try await store.embedSavedMetadata(from: sidecar, in: saved.image)
                 let legacy = try XCTUnwrap(JPEGXMPLayout.readHeaderMetadata(image.url, includesAllLegacyFields: true))
                 XCTAssertEqual(legacy.legacy.caption, "Current caption.")
                 XCTAssertEqual(legacy.legacyCreators, ["Alex Rivera", "Morgan Chen"])
@@ -159,8 +168,8 @@ final class JPEGXMPStoreTests: XCTestCase {
                 }
                 let originalWithoutIPTC = resources == nil ? original : try splitLegacy(from: original).remainder
                 XCTAssertEqual(try splitLegacy(from: splitXMP(from: written).remainder).remainder, originalWithoutIPTC)
-                let repeated = try await store.embedJPEG(patch, in: saved.image, expected: saved.snapshot.version)
-                XCTAssertEqual(repeated.image, saved.image)
+                let repeated = try await store.embedSavedMetadata(from: sidecar, in: embedded)
+                XCTAssertEqual(repeated, embedded)
             }
         }
     }
@@ -396,6 +405,22 @@ final class JPEGXMPStoreTests: XCTestCase {
             let own = dataset(4, "000:Fixture genre") + dataset(12, "IPTC:15000000")
             XCTAssertEqual(try splitLegacy(from: Data(contentsOf: image.url)).payload,
                            Self.photoshopIdentifier + resource(0x0404, data: foreign + own))
+        }
+    }
+
+    func testRatingPreservesUneditedSubjectCodesOutsideTheLegacyWriterRange() async throws {
+        let packet = languagePacket("""
+            <Iptc4xmpCore:SubjectCode><rdf:Bag><rdf:li>20000000</rdf:li></rdf:Bag></Iptc4xmpCore:SubjectCode>
+            """)
+        let legacy = extendedDataset(12, "IPTC:20000000:Original subject")
+        try await withJPEG(segments: [JPEGTestFixture.xmpSegment(packet)], resources: resource(0x0404, data: legacy)) { image in
+            let store = XMPStore()
+            let before = try await store.readJPEG(image)
+            let original = try splitXMP(from: Data(contentsOf: image.url))
+            let result = try await store.embedJPEG(XMPPatch(rating: .set(4)), in: image, expected: before.version)
+            XCTAssertEqual(result.snapshot.metadata.rating, 4)
+            XCTAssertEqual(result.snapshot.metadata.iptc[.subjectCodes], .list(["20000000"]))
+            XCTAssertEqual(try splitXMP(from: Data(contentsOf: image.url)).remainder, original.remainder)
         }
     }
 

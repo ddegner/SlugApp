@@ -110,7 +110,6 @@ extension Workspace {
                 } else if !browsingStrip, delta != 0 {
                     moveFocus(by: delta, extend: extend, surfaceMode: mode)
                 }
-            case .selectAll: selectAll(surfaceMode: mode)
             case .applyCheckedMetadata:
                 reviewCommandAction(.saveMetadata, surfaceMode: mode).perform()
             case .openPreview: openPreviewFromContactSheet()

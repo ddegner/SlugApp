@@ -22,28 +22,26 @@ extension Workspace {
         Task {
             do {
                 let source = try await access.openBrowseFolder(location.reference, within: location.authorization ?? location.reference)
-                let identity = try await Task.detached(priority: .userInitiated) {
+                let (identity, reversible) = try await Task.detached(priority: .userInitiated) {
                     let url = source.url
                     let values = try url.resourceValues(forKeys: [.isVolumeKey, .isPackageKey, .isSymbolicLinkKey, .volumeIsReadOnlyKey])
                     guard values.isVolume != true, values.isPackage != true, values.isSymbolicLink != true,
                           values.volumeIsReadOnly != true, url.path != "/Volumes" else {
                         throw FileOperationError.unavailable(url, "Choose a folder inside a writable volume.")
                     }
-                    if mutation != .trash, !PhotoLibrary.isLocalAPFS(url) { throw FileOperationError.requiresAPFS(url) }
+                    let reversible = try FileOperations.supportsFolderUndo(at: url)
+                    if mutation != .trash, !reversible { throw FileOperationError.requiresAPFS(url) }
                     guard let identity = FolderScanRootIdentity.identity(at: url), expected == nil || identity == expected else {
                         throw FileOperationError.changed(url)
                     }
-                    return identity
+                    return (identity, reversible)
                 }.value
-                guard canAcceptFolderTransfer, reviewWindow(for: window)?.isVisible == true else { return }
-
-                switch mutation {
-                case .duplicate:
-                    authorizeFolderMutation(.duplicate, source: source, identity: identity, destination: nil, in: window)
-                case .rename:
-                    folderActionPrompt = FolderActionPrompt(window: window, source: source, kind: .rename(identity))
-                case .trash:
-                    folderActionPrompt = FolderActionPrompt(window: window, source: source, kind: .trash(identity))
+                if mutation == .rename || (mutation == .trash && !reversible) {
+                    guard canAcceptFolderTransfer, reviewWindow(for: window)?.isVisible == true else { return }
+                    folderActionPrompt = FolderActionPrompt(window: window, source: source,
+                                                            kind: mutation == .rename ? .rename(identity) : .trash(identity))
+                } else {
+                    authorizeFolderMutation(mutation, source: source, identity: identity, destination: nil, in: window)
                 }
             } catch {
                 reportFolderMutationFailure(mutation, source: location.reference.url, error: error)

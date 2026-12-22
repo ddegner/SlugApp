@@ -615,7 +615,8 @@ package struct XMPPacket {
         if let creatorSequence {
             fields[80] = .creatorSequence(creatorSequence)
         } else if patch.creator != .unchanged {
-            fields[80] = try text(creatorNames().first)
+            let names = try creatorNames()
+            fields[80] = .values(names.first == "" ? [] : names)
         }
         if patch.headline != .unchanged { fields[105] = try text(literal(.headline)) }
         if patch.credit != .unchanged { fields[110] = try text(literal(.credit)) }

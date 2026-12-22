@@ -1,25 +1,14 @@
 import AppKit
 import SwiftUI
 
-enum ContactSheetFolderShelfStyle {
-    case strip, cards
-
-    static let current: Self = ProcessInfo.processInfo.arguments.contains("--contact-sheet-folder-cards")
-        ? .cards : .strip
-
-    var height: CGFloat { self == .strip ? 50 : 78 }
-    var pullDistance: CGFloat { self == .strip ? 68 : 110 }
-    var closeDistance: CGFloat { self == .strip ? 8 : 24 }
-}
-
 struct ContactSheetFolderPull {
-    let style: ContactSheetFolderShelfStyle
+    private static let pullDistance: CGFloat = 68
+    private static let closeDistance: CGFloat = 8
     private var distance: CGFloat = 0
     private var lastWheelTime: TimeInterval?
     private var revealedDuringGesture = false
-    private(set) var isOpen = false
 
-    mutating func scroll(delta: CGFloat, isAtTop: Bool, phase: NSEvent.Phase,
+    mutating func scroll(delta: CGFloat, isAtTop: Bool, isOpen: Bool, phase: NSEvent.Phase,
                          momentum: Bool, time: TimeInterval) -> Bool? {
         if phase == .began || phase == .cancelled || phase == .ended ||
             (phase.isEmpty && lastWheelTime.map { time - $0 > 0.35 } == true) {
@@ -31,38 +20,26 @@ struct ContactSheetFolderPull {
         if isOpen {
             guard !revealedDuringGesture else { return nil }
             distance = min(0, distance + delta)
-            if distance <= -style.closeDistance { return close() }
+            if distance <= -Self.closeDistance {
+                distance = 0
+                return false
+            }
         } else if isAtTop {
             distance = max(0, distance + delta)
-            if distance >= style.pullDistance {
+            if distance >= Self.pullDistance {
                 revealedDuringGesture = true
-                return open()
+                distance = 0
+                return true
             }
         } else {
             distance = 0
         }
         return nil
     }
-
-    mutating func open() -> Bool? {
-        guard !isOpen else { return nil }
-        distance = 0
-        isOpen = true
-        return true
-    }
-
-    @discardableResult
-    mutating func close() -> Bool? {
-        distance = 0
-        revealedDuringGesture = false
-        guard isOpen else { return nil }
-        isOpen = false
-        return false
-    }
 }
 
 struct ContactSheetFolderShelf: View {
-    let style: ContactSheetFolderShelfStyle
+    static let height: CGFloat = 78
     let parent: FolderReference?
     let children: [FolderReference]
     let open: (FolderReference) -> Void
@@ -93,7 +70,7 @@ struct ContactSheetFolderShelf: View {
                         folder(child)
                     }
                 }
-                .frame(height: style.height - 6)
+                .frame(height: Self.height - 6)
             }
             .scrollIndicators(.visible)
             Button(action: close) {
@@ -107,7 +84,7 @@ struct ContactSheetFolderShelf: View {
         }
         .padding(.horizontal, 10)
         .frame(maxWidth: .infinity)
-        .frame(height: style.height)
+        .frame(height: Self.height)
         .background(.regularMaterial)
         .overlay(alignment: .bottom) { Divider() }
         .accessibilityElement(children: .contain)
@@ -118,20 +95,12 @@ struct ContactSheetFolderShelf: View {
         Button {
             open(reference)
         } label: {
-            if style == .strip {
-                Label(reference.name, systemImage: "folder")
-                    .lineLimit(1)
-                    .frame(maxWidth: 190)
-                    .padding(.horizontal, 5)
-                    .frame(minHeight: 25)
-            } else {
-                VStack(spacing: 5) {
-                    Image(systemName: "folder").font(.system(size: 19))
-                    Text(verbatim: reference.name).lineLimit(1).frame(maxWidth: 145)
-                }
-                .padding(.horizontal, 4)
-                .frame(minWidth: 65, minHeight: 50)
+            VStack(spacing: 5) {
+                Image(systemName: "folder").font(.system(size: 19))
+                Text(verbatim: reference.name).lineLimit(1).frame(maxWidth: 145)
             }
+            .padding(.horizontal, 4)
+            .frame(minWidth: 65, minHeight: 50)
         }
         .buttonStyle(.bordered)
         .accessibilityLabel(Text(verbatim: reference.name))

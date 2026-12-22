@@ -49,28 +49,13 @@ struct FrozenMenuTarget {
 
 @MainActor
 struct PhotoContextActions {
-    enum Action {
-        case preview, survey, tag, rate(Int), color(LocalLabel), resetSurveyRows
-        case copyMetadata, pasteMetadata, batchTemplate
-        case export, systemPreview, rename, reveal, trash
-    }
-
     struct Item {
         let title: String
-        let action: Action
+        let action: ShortcutCommand
         let command: ReviewCommandAction
         var enabled: Bool { command.isEnabled }
-        var checked: Bool? {
-            switch action {
-            case .rate, .color: command.isChecked
-            default: nil
-            }
-        }
-
-        var systemImage: String? {
-            if case .trash = action { return "trash" }
-            return nil
-        }
+        var checked: Bool? { action.rating != nil || action.color != nil ? command.isChecked : nil }
+        var systemImage: String? { action == .moveToTrash ? "trash" : nil }
     }
 
     enum Entry {
@@ -87,7 +72,6 @@ struct PhotoContextActions {
     let revealTargets: [PhotoCapture]
     private let frozen: FrozenMenuTarget
     private let marksSelection: Bool
-    private let tagPhotos: Bool
     private let mode: ReviewMode
     private var markTargetReady: Bool {
         if marksSelection || mode == .grid { return true }
@@ -98,7 +82,7 @@ struct PhotoContextActions {
             && workspace.previewPresentation.readyTarget == frozen.target
     }
 
-    private var markingTargets: [PhotoCapture] { marksSelection ? captures : [capture] }
+    private let markingTargets: [PhotoCapture]
 
     init(workspace: Workspace, tab: ReviewTab, capture: PhotoCapture, window: ReviewWindow = .preview) {
         self.workspace = workspace
@@ -111,128 +95,81 @@ struct PhotoContextActions {
         captures = positions[capture.id] == nil ? [capture] : workspace.capturesForDragging(capture, in: mode)
         revealTargets = workspace.fileTargets(in: mode, scope: .copyOrReveal, clicked: capture)
         marksSelection = tab.marksSelection(in: mode)
-        tagPhotos = (marksSelection ? captures : [capture]).contains { workspace.marksStore.entry(for: $0.id).isTagged == false }
+        markingTargets = workspace.fileTargets(in: mode, scope: .marks, clicked: capture)
     }
 
     var entries: [Entry] {
         let count = captures.count
         let subject = count == 1 ? "Photo" : "\(count) Photos"
-        func item(_ title: String, _ action: Action) -> Item {
+        let editSubject = markingTargets.count == 1 ? "Photo" : subject
+        let tag = command(for: .toggleTag)
+        let tagTitle = "\(tag.isChecked ? "Untag" : "Tag") \(markingTargets.count == 1 ? "Frame" : subject)"
+        func item(_ title: String, _ action: ShortcutCommand) -> Item {
             Item(title: title, action: action, command: command(for: action))
         }
-        var layout: [Entry] = [.item(item("Preview", .preview))]
+        var layout: [Entry] = [.item(item("Preview", .showPreview))]
         if window == .contactSheet || tab.mode != .survey {
             layout.append(.item(item(ShortcutCommand.survey.title, .survey)))
         } else if tab.survey.grouping.rows != nil {
-            layout.append(.item(item(workspace.resetLightTableGroupsTitle, .resetSurveyRows)))
+            layout.append(.item(item(workspace.resetLightTableGroupsTitle, .resetLightTable)))
         }
         return layout + [
-            .item(item(ShortcutCommand.exportPhotos.title, .export)),
+            .item(item(ShortcutCommand.exportPhotos.title, .exportPhotos)),
             .item(item(ShortcutCommand.systemPreview.title, .systemPreview)),
-            .item(item(ShortcutCommand.revealInFinder.title, .reveal)),
+            .item(item(ShortcutCommand.revealInFinder.title, .revealInFinder)),
             .separator,
-            .item(item("Rename \(subject)…", .rename)),
+            .item(item("Rename \(editSubject)…", .rename)),
             .item(item(count == 1 ? "Copy Metadata" : "Copy Metadata from This Photo", .copyMetadata)),
             .item(item(count == 1 ? "Paste Metadata" : "Paste Metadata to \(subject)", .pasteMetadata)),
             .item(item("Batch Template…", .batchTemplate)),
             .separator,
-            .item(item("\(tagPhotos ? "Tag" : "Untag") \(markingTargets.count == 1 ? "Frame" : subject)", .tag)),
-            .submenu("Set Rating", ShortcutCommand.ratingCommands.compactMap { command in
-                command.rating.map { item(command.title, .rate($0)) }
-            }),
-            .submenu("Set Color Label", ShortcutCommand.colorCommands.compactMap { command in
-                command.color.map { item(command.title, .color($0)) }
-            }),
+            .item(Item(title: tagTitle, action: .toggleTag, command: tag)),
+            .submenu("Set Rating", ShortcutCommand.ratingCommands.map { item($0.title, $0) }),
+            .submenu("Set Color Label", ShortcutCommand.colorCommands.map { item($0.title, $0) }),
             .separator,
-            .item(item(count == 1 ? "Move to Trash" : "Move \(subject) to Trash", .trash)),
+            .item(item(markingTargets.count == 1 ? "Move to Trash" : "Move \(subject) to Trash", .moveToTrash)),
         ]
     }
 
     // Resolve the clicked group without changing the live selection just to validate the menu.
-    private func command(for action: Action) -> ReviewCommandAction {
+    private func command(for action: ShortcutCommand) -> ReviewCommandAction {
         let canSelect = (window == .preview ? tab.previewPosition : tab.position)[capture.id] != nil
-        let enabled: Bool
         switch action {
-        case .survey: return surveyAction
-        case .resetSurveyRows: return workspace.reviewCommandAction(.resetLightTable, surfaceMode: mode)
-        case .export: return canSelect ? workspace.exportAction(for: captures, mode: mode) : .unavailable
-        case .rename: return canSelect ? workspace.renameAction(for: captures, in: tab, window: window) : .unavailable
+        case .survey, .resetLightTable: return workspace.reviewCommandAction(action, surfaceMode: mode)
+        case .exportPhotos: return canSelect ? workspace.exportAction(in: mode, clicked: capture) : .unavailable
+        case .rename: return canSelect ? workspace.renameAction(for: markingTargets, in: tab, window: window) : .unavailable
+        case .moveToTrash: return canSelect ? workspace.photoTrashAction(for: markingTargets, in: tab, window: window) : .unavailable
         case .copyMetadata: return workspace.copyMetadataAction(for: capture)
-        case .pasteMetadata:
-            enabled = canSelect && workspace.editorialClipboard != nil
-                && captures.allSatisfy { workspace.canWriteMetadata(for: $0, in: tab) }
-        case .batchTemplate: enabled = canSelect && tab.canWrite && workspace.windowCommands(for: window)?.revealDetails != nil
-        case .tag: enabled = markTargetReady && canSelect && markingTargets.allSatisfy { workspace.canWriteMetadata(for: $0, in: tab) }
-        case .preview: enabled = canSelect
-        case .trash: return workspace.photoTrashAction(for: captures, in: tab, window: window)
         case .systemPreview: return workspace.systemPreviewAction(for: captures, in: tab)
-        case .reveal: enabled = !revealTargets.isEmpty
-        case .rate, .color:
-            let command: ShortcutCommand?
-            if case .rate(let rating) = action { command = ShortcutCommand.ratingCommands.first { $0.rating == rating } }
-            else if case .color(let label) = action { command = ShortcutCommand.colorCommands.first { $0.color == label } }
-            else { command = nil }
-            guard markTargetReady, canSelect, let command else { return .unavailable }
-            return workspace.markCommand(command, targets: markingTargets, tab: tab) { execute(action) }
-        }
-        let reason: String?
-        if enabled { reason = nil }
-        else if !canSelect { reason = "Select an editable photo in this view." }
-        else {
-            reason = switch action {
-            case .pasteMetadata: workspace.editorialClipboard == nil ? "Copy metadata first." : "Select writable photos."
-            case .batchTemplate: "Select writable photos."
-            case .tag: "Tags need a writable folder."
-            default: "Unavailable in the current view."
+        case .revealInFinder:
+            return .init(isEnabled: !revealTargets.isEmpty) { workspace.revealPhotos(revealTargets) }
+        case .showPreview:
+            return .init(isEnabled: canSelect) {
+                frozen.choosePreviewFrame(opensReference: true)
+                if mode == .survey { workspace.inspectSurvey() } else { workspace.openPreview() }
             }
+        case .pasteMetadata:
+            let canPaste = canSelect && workspace.editorialClipboard != nil
+                && captures.allSatisfy { workspace.canWriteMetadata(for: $0, in: tab) }
+            return .init(isEnabled: canPaste, reason: workspace.editorialClipboard == nil
+                         ? "Copy metadata first." : "Select writable photos.") {
+                withEditorSelection(pasteMetadata)
+            }
+        case .batchTemplate:
+            let canEdit = canSelect && tab.canWrite && workspace.windowCommands(for: window)?.revealDetails != nil
+            return .init(isEnabled: canEdit, reason: "Select writable photos.") {
+                withEditorSelection { workspace.showBatchTemplate(in: window) }
+            }
+        default:
+            guard action == .toggleTag || action.rating != nil || action.color != nil,
+                  markTargetReady, canSelect else { return .unavailable }
+            return workspace.markCommand(action, targets: markingTargets, tab: tab, mode: mode)
         }
-        return ReviewCommandAction(isEnabled: enabled, reason: reason) { execute(action) }
     }
 
-    func perform(_ action: Action) {
+    func perform(_ item: Item) {
         guard targetsAreCurrent else { return }
-        command(for: action).perform()
-    }
-
-    private func execute(_ action: Action) {
-        switch action {
-        case .survey:
-            let command = surveyAction
-            if command.isEnabled { command.perform() }
-        case .resetSurveyRows: workspace.resetSurveyRows()
-        case .copyMetadata, .systemPreview, .trash, .export, .rename: return
-        case .reveal: workspace.revealPhotos(revealTargets)
-        case .tag: mark(.tag(tagPhotos))
-        case .rate(let rating): mark(.rating(rating))
-        case .color(let label): mark(.label(label))
-        case .preview:
-            frozen.choosePreviewFrame(opensReference: true)
-            if mode == .survey { workspace.inspectSurvey() } else { workspace.openPreview() }
-        case .pasteMetadata, .batchTemplate:
-            // These editors display a live selection. Presenting one intentionally navigates.
-            withEditorSelection {
-                switch action {
-                case .pasteMetadata: pasteMetadata()
-                case .batchTemplate:
-                    if tab.canWrite { workspace.showBatchTemplate(in: window) }
-                default: break
-                }
-            }
-        }
-    }
-
-    private func mark(_ value: ReviewMarkValue) {
-        guard markTargetReady, marksSelection == tab.marksSelection(in: mode) else { return }
-        if mode == .grid {
-            // A contextual edit is independent of the live selection, including a pinned reference.
-            workspace.registerReviewMark(value, for: markingTargets, in: tab, mode: mode)
-        } else {
-            workspace.submitReviewMark(value, surfaceMode: mode, expecting: markingTargets)
-        }
-    }
-
-    private var surveyAction: ReviewCommandAction {
-        workspace.reviewCommandAction(.survey, surfaceMode: mode)
+        item.command.perform()
     }
 
     private var targetsAreCurrent: Bool {
@@ -243,8 +180,7 @@ struct PhotoContextActions {
         let visibleTargets = captures.allSatisfy {
             tab.byID[$0.id] == $0 && (positions[$0.id] != nil || mode == .compare && tab.reference == $0.id)
         }
-        let ids = Set(captures.map(\.id))
-        guard visibleTargets, captures.count == 1 || tab.selectedIDs(in: mode) == ids else {
+        guard visibleTargets else {
             workspace.notice = "The photos changed. Open their menu and try again."
             return false
         }
@@ -309,12 +245,12 @@ struct PhotoContextMenu: View {
     @ViewBuilder private func button(_ item: PhotoContextActions.Item) -> some View {
         Group {
             if let checked = item.checked {
-                Toggle(item.title, isOn: Binding(get: { checked }, set: { _ in actions.perform(item.action) }))
+                Toggle(item.title, isOn: Binding(get: { checked }, set: { _ in actions.perform(item) }))
             } else if let symbol = item.systemImage {
-                Button(item.title, systemImage: symbol) { actions.perform(item.action) }
+                Button(item.title, systemImage: symbol) { actions.perform(item) }
                     .labelStyle(.titleAndIcon)
             } else {
-                Button(item.title) { actions.perform(item.action) }
+                Button(item.title) { actions.perform(item) }
             }
         }
         .help(item.command.disabledReason ?? item.title)

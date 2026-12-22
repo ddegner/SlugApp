@@ -213,10 +213,8 @@ private struct ReviewProgressPopover: View {
     }
 
     private func statusLine(_ status: JobStatus) -> String? {
-        if status.phase == .stopped, let count = status.progress, let failed = status.failedCount,
-           status.workflow == .ingest || status.workflow == .copyPhotos {
-            let unfinished = max(0, count.total - count.completed - failed)
-            return "\(count.completed) verified · \(failed) failed · \(unfinished) unfinished"
+        if status.phase == .stopped, let job = workspace.currentJob, job.id == status.id {
+            return job.resultCounts
         }
         if status.phase == .stopping { return status.workflow == .ingest ? "Stopping ingest…" : "Stopping…" }
         if status.phase == .preparing { return status.progressLabel ?? status.titleOverride ?? status.phase.title }

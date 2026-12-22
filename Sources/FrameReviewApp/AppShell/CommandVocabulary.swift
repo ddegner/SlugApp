@@ -196,11 +196,14 @@ extension CommandSearch {
         case .revealInFinder: return entry(.organizing, "folder", "show in finder", "locate file")
         case .moveToTrash: return entry(.organizing, "trash")
 
+        case .duplicatePhotos: return entry(.delivering, "plus.square.on.square", "duplicate selection", "copy in place")
         case .copyPhotos: return entry(.delivering, "document.on.document", "copy files", "copy originals")
         case .exportPhotos: return entry(.delivering, "square.and.arrow.up", "export selection", "export selected photos",
-                                        "export images", "deliver photos", "export jpeg", "primary export", "first export destination",
-                                        "open in editor", "external editor", "Photoshop", "FTP", "SFTP", "Nextcloud", "open selects", "capture one", "export 1",
+                                        "export images", "deliver photos", "export jpeg", "open export window", "choose destination",
+                                        "open in editor", "external editor", "Photoshop", "FTP", "SFTP", "Nextcloud", "open selects", "capture one",
                                         aliases: [Alias(captureOne, "Open With"), Alias(cameraBits, "Edit in Default Editor")])
+        case .exportPrimaryDestination:
+            return entry(.delivering, "square.and.arrow.up", "primary export", "first export destination", "export 1")
         case .exportSecondaryDestination:
             return entry(.delivering, "square.and.arrow.up", "secondary export", "second export destination", "export 2")
         case .exportThirdDestination:

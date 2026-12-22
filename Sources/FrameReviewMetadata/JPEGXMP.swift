@@ -379,8 +379,6 @@ package struct JPEGXMPLayout {
         return try JPEGIPTC.metadata(in: photoshop.map { jpeg.subdata(in: $0.payload) }, includesAllMappedFields: true).creators
     }
 
-    var containsMultiplePictures: Bool { mpIndex != nil }
-
     var allowsNamedFixedPositionWrite: Bool {
         guard qualifiedWrites.contains(.namedFixedPositionMPF), usesBaselineCoding, hdr == nil, extendedRanges.isEmpty,
               packetRange != nil, let mpIndex, !mpIndex.previews.isEmpty, mpIndex.declaredPrimarySize == mpIndex.primaryEnd
@@ -405,16 +403,15 @@ package struct JPEGXMPLayout {
 
     /// An absent packet preserves existing XMP values. Empty legacy values clear the corresponding datasets.
     func replacingMetadata(
-        _ packet: Data?, legacyFields: [UInt8: JPEGIPTC.FieldEdit], storedLegacyFields: [UInt8: JPEGIPTC.FieldEdit]? = nil,
+        _ packet: Data?, legacyFields: [UInt8: JPEGIPTC.FieldEdit], writesMissingFields: Bool = false,
         in jpeg: Data, namedImageSubject: String? = nil
     ) throws -> Data? {
         var edits: [MetadataEdit] = []
         var reconciledIPTC = JPEGIPTC.Reconciliation()
-        let changesIPTC = !legacyFields.isEmpty || storedLegacyFields?.isEmpty == false
-        if packet != nil || changesIPTC {
-            if changesIPTC, ambiguousIPTC { throw XMPStoreError.unsupportedJPEG }
+        if packet != nil || !legacyFields.isEmpty {
+            if !legacyFields.isEmpty, ambiguousIPTC { throw XMPStoreError.unsupportedJPEG }
             reconciledIPTC = try JPEGIPTC.replacing(
-                legacyFields, storedFields: storedLegacyFields, in: photoshop.map { jpeg.subdata(in: $0.payload) }
+                legacyFields, writesMissingFields: writesMissingFields, in: photoshop.map { jpeg.subdata(in: $0.payload) }
             )
             for (index, payload) in reconciledIPTC.existing {
                 edits.append(MetadataEdit(originalRange: photoshop[index].whole, segment: Self.app13(payload)))

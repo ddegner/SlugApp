@@ -79,19 +79,18 @@ final class BatchTemplateSession {
         locationWarning = nil
         issues = nil
         applyingTo = selection
-        let start = sequenceStart ?? 1
-        let slug = slug
-        preparation = Task {
-            defer {
-                preparation = nil
-                applyingTo = nil
-                execution = nil
-            }
-            do {
-                let job = try await workspace.startBatchTemplate(fields.templateToApply, slug: slug, sequenceStart: start,
-                                                                 matching: selection)
-                execution = job
-                await workspace.metadataSaves.writes[job.jobID.uuidString]?.value
+        do {
+            let job = try workspace.startBatchTemplate(fields.templateToApply, slug: slug, sequenceStart: sequenceStart ?? 1,
+                                                        matching: selection)
+            execution = job
+            preparation = Task {
+                defer {
+                    preparation = nil
+                    applyingTo = nil
+                    execution = nil
+                }
+                await job.waitForCompletion()
+                if let error = job.preparationError { status = error; return }
                 guard let result = job.result else { return }
                 if result.isSuccessful {
                     let details = workspace.ingestCreatorDefaults
@@ -104,15 +103,12 @@ final class BatchTemplateSession {
                     issues = result
                 }
                 if selection.scope == BatchTemplateSelection(tab: workspace.activeTab, mode: selection.mode)?.scope {
-                    locationWarning = result.review.locationWarning
+                    locationWarning = result.locationWarning
                 }
-            } catch is CancellationError {
-                return
-            } catch {
-                status = error.localizedDescription
-                workspace.showJobOutcome(JobStatus(id: UUID(), workflow: .batchMetadata, phase: .failed,
-                    destination: selection.folder.path, message: error.localizedDescription))
             }
+        } catch {
+            applyingTo = nil
+            status = error.localizedDescription
         }
     }
 }

@@ -39,7 +39,7 @@ struct InspectorDraftReadinessTests {
         case .label:
             _ = workspace.setLabel(.red)
         }
-        await (try #require(workspace.metadataSaves.writes[before.id])).value
+        await (try #require(workspace.metadataSaves.write(for: before.id))).value
         let saved = try #require(workspace.inspectorDraft(for: before))
         #expect(!saved.isDirty)
         #expect(tab.focused?.id == before.id)

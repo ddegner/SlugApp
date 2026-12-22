@@ -57,6 +57,17 @@ public struct PhotoFile: Codable, Hashable, Sendable, CaptureMember {
         inodeBirth = PhysicalFileIdentity(info)
     }
 
+    init(url: URL, kind: Kind, version: FileVersion, device: Int32) {
+        var state = stat()
+        state.st_dev = device
+        state.st_ino = version.identity.inode
+        state.st_birthtimespec = version.identity.created.raw
+        state.st_size = version.byteCount
+        state.st_mtimespec = version.modified.raw
+        state.st_ctimespec = version.changed.raw
+        self.init(url: url, kind: kind, fileState: state)
+    }
+
     public func isCurrent() -> Bool {
         PhotoFile(url: url, kind: kind)?.revision == revision
     }
@@ -135,7 +146,7 @@ public struct PhotoCapture: Identifiable, Hashable, Sendable {
         return sidecarIsCurrent()
     }
 
-    fileprivate func sidecarIsCurrent() -> Bool {
+    func sidecarIsCurrent() -> Bool {
         if let file = files.first(where: { $0.kind == .xmp }) { return file.isCurrent() }
         var state = stat()
         return lstat(sidecar.path, &state) == -1 && errno == ENOENT
@@ -454,25 +465,52 @@ public enum PhotoLibrary {
     /// Rechecks capture grouping without resolving metadata or scanning unrelated members.
     /// The caller checks XMP content and identity at the reviewed sidecar URL separately.
     public static func changedCaptureGroups(_ captures: [PhotoCapture]) throws -> Set<String> {
-        try Task.checkCancellation()
         var changed: Set<String> = []
-        for (directory, targets) in Dictionary(grouping: captures, by: \.directory) {
+        try forEachMatchingCapture(captures) { index, current in
+            let capture = captures[index]
+            if current?.sidecar != capture.sidecar { changed.insert(capture.id) }
+        }
+        return changed
+    }
+
+    /// Read each directory once. Only forward file operations can refresh adjustment files.
+    private static func forEachMatchingCapture(
+        _ captures: [PhotoCapture], carryingFiles: Bool = false, _ visit: (Int, PhotoCapture?) throws -> Void
+    ) throws {
+        try Task.checkCancellation()
+        for (directory, targets) in Dictionary(grouping: captures.indices, by: { captures[$0].directory }) {
             try Task.checkCancellation()
             let caseSensitive = caseSensitiveNames(at: directory)
             let byStem = Dictionary(grouping: targets) {
-                identifierComponent($0.storageStem, caseSensitive: caseSensitive)
+                identifierComponent(captures[$0].storageStem, caseSensitive: caseSensitive)
             }
             let members = try readCaptureMembers(in: directory, stems: Set(byStem.keys), caseSensitive: caseSensitive)
             for (stem, reviewed) in byStem {
                 try Task.checkCancellation()
                 let files = members[stem, default: []]
-                for capture in reviewed where captureGroupHasChanged(capture, members: files) {
-                    changed.insert(capture.id)
+                for index in reviewed {
+                    try visit(index, matchingCapture(captures[index], members: files, carryingFiles: carryingFiles))
                 }
             }
         }
         try Task.checkCancellation()
-        return changed
+    }
+
+    /// File commands carry current sidecars. An existing member must still be present.
+    public static func currentCompanions(of selection: [PhotoCapture]) throws -> [PhotoCapture] {
+        var result = selection
+        try forEachMatchingCapture(selection, carryingFiles: true) { index, current in
+            let original = selection[index]
+            guard let current else { throw FileOperationError.changed(original.primary.url) }
+            for previous in original.files where previous.kind == .xmp || previous.kind == .adjustment {
+                guard current.files.contains(where: { $0.kind == previous.kind && $0.url == previous.url }) else {
+                    throw FileOperationError.changed(previous.url)
+                }
+            }
+            guard current.sidecarIsCurrent() else { throw FileOperationError.changed(current.sidecar) }
+            result[index] = current
+        }
+        return result
     }
 
     /// Checks the frozen grouping and every file needed to interpret its portable metadata.
@@ -490,17 +528,13 @@ public enum PhotoLibrary {
     public static func captureGroupHasChanged(_ capture: PhotoCapture) throws -> Bool {
         try Task.checkCancellation()
         guard !capture.hasAmbiguousCompanions else { return true }
-        return try captureGroupHasChanged(capture, members: nearbyCaptureFiles(stem: capture.storageStem, in: capture.directory))
+        let members = try nearbyCaptureFiles(stem: capture.storageStem, in: capture.directory)
+        return matchingCapture(capture, members: members)?.sidecar != capture.sidecar
     }
 
     /// Resolves a dropped regular photo to the group the review grid would move together.
     public static func currentCapture(containing photo: URL) throws -> PhotoCapture? {
-        try currentCapture(containing: photo, in: photo.deletingLastPathComponent().resolvingSymlinksInPath())
-    }
-
-    /// Preserve the reviewed parent spelling when comparing member URLs. An
-    /// alias such as /private/tmp can resolve to /tmp during a later lookup.
-    static func currentCapture(containing photo: URL, in directory: URL) throws -> PhotoCapture? {
+        let directory = photo.deletingLastPathComponent().resolvingSymlinksInPath()
         let url = directory.appendingPathComponent(photo.lastPathComponent)
         let stem = url.deletingPathExtension().lastPathComponent
         let files = try nearbyCaptureFiles(stem: stem, in: directory).sorted { $0.url.lastPathComponent < $1.url.lastPathComponent }
@@ -532,11 +566,15 @@ public enum PhotoLibrary {
         return members
     }
 
-    private static func captureGroupHasChanged(_ capture: PhotoCapture, members: [PhotoFile]) -> Bool {
+    private static func matchingCapture(_ capture: PhotoCapture, members: [PhotoFile], carryingFiles: Bool = false) -> PhotoCapture? {
+        func requiresExactVersion(_ file: PhotoFile) -> Bool {
+            file.kind != .xmp && !(carryingFiles && file.kind == .adjustment)
+        }
         let files = members.sorted { $0.url.lastPathComponent < $1.url.lastPathComponent }
         guard !capture.hasAmbiguousCompanions, let current = groupFiles(key: capture.id, files: files).first,
-              !current.hasAmbiguousCompanions, capture.sidecar == current.sidecar else { return true }
-        return Set(current.files.filter { $0.kind != .xmp }) != Set(capture.files.filter { $0.kind != .xmp })
+              !current.hasAmbiguousCompanions,
+              Set(current.files.filter(requiresExactVersion)) == Set(capture.files.filter(requiresExactVersion)) else { return nil }
+        return current
     }
 
     private static func readCaptureMembers(in directory: URL, stems: Set<String>, caseSensitive: Bool)

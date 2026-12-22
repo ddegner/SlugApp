@@ -10,15 +10,20 @@ struct ReviewMarkPublicationTests {
         defer { fixture.close() }
         let (workspace, tab, reader) = (fixture.workspace, fixture.tab, fixture.reader)
         let first = tab.captures[0]
+        workspace.refreshHistory()
+        await workspace.historyTask?.value
+        await workspace.metadataSaves.drainWrites()
         tab.scope = .picks
         tab.enabledRatings = Set(0...5)
+        try #require(workspace.canWriteMetadata(for: first, in: tab))
         workspace.setPicked(false, for: [first], in: tab, surfaceMode: .grid, clearingFolder: true)
         let batch = try await reader.batch(0)
         try #require(batch == [first])
         // A viewport read publishes a tag before the requested read returns.
         workspace.marksStore.setPortableTag(true, for: first.id)
         tab.updateVisible(marks: workspace.marksStore.displaySnapshot, ratings: workspace.ratings)
-        #expect(tab.visible == [first])
+        #expect(tab.visible.isEmpty)
+        #expect(!workspace.marksStore.entry(for: first.id).displayedTag)
         reader.complete(0, values: [.init(rating: nil, label: nil, tagged: false)])
         await workspace.metadataSaves.drainWrites()
         #expect(tab.visible.isEmpty)

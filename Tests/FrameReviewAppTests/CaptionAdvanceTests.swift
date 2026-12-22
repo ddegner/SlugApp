@@ -36,6 +36,20 @@ struct CaptionAdvanceTests {
         }
     }
 
+    @Test func untouchedPasteDoesNotBlockDeliveryOrClosing() async throws {
+        try await withShortlist(mode: .grid) { workspace, tab, captures in
+            let target = captures[0]
+            let fields = workspace.preferences.metadataPasteFields
+            try await stagePaste(from: captures[2], onto: target, in: tab, workspace: workspace)
+            let paste = try #require(workspace.editorialPastes[target.id]?.draft)
+            paste.setAll(false)
+            #expect(workspace.deliveryHandoffBlock(for: target) == nil)
+            workspace.close(tab)
+            #expect(workspace.editorialDiscardRequest == nil && workspace.editorialPastes[target.id] == nil)
+            #expect(workspace.preferences.metadataPasteFields == fields)
+        }
+    }
+
     @Test func obsoleteDiscardConfirmationCannotCloseAFolderOrReplaceTheCurrentRequest() async throws {
         try await withShortlist(mode: .grid) { workspace, tab, captures in
             let target = captures[0]
@@ -101,7 +115,7 @@ struct CaptionAdvanceTests {
         let version = try await workspace.metadata.read(target.sidecar).version
         workspace.editorialPastes[target.id] = SingleEditorialPaste(
             tabID: tab.id, capture: target, expectedSidecarVersion: version,
-            clipboard: EditorialClipboard(sourceName: source.filename, snapshot: snapshot)
+            clipboard: EditorialClipboard(sourceName: source.filename, snapshot: snapshot), fields: [.metadata(.caption)]
         )
     }
 
@@ -121,6 +135,25 @@ struct CaptionAdvanceTests {
             #expect(destination == first.id)
             #expect(tab.focused == first)
             #expect(captures.allSatisfy { !FileManager.default.fileExists(atPath: $0.sidecar.path) })
+        }
+    }
+
+    @Test func previewPasteFollowsTheCaptionDestinationWithoutChangingSheetSelection() async throws {
+        try await withShortlist(mode: .preview, writeMode: .sidecar) { workspace, tab, captures in
+            let first = captures[0], second = captures[1]
+            tab.selection = [first.id]
+            try await editCaption("Copied in Preview", for: first, in: workspace)
+            try await #require(workspace.copyEditorialMetadata(from: first)).value
+            let destination = try await saveAndWait(first, in: workspace)
+            try #require(destination == second.id)
+            try #require(tab.focused?.id == second.id && tab.selection == [first.id])
+            #expect(!workspace.canPasteEditorialMetadata(in: .grid))
+            try #require(workspace.canPasteEditorialMetadata(in: .preview))
+            workspace.pasteEditorialMetadata(surface: .preview)
+            #expect(workspace.editorialPastes[second.id]?.clipboard.snapshot.values.caption == "Copied in Preview")
+            #expect(workspace.editorialPastes[first.id] == nil)
+            workspace.discardEditorialPaste(for: second)
+            await workspace.metadataSaves.drainWrites()
         }
     }
 
@@ -337,7 +370,6 @@ struct CaptionAdvanceTests {
             let finalPause = try #require(session.navigationKeys.pause)
             let snapshot = InspectorPresentationSnapshot(workspace: workspace, tab: tab, mode: .preview)
             #expect(snapshot.capture == last && snapshot.availableDraft == nil)
-            #expect(!snapshot.hasEditableDraft(autosaving: false))
             #expect(workspace.editableInspectorCapture(first, in: tab, surfaceMode: .preview) == nil)
 
             let edit = ReviewKeyEvent(chord: .init(key: "i"), timestamp: 1.09)
@@ -427,7 +459,7 @@ struct CaptionAdvanceTests {
             let empty = try await workspace.metadata.read(next.sidecar)
             try await editCaption("First frame", for: first, in: workspace)
             workspace.saveMetadata(first, advance: true, surfaceMode: .preview)
-            // The save is submitted synchronously. The destination can change before navigation.
+            // A destination draft can change while the focused read is still in flight.
             try #require(workspace.metadataPending.contains(first.id))
             var value = empty.metadata
             value.caption = "Newer draft"
@@ -466,8 +498,7 @@ struct CaptionAdvanceTests {
                 tab.inspect(third.id)
                 workspace.loadFocusedMetadata()
             } else {
-                // The preflight could not check an unfinished read. Change the
-                // sidecar after moving and before the reader gets to run.
+                // A cold read must use the sidecar present when the reader runs.
                 let outside = XMPStore()
                 let empty = try await outside.read(next.sidecar)
                 _ = try await outside.apply(XMPPatch(caption: .set("Late edit")), to: next.sidecar,
@@ -485,7 +516,8 @@ struct CaptionAdvanceTests {
             if moveAgain {
                 #expect(workspace.drafts[next.id] == nil)
             } else {
-                #expect(destination != next)
+                let disk = try await workspace.metadata.read(next.sidecar)
+                #expect(draft.snapshot.version == disk.version)
                 #expect(draft.value.caption == "Late edit")
             }
         }
@@ -543,7 +575,7 @@ struct CaptionAdvanceTests {
             #expect(Set(cache.neighbors.keys) == [previous.id, last.id])
             let next = try #require(cache.neighbors[last.id])
             let dropped = try #require(cache.neighbors[previous.id]?.pending)
-            _ = try await #require(next.pending).value
+            _ = try await next.pending.value
             #expect(workspace.drafts.isEmpty)
             #expect(tab.focus == current.id)
             // Save & Next uses the shortlist. The common read is the very same work.
@@ -723,7 +755,7 @@ struct CaptionAdvanceTests {
         }
     }
 
-    @Test func saveAndNextUsesTheLatestShortlistWithoutEditingASkippedNeighbor() async throws {
+    @Test func saveAndNextUsesTheShortlistAtSubmissionEvenIfTheSelectionChanges() async throws {
         try await withShortlist(mode: .preview, writeMode: .sidecar) { workspace, tab, photos in
             let first = photos[0], neighbor = photos[1], selected = photos[2]
             let writer = XMPStore()
@@ -738,14 +770,16 @@ struct CaptionAdvanceTests {
             tab.selection = [first.id]
             try await editCaption("Source", for: first, in: workspace)
             workspace.saveMetadata(first, advance: true, surfaceMode: .preview)
-            // The shortcut came from A, but the new shortlist skips B before the advance.
+            #expect(tab.focus == neighbor.id)
             tab.selection = [first.id, selected.id]
             try await waitUntil { workspace.metadataPending.isEmpty }
             await workspace.focusedMetadataTask?.value
-            #expect(tab.focus == selected.id)
-            #expect(workspace.drafts[neighbor.id] == nil)
-            #expect(workspace.drafts[selected.id]?.value.caption == "Selected")
+            #expect(tab.focus == neighbor.id)
+            #expect(tab.selection == [first.id, selected.id])
+            #expect(workspace.drafts[neighbor.id]?.value.caption == "Neighbor")
+            #expect(try await writer.read(first.sidecar).metadata.caption == "Source")
             #expect(try await writer.read(neighbor.sidecar).metadata.caption == "Neighbor")
+            #expect(try await writer.read(selected.sidecar).metadata.caption == "Selected")
         }
     }
 
@@ -965,8 +999,8 @@ struct CaptionAdvanceTests {
             let approved = Set(workspace.currentSelection.map(\.id))
             try #require(approved == [captures[0].id, captures[2].id])
 
-            let execution = try await workspace.startBatchTemplate(preset.template)
-            await workspace.metadataSaves.writes[execution.jobID.uuidString]?.value
+            let execution = try workspace.startBatchTemplate(preset.template)
+            await execution.waitForCompletion()
             #expect(execution.result?.isSuccessful == true)
             #expect(workspace.templateLibrary.current == current)
             #expect(try workspace.templateLibrary.resolveCaptionTemplate(id: preset.id) == named)
@@ -1030,10 +1064,10 @@ struct CaptionAdvanceTests {
             for try await batch in PhotoLibrary.scan(tab.lease.url) where batch.isComplete {
                 tab.replaceCaptures(batch.captures, complete: true, marks: workspace.marksStore.localSnapshot, ratings: workspace.ratings)
             }
-            let execution = try await workspace.startBatchTemplate(stagedTemplate)
+            let execution = try workspace.startBatchTemplate(stagedTemplate)
             try #require(workspace.metadataPending == approved)
             #expect(workspace.templateLibrary.current == previousTemplate)
-            await workspace.metadataSaves.writes[execution.jobID.uuidString]?.value
+            await execution.waitForCompletion()
             #expect(execution.result?.isSuccessful == true)
             #expect(workspace.saveCurrentCaptionTemplate(stagedTemplate))
             #expect(workspace.templateLibrary.current == stagedTemplate)
@@ -1132,9 +1166,9 @@ struct CaptionAdvanceTests {
                 let next = captures[2]
                 let selection = tab.selection
                 let template = CaptionTemplate(caption: "Caption from shortlist template")
-                let execution = try await workspace.startBatchTemplate(template)
+                let execution = try workspace.startBatchTemplate(template)
                 try #require(workspace.metadataPending == [first.id, next.id])
-                await workspace.metadataSaves.writes[execution.jobID.uuidString]?.value
+                await execution.waitForCompletion()
                 #expect(execution.result?.isSuccessful == true)
                 await workspace.focusedMetadataTask?.value
                 let firstPacket = try await workspace.metadata.read(first.sidecar)
@@ -1203,6 +1237,7 @@ struct CaptionAdvanceTests {
             let primary = review.lease.url.deletingLastPathComponent().appending(path: "Ingest", directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: primary, withIntermediateDirectories: true)
             let lease = FolderLease(primary)
+            let selected = review.selection
             let groups = captures.prefix(2).map { [$0.primary.url] }
             let operations = try #require(workspace.operations)
             let ingest = IngestDraft()
@@ -1237,7 +1272,7 @@ struct CaptionAdvanceTests {
                 }
                 workspace.moveFocus(by: 1)
                 #expect(review.focused == captures[1])
-                #expect(review.selection == [captures[1].id])
+                #expect(review.selection == selected)
                 whilePaused = .success(())
             } catch {
                 whilePaused = .failure(error)
@@ -1251,7 +1286,7 @@ struct CaptionAdvanceTests {
             #expect(!workspace.tabs.contains { $0.lease.url == lease.url })
             #expect(workspace.activeTab === review)
             #expect(review.focused == captures[1])
-            #expect(review.selection == [captures[1].id])
+            #expect(review.selection == selected)
             for capture in captures.prefix(2) {
                 let copied = primary.appending(path: capture.primary.url.lastPathComponent)
                 #expect(try Data(contentsOf: copied) == Data(contentsOf: capture.primary.url))
@@ -1266,7 +1301,7 @@ struct CaptionAdvanceTests {
             let original = try Data(contentsOf: photo.primary.url)
             try await editCaption("A verified caption", for: photo, in: workspace)
             workspace.saveMetadata(photo)
-            await workspace.metadataSaves.writes[photo.id]?.value
+            await workspace.metadataSaves.write(for: photo.id)?.value
             let writtenJPEG = try Data(contentsOf: photo.primary.url)
             let writtenSidecar = try Data(contentsOf: photo.sidecar)
             #expect(writtenJPEG != original)
@@ -1397,7 +1432,7 @@ struct CaptionAdvanceTests {
             let progress = workspace.jobStatuses(includingBriefMetadataJobs: true).filter { $0.workflow == .saveMetadata }
             #expect(progress.map(\.message) == [current.filename])
             #expect(!workspace.hasScheduledMetadataAutosave(for: current))
-            #expect(inspector.hasEditableDraft(autosaving: false))
+            #expect(inspector.availableDraft != nil)
 
             workspace.updateInspectorMetadata(current, in: tab, surfaceMode: .grid) {
                 $0.caption = "Caption typed during the rating save"
@@ -1414,7 +1449,7 @@ struct CaptionAdvanceTests {
 
             gate.resume()
             await ratingWrite.value
-            await workspace.metadataSaves.writes[photo.id]?.value
+            await workspace.metadataSaves.write(for: photo.id)?.value
             let savedCapture = try #require(tab.byID[photo.id])
             let saved = try await workspace.metadata.readReviewMetadata(for: savedCapture).values
             #expect(saved.rating == 4)
@@ -1428,7 +1463,7 @@ struct CaptionAdvanceTests {
     }
 
     @Test(arguments: [false, true])
-    func autosaveUndoFollowsTheRatingThatWroteFirst(_ undoWhileRatingIsPending: Bool) async throws {
+    func debouncedCaptionPublishesBeforeRatingAndUndoesInReverse(_ undoWhileRatingIsPending: Bool) async throws {
         let gate = HistoryPublishGate()
         try await withShortlist(mode: .grid, writeMode: .sidecar,
                                 metadataWriter: XMPStore(beforePublish: gate.pause)) { workspace, tab, captures in
@@ -1447,14 +1482,14 @@ struct CaptionAdvanceTests {
             else { workspace.finishMetadataAutosave(for: photo.id) }
             gate.resume()
             await rating.value
-            await workspace.metadataSaves.writes[photo.id]?.value
+            await workspace.metadataSaves.write(for: photo.id)?.value
             if !undoWhileRatingIsPending { workspace.runReviewHistory(.undo) }
             await workspace.reviewUndoTask?.value
 
-            let afterCaptionUndo = try await workspace.metadata.read(photo.sidecar)
-            #expect(afterCaptionUndo.metadata.rating == 4)
-            #expect(afterCaptionUndo.metadata.caption == nil)
-            #expect(workspace.reviewStatusMessage.text == "Undid caption edit")
+            let afterRatingUndo = try await workspace.metadata.read(photo.sidecar)
+            #expect(afterRatingUndo.metadata.rating == nil)
+            #expect(afterRatingUndo.metadata.caption == "Debounced caption")
+            #expect(workspace.reviewStatusMessage.text == "Undid rating change")
             workspace.runReviewHistory(.undo)
             await workspace.reviewUndoTask?.value
             #expect(!FileManager.default.fileExists(atPath: photo.sidecar.path))
@@ -1611,7 +1646,7 @@ struct CaptionAdvanceTests {
             #expect(workspace.handleReviewHistoryShortcut(.redo, in: preview))
             #expect(editor.string == "A caption")
             workspace.saveMetadata(photo)
-            await workspace.metadataSaves.writes[photo.id]?.value
+            await workspace.metadataSaves.write(for: photo.id)?.value
             editor.breakUndoCoalescing()
             editor.insertText(" with unsaved words", replacementRange: NSRange(location: editor.string.utf16.count, length: 0))
             editor.breakUndoCoalescing()
@@ -1664,8 +1699,8 @@ struct CaptionAdvanceTests {
 
             gate.resume()
             await workspace.reviewUndoTask?.value
-            await workspace.metadataSaves.writes[caption.id]?.value
-            #expect(workspace.reviewStatusMessage.text == "Undid tag change on one photo")
+            await workspace.metadataSaves.write(for: caption.id)?.value
+            #expect(workspace.reviewStatusMessage.text == "Undid tag change")
             #expect(workspace.marksStore.entry(for: tagged.id).isTagged)
             let published = try Data(contentsOf: caption.sidecar)
             #expect(workspace.reviewUndoHistory.next(.redo) === tagChange)
@@ -1673,7 +1708,7 @@ struct CaptionAdvanceTests {
             await workspace.reviewUndoTask?.value
             #expect(!workspace.marksStore.entry(for: tagged.id).isTagged)
             #expect(try Data(contentsOf: caption.sidecar) == published)
-            #expect(workspace.reviewStatusMessage.text == "Redid tag change on one photo")
+            #expect(workspace.reviewStatusMessage.text == "Redid tag change")
         }
     }
 
@@ -1701,7 +1736,7 @@ struct CaptionAdvanceTests {
             try await editCaption("Replay this caption", for: photo, in: workspace)
             try #require(workspace.canWriteMetadata(for: photo, in: tab))
             workspace.saveMetadata(photo)
-            let write = try #require(workspace.metadataSaves.writes[photo.id])
+            let write = try #require(workspace.metadataSaves.write(for: photo.id))
             await write.value
             let saved = try Data(contentsOf: photo.sidecar)
             workspace.runReviewHistory(.undo)
@@ -1865,8 +1900,9 @@ struct CaptionAdvanceTests {
             #expect(try Data(contentsOf: photo.sidecar) == external)
             #expect(workspace.reviewUndoHistory.next(direction) == nil)
             let log = await workspace.jobLog.snapshot()
-            #expect(log.entries.contains { $0.step == "Metadata preflight stopped" })
-            #expect(log.entries.contains { $0.step == "\(direction.name) failed" })
+            let failure = try #require(log.entries.first { $0.step == "\(direction.name) failed" })
+            #expect(log.entries.contains { $0.jobID == failure.jobID && $0.affectedPath == photo.sidecar.path
+                && $0.context?.failure?.stage == .writeMetadata && $0.context?.verifiedPaths == [] })
         }
     }
 
@@ -1875,7 +1911,7 @@ struct CaptionAdvanceTests {
             let photo = captures[0]
             try await editCaption("Preserve this caption", for: photo, in: workspace)
             workspace.saveMetadata(photo)
-            await workspace.metadataSaves.writes[photo.id]?.value
+            await workspace.metadataSaves.write(for: photo.id)?.value
             let sidecar = try Data(contentsOf: photo.sidecar)
             let replacement = try testJPEG(red: 0.9)
             try replacement.write(to: photo.primary.url, options: .atomic)
@@ -1899,7 +1935,7 @@ struct CaptionAdvanceTests {
                 tab.focus = photo.id
                 try await editCaption("Saved caption", for: photo, in: workspace)
                 workspace.saveMetadata(photo)
-                await workspace.metadataSaves.writes[photo.id]?.value
+                await workspace.metadataSaves.write(for: photo.id)?.value
             }
             let foreign = try testJPEG(red: 0.9)
             try foreign.write(to: first.primary.url, options: .atomic)
@@ -2130,14 +2166,16 @@ extension CaptionAdvanceTests {
 
     @Test(arguments: [true, false])
     func filteredRatingRespectsAdvanceAtSubmission(auto: Bool) async throws {
-        try await withShortlist(mode: .preview, writeMode: .sidecar) { w, tab, captures in
+        try await withShortlist(mode: .preview, writeMode: .sidecar) { w, tab, originals in
             w.preferences.autoAdvance = auto
-            for cap in captures {
+            for cap in originals {
                 let before = try await w.metadata.read(cap.sidecar)
                 _ = try await w.metadata.apply(XMPPatch(rating: .set(5)), to: cap.sidecar, expected: before.version,
                                                sourceFiles: cap.files.filter { $0.kind.isImage })
                 w.marksStore.setRating(5, for: cap.id)
             }
+            let captures = try await scanTestCaptures(in: tab.lease.url)
+            try #require(captures.map(\.id) == originals.map(\.id))
             tab.scope = .all
             tab.enabledRatings = Set(4...5)
             tab.replaceCaptures(captures, complete: true, marks: w.marksStore.localSnapshot, ratings: w.ratings)
@@ -2173,7 +2211,8 @@ extension CaptionAdvanceTests {
             try await editCaption("Final caption", for: first, in: w)
             w.saveMetadata(first, advance: false, surfaceMode: .grid)
             let drag = w.freezePhotoDrag([first], lease: tab.lease)
-            await w.metadataSaves.writes[first.id]?.value
+            let outbound = try await w.currentPhotosForPasteboard(drag)
+            #expect(ReviewPhotoDrag.outboundFiles(for: outbound).contains { $0.url == first.sidecar })
             try #require(w.receivePhotoDrop(drag, into: PhotoDropDestination(dest, workspace: w), move: false))
             await w.dropTransferTask?.value
             let target = dest.appending(path: first.sidecar.lastPathComponent)
@@ -2181,8 +2220,36 @@ extension CaptionAdvanceTests {
         }
     }
 
-    @Test(arguments: [false, true])
-    func folderCopyWaitsForCaptionPublication(photoDrop: Bool) async throws {
+    @Test func inlineRenameKeepsTheEarlierCaptionWhenTheSourceTabCloses() async throws {
+        let gate = HistoryPublishGate()
+        try await withShortlist(mode: .preview, writeMode: .sidecar,
+                                metadataWriter: XMPStore(beforePublish: gate.pause)) { workspace, tab, photos in
+            defer { gate.resume() }
+            let first = photos[0]
+            let bytes = try Data(contentsOf: first.primary.url)
+            tab.selection = [first.id]
+            try await editCaption("Before rename", for: first, in: workspace)
+            gate.arm()
+            workspace.saveMetadata(first, surfaceMode: .preview)
+            try await waitUntil { gate.entered }
+            let rename = try #require(workspace.renamePhotoInline(first, stem: "Edited", in: tab))
+            workspace.close(tab)
+            gate.resume()
+            await rename.value
+            await workspace.transferTask?.value
+            try #require(workspace.currentJob?.isComplete == true)
+            #expect(try Data(contentsOf: first.directory.appending(path: "Edited.JPG")) == bytes)
+            let sidecar = try await workspace.metadata.read(first.directory.appending(path: "Edited.xmp"))
+            #expect(sidecar.metadata.caption == "Before rename")
+            #expect(!FileManager.default.fileExists(atPath: first.primary.url.path))
+            #expect(!FileManager.default.fileExists(atPath: first.sidecar.path))
+        }
+    }
+
+    enum CopySource: CaseIterable { case folder, closedFolder, photo }
+
+    @Test(arguments: CopySource.allCases)
+    func folderCopyWaitsForCaptionPublication(_ sourceKind: CopySource) async throws {
         let gate = HistoryPublishGate()
         try await withShortlist(mode: .preview, writeMode: .sidecar,
                                 metadataWriter: XMPStore(beforePublish: gate.pause)) { w, tab, photos in
@@ -2197,8 +2264,9 @@ extension CaptionAdvanceTests {
             gate.arm()
             w.saveMetadata(first, advance: false, surfaceMode: .preview)
             try await waitUntil { gate.entered }
-            if photoDrop {
-                try #require(w.receivePhotoDrop(PhotoDropSelection([first], lease: tab.lease),
+            if sourceKind == .closedFolder { w.close(tab) }
+            if sourceKind == .photo {
+                try #require(w.receivePhotoDrop(PhotoFileSelection([first], lease: tab.lease),
                                                 into: PhotoDropDestination(dest, workspace: w), move: false))
             } else {
                 let drop = try #require(w.previewFolderDrop([tab.lease.url], into: dest, action: .copy))
@@ -2211,9 +2279,9 @@ extension CaptionAdvanceTests {
             #expect(!finishedEarly)
             gate.resume()
             await task?.value
-            await w.metadataSaves.writes[first.id]?.value
+            await w.metadataSaves.write(for: first.id)?.value
             let source = try await w.metadata.read(first.sidecar).metadata.caption
-            let output = photoDrop ? dest : dest.appending(path: "Photos")
+            let output = sourceKind == .photo ? dest : dest.appending(path: "Photos")
             let target = output.appending(path: first.sidecar.lastPathComponent)
             let result = try await w.metadata.read(target).metadata.caption
             try #require(source == "Final credit")
@@ -2236,7 +2304,7 @@ extension CaptionAdvanceTests {
             let dest = root.appending(path: "Partial", directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: true)
             _ = w.access.authorize(root)
-            try #require(w.receivePhotoDrop(PhotoDropSelection(Array(photos.prefix(2)), lease: tab.lease),
+            try #require(w.receivePhotoDrop(PhotoFileSelection(Array(photos.prefix(2)), lease: tab.lease),
                                             into: PhotoDropDestination(dest, workspace: w), move: move))
             await w.dropTransferTask?.value
             let published = try FileManager.default.contentsOfDirectory(atPath: dest.path)
@@ -2254,6 +2322,35 @@ extension CaptionAdvanceTests {
             w.runReviewHistory(.redo)
             await w.reviewUndoTask?.value
             #expect(try Data(contentsOf: dest.appending(path: "A.JPG")) == source)
+        }
+    }
+}
+
+extension CaptionAdvanceTests {
+    @Test(arguments: [false, true])
+    func filterRemovalDoesNotReselectAtExport(auto: Bool) async throws {
+        try await withShortlist(mode: .preview, writeMode: .sidecar) { w, tab, caps in
+            w.preferences.autoAdvance = auto
+            tab.scope = .all
+            tab.enabledRatings = [0]
+            for cap in caps { w.marksStore.setRating(0, for: cap.id) }
+            tab.replaceCaptures(caps, complete: true, marks: w.marksStore.localSnapshot, ratings: w.ratings)
+            tab.choose(caps[0].id, extending: false, toggling: false)
+            tab.choose(caps[1].id, extending: false, toggling: true)
+            try #require(tab.selectedCaptures(in: .grid).map(\.filename) == ["A.JPG", "B.JPG"])
+            let task = try #require(w.rate(2, surfaceMode: .preview))
+            await task.value
+            try #require(try await w.metadata.read(caps[1].sidecar).metadata.rating == 2)
+            if !auto { tab.advance(by: 1, surfaceMode: .preview) }
+            try #require(tab.position[caps[1].id] == nil)
+            let visible = tab.selectedCaptures(in: .grid).map(\.filename)
+            w.clearReviewFilters(in: tab)
+            w.beginExport(in: .grid)
+            let draft = try #require(w.exports.draft)
+            let batch = draft.captures.map(\.filename)
+            #expect(visible == ["A.JPG"])
+            #expect(batch == ["A.JPG"])
+            await w.focusedMetadataTask?.value
         }
     }
 }

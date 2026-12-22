@@ -28,24 +28,22 @@ struct CaptureOneCatalogReceipt: Codable, Equatable, Identifiable, Sendable {
     var allowOtherImages: Bool?
     var importNotSubmitted: Bool?
     var batchID: UUID?
+    var groupCount: Int?
 
-    var canRetryImport: Bool {
-        guard batchID == nil, phase != .verified else { return false }
-        // Older Add attempts could retain this flag after submitting a retry.
-        if importNotSubmitted == true { return phase == .needsAttention || allowOtherImages != true }
-        // Older versions reported this exact error before configuring or submitting an import.
-        return phase == .needsAttention
-            && detail == "Capture One created the catalog at a different location. Capture One created \(catalog.path)."
-    }
+    // Legacy receipts did not have a command-level outcome.
+    var jobID: UUID { groupCount == nil ? id : batchID ?? id }
+
+    // A localized message never proves that submission did not happen.
+    var canRetryImport: Bool { phase == .needsAttention && importNotSubmitted == true }
 
     var logJob: JobLogSnapshot.Job {
         .init(id: id, workflow: .captureOneCatalog, date: startedAt, destination: catalog.lastPathComponent)
     }
 
     var unverifiedStatus: JobStatus? {
-        guard batchID == nil, phase != .verified else { return nil }
+        guard phase != .verified else { return nil }
         return JobStatus(
-            id: id, workflow: .captureOneCatalog,
+            id: jobID, workflow: .captureOneCatalog,
             phase: phase == .awaitingVerification ? .awaitingVerification : .needsAttention,
             destination: catalog.path,
             message: detail ?? "Check this catalog to verify which originals Capture One added."

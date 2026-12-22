@@ -3,16 +3,15 @@ import FrameReviewCore
 import SwiftUI
 
 extension FileJob {
-    var canResumeTransfer: Bool { false }
-
     var freshStartMessage: String? {
         guard kind == .copy else { return nil }
         if isPhotoCopy { return "Start a new Copy Photos job from the original selection." }
         return "Start a new Ingest from the original card or folder. Choose an empty job folder if names are already in use."
     }
 
-    var resultCounts: String? {
-        let counts = Dictionary(grouping: items, by: \.outcome).mapValues(\.count)
+    var resultCounts: String {
+        var counts: [OperationOutcome: Int] = [:]
+        for item in items { counts[item.outcome, default: 0] += 1 }
         return "\(counts[.verified, default: 0]) verified, \(counts[.failed, default: 0]) failed, "
             + "\(counts[.uncertain, default: 0]) uncertain, \(counts[.unattempted, default: 0]) unattempted."
     }
@@ -36,7 +35,7 @@ struct TransferRecoverySnapshot: Sendable {
 
         mutating func include(_ item: FileJobItem, in folder: URL, firstFolder: URL?) {
             total += 1
-            if item.status == .complete { verified += 1 }
+            if item.outcome == .verified { verified += 1 }
             if folder != firstFolder { spansFolders = true }
         }
     }
@@ -46,17 +45,13 @@ struct TransferRecoverySnapshot: Sendable {
     let primary: Count
     let backup: Count
     let unfinishedFiles: [FileJobItem]
-    fileprivate let unfinishedGroups: Set<Int>
     let destinations: [URL]
     let reconnectFolders: [URL]
-    let canResume: Bool
 
     init(_ job: FileJob) {
         self.job = job
         summary = job.summary
         let unfinished = Set(job.unfinishedRenameItems.map(\.group))
-        unfinishedGroups = unfinished
-        canResume = job.canResumeTransfer
 
         var primary = Count()
         var backup = Count()
@@ -68,8 +63,11 @@ struct TransferRecoverySnapshot: Sendable {
             let destination = item.destination.deletingLastPathComponent()
             if item.role == .backup { backup.include(item, in: destination, firstFolder: summary.backupDirectory) }
             else { primary.include(item, in: destination, firstFolder: summary.primaryDirectory) }
-            if item.status == .failed { failed.append(item) }
-            else if item.status == .pending { pending.append(item) }
+            switch item.outcome {
+            case .verified: break
+            case .uncertain, .failed: failed.append(item)
+            case .unattempted: pending.append(item)
+            }
 
             destinations.insert(destination)
             if unfinished.contains(item.group) {
@@ -93,11 +91,6 @@ extension Workspace {
         guard let job else { return nil }
         try Task.checkCancellation()
         return await Task.detached(priority: .utility) { TransferRecoverySnapshot(job) }.value
-    }
-
-    func resumeLoggedTransfer(_ job: FileJob, report: (String?) -> Void = { _ in }) {
-        guard job.canResumeTransfer else { return }
-        retry(job, report: report)
     }
 
     func jobLogWindowDidClose() {
@@ -155,7 +148,7 @@ struct JobLogTransferActions: View {
         let read = request
         let latest = displayed == read ? recovery : nil
         let known = read.current ?? persistedSummary ?? latest?.summary
-        let needsRecovery = !read.isRunning && (known.map { ($0.kind == .rename || $0.isIngest) && !$0.isComplete } ?? false)
+        let needsRecovery = !read.isRunning && (known.map { !$0.isComplete } ?? false)
         let load = showsFiles || needsRecovery ? read : nil
         VStack(alignment: .leading, spacing: 7) {
             if let known { summary(known, details: latest, running: read.isRunning) }
@@ -227,7 +220,7 @@ struct JobLogTransferActions: View {
 
     @ViewBuilder private func summary(_ summary: FileJobSummary, details: TransferRecoverySnapshot?, running: Bool) -> some View {
         let progress = running ? workspace.liveTransferProgress : nil
-        let failed = progress?.failedCount ?? summary.failedCount
+        let failed = progress?.failedCount ?? 0
         let primaryCount = progress.map { JobStatus.Count(completed: $0.primary.completed, total: $0.primary.total) }
             ?? details.map { JobStatus.Count(completed: $0.primary.verified, total: $0.primary.total) }
             ?? result?.primary
@@ -237,7 +230,7 @@ struct JobLogTransferActions: View {
         if let primary = summary.primaryDirectory {
             destination(primary, spansFolders: details?.primary.spansFolders == true,
                         count: summary.backupDirectory == nil
-                            ? JobStatus.Count(completed: progress?.completedCount ?? summary.completedCount, total: summary.totalCount)
+                            ? JobStatus.Count(completed: progress?.completedCount ?? primaryCount?.completed ?? summary.completedCount, total: summary.totalCount)
                             : primaryCount)
         }
         if let backup = summary.backupDirectory {
@@ -249,6 +242,9 @@ struct JobLogTransferActions: View {
         }
         if !running, let ending = details?.job.ingestEnding {
             Text(ending.rawValue.capitalized).font(.caption).foregroundStyle(.secondary)
+        }
+        if !running, let job = details?.job, !job.isComplete {
+            Text(verbatim: job.resultCounts).font(.caption).monospacedDigit().foregroundStyle(.secondary)
         } else if failed > 0 {
             Label("\(failed) failed", systemImage: "exclamationmark.circle")
                 .foregroundStyle(.orange).font(.caption).monospacedDigit()
@@ -299,7 +295,6 @@ struct JobLogTransferActions: View {
         case .failed: "Failed"
         case .verified: "Verified"
         }
-        let canReconnect = !running && recovery.canResume && recovery.unfinishedGroups.contains(item.group)
         return VStack(alignment: .leading, spacing: 3) {
             Text(verbatim: item.destination.lastPathComponent).fontWeight(.medium)
                 .lineLimit(1).truncationMode(.middle)
@@ -321,17 +316,6 @@ struct JobLogTransferActions: View {
         .help("\(item.source.path) → \(item.destination.path)")
         .contextMenu {
             Button("Show Destination in Finder") { reveal(folder) }
-            if canReconnect {
-                if source == folder {
-                    Button("Reconnect Folder…") { reconnect(folder, for: recovery.job) }
-                        .disabled(!workspace.canResumeTransfers)
-                } else {
-                    Button("Reconnect Source Folder…") { reconnect(source, for: recovery.job) }
-                        .disabled(!workspace.canResumeTransfers)
-                    Button("Reconnect Destination Folder…") { reconnect(folder, for: recovery.job) }
-                        .disabled(!workspace.canResumeTransfers)
-                }
-            }
         }
     }
 
@@ -349,14 +333,14 @@ struct JobLogTransferActions: View {
             if !recovery.reconnectFolders.isEmpty {
                 if recovery.reconnectFolders.count == 1, let folder = recovery.reconnectFolders.first {
                     Button("Reconnect Folder…") { reconnect(folder, for: recovery.job) }
-                        .disabled(!workspace.canResumeTransfers)
+                        .disabled(!workspace.canReconnectTransferFolders)
                 } else {
                     Menu("Reconnect Folder…") {
                         ForEach(recovery.reconnectFolders, id: \.self) { folder in
                             Button(folderLabel(folder)) { reconnect(folder, for: recovery.job) }
                         }
                     }
-                    .disabled(!workspace.canResumeTransfers)
+                    .disabled(!workspace.canReconnectTransferFolders)
                 }
             }
         }

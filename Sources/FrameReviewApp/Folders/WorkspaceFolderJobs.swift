@@ -55,12 +55,8 @@ extension FolderJob {
 extension Workspace {
     @discardableResult
     func transferDroppedFolders(_ drop: ReviewFolderDrop) -> Bool {
-        guard canAcceptFolderTransfer, drop.action != .move || folderMoveBlock(drop.transfers) == nil,
-              drop.transfers.allSatisfy({
-                  (try? FileOperations.previewReviewFolderTransfer($0.source, into: drop.destination.url, action: drop.action)) == $0
-              }) else { return false }
-        return startFolderJob(drop.transfers.map(FolderRequest.transfer), sources: drop.sources,
-                              parent: drop.destination, sourceParents: drop.sourceParents)
+        startFolderJob(drop.transfers.map(FolderRequest.transfer), sources: drop.sources,
+                       parent: drop.destination, sourceParents: drop.sourceParents)
     }
 
     @discardableResult
@@ -70,9 +66,13 @@ extension Workspace {
         let id = UUID()
         let roots = requests.map(\.intent.source)
         let captures = folderCaptures(within: roots)
+        // A source tab may have closed before this folder command was submitted.
+        let pending = reservedMetadataPhotoIDs.filter { id in
+            roots.contains { PhotoLibrary.captureID(id, isWithin: $0) }
+        }
         for capture in captures { finishMetadataAutosave(for: capture.id) }
         let history = beginReviewAction(kind.historyName(count: requests.count),
-                                        leases: sources + sourceParents + [parent], targets: [])
+                                        leases: sources + sourceParents + [parent], targets: [], id: id)
         dropJobStatus = JobStatus(id: id, workflow: .application, phase: .preparing,
                                   destination: parent.url.path, titleOverride: kind.title)
         dropTransferTask = Task {
@@ -84,7 +84,14 @@ extension Workspace {
                 dropTransferTask = nil
             }
             do {
+                await loadPhotoTransferHistory()
                 try await awaitMetadataForDelivery(captures)
+                if !pending.isEmpty {
+                    await metadataSaves.drainAutosaves(for: Array(pending)) { self.finishMetadataAutosave(for: $0) }
+                    for id in pending {
+                        if let error = marksStore.error(for: id) { throw HandoffAdmissionError(reason: error) }
+                    }
+                }
                 try Task.checkCancellation()
                 guard !isQuitting, !hasReviewModal, !runningTransfer, !exports.isWorking,
                       captureOneCatalogTask == nil, dialog == nil, reviewFileReplayID == nil else {
@@ -132,9 +139,10 @@ extension Workspace {
         guard let first = job.items.first else { return }
         let kind = first.kind
         let name = job.complete ? kind.historyName(count: job.items.count) : "Verified Changes"
-        if let history, !job.receipts.isEmpty {
+        let receipts = job.reversibleReceipts
+        if let history, !receipts.isEmpty {
             history.name = name
-            reviewUndoHistory.finish(history, with: .folders(job.receipts))
+            reviewUndoHistory.finish(history, with: .folders(receipts))
         }
         let status = JobStatus(id: job.id, workflow: .application,
                                phase: job.stopped ? .stopped : (job.complete ? .done : .failed),

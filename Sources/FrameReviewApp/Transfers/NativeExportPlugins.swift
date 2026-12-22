@@ -85,6 +85,19 @@ extension ExportDestination {
     }
 }
 
+extension ExternalEditorFiles {
+    func originals(for captures: [PhotoCapture]) throws -> [PhotoFile] {
+        guard !captures.isEmpty else { throw HandoffAdmissionError(reason: "No photos match \(title).") }
+        return try captures.flatMap { capture in
+            let matches = files(for: capture)
+            guard !matches.isEmpty else {
+                throw HandoffAdmissionError(reason: "\(title) is unavailable for \(capture.filename).")
+            }
+            return matches
+        }
+    }
+}
+
 extension Workspace {
     typealias ExportApplicationLauncher = @MainActor ([URL], URL, FolderLease) async throws -> Void
 
@@ -100,75 +113,93 @@ extension Workspace {
         return try item.applicationURL()
     }
 
-    /// Freeze the preset while metadata saves complete. A closed picker or
-    /// a different selection must never cause a delayed launch.
-    func sendToApplication(_ draft: ExportDraft, launch: ExportApplicationLauncher? = nil,
+    /// Freeze the destination and file choices before waiting on earlier saves.
+    func sendToApplication(_ draft: ExportDraft, excluding excluded: Set<String> = [], launch: ExportApplicationLauncher? = nil,
                            openWebsite: (@MainActor (URL) -> Bool)? = nil) async throws {
-        guard exports.draft === draft, canStartExport, exports.canPerformJobAction,
+        try Task.checkCancellation()
+        guard !isQuitting, exports.draft === draft, exports.canPerformJobAction,
               let item = draft.destinations.selected, let plugin = item.nativePlugin else {
             throw HandoffAdmissionError(reason: "Finish the current operation first.")
         }
-        guard item.movesOriginals else {
-            try await performNativeHandoff(draft, item: item, plugin: plugin, launch: launch, openWebsite: openWebsite)
-            return
+        guard draft.excludedIDs == excluded, draft.eligibleCount > 0 else {
+            throw HandoffAdmissionError(reason: "Review the matching photos in Export.")
         }
-        let task = Task {
-            try await performNativeHandoff(draft, item: item, plugin: plugin, launch: launch, openWebsite: openWebsite)
-        }
-        exports.applicationMoveTask = task
-        defer { exports.applicationMoveTask = nil }
-        try await task.value
-    }
-
-    private func performNativeHandoff(_ draft: ExportDraft, item: ExportDestination, plugin: NativeExportPlugin,
-                                      launch: ExportApplicationLauncher?, openWebsite: (@MainActor (URL) -> Bool)?) async throws {
-        var canContinue: Bool {
-            item.movesOriginals ? exportPrerequisitesMet && !exports.isWorking : canStartExport && exports.canPerformJobAction
-        }
-        if plugin != .openWebsite, needsDeliveryMetadataWait(for: draft.captures) {
-            try await awaitMetadataForDelivery(draft.captures)
-        }
-        try Task.checkCancellation()
-        guard exports.draft === draft, draft.destinations.selected == item, canContinue else { throw CancellationError() }
-
         if let package = item.nativePackage {
             guard draft.nativePackages.contains(package), package.action == plugin else {
                 throw HandoffAdmissionError(reason: "Reload plugins and check this preset.")
             }
         }
-        func validateDelivery() throws {
-            try checkExportMetadata(draft)
-            for capture in draft.captures {
-                if let reason = deliveryHandoffBlock(for: capture) {
-                    throw HandoffAdmissionError(reason: reason)
-                }
-            }
-        }
-        if plugin != .openWebsite {
-            let files = item.files ?? .primaryOriginal
-            let rejected = draft.captures.filter { files.files(for: $0).isEmpty }
-            guard rejected.isEmpty else {
-                throw HandoffAdmissionError(reason: "\(files.title) is unavailable for \(rejected.map(\.filename).joined(separator: ", ")).")
-            }
-        }
-        switch plugin {
-        case .openWebsite:
+        if plugin == .openWebsite {
             let url = try item.websiteURL()
             guard openWebsite?(url) ?? NSWorkspace.shared.open(url) else {
                 throw HandoffAdmissionError(reason: "Couldn’t open \(item.name) in the default browser.")
             }
-        case .openInApplication:
-            let files = item.files ?? .primaryOriginal
-            let captures = draft.captures
-            let originals = captures.flatMap(files.files(for:))
-            guard !originals.isEmpty else {
-                throw HandoffAdmissionError(reason: "No photos match \(files.title).")
+            return
+        }
+        guard canStartExport else { throw HandoffAdmissionError(reason: "Finish the current operation first.") }
+        let jobID = UUID()
+        let source = draft.source
+        let window = draft.reviewWindow
+        let files = item.files ?? .primaryOriginal
+        let naming = draft.exportNaming(for: item)
+        let tab = tabs.first { $0.lease === source }
+        let catalogRoot = tab?.scanRootIdentity
+        let move: (source: FolderScanRootIdentity, folder: FolderLease, root: IngestDirectorySnapshot)?
+        if item.movesOriginals {
+            guard let tab, tab.canWrite, tab.canReviewPhotos, !tab.isLoading, let identity = tab.scanRootIdentity else {
+                throw HandoffAdmissionError(reason: "Move and Open needs a writable APFS source folder.")
             }
-            let url = try await Self.validatedApplication(item, for: originals)
+            guard let settings = item.applicationMove, let folder = draft.destinationFolder,
+                  let root = draft.destinationSnapshot, root.url.path == settings.folder?.path,
+                  naming.target == settings.subfolderPattern else {
+                throw HandoffAdmissionError(reason: "Choose the folder again in Edit Destination.")
+            }
+            move = (identity, folder, root)
+        } else {
+            move = nil
+        }
+
+        if plugin == .captureOneCatalog {
+            guard let tab, catalogRoot != nil, tab.canReviewPhotos, tab.canWrite, !tab.isLoading, !transferReconnectIsKey else {
+                throw HandoffAdmissionError(reason: "Reopen Export from the original writable folder.")
+            }
+        }
+        let inputs = exports.reserve(draft, excluding: excluded, destination: move?.folder.url)
+        defer { exports.release(inputs) }
+        @MainActor func execute() async throws {
+            if needsDeliveryMetadataWait(for: inputs.captures) {
+                try await awaitMetadataForDelivery(inputs.captures)
+            }
             try Task.checkCancellation()
-            guard exports.draft === draft, draft.destinations.selected == item, draft.captures == captures,
-                  canContinue else { throw CancellationError() }
-            try validateDelivery()
+            let captures = inputs.captures
+            if plugin == .captureOneCatalog {
+                guard let catalogRoot else { throw XMPStoreError.sourceChanged }
+                if let block = captures.lazy.compactMap({ self.deliveryHandoffBlock(for: $0) }).first {
+                    throw HandoffAdmissionError(reason: block)
+                }
+                if let behavior = item.catalogBehavior, let pattern = item.catalogName, !pattern.isEmpty {
+                    let groups = try await naming.groups(captures)
+                    let plan = try await catalogPlan(groups, source: source, root: catalogRoot, window: window,
+                                                     files: files, behavior: behavior, jobID: jobID)
+                    try Task.checkCancellation()
+                    if isQuitting { throw CancellationError() }
+                    catalogDelivery.queue = plan[...]
+                    startCatalogGroup()
+                } else {
+                    let inventory = try await CatalogInventory.read(source.url)
+                    try Task.checkCancellation()
+                    if isQuitting { throw CancellationError() }
+                    catalogDelivery.request = try CaptureOneCatalogRequest(
+                        sourceRoot: catalogRoot, window: window, source: source, captures: captures, files: files,
+                        preferredName: item.catalogName, inventory: inventory, jobID: jobID
+                    )
+                }
+                return
+            }
+
+            let originals = try files.originals(for: captures)
+            // The move worker already checks the complete group, including the chosen originals.
+            let url = try await Self.validatedApplication(item, for: move == nil ? originals : [])
             for capture in captures where files.files(for: capture).contains(where: {
                 $0.kind == .raster && PhotoFile.Kind.isJPEGExtension($0.url.pathExtension)
             }) {
@@ -176,48 +207,42 @@ extension Workspace {
                     throw HandoffAdmissionError(reason: reason)
                 }
             }
-            func open(_ paths: [URL], in folder: FolderLease) async throws {
+            @MainActor func open(_ paths: [URL], in folder: FolderLease) async throws {
                 if let launch { try await launch(paths, url, folder) }
-                else { try await openExternalFiles(paths, url, folder, afterMove: item.movesOriginals) }
+                else { try await openExternalFiles(paths, url, folder, afterMove: move != nil) }
+                recordJobLog(jobID: jobID, workflow: .application, step: "Open in Application",
+                             message: "macOS accepted all \(paths.count) files for \(item.name).", affectedPath: folder.url.path)
             }
-            if item.movesOriginals {
-                try await moveForApplication(draft, item: item, originals: originals, open: open)
+            try Task.checkCancellation()
+            if let move {
+                try await moveForApplication(jobID: jobID, selection: captures, originals: originals, naming: naming,
+                                             source: source, sourceRoot: move.source, folder: move.folder, root: move.root, open: open)
             } else {
-                try await open(originals.map(\.url), in: draft.source)
+                if let block = captures.lazy.compactMap({ self.deliveryHandoffBlock(for: $0) }).first {
+                    throw HandoffAdmissionError(reason: block)
+                }
+                try await open(originals.map(\.url), in: source)
             }
-        case .captureOneCatalog:
-            try validateDelivery()
-            let files = item.files ?? .primaryOriginal
-            guard let tab = activeTab, tab.lease === draft.source, tab.canReviewPhotos,
-                  tab.canWrite, !tab.isLoading, !transferReconnectIsKey, transferCommitTask == nil else {
-                throw HandoffAdmissionError(reason: "Reopen Export from the original writable folder.")
+        }
+
+        do {
+            let task = Task { try await execute() }
+            if move != nil { exports.applicationMoveTask = task }
+            else { exports.applicationOpenTask = task }
+            defer {
+                if move != nil { exports.applicationMoveTask = nil }
+                else { exports.applicationOpenTask = nil }
             }
-            if let behavior = item.catalogBehavior, let pattern = item.catalogName, !pattern.isEmpty {
-                let matches = draft.captures.filter { !files.files(for: $0).isEmpty }
-                guard !matches.isEmpty else { throw HandoffAdmissionError(reason: "No photos match \(files.title).") }
-                let naming = draft.exportNaming(for: item)
-                let groups = try await naming.groups(matches)
-                try Task.checkCancellation()
-                guard exports.draft === draft, draft.destinations.selected == item,
-                      tab === activeTab, canStartExport, exports.canPerformJobAction,
-                      matches == draft.captures.filter({ !files.files(for: $0).isEmpty }) else { throw CancellationError() }
-                let plan = try catalogPlan(groups, tab: tab, window: draft.reviewWindow, files: files, behavior: behavior)
-                // Check the entire selection before the first catalog can be created.
-                let allOriginals = plan.flatMap { $0.request.originals }
-                let changed = try await Task.detached(priority: .userInitiated) {
-                    try CaptureOneSelectionValidation.changedCapture(in: matches, originals: allOriginals)
-                }.value
-                try Task.checkCancellation()
-                if let changed { throw HandoffAdmissionError(reason: "\(changed.filename) changed. Refresh the folder.") }
-                guard exports.draft === draft, draft.destinations.selected == item,
-                      tab === activeTab, canStartExport, exports.canPerformJobAction,
-                      matches.allSatisfy({ tab.byID[$0.id] == $0 }) else { throw CancellationError() }
-                try validateDelivery()
-                try startCatalogGroup(CatalogExportQueue(plan))
-            } else {
-                try presentCaptureOneCatalog(tab: tab, window: draft.reviewWindow, captures: draft.captures,
-                                             files: files, preferredName: item.catalogName)
+            try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+        } catch {
+            if !(error is ExportValuePrompt) {
+                let title = move == nil ? item.name : "Move and Open"
+                showJobOutcome(JobStatus(id: jobID, workflow: plugin == .captureOneCatalog ? .captureOneCatalog : .application,
+                                         phase: error is CancellationError ? .stopped : .failed,
+                                         destination: move?.folder.url.path ?? item.name,
+                                         message: error.localizedDescription, titleOverride: title))
             }
+            throw error
         }
     }
 }

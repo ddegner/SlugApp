@@ -26,7 +26,7 @@ struct ShortcutGuidePDFTests {
             baselines.map { y in text(CGRect(x: x, y: y - 7, width: 255, height: 21)) }
         }
         let rows = columns.flatMap { $0 }.filter { !$0.isEmpty }
-        #expect(rows.count == 35)
+        #expect(rows.count == 36)
         return (([header] + rows + [footer]).joined(separator: "\n"), columns.flatMap { $0.suffix(2) })
     }
 
@@ -47,6 +47,7 @@ struct ShortcutGuidePDFTests {
             #expect(text.contains("⌘KFindanycommand"))
             #expect(text.contains("TabNextfield"))
             #expect(text.contains("⌘YCopyphotostoafolder"))
+            #expect(text.contains("EOpenExport"))
             #expect(text.contains("notsetBatchtemplate"))
             for (command, label) in [(ShortcutCommand.rename, "Renameselection"), (.showPreview, "Preview"),
                                      (.zoomToEye, "Zoomtoeye"), (.showSelected, "Showselected")] {
@@ -150,7 +151,8 @@ struct ShortcutGuidePDFTests {
         workspace.saved.exportDestinations = ExportDestinations(items: [.init(name: longName, target: .website("https://example.org"))])
         let modifiers: ShortcutModifiers = [.command, .control, .option, .shift]
         for (command, key) in [(ShortcutCommand.findCommands, "space"), (.previousFrame, "leftArrow"),
-                               (.nextFrame, "rightArrow"), (.exportPhotos, "f20"), (.rate0, "return"), (.colorNone, "delete")] {
+                               (.nextFrame, "rightArrow"), (.exportPhotos, "f19"), (.exportPrimaryDestination, "f20"),
+                               (.rate0, "return"), (.colorNone, "delete")] {
             try library.setBinding(.init(key: key, modifiers: modifiers), for: command, in: custom.id)
         }
         for (index, command) in ShortcutCommand.ratingCommands.dropFirst().enumerated() {
@@ -161,6 +163,7 @@ struct ShortcutGuidePDFTests {
         #expect(wide.text.contains("⌃⌥⇧⌘←⌃⌥⇧⌘→Previous/nextphoto"))
         #expect(wide.text.contains("⌃⌥⇧⌘F10–⌃⌥⇧⌘F14Setstars·⌃⌥⇧⌘Returnclears"))
         #expect(wide.text.contains("Setcolor·⌃⌥⇧⌘Deleteclears"))
+        #expect(wide.text.contains("⌃⌥⇧⌘F19OpenExport"))
         #expect(wide.exports[0].hasPrefix("⌃⌥⇧⌘F20Photo"))
         #expect(wide.exports[0].hasSuffix("Tokyo"))
         #expect(wide.exports[0].count < 40)
@@ -173,6 +176,7 @@ struct ShortcutGuidePDFTests {
         let blank = try read(url, named: "empty")
         #expect(blank.text.contains("notsetFindanycommand"))
         #expect(blank.text.contains("notsetSetstars·Clearnotset"))
+        #expect(blank.text.contains("notsetOpenExport"))
         #expect(blank.exports.last == "notsetDestination4·notset")
         #expect(blank.text.contains("TabNextfield"))
     }

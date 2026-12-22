@@ -82,7 +82,7 @@ struct ExactReviewFilterWorkflowTests {
         workspace.select(current.id, surfaceMode: .preview)
         await workspace.focusedMetadataTask?.value
         workspace.rate(2, surfaceMode: .preview)
-        let write = try #require(workspace.metadataSaves.writes[current.id])
+        let write = try #require(workspace.metadataSaves.write(for: current.id))
         await write.value
         #expect(tab.focused?.filename == "G.jpg")
         #expect(names(tab) == ["D.jpg", "E.jpg", "G.jpg", "H.jpg"])

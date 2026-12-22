@@ -7,6 +7,79 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct MetadataSidebarTests {
+    @Test(arguments: [ReviewMode.grid, .preview], [false, true])
+    func textEditorsStayMountedAndBindOnlyToTheDisplayedDraft(mode: ReviewMode, staleDraft: Bool) async throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReview-Bindings-\(UUID())")
+        let photos = root.appending(path: "Photos", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let jpeg = try testJPEG()
+        for name in ["A.JPG", "B.JPG"] { try jpeg.write(to: photos.appending(path: name)) }
+        var layout = InspectorLayout()
+        layout.setExpanded(true, section: .metadata)
+        let (workspace, tab) = try await open(photos, layout: layout)
+        defer { workspace.close(tab) }
+        tab.mode = mode
+        let first = try #require(tab.focused)
+        let second = try #require(tab.captures.first { $0.id != first.id })
+        if staleDraft {
+            let snapshot = try await workspace.metadata.read(second.sidecar)
+            let previous = XMPMetadata(caption: "Previous revision")
+            let draft = MetadataDraft(source: second.primary, snapshot: snapshot, baseline: previous, value: previous)
+            workspace.draftStore.setDraft(draft, for: second.id)
+            workspace.draftStore.session(for: second.id).revision = MetadataDraftRevision(verified: "outdated")
+        }
+        workspace.updateMetadata(first) {
+            $0.caption = "Unfinished caption"
+            $0.headline = "First headline"
+            $0.keywords = ["Boston"]
+        }
+
+        let (window, host, coordinator) = await showInspector(workspace, tab: tab, mode: mode)
+        defer { window.close() }
+        let caption = try #require(editor("Unfinished caption", in: host) as? NSTextView)
+        let headline = try #require(editor("First headline", in: host) as? NSTextView)
+        let keywords = try #require(editor("Boston", in: host) as? NSTextField)
+
+        // Change the selection without starting the focused read, as during a rapid repeat.
+        tab.choose(second.id, extending: false, toggling: false)
+        await settle(host)
+        let session = workspace.draftStore.session(for: second.id)
+        #expect((session.draft != nil) == staleDraft)
+        #expect(workspace.inspectorDraft(for: second) == nil)
+        #expect(session.fields.isEmpty)
+        #expect(caption.string.isEmpty && headline.string.isEmpty && keywords.stringValue.isEmpty)
+        #expect(coordinator.advanceField(backwards: false, in: window))
+        #expect(window.firstResponder !== caption)
+
+        // A verified but empty draft must accept the first edit in the same controls.
+        workspace.loadFocusedMetadata()
+        await workspace.focusedMetadataTask?.value
+        await settle(host)
+        try #require(workspace.canWriteMetadata(for: second, in: tab))
+        #expect(coordinator.advanceField(backwards: false, in: window))
+        try #require(window.firstResponder === caption)
+        caption.insertText("Second caption", replacementRange: caption.selectedRange())
+        await settle(host)
+        #expect(session.draft?.value.caption == "Second caption")
+        workspace.cancelMetadataAutosave(for: second.id)
+        workspace.updateMetadata(second) {
+            $0.headline = "Second headline"
+            $0.keywords = ["Cambridge"]
+        }
+        await settle(host)
+        #expect(editor("Second caption", in: host) === caption)
+        #expect(editor("Second headline", in: host) === headline)
+        #expect(editor("Cambridge", in: host) === keywords)
+
+        tab.choose(first.id, extending: false, toggling: false)
+        await settle(host)
+        #expect(editor("Unfinished caption", in: host) === caption)
+        #expect(editor("First headline", in: host) === headline)
+        #expect(editor("Boston", in: host) === keywords)
+    }
+
     @Test func extendedDisclosureRemembersEachWindowAcrossReopens() {
         let root = FileManager.default.temporaryDirectory.appending(path: "FrameReview-Disclosure-\(UUID())")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -71,10 +144,7 @@ struct MetadataSidebarTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let store = XMPStore()
         let names = batch ? ["First", "Second"] : ["First"]
-        let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 8, pixelsHigh: 8,
-                                                  bitsPerSample: 8, samplesPerPixel: 3, hasAlpha: false, isPlanar: false,
-                                                  colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
-        let jpeg = try #require(bitmap.representation(using: .jpeg, properties: [:]))
+        let jpeg = try testJPEG()
         for name in names {
             try jpeg.write(to: photos.appending(path: name + ".JPG"))
             let sidecar = photos.appending(path: name + ".xmp")
@@ -84,19 +154,11 @@ struct MetadataSidebarTests {
                                                iptc: [.city: .set(.text("Osaka")), .altText: .set(.text("Accessible description"))]),
                                       to: sidecar, expected: empty.version)
         }
-        let workspace = testWorkspace(supportDirectory: root.appending(path: "Support"))
-        workspace.preferences.metadataWriteMode = .sidecar
-        workspace.refreshHistory()
-        await workspace.historyTask?.value
         var layout = InspectorLayout()
         layout.setExpanded(true, section: .metadata)
         layout.setShown(false, field: .iptc(.altText), section: .metadata)
-        workspace.preferences.inspectorLayout = layout
-        workspace.addTab(FolderLease(photos))
-        let tab = try #require(workspace.activeTab)
+        let (workspace, tab) = try await open(photos, layout: layout)
         defer { workspace.close(tab) }
-        await tab.scanTask?.value
-        await workspace.focusedMetadataTask?.value
         if paste {
             try await #require(workspace.copyEditorialMetadata(from: tab.captures.first)).value
             try #require(workspace.editorialClipboard?.snapshot.values.iptc[.city] == .text("Osaka"))
@@ -115,15 +177,8 @@ struct MetadataSidebarTests {
             let draft = try #require(workspace.selectionMetadataSession?.draft ?? workspace.editorialPastes[capture.id]?.draft)
             try #require(draft.isPaste && draft.checked == [.iptc(.city)])
         }
-        let host = NSHostingView(rootView: MetadataInspector(workspace: workspace, tab: tab, surfaceMode: .grid))
-        let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 320, height: 900),
-                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = host
-        workspace.windowRouter.register(window, as: .contactSheet)
-        window.orderBack(nil)
+        let (window, host, coordinator) = await showInspector(workspace, tab: tab, mode: .grid)
         defer { window.close() }
-        await settle(host)
         let caption = try #require(editor("Caption value", in: host))
         let headline = try #require(editor("Headline value", in: host))
         #expect(editor("Osaka", in: host) == nil)
@@ -155,7 +210,6 @@ struct MetadataSidebarTests {
         let headlineRect = headline.convert(headline.bounds, to: host)
         #expect(headlineRect.minX > captionRect.maxX)
         #expect(abs(headlineRect.minY - captionRect.minY) < 1)
-        let coordinator = workspace.windowRouter.contactSheetFocus
         #expect(coordinator.advanceField(backwards: false, in: window))
         #expect(coordinator.actualTarget(in: window) == .metadata(.metadata(.headline)))
         #expect(coordinator.advanceField(backwards: false, in: window))
@@ -207,7 +261,7 @@ struct MetadataSidebarTests {
                 #expect(workspace.inspectorDraft(for: capture)?.value.iptc[.city] == .text("Kyoto"))
             }
             workspace.saveMetadata(capture)
-            await workspace.metadataSaves.writes[capture.id]?.value
+            await workspace.metadataSaves.write(for: capture.id)?.value
         }
         for name in names {
             let saved = try await store.read(photos.appending(path: name + ".xmp"))
@@ -234,6 +288,41 @@ struct MetadataSidebarTests {
         let narrowCaption = caption.convert(caption.bounds, to: host)
         #expect(abs(narrowHeadline.minX - narrowCaption.minX) < 1)
         #expect(abs(narrowHeadline.minY - narrowCaption.minY) > narrowCaption.height)
+    }
+
+    private func open(_ photos: URL, layout: InspectorLayout) async throws -> (Workspace, ReviewTab) {
+        let workspace = testWorkspace(supportDirectory: photos.deletingLastPathComponent().appending(path: "Support"))
+        workspace.preferences.metadataWriteMode = .sidecar
+        workspace.refreshHistory()
+        await workspace.historyTask?.value
+        workspace.preferences.inspectorLayout = layout
+        workspace.addTab(FolderLease(photos))
+        let tab = try #require(workspace.activeTab)
+        await tab.scanTask?.value
+        await workspace.focusedMetadataTask?.value
+        return (workspace, tab)
+    }
+
+    private func showInspector(
+        _ workspace: Workspace, tab: ReviewTab, mode: ReviewMode
+    ) async -> (NSWindow, NSView, ReviewFocusCoordinator) {
+        let host = NSHostingView(rootView: MetadataInspector(workspace: workspace, tab: tab, surfaceMode: mode))
+        let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 320, height: 900),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        let role: ReviewWindow = mode == .preview ? .preview : .contactSheet
+        workspace.windowRouter.register(window, as: role)
+        window.orderBack(nil)
+        await settle(host)
+        return (window, host, workspace.focusCoordinator(for: role))
+    }
+
+    private func testJPEG() throws -> Data {
+        let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 8, pixelsHigh: 8,
+                                                  bitsPerSample: 8, samplesPerPixel: 3, hasAlpha: false, isPlanar: false,
+                                                  colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        return try #require(bitmap.representation(using: .jpeg, properties: [:]))
     }
 
     private func settle(_ host: NSView) async {

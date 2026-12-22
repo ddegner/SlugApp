@@ -9,26 +9,29 @@ extension CopyDraft {
 }
 
 extension Workspace {
-    private var canOpenCopyWindow: Bool { !hasReviewModal && !isQuitting }
-    var canBeginCopyPhotos: Bool { canBeginCopyPhotos(in: activeReviewMode) }
-
-    func canBeginCopyPhotos(in mode: ReviewMode) -> Bool {
-        canOpenCopyWindow && (copyDraft != nil || deliverySelection(in: mode) != nil)
-    }
+    var canBeginCopyPhotos: Bool { copyPhotosAction(in: activeReviewMode).isEnabled }
 
     func beginCopyPhotos(in mode: ReviewMode? = nil) {
-        guard canOpenCopyWindow else { return }
+        copyPhotosAction(in: mode ?? activeReviewMode).perform()
+    }
+
+    func copyPhotosAction(in mode: ReviewMode) -> ReviewCommandAction {
+        guard !hasReviewModal, !isQuitting else { return .unavailable }
         if copyDraft != nil {
-            presentTransferWindow?(.copyPhotos)
-            return
+            return .init(isEnabled: true) { self.presentTransferWindow?(.copyPhotos) }
         }
-        guard let tab = activeTab, let selection = deliverySelection(in: mode ?? activeReviewMode) else { return }
-        let canCopyToSource = tab.canWrite && FileManager.default.isWritableFile(atPath: tab.lease.url.path)
-        let draft = CopyDraft(copyCaptures: selection, canCopyToSource: canCopyToSource)
-        draft.source = tab.lease
-        let initial = CopyPhotoOptions(destination: .sourceSubfolder, subfolderPattern: "Edit", completion: .open)
-        setCopyPhotoOptions(draft.copyTemplate(saved.copyPhotoOptions ?? initial), for: draft)
-        transferWorkflow.draft = draft
+        guard let tab = activeTab, let photos = deliverySelection(in: mode) else { return .unavailable }
+        let source = tab.lease
+        let canWrite = tab.canWrite
+        return .init(isEnabled: true) {
+            guard self.dialog == nil, !self.isQuitting else { return }
+            let selection = PhotoFileSelection(photos, lease: source)
+            let canCopyToSource = canWrite && FileManager.default.isWritableFile(atPath: source.url.path)
+            let draft = CopyDraft(selection: selection, canCopyToSource: canCopyToSource)
+            let initial = CopyPhotoOptions(destination: .sourceSubfolder, subfolderPattern: "Edit", completion: .open)
+            self.setCopyPhotoOptions(draft.copyTemplate(self.saved.copyPhotoOptions ?? initial), for: draft)
+            self.transferWorkflow.draft = draft
+        }
     }
 
     func setCopyPhotoOptions(_ options: CopyPhotoOptions, for draft: CopyDraft, retryDestination: Bool = false) {
@@ -190,55 +193,23 @@ extension Workspace {
             )
             try Task.checkCancellation()
             let preview = try await operations.previewPhotoCopy(
-                groups: groups, destination: root.url, subfolder: subfolder, conflicts: policy
+                groups: groups, destination: root.url, subfolder: subfolder, conflicts: policy,
+                jobID: draft.acceptedAction?.id ?? request
             )
             guard draft.isCurrentPreview(request), self.dialog === draft, draft.copyOptions == options,
-                  draft.copyDestinationRoot === root, self.preferences.metadataWriteMode == writePolicy,
-                  self.preferences.metadataReadOrder == order else { return }
-            guard draft.matchingCopyCaptures == captures else { throw HandoffAdmissionError(reason: Self.copyMetadataChanged) }
-            if let block = copyJPEGDeliveryBlock(captures, options: options, embedsSavedXMP: embedsSavedXMP) {
-                throw HandoffAdmissionError(reason: block)
-            }
+                  draft.copyDestinationRoot === root else { return }
             draft.review = ReviewedCopy(
-                preview: preview, captures: captures, root: root, options: options, writePolicy: writePolicy, readOrder: order,
+                preview: preview, captures: captures, root: root, options: options, embedsSavedXMP: embedsSavedXMP,
                 template: .init(name: templateName, hasChanges: groups.contains { $0.metadata != nil }),
                 gpsFields: metadata?.requestedGPSFields ?? [], locationWarning: locationWarning
             )
         }
     }
 
-    func commitCopyPhotos(_ draft: CopyDraft, operations: FileOperations) -> Task<Void, Never>? {
-        guard dialog === draft, draft.review?.canCommit == true, draft.copyDestinationRoot != nil else { return nil }
-        let captures = draft.matchingCopyCaptures
-        guard needsDeliveryMetadataWait(for: captures) else {
-            return confirmCopyPhotos(draft, operations: operations)
-        }
-        draft.committing = true
-        draft.waitingForCopyMetadata = true
-        draft.error = nil
-        let wait = Task {
-            do {
-                defer {
-                    draft.copyMetadataWait = nil
-                    draft.waitingForCopyMetadata = false
-                    draft.committing = false
-                }
-                try await awaitMetadataForDelivery(captures)
-            } catch {
-                if !Task.isCancelled { draft.error = error.localizedDescription }
-                return
-            }
-            guard !isQuitting, dialog === draft else { return }
-            await confirmCopyPhotos(draft, operations: operations)?.value
-        }
-        draft.copyMetadataWait = wait
-        return wait
-    }
-
     private static let copyOptionsChanged = "Copy settings changed."
     private static let copyMetadataChanged = "Metadata changed."
 
-    private func confirmCopyPhotos(_ draft: CopyDraft, operations: FileOperations) -> Task<Void, Never>? {
+    func commitCopyPhotos(_ draft: CopyDraft, operations: FileOperations) -> Task<Void, Never>? {
         guard dialog === draft, let review = draft.review, review.canCommit else { return nil }
         guard review.matches(draft) else {
             draft.invalidatePlan()
@@ -246,27 +217,12 @@ extension Workspace {
             return nil
         }
         let preview = review.preview
-        if review.writePolicy != preferences.metadataWriteMode || review.readOrder != preferences.metadataReadOrder {
-            draft.invalidatePlan()
-            draft.error = "Metadata settings changed."
-            return nil
-        }
-        let captures = draft.matchingCopyCaptures
-        guard review.captures == captures else {
-            draft.invalidatePlan()
-            draft.error = Self.copyMetadataChanged
-            return nil
-        }
+        let captures = review.captures
         let options = review.options
         let storedOptions = draft.storedCopyOptions
-        let embedsSavedXMP = options.embedSavedXMP ?? review.writePolicy.embedsJPEG
-        if let block = copyJPEGDeliveryBlock(captures, options: options, embedsSavedXMP: embedsSavedXMP)
-            ?? copyPlanBlock(for: preview) {
-            draft.error = block
-            return nil
-        }
         draft.committing = true
         draft.error = nil
+        draft.waitingForCopyMetadata = needsDeliveryMetadataWait(for: captures)
         let action: PhotoCopyFinishAction? = switch options.completion {
         case .none: nil
         case .open: .open
@@ -281,6 +237,11 @@ extension Workspace {
                 if admitted && transferTask == nil { refreshHistory() }
             }
             do {
+                if draft.waitingForCopyMetadata {
+                    defer { draft.waitingForCopyMetadata = false }
+                    try await awaitMetadataForDelivery(captures)
+                    guard !isQuitting, dialog === draft, draft.review != nil else { return }
+                }
                 let job = try await operations.confirmPhotoCopy(preview, after: action) { @MainActor in
                     // Consume an in-flight history refresh before freezing the projection through launch.
                     while let refresh = self.historyTask { await refresh.value }
@@ -290,18 +251,15 @@ extension Workspace {
                         draft.invalidatePlan()
                         throw HandoffAdmissionError(reason: Self.copyOptionsChanged)
                     }
-                    if review.writePolicy != self.preferences.metadataWriteMode || review.readOrder != self.preferences.metadataReadOrder {
-                        draft.invalidatePlan()
-                        throw HandoffAdmissionError(reason: "Metadata settings changed.")
-                    }
                     guard draft.matchingCopyCaptures == captures else {
                         draft.invalidatePlan()
                         throw HandoffAdmissionError(reason: Self.copyMetadataChanged)
                     }
-                    if let block = self.copyJPEGDeliveryBlock(captures, options: options, embedsSavedXMP: embedsSavedXMP) {
+                    if let block = self.copyJPEGDeliveryBlock(captures, options: options, embedsSavedXMP: review.embedsSavedXMP) {
                         throw HandoffAdmissionError(reason: block)
                     }
-                    try self.admitHandoff(captures, copyPlan: preview)
+                    if let block = self.copyPlanBlock(for: preview) { throw HandoffAdmissionError(reason: block) }
+                    self.transferWorkflow.admit(captures)
                 }
                 let destination = FolderLease.reusing(review.root, for: preview.destination)
                 let locationWarning = review.locationWarning
@@ -313,7 +271,7 @@ extension Workspace {
                 saved.copyPhotoOptions = storedOptions
                 saveWorkspace()
             } catch {
-                draft.error = error.localizedDescription
+                if !Task.isCancelled { draft.error = error.localizedDescription }
             }
         }
         transferWorkflow.commitTask = task
@@ -323,8 +281,7 @@ extension Workspace {
     func finishCopyPhotos(at destination: FolderLease, action: PhotoCopyFinishAction) {
         switch action {
         case .open:
-            access.remember(destination, asRecent: true)
-            addTab(destination, activateTab: false)
+            addTab(destination, reference: access.remember(destination, asRecent: true), activateTab: false)
         case .reveal:
             NSWorkspace.shared.activateFileViewerSelecting([destination.url])
         }

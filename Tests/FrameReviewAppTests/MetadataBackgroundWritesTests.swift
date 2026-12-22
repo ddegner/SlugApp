@@ -9,6 +9,12 @@ import UniformTypeIdentifiers
 
 @MainActor
 struct MetadataBackgroundWritesTests {
+    private func queuedSaves(_ workspace: Workspace) -> [String] {
+        workspace.jobStatuses(includingBriefMetadataJobs: true).compactMap {
+            $0.isQueued && $0.workflow == .saveMetadata && $0.phase == .running ? $0.message : nil
+        }
+    }
+
     @Test(arguments: [true, false])
     func ratingAndColorShortcutsKeepBothMarksOnTheOriginalPhoto(ratingFirst: Bool) async throws {
         let gate = EmbeddingGate(pauses: 1)
@@ -54,7 +60,7 @@ struct MetadataBackgroundWritesTests {
             _ = try #require(workspace.setLabel(.blue, surfaceMode: .grid))
             await batch.value
             await workspace.metadataSaves.drainWrites()
-            #expect(workspace.metadataSaves.pendingMarks.isEmpty)
+            #expect(!workspace.metadataSaves.hasWork)
             #expect(try await workspace.metadata.read(first.sidecar).metadata.label == "Blue")
             #expect(try await workspace.metadata.read(first.sidecar).metadata.rating == 5)
             #expect(try await workspace.metadata.read(frames[1].sidecar).metadata.rating == 2)
@@ -152,26 +158,27 @@ struct MetadataBackgroundWritesTests {
             tab.choose(frame.id, extending: false, toggling: false)
             workspace.preferences.metadataWriteMode = .sidecar
             workspace.rate(2, surfaceMode: .grid)
-            let initialWrite = try #require(workspace.metadataSaves.writes[frame.id])
+            let initialWrite = try #require(workspace.metadataSaves.write(for: frame.id))
             await initialWrite.value
 
             workspace.preferences.metadataWriteMode = .sidecarAndJPEG
             let labelWrite = try #require(workspace.setLabel(.red, surfaceMode: .preview))
             try await waitUntil { gate.calls == 1 }
             workspace.rate(4, surfaceMode: .preview)
-            #expect(workspace.ratings[frame.id] == 4)
+            #expect(workspace.marksStore.entry(for: frame.id).displayedRating == 4)
             #expect(tab.focus == frames[1].id)
 
             tab.markDriveDisconnected()
             gate.resume()
             await labelWrite.value
+            await workspace.metadataSaves.drainWrites()
 
             let saved = try await workspace.metadata.read(frame.sidecar)
             #expect(saved.metadata.label == "Red")
             #expect(saved.metadata.rating == 2)
             #expect(workspace.portableLabels[frame.id] == "Red")
             #expect(workspace.ratings[frame.id] == 2)
-            #expect(workspace.requestedRating(for: frame.id) == nil)
+            #expect(workspace.marksStore.entry(for: frame.id).queuedRating == nil)
             let reason = "The photo’s drive is disconnected."
             #expect(workspace.metadataErrors[frame.id] == reason)
             #expect(workspace.jobOutcomes.contains {
@@ -180,14 +187,47 @@ struct MetadataBackgroundWritesTests {
         }
     }
 
-    @Test func batchWaitsForTheCurrentCaptureWhileIndependentInteractiveWritesStayResponsive() async throws {
+    @Test func queuedCommandsVerifyInAcceptanceOrderEvenForDifferentPhotos() async throws {
+        let gate = EmbeddingGate(pauses: 3)
+        try await withFrames(count: 3, writer: XMPStore(beforePublish: gate.pause)) { workspace, tab, frames in
+            defer { gate.resumeAll() }
+            let reader = XMPStore()
+            let first = try #require(workspace.registerReviewMark(.rating(3), for: Array(frames.prefix(2)), in: tab, mode: .grid))
+            try await waitUntil { gate.calls == 1 }
+            let last = frames[2]
+            let next = try #require(workspace.registerReviewMark(.rating(5), for: [last], in: tab, mode: .grid))
+            #expect(workspace.marksStore.entry(for: last.id).queuedRating == 5)
+            #expect(queuedSaves(workspace) == [last.filename])
+            gate.resume()
+            try await waitUntil { gate.calls == 2 }
+            #expect(!FileManager.default.fileExists(atPath: last.sidecar.path))
+            gate.resume()
+            await first.value
+            try await waitUntil { gate.calls == 3 }
+            for photo in frames.prefix(2) {
+                #expect(try await reader.readEmbedded(photo.primary.url).rating == 3)
+            }
+            gate.resume()
+            await next.value
+            #expect(queuedSaves(workspace).isEmpty)
+            #expect(try await reader.readEmbedded(last.primary.url).rating == 5)
+            workspace.runReviewHistory(.undo)
+            await workspace.reviewUndoTask?.value
+            #expect(try await reader.readEmbedded(last.primary.url).rating == nil)
+            for photo in frames.prefix(2) {
+                #expect(try await reader.readEmbedded(photo.primary.url).rating == 3)
+            }
+        }
+    }
+
+    @Test func ratingDisplaysImmediatelyAndWaitsForTheWholeTemplateToVerify() async throws {
         let gate = EmbeddingGate(pauses: 3)
         try await withFrames(count: 18, writer: XMPStore(beforePublish: gate.pause)) { workspace, tab, frames in
             defer { gate.resumeAll() }
             let interactive = frames[17]
             tab.selection = Set(frames.prefix(17).map(\.id))
             tab.focus = frames[0].id
-            let batch = try await workspace.startBatchTemplate(CaptionTemplate(caption: "Batch caption"))
+            let batch = try workspace.startBatchTemplate(CaptionTemplate(caption: "Batch caption"))
             try await waitUntil { gate.calls == 1 }
             #expect(!FileManager.default.fileExists(atPath: frames[1].sidecar.path))
             #expect(workspace.handoffBlock(for: frames[0]) != nil)
@@ -200,21 +240,23 @@ struct MetadataBackgroundWritesTests {
 
             tab.choose(interactive.id, extending: false, toggling: false)
             workspace.rate(4, surfaceMode: .grid)
-            try await waitUntil { workspace.metadataSaves.pendingMarks[interactive.id]?.embeddingID != nil }
-            try await waitUntil { gate.calls == 2 }
-            #expect(try await workspace.metadata.read(interactive.sidecar).metadata.rating == 4)
+            #expect(workspace.marksStore.entry(for: interactive.id).displayedRating == 4)
+            #expect(queuedSaves(workspace) == [interactive.filename])
+            #expect(!FileManager.default.fileExists(atPath: interactive.sidecar.path))
             #expect(batch.verified == 0)
             gate.resume()
+            try await waitUntil { gate.calls == 2 }
+            #expect(batch.verified == 1)
+            #expect(!FileManager.default.fileExists(atPath: interactive.sidecar.path))
             gate.resume()
             try await waitUntil { gate.calls == 3 }
-            await workspace.metadataSaves.writes[interactive.id]?.value
-            #expect(try await workspace.metadata.readEmbedded(interactive.primary.url).rating == 4)
-            #expect(try await workspace.metadata.readEmbedded(frames[1].primary.url).caption == nil)
+            #expect(batch.verified == 2)
+            #expect(!FileManager.default.fileExists(atPath: interactive.sidecar.path))
             gate.resume()
-
             let flush = try #require(workspace.flushPendingSaves())
             #expect(await flush.value)
             #expect(batch.verified == 17)
+            #expect(try await workspace.metadata.readEmbedded(interactive.primary.url).rating == 4)
             #expect(workspace.metadataPending.isEmpty)
             #expect(gate.calls == 18)
             #expect(try await workspace.metadata.readEmbedded(frames[16].primary.url).caption == "Batch caption")
@@ -228,7 +270,7 @@ struct MetadataBackgroundWritesTests {
             tab.selection = Set(frames.map(\.id))
             var alerts = 0
             workspace.reviewActivity.failureSound = { alerts += 1 }
-            let execution = try await workspace.startBatchTemplate(CaptionTemplate(caption: "Delivery"))
+            let execution = try workspace.startBatchTemplate(CaptionTemplate(caption: "Delivery"))
             try await waitUntil { gate.calls == 1 }
             workspace.stopJob(execution.jobStatus)
             #expect(execution.jobStatus.phase == .stopping && !execution.jobStatus.canStop)
@@ -251,11 +293,10 @@ struct MetadataBackgroundWritesTests {
         try await withFrames(count: 3, writer: XMPStore(beforePublish: gate.pause)) { workspace, tab, frames in
             let originalBytes = try frames.map { try Data(contentsOf: $0.primary.url) }
             tab.selection = Set(frames.map(\.id))
-            let batch = try await workspace.startBatchTemplate(CaptionTemplate(caption: "Batch caption"))
-            await workspace.metadataSaves.writes[batch.jobID.uuidString]?.value
+            let batch = try workspace.startBatchTemplate(CaptionTemplate(caption: "Batch caption"))
+            await batch.waitForCompletion()
             let result = try #require(batch.result)
             #expect(result.outcomes.map(\.status) == [.saved, .partial, .unwritten])
-            #expect(result.retryableIDs.isEmpty)
             #expect(gate.calls == 2)
             for (index, frame) in frames.enumerated() {
                 #expect((try Data(contentsOf: frame.primary.url) == originalBytes[index]) == (index != 0))
@@ -265,10 +306,87 @@ struct MetadataBackgroundWritesTests {
                 }
             }
             #expect(try await workspace.metadataSaves.journal.records(in: tab.lease.url).isEmpty)
+
+            let failed = try #require(tab.byID[frames[1].id])
+            #expect(workspace.deliveryHandoffBlock(for: failed) != nil)
+            #expect(result.outcomes[1].affectedFile == failed.primary.url)
+            let log = await workspace.jobLog.snapshot(matching: .init(jobID: batch.jobID, order: .oldestFirst))
+            let files = log.entries.filter { $0.step.hasPrefix("Metadata · ") }
+            #expect(files.map(\.step) == ["Metadata · verified", "Metadata · verified", "Metadata · verified",
+                                         "Metadata · failed", "Metadata · unattempted", "Metadata · unattempted"])
+            #expect(files.compactMap(\.affectedPath) == frames.flatMap { [$0.sidecar.path, $0.primary.url.path] })
+            #expect(log.entries.count { $0.severity == .error } == 1)
+            tab.choose(failed.id, extending: false, toggling: false)
+            let request = try #require(workspace.embeddingRequest(in: .jpeg))
+            let correction = try #require(workspace.embedMetadata(request))
+            await correction.value
+            let repaired = try #require(tab.byID[failed.id])
+            #expect(try await workspace.metadata.readEmbedded(repaired.primary.url).caption == "Batch caption")
+            #expect(workspace.deliveryHandoffBlock(for: repaired) == nil)
+            #expect(!FileManager.default.fileExists(atPath: frames[2].sidecar.path))
         }
     }
 
-    @Test func embeddingFailureStopsTheQueuedMarkAndKeepsTheVerifiedRating() async throws {
+    @Test(arguments: [MetadataWritePolicy.sidecarAndJPEG, .jpeg])
+    func batchLosingTheImageAfterExchangeReportsItsURLAndBlocksDependentWrites(_ policy: MetadataWritePolicy) async throws {
+        let disconnect = OSAllocatedUnfairLock(initialState: Optional<URL>.none)
+        let writer = XMPStore(beforePublish: {}, afterExchange: {
+            if let url = disconnect.withLock({ $0 }) { try? FileManager.default.removeItem(at: url) }
+        })
+        try await withFrames(count: 2, writer: writer) { workspace, tab, frames in
+            let first = frames[0]
+            let untouched = try Data(contentsOf: frames[1].primary.url)
+            disconnect.withLock { $0 = first.primary.url }
+            workspace.preferences.metadataWriteMode = policy
+            tab.selection = Set(frames.map(\.id))
+            let job = try workspace.startBatchTemplate(CaptionTemplate(caption: "Delivery"))
+            await workspace.metadataSaves.drainWrites()
+
+            let result = try #require(job.result)
+            #expect(result.outcomes.map(\.status) == [.uncertain, .unwritten])
+            #expect(result.outcomes.first?.affectedFile == first.primary.url)
+            #expect(workspace.metadataEmbeddingIssue(for: first, format: .jpeg)?.publicationUncertain == true)
+            #expect(throws: HandoffAdmissionError.self) {
+                try workspace.requireMetadataDestinations(for: first, policy: policy)
+            }
+            let log = await workspace.jobLog.snapshot(matching: .init(jobID: job.jobID))
+            let issue = try #require(log.entries.first { $0.severity == .error })
+            #expect(issue.affectedPath == first.primary.url.path)
+            #expect(issue.message.contains("1 uncertain"))
+            #expect(log.entries.count { $0.step == "Metadata · uncertain" } == 1)
+            #expect(log.entries.count { $0.step == "Metadata · verified" } == (policy.writesSidecar ? 1 : 0))
+            #expect(log.entries.count { $0.step == "Metadata · unattempted" } == (policy.writesSidecar ? 2 : 1))
+            #expect(try Data(contentsOf: frames[1].primary.url) == untouched)
+            #expect(!FileManager.default.fileExists(atPath: frames[1].sidecar.path))
+            #expect(FileManager.default.fileExists(atPath: first.sidecar.path) == policy.writesSidecar)
+        }
+    }
+
+    @Test func batchKeepsItsFilesAndDestinationsAfterClosingTheTab() async throws {
+        let gate = EmbeddingGate(pauses: 1)
+        try await withFrames(count: 3, writer: XMPStore(beforePublish: gate.pause)) { workspace, tab, frames in
+            defer { gate.resumeAll() }
+            tab.selection = Set(frames.prefix(2).map(\.id))
+            let job = try workspace.startBatchTemplate(CaptionTemplate(caption: "Original choice"))
+            try await waitUntil { gate.calls == 1 }
+            tab.choose(frames[2].id, extending: false, toggling: false)
+            workspace.preferences.metadataWriteMode = .sidecar
+            workspace.close(tab)
+            gate.resume()
+            await workspace.metadataSaves.drainWrites()
+
+            #expect(job.result?.outcomes.map(\.id) == frames.prefix(2).map(\.id))
+            #expect(job.result?.isSuccessful == true)
+            for capture in frames.prefix(2) {
+                #expect(try await workspace.metadata.read(capture.sidecar).metadata.caption == "Original choice")
+                #expect(try await workspace.metadata.readEmbedded(capture.primary.url).caption == "Original choice")
+            }
+            #expect(!FileManager.default.fileExists(atPath: frames[2].sidecar.path))
+            #expect(try await workspace.metadata.readEmbedded(frames[2].primary.url).caption == nil)
+        }
+    }
+
+    @Test func independentLabelCannotRetryOrClearAFailedRating() async throws {
         let gate = EmbeddingGate(pauses: 1, failingCall: 1)
         try await withFrames(count: 1, writer: XMPStore(beforePublish: gate.pause)) { workspace, tab, frames in
             defer { gate.resumeAll() }
@@ -278,17 +396,19 @@ struct MetadataBackgroundWritesTests {
             try await waitUntil { gate.calls == 1 }
             _ = try #require(workspace.setLabel(.red, surfaceMode: .grid))
             gate.resume()
-            await workspace.metadataSaves.writes[frame.id]?.value
+            await workspace.metadataSaves.write(for: frame.id)?.value
             let saved = try await workspace.metadata.read(frame.sidecar)
             #expect(saved.metadata.rating == 3)
-            #expect(saved.metadata.label == nil)
+            #expect(saved.metadata.label == "Red")
+            let embedded = try await workspace.metadata.readEmbedded(frame.primary.url)
+            #expect(embedded.label == "Red" && embedded.rating == nil)
             #expect(workspace.ratings[frame.id] == 3)
-            #expect(workspace.metadataErrors[frame.id]?.contains("queued mark was not saved") == true)
+            #expect(workspace.marksStore.entry(for: frame.id).failedFields == [.rating])
+            #expect(workspace.deliveryHandoffBlock(for: frame) != nil)
             let warning = try #require(InspectorPresentationSnapshot(workspace: workspace, tab: tab).save?.warning)
-            #expect(warning.contains("queued mark was not saved"))
             #expect(warning.components(separatedBy: "XMP sidecar saved.").count == 2)
             #expect(workspace.focusedMetadataActivity(in: .contactSheet) == warning)
-            #expect(gate.calls == 1)
+            #expect(gate.calls == 2)
         }
     }
 
@@ -325,20 +445,20 @@ struct MetadataBackgroundWritesTests {
                 try? await Task.sleep(for: .seconds(30))
             }
             defer { inspection.cancel() }
-            workspace.metadataSaves.beginRecovery(inspection, in: tab.id)
+            workspace.metadataSaves.recoveryTasks[tab.id] = inspection
             #expect(tab.focused?.id == frame.id)
             #expect(!workspace.canWriteMetadata(for: frame, in: tab))
             #expect(workspace.handoffBlock(for: frame) == Workspace.metadataInspectionMessage)
             workspace.rate(3, surfaceMode: .grid)
-            #expect(workspace.metadataSaves.writes[frame.id] == nil)
+            #expect(workspace.metadataSaves.write(for: frame.id) == nil)
             #expect(!FileManager.default.fileExists(atPath: frame.sidecar.path))
 
             inspection.cancel()
             await inspection.value
-            workspace.metadataSaves.endRecovery(in: tab.id)
+            workspace.metadataSaves.recoveryTasks[tab.id] = nil
             workspace.notice = nil
             workspace.rate(3, surfaceMode: .grid)
-            try await #require(workspace.metadataSaves.writes[frame.id]).value
+            try await #require(workspace.metadataSaves.write(for: frame.id)).value
             #expect(try await workspace.metadata.read(frame.sidecar).metadata.rating == 3)
         }
     }
@@ -353,12 +473,15 @@ struct MetadataBackgroundWritesTests {
             let second = frames[1]
             tab.choose(second.id, extending: false, toggling: false)
             workspace.rate(2, surfaceMode: .grid)
-            // Hold both independent writers. The second edit to this same photo must
-            // wait for its first edit to publish and verify both destinations.
+            #expect(workspace.marksStore.entry(for: second.id).displayedRating == 2)
+            #expect(queuedSaves(workspace) == [second.filename])
+            #expect(!FileManager.default.fileExists(atPath: second.sidecar.path))
+            gate.resume()
             try await waitUntil { gate.calls == 2 }
+            #expect(try await workspace.metadata.readEmbedded(frames[0].primary.url).rating == 1)
             #expect(try await workspace.metadata.read(second.sidecar).metadata.rating == 2)
             workspace.rate(5, surfaceMode: .grid)
-            #expect(workspace.requestedRating(for: second.id) == 5)
+            #expect(workspace.marksStore.entry(for: second.id).displayedRating == 5)
             #expect(try await workspace.metadata.read(second.sidecar).metadata.rating == 2)
             #expect(gate.calls == 2)
             #expect(try await workspace.metadata.readEmbedded(second.primary.url).rating == nil)
@@ -406,8 +529,7 @@ struct MetadataBackgroundWritesTests {
             #expect(workspace.metadataEmbeddingIssue(for: frames[0], format: .jpeg) != nil)
             #expect(workspace.metadataEmbeddingIssue(for: frames[1], format: .jpeg)?.publicationUncertain == true)
             tab.choose(frames[1].id, extending: false, toggling: false)
-            workspace.requestMetadataEmbedding(in: .jpeg)
-            #expect(workspace.metadataEmbeddingRequest == nil)
+            #expect(workspace.embeddingRequest(in: .jpeg) == nil)
             #expect(Set(try await workspace.metadataSaves.journal.records(in: tab.lease.url).map(\.id)) == Set(records.map(\.id)))
         }
     }
@@ -480,8 +602,11 @@ struct MetadataBackgroundWritesTests {
             }
 
             tab.choose(capture.id, extending: false, toggling: false)
-            workspace.rate(5, surfaceMode: .grid)
-            await workspace.metadataSaves.writes[capture.id]?.value
+            try await #require(workspace.rate(5, surfaceMode: .grid)).value
+            #expect(try await workspace.metadata.read(capture.sidecar).metadata.rating == 3)
+            #expect(gate.calls == 0)
+            workspace.preferences.metadataWriteMode = .sidecar
+            try await #require(workspace.rate(5, surfaceMode: .grid)).value
             #expect(try await workspace.metadata.read(capture.sidecar).metadata.rating == 5)
             #expect(try await workspace.metadata.readEmbedded(capture.primary.url).rating == nil)
             #expect(workspace.metadataEmbeddingIssue(for: capture, format: .jpeg)?.publicationUncertain == true)
@@ -636,8 +761,7 @@ struct MetadataBackgroundWritesTests {
             #expect(workspace.metadataEmbeddingIssue(for: capture, format: .jpeg)?.publicationUncertain == false)
 
             tab.choose(capture.id, extending: false, toggling: false)
-            workspace.requestMetadataEmbedding(in: .jpeg)
-            let request = try #require(workspace.metadataEmbeddingRequest)
+            let request = try #require(workspace.embeddingRequest(in: .jpeg))
             try await #require(workspace.embedMetadata(request)).value
             let embedded = try await workspace.metadata.readEmbedded(capture.primary.url)
             #expect(embedded.caption == "Pending caption")
@@ -784,6 +908,31 @@ struct MetadataBackgroundWritesTests {
         try await test(workspace, tab, frames)
     }
 
+    @Test func previewWaitsForTheAcceptedImageWriteAfterChangingPreferences() async throws {
+        let gate = EmbeddingGate(pauses: 1)
+        try await withFrames(count: 2, writer: XMPStore(beforePublish: gate.pause)) { workspace, tab, frames in
+            defer { gate.resumeAll() }
+            let photo = frames[0]
+            tab.choose(photo.id, extending: false, toggling: false)
+            workspace.preferences.metadataWriteMode = .sidecarAndJPEG
+            let save = try #require(workspace.rate(4, surfaceMode: .grid))
+            try await waitUntil { gate.calls == 1 }
+            workspace.preferences.metadataWriteMode = .sidecar
+            var opened: [URL] = []
+            var ratingAtOpen: Int?
+            let open = workspace.openPhotosInPreview([photo], lease: tab.lease) { urls, _, _ in
+                opened = urls
+                ratingAtOpen = try await workspace.metadata.readEmbedded(photo.primary.url).rating
+            }
+            await Task.yield()
+            gate.resume()
+            await save.value
+            try await #require(open).value
+            #expect(opened == [photo.primary.url])
+            #expect(ratingAtOpen == 4)
+        }
+    }
+
     @Test func coldTagSurvivesImmediateNavigationAndDelivery() async throws {
         try await withFrames(count: 2, writer: XMPStore()) { workspace, tab, frames in
             tab.mode = .grid
@@ -818,7 +967,6 @@ struct MetadataBackgroundWritesTests {
             workspace.updateInspectorMetadata(first, in: tab, surfaceMode: .grid) { $0.caption = "Keep this caption" }
             workspace.finishMetadataAutosave(for: first.id)
             try await waitUntil { gate.calls == 1 }
-            #expect(InspectorPresentationSnapshot(workspace: workspace, tab: tab).canQueueMarks)
             for command: ShortcutCommand in [.toggleTag, .rate4, .colorRed, .rate2, .toggleTag, .toggleTag] {
                 let action = workspace.reviewCommandAction(command, surfaceMode: .grid)
                 try #require(action.isEnabled)
@@ -826,9 +974,11 @@ struct MetadataBackgroundWritesTests {
             }
             #expect(workspace.marksStore.entry(for: first.id).displayedRating == 2)
             #expect(workspace.marksStore.entry(for: first.id).displayedLabel == "Red")
-            workspace.moveFocus(by: 1, surfaceMode: .grid)
+            tab.choose(frames[1].id, extending: false, toggling: false)
             workspace.rate(3, surfaceMode: .grid)
-            try await waitUntil { FileManager.default.fileExists(atPath: frames[1].sidecar.path) }
+            #expect(workspace.marksStore.entry(for: frames[1].id).displayedRating == 3)
+            #expect(queuedSaves(workspace).last == frames[1].filename)
+            #expect(!FileManager.default.fileExists(atPath: frames[1].sidecar.path))
             gate.resume()
             let flush = try #require(workspace.flushPendingSaves())
             #expect(await flush.value)
@@ -840,7 +990,64 @@ struct MetadataBackgroundWritesTests {
                 #expect(saved.iptc[.photoMechanicTag] == .text("True"))
             }
             #expect(try await reader.read(frames[1].sidecar).metadata.rating == 3)
+            #expect(try await reader.readEmbedded(frames[1].primary.url).rating == 3)
             #expect(workspace.marksStore.entry(for: first.id).error == nil)
+        }
+    }
+
+    @Test func captionBetweenTwoPendingMarksSavesInOrderAndKeepsItsUndoStep() async throws {
+        let gate = EmbeddingGate(pauses: 3)
+        try await withFrames(count: 2, writer: XMPStore(beforePublish: gate.pause)) { workspace, tab, frames in
+            defer { gate.resumeAll() }
+            let photo = frames[0]
+            tab.choose(photo.id, extending: false, toggling: false)
+            workspace.loadFocusedMetadata()
+            await workspace.focusedMetadataTask?.value
+            workspace.rate(3, surfaceMode: .grid)
+            try await waitUntil { gate.calls == 1 }
+            let current = try #require(tab.byID[photo.id])
+            workspace.updateInspectorMetadata(current, in: tab, surfaceMode: .grid) { $0.caption = "Second" }
+            workspace.setLabel(.blue, surfaceMode: .grid)
+            #expect(workspace.marksStore.entry(for: photo.id).displayedLabel == "Blue")
+            #expect(queuedSaves(workspace).count == 2)
+            let reader = XMPStore()
+            gate.resume()
+            try await waitUntil { gate.calls == 2 }
+            let caption = try await reader.read(photo.sidecar).metadata
+            #expect(caption.caption == "Second" && caption.rating == 3 && caption.label == nil)
+            gate.resume()
+            try await waitUntil { gate.calls == 3 }
+            let labeled = try await reader.read(photo.sidecar).metadata
+            #expect(labeled.caption == "Second" && labeled.rating == 3 && labeled.label == "Blue")
+            gate.resume()
+            await workspace.metadataSaves.drainWrites()
+            workspace.runReviewHistory(.undo)
+            await workspace.reviewUndoTask?.value
+            #expect(try await reader.readEmbedded(photo.primary.url) == caption)
+            workspace.runReviewHistory(.undo)
+            await workspace.reviewUndoTask?.value
+            let restored = try await reader.readEmbedded(photo.primary.url)
+            #expect(restored.caption == nil && restored.rating == 3 && restored.label == nil)
+        }
+    }
+
+    @Test func acceptedTemplateCannotBeOvertakenWhileItsInputsArePrepared() async throws {
+        let gate = EmbeddingGate(pauses: 1)
+        try await withFrames(count: 3, writer: XMPStore(beforePublish: gate.pause)) { workspace, tab, frames in
+            defer { gate.resumeAll() }
+            tab.selection = Set(frames.prefix(2).map(\.id))
+            let batch = try workspace.startBatchTemplate(CaptionTemplate(caption: "Earlier"))
+            tab.choose(frames[2].id, extending: false, toggling: false)
+            let mark = try #require(workspace.rate(5, surfaceMode: .grid))
+            #expect(workspace.metadataSaves.acceptedEdits.first?.id == batch.jobID)
+            #expect(workspace.marksStore.entry(for: frames[2].id).displayedRating == 5)
+            try await waitUntil { gate.calls == 1 }
+            #expect(!FileManager.default.fileExists(atPath: frames[2].sidecar.path))
+            gate.resume()
+            await mark.value
+            #expect(batch.verified == 2)
+            #expect(try await workspace.metadata.readEmbedded(frames[1].primary.url).caption == "Earlier")
+            #expect(try await workspace.metadata.readEmbedded(frames[2].primary.url).rating == 5)
         }
     }
 
@@ -863,7 +1070,7 @@ struct MetadataBackgroundWritesTests {
                 let image = try await reader.readEmbedded(photo.primary.url)
                 #expect(sidecar.rating == expected[index].0 && sidecar.label == expected[index].1)
                 #expect(image.rating == expected[index - 1].0 && image.label == expected[index - 1].1)
-                #expect(workspace.requestedRating(for: photo.id) == 3)
+                #expect(workspace.marksStore.entry(for: photo.id).displayedRating == 3)
                 #expect(workspace.marksStore.entry(for: photo.id).displayedLabel == "Blue")
                 gate.resume()
             }
@@ -933,6 +1140,47 @@ struct MetadataBackgroundWritesTests {
             #expect(saved.iptc[.photoMechanicTag] == .text("False"))
             #expect(saved.rating == 4)
             #expect(!workspace.metadataSaves.hasWork)
+        }
+    }
+
+    @Test func aFailedMultiPhotoRatingKeepsOneHistoryStepAndOneResultForEachDestination() async throws {
+        let gate = EmbeddingGate(pauses: 1, failingCall: 2)
+        try await withFrames(count: 3, writer: XMPStore(beforePublish: gate.pause)) { workspace, tab, frames in
+            defer { gate.resumeAll() }
+            let before = try frames.map { try Data(contentsOf: $0.primary.url) }
+            var sounds = 0
+            workspace.reviewActivity.failureSound = { sounds += 1 }
+            workspace.selectAll()
+            let task = try #require(workspace.rate(4, surfaceMode: .grid))
+            let id = try #require(workspace.metadataSaves.acceptedEdits.first?.id)
+            try await waitUntil { gate.calls == 1 }
+            #expect(frames.allSatisfy { workspace.marksStore.entry(for: $0.id).displayedRating == 4 })
+            tab.choose(frames[2].id, extending: false, toggling: false)
+            workspace.preferences.metadataWriteMode = .sidecar
+            gate.resume()
+            await task.value
+            #expect(gate.calls == 2)
+            #expect(tab.selection == [frames[2].id])
+            #expect(try await workspace.metadata.readEmbedded(frames[0].primary.url).rating == 4)
+            #expect(try await workspace.metadata.read(frames[1].sidecar).metadata.rating == 4)
+            #expect(try Data(contentsOf: frames[1].primary.url) == before[1])
+            #expect(!FileManager.default.fileExists(atPath: frames[2].sidecar.path))
+            #expect(sounds == 1)
+            await workspace.jobLog.flush()
+            let rows = await workspace.jobLog.snapshot(matching: .init(jobID: id, order: .oldestFirst)).entries
+            #expect(rows.filter { $0.severity == .error }.map(\.step) == ["Failed"])
+            let details = rows.filter { $0.step.hasPrefix("Metadata · ") }
+            #expect(details.compactMap(\.affectedPath) == frames.flatMap { [$0.sidecar.path, $0.primary.url.path] })
+            #expect(details.map(\.step) == ["verified", "verified", "verified", "failed", "unattempted", "unattempted"]
+                .map { "Metadata · " + $0 })
+            #expect(try await workspace.metadata.pendingBatches(root: workspace.batchUndoRoot, folder: tab.lease.url).isEmpty)
+            #expect(workspace.reviewUndoHistory.next(.undo)?.id == id)
+            workspace.runReviewHistory(.undo)
+            await workspace.reviewUndoTask?.value
+            #expect(try frames.map { try Data(contentsOf: $0.primary.url) } == before)
+            #expect(frames.allSatisfy { !FileManager.default.fileExists(atPath: $0.sidecar.path) })
+            #expect(workspace.reviewUndoHistory.next(.undo) == nil)
+            #expect(sounds == 1)
         }
     }
 
@@ -1006,5 +1254,168 @@ private final class EmbeddingGate: Sendable {
     func resume() { release.signal() }
     func resumeAll() {
         for _ in 0..<pauses { resume() }
+    }
+}
+
+extension MetadataBackgroundWritesTests {
+    @Test(arguments: [false, true])
+    func queuedColorSurvivesTabClose(closeTab: Bool) async throws {
+        let gate = EmbeddingGate(pauses: 1)
+        try await withFrames(count: 2, writer: XMPStore(beforePublish: gate.pause)) { workspace, tab, frames in
+            defer { gate.resumeAll() }
+            let frame = frames[0]
+            tab.choose(frame.id, extending: false, toggling: false)
+            let write = try #require(workspace.rate(4, surfaceMode: .grid))
+            try await waitUntil { gate.calls == 1 }
+            _ = try #require(workspace.setLabel(.red, surfaceMode: .grid))
+            if closeTab {
+                workspace.close(tab)
+                #expect(workspace.newTransferPlanBlock(for: [frame.sidecar]) != nil)
+                #expect(workspace.newTransferPlanBlock(for: [frames[1].primary.url]) == nil)
+                #expect(workspace.folderMutationBlock(for: [frame.directory]) != nil)
+                #expect(throws: HandoffAdmissionError.self) { try workspace.reserveFolderSnapshot([frame.directory]) }
+            }
+            gate.resume()
+            await write.value
+            await workspace.metadataSaves.drainWrites()
+            let sidecar = try await workspace.metadata.read(frame.sidecar)
+            let embedded = try await workspace.metadata.readEmbedded(frame.primary.url)
+            #expect(workspace.newTransferPlanBlock(for: [frame.sidecar]) == nil)
+            #expect(workspace.metadataErrors[frame.id] == nil)
+            #expect(sidecar.metadata.rating == 4 && embedded.rating == 4)
+            #expect(sidecar.metadata.label == "Red" && embedded.label == "Red")
+        }
+    }
+
+    @Test(arguments: ["unchanged", "replace", "delete", "close"])
+    func embeddingUsesTheReviewedSidecar(_ action: String) async throws {
+        try await withSidecarFrames(count: 2, initialLabel: "Red", writer: XMPStore()) { workspace, tab, frames in
+            let frame = frames[0]
+            let original = try Data(contentsOf: frame.primary.url)
+            let alternate = frame.directory.appending(path: "alternate.xmp")
+            let store = XMPStore()
+            let version = try await store.read(alternate).version
+            _ = try await store.apply(XMPPatch(label: .set("Blue"), caption: .set("Other photograph")), to: alternate, expected: version)
+            let bytes = try Data(contentsOf: alternate)
+            tab.choose(frame.id, extending: false, toggling: false)
+            let request = try #require(workspace.embeddingRequest(in: .jpeg, surfaceMode: .grid))
+            // The command must refuse a missing or mismatched source sidecar.
+            if action == "replace" { try bytes.write(to: frame.sidecar, options: .atomic) }
+            if action == "delete" { try FileManager.default.removeItem(at: frame.sidecar) }
+            let write = try #require(workspace.embedMetadata(request))
+            let jobID = try #require(workspace.metadataEmbeddingProgress?.jobID)
+            if action == "close" { workspace.close(tab) }
+            await write.value
+            let embedded = try await workspace.metadata.readEmbedded(frame.primary.url)
+            await workspace.jobLog.flush()
+            let snapshot = await workspace.jobLog.snapshot(matching: .init(jobID: jobID, order: .oldestFirst))
+            let outcome = try #require(snapshot.entries.last)
+            let actual = try Data(contentsOf: frame.primary.url)
+            let identical = actual == original
+            if action == "unchanged" || action == "close" {
+                #expect(embedded.label == "Red" && outcome.step == JobStatus.Phase.done.title)
+                try #require(!identical && workspace.reviewUndoHistory.next(.undo) != nil)
+                workspace.runReviewHistory(.undo)
+                await workspace.reviewUndoTask?.value
+                #expect(try Data(contentsOf: frame.primary.url) == original)
+            } else {
+                #expect(identical)
+                #expect(outcome.step == JobStatus.Phase.needsAttention.title)
+                #expect(workspace.reviewUndoHistory.next(.undo) == nil)
+            }
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func consecutiveEmbeddingsKeepTheirOrderAndTheirOwnStopButton(stopSecond: Bool) async throws {
+        try await withSidecarFrames(count: 2, initialLabel: "Red", writer: XMPStore()) { workspace, tab, frames in
+            let secondBefore = try Data(contentsOf: frames[1].primary.url)
+            for frame in frames {
+                tab.choose(frame.id, extending: false, toggling: false)
+                let request = try #require(workspace.embeddingRequest(in: .jpeg, surfaceMode: .grid))
+                try #require(workspace.embedMetadata(request) != nil)
+            }
+            let jobs = workspace.jobStatuses(includingBriefMetadataJobs: true).filter { $0.workflow == .embedMetadata }
+            try #require(jobs.map(\.isQueued) == [false, true])
+            if stopSecond { workspace.stopJob(jobs[1]) }
+            await workspace.metadataSaves.drainWrites()
+            #expect(try await workspace.metadata.readEmbedded(frames[0].primary.url).label == "Red")
+            if stopSecond {
+                #expect(try Data(contentsOf: frames[1].primary.url) == secondBefore)
+                #expect(workspace.reviewUndoHistory.next(.undo)?.id == jobs[0].id)
+            } else {
+                #expect(try await workspace.metadata.readEmbedded(frames[1].primary.url).label == "Red")
+                #expect(workspace.reviewUndoHistory.next(.undo)?.id == jobs[1].id)
+            }
+        }
+    }
+
+    @Test func ratingChangesOneFieldAndUndoRestoresThePreviousPacket() async throws {
+        try await withSidecarFrames(count: 1, initialLabel: "Red", writer: XMPStore()) { w, tab, frames in
+            let frame = frames[0]
+            tab.choose(frame.id, extending: false, toggling: false)
+            let store = XMPStore()
+            let previous = try await store.read(frame.sidecar)
+            _ = try await store.apply(XMPPatch(rating: .set(3), caption: .set("Keep this caption")),
+                                      to: frame.sidecar, expected: previous.version)
+            let packet = try Data(contentsOf: frame.sidecar)
+            let write = try #require(w.rate(5, surfaceMode: .grid))
+            await write.value
+            let saved = try await store.read(frame.sidecar).metadata
+            #expect(saved.rating == 5 && saved.label == "Red" && saved.caption == "Keep this caption")
+            w.runReviewHistory(.undo)
+            await w.reviewUndoTask?.value
+            #expect(try Data(contentsOf: frame.sidecar) == packet)
+        }
+    }
+
+    @Test func aBatchMarkKeepsItsExactPlanAfterPreflight() async throws {
+        let gate = EmbeddingGate(pauses: 1)
+        try await withSidecarFrames(count: 2, initialLabel: "Red", writer: XMPStore(beforePublish: gate.pause)) { w, tab, frames in
+            defer { gate.resumeAll() }
+            await w.loadViewportReviewMarks(frames, in: tab)
+            let write = try #require(w.registerReviewMark(.rating(4), for: frames, in: tab, mode: .grid))
+            try await waitUntil { gate.calls == 1 }
+            let external = XMPStore()
+            let second = frames[1].sidecar
+            let old = try await external.read(second)
+            let outside = try await external.apply(XMPPatch(caption: .set("After preflight")), to: second, expected: old.version)
+            gate.resume()
+            await write.value
+            #expect(try await external.read(frames[0].sidecar).metadata.rating == 4)
+            #expect(try await external.read(second) == outside)
+            #expect(w.metadataErrors[frames[1].id] != nil)
+        }
+    }
+
+    @Test func marksLeaveAnUnfinishedCaptionForItsOwnSave() async throws {
+        try await withSidecarFrames(count: 1, initialLabel: "Red", writer: XMPStore()) { w, tab, frames in
+            let frame = frames[0]
+            tab.choose(frame.id, extending: false, toggling: false)
+            w.loadFocusedMetadata()
+            await w.focusedMetadataTask?.value
+            w.updateMetadata(frame) { $0.caption = "Local caption" }
+            let original = try #require(w.drafts[frame.id]?.snapshot)
+            let external = XMPStore()
+            _ = try await external.apply(XMPPatch(label: .set("Blue"), caption: .set("Outside caption")),
+                                         to: frame.sidecar, expected: original.version)
+            let write = try #require(w.rate(4, surfaceMode: .grid))
+            try #require(w.setLabel(.green, surfaceMode: .grid) != nil)
+            await write.value
+            await w.metadataSaves.drainWrites()
+            let saved = try await external.read(frame.sidecar)
+            #expect(saved.metadata.rating == 4)
+            #expect(saved.metadata.label == "Green")
+            #expect(saved.metadata.caption == "Outside caption")
+            #expect(w.metadataErrors[frame.id] == nil)
+
+            let current = try #require(tab.byID[frame.id])
+            w.saveMetadata(current)
+            await w.metadataSaves.write(for: frame.id)?.value
+            #expect(try await external.read(frame.sidecar) == saved)
+            #expect(w.drafts[frame.id]?.value.caption == "Local caption")
+            #expect(w.drafts[frame.id]?.isDirty == true)
+            #expect(w.metadataErrors[frame.id] != nil)
+        }
     }
 }

@@ -50,9 +50,16 @@ struct ExportWindowView: View {
             if let draft = workflow.draft {
                 destinationList(draft)
                     .disabled(!workflow.canChangeDestination)
-                if let issue = draft.error ?? incompatibility(draft) {
+                if let issue = draft.error {
                     Text(verbatim: issue).foregroundStyle(.orange).font(.callout)
                         .lineLimit(3).help(issue).textSelection(.enabled)
+                }
+                if draft.hasFileSelection {
+                    let count = draft.eligibleCount
+                    let excluded = draft.excludedIDs.count
+                    Text(verbatim: "\(count) \(count == 1 ? "photo" : "photos")" +
+                         (excluded == 0 ? "" : " · \(excluded) excluded by file type"))
+                        .font(.callout).foregroundStyle(.secondary)
                 }
                 Divider()
                 footer(draft).disabled(openingApp)
@@ -121,11 +128,6 @@ struct ExportWindowView: View {
         guard !workflow.isPreparing else { return }
         if let window = workflow.pickerWindow { window.close() }
         else { dismissWindow(id: "export") }
-    }
-
-    private func incompatibility(_ draft: ExportDraft) -> String? {
-        let count = draft.scope.incompatibleCaptures
-        return count == 0 ? nil : "\(count) \(count == 1 ? "photo has" : "photos have") no matching files."
     }
 
     @ViewBuilder private func destinationList(_ draft: ExportDraft) -> some View {
@@ -207,6 +209,7 @@ struct ExportWindowView: View {
                              value: Double(completed), total: Double(total))
                     .controlSize(.small)
                 Button("Stop") { Task { await workflow.stop(jobID: id) } }
+                    .disabled(workflow.stoppingPreparation)
             } else if openingApp, draft.destinations.selected?.movesOriginals == true {
                 if let count = workspace.dropJobStatus?.progress {
                     ProgressView("Moving photos…", value: Double(count.completed), total: Double(count.total))
@@ -243,9 +246,11 @@ struct ExportWindowView: View {
                 case nil: "Export"
                 default: item?.movesOriginals == true ? "Move and Open" : "Open"
                 }
-                Button(title) { send(draft) }
+                let filtersPhotos = !draft.excludedIDs.isEmpty && item?.needsApplication != true
+                Button(filtersPhotos ? "\(title) \(draft.eligibleCount)" : title) { send(draft) }
                     .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).labelStyle(.titleOnly)
                     .disabled(item == nil || !workflow.canPerformJobAction ||
+                              (item?.needsApplication != true && draft.eligibleCount == 0) ||
                               (item?.target == .sftp && workflow.loadingPlugins) ||
                               (item?.movesOriginals == true && (workflow.loadingPlugins || draft.destinationFolder == nil)) ||
                               (item?.plugin != nil && (workflow.loadingPlugins || !draft.canStart)) ||
@@ -257,6 +262,7 @@ struct ExportWindowView: View {
 
     private func send(_ draft: ExportDraft) {
         guard let item = draft.destinations.selected else { return }
+        let excluded = draft.excludedIDs
         if item.target == .sftp {
             if let setup = draft.itemForSetup(item) { editing = setup }
             else { workspace.openExportPluginSource() }
@@ -264,17 +270,18 @@ struct ExportWindowView: View {
             editing = item
         } else if item.plugin != nil {
             workspace.saveDestinations(draft)
-            workspace.startExport(draft)
+            workspace.startExport(draft, excluding: excluded)
         } else if !openingApp {
             draft.error = nil
             workflow.openingApplication = true
             Task { @MainActor in
                 defer {
                     workflow.openingApplication = false
+                    if !workflow.windowVisible, workflow.draft === draft { workflow.draft = nil }
                     draft.resolution = .init()
                 }
                 do {
-                    try await workspace.sendToApplication(draft)
+                    try await workspace.sendToApplication(draft, excluding: excluded)
                     guard workflow.draft === draft else { return }
                     workspace.saveDestinations(draft)
                     close()
@@ -283,13 +290,7 @@ struct ExportWindowView: View {
                 } catch is CancellationError {
                     return
                 } catch {
-                    if item.nativePlugin == .openWebsite {
-                        draft.error = error.localizedDescription
-                        return
-                    }
-                    workspace.showJobOutcome(JobStatus(id: UUID(), workflow: .export, phase: .failed,
-                                                       destination: item.name, message: error.localizedDescription))
-                    close()
+                    draft.error = error.localizedDescription
                 }
             }
         }
@@ -478,10 +479,11 @@ struct JobLogExportDetails: View {
     }
 
     @ViewBuilder private func stateNote(_ record: ExportJobRecord) -> some View {
-        if record.deliveryUnknown, workflow.activity?.jobID != record.id {
-            Text("Export failed.").foregroundStyle(.orange)
-        } else if JobStatus.exportOutcome(record).phase == .stopped {
-            Text(JobStatus.Phase.stopped.title).foregroundStyle(.secondary)
+        if workflow.activity?.jobID != record.id {
+            let status = JobStatus.exportOutcome(record).terminalOutcome
+            if status.phase != .done {
+                Text(status.phase.title).foregroundStyle(status.phase == .stopped ? Color.secondary : .orange)
+            }
         }
         if let message = record.message { Text(verbatim: message).foregroundStyle(.orange) }
     }

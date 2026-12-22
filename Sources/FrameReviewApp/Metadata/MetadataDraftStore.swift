@@ -18,7 +18,7 @@ final class MetadataEditSession {
     private(set) var invalidKeywordInput: String?
     fileprivate(set) var hasScheduledAutosave = false
     @ObservationIgnored var revision: MetadataDraftRevision?
-    @ObservationIgnored private var fields: [InspectorField: MetadataDraftField] = [:]
+    @ObservationIgnored private(set) var fields: [InspectorField: MetadataDraftField] = [:]
 
     init(captureID: String) { self.captureID = captureID }
 
@@ -97,7 +97,11 @@ final class MetadataDraftStore {
 
     var hasUncheckpointedChanges: Bool { needsCheckpoint || pendingCheckpoint != nil }
 
-    func hasDraft(for id: String) -> Bool { sessions[id]?.draft != nil }
+    func draft(for id: String) -> MetadataDraft? { sessions[id]?.draft }
+
+    func hasDraft(for id: String) -> Bool { draft(for: id) != nil }
+
+    func hasScheduledAutosave(for id: String) -> Bool { sessions[id]?.hasScheduledAutosave == true }
 
     func session(for id: String) -> MetadataEditSession {
         if let session = sessions[id] { return session }
@@ -139,7 +143,7 @@ final class MetadataDraftStore {
     }
 
     @discardableResult func removeDraft(for id: String) -> MetadataDraft? {
-        let previous = session(for: id).draft
+        guard let previous = draft(for: id) else { return nil }
         setDraft(nil, for: id)
         return previous
     }

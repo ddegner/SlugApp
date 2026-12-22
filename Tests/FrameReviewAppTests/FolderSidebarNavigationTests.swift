@@ -180,7 +180,8 @@ struct FolderSidebarNavigationTests {
         defer { window.close() }
         let outline = try await outline(in: host)
         try await wait(host) { outline.numberOfRows == 6 && expandable(outline, at: 2) }
-        outline.expandItem(try #require(outline.item(atRow: 2)))
+        let folderItem: Any = try #require(outline.item(atRow: 2))
+        outline.expandItem(folderItem)
         try await wait(host) { outline.numberOfRows == 8 }
         let history = workspace.browser.backHistory
 
@@ -354,10 +355,12 @@ struct FolderSidebarNavigationTests {
         try await wait(host) { outline.numberOfRows == expandedRowCount && outline.selectedRow == 4 }
         #expect(workspace.browser.current?.reference.path == deep.path)
         #expect(workspace.browser.backHistory == history)
-        outline.collapseItem(try #require(outline.item(atRow: 2)))
+        let rootItem: Any = try #require(outline.item(atRow: 2))
+        outline.collapseItem(rootItem)
         try await wait(host) { outline.numberOfRows == collapsedRowCount && outline.selectedRow == 2 }
         #expect(workspace.browser.current?.reference.path == deep.path)
-        outline.expandItem(try #require(outline.item(atRow: 2)))
+        let collapsedItem: Any = try #require(outline.item(atRow: 2))
+        outline.expandItem(collapsedItem)
         try await wait(host) { outline.numberOfRows == expandedRowCount && outline.selectedRow == 4 }
         #expect(workspace.browser.backHistory == history)
     }

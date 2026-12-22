@@ -41,6 +41,13 @@ struct CopyPhotoOptionsView: View {
             .labelsHidden().pickerStyle(.segmented)
             .accessibilityLabel("Files to copy")
             .commandOption(.components)
+            if draft.copyOptions.components != .both {
+                let count = draft.matchingCopyCaptures.count
+                if count > 0 && count < draft.copyCaptures.count {
+                    Text("Copying \(count) of \(draft.copyCaptures.count) photos")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+            }
             Toggle("Open in new Contact Sheet", isOn: Binding(
                 get: { draft.copyOptions.completion == .open },
                 set: { options.completion.wrappedValue = $0 ? .open : .none }

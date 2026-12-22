@@ -25,6 +25,18 @@ struct SingleEditorialPaste {
 }
 
 extension Workspace {
+    func hasPendingEditorialPaste(for id: String) -> Bool {
+        editorialPastes[id]?.draft.hasPendingChanges == true
+    }
+
+    func dismissEmptyPastesLeavingFocus() {
+        guard !editorialPastes.isEmpty else { return }
+        for (id, paste) in editorialPastes where !paste.draft.hasPendingChanges
+            && (focusedCapture?.id != id || activeID != paste.tabID || selectionMetadataScope(in: activeReviewMode) != nil) {
+            editorialPastes[id] = nil
+        }
+    }
+
     var canCopyEditorialMetadata: Bool {
         guard let capture = focusedCapture else { return false }
         return canCopyEditorialMetadata(from: capture)
@@ -33,9 +45,9 @@ extension Workspace {
     func canCopyEditorialMetadata(from capture: PhotoCapture) -> Bool {
         guard !isQuitting, !hasReviewModal, let tab = activeTab, tab.canReviewPhotos,
               tab.byID[capture.id] == capture, !capture.hasAmbiguousCompanions,
-              !marksStore.entry(for: capture.id).isPending, editorialPastes[capture.id] == nil else { return false }
-        guard let draft = draftStore.session(for: capture.id).draft, draft.isDirty else { return true }
-        return draft.source == capture.primary && draft.invalidKeywordInput == nil && marksStore.entry(for: capture.id).error == nil
+              !marksStore.isWriting(capture.id), editorialPastes[capture.id] == nil else { return false }
+        guard let draft = draftStore.draft(for: capture.id), draft.isDirty else { return true }
+        return draft.source == capture.primary && draft.invalidKeywordInput == nil && marksStore.error(for: capture.id) == nil
             && sidecarWriteProblem(for: capture) == nil && !draftStore.recoveredIDs.contains(capture.id)
     }
 
@@ -56,8 +68,10 @@ extension Workspace {
             guard let session else { return true }
             return session.canStagePaste
         }
-        guard let capture = tab.focused(in: surface ?? activeReviewMode), tab.selection.contains(capture.id), canWriteMetadata(for: capture, in: tab),
-              !marksStore.entry(for: capture.id).isPending, editorialPastes[capture.id] == nil,
+        let mode = surface ?? activeReviewMode
+        guard let capture = tab.focused(in: mode), tab.markingTargets(in: mode).first == capture,
+              canWriteMetadata(for: capture, in: tab),
+              !marksStore.isWriting(capture.id), editorialPastes[capture.id] == nil,
               let draft = inspectorDraft(for: capture) else { return false }
         return !draft.isDirty
     }
@@ -66,7 +80,7 @@ extension Workspace {
     func copyEditorialMetadata(from source: PhotoCapture? = nil) -> Task<Void, Never>? {
         guard let capture = source ?? focusedCapture, canCopyEditorialMetadata(from: capture),
               let lease = activeTab?.lease else { return nil }
-        let draft = draftStore.session(for: capture.id).draft.flatMap { $0.isDirty ? $0 : nil }
+        let draft = draftStore.draft(for: capture.id).flatMap { $0.isDirty ? $0 : nil }
         let patch = draft.map(changedFields)
         let order = preferences.metadataReadOrder
         editorialCopyTask?.cancel()
@@ -124,9 +138,9 @@ extension Workspace {
     }
 
     func discardEditorialPaste(for capture: PhotoCapture) {
-        guard !marksStore.entry(for: capture.id).isPending else { return }
+        guard !marksStore.isWriting(capture.id) else { return }
         editorialPastes.removeValue(forKey: capture.id)
-        if marksStore.entry(for: capture.id).error != nil {
+        if marksStore.error(for: capture.id) != nil {
             reloadMetadata(capture)
         }
     }

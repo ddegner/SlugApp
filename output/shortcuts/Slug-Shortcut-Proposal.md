@@ -131,10 +131,11 @@ Tab advances to the next field. Both bracket shortcuts keep the same field activ
 | :--- | :--- |
 | `⌘R` | Rename Selection |
 | `⌘Y` | Copy photos to a folder |
-| `E` | Select Export destination 1 |
-| `⇧E` | Select Export destination 2 |
-| `⌘E` | Select Export destination 3 |
-| `⇧⌘E` | Select Export destination 4 |
+| `E` | Open Export |
+| `⇧E` | Select Export destination 1 |
+| `⌘E` | Select Export destination 2 |
+| `⇧⌘E` | Select Export destination 3 |
+| `⌃⌘E` | Select Export destination 4 |
 | `⌘P` | Print |
 | `⇧⌘R` | Reveal Frame in Finder |
 | `⌘Delete` | Move to Trash |

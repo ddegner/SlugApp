@@ -263,8 +263,10 @@ extension FolderBrowserState {
         lastUse[tab.id] = nil
     }
 
-    /// Active tabs and tabs with pending work are excluded from the budget by the caller.
-    func contextsToEvict(from candidates: [ReviewTab]) -> ArraySlice<ReviewTab> {
+    /// Only clean, inactive tabs count toward the budget.
+    func contextsToEvict(from inactive: [ReviewTab], canEvict: (ReviewTab) -> Bool) -> ArraySlice<ReviewTab> {
+        guard inactive.count > Self.inactiveContextLimit else { return [] }
+        let candidates = inactive.filter(canEvict)
         let excess = candidates.count - Self.inactiveContextLimit
         guard excess > 0 else { return [] }
         return candidates.sorted { lastUse[$0.id, default: 0] < lastUse[$1.id, default: 0] }.prefix(excess)

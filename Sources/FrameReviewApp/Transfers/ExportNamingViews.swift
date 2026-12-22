@@ -54,9 +54,28 @@ struct ExportValueSheet: View {
         Dictionary(uniqueKeysWithValues: fields.map { ($0, (answers[$0] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)) })
     }
 
+    private var missingDetails: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(prompt.missing, id: \.self) { key in
+                if let files = prompt.missingFiles[key], let purpose = prompt.purposes[key] {
+                    let field = ExportMetadataField(rawValue: key)?.title ?? key
+                    Text(verbatim: "\(files.joined(separator: ", ")) \(files.count == 1 ? "needs" : "need") \(field) to \(purpose).")
+                        .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                }
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(prompt.mixed.isEmpty ? "Missing values" : "Different values in this selection").font(.headline)
+            if !prompt.missing.isEmpty {
+                ViewThatFits(in: .vertical) {
+                    missingDetails
+                    ScrollView { missingDetails }
+                }
+                .frame(maxHeight: 130)
+            }
             if !prompt.separate && !prompt.mixed.isEmpty {
                 Picker("Use", selection: $split) {
                     Text("One Destination").tag(false)

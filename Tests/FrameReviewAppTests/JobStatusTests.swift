@@ -7,26 +7,6 @@ import Testing
 
 @MainActor
 struct JobStatusTests {
-    @Test func imageWritesPreservePerPhotoOrderWhileOtherPhotosCanFinish() async throws {
-        let queue = MetadataImageWriteQueue()
-        var completed: [String] = []
-        let (stream, gate) = AsyncStream<Void>.makeStream()
-        let first = queue.submit(priority: .interactive, captureID: "A") {
-            for await _ in stream { break }
-            completed.append("A1")
-        }
-        let batch = queue.submit(priority: .batch, captureID: "A") { completed.append("A2") }
-        let later = queue.submit(priority: .interactive, captureID: "A") { completed.append("A3") }
-        let other = queue.submit(priority: .batch, captureID: "B") { completed.append("B") }
-        try await other.value()
-        #expect(completed == ["B"])
-        gate.finish()
-        try await first.value()
-        try await batch.value()
-        try await later.value()
-        #expect(completed == ["B", "A1", "A2", "A3"])
-    }
-
     @Test func stopNamesTheSpecificActionAndKeepsTheSameTargetWhileStopping() {
         for name in ["Copy Folders", "Move Folders", "Duplicate Folder", "Undo", "Redo"] {
             var job = JobStatus(id: UUID(), workflow: .application, phase: .running, titleOverride: name)
@@ -90,19 +70,28 @@ struct JobStatusTests {
         let exportID = UUID()
         let embeddingID = UUID()
         workspace.exports.activity = .preparing(exportID, completed: 2, total: 8)
-        workspace.metadataEmbeddingProgress = MetadataEmbeddingProgress(
-            jobID: embeddingID, tabID: UUID(), format: .jpeg, destination: root.path, total: 4
+        let progress = MetadataEmbeddingProgress(
+            jobID: embeddingID, format: .jpeg, destination: root.path, total: 4
         )
-        workspace.startMetadataJobProgress(embeddingID)
-        await workspace.metadataJobRevealTasks[embeddingID]?.value
+        let first = UUID()
+        let (stream, gate) = AsyncStream<Void>.makeStream()
+        let saving = workspace.enqueueMetadata(.save(first, .sidecar), captures: []) { _ in
+            for await _ in stream { break }
+        }
+        let embedding = workspace.enqueueMetadata(.embed(progress), captures: []) { _ in }
+        try await waitForJobProgress(workspace, [first, embeddingID])
 
         let statuses = workspace.displayedJobStatuses
-        #expect(statuses.map(\.id) == [exportID, embeddingID])
-        #expect(statuses.map(\.canStop) == [true, true])
+        #expect(statuses.map(\.id) == [exportID, first, embeddingID])
+        #expect(statuses.map(\.canStop) == [true, false, true])
+        #expect(statuses.map(\.isQueued) == [false, false, true])
         workspace.stopJob(try #require(statuses.last))
-        #expect(workspace.metadataEmbeddingProgress?.stopRequested == true)
+        #expect(progress.stopRequested)
         #expect(workspace.exports.activity == .preparing(exportID, completed: 2, total: 8))
 
+        gate.finish()
+        await saving.value
+        await embedding.value
         let successorID = UUID()
         workspace.exports.activity = .sending(successorID, stopRequested: false)
         await workspace.exports.stop(jobID: exportID)
@@ -110,31 +99,55 @@ struct JobStatusTests {
         await workspace.historyTask?.value
     }
 
-    @Test func quickMetadataSuccessDoesNotFlashAndSlowEditsShareOneIndicator() async {
+    @Test func completedMetadataJobsReleaseTheirTargetsWhileTheQueueIsBusy() async {
         let (workspace, root) = makeWorkspace()
         defer { try? FileManager.default.removeItem(at: root) }
-        workspace.beginReviewMetadataWrite()
-        let quickID = workspace.reviewMetadataActivity
-        #expect(workspace.displayedJobStatuses.isEmpty)
-        workspace.endReviewMetadataWrite()
-        #expect(workspace.displayedJobStatuses.isEmpty)
-        #expect(quickID.map { workspace.metadataJobRevealTasks[$0] == nil } == true)
-
-        workspace.beginReviewMetadataWrite()
-        workspace.beginReviewMetadataWrite()
-        if let id = workspace.reviewMetadataActivity {
-            await workspace.metadataJobRevealTasks[id]?.value
+        let first = workspace.enqueueMetadata(.save(UUID(), .sidecar), captures: []) { _ in }
+        weak var released: PendingMetadataEdit?
+        released = workspace.metadataSaves.acceptedEdits.first
+        let (stream, gate) = AsyncStream<Void>.makeStream()
+        let later = workspace.enqueueMetadata(.save(UUID(), .sidecar), captures: []) { _ in
+            for await _ in stream { break }
         }
-        #expect(workspace.displayedJobStatuses.map(\.workflow) == [.saveMetadata])
-        workspace.endReviewMetadataWrite()
-        #expect(workspace.displayedJobStatuses.map(\.workflow) == [.saveMetadata])
-        workspace.endReviewMetadataWrite()
+        await first.value
+        #expect(released == nil)
+        #expect(workspace.metadataSaves.acceptedEdits.count == 1)
+        gate.finish()
+        await later.value
+    }
+
+    @Test func quickMetadataSuccessDoesNotFlashAndSlowEditsKeepTheirQueuePositions() async throws {
+        let (workspace, root) = makeWorkspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        workspace.monitorJobActivity()
+        let quick = UUID()
+        let task = workspace.enqueueMetadata(.save(quick, .sidecar), captures: []) { _ in }
+        #expect(workspace.displayedJobStatuses.isEmpty)
+        await task.value
+        #expect(workspace.displayedJobStatuses.isEmpty)
+        #expect(!workspace.jobActivityClock.visibleIDs.contains(quick))
+
+        let first = UUID(), second = UUID()
+        let (stream, gate) = AsyncStream<Void>.makeStream()
+        var order: [UUID] = []
+        workspace.enqueueMetadata(.save(first, .sidecar), captures: []) { _ in
+            for await _ in stream { break }
+            order.append(first)
+        }
+        let later = workspace.enqueueMetadata(.save(second, .sidecar), captures: []) { _ in order.append(second) }
+        try await waitForJobProgress(workspace, [first, second])
+        #expect(order.isEmpty)
+        #expect(workspace.displayedJobStatuses.map(\.id) == [first, second])
+        #expect(workspace.displayedJobStatuses.map(\.isQueued) == [false, true])
+        gate.finish()
+        await later.value
+        #expect(order == [first, second])
         #expect(workspace.displayedJobStatuses.isEmpty)
         workspace.reportMetadataSaveIssue("Outside edit", at: root)
         #expect(workspace.displayedJobStatus?.phase == .needsAttention)
     }
 
-    @Test func footerTracksActiveProgressSeparatelyFromCompletedJobs() async {
+    @Test func footerTracksActiveProgressSeparatelyFromCompletedJobs() async throws {
         let (workspace, root) = makeWorkspace()
         defer { try? FileManager.default.removeItem(at: root) }
         let progressChanged = OSAllocatedUnfairLock(initialState: false)
@@ -161,6 +174,8 @@ struct JobStatusTests {
         let active = JobStatus(id: UUID(), workflow: .saveMetadata, phase: .running)
         workspace.dropJobStatus = active
         #expect(progressChanged.withLock { $0 })
+        #expect(workspace.footerProgress == nil)
+        try await waitForJobProgress(workspace, [active.id])
         #expect(workspace.footerProgress == active)
         await workspace.jobLog.flush()
     }
@@ -306,5 +321,14 @@ struct JobStatusTests {
     private func makeWorkspace() -> (Workspace, URL) {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         return (testWorkspace(supportDirectory: root), root)
+    }
+}
+
+extension Workspace {
+    var metadataEmbeddingProgress: MetadataEmbeddingProgress? {
+        for edit in metadataSaves.acceptedEdits {
+            if case let .embed(progress) = edit.operation { return progress }
+        }
+        return nil
     }
 }

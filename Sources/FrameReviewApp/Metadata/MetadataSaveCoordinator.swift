@@ -1,40 +1,58 @@
 import Foundation
 import FrameReviewCore
 import Observation
-import os
-
-/// The writer reports the staged inode immediately before exchange on its own executor.
-/// A folder refresh can then recognize this revision until the main actor verifies the result.
-final class MetadataExchange: Sendable {
-    private let candidate = OSAllocatedUnfairLock(initialState: Optional<StagedMetadataEmbedding>.none)
-    var staged: StagedMetadataEmbedding? { candidate.withLock { $0 } }
-    func record(_ value: StagedMetadataEmbedding) { candidate.withLock { $0 = value } }
-}
 
 /// Keep accepted targets independent of the window's current selection. Only
 /// verified publications by this workspace can advance their file revisions.
 @MainActor
 final class PendingMetadataEdit {
-    let id = UUID()
-    let ids: Set<String>
-    let value: ReviewMarkValue?
-    private(set) var captures: [PhotoCapture]
-    let policy: MetadataWritePolicy
-    let order: MetadataReadOrder
-    let lease: FolderLease
+    enum Operation {
+        case save(UUID, MetadataWritePolicy)
+        case batch(BatchTemplateExecution, MetadataWritePolicy)
+        case embed(MetadataEmbeddingProgress)
 
-    init(_ captures: [PhotoCapture], value: ReviewMarkValue?,
-         policy: MetadataWritePolicy, order: MetadataReadOrder, lease: FolderLease) {
-        self.value = value
+        @MainActor var id: UUID {
+            switch self {
+            case let .save(id, _): id
+            case let .batch(batch, _): batch.jobID
+            case let .embed(embedding): embedding.jobID
+            }
+        }
+    }
+
+    var id: UUID { operation.id }
+    let positions: [String: Int]
+    private(set) var captures: [PhotoCapture]
+    let operation: Operation
+
+    init(_ operation: Operation, captures: [PhotoCapture]) {
+        self.operation = operation
         self.captures = captures
-        ids = Set(captures.map(\.id))
-        self.policy = policy
-        self.order = order
-        self.lease = lease
+        positions = Dictionary(uniqueKeysWithValues: captures.enumerated().map { ($1.id, $0) })
+    }
+
+    var jobStatus: JobStatus {
+        switch operation {
+        case .save:
+            JobStatus(id: id, workflow: .saveMetadata, phase: .running,
+                      message: captures.count == 1 ? captures[0].filename : "\(captures.count) photos")
+        case let .batch(batch, _): batch.jobStatus
+        case let .embed(embedding): embedding.jobStatus
+        }
+    }
+
+    func writes(_ image: PhotoFile, in capture: PhotoCapture) -> Bool {
+        guard positions[capture.id] != nil else { return false }
+        switch operation {
+        case let .save(_, policy), let .batch(_, policy):
+            return policy.requestsProjection(of: image.kind, extension: image.url.pathExtension)
+        case let .embed(progress):
+            return progress.format.member(of: capture) == image
+        }
     }
 
     func advance(_ id: String, updating update: (PhotoCapture) -> PhotoCapture) {
-        guard ids.contains(id), let index = captures.firstIndex(where: { $0.id == id }) else { return }
+        guard let index = positions[id] else { return }
         captures[index] = update(captures[index])
     }
 }
@@ -42,19 +60,20 @@ final class PendingMetadataEdit {
 @MainActor @Observable
 final class MetadataSaveCoordinator {
     @ObservationIgnored var generations: [String: Int] = [:]
-    @ObservationIgnored var writes: [String: Task<Void, Never>] = [:] { didSet { progressRevision &+= 1 } }
-    @ObservationIgnored private var admissions: [(edit: PendingMetadataEdit, task: Task<Void, Never>)] = [] {
+    // Read-only checks of interrupted saves can finish independently of the edit queue.
+    @ObservationIgnored var sidecarChecks: [String: Task<Void, Never>] = [:]
+    // FIFO positions stay contiguous. A completed job can release its captures
+    // immediately, even if a later job is blocked on a slow volume.
+    @ObservationIgnored private var first = 0
+    @ObservationIgnored private var lastByPhoto: [String: Int] = [:]
+    @ObservationIgnored private var admissions: [Int: (edit: PendingMetadataEdit, task: Task<Void, Never>)] = [:] {
         didSet { progressRevision &+= 1 }
     }
     @ObservationIgnored let queuedActivityID = UUID()
     private var progressRevision: UInt64 = 0
-    var pendingMarks: [String: ReviewMarkWrite] = [:]
     @ObservationIgnored let journal: MetadataEmbeddingJournal
-    @ObservationIgnored let imageQueue = MetadataImageWriteQueue()
-    @ObservationIgnored private(set) var recoveryTasks: [UUID: Task<Void, Never>] = [:]
-    private(set) var recovering: Set<UUID> = []
+    var recoveryTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored var inspected: Set<UUID> = []
-    @ObservationIgnored var manualWriteID: UUID?
     @ObservationIgnored var batchSidecarsReady: Set<String> = []
     var pendingEmbeddings: [UUID: InterruptedMetadataEmbedding] = [:]
     var embeddingIssues: [String: [URL: MetadataEmbeddingIssue]] = [:]
@@ -67,111 +86,85 @@ final class MetadataSaveCoordinator {
         journal = MetadataEmbeddingJournal(folder: support.appending(path: "MetadataWrites", directoryHint: .isDirectory))
     }
 
-    func beginRecovery(_ task: Task<Void, Never>, in tabID: UUID) {
-        recoveryTasks[tabID] = task
-        recovering.insert(tabID)
-    }
-
-    func endRecovery(in tabID: UUID) {
-        recoveryTasks.removeValue(forKey: tabID)
-        recovering.remove(tabID)
-    }
-
     @discardableResult
     func advance(_ id: String) -> Int {
         generations[id, default: 0] += 1
         return generations[id, default: 0]
     }
 
-    var hasWork: Bool { !writes.isEmpty || !recoveryTasks.isEmpty || !admissions.isEmpty }
+    var hasWork: Bool { !sidecarChecks.isEmpty || !recoveryTasks.isEmpty || !admissions.isEmpty }
 
-    /// Compute this only for the open progress popup. A photo with both a
-    /// debounced caption and several accepted marks counts once across all windows.
-    func pendingReviewPhotoIDs(marks: ReviewMarksStore, drafts: MetadataDraftStore) -> Set<String> {
-        _ = progressRevision
-        var ids = Set(writes.keys.filter { marks.isWriting($0) })
-        ids.formUnion(drafts.pendingAutosaveIDs)
-        for admission in admissions { ids.formUnion(admission.edit.ids) }
-        return ids
+    func write(for id: String) -> Task<Void, Never>? {
+        lastByPhoto[id].flatMap { admissions[$0]?.task } ?? sidecarChecks[id]
     }
 
-    var queuedEdits: [(UUID, String)] {
+    var acceptedEdits: [PendingMetadataEdit] {
         _ = progressRevision
-        return admissions.compactMap { entry in
-            let edit = entry.edit
-            guard waiting.contains(edit.id) else { return nil }
-            return (edit.id, edit.captures.count == 1 ? edit.captures[0].filename : "\(edit.ids.count) photos")
-        }
+        return (first..<(first + admissions.count)).compactMap { admissions[$0]?.edit }
     }
-
-    private var waiting = Set<UUID>()
 
     func hasAdmission(for id: String) -> Bool {
-        !admissions.isEmpty && admissions.contains { $0.edit.ids.contains(id) }
+        lastByPhoto[id] != nil
     }
 
     func advanceAcceptedCapture(_ id: String, updating update: (PhotoCapture) -> PhotoCapture) {
-        for entry in admissions { entry.edit.advance(id, updating: update) }
+        guard let last = lastByPhoto[id], last > first else { return }
+        for index in (first + 1)...last { admissions[index]?.edit.advance(id, updating: update) }
     }
 
-    /// Register before the first suspension, including any tag read or preflight.
-    /// Only overlapping admissions depend on one another. Each request keeps
-    /// its original value until it reaches the writer.
+    /// Reserve before the first suspension, including tag reads, template preparation
+    /// and preflight. Each job owns the writer through verification and Undo recording.
+    @discardableResult
     func enqueue(
-        _ edit: PendingMetadataEdit, perform: @escaping @MainActor () async -> Void,
-        finished: @escaping @MainActor (String) -> Void
+        _ edit: PendingMetadataEdit, marks: ReviewMarksStore,
+        perform: @escaping @MainActor ([PhotoCapture]) async -> Void,
+        finished: @escaping @MainActor (Set<String>) -> Void
     ) -> Task<Void, Never> {
-        let predecessors = admissions.filter { !$0.edit.ids.isDisjoint(with: edit.ids) }.map(\.task)
-        waiting.insert(edit.id)
+        let index = first + admissions.count
+        let previous = admissions[index - 1]?.task
         let task = Task {
-            defer {
-                admissions.removeAll { $0.edit === edit }
-                for id in edit.ids where !hasAdmission(for: id) { finished(id) }
-            }
-            for predecessor in predecessors { await predecessor.value }
-            while let write = edit.ids.lazy.compactMap({ self.writes[$0] }).first { await write.value }
-            waiting.remove(edit.id)
-            await perform()
+            await previous?.value
+            await perform(edit.captures)
+            let released = Set(edit.positions.keys.filter { lastByPhoto[$0] == index })
+            for id in released { lastByPhoto.removeValue(forKey: id) }
+            admissions.removeValue(forKey: index)
+            first += 1
+            marks.endWrites(released)
+            finished(released)
         }
-        admissions.append((edit, task))
+        for id in edit.positions.keys {
+            lastByPhoto[id] = index
+            advance(id)
+        }
+        admissions[index] = (edit, task)
+        marks.beginWrites(edit.positions.keys)
         return task
-    }
-
-    func hasAdmission(for ids: Set<String>) -> Bool {
-        admissions.contains { !$0.edit.ids.isDisjoint(with: ids) }
-    }
-
-    func drainAdmissions(for ids: Set<String>) async {
-        while let entry = admissions.first(where: { !$0.edit.ids.isDisjoint(with: ids) }) {
-            await entry.task.value
-        }
     }
 
     func drainWrites() async {
         while hasWork {
             if let recovery = recoveryTasks.values.first { await recovery.value }
-            else if let entry = admissions.first { await entry.task.value }
-            else if let write = writes.values.first { await write.value }
+            else if let entry = admissions[first + admissions.count - 1] { await entry.task.value }
+            else if let write = sidecarChecks.values.first { await write.value }
         }
     }
 
     func drainAutosaves(for ids: [String], finish: (String) -> Void) async {
-        let targets = Set(ids)
         while !Task.isCancelled {
-            if hasAdmission(for: targets) { await drainAdmissions(for: targets) }
             for id in ids { finish(id) }
-            guard let write = ids.lazy.compactMap({ self.writes[$0] }).first else { return }
+            guard let write = ids.lazy.compactMap({ self.write(for: $0) }).first else { return }
             await write.value
         }
     }
 
     func schedule(
         _ capture: PhotoCapture, in tab: ReviewTab, surfaceMode: ReviewMode?, drafts: MetadataDraftStore,
-        marks: ReviewMarksEntry, cancel: () -> Void, begin: (String) -> ReviewHistoryAction,
+        marks: ReviewMarksEntry, submitted: XMPMetadata?, cancel: () -> Void, begin: (String) -> ReviewHistoryAction,
         save: @escaping @MainActor () -> Void
     ) {
         let id = capture.id
-        guard let draft = drafts.session(for: id).draft, draft.isDirty, draft.invalidKeywordInput == nil,
+        guard let draft = drafts.session(for: id).draft, (submitted.map { $0 != draft.value } ?? draft.isDirty),
+              draft.invalidKeywordInput == nil,
               marks.error == nil else {
             if marks.isPending {
                 drafts.autosaves[id]?.stopTimer()
@@ -197,8 +190,8 @@ final class MetadataSaveCoordinator {
         }
     }
 
-    func beginExchange() -> MetadataExchange {
-        let exchange = MetadataExchange()
+    @discardableResult
+    func beginExchange(_ exchange: MetadataExchange = MetadataExchange()) -> MetadataExchange {
         exchanges[ObjectIdentifier(exchange)] = exchange
         return exchange
     }
@@ -227,5 +220,26 @@ final class MetadataSaveCoordinator {
             }
         }
         return changed ? visible : nil
+    }
+}
+
+
+extension Workspace {
+    var reservedMetadataPhotoIDs: Set<String> {
+        marksStore.pendingIDs.union(draftStore.pendingAutosaveIDs)
+    }
+
+    @discardableResult
+    func enqueueMetadata(
+        _ operation: PendingMetadataEdit.Operation, captures: [PhotoCapture],
+        perform: @escaping @MainActor ([PhotoCapture]) async -> Void
+    ) -> Task<Void, Never> {
+        metadataSaves.enqueue(PendingMetadataEdit(operation, captures: captures), marks: marksStore, perform: perform) { released in
+            for id in released { self.resumeMetadataAutosave(afterWriteTo: id) }
+            if let capture = self.focusedCapture, released.contains(capture.id),
+               self.marksStore.error(for: capture.id) == nil, self.inspectorDraft(for: capture) == nil {
+                self.loadFocusedMetadata()
+            }
+        }
     }
 }

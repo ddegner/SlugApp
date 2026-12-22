@@ -72,6 +72,8 @@ def verify_fixture(name, fixture, row, jpeg_qualified, companion):
     else:
         require(row.get("sha256After") == row.get("sha256Before"), "original unchanged")
         require(row.get("embedding") is not True, "no image publication")
+        if "embeddingRefusal" in row:
+            require(row.get("refusedBeforePublication") is True, "refusal before publication")
         if expected_embedding == "refused":
             require(bool(row.get("embeddingRefusal")), "expected refusal")
         elif expected_embedding == "sidecar-only":
@@ -81,11 +83,11 @@ def verify_fixture(name, fixture, row, jpeg_qualified, companion):
         else:
             raise ValueError(f"Unknown embedding expectation for {name}: {expected_embedding}")
 
-    reason = expected.get("embeddingRefusal")
+    reason = expected.get("embeddingRefusalCode")
     if jpeg_qualified:
-        reason = expected.get("jpegQualifiedRefusal", reason)
+        reason = expected.get("jpegQualifiedRefusalCode", reason)
     if reason:
-        require(row.get("embeddingRefusal") == reason, "specific refusal reason")
+        require(row.get("embeddingRefusalCode") == reason, "specific refusal reason")
 
     ingest = row.get("verifiedIngest", {})
     if expected.get("verifiedIngest"):
@@ -93,9 +95,8 @@ def verify_fixture(name, fixture, row, jpeg_qualified, companion):
         expected_members = {name, sidecar}
         require(set(ingest) == expected_members and "ingestError" not in row, "ingest members")
         require(ingest.get(name) == row.get("sha256After"), "ingested image SHA-256")
-        if "sha256Sidecar" in row or jpeg_qualified:
-            require(is_digest(row.get("sha256Sidecar")) and ingest.get(sidecar) == row["sha256Sidecar"],
-                    "ingested sidecar SHA-256")
+        require(is_digest(row.get("sha256Sidecar")) and ingest.get(sidecar) == row["sha256Sidecar"],
+                "ingested sidecar SHA-256")
         if companion is not None:
             require(ingest.get(sidecar) == companion["sha256"], "provided sidecar SHA-256")
         require(all(is_digest(digest) for digest in ingest.values()), "destination SHA-256")

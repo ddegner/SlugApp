@@ -4,7 +4,7 @@ import FrameReviewCore
 @MainActor
 final class GridScrollView: NSScrollView {
     weak var owner: GridController?
-    private var folderPull = ContactSheetFolderPull(style: .current)
+    private var folderPull = ContactSheetFolderPull()
 
     override func scrollWheel(with event: NSEvent) {
         guard let owner, owner.acceptsContactSheetScrolling else {
@@ -12,14 +12,13 @@ final class GridScrollView: NSScrollView {
             return
         }
         owner.finishThumbnailZoomForInteraction()
-        if !owner.folderShelfIsOpen { folderPull.close() }
         let delta = event.scrollingDeltaY
         let vertical = abs(delta) >= abs(event.scrollingDeltaX)
         if vertical {
             let pull = event.hasPreciseScrollingDeltas ? delta : delta * 23
             if let isOpen = folderPull.scroll(delta: pull, isAtTop: documentVisibleRect.minY <= 1,
-                                              phase: event.phase, momentum: !event.momentumPhase.isEmpty,
-                                              time: event.timestamp) {
+                                              isOpen: owner.folderShelfIsOpen, phase: event.phase,
+                                              momentum: !event.momentumPhase.isEmpty, time: event.timestamp) {
                 owner.setFolderShelfVisible(isOpen)
             }
             if !event.hasPreciseScrollingDeltas {
@@ -31,15 +30,17 @@ final class GridScrollView: NSScrollView {
     }
 
     @objc func showFolderShelfForAccessibility() -> Bool {
-        guard let owner, owner.acceptsContactSheetScrolling, folderPull.open() != nil else { return false }
+        guard let owner, owner.acceptsContactSheetScrolling, !owner.folderShelfIsOpen else { return false }
+        folderPull = ContactSheetFolderPull()
         owner.setFolderShelfVisible(true)
         return true
     }
 
     @discardableResult
     func closeFolderShelf() -> Bool {
-        guard folderPull.close() != nil else { return false }
-        owner?.setFolderShelfVisible(false)
+        folderPull = ContactSheetFolderPull()
+        guard let owner, owner.folderShelfIsOpen else { return false }
+        owner.setFolderShelfVisible(false)
         return true
     }
 
@@ -315,8 +316,7 @@ final class GridSurface: NSCollectionView, NSMenuItemValidation {
             super.selectAll(sender)
             return
         }
-        guard !owner.workspace.hasReviewModal else { return }
-        owner.workspace.selectAll()
+        owner.workspace.reviewCommandAction(.selectAllPhotos, surfaceMode: owner.surfaceMode).perform()
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
