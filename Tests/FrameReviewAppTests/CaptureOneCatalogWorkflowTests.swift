@@ -620,7 +620,7 @@ struct CaptureOneCatalogWorkflowTests {
         case .preflight:
             #expect(workspace.displayedJobStatus?.phase == .stopped)
             #expect(workspace.displayedJobStatus?.message?.contains("before the app contacted Capture One") == true)
-            #expect(workspace.displayedJobStatus?.message?.contains("awaiting verification") != true)
+            #expect(workspace.displayedJobStatus?.message?.contains("awaiting confirmation") != true)
             #expect(workspace.captureOneCatalogReceipts.isEmpty)
             _ = try await operations.previewRename(groups: [[original]], recipe: RenameRecipe(prefix: "Renamed-"))
         case .creatingCatalog:

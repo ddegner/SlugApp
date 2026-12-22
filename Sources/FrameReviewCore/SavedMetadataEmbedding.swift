@@ -41,8 +41,8 @@ extension CaptureMetadataWriter {
             let uncertain = failure?.publication == .uncertain
             let cause = failure?.underlyingError ?? error
             if !uncertain, cause is CancellationError { return .init(verified: receipts, failure: nil, stopped: true) }
-            let message = "\(url.lastPathComponent). " + (stage == .receipt ? "Image verified. Could not retire the earlier receipt. " : "")
-                + cause.localizedDescription + (uncertain ? " Verify the file before writing again." : "")
+            let message = "\(url.lastPathComponent). " + (stage == .receipt ? "Image saved. Could not retire the earlier receipt. " : "")
+                + cause.localizedDescription + (uncertain ? " Check the file before writing again." : "")
             return .init(verified: receipts, failure: .init(stage: stage, index: index, file: url,
                          uncertain: uncertain, message: message), stopped: false)
         }

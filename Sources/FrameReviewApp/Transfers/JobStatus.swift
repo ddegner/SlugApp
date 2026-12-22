@@ -39,7 +39,7 @@ struct JobStatus: Equatable, Identifiable {
             case .stopped: "Stopped"
             case .failed: "Failed"
             case .awaitingResult: "Awaiting export result"
-            case .awaitingVerification: "Awaiting verification"
+            case .awaitingVerification: "Awaiting confirmation"
             case .needsAttention: "Needs attention"
             }
         }
@@ -100,10 +100,11 @@ struct JobStatus: Equatable, Identifiable {
         case .export: singular ? "group accepted" : "groups accepted"
         case .printPhotos: singular ? "print segment accepted" : "print segments accepted"
         case .ingest where phase == .preparing: singular ? "capture checked" : "captures checked"
-        case .ingest, .autoIngest, .copyPhotos: singular ? "copy verified" : "copies verified"
+        case .ingest, .autoIngest, .copyPhotos: "copied"
         case .batchMetadata:
-            "\(singular ? "photo" : "photos") \(phase == .checking ? "checked" : "verified")"
-        default: singular ? "file verified" : "files verified"
+            "\(singular ? "photo" : "photos") \(phase == .checking ? "checked" : "saved")"
+        case .saveMetadata, .embedMetadata: singular ? "file saved" : "files saved"
+        default: singular ? "file done" : "files done"
         }
         return "\(progress.completed) of \(progress.total) \(units)"
     }
@@ -345,7 +346,7 @@ extension Workspace {
             case let .embed(progress):
                 progress.stopRequested = true
                 recordJobLog(jobID: current.id, workflow: .embedMetadata, step: "Stop requested",
-                             message: "Will stop after the current file is verified.", affectedPath: progress.destination)
+                             message: "Will stop after the current file is saved.", affectedPath: progress.destination)
             default: break
             }
         case .ingest, .autoIngest, .copyPhotos, .rename:

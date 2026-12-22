@@ -203,7 +203,7 @@ private struct ReviewProgressPopover: View {
             HStack {
                 Text(name).lineLimit(1).truncationMode(.middle).help(path ?? fallback)
                 Spacer()
-                Text("\(count.completed) of \(count.total) \(count.total == 1 ? "file" : "files") verified")
+                Text("\(count.completed) of \(count.total) \(count.total == 1 ? "file" : "files") done")
                     .monospacedDigit().fixedSize(horizontal: true, vertical: false)
             }.font(.callout).accessibilityElement(children: .combine)
             ProgressView(value: Double(count.completed), total: Double(count.total))

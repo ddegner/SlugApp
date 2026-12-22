@@ -39,6 +39,29 @@ extension FileOperations {
         return recovered
     }
 
+    /// A later Ingest that verified a stopped job's split capture settles it. Retain
+    /// the stopped job once nothing else needs inspection, so relaunch does not reopen it.
+    func resolveIngestInspections(with jobID: UUID) throws {
+        guard let finished = try journal.load(jobID), finished.isIngest else { return }
+        let verified = Set(finished.items.lazy.filter { $0.status == .complete }.map(\.destination.path))
+        guard !verified.isEmpty else { return }
+        for var job in try journal.unfinished(kind: .copy) where job.id != jobID && job.isIngest {
+            var changed = false
+            for index in job.items.indices where job.items[index].needsIngestInspection == true {
+                let item = job.items[index]
+                let capture = job.items.filter { $0.group == item.group && $0.role == item.role }
+                guard capture.allSatisfy({ verified.contains($0.destination.path) }) else { continue }
+                job.items[index].needsIngestInspection = false
+                changed = true
+            }
+            guard changed else { continue }
+            if job.items.allSatisfy({ $0.needsIngestInspection != true && $0.stageCleanupIssue == nil }) {
+                job.items[0].batchPublication = .retained
+            }
+            try journal.updateBatch(job.items, jobID: job.id)
+        }
+    }
+
     /// Clear only the reporting obligation. Inspection of an unresolved output
     /// still protects the affected capture after the warning is acknowledged.
     public func finishIngestReport(_ id: UUID, ending: IngestEnding) throws {

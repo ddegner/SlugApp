@@ -68,7 +68,7 @@ final class BatchTemplateExecution {
         JobStatus(id: jobID, workflow: .batchMetadata, phase: stopRequested ? .stopping : (isWriting ? .running : .checking),
                   progress: .init(completed: isWriting ? verified : checked, total: total),
                   destination: destination,
-                  message: isWriting ? "Writing and verifying metadata." : "Checking the selected frames and sidecars.",
+                  message: isWriting ? "Writing metadata." : "Checking the selected frames and sidecars.",
                   canStop: !stopRequested && verified < total)
     }
 }
@@ -331,7 +331,7 @@ extension Workspace {
                     guard !reported.contains(result.url.path) else { return nil }
                     return JobLogEvent(jobID: batch.id, workflow: workflow,
                                        severity: result.outcome == .uncertain || result.outcome == .failed ? .warning : .info,
-                                       step: "Metadata · " + result.outcome.rawValue, message: result.detail,
+                                       step: "Metadata · " + result.outcome.label, message: result.detail,
                                        affectedPath: result.url.path)
                 }
                 let counts = Dictionary(grouping: results, by: \.outcome).mapValues(\.count)
@@ -364,7 +364,7 @@ extension Workspace {
                     let detail = url == outcome.affectedFile ? outcome.detail : nil
                     events.append(JobLogEvent(jobID: result.jobID, workflow: workflow,
                                               severity: state == .failed || state == .uncertain ? .warning : .info,
-                                              step: "Metadata · " + state.rawValue, message: detail ?? url.lastPathComponent,
+                                              step: "Metadata · " + state.label, message: detail ?? url.lastPathComponent,
                                               affectedPath: url.path))
                 }
             }
@@ -398,7 +398,7 @@ extension Workspace {
     }
 
     private func metadataFileSummary(_ counts: [OperationOutcome: Int]) -> String {
-        "\(counts[.verified, default: 0]) verified, \(counts[.failed, default: 0]) failed, "
+        "\(counts[.verified, default: 0]) saved, \(counts[.failed, default: 0]) failed, "
             + "\(counts[.uncertain, default: 0]) uncertain, \(counts[.unattempted, default: 0]) unattempted."
     }
 

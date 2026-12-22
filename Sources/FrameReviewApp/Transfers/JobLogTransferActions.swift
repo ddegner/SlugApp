@@ -12,7 +12,7 @@ extension FileJob {
     var resultCounts: String {
         var counts: [OperationOutcome: Int] = [:]
         for item in items { counts[item.outcome, default: 0] += 1 }
-        return "\(counts[.verified, default: 0]) verified, \(counts[.failed, default: 0]) failed, "
+        return "\(counts[.verified, default: 0]) done, \(counts[.failed, default: 0]) failed, "
             + "\(counts[.uncertain, default: 0]) uncertain, \(counts[.unattempted, default: 0]) unattempted."
     }
 
@@ -236,7 +236,7 @@ struct JobLogTransferActions: View {
         if let backup = summary.backupDirectory {
             destination(backup, spansFolders: details?.backup.spansFolders == true, count: backupCount)
             if primaryCount == nil || backupCount == nil {
-                Text("\(summary.completedCount) / \(summary.totalCount) verified across both destinations")
+                Text("\(summary.completedCount) / \(summary.totalCount) copied across both destinations")
                     .font(.caption).monospacedDigit().foregroundStyle(.secondary)
             }
         }
@@ -257,7 +257,7 @@ struct JobLogTransferActions: View {
             if spansFolders { Text("and other folders").foregroundStyle(.secondary).fixedSize() }
             Spacer(minLength: 4)
             if let count {
-                Text("\(count.completed) / \(count.total) verified").monospacedDigit().foregroundStyle(.secondary)
+                Text("\(count.completed) / \(count.total) copied").monospacedDigit().foregroundStyle(.secondary)
             }
         }
         .font(.callout)
@@ -293,7 +293,7 @@ struct JobLogTransferActions: View {
         case .unattempted: running ? "Pending" : "Unattempted"
         case .uncertain: running && item.status == .pending ? "Pending" : "Uncertain"
         case .failed: "Failed"
-        case .verified: "Verified"
+        case .verified: "Done"
         }
         return VStack(alignment: .leading, spacing: 3) {
             Text(verbatim: item.destination.lastPathComponent).fontWeight(.medium)

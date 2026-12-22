@@ -412,7 +412,7 @@ struct JobLogView: View {
                     if interrupted.canEmbedSavedMetadata {
                         Text("Use Metadata → Embed Saved Metadata").foregroundStyle(.secondary)
                     } else {
-                        Text("Verify files manually").foregroundStyle(.secondary)
+                        Text("Check files manually").foregroundStyle(.secondary)
                     }
                 }
                 .padding(10)
@@ -447,11 +447,11 @@ struct JobLogView: View {
                         LabeledContent("Stage", value: failure.stage.logTitle)
                     }
                     if let result = event.context?.transfer, event.context?.transferID != nil {
-                        LabeledContent("Copies", value: "\(result.primary.completed) / \(result.primary.total) verified")
+                        LabeledContent("Copies", value: "\(result.primary.completed) / \(result.primary.total) done")
                     }
                     if let verified = event.context?.verifiedPaths, !verified.isEmpty {
                         ForEach(verified.indices, id: \.self) { index in
-                            LabeledContent("Verified", value: verified[index])
+                            LabeledContent("Done", value: verified[index])
                         }
                     }
                     if let transfer = event.context?.transferID, transfer != event.jobID {

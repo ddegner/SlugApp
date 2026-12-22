@@ -107,13 +107,13 @@ extension Workspace {
                     let state: OperationOutcome = index < outcome.verified.count ? .verified
                         : issue == nil ? .unattempted : publicationUncertain ? .uncertain : .failed
                     return JobLogEvent(jobID: progress.jobID, workflow: .embedMetadata, severity: issue == nil ? .info : .warning,
-                                       step: "Embed · " + state.rawValue, message: issue?.message ?? url.lastPathComponent,
+                                       step: "Embed · " + state.label, message: issue?.message ?? url.lastPathComponent,
                                        affectedPath: url.path)
                 }
                 try? await jobLog.recordRecovery(events)
             }
             let noun = request.format.rawValue + (written == 1 ? "" : "s")
-            let failureText = publicationUncertain ? "couldn’t be verified" : "couldn’t be updated"
+            let failureText = publicationUncertain ? "couldn’t be confirmed" : "couldn’t be updated"
             let summary = "\(written) \(noun) updated, \(unchanged) unchanged, \(failed) \(failureText)."
                 + (untouched > 0 ? " \(untouched) not attempted." : "")
             finishMetadataReviewAction(history, succeeded: firstFailure == nil && !stopped)
@@ -130,7 +130,7 @@ extension Workspace {
         progress.verified += 1
         let id = receipt.capture.id
         let file = receipt.original
-        completeMetadataReceipts(receipt.retired, destination: receipt.updated.url, message: "Current saved metadata embedded and verified.")
+        completeMetadataReceipts(receipt.retired, destination: receipt.updated.url, message: "Current saved metadata embedded.")
         if receipt.resolved {
             var resolved = metadataSaves.embeddingIssues[id]?[file.url]?.sidecarFields ?? []
             setMetadataEmbeddingIssue(nil, for: id, file: file.url, resolvesUncertainty: true)
@@ -248,7 +248,7 @@ extension Workspace {
         )
         showJobOutcome(JobStatus(id: record.id, workflow: .saveMetadata, phase: .needsAttention,
                                  destination: failure.file.path, message: message),
-                       logStep: failure.uncertain ? "Verify manually" : "Embedding failed")
+                       logStep: failure.uncertain ? "Check manually" : "Embedding failed")
     }
 
     func metadataEmbeddingIssue(for capture: PhotoCapture, format: MetadataEmbeddingFormat) -> MetadataEmbeddingIssue? {
@@ -367,11 +367,11 @@ extension Workspace {
                     let message: String
                     if requiresVerification {
                         let instruction = record.uncertain.isEmpty && images != record.expectedImages
-                            ? "The image files changed since this save. Verify them before writing again."
-                            : "A previous image write could not be verified. Check the sidecar and image before writing again."
+                            ? "The image files changed since this save. Check them before writing again."
+                            : "A previous image write could not be confirmed. Check the sidecar and image before writing again."
                         message = record.lastFailure.map { "\($0) \(instruction)" } ?? instruction
                     } else if canRetry {
-                        message = record.lastFailure ?? verificationProblem.map { "XMP sidecar saved. Could not verify embedded metadata. \($0)" }
+                        message = record.lastFailure ?? verificationProblem.map { "XMP sidecar saved. Couldn’t confirm the embedded metadata. \($0)" }
                             ?? "XMP sidecar saved. Image embedding was interrupted. Check the files before a new edit."
                     } else {
                         message = "The XMP sidecar changed after this save. Use Metadata → Embed Saved Metadata to write the current saved values."
@@ -389,7 +389,7 @@ extension Workspace {
                     let completed = record.receiptIDs
                     try await metadataSaves.journal.retire(completed)
                     completeMetadataReceipts(completed, destination: record.remaining.first?.image.url,
-                                             message: "Saved metadata was already embedded and has been verified.")
+                                             message: "Saved metadata was already embedded.")
                     for projection in record.remaining {
                         setMetadataEmbeddingIssue(nil, for: record.captureID, file: projection.image.url)
                     }
@@ -440,13 +440,13 @@ extension Workspace {
                     setMetadataEmbeddingIssue(nil, for: capture.id, file: target.image.url, resolvesUncertainty: true)
                 }
                 showJobOutcome(JobStatus(id: record.id, workflow: .saveMetadata, phase: .done,
-                                                 destination: capture.primary.url.path, message: "Embedded metadata verified."))
+                                                 destination: capture.primary.url.path, message: "Embedded metadata saved."))
             } else {
                 reportInterruptedMetadataEmbedding(record, message: "Embedding stopped. Published changes were kept. Check the files before making a new edit.",
                                                    canRetry: false, publicationUncertain: false)
             }
         } catch {
-            reportInterruptedMetadataEmbedding(original, message: "The interrupted image write could not be verified. \(error.localizedDescription)",
+            reportInterruptedMetadataEmbedding(original, message: "The interrupted image write could not be confirmed. \(error.localizedDescription)",
                                                canRetry: false)
         }
     }

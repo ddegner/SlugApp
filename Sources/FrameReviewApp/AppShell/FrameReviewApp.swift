@@ -360,7 +360,7 @@ private final class ReviewApplicationDelegate: NSObject, NSApplicationDelegate, 
         if includesTransfer {
             let transferMessage = isRename
                 ? " Completed renames stay in place. Check the Log for any unfinished files."
-                : " Verified copies stay where they are. Start a new transfer from the original files."
+                : " Finished copies stay where they are. Start a new transfer from the original files."
             alert.informativeText += transferMessage
         }
         alert.addButton(withTitle: "Keep Working").keyEquivalent = "\u{1b}"
@@ -382,7 +382,7 @@ private final class ReviewApplicationDelegate: NSObject, NSApplicationDelegate, 
         alert.messageText = "A transfer is in progress."
         alert.informativeText = isRename
             ? "Completed renames stay in place. Check the Log for any unfinished files after reopening the app."
-            : "Verified copies stay where they are. Start a new transfer from the original files after reopening the app."
+            : "Finished copies stay where they are. Start a new transfer from the original files after reopening the app."
         alert.addButton(withTitle: "Keep Working").keyEquivalent = "\u{1b}"
         alert.addButton(withTitle: "Stop and Quit").hasDestructiveAction = true
         return alert.runModal() == .alertSecondButtonReturn

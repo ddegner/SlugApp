@@ -312,7 +312,7 @@ struct MetadataBackgroundWritesTests {
             #expect(result.outcomes[1].affectedFile == failed.primary.url)
             let log = await workspace.jobLog.snapshot(matching: .init(jobID: batch.jobID, order: .oldestFirst))
             let files = log.entries.filter { $0.step.hasPrefix("Metadata · ") }
-            #expect(files.map(\.step) == ["Metadata · verified", "Metadata · verified", "Metadata · verified",
+            #expect(files.map(\.step) == ["Metadata · done", "Metadata · done", "Metadata · done",
                                          "Metadata · failed", "Metadata · unattempted", "Metadata · unattempted"])
             #expect(files.compactMap(\.affectedPath) == frames.flatMap { [$0.sidecar.path, $0.primary.url.path] })
             #expect(log.entries.count { $0.severity == .error } == 1)
@@ -354,7 +354,7 @@ struct MetadataBackgroundWritesTests {
             #expect(issue.affectedPath == first.primary.url.path)
             #expect(issue.message.contains("1 uncertain"))
             #expect(log.entries.count { $0.step == "Metadata · uncertain" } == 1)
-            #expect(log.entries.count { $0.step == "Metadata · verified" } == (policy.writesSidecar ? 1 : 0))
+            #expect(log.entries.count { $0.step == "Metadata · done" } == (policy.writesSidecar ? 1 : 0))
             #expect(log.entries.count { $0.step == "Metadata · unattempted" } == (policy.writesSidecar ? 2 : 1))
             #expect(try Data(contentsOf: frames[1].primary.url) == untouched)
             #expect(!FileManager.default.fileExists(atPath: frames[1].sidecar.path))
@@ -611,7 +611,7 @@ struct MetadataBackgroundWritesTests {
             #expect(try await workspace.metadata.readEmbedded(capture.primary.url).rating == nil)
             #expect(workspace.metadataEmbeddingIssue(for: capture, format: .jpeg)?.publicationUncertain == true)
             let warning = try #require(InspectorPresentationSnapshot(workspace: workspace, tab: tab).save?.warning)
-            #expect(warning.contains("unverified"))
+            #expect(warning.contains("unconfirmed"))
             #expect(workspace.focusedMetadataActivity(in: .contactSheet) == warning)
             #expect(workspace.metadataSaves.pendingEmbeddings[uncertain.id]?.canRetry == false)
             let receipts = try await workspace.metadataSaves.journal.records(in: tab.lease.url)
@@ -1171,7 +1171,7 @@ struct MetadataBackgroundWritesTests {
             #expect(rows.filter { $0.severity == .error }.map(\.step) == ["Failed"])
             let details = rows.filter { $0.step.hasPrefix("Metadata · ") }
             #expect(details.compactMap(\.affectedPath) == frames.flatMap { [$0.sidecar.path, $0.primary.url.path] })
-            #expect(details.map(\.step) == ["verified", "verified", "verified", "failed", "unattempted", "unattempted"]
+            #expect(details.map(\.step) == ["done", "done", "done", "failed", "unattempted", "unattempted"]
                 .map { "Metadata · " + $0 })
             #expect(try await workspace.metadata.pendingBatches(root: workspace.batchUndoRoot, folder: tab.lease.url).isEmpty)
             #expect(workspace.reviewUndoHistory.next(.undo)?.id == id)

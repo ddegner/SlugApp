@@ -537,10 +537,10 @@ public struct ReviewFileHistoryReceipt: Sendable {
 public struct FileHistoryReplayFailure: LocalizedError, Sendable {
     public enum Outcome: String, Sendable {
         case unchanged = "Unchanged"
-        case moved = "Move verified"
-        case copied = "Copy verified, source still present"
-        case copiedWithSourceAbsent = "Copy verified, source absent"
-        case uncertain = "File state could not be verified"
+        case moved = "Moved"
+        case copied = "Copied, source still present"
+        case copiedWithSourceAbsent = "Copied, source absent"
+        case uncertain = "File state could not be confirmed"
     }
 
     public struct File: Sendable {
@@ -838,12 +838,13 @@ public struct IngestGroup: Sendable {
     public let sourceRoot: URL?
     let sourceReceipt: IngestSourceCaptureReceipt?
     let incompleteJobs: Set<UUID>
+    let incompleteItems: Set<UUID>
 
     public init(
         files: [URL], relativeDirectory: [String] = [], outputStem: String? = nil,
         metadata: PhotoCopyMetadata? = nil, expectedNoSidecar: URL? = nil, sourceRoot: URL? = nil,
         reviewedCapture: PhotoCapture? = nil, sourceReceipt: IngestSourceCaptureReceipt? = nil,
-        incompleteJobs: Set<UUID> = []
+        incompleteJobs: Set<UUID> = [], incompleteItems: Set<UUID> = []
     ) {
         copy = PhotoCopyGroup(files: files, outputStem: outputStem, metadata: metadata, expectedNoSidecar: expectedNoSidecar,
                               reviewedCapture: reviewedCapture)
@@ -851,6 +852,7 @@ public struct IngestGroup: Sendable {
         self.sourceRoot = sourceRoot
         self.sourceReceipt = sourceReceipt
         self.incompleteJobs = incompleteJobs
+        self.incompleteItems = incompleteItems
     }
 }
 
@@ -900,6 +902,9 @@ public enum FileOperationCheckpoint: Sendable {
 
 public enum OperationOutcome: String, Codable, Sendable {
     case verified, failed, uncertain, unattempted
+
+    /// The stored value stays the same so existing job records still open.
+    public var label: String { self == .verified ? "done" : rawValue }
 }
 
 public struct PhotoTrashResult: Sendable {
@@ -966,7 +971,6 @@ public enum FileOperationError: LocalizedError, Sendable {
     case duplicateSource(URL)
     case overlappingDestinations
     case ingestDestinationWithinSource(destination: URL, source: URL)
-    case unfinishedIngestFolder(URL)
     case changed(URL)
     case changedRenameSelection(URL)
     case changedCopySelection(URL)
@@ -986,7 +990,6 @@ public enum FileOperationError: LocalizedError, Sendable {
         case .unplannedSourceCompanion: "unplannedSourceCompanion"
         case .duplicateSource: "duplicateSource"
         case .overlappingDestinations, .ingestDestinationWithinSource: "overlappingFolders"
-        case .unfinishedIngestFolder: "unfinishedIngestFolder"
         case .changed, .changedRenameSelection, .changedCopySelection: "fileChanged"
         case .unverified: "verificationFailed"
         case .unknownJob: "unknownJob"
@@ -1011,12 +1014,10 @@ public enum FileOperationError: LocalizedError, Sendable {
         case .overlappingDestinations: "Can’t copy to two destinations on the same volume."
         case let .ingestDestinationWithinSource(destination, source):
             "The destination “\(destination.lastPathComponent)” is inside the ingest source “\(source.lastPathComponent)”. Choose a different destination."
-        case let .unfinishedIngestFolder(folder):
-            "An earlier ingest left files in “\(folder.lastPathComponent)”. Choose a fresh job folder and start a new ingest from the original card or folder."
         case let .changed(url): "\(url.lastPathComponent) changed since the operation was planned. Review the files and make a new plan."
         case let .changedRenameSelection(url): "\(url.lastPathComponent) changed. Review the current files and reopen Rename."
         case let .changedCopySelection(url): "\(url.lastPathComponent) changed. Review the current files and reopen Copy Photos."
-        case let .unverified(url): "The contents of \(url.lastPathComponent) could not be verified."
+        case let .unverified(url): "The contents of \(url.lastPathComponent) could not be confirmed."
         case let .unknownJob(id): "File operation \(id.uuidString) could not be found."
         case let .journal(why): "The file-operation journal could not be saved or read. \(why)"
         }

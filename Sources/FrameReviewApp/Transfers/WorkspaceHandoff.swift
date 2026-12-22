@@ -67,7 +67,7 @@ extension Workspace {
         if hasPendingEditorialPaste(for: capture.id) { return "Save the metadata paste for \(capture.filename) first." }
         if let block = handoffBlock(for: capture) { return block }
         if marksStore.hasFailedWrite(for: capture.id) {
-            return "Metadata could not be verified for \(capture.filename). Check the photo and save the failed fields again."
+            return "Couldn’t confirm the metadata for \(capture.filename). Check the photo and save the failed fields again."
         }
         return nil
     }

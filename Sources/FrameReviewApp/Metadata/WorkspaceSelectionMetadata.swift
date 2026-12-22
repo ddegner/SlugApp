@@ -353,7 +353,7 @@ extension Workspace {
                     // The sidecar is verified. Handoff checks any embedding issue against the output format.
                     continue
                 case .conflict, .failed, .unwritten, .uncertain:
-                    return "\(capture.filename). \(outcome.detail ?? "The selection metadata has not been verified.")"
+                    return "\(capture.filename). \(outcome.detail ?? "The selection metadata save has not been confirmed.")"
                 }
             }
             if session.hasInvalidKeywords {

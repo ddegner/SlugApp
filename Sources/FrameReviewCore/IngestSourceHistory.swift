@@ -25,6 +25,8 @@ public struct IngestSourceHistoryEntry: Sendable {
     public let receipt: IngestSourceCaptureReceipt?
     public let match: IngestSourceHistoryMatch
     public var incompleteJobs: Set<UUID> = []
+    /// This capture's planned files in those jobs, so a new request can finish them.
+    public var incompleteItems: Set<UUID> = []
 }
 
 struct IngestSourceRoute: Codable, Sendable {

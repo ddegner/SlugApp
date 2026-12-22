@@ -134,7 +134,7 @@ enum PrintNative {
         try data.write(to: target, options: .atomic)
         guard let reopened = CGPDFDocument(target as CFURL), reopened.numberOfPages == range.count,
               (1...range.count).allSatisfy({ reopened.page(at: $0) != nil }) else {
-            throw HandoffAdmissionError(reason: "Could not verify the saved PDF at \(target.path). Check the file before printing.")
+            throw HandoffAdmissionError(reason: "Couldn’t confirm the saved PDF at \(target.path). Check the file before printing.")
         }
     }
 

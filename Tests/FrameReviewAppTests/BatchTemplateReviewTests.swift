@@ -772,7 +772,7 @@ struct BatchTemplateReviewTests {
             #expect(try folderBytes(tab) == beforeApply)
             #expect(try await external.read(drifted.sidecar) == latest)
             #expect(workspace.displayedJobStatus?.phase == .failed)
-            #expect(workspace.displayedJobStatus?.progressLabel == "0 of 5 photos verified")
+            #expect(workspace.displayedJobStatus?.progressLabel == "0 of 5 photos saved")
             #expect(workspace.notice == nil)
             await workspace.jobLog.flush()
             let errors = await workspace.jobLog.snapshot(matching: .init(jobID: execution.jobID, errorsOnly: true, order: .oldestFirst))
@@ -851,7 +851,7 @@ struct BatchTemplateReviewTests {
                 #expect(workspace.reviewUndoHistory.next(direction) != nil)
             } else {
                 let inverse: ReviewHistoryDirection = direction == .undo ? .redo : .undo
-                #expect(workspace.reviewUndoHistory.next(inverse)?.name == "Verified Changes")
+                #expect(workspace.reviewUndoHistory.next(inverse)?.name == "Completed Changes")
                 tab.selection = [frames[5].id]
                 workspace.runReviewHistory(inverse)
                 await workspace.reviewUndoTask?.value
@@ -886,7 +886,7 @@ struct BatchTemplateReviewTests {
                 try await fresh.recoverInterruptedMetadataBatches(in: reopened, lease: reopened.lease)
                 let log = await fresh.jobLog.snapshot(matching: .init(jobID: batch.id))
                 #expect(log.entries.count { $0.step == "Interrupted metadata batch" } == 1)
-                #expect(log.entries.count { $0.step == "Metadata · verified" } == (externalEdit ? 1 : 2))
+                #expect(log.entries.count { $0.step == "Metadata · done" } == (externalEdit ? 1 : 2))
                 #expect(log.entries.count { $0.step == "Metadata · unattempted" } == 3)
                 #expect(log.entries.count { $0.step == "Metadata · uncertain" } == (externalEdit ? 1 : 0))
                 #expect(Set(log.entries.filter { $0.step.hasPrefix("Metadata ·") }.compactMap(\.affectedPath))

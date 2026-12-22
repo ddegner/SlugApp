@@ -566,7 +566,7 @@ extension Workspace {
             }
             let finished = subject + (movedGroups.isEmpty ? " Copied" : " Moved")
             showJobOutcome(JobStatus(id: id, workflow: .application, phase: .done,
-                                     destination: lease.url.path, message: "\(copy.completedCount) files verified.",
+                                     destination: lease.url.path, message: "\(copy.completedCount) files done.",
                                      titleOverride: finished), context: diagnostic)
             refreshMovedPhotoFolders(parents.union(copy.items.lazy.map { $0.destination.deletingLastPathComponent() }))
         } catch {

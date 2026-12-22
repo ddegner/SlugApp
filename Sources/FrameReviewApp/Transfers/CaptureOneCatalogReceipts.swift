@@ -46,7 +46,7 @@ struct CaptureOneCatalogReceipt: Codable, Equatable, Identifiable, Sendable {
             id: jobID, workflow: .captureOneCatalog,
             phase: phase == .awaitingVerification ? .awaitingVerification : .needsAttention,
             destination: catalog.path,
-            message: detail ?? "Check this catalog to verify which originals Capture One added."
+            message: detail ?? "Check this catalog to see which originals Capture One added."
         )
     }
 }

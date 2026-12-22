@@ -646,7 +646,7 @@ enum CaptureOneCatalog {
 
     private nonisolated static func pendingCatalog(_ catalog: URL, detail: String? = nil) -> CaptureOneVerificationPending {
         let detail = detail.map { " \($0)" } ?? " Capture One may still be importing."
-        return CaptureOneVerificationPending(message: "The import at \(catalog.path) has not been verified.\(detail)")
+        return CaptureOneVerificationPending(message: "The import at \(catalog.path) has not been confirmed.\(detail)")
     }
 
     private nonisolated static func existingCatalogPath(_ catalog: URL) -> String? {
@@ -876,7 +876,7 @@ enum CaptureOneCatalog {
             case .script(let message, let catalog):
                 catalog.map { "\(message) Capture One created \($0)." } ?? message
             case .couldNotOpen(let catalog, let message):
-                "Capture One created and verified \(catalog), but it could not be brought to the front. \(message)"
+                "Capture One created \(catalog), but it could not be brought to the front. \(message)"
             case .importMismatch(let unexpected, let catalog):
                 "Capture One lists \(unexpected) unexpected or duplicate originals. Review \(catalog) in Capture One."
             }

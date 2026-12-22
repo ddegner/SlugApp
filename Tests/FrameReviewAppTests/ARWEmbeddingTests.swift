@@ -191,7 +191,7 @@ struct ARWEmbeddingTests {
             #expect(workspace.metadataEmbeddingProgress?.verified == 0)
             release.signal()
             await task.value
-            #expect(workspace.displayedJobStatus?.message?.contains("0 Sony ARWs updated, 0 unchanged, 1 couldn’t be verified.") == true)
+            #expect(workspace.displayedJobStatus?.message?.contains("0 Sony ARWs updated, 0 unchanged, 1 couldn’t be confirmed.") == true)
             #expect(tab.byID[before.id]?.primary == outside.primary)
             expectCachedPreviews(outsidePreviews, for: outside, in: workspace)
             #expect(try Data(contentsOf: arw) == originalBytes)

@@ -28,7 +28,7 @@ struct MetadataSavePresentation: Equatable {
                 let name = file.lastPathComponent
                 let prefix = name + ". "
                 if detail.hasPrefix(prefix) { detail.removeFirst(prefix.count) }
-                let verification = issue.publicationUncertain ? "Update unverified. " : ""
+                let verification = issue.publicationUncertain ? "Update unconfirmed. " : ""
                 messages.append("\(name) · \(verification)\(detail)")
             }
         }

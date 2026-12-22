@@ -63,7 +63,7 @@ extension XMPStoreError: LocalizedError {
         case .cr3TooLarge:
             "The CR3 exceeds the 128 MiB file limit or the new XMP exceeds the camera’s 64 KiB packet capacity."
         case .unsupportedNEF:
-            "\(AppMetadata.displayName) couldn’t verify a writable XMP slot in this Nikon NEF. Keep its XMP sidecar."
+            "\(AppMetadata.displayName) couldn’t confirm a writable XMP slot in this Nikon NEF. Keep its XMP sidecar."
         case .nefTooLarge:
             "The Nikon NEF exceeds the 128 MiB file limit or the new XMP exceeds the camera’s packet capacity."
         case .unsupportedRAWLayout(let detail), .rawPacketDoesNotFit(let detail):
@@ -77,7 +77,7 @@ extension XMPStoreError: LocalizedError {
         case .metadataSourceOverridesSave(let source):
             "\(source) supplies fields in this edit. In Metadata settings, include that source under Save Metadata To or change the Read Order."
         case .ineffectiveEmbeddedMetadata:
-            "\(AppMetadata.displayName) could not verify the embedded fields in the photo’s review information. Turn on Write XMP Sidecars to change them."
+            "\(AppMetadata.displayName) couldn’t confirm the embedded fields in the photo’s review information. Turn on Write XMP Sidecars to change them."
         case .embeddedPacketTooLarge:
             "This XMP packet exceeds the capacity of a standard JPEG metadata segment."
         case .invalidPacket:
@@ -364,7 +364,7 @@ public struct MetadataBatchJournal: Sendable {
                     } else if index > last {
                         report(.unattempted, "The batch stopped before this photo.")
                     } else if index == last {
-                        report(.uncertain, "The write was interrupted before verification.")
+                        report(.uncertain, "The write was interrupted before it could be confirmed.")
                     } else {
                         // Reaching the next target proves the preceding one completed.
                         // A no-op has no exchange receipt. Recheck its original version.
@@ -3589,7 +3589,7 @@ private final class MetadataFileDirectory: Sendable {
                   copy.st_mtimespec.tv_nsec == information.st_mtimespec.tv_nsec,
                   copy.st_birthtimespec.tv_sec == information.st_birthtimespec.tv_sec,
                   copy.st_birthtimespec.tv_nsec == information.st_birthtimespec.tv_nsec else {
-                throw XMPStoreError.io("Verify preserved image file attributes", EPERM)
+                throw XMPStoreError.io("Check preserved image file attributes", EPERM)
             }
             return
         }

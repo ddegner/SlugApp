@@ -376,9 +376,9 @@ extension Workspace {
                                        canStop: !Task.isCancelled && (total == 0 || count + 1 < total))
                 printJobStatus = status
                 guard total > 0 else { return }
-                receipt = pdf == nil ? "\(count) of \(total) print segments accepted." : "PDF saved and verified."
+                receipt = pdf == nil ? "\(count) of \(total) print segments accepted." : "PDF saved."
                 if count > 0 {
-                    recordJobLog(jobID: id, workflow: .printPhotos, step: pdf == nil ? "Accepted" : "Verified",
+                    recordJobLog(jobID: id, workflow: .printPhotos, step: pdf == nil ? "Accepted" : "Saved",
                                            message: receipt, affectedPath: pdf?.path)
                 }
             }, onFailure: { issue in

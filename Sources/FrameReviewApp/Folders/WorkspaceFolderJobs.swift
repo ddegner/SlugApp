@@ -40,7 +40,7 @@ extension FolderJob {
         let counts = Dictionary(grouping: items, by: \.outcome).mapValues(\.count)
         var parts: [String] = []
         if items.count > 1, let kind = items.first?.kind {
-            let verb = kind == .copy ? "copied" : kind == .move ? "moved" : "verified"
+            let verb = kind == .copy ? "copied" : kind == .move ? "moved" : "done"
             parts.append("\(counts[.verified, default: 0]) of \(items.count) folders \(verb).")
         }
         let remainder = [OperationOutcome.failed, .uncertain, .unattempted].compactMap { outcome in
@@ -138,7 +138,7 @@ extension Workspace {
                                   history: ReviewHistoryAction? = nil, parent: FolderLease? = nil) async {
         guard let first = job.items.first else { return }
         let kind = first.kind
-        let name = job.complete ? kind.historyName(count: job.items.count) : "Verified Changes"
+        let name = job.complete ? kind.historyName(count: job.items.count) : "Completed Changes"
         let receipts = job.reversibleReceipts
         if let history, !receipts.isEmpty {
             history.name = name
@@ -183,7 +183,7 @@ extension Workspace {
                 case nil: break
                 }
             }
-            recordJobLog(jobID: job.id, workflow: .application, step: "\(item.kind.title) · \(item.outcome.rawValue)",
+            recordJobLog(jobID: job.id, workflow: .application, step: "\(item.kind.title) · \(item.outcome.label)",
                          message: item.source.path, affectedPath: item.destination?.path ?? item.source.path)
             if let staging = item.staging, FileManager.default.fileExists(atPath: staging.path) {
                 recordJobLog(jobID: job.id, workflow: .application, step: "Temporary folder",

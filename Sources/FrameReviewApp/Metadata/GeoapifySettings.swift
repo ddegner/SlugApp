@@ -68,7 +68,7 @@ enum GeoapifySettings {
             switch self {
             case .invalid: "Enter a Geoapify API key without spaces."
             case .invalidStoredValue: "The saved Geoapify API key is unreadable. Enter the key again to replace it."
-            case .verification: "Couldn’t verify the saved Geoapify API key in the macOS Keychain."
+            case .verification: "Couldn’t confirm the saved Geoapify API key in the macOS Keychain."
             case .read(let status): "Couldn’t read the Geoapify API key from the macOS Keychain (error \(status))."
             case .save(let status): "Couldn’t save the Geoapify API key to the macOS Keychain (error \(status))."
             case .remove(let status): "Couldn’t remove the Geoapify API key from the macOS Keychain (error \(status))."

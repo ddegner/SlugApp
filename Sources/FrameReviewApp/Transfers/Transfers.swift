@@ -765,8 +765,8 @@ extension Workspace {
                     self.transferWorkflow.liveProgress = progress
                     if !deliveredFirstPrimary, let folder = batch.firstVerifiedPrimaryDirectory {
                         deliveredFirstPrimary = true
-                        self.recordJobLog(jobID: job.id, workflow: logWorkflow, step: "First files verified",
-                                          message: "Verified the first capture.", affectedPath: folder.path)
+                        self.recordJobLog(jobID: job.id, workflow: logWorkflow, step: "First files ready",
+                                          message: "The first capture is ready to review.", affectedPath: folder.path)
                         onFirstPrimary(folder)
                     }
                     if !batch.newlyVerifiedPrimaryDirectories.isEmpty {
@@ -822,13 +822,13 @@ extension Workspace {
                 let failure = [issue ?? "The operation failed.", latest.items.compactMap(\.stageCleanupIssue).first,
                                latest.resultCounts, latest.freshStartMessage]
                     .compactMap { $0 }.joined(separator: " ")
-                operationMessage = latest.isComplete ? "Operation verified." : failure
+                operationMessage = latest.isComplete ? "Done." : failure
                 let skippedEmbeddings = latest.items.filter { $0.status == .complete && $0.metadataIssue?.isSkipped == true }
                 var embeddingSummary: String?
                 if let first = skippedEmbeddings.first, let reason = first.metadataIssue?.reason {
                     let count = skippedEmbeddings.count
-                    let summary = count == 1 ? "1 verified copy kept its original embedded metadata."
-                        : "\(count) verified copies kept their original embedded metadata."
+                    let summary = count == 1 ? "1 copy kept its original embedded metadata."
+                        : "\(count) copies kept their original embedded metadata."
                     embeddingSummary = summary
                     recordJobLog(jobID: job.id, workflow: logWorkflow, severity: .warning,
                                  step: "Embedded metadata skipped", message: "\(summary) \(reason)",
@@ -938,7 +938,7 @@ extension Workspace {
         transferWorkflow.stopRequested = true
         if let currentJobSummary {
             recordJobLog(jobID: currentJobSummary.id, workflow: JobLogWorkflow(currentJobSummary),
-                         step: "Stop requested", message: "Verified files will stay at their destinations.")
+                         step: "Stop requested", message: "Finished files will stay at their destinations.")
         }
         transferTask.cancel()
     }

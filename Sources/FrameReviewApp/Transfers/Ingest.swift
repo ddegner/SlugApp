@@ -855,7 +855,7 @@ extension Workspace {
         switch error {
         case .requiresAPFS(let url), .ingestDestinationWithinSource(let url, _):
             return destinationField(for: url) ?? .primaryDestination
-        case .unavailable(let url, _), .io(let url, _), .unfinishedIngestFolder(let url): return destinationField(for: url)
+        case .unavailable(let url, _), .io(let url, _): return destinationField(for: url)
         case .overlappingDestinations: return .backupDestination
         case .invalidRecipe: return .fileNames
         default: return nil
@@ -1113,7 +1113,7 @@ extension Workspace {
                     let count = preview.skippedCaptureCount
                     let captures = count == 1 ? "capture" : "captures"
                     recordJobLog(jobID: job.id, workflow: .ingest, step: "Incremental",
-                                 message: "Skipped \(count) previously verified \(captures).")
+                                 message: "Skipped \(count) previously copied \(captures).")
                 }
                 if let error = locationSummary.lookupError {
                     recordJobLog(jobID: job.id, workflow: .ingest, severity: .warning,
@@ -1242,7 +1242,8 @@ extension Workspace {
                     expectedNoSidecar: capturePatch == nil && !files.contains(capture.sidecar) ? capture.sidecar : nil,
                     sourceRoot: root, reviewedCapture: capturePatch == nil && gpsLocations == nil ? nil : capture,
                     sourceReceipt: source.history?.entries[capture.id]?.receipt,
-                    incompleteJobs: source.history?.entries[capture.id]?.incompleteJobs ?? []
+                    incompleteJobs: source.history?.entries[capture.id]?.incompleteJobs ?? [],
+                    incompleteItems: source.history?.entries[capture.id]?.incompleteItems ?? []
                 ))
             }
         }

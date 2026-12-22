@@ -42,7 +42,7 @@ public struct CaptureMetadataWriter: Sendable {
     struct ReadbackFailure: LocalizedError {
         let underlyingError: any Error
         var errorDescription: String? {
-            "Images written. Could not verify the resulting metadata. " + underlyingError.localizedDescription
+            "Images written. Couldn’t confirm the resulting metadata. " + underlyingError.localizedDescription
         }
     }
 

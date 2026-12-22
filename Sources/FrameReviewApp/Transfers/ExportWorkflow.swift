@@ -409,7 +409,7 @@ final class ExportWorkflow {
                         } else {
                             jobIssues[jobID, default: Issue()].message = "Clipboard unavailable. Use Copy Link in the Log."
                             jobLog.record(.init(jobID: jobID, workflow: .export, severity: .error,
-                                                step: "Copy Link", message: "Could not copy the verified link."))
+                                                step: "Copy Link", message: "Could not copy the link."))
                         }
                     }
                 }

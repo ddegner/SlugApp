@@ -24,7 +24,7 @@ struct InterruptedSidecarWrite {
     let writtenDraftValue: XMPMetadata?
     var batch = false
 
-    static let message = "The XMP write could not be verified. Check Result before writing again."
+    static let message = "\(AppMetadata.displayName) couldn’t confirm this XMP save. Check Result before writing again."
 }
 
 typealias ReviewMarkRead = XMPReviewMarks
@@ -708,15 +708,15 @@ extension Workspace {
                 metadataSaves.interruptedSidecars.removeValue(forKey: id)
                 marksStore.removeError(for: id)
                 if write.batch {
-                    recordJobLog(jobID: write.id, workflow: .batchMetadata, step: "Sidecar verified",
-                                 message: "XMP sidecar verified. The rest of the batch was left as recorded.",
+                    recordJobLog(jobID: write.id, workflow: .batchMetadata, step: "Sidecar saved",
+                                 message: "XMP sidecar saved. The rest of the batch was left as recorded.",
                                  affectedPath: capture.sidecar.path)
                 } else if let record = try await metadataSaves.journal.record(write.id, in: lease.url) {
-                    reportInterruptedMetadataEmbedding(record, message: "XMP sidecar verified. Embedding was not attempted.",
+                    reportInterruptedMetadataEmbedding(record, message: "XMP sidecar saved. Embedding was not attempted.",
                                                        canRetry: record.uncertain.isEmpty)
                 } else {
                     showJobOutcome(JobStatus(id: write.id, workflow: .saveMetadata, phase: .done,
-                                                     destination: capture.sidecar.path, message: "XMP sidecar verified."))
+                                                     destination: capture.sidecar.path, message: "XMP sidecar saved."))
                 }
             } catch {
                 reportMetadataSaveIssue(error.localizedDescription, at: capture.sidecar, jobID: write.id)
@@ -1135,7 +1135,7 @@ extension Workspace {
         if let problem = sidecarWriteProblem(for: capture) { throw HandoffAdmissionError(reason: problem) }
         guard let issues = metadataSaves.embeddingIssues[capture.id] else { return }
         for target in policy.projectionTargets(in: capture) where issues[target.url]?.publicationUncertain == true {
-            throw HandoffAdmissionError(reason: "Check the unverified write to \(target.url.lastPathComponent) in Log.")
+            throw HandoffAdmissionError(reason: "Check the unconfirmed write to \(target.url.lastPathComponent) in Log.")
         }
     }
 

@@ -175,7 +175,7 @@ extension Workspace {
                 reviewUndoHistory.complete(action, direction: direction, started: generation)
                 let message = "\(direction.completed) \(action.name)"
                 reviewHistoryStatusID = postReviewStatus(message)
-                let result = reviewUndoProgress?.progress.map { "\(action.name) · \($0.completed) of \($0.total) file changes verified" }
+                let result = reviewUndoProgress?.progress.map { "\(action.name) · \($0.completed) of \($0.total) file changes completed" }
                 let event = recordJobLog(jobID: job, workflow: .application, step: direction.completed, message: result ?? action.name)
                 if case .folders = effect, let operations { await finishFolderJob(event, using: operations) }
             } catch {
@@ -208,7 +208,7 @@ extension Workspace {
                 if let verified {
                     // The next command is the opposite of this replay, even when
                     // only part of an Undo reached disk. Preserve acceptance order.
-                    action.name = "Verified Changes"
+                    action.name = "Completed Changes"
                     action.effect = verified
                     reviewUndoHistory.complete(action, direction: direction, started: generation)
                 } else if !stopped || files?.files.contains(where: { $0.outcome != .unchanged }) == true
@@ -217,7 +217,7 @@ extension Workspace {
                 }
                 invalidateNativeMetadataRedo(for: targets)
                 reviewStatusMessage.dismiss(reviewHistoryStatusID)
-                let message = folderJob?.failureSummary ?? (stopped ? "Stopped \(direction.rawValue). Check verified changes in Log."
+                let message = folderJob?.failureSummary ?? (stopped ? "Stopped \(direction.rawValue). Check completed changes in Log."
                     : "Couldn’t \(direction.rawValue) \(commandName). \(error.localizedDescription)")
                 let event = showJobOutcome(JobStatus(id: job, workflow: .application, phase: stopped ? .stopped : .failed,
                                          message: message, titleOverride: direction.name),
@@ -363,7 +363,7 @@ extension Workspace {
         } catch let failure as MetadataReplayFailure {
             let step = failure.preflight ? "Metadata preflight stopped"
                 : failure.stopped ? "Stopped metadata writes"
-                : failure.uncertain ? "Metadata state could not be verified" : "Metadata was not written"
+                : failure.uncertain ? "Metadata state could not be confirmed" : "Metadata was not written"
             recordJobLog(jobID: jobID, workflow: .application, severity: failure.stopped ? .info : .warning,
                          step: step, message: failure.reason, affectedPath: failure.affected?.path,
                          context: .init(failure: failure.stopped ? nil : .init(stage: .writeMetadata, error: failure.cause ?? failure),

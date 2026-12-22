@@ -50,7 +50,7 @@ def check(root, fixtures, interrupted_run):
                "identicalWorkingImages": primary_count, "identicalBackupImages": backup_count}
     if interrupted_run:
         steps = Counter(entry["step"] for entry in log)
-        assert steps["Metadata · verified"] == 30 and steps["Metadata · failed"] == 1
+        assert steps["Metadata · done"] == 30 and steps["Metadata · failed"] == 1
         assert steps["Metadata · unattempted"] == 29 and steps["Undid"] == 1
         assert not (root / "Delivery").exists()
         return dict(summary, captionsUndone=30, failed=1, unattempted=29)

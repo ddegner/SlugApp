@@ -99,7 +99,7 @@ struct MetadataDraftRecoveryTests {
         workspace.metadataSaves.embeddingIssues[photo.id] = issues
         let snapshot = InspectorPresentationSnapshot(workspace: workspace, tab: tab)
         let warning = try #require(snapshot.save?.warning)
-        #expect(warning.contains("A.ARW") && warning.contains("unverified"))
+        #expect(warning.contains("A.ARW") && warning.contains("unconfirmed"))
         #expect(warning.contains("A.jpg · Embedding was not attempted."))
         #expect(!warning.contains("XMP"))
         #expect(workspace.focusedMetadataActivity(in: .contactSheet) == warning)

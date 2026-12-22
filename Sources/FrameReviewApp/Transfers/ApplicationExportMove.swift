@@ -79,7 +79,7 @@ extension Workspace {
             copy = try await runPhotoTransfer(plan, operations: operations, statusID: id, history: history,
                                               stageBeforePublishing: true)
             guard copy.isComplete else {
-                throw HandoffAdmissionError(reason: copy.items.first { $0.status == .failed }?.error ?? "The copy could not be verified.")
+                throw HandoffAdmissionError(reason: copy.items.first { $0.status == .failed }?.error ?? "The copy could not be confirmed.")
             }
         } catch is CancellationError {
             throw CancellationError()
@@ -88,7 +88,7 @@ extension Workspace {
         }
         try await finishPhotoMove(copy, operations: operations, history: history, statusID: id, opening: opening)
         recordJobLog(jobID: id, workflow: .application, step: "Move and Open",
-                     message: "\(copy.completedCount) files moved and verified.", affectedPath: folder.url.path)
+                     message: "\(copy.completedCount) files moved.", affectedPath: folder.url.path)
     }
 
     /// Drag, Duplicate and Move and Open share progress reporting and verified-only history.
@@ -115,7 +115,7 @@ extension Workspace {
         history.targets = Set(reversible.flatMap { item in
             ([item.destination] + (item.trashLocation == nil ? [] : [item.source])).map { CopyDestinations.captureID(for: $0) }
         })
-        if !job.isComplete || reversible.contains(where: { $0.trashLocation != nil }) { history.name = "Verified Changes" }
+        if !job.isComplete || reversible.contains(where: { $0.trashLocation != nil }) { history.name = "Completed Changes" }
         reviewUndoHistory.finish(history, with: .copies(job.id))
     }
 
@@ -125,7 +125,7 @@ extension Workspace {
             let receipt = copy.isFileDrop ? nil : try await operations.fileHistoryReceipt(for: copy, groups: groups, opening: opening)
             let log = jobLog
             try await operations.trashVerifiedCopySources(copy, groups: groups) { member in
-                log.record(.init(jobID: statusID, workflow: .application, severity: .info, step: "Verified move source retired",
+                log.record(.init(jobID: statusID, workflow: .application, severity: .info, step: "Original moved to Trash",
                                  message: member.source.path, affectedPath: member.trashLocation?.path ?? member.source.path))
             }
             // Finder may have moved just the JPEG, leaving a RAW and its marks in place.

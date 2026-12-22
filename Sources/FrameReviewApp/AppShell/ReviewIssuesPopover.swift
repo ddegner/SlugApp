@@ -127,7 +127,7 @@ private struct ReviewIssueRow: View {
         HStack {
             Text(label)
             Spacer()
-            Text("\(count.completed) of \(count.total) files verified").monospacedDigit()
+            Text("\(count.completed) of \(count.total) files done").monospacedDigit()
         }.font(.callout)
     }
 }

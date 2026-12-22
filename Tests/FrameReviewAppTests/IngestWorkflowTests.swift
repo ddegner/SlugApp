@@ -2306,7 +2306,8 @@ struct IngestWorkflowTests {
         #expect(try Data(contentsOf: secondOccupied) == Data(Self.sourceXMP.utf8))
     }
 
-    @Test func incrementalIngestStartsAFreshJobAfterFailure() async throws {
+    @Test(arguments: ["Original", "Fresh"])
+    func incrementalIngestCopiesWhatAFailedJobMissed(folder: String) async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let card = try fixture.folder("Card")
@@ -2314,8 +2315,9 @@ struct IngestWorkflowTests {
         _ = try fixture.write("B.ARW", under: card, contents: "raw data")
         _ = try fixture.write("B.xmp", under: card, contents: Self.sourceXMP)
         _ = try fixture.write("C.JPG", under: card, contents: "later photo")
+        let fails = OSAllocatedUnfairLock(initialState: true)
         let (workspace, _) = try await fixture.open(transferFault: { item, checkpoint in
-            guard item.source.pathExtension == "xmp", case .beforePublish = checkpoint,
+            guard fails.withLock({ $0 }), item.source.pathExtension == "xmp", case .beforePublish = checkpoint,
                   item.destination.deletingLastPathComponent().lastPathComponent == "Original" else { return }
             throw FileOperationError.changed(item.source)
         })
@@ -2335,33 +2337,24 @@ struct IngestWorkflowTests {
         #expect(interrupted.completedCount == 2)
         #expect(interrupted.failedCount == 1)
 
+        fails.withLock { $0 = false }
+
         workspace.beginIngest()
         let repeated = try #require(workspace.ingestDraft)
         repeated.primary = FolderLease(fixture.destination)
-        repeated.ingestOptions = IngestOptions(folderPattern: "Original", filenamePattern: "{original}_Revised", incremental: true)
+        repeated.ingestOptions = IngestOptions(folderPattern: folder, filenamePattern: "{original}_Revised", incremental: true)
         workspace.addIngestFolders([FolderLease(card)], to: repeated)
         for task in repeated.ingestScans.values { await task.value }
         await (try #require(workspace.startIngest(repeated))).value
         await workspace.transferTask?.value
 
-        #expect(workspace.dialog === repeated)
-        #expect(repeated.ingestNotice == nil)
-        #expect(repeated.error?.contains("Choose a fresh job folder") == true)
-        let operations = try #require(workspace.operations)
-        #expect(try await operations.jobs().map(\.id) == [interrupted.id])
-        let original = fixture.destination.appending(path: "Original")
-        let raw = original.appending(path: "B.ARW")
-        #expect(try Data(contentsOf: raw) == Data("raw data".utf8))
-        #expect(!FileManager.default.fileExists(atPath: original.appending(path: "C.JPG").path))
-
-        var options = repeated.ingestOptions
-        options.folderPattern = "Fresh"
-        workspace.setIngestOptions(options, in: repeated)
-        await (try #require(workspace.startIngest(repeated))).value
-        await workspace.transferTask?.value
-        let fresh = try #require(workspace.currentJob)
-        #expect(fresh.id != interrupted.id && fresh.isComplete)
-        #expect(Set(fresh.items.map(\.destination.lastPathComponent)) == ["B_Revised.ARW", "B_Revised.xmp", "C_Revised.JPG"])
+        let next = try #require(workspace.currentJob)
+        try #require(next.id != interrupted.id && next.isComplete, Comment(rawValue: repeated.error ?? "Incomplete"))
+        // In the same folder the stopped job's names win over the new pattern.
+        let expected: Set = folder == "Original"
+            ? ["B.ARW", "B.xmp", "C.JPG"] : ["B_Revised.ARW", "B_Revised.xmp", "C_Revised.JPG"]
+        #expect(Set(next.items.map(\.destination.lastPathComponent)) == expected)
+        let raw = fixture.destination.appending(path: "Original/B.ARW")
         #expect(try Data(contentsOf: raw) == Data("raw data".utf8))
     }
 

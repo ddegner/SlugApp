@@ -145,7 +145,7 @@ struct LocationDataSettings: View {
             Button("Download and Install") {
                 guard let url = LocationPackDownload.url(from: downloadLink) else { return }
                 downloadLink = ""
-                update("Downloading and verifying city pack…", downloading: true) {
+                update("Downloading city pack…", downloading: true) {
                     try await LocationPackDownload.install(from: url, into: library)
                 }
             }

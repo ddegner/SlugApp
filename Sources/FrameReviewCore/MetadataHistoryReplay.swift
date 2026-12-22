@@ -53,7 +53,7 @@ extension XMPStore {
             let detail = stopped ? "Stopped." : error.localizedDescription
             let remaining = sequence.dropFirst(completed + (stopped || preflight ? 0 : 1))
             return .init(verified: sequence.prefix(completed).sorted().map { files[$0] },
-                         stopped: stopped, reason: "\(completed) of \(sequence.count) metadata writes verified. \(detail)",
+                         stopped: stopped, reason: "\(completed) of \(sequence.count) metadata writes completed. \(detail)",
                          affected: affected, unattempted: remaining.map { files[$0].url },
                          uncertain: uncertain, preflight: preflight, cause: error)
         }

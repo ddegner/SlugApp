@@ -14,7 +14,7 @@ package struct QualifiedRAWXMPLayout {
         }
 
         var unsupported: XMPStoreError {
-            .unsupportedRAWLayout("This \(name) layout could not be verified for embedding. Keep its XMP sidecar.")
+            .unsupportedRAWLayout("This \(name) layout isn’t supported for embedding. Keep its XMP sidecar.")
         }
 
         var fileTooLarge: XMPStoreError {

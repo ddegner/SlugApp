@@ -186,7 +186,7 @@ struct FolderUndoAndRelocationTests {
         #expect(try Data(contentsOf: dest.appending(path: "Selects/A.JPG")) == Data([1]))
         #expect(try Data(contentsOf: second.appending(path: "B.JPG")) == Data([2]))
         #expect(workspace.displayedJobStatus?.message?.hasPrefix("1 of 2 folders moved.") == true)
-        try #require(workspace.reviewUndoHistory.next(.undo)?.name == "Verified Changes")
+        try #require(workspace.reviewUndoHistory.next(.undo)?.name == "Completed Changes")
         workspace.runReviewHistory(.undo)
         await workspace.reviewUndoTask?.value
         #expect(try Data(contentsOf: first.appending(path: "A.JPG")) == Data([1]))
@@ -232,7 +232,7 @@ struct FolderUndoAndRelocationTests {
         #expect(status.message?.hasPrefix("1 of 3 folders copied. 1 failed, 1 unattempted.") == true)
         let log = await workspace.jobLog.snapshot(matching: .init(jobID: jobID))
         #expect(log.entries.filter { $0.step == "Failed" }.count == 1)
-        for outcome in ["verified", "failed", "unattempted"] {
+        for outcome in ["done", "failed", "unattempted"] {
             #expect(log.entries.filter { $0.step == "Copy Folders · " + outcome }.count == 1)
         }
         let copied = dest.appending(path: "A/Frame.JPG")
@@ -244,7 +244,7 @@ struct FolderUndoAndRelocationTests {
             #expect(try await workspace.operations?.recoverFolderJobs().isEmpty == true)
             return
         }
-        #expect(workspace.reviewUndoHistory.next(.undo)?.name == "Verified Changes")
+        #expect(workspace.reviewUndoHistory.next(.undo)?.name == "Completed Changes")
         workspace.runReviewHistory(.undo)
         await workspace.reviewUndoTask?.value
         #expect(!files.fileExists(atPath: copied.path))

@@ -107,7 +107,8 @@ public struct JobLogEvent: Codable, Equatable, Identifiable, Sendable {
     public var isRoutineFileEvent: Bool {
         guard workflow == .application, severity == .info else { return false }
         return switch step {
-        case "Publishing undo", "Publishing redo", "Verified metadata", "Verified move source retired": true
+        case "Publishing undo", "Publishing redo", "Verified metadata",
+             "Verified move source retired", "Original moved to Trash": true
         default: false
         }
     }

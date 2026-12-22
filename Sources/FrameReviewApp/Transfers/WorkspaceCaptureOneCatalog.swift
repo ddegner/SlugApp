@@ -260,7 +260,7 @@ extension Workspace {
                 try Task.checkCancellation()
                 let result: String
                 if addingToExisting {
-                    result = "Verified \(request.selectionLabel) in the catalog by reference."
+                    result = "Added \(request.selectionLabel) to the catalog by reference."
                 } else if count == request.captures.count {
                     result = count == 1 ? "1 photo added by reference." : "\(count) photos added by reference."
                 } else {
@@ -315,7 +315,7 @@ extension Workspace {
                 let catalog = try await checkCatalog(receipt.catalog, receipt.originals, receipt.allowOtherImages == true)
                 try Task.checkCancellation()
                 try updateCaptureOneReceipt(receipt.id, phase: .verified, detail: nil)
-                var message = "Verified \(receipt.originals.count) original files in the catalog."
+                var message = "Found \(receipt.originals.count) original files in the catalog."
                 var complete = true
                 if let total = receipt.groupCount {
                     let accepted = captureOneCatalogReceipts.values.count { $0.jobID == receipt.jobID && $0.phase == .verified }
@@ -344,7 +344,7 @@ extension Workspace {
             case (true, _):
                 message = "Stopped checking the catalog."
             case (false, .importSubmitted):
-                message = "Stopped waiting for verification. Capture One may continue importing."
+                message = "Stopped waiting for confirmation. Capture One may continue importing."
             case (false, .creatingCatalog):
                 let target = status.destination ?? "the Capture One catalog"
                 message = "The app stopped while Capture One may have been creating \(target)."

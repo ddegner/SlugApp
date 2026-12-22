@@ -88,7 +88,7 @@ extension Workspace {
                 }
                 if !history.locationMarks.isEmpty { saveTagChanges() }
                 if !result.receipts.isEmpty {
-                    if result.failure != nil { history.name = "Verified Changes" }
+                    if result.failure != nil { history.name = "Completed Changes" }
                     reviewUndoHistory.finish(history, with: .locations(result.receipts))
                 }
                 if let failure = result.failure {
@@ -100,10 +100,10 @@ extension Workspace {
                         let path = files[index].url.path
                         recordJobLog(jobID: id, workflow: .application,
                                      severity: outcome == .unattempted ? .info : .error,
-                                     step: "Move to Trash · \(outcome.rawValue)", message: path, affectedPath: path)
+                                     step: "Move to Trash · \(outcome.label)", message: path, affectedPath: path)
                     }
                     let remainder = [OperationOutcome.failed, .uncertain, .unattempted].compactMap { outcome in
-                        counts[outcome].map { "\($0) \(outcome.rawValue)" }
+                        counts[outcome].map { "\($0) \(outcome.label)" }
                     }
                     let detail = remainder.isEmpty ? failure : remainder.joined(separator: ", ") + ". " + failure
                     showJobOutcome(JobStatus(id: id, workflow: .application, phase: result.stopped ? .stopped : .failed,

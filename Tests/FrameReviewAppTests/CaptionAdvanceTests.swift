@@ -1807,7 +1807,7 @@ struct CaptionAdvanceTests {
                 let completion = try #require(success.entries.first { $0.step == ReviewHistoryDirection.undo.completed })
                 let undoEntries = success.entries.filter { $0.jobID == completion.jobID }
                 #expect(undoEntries.count == 2)
-                #expect(completion.message.contains("2 of 2 file changes verified"))
+                #expect(completion.message.contains("2 of 2 file changes completed"))
             }
 
             let direction: ReviewHistoryDirection = redo ? .redo : .undo
@@ -1817,7 +1817,7 @@ struct CaptionAdvanceTests {
             workspace.runReviewHistory(direction)
             await workspace.reviewUndoTask?.value
             let inverse: ReviewHistoryDirection = redo ? .undo : .redo
-            #expect(workspace.reviewUndoHistory.next(inverse)?.name == "Verified Changes")
+            #expect(workspace.reviewUndoHistory.next(inverse)?.name == "Completed Changes")
             if redo { #expect(workspace.reviewUndoHistory.next(.redo) == nil) }
             else { #expect(workspace.reviewUndoHistory.next(.undo) === unrelated) }
             #expect(workspace.reviewStatusMessage.text == nil)
@@ -1829,7 +1829,7 @@ struct CaptionAdvanceTests {
             #expect(detail.context?.verifiedPaths == [verified.sidecar.path])
             #expect(detail.context?.failure?.stage == .writeMetadata)
             #expect(entries.count == 3)
-            #expect(failure.message.contains("1 of 2 metadata writes verified"))
+            #expect(failure.message.contains("1 of 2 metadata writes completed"))
 
             #expect(try Data(contentsOf: first.sidecar) == savedFirst)
             #expect(!FileManager.default.fileExists(atPath: last.sidecar.path))
@@ -1871,8 +1871,8 @@ struct CaptionAdvanceTests {
             #expect(workspace.reviewUndoHistory.next(.redo) == nil)
             #expect(try Data(contentsOf: photo.sidecar) == externalSidecar)
             let log = await workspace.jobLog.snapshot()
-            #expect(log.entries.contains { $0.step == "Metadata state could not be verified" && $0.affectedPath == photo.sidecar.path })
-            #expect(log.entries.contains { $0.step == "Undo failed" && $0.message.contains("0 of 1 metadata writes verified") })
+            #expect(log.entries.contains { $0.step == "Metadata state could not be confirmed" && $0.affectedPath == photo.sidecar.path })
+            #expect(log.entries.contains { $0.step == "Undo failed" && $0.message.contains("0 of 1 metadata writes completed") })
         }
     }
 

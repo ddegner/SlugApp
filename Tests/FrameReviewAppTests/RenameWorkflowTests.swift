@@ -516,7 +516,7 @@ struct RenameWorkflowTests {
         await workspace.reviewUndoTask?.value
         while let scan = tab.scanTask { await scan.value }
         let steps = await workspace.jobLog.snapshot().entries.map(\.step)
-        try #require(steps.contains("Move verified"))
+        try #require(steps.contains("Moved"))
         try #require(FileManager.default.fileExists(atPath: first.source.path))
         let original = try #require(tab.captures.first { $0.filename == first.source.lastPathComponent })
         #expect(tab.selection == [original.id])
@@ -583,7 +583,7 @@ struct RenameWorkflowTests {
         let failure = try #require(log.entries.first { $0.step == "\(direction.name) failed" })
         let jobID = try #require(failure.jobID)
         let entries = log.entries.filter { $0.jobID == jobID }
-        #expect(entries.contains { $0.step == "Move verified" && $0.affectedPath == restored.path })
+        #expect(entries.contains { $0.step == "Moved" && $0.affectedPath == restored.path })
         #expect(entries.contains { $0.step == "Unchanged" && $0.message.contains(untouched.path) })
         let recorded = try await workspace.operations?.job(id: jobID)
         #expect(recorded?.isComplete == false)

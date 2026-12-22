@@ -119,6 +119,7 @@ public actor FileOperations {
             try Task.checkCancellation()
             var match = IngestSourceHistoryMatch.new
             var incompleteJobs = Set<UUID>()
+            var incompleteItems = Set<UUID>()
             for record in records[receipt.sourceKey] ?? [] {
                 try Task.checkCancellation()
                 let items = record.itemIDs.compactMap { outputs[$0] }
@@ -139,12 +140,14 @@ public actor FileOperations {
                 }
                 if Self.overlapsIngestRoute(record.route, items: items, primary: primary, backup: backup) {
                     incompleteJobs.insert(record.jobID)
+                    incompleteItems.formUnion(record.itemIDs)
                     if match == .new { match = .incomplete(jobID: record.jobID) }
                 }
             }
             if match != .new {
                 history[capture.id] = IngestSourceHistoryEntry(receipt: receipt, match: match,
-                                                             incompleteJobs: match == .completed ? [] : incompleteJobs)
+                                                             incompleteJobs: match == .completed ? [] : incompleteJobs,
+                                                             incompleteItems: match == .completed ? [] : incompleteItems)
             } else {
                 withoutReceipt.append((capture, receipt))
             }
@@ -161,6 +164,7 @@ public actor FileOperations {
             let candidates = receipt.members.lazy.compactMap { legacy[$0.url.path] }.first ?? []
             var match = IngestSourceHistoryMatch.new
             var incompleteJobs = Set<UUID>()
+            var incompleteItems = Set<UUID>()
             for candidate in candidates {
                 try Task.checkCancellation()
                 let completed = Self.isCompletedIngestCapture(candidate.items)
@@ -176,10 +180,12 @@ public actor FileOperations {
                     break
                 }
                 incompleteJobs.insert(candidate.jobID)
+                incompleteItems.formUnion(candidate.items.map(\.id))
                 if match == .new { match = .incomplete(jobID: candidate.jobID) }
             }
             history[capture.id] = IngestSourceHistoryEntry(receipt: receipt, match: match,
-                                                         incompleteJobs: match == .completed ? [] : incompleteJobs)
+                                                         incompleteJobs: match == .completed ? [] : incompleteJobs,
+                                                         incompleteItems: match == .completed ? [] : incompleteItems)
         }
         try journal.promoteIngestSourceRecords(promotions)
         return history
@@ -188,7 +194,7 @@ public actor FileOperations {
     private static func isCompletedIngestCapture(_ items: [FileJobItem]) -> Bool {
         items.contains { $0.role == .primary } && items.allSatisfy { item in
             item.status == .complete && item.stageVerified != false
-                && item.verifiedSHA256 != nil && item.stageIdentity != nil
+                && item.verifiedSHA256 != nil && (item.stageIdentity != nil || item.reviewedCopyOutput != nil)
         }
     }
 
@@ -322,6 +328,8 @@ public actor FileOperations {
     ) throws -> (job: FileJob, destinations: CopyDestinations) {
         let lease = try journal.acquireExecutionLease()
         defer { withExtendedLifetime(lease) {} }
+        // Runs before the lease is released, including after a partial run.
+        defer { try? resolveIngestInspections(with: jobID) }
         guard var job = try journal.load(jobID) else { throw FileOperationError.unknownJob(jobID) }
         guard job.isHistoryReplay == historyReplay, !job.isManagedBatch, !job.items.isEmpty,
               job.items[0].started != true, job.items.allSatisfy({ $0.status == .pending && $0.stageIdentity == nil }) else {
