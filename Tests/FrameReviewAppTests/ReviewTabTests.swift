@@ -836,7 +836,7 @@ struct ReviewTabTests {
             tab.focus = first.id
 
             #expect(workspace.reviewCommandAction(.tag, surfaceMode: .grid).isEnabled)
-            #expect(!workspace.reviewCommandAction(.untag, surfaceMode: .grid).isEnabled)
+            #expect(workspace.reviewCommandAction(.untag, surfaceMode: .grid).isEnabled)
             workspace.setPickedForSelection(true)
             await workspace.metadataSaves.drainWrites()
             #expect(workspace.marksStore.entry(for: first.id).isTagged)
@@ -844,7 +844,7 @@ struct ReviewTabTests {
             #expect(workspace.marksStore.entry(for: middle.id).isTagged)
             #expect(workspace.marksStore.localSnapshot[hidden.id] == hiddenMark)
             #expect(tab.focus == first.id)
-            #expect(!workspace.reviewCommandAction(.tag, surfaceMode: .grid).isEnabled)
+            #expect(workspace.reviewCommandAction(.tag, surfaceMode: .grid).isChecked)
             #expect(workspace.reviewCommandAction(.untag, surfaceMode: .grid).isEnabled)
 
             await workspace.metadataSaves.drainWrites()
@@ -864,6 +864,47 @@ struct ReviewTabTests {
                 #expect(try await workspace.metadata.read(capture.sidecar).metadata.iptc[.photoMechanicTag] == .text("False"))
             }
             #expect(!FileManager.default.fileExists(atPath: hidden.sidecar.path))
+        }
+    }
+
+    @Test(arguments: [ShortcutCommand.tag, .untag, .untagAll])
+    func explicitTagCommandsUseSavedTagsWhenDisplayedTagsAreStale(_ command: ShortcutCommand) async throws {
+        try await withFolder { root in
+            let original = try #require(try await scan(root).first)
+            let tag = command == .tag
+            let outside = XMPStore()
+            _ = try await outside.apply(
+                XMPPatch(iptc: [.photoMechanicTag: .set(.text(tag ? "False" : "True"))]),
+                to: original.sidecar, expected: .missing
+            )
+
+            let captures = try await scan(root)
+            let workspace = testWorkspace(supportDirectory: root.appending(path: "Support", directoryHint: .isDirectory))
+            workspace.transferWorkflow.reservations = [:]
+            workspace.preferences.metadataWriteMode = .sidecar
+            workspace.preferences.metadataReadOrder = .sidecarRAWJPEG
+            workspace.preferences.autoAdvance = false
+            let tab = ReviewTab(lease: FolderLease(root))
+            workspace.folderTabs.append(tab)
+            workspace.folderTabs.activate(tab.id)
+            defer { workspace.close(tab) }
+            tab.isLoading = false
+            tab.replaceCaptures(captures, complete: true, marks: [:], ratings: [:])
+            tab.choose(original.id, extending: false, toggling: false)
+            workspace.marksStore.setPortableTag(tag, for: original.id)
+
+            let action = workspace.reviewCommandAction(command, surfaceMode: .grid)
+            #expect(action.isEnabled)
+            action.perform()
+            await workspace.metadataSaves.drainWrites()
+
+            let saved = try await outside.read(original.sidecar)
+            #expect(saved.metadata.iptc[.photoMechanicTag] == .text(tag ? "True" : "False"))
+            #expect(tab.selection == [original.id])
+            #expect(tab.focus == original.id)
+            for other in captures where other.id != original.id {
+                #expect(!FileManager.default.fileExists(atPath: other.sidecar.path))
+            }
         }
     }
 

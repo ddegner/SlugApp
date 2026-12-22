@@ -652,9 +652,7 @@ extension Workspace {
             value = .label(color)
         } else {
             checked = targets.allSatisfy { marksStore.entry(for: $0.id).displayedTag }
-            if command == .tag && checked || command == .untag && !targets.contains(where: { marksStore.entry(for: $0.id).displayedTag }) {
-                return .init(isEnabled: false, reason: "The photos already have this tag state.") {}
-            }
+            // The worker determines which files need the requested tag state.
             value = command == .toggleTag ? nil : .tag(command == .tag)
         }
         let inspecting = !tab.marksSelection(in: mode)

@@ -13,9 +13,11 @@ struct EyeFocusInput: Sendable {
     let key: Key
     let image: CGImage?
     let lease: FolderLease
+    private let source: PhotoFile
 
     init(capture: PhotoCapture, lease: FolderLease, rendered: PreviewLoadedFrame?) {
         self.lease = lease
+        source = capture.primary
         let leaseID = ObjectIdentifier(lease)
         let request: ReviewImageRequest
         if let rendered, rendered.leaseID == leaseID, rendered.belongs(to: capture),
@@ -27,6 +29,11 @@ struct EyeFocusInput: Sendable {
             image = nil
         }
         key = Key(captureID: capture.id, leaseID: leaseID, request: request)
+    }
+
+    @concurrent func sourceIsCurrent() async -> Bool {
+        defer { withExtendedLifetime(lease) {} }
+        return source.isCurrent()
     }
 }
 
@@ -54,6 +61,14 @@ final class EyeFocusPreparation {
     }
 
     func locate(_ input: EyeFocusInput, using media: MediaPipeline) async throws -> CGPoint? {
+        let point = try await preparedOrForegroundPoint(for: input, using: media)
+        let current = await input.sourceIsCurrent()
+        try Task.checkCancellation()
+        guard current else { throw ReviewMediaError.imageUnavailable }
+        return point
+    }
+
+    private func preparedOrForegroundPoint(for input: EyeFocusInput, using media: MediaPipeline) async throws -> CGPoint? {
         try Task.checkCancellation()
         if let prepared, prepared.key == input.key {
             // The command now owns this work, even if Fit upgrades while Vision runs.

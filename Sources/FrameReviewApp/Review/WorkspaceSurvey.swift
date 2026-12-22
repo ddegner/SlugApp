@@ -108,7 +108,7 @@ extension Workspace {
 
     var canUntagAll: Bool {
         guard let tab = activeTab, tab.canReviewPhotos, tab.canWrite, !tab.isLoading else { return false }
-        return marksStore.hasTags(in: tab.captures)
+        return !tab.captures.isEmpty
     }
 
     func untagAll() {

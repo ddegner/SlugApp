@@ -60,9 +60,14 @@ extension Workspace {
         for tab in tabs {
             cancelAllReviewMarks(in: tab)
             if tab.usesFolderReviewMarks { loadAllReviewMarks(tab) }
+            // A previously selected custom sort can keep its result while Filename is active.
+            if let result = tab.customSortResult, let sort = try? result.preset.compiled(),
+               sort.needsEditorialMetadata || sort.needsMarks || sort.needsCrop {
+                tab.customSortResult = nil
+            }
             if tab.sort == .custom {
-                cancelCustomSort(in: tab, clearResult: true)
-                synchronizeCustomSort(in: tab, forceRefresh: true)
+                cancelCustomSort(in: tab)
+                synchronizeCustomSort(in: tab)
             }
         }
         loadFocusedMetadata(force: true)

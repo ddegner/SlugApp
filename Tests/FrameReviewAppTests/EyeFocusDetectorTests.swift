@@ -134,6 +134,32 @@ extension EyeFocusDetectorTests {
     }
 
     @MainActor
+    @Test(arguments: [true, false])
+    func zoomRejectsTheOldFileRevisionBeforeTheFolderRefreshes(prepared: Bool) async throws {
+        try await withPreview { photo, lease, frame, media in
+            let input = EyeFocusInput(capture: photo, lease: lease, rendered: frame)
+            let point = CGPoint(x: 0.2, y: 0.8)
+            let worker = EyeFocusPreparation { _ in point }
+            if prepared {
+                worker.prepare(input, using: media)
+                let work = try #require(worker.prepared?.task)
+                #expect(try await work.value == point)
+            }
+
+            let url = photo.primary.url
+            try Data(contentsOf: url).write(to: url, options: .atomic)
+            try #require(!photo.primary.isCurrent())
+            await #expect(throws: ReviewMediaError.imageUnavailable) {
+                try await worker.locate(input, using: media)
+            }
+
+            let replacement = try #require(try PhotoLibrary.currentCapture(containing: url))
+            let refreshed = EyeFocusInput(capture: replacement, lease: lease, rendered: frame)
+            #expect(try await worker.locate(refreshed, using: media) == point)
+        }
+    }
+
+    @MainActor
     @Test func failedPreparationLeavesTheForegroundCommandAvailable() async throws {
         try await withPreview { photo, lease, _, media in
             let input = EyeFocusInput(capture: photo, lease: lease, rendered: nil)

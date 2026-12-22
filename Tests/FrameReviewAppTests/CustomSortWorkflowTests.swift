@@ -1,4 +1,7 @@
+import CoreGraphics
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 import FrameReviewCore
 import Testing
 @testable import FrameReviewApp
@@ -173,6 +176,7 @@ struct CustomSortWorkflowTests {
         tab.sort = .filename
         tab.reverse = true
         workspace.changeFilters()
+        workspace.setMetadataReadOrder(.jpegSidecarRAW)
         workspace.selectCustomSort(fileSize, in: tab)
         #expect(tab.customSortTask == nil)
         #expect(!tab.customSortPending)
@@ -427,6 +431,56 @@ struct CustomSortWorkflowTests {
         #expect(tab.selection == [target.id])
         await edited.value
         #expect(tab.visible.map(\.filename) == sizeOrder)
+    }
+
+    @Test func returningToCaptionSortUsesTheNewMetadataReadOrder() async throws {
+        let (root, photos, support) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let data = NSMutableData()
+        let encoder = try #require(CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil))
+        let context = try #require(CGContext(data: nil, width: 32, height: 32, bitsPerComponent: 8,
+                                             bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                             bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        CGImageDestinationAddImage(encoder, try #require(context.makeImage()), nil)
+        try #require(CGImageDestinationFinalize(encoder))
+        let writer = XMPStore()
+        let filenames = ["take A.jpg", "take B.jpg", "take C.jpg"]
+        let captions = ["Alpha", "Middle", "Zulu"]
+        for (index, name) in filenames.enumerated() {
+            let url = photos.appending(path: name)
+            try (data as Data).write(to: url, options: .atomic)
+            let capture = try #require(try PhotoLibrary.currentCapture(containing: url))
+            let jpeg = try await writer.readJPEG(capture.primary)
+            _ = try await writer.embedJPEG(XMPPatch(caption: .set(captions[index])),
+                                           in: capture.primary, expected: jpeg.version)
+            _ = try await writer.apply(XMPPatch(caption: .set(captions[captions.count - 1 - index])),
+                                       to: capture.sidecar, expected: .missing)
+        }
+
+        let workspace = testWorkspace(supportDirectory: support)
+        workspace.preferences.metadataReadOrder = .sidecarRAWJPEG
+        workspace.addTab(FolderLease(photos))
+        let tab = try #require(workspace.activeTab)
+        defer { workspace.close(tab) }
+        await tab.scanTask?.value
+        var presets = workspace.saved.reviewSortPresets
+        presets[1].primary = "{caption}"
+        try workspace.saveCustomSorts(presets)
+        workspace.selectCustomSort(presets[1], in: tab)
+        await tab.customSortTask?.value
+        try #require(tab.visible.map(\.filename) == Array(filenames.reversed()))
+        let selected = try #require(tab.visible.first)
+        workspace.select(selected.id)
+
+        tab.sort = .filename
+        workspace.changeFilters()
+        workspace.setMetadataReadOrder(.jpegSidecarRAW)
+        workspace.selectCustomSort(presets[1], in: tab)
+        await tab.customSortTask?.value
+
+        #expect(tab.visible.map(\.filename) == filenames)
+        #expect(tab.focus == selected.id)
+        #expect(tab.selection == [selected.id])
     }
 
     private func fixture() throws -> (root: URL, photos: URL, support: URL) {
