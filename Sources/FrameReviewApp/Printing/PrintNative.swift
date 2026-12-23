@@ -26,11 +26,17 @@ enum PrintNative {
         info.updateFromPMPrintSettings()
     }
 
-    static func chooseSettings(_ info: NSPrintInfo, in window: NSWindow, isRoll: Bool) async -> Bool {
+    static func settingsPanel(isRoll: Bool) -> NSPrintPanel {
         let panel = NSPrintPanel()
-        panel.options = [.showsCopies, .showsPageRange, .showsPaperSize]
-        if !isRoll { panel.options.insert(.showsOrientation) }
+        // With a paper picker, Last Used Settings can replace the strip's custom length with a fixed sheet.
+        panel.options = [.showsCopies, .showsPageRange]
+        if !isRoll { panel.options.formUnion([.showsPaperSize, .showsOrientation]) }
         panel.jobStyleHint = .photo
+        return panel
+    }
+
+    static func chooseSettings(_ info: NSPrintInfo, in window: NSWindow, isRoll: Bool) async -> Bool {
+        let panel = settingsPanel(isRoll: isRoll)
         let accepted = await withCheckedContinuation { continuation in
             panel.beginSheet(using: info, on: window) { result in
                 continuation.resume(returning: result == .printed)
@@ -38,6 +44,20 @@ enum PrintNative {
         }
         withExtendedLifetime(panel) {}
         return accepted
+    }
+
+    static func applyStripDefaults(_ info: NSPrintInfo, roll: PrintRoll?) {
+        guard info.jobDisposition == .spool, roll?.usesM04SDriver == true else { return }
+        // Last Used Settings can discard options supplied before the panel opens.
+        // Keep explicit driver choices, including the photographer's preferred dithering.
+        let options = info.printSettings
+        let defaults = [
+            "m04s-rendering": "photo",
+            "m04s-roll-length": "paper-size",
+            "m04s-trim-blank-paper": "off",
+            "fit-to-page": "false",
+        ]
+        for (key, value) in defaults where options[key] == nil { options[key] = value }
     }
 
     static func deliver(
@@ -57,6 +77,7 @@ enum PrintNative {
             try Task.checkCancellation()
             return
         }
+        applyStripDefaults(info, roll: roll)
         // One job handles a uniform roll. Validate every distinct length before the first handoff.
         let split = info.jobDisposition == .spool && roll != nil
             && range.contains { !sizesMatch(plan.pages[$0].size, info.paperSize) }
@@ -65,14 +86,14 @@ enum PrintNative {
             settings = try range.map { index in
                 try Task.checkCancellation()
                 guard let segment = info.copy() as? NSPrintInfo else { throw PrintPhotoFailure.couldNotPrint }
-                let size = plan.pages[index].size
-                segment.setRollPaper(size: size, roll: roll)
-                guard sizesMatch(segment.paperSize, size) else { throw PrintPhotoFailure.couldNotPrint }
+                let page = plan.pages[index]
+                segment.setRollPaper(size: page.size, roll: roll)
                 segment.dictionary()[NSPrintInfo.AttributeKey.allPages] = true
                 segment.dictionary()[NSPrintInfo.AttributeKey.firstPage] = 1
                 segment.dictionary()[NSPrintInfo.AttributeKey.lastPage] = 1
                 PMSetPageRange(OpaquePointer(segment.pmPrintSettings()), 1, 1)
                 segment.updateFromPMPrintSettings()
+                if let issue = rollPageIssue(page, info: segment) { throw HandoffAdmissionError(reason: issue) }
                 return segment
             }
         } else {
@@ -184,6 +205,20 @@ enum PrintNative {
         info.topMargin = paper.maxY - imageable.maxY
         info.bottomMargin = imageable.minY
         return NSPrintOperation(view: PrintArtworkView(document: document, imageable: imageable), printInfo: info)
+    }
+
+    static func rollPageIssue(_ page: PhotoPrintLayout.Page, info: NSPrintInfo) -> String? {
+        // paperSize is already oriented. AppKit calls a short strip landscape even when the feed is correct.
+        guard sizesMatch(info.paperSize, page.size) else {
+            let mm = PrintLengthUnit.millimeters
+            return "The strip needs \(mm.dimension(page.size)), but macOS returned \(mm.dimension(info.paperSize)). "
+                + "Check the printer’s roll settings or save as PDF."
+        }
+        let bounds = info.topLeftImageableBounds.insetBy(dx: -0.2, dy: -0.2)
+        guard page.placements.allSatisfy({ bounds.contains($0.frame) }) else {
+            return "The printer’s current margins don’t fit the strip. Enlarge the border to fit them."
+        }
+        return nil
     }
 
     static func sizesMatch(_ a: CGSize, _ b: CGSize) -> Bool {

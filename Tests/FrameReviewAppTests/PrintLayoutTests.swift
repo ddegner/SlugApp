@@ -57,7 +57,86 @@ struct PrintLayoutTests {
         #expect(PrintLengthUnit.inches.parse("nan") == nil)
     }
 
-    @Test func nativePrintViewKeepsBordersAtThePaperEdge() throws {
+    @Test func onlySheetsOfferPaperSizeAndOrientationInThePrintPanel() {
+        _ = NSApplication.shared
+        let roll = PrintNative.settingsPanel(isRoll: true).options
+        #expect(roll.contains([.showsCopies, .showsPageRange]))
+        #expect(roll.isDisjoint(with: [.showsPaperSize, .showsOrientation, .showsPageSetupAccessory]))
+        let sheet = PrintNative.settingsPanel(isRoll: false).options
+        #expect(sheet.contains([.showsPaperSize, .showsOrientation, .showsCopies, .showsPageRange]))
+    }
+
+    @Test func m04sStripRequestsDitheredPhotosAtTheApprovedSize() throws {
+        _ = NSApplication.shared
+        let roll = PrintRoll(widthMM: 110, sideMargin: 3 * PhotoPrintLayout.pointsPerMillimeter, usesM04SDriver: true)
+        let info = NSPrintInfo(dictionary: [:])
+        PrintNative.configure(info, pageCount: 2)
+        info.printSettings["m04s-dithering"] = "blue-noise"
+        PrintNative.applyStripDefaults(info, roll: roll)
+        let segment = try #require(info.copy() as? NSPrintInfo)
+        let size = CGSize(width: roll.width, height: 76.65 * PhotoPrintLayout.pointsPerMillimeter)
+        segment.setRollPaper(size: size, roll: roll)
+        segment.updateFromPMPrintSettings()
+        #expect(PrintNative.sizesMatch(segment.paperSize, size))
+        #expect(segment.printSettings["m04s-rendering"] as? String == "photo")
+        #expect(segment.printSettings["m04s-dithering"] as? String == "blue-noise")
+        #expect(segment.printSettings["m04s-roll-length"] as? String == "paper-size")
+        #expect(segment.printSettings["m04s-trim-blank-paper"] as? String == "off")
+        #expect(segment.printSettings["fit-to-page"] as? String == "false")
+    }
+
+    @Test func stripDefaultsRespectDriverChoicesAndLeaveOtherDestinationsAlone() {
+        _ = NSApplication.shared
+        let m04s = PrintRoll(widthMM: 110, usesM04SDriver: true)
+        let info = NSPrintInfo(dictionary: [:])
+        PrintNative.configure(info, pageCount: 1)
+        PrintNative.applyStripDefaults(info, roll: nil)
+        PrintNative.applyStripDefaults(info, roll: PrintRoll(widthMM: 110))
+        info.jobDisposition = .save
+        PrintNative.applyStripDefaults(info, roll: m04s)
+        #expect(info.printSettings["m04s-rendering"] == nil)
+        #expect(info.printSettings["m04s-roll-length"] == nil)
+        #expect(info.printSettings["m04s-trim-blank-paper"] == nil)
+        #expect(info.printSettings["fit-to-page"] == nil)
+
+        info.jobDisposition = .spool
+        info.printSettings["m04s-rendering"] = "text"
+        info.printSettings["m04s-roll-length"] = "auto"
+        info.printSettings["m04s-trim-blank-paper"] = "on"
+        PrintNative.applyStripDefaults(info, roll: m04s)
+        #expect(info.printSettings["m04s-rendering"] as? String == "text")
+        #expect(info.printSettings["m04s-roll-length"] as? String == "auto")
+        #expect(info.printSettings["m04s-trim-blank-paper"] as? String == "on")
+    }
+
+    @Test func shortStripAcceptsItsActualSizeAndRejectsWrongPaperAndClipping() throws {
+        _ = NSApplication.shared
+        let mm = PhotoPrintLayout.pointsPerMillimeter
+        let roll = PrintRoll(widthMM: 110, sideMargin: 3 * mm)
+        let portrait = PhotoPrintLayout.Source(pixels: CGSize(width: 2_000, height: 3_000), filename: "Portrait.jpg")
+        let plan = PhotoPrintLayout.resolve(.init(type: .strip, paper: roll.geometry, options: .init(for: .strip),
+                                                 sources: [portrait]))
+        let page = try #require(plan.pages.first)
+        #expect(page.size.width > page.size.height)
+        let info = NSPrintInfo(dictionary: [:])
+        info.setRollPaper(size: page.size, roll: roll)
+        PrintNative.configure(info, pageCount: 1)
+        #expect(PrintNative.rollPageIssue(page, info: info) == nil)
+
+        let fixed = CGSize(width: roll.width, height: 150 * mm)
+        info.setRollPaper(size: fixed, roll: roll)
+        let issue = try #require(PrintNative.rollPageIssue(page, info: info))
+        #expect(issue.contains(PrintLengthUnit.millimeters.dimension(page.size)))
+        #expect(issue.contains(PrintLengthUnit.millimeters.dimension(fixed)))
+
+        info.setRollPaper(size: CGSize(width: page.size.height, height: page.size.width), roll: roll)
+        #expect(PrintNative.rollPageIssue(page, info: info) != nil)
+        info.setRollPaper(size: page.size, roll: PrintRoll(widthMM: 110, sideMargin: 6 * mm))
+        #expect(PrintNative.rollPageIssue(page, info: info)?.contains("margins") == true)
+    }
+
+    @Test(arguments: [76.6666667, 150, 303.3333333])
+    func nativePrintViewKeepsBordersAtThePaperEdge(lengthMM: Double) throws {
         _ = NSApplication.shared
         let root = FileManager.default.temporaryDirectory.appending(path: "Slug-Native-Print-Test-\(UUID())")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -65,7 +144,7 @@ struct PrintLayoutTests {
         let input = root.appending(path: "Artwork.pdf")
         let output = root.appending(path: "Print-to-File.pdf")
         let roll = PrintRoll(widthMM: 110, sideMargin: 3 * PhotoPrintLayout.pointsPerMillimeter)
-        let size = CGSize(width: roll.width, height: 150 * PhotoPrintLayout.pointsPerMillimeter)
+        let size = CGSize(width: roll.width, height: lengthMM * PhotoPrintLayout.pointsPerMillimeter)
         var box = CGRect(origin: .zero, size: size)
         let context = try #require(CGContext(input as CFURL, mediaBox: &box, nil))
         let border = 5 * PhotoPrintLayout.pointsPerMillimeter
@@ -99,6 +178,10 @@ struct PrintLayoutTests {
             #expect(samples(border + pad, mid) < 30)
             #expect(samples(size.width - border - pad, mid) < 30)
             #expect(samples(size.width - border + pad, mid) > 240)
+            #expect(samples(size.width / 2, border - pad) > 240)
+            #expect(samples(size.width / 2, border + pad) < 30)
+            #expect(samples(size.width / 2, size.height - border - pad) < 30)
+            #expect(samples(size.width / 2, size.height - border + pad) > 240)
         }
     }
 

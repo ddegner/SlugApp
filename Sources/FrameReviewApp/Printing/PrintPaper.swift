@@ -42,6 +42,7 @@ struct PrintRoll: Equatable, Identifiable {
     var label: String { "\(widthMM) mm Roll" }
     var width: CGFloat { CGFloat(widthMM) * PhotoPrintLayout.pointsPerMillimeter }
     var sideMargin: CGFloat = 0
+    var usesM04SDriver = false
 
     var geometry: PhotoPrintLayout.Paper {
         let mm = PhotoPrintLayout.pointsPerMillimeter
@@ -110,7 +111,7 @@ struct PrintPrinter: Identifiable {
             let lengths = Set(stock.map { Int(($0.size.height / mm).rounded()) })
             guard lengths.isSuperset(of: [50, 100, 150]) || namedM04S && lengths.contains(100) else { continue }
             let margin = stock.map { max($0.imageable.minX, $0.size.width - $0.imageable.maxX) }.max() ?? 0
-            return PrintRoll(widthMM: width, sideMargin: max(3 * mm, margin))
+            return PrintRoll(widthMM: width, sideMargin: max(3 * mm, margin), usesM04SDriver: namedM04S)
         }
         return nil
     }

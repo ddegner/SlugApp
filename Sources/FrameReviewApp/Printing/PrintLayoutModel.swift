@@ -331,16 +331,9 @@ final class PrintLayoutModel {
             notice = "Paper or printer settings changed. Review the updated layout, then choose Print again."
             return false
         }
-        if nativeRoll != nil, let first = approved.pages.first {
-            guard PrintNative.sizesMatch(info.paperSize, first.size), info.orientation == .portrait else {
-                notice = "The printer changed the roll size. Select the custom strip paper size in the Print panel."
-                return false
-            }
-            let bounds = info.topLeftImageableBounds.insetBy(dx: -0.2, dy: -0.2)
-            guard first.placements.allSatisfy({ bounds.contains($0.frame) }) else {
-                notice = "The printer’s current margins don’t fit the strip. Enlarge the border to fit them."
-                return false
-            }
+        if nativeRoll != nil, let first = approved.pages.first, let issue = PrintNative.rollPageIssue(first, info: info) {
+            notice = issue
+            return false
         }
         return true
     }
@@ -387,10 +380,12 @@ extension Workspace {
                                                    message: receipt.isEmpty ? issue : "\(receipt) \(issue)"))
             })
             guard var status = printJobStatus else { return }
-            status.phase = Task.isCancelled ? .stopped : .done
+            let complete = status.progress.map { $0.completed == $0.total } ?? false
+            status.phase = complete && !Task.isCancelled ? .done : .stopped
             status.canStop = false
             status.message = receipt.isEmpty ? "Print preparation stopped." : receipt
             showJobOutcome(status)
+            if status.phase == .done { request.window.close() }
         }
     }
 }

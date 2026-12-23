@@ -66,7 +66,7 @@ final class PrintLayoutUITests: XCTestCase {
         XCTAssertFalse(window.staticTexts["32 photos"].exists)
     }
 
-    func testNativePDFMenuSavesTheApprovedContinuousRoll() async throws {
+    func testNativePDFMenuSavesTheApprovedContinuousRollAndClosesLayout() async throws {
         let fixture = try ReviewUIFixture()
         defer { fixture.stop() }
         try await fixture.start(openPreview: false)
@@ -113,12 +113,20 @@ final class PrintLayoutUITests: XCTestCase {
         XCTAssertEqual(saveName.value as? String, filename)
         app.sheets["save-panel"].buttons["OKButton"].click()
 
-        try await fixture.wait(timeout: .seconds(15)) { FileManager.default.fileExists(atPath: file.path) }
-        XCTAssertFalse(window.staticTexts["PDF saved"].exists)
+        try await fixture.wait(timeout: .seconds(15)) { FileManager.default.fileExists(atPath: file.path) && !window.exists }
         let pdf = try XCTUnwrap(CGPDFDocument(file as CFURL), "The native Save action didn’t create the requested PDF.")
         let box = try XCTUnwrap(pdf.page(at: 1)).getBoxRect(.mediaBox)
         XCTAssertEqual(box.width, 110 * 72 / 25.4, accuracy: 0.2)
         XCTAssertEqual(box.height, (100 * 4 / CGFloat(3) + 10) * 72 / 25.4, accuracy: 0.2)
+
+        let filename2 = ReviewUIFixture.filename(2)
+        let second = app.scrollViews["contact-sheet-scroll"].descendants(matching: .any)
+            .matching(NSPredicate(format: "label BEGINSWITH %@", filename2)).firstMatch
+        try await fixture.wait { second.isHittable }
+        second.click()
+        let reopened = try await openPrint(in: fixture)
+        let photo = reopened.descendants(matching: .any).matching(NSPredicate(format: "label ENDSWITH %@", filename2)).firstMatch
+        try await fixture.wait { photo.exists && reopened.buttons["Print…"].isEnabled }
     }
 
     private func openPrint(in fixture: ReviewUIFixture) async throws -> XCUIElement {
