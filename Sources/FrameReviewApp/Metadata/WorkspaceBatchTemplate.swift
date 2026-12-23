@@ -248,7 +248,7 @@ extension Workspace {
     ) async {
         let stopped = error is CancellationError
         let files = captures.flatMap { capture in
-            (policy.writesSidecar ? [capture.sidecar] : []) + policy.projectionTargets(in: capture).map(\.url)
+            (policy.writesSidecar(for: capture) ? [capture.sidecar] : []) + policy.projectionTargets(in: capture).map(\.url)
         }
         let events = files.map {
             JobLogEvent(jobID: jobID, workflow: workflow, step: "Metadata · unattempted",

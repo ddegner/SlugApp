@@ -184,6 +184,10 @@ Use a Job ID supplied here for this export only. Leave the original metadata alo
 
 Cull in place. Opening, selecting or filtering a photo leaves the original where it is. Give each capture one identity across its RAW, paired JPEG and XMP sidecar. Name and move companions together. Resolve ambiguous pairings before any operation that depends on them. Copy Photos preserves the chosen files’ names and contents.
 
+Show `Frame.jpg` and `Frame.tif` as independent photographs. Read and edit each image’s embedded metadata. Leave `Frame.xmp` alone, even if it already exists. Do not create a sidecar for either image. With a matching RAW, keep the RAW and JPEG paired with their XMP and ACR and keep the TIFF separate. Warn when a companion such as a voice memo has no clear owner.
+
+For a same-name JPEG and TIFF, the JPEG & TIFF setting permits embedding in the selected photograph. If embedding is disabled or unsafe, explain why the edit cannot be saved. Preserve the originals and the unrelated XMP. TIFF embedding supports classic TIFF files up to 512 MiB and protects images with Content Credentials.
+
 Use one metadata pipeline for tags, ratings, colors, captions, templates, pastes, Ingest and embedding. “Rate five” writes a mark. “Show five stars” changes a filter. “Sort by rating” changes display order.
 
 - **Read each field independently.** The default order is XMP sidecar → JPEG → RAW. A missing field falls through. An explicit clear ends the search. An unreadable value is unknown. Never convert it to zero, false or blank.

@@ -297,7 +297,7 @@ extension Workspace {
                     }
                     let version: XMPVersion
                     do {
-                        version = try await metadata.read(target.sidecar).version
+                        version = try await metadata.readReviewSidecar(for: capture).version
                     } catch {
                         reportInterruptedMetadataEmbedding(record, message: error.localizedDescription, canRetry: false)
                         continue
@@ -425,7 +425,7 @@ extension Workspace {
                 record.remaining.removeAll { $0.image.url == file.url }
                 record.uncertain.remove(file.url)
             }
-            guard record.uncertain.isEmpty, try await metadata.read(capture.sidecar).version == sidecarVersion else {
+            guard record.uncertain.isEmpty, try await metadata.readReviewSidecar(for: capture).version == sidecarVersion else {
                 throw XMPStoreError.conflict
             }
             record.intendedImageVersions = nil
@@ -504,7 +504,7 @@ extension Workspace {
     }
 
     private func canEmbedMetadata(for capture: PhotoCapture, in tab: ReviewTab) -> Bool {
-        canWriteMetadata(for: capture, in: tab)
+        capture.reviewSidecar != nil && canWriteMetadata(for: capture, in: tab)
             && draftStore.draft(for: capture.id)?.isDirty != true && !hasPendingEditorialPaste(for: capture.id)
             && selectionHandoffBlock(for: capture) == nil
             && metadataSaves.embeddingIssues[capture.id]?.values.contains(where: \.publicationUncertain) != true

@@ -50,6 +50,14 @@ extension XMPStoreError: LocalizedError {
             "\(field) exceeds the \(limit)-byte UTF-8 limit for legacy IPTC. XMP can keep the full value."
         case .jpegTooLarge:
             "This JPEG exceeds the 128 MiB limit for embedding metadata."
+        case .unsupportedTIFF:
+            "This TIFF layout cannot be edited safely."
+        case .protectedTIFF:
+            "Embedding could invalidate this TIFF’s Content Credentials. No metadata was written to this TIFF."
+        case .independentImageRequiresEmbedding:
+            "The JPEG and TIFF have the same name. To edit each photo independently, select JPEG & TIFF in Metadata settings."
+        case .tiffTooLarge:
+            "This TIFF exceeds the 512 MiB limit for embedding metadata."
         case .unsupportedDNG:
             "This DNG layout cannot be edited safely. Save its metadata in an XMP sidecar."
         case .dngTooLarge:
@@ -183,7 +191,7 @@ public struct PairedJPEGMetadataImportPlan: Sendable {
 
 public struct CaptureMetadataProjection: Codable, Equatable, Sendable {
     public let image: PhotoFile
-    public let sidecar: URL
+    public let sidecar: URL?
     public let sidecarVersion: XMPVersion
     public let recipe: MetadataProjectionRecipe
 }
@@ -1745,13 +1753,13 @@ public actor XMPStore {
     }
 
     static func renderCopyMetadata(
-        _ patch: XMPPatch, sourceSidecar: URL, sourceImage: URL, fixedDateBirthClock: String? = nil,
+        _ patch: XMPPatch, sourceSidecar: URL?, sourceImage: URL, fixedDateBirthClock: String? = nil,
         variableCaptureDayFallback: String? = nil, variableCaptureShortDate: String? = nil,
         metadataReaderVersion: ImageMetadataReaderVersion = .current, includingUnchangedEmptyPacket: Bool = false,
         projectsImages: Bool = true, requiresAuthoritativeEmbedding: Bool = false,
         readOrder: MetadataReadOrder? = nil, companion: URL? = nil
     ) throws -> (sidecar: Data?, projection: MetadataProjectionRecipe, rewritesSidecar: Bool) {
-        let current = try MetadataFileDirectory(sourceSidecar).read()
+        let current = try sourceSidecar.map { try MetadataFileDirectory($0).read() } ?? .missing
         let packet = try XMPPacket(current.data, metadataReaderVersion: metadataReaderVersion)
         let before = try packet.snapshot(version: current.version)
         let resolved = try resolvingTemplateActions(
@@ -2190,6 +2198,8 @@ public actor XMPStore {
     ) throws -> CaptureMetadataWritePlan {
         ReviewTrace.record("metadata_plan_begin")
         defer { ReviewTrace.record("metadata_plan_end") }
+        if capture.usesEmbeddedMetadataOnly, !policy.embedsJPEG { throw XMPStoreError.independentImageRequiresEmbedding }
+        let policy: MetadataWritePolicy = capture.usesEmbeddedMetadataOnly ? .jpeg : policy
         let targets = policy.projectionTargets(in: capture)
         let checksAuthority = !policy.writesSidecar || readOrder.sources.first != .sidecar
         let plan = try planSidecarWrite(
@@ -2238,7 +2248,7 @@ public actor XMPStore {
     ) throws -> CaptureMetadataWritePlan {
         let sidecarPlan = CaptureMetadataWritePlan(sidecarWrite: sidecarWrite, readOrder: readOrder, mode: .sidecar(targets: targets))
         if let unsupported = capture.files.first(where: {
-            policy.requestsProjection(of: $0.kind, extension: $0.url.pathExtension) && MetadataEmbeddingFormat(image: $0) == nil
+            policy.requestsProjection(of: $0, in: capture) && MetadataEmbeddingFormat(image: $0) == nil
         }) {
             throw XMPStoreError.unsupportedMetadataProjection(unsupported.url.pathExtension)
         }
@@ -2254,6 +2264,7 @@ public actor XMPStore {
             recipe, order: readOrder, primary: capture.primary.url, paired: capture.isPair ? capture.raster?.url : nil,
             targets: Set(targets.map(\.url)), writesSidecar: policy.writesSidecar
         ) {
+            guard capture.reviewSidecar != nil else { return nil }
             let directory = try Self.reviewedDirectory(for: sidecarWrite)
             return try directory.checked(sidecarWrite.expectedVersion).data
         }
@@ -2268,7 +2279,7 @@ public actor XMPStore {
         let projections = try targets.map { image in
             _ = try Self.renderMetadataProjection(recipe, in: image.url, requiresWritableTarget: true,
                                                   verifiesAuthority: image.url == firstImage)
-            return CaptureMetadataProjection(image: image, sidecar: sidecarWrite.sidecar,
+            return CaptureMetadataProjection(image: image, sidecar: capture.reviewSidecar,
                                              sidecarVersion: sidecarWrite.expectedVersion, recipe: recipe)
         }
         return CaptureMetadataWritePlan(sidecarWrite: sidecarWrite, readOrder: readOrder, mode: .embedImages(projections))
@@ -2334,7 +2345,12 @@ public actor XMPStore {
         }
         let needsBase = ordered.map { $0.0.needsOrderedRead($0.1) && !Self.isSourceIndependentSidecarPatch(patch) } ?? false
         let preparesReplacement = includePreview || prepareReplacement || needsBase
-        let current = try directory.read(keepingData: preparesReplacement || baseline != nil)
+        // The projection builder also handles image-only edits. Never use
+        // another photograph's packet as the baseline for those edits.
+        let independent = validatingCapture?.usesEmbeddedMetadataOnly == true
+        if independent && !preparesProjection { throw XMPStoreError.independentImageRequiresEmbedding }
+        let current = independent ? MetadataFileContents.missing
+            : try directory.read(keepingData: preparesReplacement || baseline != nil)
         if requiresExistingSidecar && !current.version.exists { throw XMPStoreError.sourceChanged }
         // Fresh edits use the packet opened here. A draft can depend on a value read earlier.
         let changedBaseline = baseline?.version == current.version ? nil : baseline
@@ -2405,7 +2421,9 @@ public actor XMPStore {
     public func validate(_ plan: XMPSidecarWritePlan) throws {
         try Task.checkCancellation()
         let directory = try Self.reviewedDirectory(for: plan)
-        _ = try directory.checked(plan.expectedVersion, keepingData: false)
+        if plan.validatingCapture?.usesEmbeddedMetadataOnly != true {
+            _ = try directory.checked(plan.expectedVersion, keepingData: false)
+        }
         try Self.checkSidecarSources(plan)
     }
 
@@ -2434,6 +2452,7 @@ public actor XMPStore {
         beforePublishProjection: ((MetadataProjectionRecipe, XMPVersion) throws -> Void)? = nil
     ) throws -> (snapshot: XMPSnapshot, previousSidecar: PhotoFile?, sidecarFile: PhotoFile?,
                  projection: MetadataProjectionRecipe?) {
+        guard plan.validatingCapture?.usesEmbeddedMetadataOnly != true else { throw XMPStoreError.independentImageRequiresEmbedding }
         var publication = XMPSidecarWriteFailure.Publication.notPublished
         var intendedVersion: XMPVersion?
         do {
@@ -2647,7 +2666,8 @@ public actor XMPStore {
     public func checkSavedEmbedding(in image: PhotoFile, capture: PhotoCapture, render: Bool = true) throws -> XMPVersion {
         try Task.checkCancellation()
         guard image.isCurrent(), try !PhotoLibrary.captureGroupHasChanged(capture) else { throw XMPStoreError.sourceChanged }
-        let source = try MetadataFileDirectory(capture.sidecar).read()
+        guard let sidecar = capture.reviewSidecar else { throw XMPStoreError.invalidLocation }
+        let source = try MetadataFileDirectory(sidecar).read()
         try source.checkSidecar(of: capture)
         if render, let (patch, fields) = try Self.savedEmbedding(source.data) {
             _ = try Self.renderMetadataProjection(patch, in: image, fields: fields, readerVersion: .current,
@@ -2673,7 +2693,8 @@ public actor XMPStore {
         var publication = XMPSidecarWriteFailure.Publication.notPublished
         do {
             let sources = capture.files.filter { $0.kind.isImage && $0 != image }
-            return try embedSavedMetadata(from: capture.sidecar, in: image, sourceFiles: sources, willExchange: willExchange,
+            guard let sidecar = capture.reviewSidecar else { throw XMPStoreError.invalidLocation }
+            return try embedSavedMetadata(from: sidecar, in: image, sourceFiles: sources, willExchange: willExchange,
                                           validatingCapture: capture, didPublish: { publication = .uncertain },
                                           didRestoreDisplacedVersion: { publication = .notPublished }, recordingChanges: recordingChanges,
                                           reviewedSidecar: expectedSidecar)
@@ -2774,7 +2795,7 @@ public actor XMPStore {
             try MetadataRules.validateLiteralRecipe(recipe)
             let result = try embedImageXMP(
                 recipe.patch, in: image, kind: .init(format), expected: nil, sourceFiles: sources,
-                expectedSidecar: (projection.sidecar, projection.sidecarVersion),
+                expectedSidecar: projection.sidecar.map { ($0, projection.sidecarVersion) },
                 savedFields: SavedEmbeddingFields(fractionalRating: recipe.fractionalRating,
                                                   creatorSequence: recipe.creatorSequence, localized: recipe.localized ?? []),
                 willExchange: willExchange, resolvedReaderVersion: recipe.readerVersion, validatingCapture: capture,
@@ -2902,13 +2923,13 @@ public actor XMPStore {
         guard capture.files.contains(image), capture.reviewSidecar == projection.sidecar,
               let format = MetadataEmbeddingFormat(image: image),
               try !PhotoLibrary.captureGroupHasChanged(capture),
-              try read(projection.sidecar).version == projection.sidecarVersion else { throw XMPStoreError.sourceChanged }
+              try readReviewSidecar(for: capture).version == projection.sidecarVersion else { throw XMPStoreError.sourceChanged }
         guard try Self.renderMetadataProjection(projection.recipe, in: image.url) == nil else { return false }
         let embedded = try readImageXMP(image, kind: .init(format), readerVersion: projection.recipe.readerVersion)
         let effective = try Self.readEmbeddedForReview(image.url, metadataReaderVersion: projection.recipe.readerVersion)
         try MetadataRules.verifyEffectiveEmbedding(projection.recipe, embedded: embedded.metadata, effective: effective)
         guard try !PhotoLibrary.captureGroupHasChanged(capture),
-              try read(projection.sidecar).version == projection.sidecarVersion else { throw XMPStoreError.sourceChanged }
+              try readReviewSidecar(for: capture).version == projection.sidecarVersion else { throw XMPStoreError.sourceChanged }
         return true
     }
 
@@ -2918,7 +2939,7 @@ public actor XMPStore {
         guard projection.image.url == image.url, capture.files.contains(image),
               capture.reviewSidecar == projection.sidecar, try !PhotoLibrary.captureGroupHasChanged(capture),
               try publishedImageVersion(for: image) == expected else { throw XMPStoreError.sourceChanged }
-        guard try read(projection.sidecar).version == projection.sidecarVersion else { throw XMPStoreError.conflict }
+        guard try readReviewSidecar(for: capture).version == projection.sidecarVersion else { throw XMPStoreError.conflict }
         if let format = MetadataEmbeddingFormat(image: image) {
             let embedded = try readImageXMP(image, kind: .init(format), readerVersion: projection.recipe.readerVersion)
             let effective = try Self.readEmbeddedForReview(image.url, metadataReaderVersion: projection.recipe.readerVersion)
@@ -3064,7 +3085,7 @@ public actor XMPStore {
         recordingChanges: MetadataChangeRecorder? = nil
     ) throws -> (snapshot: XMPSnapshot, image: PhotoFile) {
         let directory = try MetadataFileDirectory(image.url, kind: kind)
-        let checksManifestSidecars = kind == .jpeg || kind.writesRAWPacket || resolvedReaderVersion != nil
+        let checksManifestSidecars = kind.imageKind != nil || resolvedReaderVersion != nil
         let current = try directory.read(matching: image)
         let (data, packet, layout) = try Self.readImageXMPContents(
             current, image: image, kind: kind, readerVersion: resolvedReaderVersion ?? .current,
@@ -3237,6 +3258,7 @@ private final class MetadataFileDirectory: Sendable {
         let supported = switch kind {
         case .sidecar: url.pathExtension.caseInsensitiveCompare("xmp") == .orderedSame
         case .jpeg: PhotoFile.Kind.isJPEGExtension(url.pathExtension)
+        case .tiff: PhotoFile.Kind.isTIFFExtension(url.pathExtension)
         case .dng: url.pathExtension.caseInsensitiveCompare("dng") == .orderedSame
         case .arw: url.pathExtension.caseInsensitiveCompare("arw") == .orderedSame
         case .cr3: url.pathExtension.caseInsensitiveCompare("cr3") == .orderedSame
@@ -3282,7 +3304,7 @@ private final class MetadataFileDirectory: Sendable {
             for suffix in [".c2pa", ".C2PA"] {
                 var state = stat()
                 if fstatat(descriptor, basename + suffix, &state, AT_SYMLINK_NOFOLLOW) == 0 {
-                    throw kind == .jpeg ? XMPStoreError.protectedJPEG : kind.formatError
+                    throw kind.protectedFileError
                 }
                 let code = errno
                 // An overlong leaf cannot exist. The alternate filename may still fit.

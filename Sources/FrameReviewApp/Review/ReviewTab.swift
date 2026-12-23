@@ -554,7 +554,7 @@ final class ReviewTab: Identifiable {
         guard !marks.isEmpty else { return nil }
         var updated = marks
         var changed = false
-        for capture in captures where capture.hasAmbiguousCompanions {
+        for capture in captures where capture.usesFilenameID {
             let legacyID = capture.primary.url.path
             guard let legacy = updated[legacyID], legacy.usesStemID == nil else { continue }
             if byID[legacyID] != nil {

@@ -349,6 +349,9 @@ extension FileOperations {
                 $0.source.deletingLastPathComponent().path == folder.url.path &&
                     folder.matches(candidate, $0.source.lastPathComponent)
             }) else {
+                if try indexes.allSatisfy({ try folder.isIndependentNeighbor(candidate, of: job.items[$0].source.lastPathComponent) }) {
+                    return
+                }
                 throw FileOperationError.unplannedSourceCompanion(source: item.source, existing: url)
             }
             let from = planned.source.lastPathComponent

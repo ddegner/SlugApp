@@ -7,6 +7,7 @@ public struct PhotoFile: Codable, Hashable, Sendable, CaptureMember {
     public typealias Kind = MediaFileKind
 
     public let url: URL
+    package var name: String { url.lastPathComponent }
     public let kind: Kind
     public let bytes: Int64
     public let modified: Date?
@@ -115,26 +116,30 @@ public struct StagedMetadataEmbedding: Sendable {
         guard previous.files.contains(original), let index = capture.files.firstIndex(where: matches) else { return nil }
         var files = capture.files
         files[index] = original
-        return PhotoCapture(id: capture.id, files: files, directory: capture.directory,
-                            storageStem: capture.storageStem, hasAmbiguousCompanions: capture.hasAmbiguousCompanions)
+        return capture.withFiles(files)
     }
 }
 
 public struct PhotoCapture: Identifiable, Hashable, Sendable {
     public let id: String
-    public let files: [PhotoFile]
+    public private(set) var files: [PhotoFile]
     public let directory: URL
     public let storageStem: String
     public let hasAmbiguousCompanions: Bool
+    /// A JPEG and TIFF that share a stem each own their embedded metadata.
+    public private(set) var usesEmbeddedMetadataOnly = false
 
     public var primary: PhotoFile { files.first { $0.kind == .raw } ?? files.first { $0.kind == .raster }! }
     public var raster: PhotoFile? { files.first { $0.kind == .raster } }
     public var filename: String { primary.url.lastPathComponent }
+    /// Split photographs keep their existing IDs when a companion arrives or leaves.
+    public var usesFilenameID: Bool { hasAmbiguousCompanions || usesEmbeddedMetadataOnly }
+    static func fileID(_ url: URL) -> String { "ambiguous-file:\(url.path)" }
     public var sidecar: URL {
         files.first { $0.kind == .xmp }?.url ?? directory.appendingPathComponent(storageStem).appendingPathExtension("xmp")
     }
-    /// A disputed sidecar cannot be attributed to any of the split images.
-    public var reviewSidecar: URL? { hasAmbiguousCompanions ? nil : sidecar }
+    /// Only return a path when this photograph owns the stem's sidecar.
+    public var reviewSidecar: URL? { hasAmbiguousCompanions || usesEmbeddedMetadataOnly ? nil : sidecar }
     public var totalBytes: Int64 { files.reduce(0) { $0 + $1.bytes } }
     public var isPair: Bool { files.contains { $0.kind == .raw } && raster != nil }
 
@@ -147,6 +152,7 @@ public struct PhotoCapture: Identifiable, Hashable, Sendable {
     }
 
     func sidecarIsCurrent() -> Bool {
+        if usesEmbeddedMetadataOnly { return true }
         if let file = files.first(where: { $0.kind == .xmp }) { return file.isCurrent() }
         var state = stat()
         return lstat(sidecar.path, &state) == -1 && errno == ENOENT
@@ -157,13 +163,18 @@ public struct PhotoCapture: Identifiable, Hashable, Sendable {
         return primary.url.pathExtension.uppercased()
     }
 
+    fileprivate func withFiles(_ files: [PhotoFile]) -> PhotoCapture {
+        var result = self
+        result.files = files
+        return result
+    }
+
     public func replacingFile(_ original: PhotoFile, with updated: PhotoFile) -> PhotoCapture {
         guard original.url == updated.url, original.kind == updated.kind,
               let index = files.firstIndex(of: original) else { return self }
         var revised = files
         revised[index] = updated
-        return PhotoCapture(id: id, files: revised, directory: directory, storageStem: storageStem,
-                            hasAmbiguousCompanions: hasAmbiguousCompanions)
+        return withFiles(revised)
     }
 
     public func restoringMetadataFile(_ updated: PhotoFile?, replacing original: PhotoFile?) -> PhotoCapture {
@@ -171,8 +182,7 @@ public struct PhotoCapture: Identifiable, Hashable, Sendable {
             if updated.kind == .xmp { return publishingSidecar(updated, replacing: original) }
             if let original { return replacingFile(original, with: updated) }
         } else if let original, original.kind == .xmp, files.contains(original) {
-            return PhotoCapture(id: id, files: files.filter { $0 != original }, directory: directory,
-                                storageStem: storageStem, hasAmbiguousCompanions: hasAmbiguousCompanions)
+            return withFiles(files.filter { $0 != original })
         }
         return self
     }
@@ -184,8 +194,7 @@ public struct PhotoCapture: Identifiable, Hashable, Sendable {
         let images = files.filter { $0.kind.isImage }
         let companions = (files.filter { !$0.kind.isImage } + [updated])
             .sorted { $0.url.lastPathComponent < $1.url.lastPathComponent }
-        return PhotoCapture(id: id, files: images + companions, directory: directory, storageStem: storageStem,
-                            hasAmbiguousCompanions: hasAmbiguousCompanions)
+        return withFiles(images + companions)
     }
 }
 
@@ -571,8 +580,9 @@ public enum PhotoLibrary {
             file.kind != .xmp && !(carryingFiles && file.kind == .adjustment)
         }
         let files = members.sorted { $0.url.lastPathComponent < $1.url.lastPathComponent }
-        guard !capture.hasAmbiguousCompanions, let current = groupFiles(key: capture.id, files: files).first,
-              !current.hasAmbiguousCompanions,
+        guard !capture.hasAmbiguousCompanions,
+              let current = groupFiles(key: capture.id, files: files).first(where: { $0.primary.url == capture.primary.url }),
+              !current.hasAmbiguousCompanions, current.usesEmbeddedMetadataOnly == capture.usesEmbeddedMetadataOnly,
               Set(current.files.filter(requiresExactVersion)) == Set(capture.files.filter(requiresExactVersion)) else { return nil }
         return current
     }
@@ -1062,15 +1072,25 @@ public enum PhotoLibrary {
         guard let group = CaptureGroup(files), let lead = group.images.first else { return [] }
         let images = group.images
         let nonImages = group.companions
-        let ambiguous = group.ambiguous
         let directory = lead.url.deletingLastPathComponent()
         let storageStem = lead.url.deletingPathExtension().lastPathComponent
-        if ambiguous {
+        if group.ambiguous {
             return images.map {
                 // An image's full path can also be another capture's stem.
-                PhotoCapture(id: "ambiguous-file:\($0.url.path)", files: [$0], directory: directory,
-                             storageStem: storageStem, hasAmbiguousCompanions: true)
+                PhotoCapture(id: PhotoCapture.fileID($0.url), files: [$0], directory: directory,
+                             storageStem: $0.url.deletingPathExtension().lastPathComponent, hasAmbiguousCompanions: true)
             }
+        }
+        if let tiff = group.independentTIFF {
+            func independent(_ image: PhotoFile) -> PhotoCapture {
+                PhotoCapture(id: PhotoCapture.fileID(image.url), files: [image], directory: directory,
+                             storageStem: image.url.deletingPathExtension().lastPathComponent,
+                             hasAmbiguousCompanions: false, usesEmbeddedMetadataOnly: true)
+            }
+            guard images.contains(where: { $0.kind == .raw }) else { return images.map(independent) }
+            let camera = PhotoCapture(id: key, files: images.filter { $0 != tiff } + nonImages,
+                                      directory: directory, storageStem: storageStem, hasAmbiguousCompanions: false)
+            return lead == tiff ? [independent(tiff), camera] : [camera, independent(tiff)]
         }
         return [PhotoCapture(id: key, files: images + nonImages, directory: directory, storageStem: storageStem, hasAmbiguousCompanions: false)]
     }

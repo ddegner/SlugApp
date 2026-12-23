@@ -304,7 +304,7 @@ struct CopyMetadataCompanion: Codable, Equatable, Sendable {
 struct PreparedCopyMetadata: Codable, Sendable {
     let image: URL
     let imageVersion: FileVersion
-    let sidecar: URL
+    let sidecar: URL?
     let sidecarVersion: FileVersion?
     let companion: CopyMetadataCompanion?
     // Absent in older journals. Replay those with the original primary-only resolver.
@@ -332,7 +332,7 @@ struct PreparedCopyMetadata: Codable, Sendable {
     func render() throws -> Data {
         // Older accepted jobs can contain an empty sidecar. They must still produce their planned bytes.
         guard let bytes = try render(includingUnchangedEmptyPacket: true) else {
-            throw FileOperationError.changed(sidecar)
+            throw FileOperationError.changed(sidecar ?? image)
         }
         return bytes
     }
@@ -340,7 +340,7 @@ struct PreparedCopyMetadata: Codable, Sendable {
     func plannedOutput() throws -> Self? {
         if plannedDigest != nil { return self }
         guard let bytes = try render(includingUnchangedEmptyPacket: false) else {
-            guard sidecarVersion == nil else { throw FileOperationError.changed(sidecar) }
+            guard sidecarVersion == nil else { throw FileOperationError.changed(sidecar ?? image) }
             return nil
         }
         var planned = self
@@ -361,7 +361,7 @@ struct PreparedCopyMetadata: Codable, Sendable {
         try checkSources()
         if let plannedDigest {
             guard let bytes, Self.digest(bytes) == plannedDigest else {
-                throw FileOperationError.changed(sidecarVersion == nil ? image : sidecar)
+                throw FileOperationError.changed(sidecarVersion == nil ? image : sidecar ?? image)
             }
         }
         return bytes
@@ -379,7 +379,7 @@ struct PreparedCopyMetadata: Codable, Sendable {
         )
         try checkSources()
         guard let bytes = rendered.sidecar else {
-            guard sidecarVersion == nil else { throw FileOperationError.changed(sidecar) }
+            guard sidecarVersion == nil else { throw FileOperationError.changed(sidecar ?? image) }
             return (nil, rendered.projection, false)
         }
         var planned = self
@@ -396,13 +396,13 @@ struct PreparedCopyMetadata: Codable, Sendable {
 struct CopyMetadataSources: Codable, Equatable, Sendable {
     let image: URL
     let imageVersion: FileVersion
-    let sidecar: URL
+    let sidecar: URL?
     let sidecarVersion: FileVersion?
     var companion: CopyMetadataCompanion? = nil
 
     func check() throws {
         guard try FileVersion.readIfPresent(image) == imageVersion else { throw FileOperationError.changed(image) }
-        guard try FileVersion.readIfPresent(sidecar) == sidecarVersion else { throw FileOperationError.changed(sidecar) }
+        if let sidecar, try FileVersion.readIfPresent(sidecar) != sidecarVersion { throw FileOperationError.changed(sidecar) }
         if let companion, try FileVersion.readIfPresent(companion.image) != companion.version {
             throw FileOperationError.changed(companion.image)
         }
@@ -466,8 +466,10 @@ struct PreparedCopyImageMetadata: Codable, Sendable {
         try sources.check()
         let rendered = if let template {
             try XMPStore.planSavedJPEGMetadata(packet: template.render(), in: image, readerVersion: readerVersion)
+        } else if let sidecar = sources.sidecar {
+            try XMPStore.planSavedJPEGMetadata(from: sidecar, in: image, readerVersion: readerVersion)
         } else {
-            try XMPStore.planSavedJPEGMetadata(from: sources.sidecar, in: image, readerVersion: readerVersion)
+            throw FileOperationError.invalidRecipe
         }
         try sources.check()
         return rendered

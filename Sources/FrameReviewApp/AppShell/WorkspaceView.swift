@@ -887,12 +887,12 @@ struct SettingsView: View {
                     .accessibilityIdentifier("metadataEmbedRAW")
                     .commandOption(.raw)
                     .help("Save inside supported RAW originals. Embedding changes the RAW file checksum.")
-                Toggle("JPEG", isOn: $workspace.preferences.embedInJPEGs)
+                Toggle("JPEG & TIFF", isOn: $workspace.preferences.embedInJPEGs)
                     .toggleStyle(.checkbox)
                     .disabled(!workspace.preferences.writeXMPSidecars && !workspace.preferences.embedInRAWs)
                     .accessibilityIdentifier("metadataEmbedJPEG")
                     .commandOption(.jpeg)
-                    .help("Save inside standalone JPEGs and JPEGs paired with a RAW.")
+                    .help("Embed edits in JPEGs, including RAW pairs. When a JPEG and TIFF share a name, save only inside the selected photograph.")
             }
         }
         .formStyle(.grouped)

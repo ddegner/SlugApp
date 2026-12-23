@@ -66,7 +66,7 @@ extension XMPStore {
                 expectedFiles[change.url] = change.source(for: direction)
             }
             for (index, capture) in captures.enumerated() {
-                for url in Set(capture.files.map(\.url) + [capture.sidecar]) {
+                for url in Set(capture.files.map(\.url) + [capture.reviewSidecar].compactMap { $0 }) {
                     captureByFile[url] = index
                     if let expected = expectedFiles[url] {
                         captures[index] = captures[index].restoringMetadataFile(

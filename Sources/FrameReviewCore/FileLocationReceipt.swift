@@ -174,6 +174,7 @@ extension FileOperations {
             if receipt.isDropOutput == true, receipt.trash != nil, let stem = folder.captureStem(leaf) {
                 try folder.forEachOtherCompanion(of: leaf, stem: stem) { candidate in
                     guard try folder.regularState(candidate) != nil,
+                          try !folder.isIndependentNeighbor(candidate, of: leaf),
                           !vacating.keys.contains(where: {
                               $0.deletingLastPathComponent() == folder.url && folder.matches($0.lastPathComponent, candidate)
                           }) else { return }

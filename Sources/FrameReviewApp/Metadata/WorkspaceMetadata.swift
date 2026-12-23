@@ -183,7 +183,7 @@ extension Workspace {
                 if let failure = error as? XMPStore.PlanningFailure { affected = failure.capture }
                 guard metadataSaves.interruptedSidecars[affected.id] == nil else { return }
                 let message = error.localizedDescription
-                let path = policy.writesSidecar ? affected.sidecar : policy.projectionTargets(in: affected).first?.url ?? affected.primary.url
+                let path = policy.writesSidecar(for: affected) ? affected.sidecar : policy.projectionTargets(in: affected).first?.url ?? affected.primary.url
                 if !(error is CancellationError) {
                     marksStore.setError(message, for: affected.id, failedWrite: visible.patch)
                 }
@@ -869,7 +869,7 @@ extension Workspace {
                 }
                 #endif
                 if submittedInspectorMetadata[id] == savedValue { submittedInspectorMetadata.removeValue(forKey: id) }
-                if readOrder != preferences.metadataReadOrder || (policy.writesSidecar && readOrder.sources.first != .sidecar) {
+                if readOrder != preferences.metadataReadOrder || (policy.writesSidecar(for: capture) && readOrder.sources.first != .sidecar) {
                     draftStore.session(for: id).revision = nil
                     ratingVersions[id] = nil
                     invalidateReadSelectionMetadata(for: id)
@@ -896,7 +896,7 @@ extension Workspace {
                 }
                 let (write, pending) = try await commitCaptureMetadata(
                     plan, for: capture, in: tab, lease: lease,
-                    writtenDraftValue: paste == nil || policy.writesSidecar ? expected : nil,
+                    writtenDraftValue: paste == nil || policy.writesSidecar(for: capture) ? expected : nil,
                     recordingChanges: history.recorder, jobID: history.id)
 
                 if paste != nil { editorialPastes.removeValue(forKey: id) }
@@ -913,7 +913,7 @@ extension Workspace {
                 }
                 withExtendedLifetime(lease) {}
                 let latest = paste == nil ? draftStore.draft(for: id) : nil
-                let baseline = policy.writesSidecar ? expected : result.metadata
+                let baseline = policy.writesSidecar(for: capture) ? expected : result.metadata
                 let updated = MetadataDraft(source: savedCapture.primary, snapshot: result, baseline: baseline,
                                             value: latest?.value ?? baseline, invalidKeywordInput: latest?.invalidKeywordInput)
                 certifyDraftWrite(for: savedCapture, sidecarRevision: write.sidecarRevision)
@@ -956,7 +956,7 @@ extension Workspace {
                     marksStore.setError(error.localizedDescription, for: id, failedWrite: patch)
                     let failure = error as? MetadataProjectionOutcome.Failure
                     reportMetadataSaveIssue(error.localizedDescription,
-                                            at: policy.writesSidecar ? capture.sidecar : capture.primary.url,
+                                            at: policy.writesSidecar(for: capture) ? capture.sidecar : capture.primary.url,
                                             jobID: failure?.record.id ?? history.id)
                 }
             }

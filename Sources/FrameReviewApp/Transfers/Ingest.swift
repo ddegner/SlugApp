@@ -1230,8 +1230,8 @@ extension Workspace {
                 let capturePatch = prepared.patch
                 warnings.record(prepared.unresolved)
                 var files = capture.files.filter { capturePatch == nil || $0.kind != .xmp }.map(\.url)
-                if capturePatch == nil, !files.contains(capture.sidecar), FileManager.default.fileExists(atPath: capture.sidecar.path) {
-                    files.append(capture.sidecar)
+                if capturePatch == nil, let sidecar = capture.reviewSidecar, !files.contains(sidecar), FileManager.default.fileExists(atPath: sidecar.path) {
+                    files.append(sidecar)
                 }
                 groups.append(IngestGroup(
                     files: files, relativeDirectory: folder, outputStem: outputStem,
@@ -1239,7 +1239,7 @@ extension Workspace {
                         PhotoCopyMetadata(image: capture.primary.url, sidecar: capture.sidecar, patch: $0,
                                           writePolicy: writePolicy, readOrder: metadata.readOrder)
                     },
-                    expectedNoSidecar: capturePatch == nil && !files.contains(capture.sidecar) ? capture.sidecar : nil,
+                    expectedNoSidecar: capturePatch == nil && !files.contains(capture.sidecar) ? capture.reviewSidecar : nil,
                     sourceRoot: root, reviewedCapture: capturePatch == nil && gpsLocations == nil ? nil : capture,
                     sourceReceipt: source.history?.entries[capture.id]?.receipt
                 ))

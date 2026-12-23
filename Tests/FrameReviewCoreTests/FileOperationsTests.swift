@@ -16,6 +16,49 @@ func expectSealed(_ service: FileOperations, jobID: UUID) async throws {
 }
 
 struct FileOperationsTests {
+    @Test(arguments: [false, true])
+    func trashLeavesUnassignedXMPEvenWhenBothPhotographsAreRemoved(both: Bool) async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let jpeg = try fixture.makeFile("Photo.jpg", bytes: Data([1]))
+        let tiff = try fixture.makeFile("Photo.tif", bytes: Data([2]))
+        let xmp = try fixture.makeFile("Photo.xmp", bytes: Data([3]))
+        let photos = try (both ? [tiff, jpeg] : [tiff]).map { try #require(try PhotoLibrary.currentCapture(containing: $0)) }
+        let operations = try FileOperations(journalURL: fixture.journal)
+        let result = try await operations.movePhotosToTrash(photos, under: fixture.source, expectedRoot: nil) { url in
+            let destination = fixture.output.appendingPathComponent(url.lastPathComponent)
+            try FileManager.default.moveItem(at: url, to: destination)
+            return destination
+        }
+        #expect(result.failure == nil)
+        #expect(result.receipts.map(\.original) == (both ? [tiff, jpeg] : [tiff]))
+        #expect(try Data(contentsOf: xmp) == Data([3]))
+        if !both { #expect(try Data(contentsOf: jpeg) == Data([1])) }
+    }
+
+    @Test(arguments: [false, true])
+    func sameNameJPEGAndTIFFCanBeCopiedTogetherOrRenamedSeparately(existingXMP: Bool) async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let jpeg = try fixture.makeFile("Photo.jpg", bytes: Data([1]))
+        let tiff = try fixture.makeFile("Photo.tif", bytes: Data([2]))
+        let sidecar = fixture.source.appending(path: "Photo.xmp")
+        if existingXMP { try Data([3]).write(to: sidecar) }
+        let operations = try FileOperations(journalURL: fixture.journal)
+        let plan = try await operations.planCopy(groups: [[jpeg], [tiff]], primary: fixture.output)
+        #expect(try await operations.run(jobID: plan.id).isComplete)
+        #expect(try Data(contentsOf: fixture.output.appending(path: "Photo.jpg")) == Data([1]))
+        #expect(try Data(contentsOf: fixture.output.appending(path: "Photo.tif")) == Data([2]))
+
+        let photo = try #require(try PhotoLibrary.currentCapture(containing: jpeg))
+        let rename = try await operations.previewRename(captures: [photo], recipe: .init(prefix: "", exactStem: "Renamed"))
+        _ = try await operations.confirmRename(rename, captures: [photo])
+        #expect(try await operations.run(jobID: rename.id).isComplete)
+        #expect(try Data(contentsOf: fixture.source.appending(path: "Renamed.jpg")) == Data([1]))
+        #expect(try Data(contentsOf: tiff) == Data([2]))
+        if existingXMP { #expect(try Data(contentsOf: sidecar) == Data([3])) }
+    }
+
     @Test func interruptedCopyKeepsUntouchedFilesUnattemptedWhenVolumeDisappears() async throws {
         let fixture = try OperationFixture()
         defer { fixture.cleanUp() }
@@ -1928,7 +1971,7 @@ struct TransferProgressTrace: Sendable {
     }
 }
 
-private struct OperationFixture {
+struct OperationFixture {
     let root: URL
     let source: URL
     let output: URL

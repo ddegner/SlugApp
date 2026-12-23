@@ -7,6 +7,168 @@ import UniformTypeIdentifiers
 @testable import FrameReviewMetadata
 
 struct CaptureMetadataWritingTests {
+    @Test(arguments: [false, true])
+    func copyPhotosLeavesTheCommonXMPAlone(applyTemplate: Bool) async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let jpeg = try fixture.makeFile("Frame.jpg", bytes: makeJPEG())
+        let tiff = try fixture.makeFile("Frame.tif", bytes: makeImage(.tiff))
+        let xmp = try fixture.makeFile("Frame.xmp", bytes: Data("Unrelated".utf8))
+        let groups = try [jpeg, tiff].map { url in
+            let photo = try #require(try PhotoLibrary.currentCapture(containing: url))
+            let metadata = PhotoCopyMetadata(image: url, sidecar: xmp, patch: .init(caption: .set(photo.filename)),
+                                             writePolicy: .default)
+            return PhotoCopyGroup(files: [url], metadata: applyTemplate ? metadata : nil, reviewedCapture: photo,
+                                  embedSavedJPEG: applyTemplate && url == jpeg)
+        }
+        let operations = try FileOperations(journalURL: fixture.journal)
+        let preview = try await operations.previewPhotoCopy(groups: groups, destination: fixture.output, conflicts: .fail)
+        #expect(preview.items.count == 2)
+        try Data([7]).write(to: xmp, options: .atomic)
+        let job = try await operations.confirmPhotoCopy(preview, after: nil)
+        let reopened = try FileOperations(journalURL: fixture.journal)
+        #expect(try await reopened.run(jobID: job.id).isComplete)
+        #expect(try Data(contentsOf: xmp) == Data([7]))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.output.path).sorted() == ["Frame.jpg", "Frame.tif"])
+        for url in [jpeg, tiff] {
+            let copy = fixture.output.appending(path: url.lastPathComponent)
+            if applyTemplate {
+                #expect(try await XMPStore().readEmbedded(copy).caption == url.lastPathComponent)
+            } else {
+                #expect(try Data(contentsOf: copy) == Data(contentsOf: url))
+            }
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func sameNameJPEGAndTIFFEditOnlyTheirOwnEmbeddedMetadata(existingXMP: Bool) async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let folder = fixture.source
+        let jpeg = folder.appending(path: "Frame.jpg")
+        let tiff = folder.appending(path: "Frame.tif")
+        let sidecar = folder.appending(path: "Frame.xmp")
+        try makeJPEG().write(to: jpeg)
+        try makeImage(.tiff).write(to: tiff)
+        let store = XMPStore()
+        if existingXMP {
+            _ = try await store.apply(.init(rating: .set(4), caption: .set("Unrelated")), to: sidecar, expected: .missing)
+        }
+        let originalXMP = try? Data(contentsOf: sidecar)
+        let writer = CaptureMetadataWriter(store: store, images: store, journal: .init(folder: folder.appending(path: "Pending")),
+                                           folder: folder)
+        for (index, url) in [jpeg, tiff].enumerated() {
+            let sibling = index == 0 ? tiff : jpeg
+            let unchanged = try Data(contentsOf: sibling)
+            let before = try Data(contentsOf: url)
+            let photo = try #require(try PhotoLibrary.currentCapture(containing: url))
+            #expect(try await store.readReviewMetadata(for: photo).values.caption != "Unrelated")
+            let patch = XMPPatch(rating: .set(index + 2), caption: .set(photo.filename))
+            let plan = try await store.planCaptureWrite(patch, to: photo, policy: .default)
+            #expect(plan.destinationURLs == [url])
+            let (saved, pending) = try await writer.commit(plan, for: photo, jobID: UUID())
+            #expect(saved.imageOnlyCapture != nil && pending == nil)
+            #expect(try Data(contentsOf: sibling) == unchanged)
+            #expect((try? Data(contentsOf: sidecar)) == originalXMP)
+            if url == tiff {
+                let after = try Data(contentsOf: url)
+                #expect(after[8..<before.count] == before[8...])
+            }
+            let current = try #require(try PhotoLibrary.currentCapture(containing: url))
+            #expect(current.id == photo.id)
+            #expect(try await store.readReviewMetadata(for: current).values.caption == photo.filename)
+            #expect(try await store.readEmbedded(url).caption == photo.filename)
+            let source = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
+            let embedded = try #require(CGImageSourceCopyMetadataAtIndex(source, 0, nil))
+            let rating = CGImageMetadataCopyStringValueWithPath(embedded, nil, "xmp:Rating" as CFString)
+            #expect(rating as String? == String(index + 2))
+            #expect(CGImageSourceCreateImageAtIndex(source, 0, nil) != nil)
+        }
+        let photos = try [jpeg, tiff].compactMap { try PhotoLibrary.currentCapture(containing: $0) }
+        let marks = try await store.readReviewMarks(for: photos)
+        #expect(marks.map { $0?.rating } == [2, 3])
+        #expect(try await store.readEmbedded(jpeg).caption == "Frame.jpg")
+        #expect(try await store.readEmbedded(tiff).caption == "Frame.tif")
+    }
+
+    @Test func protectedTIFFDoesNotFallBackToTheUnassignedXMP() async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let folder = fixture.source
+        let jpeg = folder.appending(path: "Frame.jpg")
+        let tiff = folder.appending(path: "Frame.tif")
+        if let fixture = ProcessInfo.processInfo.environment["SLUG_TEST_PROTECTED_PAIR_STEM"] {
+            for file in [jpeg, tiff] {
+                try FileManager.default.copyItem(at: URL(filePath: fixture + "." + file.pathExtension), to: file)
+            }
+        } else {
+            try makeJPEG().write(to: jpeg)
+            // A second directory carries the Content Credentials tag, even when IFD0 has none.
+            var bytes = try makeImage(.tiff)
+            let order: TIFFByteOrder = bytes.first == 0x49 ? .little : .big
+            let next = bytes.withUnsafeBytes { buffer in
+                let first = Int(order.uint32(buffer, at: 4))
+                return first + 2 + Int(order.uint16(buffer, at: first)) * 12
+            }
+            if !bytes.count.isMultiple(of: 2) { bytes.append(0) }
+            bytes.replaceSubrange(next..<(next + 4), with: order.bytes(UInt32(bytes.count)))
+            for value: UInt16 in [1, 52545, 7] { bytes.append(contentsOf: order.bytes(value)) }
+            for value: UInt32 in [4, 1, 0] { bytes.append(contentsOf: order.bytes(value)) }
+            try bytes.write(to: tiff)
+        }
+        let store = XMPStore()
+        let sidecar = folder.appending(path: "Frame.xmp")
+        let unrelated = Data("An unrelated or unreadable sidecar".utf8)
+        try unrelated.write(to: sidecar)
+        let chosen = try #require(try PhotoLibrary.currentCapture(containing: jpeg))
+        let jpegPlan = try await store.planCaptureWrite(.init(rating: .set(2)), to: chosen, policy: .default)
+        let writer = CaptureMetadataWriter(store: store, images: store, journal: .init(folder: folder.appending(path: "Pending")),
+                                           folder: folder)
+        _ = try await writer.commit(jpegPlan, for: chosen, jobID: UUID())
+        let protected = try #require(try PhotoLibrary.currentCapture(containing: tiff))
+        let patch = XMPPatch(rating: .set(4))
+        await #expect(throws: XMPStoreError.protectedTIFF) {
+            try await store.planCaptureWrite(patch, to: protected, policy: .default)
+        }
+        await #expect(throws: XMPStoreError.independentImageRequiresEmbedding) {
+            try await store.planCaptureWrite(patch, to: protected, policy: .sidecar)
+        }
+        #expect(try Data(contentsOf: sidecar) == unrelated)
+        #expect(try await store.readEmbedded(jpeg).rating == 2)
+        #expect(protected.primary.isCurrent())
+    }
+
+    @Test func aBatchEmbedsDifferentRatingsAndUndoesBothImages() async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let folder = fixture.source
+        let jpeg = folder.appending(path: "Review.jpeg")
+        let tiff = folder.appending(path: "Review.TIFF")
+        let originals = [jpeg: try makeJPEG(), tiff: try makeImage(.tiff)]
+        for (url, data) in originals { try data.write(to: url) }
+        let photos = try [tiff, jpeg].compactMap { try PhotoLibrary.currentCapture(containing: $0) }
+        try #require(photos.count == 2)
+        let store = XMPStore()
+        let batch = MetadataBatchJournal(root: folder.appending(path: "History"), folder: folder, id: UUID())
+        let recorder = MetadataChangeRecorder(budget: .init(limit: 1_048_576), batch: batch)
+        let writer = CaptureMetadataWriter(store: store, images: store, journal: .init(folder: folder.appending(path: "Pending")),
+                                           folder: folder, recordingChanges: recorder)
+        var targets = try await store.planEdits(.init(rating: .set(4)), to: photos, policy: .default, readOrder: .default)
+        targets[1] = try await store.planEdits(.init(rating: .set(3)), to: [photos[1]], policy: .default, readOrder: .default)[0]
+        let job = MetadataBatch(targets: targets, reviewed: true, writer: writer)
+        let result = try await job.run()
+        #expect(result.outcomes.map(\.status) == [.saved, .saved])
+        #expect(recorder.changes.map(\.url) == [tiff, jpeg])
+        #expect(try await store.readEmbedded(tiff).rating == 4)
+        #expect(try await store.readEmbedded(jpeg).rating == 3)
+        let undone = try await store.replayHistory(recorder.changes, captures: photos, direction: .undo)
+        for (url, data) in originals { #expect(try Data(contentsOf: url) == data) }
+        _ = try await store.replayHistory(undone, captures: photos, direction: .redo)
+        #expect(try await store.readEmbedded(tiff).rating == 4)
+        #expect(try await store.readEmbedded(jpeg).rating == 3)
+        #expect(!FileManager.default.fileExists(atPath: photos[0].sidecar.path))
+    }
+
     @Test func photoMechanicJPEGPickUsesTheSameReadOrderAsOtherFields() async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -493,13 +655,15 @@ struct CaptureMetadataWritingTests {
             """.utf8)
     }
 
-    private func makeJPEG() throws -> Data {
+    private func makeJPEG() throws -> Data { try makeImage(.jpeg) }
+
+    private func makeImage(_ type: UTType) throws -> Data {
         let context = try #require(CGContext(data: nil, width: 2, height: 2, bitsPerComponent: 8, bytesPerRow: 8,
                                             space: CGColorSpaceCreateDeviceRGB(),
                                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
         let image = try #require(context.makeImage())
         let data = NSMutableData()
-        let output = try #require(CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil))
+        let output = try #require(CGImageDestinationCreateWithData(data, type.identifier as CFString, 1, nil))
         CGImageDestinationAddImage(output, image, nil)
         #expect(CGImageDestinationFinalize(output))
         return data as Data

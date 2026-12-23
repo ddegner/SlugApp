@@ -51,6 +51,7 @@ public enum MetadataWritePolicy: String, Codable, CaseIterable, Sendable {
 
 public enum MetadataEmbeddingFormat: String, Codable, CaseIterable, Sendable {
     case jpeg = "JPEG"
+    case tiff = "TIFF"
     case dng = "DNG"
     case arw = "Sony ARW"
     case cr3 = "Canon CR3"
@@ -60,7 +61,7 @@ public enum MetadataEmbeddingFormat: String, Codable, CaseIterable, Sendable {
     case pef = "Pentax PEF"
 
     public static var allCases: [Self] {
-        [.jpeg, .dng, .arw, .cr3, .nef, .cr2, .orf, .pef].filter(\.isAvailable)
+        [.jpeg, .tiff, .dng, .arw, .cr3, .nef, .cr2, .orf, .pef].filter(\.isAvailable)
     }
 
     var isAvailable: Bool {
@@ -91,6 +92,7 @@ public enum MetadataEmbeddingFormat: String, Codable, CaseIterable, Sendable {
     package init?(fileExtension: String, kind: MediaFileKind) {
         switch (kind, fileExtension.lowercased()) {
         case (.raster, let ext) where MediaFileKind.isJPEGExtension(ext): self = .jpeg
+        case (.raster, let ext) where MediaFileKind.isTIFFExtension(ext): self = .tiff
         case (.raw, "dng"): self = .dng
         case (.raw, "arw"): self = .arw
         case (.raw, "cr3"): self = .cr3

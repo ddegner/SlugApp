@@ -6,7 +6,7 @@ package struct DNGXMPLayout {
 
     init(_ data: Data) throws {
         guard data.count <= Self.fileLimit else { throw XMPStoreError.dngTooLarge }
-        directory = try ClassicRAWXMPDirectory.read(data, as: .dng)
+        directory = try ClassicTIFFDirectory.read(data, as: .dng)
     }
 
     func packet(in dng: Data) -> Data? {
@@ -23,11 +23,17 @@ package struct DNGXMPLayout {
     }
 }
 
-enum ClassicRAWXMPDirectory {
+enum ClassicTIFFDirectory {
     enum Format {
-        case dng, nikon
+        case tiff, dng, nikon
 
-        var unsupported: XMPStoreError { self == .dng ? .unsupportedDNG : .unsupportedNEF }
+        var unsupported: XMPStoreError {
+            switch self {
+            case .tiff: .unsupportedTIFF
+            case .dng: .unsupportedDNG
+            case .nikon: .unsupportedNEF
+            }
+        }
     }
 
     private static let maxExternalRanges = 65_536
@@ -66,6 +72,7 @@ enum ClassicRAWXMPDirectory {
         var xmpEntry: Int?
         var packetRange: Range<Int>?
         var hasRawData = false
+        var hasRasterData = false
         var nikonExifDirectory: Int?
         var hasNikonMakerNote = false
 
@@ -111,6 +118,7 @@ enum ClassicRAWXMPDirectory {
                 let tag = order.uint16(bytes, at: row)
                 let type = order.uint16(bytes, at: row + 2)
                 let elements = Int(order.uint32(bytes, at: row + 4))
+                if format == .tiff, tag == contentCredentialsTag { throw XMPStoreError.protectedTIFF }
                 guard previousTag.map({ $0 < tag }) ?? true, tag != contentCredentialsTag,
                       type > 0, Int(type) < typeWidths.count, elements > 0 else {
                     throw unsupported
@@ -181,6 +189,12 @@ enum ClassicRAWXMPDirectory {
             let photometric = fields[262].flatMap { field in
                 field.type == 3 && field.count == 1 ? order.uint16(bytes, at: field.data.lowerBound) : nil
             }
+            if format == .tiff {
+                guard fields[versionTag] == nil, photometric != 32803, photometric != 34892 else { throw unsupported }
+                if isFirst {
+                    guard fields[256] != nil, fields[257] != nil, photometric != nil else { throw unsupported }
+                }
+            }
             let imageFields: [(UInt16, UInt16)] = [(273, 279), (324, 325), (513, 514)]
             for (offsetTag, countTag) in imageFields {
                 guard let offsets = fields[offsetTag] else {
@@ -202,6 +216,7 @@ enum ClassicRAWXMPDirectory {
                     guard size > 0 else { throw unsupported }
                     externalData.append(try checked(start, size))
                     if photometric == 32803 || photometric == 34892 { hasRawData = true }
+                    if isFirst, offsetTag == 273 || offsetTag == 324 { hasRasterData = true }
                 }
             }
             let next = Int(order.uint32(bytes, at: entries.upperBound))
@@ -210,7 +225,8 @@ enum ClassicRAWXMPDirectory {
                 pending.append(next)
             }
         }
-        guard hasRawData, !externalData.contains(where: { data in tables.contains { $0.overlaps(data) } }) else {
+        guard format == .tiff ? hasRasterData : hasRawData,
+              !externalData.contains(where: { data in tables.contains { $0.overlaps(data) } }) else {
             throw unsupported
         }
         if format == .nikon {

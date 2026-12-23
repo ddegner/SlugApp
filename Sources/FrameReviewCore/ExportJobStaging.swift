@@ -115,7 +115,7 @@ public enum ExportJobStager {
                 throw ExportJobStagingError.unsupportedCapture(capture.filename)
             }
             let embeds = embedSavedJPEG && !selected.contains(.xmp) && members.contains { ExportFileType($0) == .jpeg }
-            let sidecar = embeds ? capture.sidecar : nil
+            let sidecar = embeds ? capture.reviewSidecar : nil
             let stem = try filenameStem?(capture, index)
             let names = try members.map { file in
                 guard let stem else { return file.url.lastPathComponent }

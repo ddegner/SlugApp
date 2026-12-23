@@ -10,6 +10,47 @@ import UniformTypeIdentifiers
 @MainActor
 struct JPEGEmbeddingTests {
     @Test(arguments: [false, true])
+    func sameNameJPEGAndTIFFHaveIndependentRatingsAndUndo(existingXMP: Bool) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let jpeg = try fixture.makeJPEG("Photo.jpg")
+        let tiff = try fixture.makeJPEG("Photo.tif", type: .tiff)
+        let sidecar = fixture.photos.appending(path: "Photo.xmp")
+        if existingXMP { _ = try await XMPStore().apply(.init(rating: .set(1)), to: sidecar, expected: .missing) }
+        let originalXMP = try? Data(contentsOf: sidecar)
+        let originalTIFF = try Data(contentsOf: tiff)
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        let first = try #require(tab.captures.first { $0.primary.url == jpeg })
+        let second = try #require(tab.captures.first { $0.primary.url == tiff })
+        #expect(first.reviewSidecar == nil && second.reviewSidecar == nil)
+        await workspace.loadViewportReviewMarks([first, second], in: tab)
+        let originalRating = workspace.ratings[second.id]
+        #expect(workspace.ratings[first.id] == 2 && originalRating != 1)
+        tab.choose(first.id, extending: false, toggling: false)
+        try await #require(workspace.rate(4)).value
+        await tab.allRatingsTask?.value
+        #expect(workspace.ratings[first.id] == 4 && workspace.ratings[second.id] == originalRating)
+        #expect(try Data(contentsOf: tiff) == originalTIFF)
+        #expect(tab.byID[second.id]?.metadataFilesAreCurrent() == true)
+        let savedJPEG = try Data(contentsOf: jpeg)
+        tab.choose(second.id, extending: false, toggling: false)
+        try await #require(workspace.rate(5)).value
+        await tab.allRatingsTask?.value
+        #expect(workspace.ratings[first.id] == 4 && workspace.ratings[second.id] == 5)
+        #expect(try await workspace.metadata.readEmbedded(tiff).rating == 5)
+        #expect(try Data(contentsOf: jpeg) == savedJPEG)
+        #expect(tab.byID[first.id]?.metadataFilesAreCurrent() == true)
+        workspace.runReviewHistory(.undo)
+        try await #require(workspace.reviewUndoTask).value
+        await tab.allRatingsTask?.value
+        #expect(try Data(contentsOf: tiff) == originalTIFF)
+        #expect((try? Data(contentsOf: sidecar)) == originalXMP)
+        await workspace.loadViewportReviewMarks(tab.captures, in: tab)
+        #expect(workspace.ratings[first.id] == 4 && workspace.ratings[second.id] == originalRating)
+    }
+
+    @Test(arguments: [false, true])
     func tUsesTheSameJPEGDestinationAsOtherMarks(embed: Bool) async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
@@ -1312,7 +1353,7 @@ struct JPEGEmbeddingTests {
 
         func makeJPEG(
             _ name: String, caption: String = "Embedded caption", rating: Int = 2, label: String = "Blue",
-            captureTime: (clock: String, offset: String)? = nil, width: Int = 8
+            captureTime: (clock: String, offset: String)? = nil, width: Int = 8, type: UTType = .jpeg
         ) throws -> URL {
             let context = try #require(CGContext(
                 data: nil, width: width, height: 8, bitsPerComponent: 8, bytesPerRow: 0,
@@ -1334,7 +1375,7 @@ struct JPEGEmbeddingTests {
                 """.utf8)
             let tags = try #require(CGImageMetadataCreateFromXMPData(packet as CFData))
             let url = photos.appending(path: name)
-            let encoder = try #require(CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil))
+            let encoder = try #require(CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil))
             let properties = captureTime.map { time in
                 [kCGImagePropertyExifDictionary: [
                     kCGImagePropertyExifDateTimeOriginal: time.clock,

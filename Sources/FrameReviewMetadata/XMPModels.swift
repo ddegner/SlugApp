@@ -611,6 +611,10 @@ public enum XMPStoreError: Error, Equatable, Sendable {
     case unsupportedLegacyIPTC(String)
     case legacyIPTCRoutingFieldTooLong(String, limit: Int)
     case jpegTooLarge
+    case unsupportedTIFF
+    case protectedTIFF
+    case independentImageRequiresEmbedding
+    case tiffTooLarge
     case unsupportedDNG
     case dngTooLarge
     case unsupportedARW
@@ -642,7 +646,7 @@ public enum XMPStoreError: Error, Equatable, Sendable {
     public var isUnsupportedMetadataEmbedding: Bool {
         if usesMetadataSidecarFallback { return true }
         return switch self {
-        case .unsupportedLegacyIPTC, .legacyIPTCRoutingFieldTooLong, .unsupportedDNG, .dngTooLarge,
+        case .unsupportedLegacyIPTC, .legacyIPTCRoutingFieldTooLong, .unsupportedTIFF, .protectedTIFF, .tiffTooLarge, .unsupportedDNG, .dngTooLarge,
              .unsupportedARW, .arwTooLarge, .unsupportedCR3, .cr3TooLarge, .unsupportedNEF, .nefTooLarge,
              .unsupportedMetadataProjection, .unsupportedProperty: true
         default: false

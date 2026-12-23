@@ -7,7 +7,7 @@ package struct NikonRAWXMPLayout {
 
     init(_ data: Data) throws {
         guard data.count <= Self.fileLimit else { throw XMPStoreError.nefTooLarge }
-        let directory = try ClassicRAWXMPDirectory.read(data, as: .nikon)
+        let directory = try ClassicTIFFDirectory.read(data, as: .nikon)
         guard let range = directory.packetRange, FixedSizeXMPPacket.writableEnding(in: data[range]) != nil else {
             throw XMPStoreError.unsupportedNEF
         }

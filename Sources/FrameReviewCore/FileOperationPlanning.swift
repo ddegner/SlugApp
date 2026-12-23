@@ -37,7 +37,7 @@ extension FileOperations {
             }
             resolved[index] = PhotoCopyGroup(
                 files: members.map(\.url), outputStem: group.outputStem,
-                expectedNoSidecar: members.contains(where: { $0.kind == .xmp }) ? nil : capture.sidecar,
+                expectedNoSidecar: members.contains(where: { $0.kind == .xmp }) ? nil : capture.reviewSidecar,
                 reviewedCapture: capture
             )
         }
@@ -1145,11 +1145,12 @@ extension FileOperations {
                                     imageStem: source.0.deletingPathExtension().lastPathComponent,
                                     metadata: nil, imageMetadata: [:], expectedNoSidecar: group.expectedNoSidecar)
         }
-        let strictEmbedding = group.metadata?.writePolicy.writesSidecar == false
+        let independent = group.reviewedCapture?.usesEmbeddedMetadataOnly == true
+        let strictEmbedding = independent || group.metadata?.writePolicy.writesSidecar == false
         var originalFiles = group.files.filter {
             strictEmbedding || group.metadata == nil || PhotoFile.Kind.from(extension: $0.pathExtension) != .xmp
         }
-        if strictEmbedding, let sidecar = group.metadata?.sidecar, !originalFiles.contains(sidecar),
+        if strictEmbedding, !independent, let sidecar = group.metadata?.sidecar, !originalFiles.contains(sidecar),
            try FileVersion.readIfPresent(resolveCopyPath(sidecar)) != nil {
             originalFiles.append(sidecar)
         }
@@ -1166,7 +1167,7 @@ extension FileOperations {
         var imageMetadata: [URL: CopyImageMetadataPlan] = [:]
         var expectedNoSidecar = group.expectedNoSidecar
         let deliveryJPEG: (file: PhotoFile, path: URL, version: FileVersion, sidecar: URL)?
-        if group.embedSavedJPEG {
+        if group.embedSavedJPEG && !independent {
             guard let capture = group.reviewedCapture, !capture.hasAmbiguousCompanions,
                   let raster = capture.raster, MetadataEmbeddingFormat(image: raster) == .jpeg,
                   let source = sources.first(where: { $0.0 == resolveCopyPath(raster.url) }) else {
@@ -1239,7 +1240,10 @@ extension FileOperations {
                 variableCaptureShortDate = nil
             }
             let sidecarVersion: FileVersion?
-            if let reviewed = reviewedFile(at: metadata.sidecar) {
+            if independent {
+                guard metadata.writePolicy.embedsJPEG else { throw XMPStoreError.independentImageRequiresEmbedding }
+                sidecarVersion = nil
+            } else if let reviewed = reviewedFile(at: metadata.sidecar) {
                 sidecarVersion = try FileVersion.read(sidecar, matching: reviewed)
             } else if group.reviewedCapture != nil {
                 try requireMissingCopySidecar(sidecar)
@@ -1249,12 +1253,13 @@ extension FileOperations {
             }
             let projectionSources = sources.filter { source, _ in
                 guard source != deliveryJPEG?.path else { return false }
+                if independent { return source == metadataImage }
                 let ext = source.pathExtension
                 guard let kind = PhotoFile.Kind.from(extension: ext) else { return false }
                 return metadata.writePolicy.requestsProjection(of: kind, extension: ext)
             }
             let candidate = PreparedCopyMetadata(
-                image: metadataImage, imageVersion: metadataVersion, sidecar: sidecar,
+                image: metadataImage, imageVersion: metadataVersion, sidecar: independent ? nil : sidecar,
                 sidecarVersion: sidecarVersion, companion: companion, readOrder: metadata.readOrder, patch: patch,
                 fixedDateBirthClock: fixedDateBirthClock, variableCaptureDayFallback: variableCaptureDayFallback,
                 variableCaptureShortDate: variableCaptureShortDate,
@@ -1268,7 +1273,7 @@ extension FileOperations {
                     recipe, order: metadata.readOrder, primary: outputPrimary,
                     paired: companion.flatMap { files.contains($0.image) ? $0.image : nil },
                     targets: targets, writesSidecar: !strictEmbedding
-                ) { try XMPStore.copySidecarData(at: sidecar) }
+                ) { independent ? nil : try XMPStore.copySidecarData(at: sidecar) }
             }
             if strictEmbedding {
                 do {
@@ -1290,7 +1295,7 @@ extension FileOperations {
                 } catch let error as XMPStoreError {
                     throw FileOperationError.unavailable(image, error.localizedDescription)
                 }
-                if sidecarVersion == nil { expectedNoSidecar = sidecar }
+                if sidecarVersion == nil && !independent { expectedNoSidecar = sidecar }
             } else if projectionSources.isEmpty, !reviewsMetadata, metadata.readOrder.sources.first == .sidecar {
                 // Existing sidecars always contribute a destination. Resolve absent candidates to know whether to add one.
                 preparedMetadata = try candidate.sidecarVersion == nil ? candidate.plannedOutput() : candidate
@@ -1381,9 +1386,9 @@ extension FileOperations {
                 expectedNoSidecar: input.expectedNoSidecar
             ))
         }
-        if let metadata, let leaf = names.last {
+        if let metadata, let sidecar = metadata.sidecar, let leaf = names.last {
             items.append(FileJobItem(
-                id: UUID(), group: group, source: metadata.sidecarVersion == nil ? metadata.image : metadata.sidecar,
+                id: UUID(), group: group, source: metadata.sidecarVersion == nil ? metadata.image : sidecar,
                 destination: destination.appendingPathComponent(leaf, isDirectory: false), role: role,
                 sourceVersion: metadata.sidecarVersion ?? metadata.imageVersion,
                 folderIdentity: identity, volumeUUID: volumeUUID, copyMetadata: metadata
@@ -1638,7 +1643,7 @@ private struct PhotoCopyNameIndex {
     private var existingCompanions: [String: [String]] = [:]
     private var existingNumbersByPrefix: [String: [Int]] = [:]
     private var reservedLeaves: Set<String>
-    private var reservedCompanions: [String: URL] = [:]
+    private var reservedCompanions: [String: [URL]] = [:]
 
     init(output: JobDirectory?, destination: URL, caseSensitive: Bool, reservedLeaves: Set<String> = []) throws {
         self.output = output
@@ -1688,12 +1693,14 @@ private struct PhotoCopyNameIndex {
             if reservedLeaves.contains(folded(leaf)) { return .duplicateDestination(target) }
             if !allowsMatchingLeaves, let output, try output.contains(leaf) { return .duplicateDestination(target) }
             guard let stem = stem(for: leaf) else { continue }
-            if let existing = reservedCompanions[stem] {
+            if let existing = reservedCompanions[stem]?.first(where: {
+                !PhotoFile.Kind.areIndependentRasters(leaf, $0.lastPathComponent)
+            }) {
                 return .companionDestinationConflict(destination: target, existing: existing)
             }
             if let output, let candidates = existingCompanions[stem] {
                 for candidate in candidates where !matchingLeaves.contains(output.normalizedName(candidate)) {
-                    if try output.regularState(candidate) != nil {
+                    if try output.regularState(candidate) != nil, try !output.isIndependentNeighbor(candidate, of: leaf) {
                         return .companionDestinationConflict(
                             destination: target, existing: output.url.appendingPathComponent(candidate)
                         )
@@ -1707,7 +1714,7 @@ private struct PhotoCopyNameIndex {
     mutating func reserve(_ leaves: [String]) {
         for leaf in leaves {
             reservedLeaves.insert(folded(leaf))
-            if let stem = stem(for: leaf) { reservedCompanions[stem] = destination.appendingPathComponent(leaf) }
+            if let stem = stem(for: leaf) { reservedCompanions[stem, default: []].append(destination.appendingPathComponent(leaf)) }
         }
     }
 
@@ -1758,12 +1765,14 @@ struct DestinationCaptureIndex {
             try Task.checkCancellation()
             guard let stem = folder.captureStem(leaf), groups[stem] != nil || sourceGroups[stem] != nil,
                   try folder.regularState(leaf) != nil else { return }
-            if let source = sourceGroups[stem], !source.leaves.contains(folder.normalizedName(leaf)) {
+            if let source = sourceGroups[stem], !source.leaves.contains(folder.normalizedName(leaf)),
+               try !source.leaves.allSatisfy({ try folder.isIndependentNeighbor(leaf, of: $0) }) {
                 throw FileOperationError.unplannedSourceCompanion(
                     source: source.representative, existing: folder.url.appendingPathComponent(leaf)
                 )
             }
             guard let group = groups[stem], let first = group.first else { return }
+            if try group.allSatisfy({ try folder.isIndependentNeighbor(leaf, of: items[$0].destination.lastPathComponent) }) { return }
             if kind == .rename, items[first].rejoining?.contains(where: {
                 folder.matches(leaf, $0.url.lastPathComponent)
             }) == true { return }
@@ -1828,6 +1837,7 @@ struct DestinationCaptureIndex {
         }
         func checkCandidate(_ candidate: String) throws {
             guard let state = try folder.regularState(candidate) else { return }
+            if try group.allSatisfy({ try folder.isIndependentNeighbor(candidate, of: job.items[$0].destination.lastPathComponent) }) { return }
             if let sibling = item.rejoining?.first(where: { folder.matches(candidate, $0.url.lastPathComponent) }),
                PhotoFile(url: sibling.url, kind: sibling.kind, fileState: state) == sibling { return }
             if let owner = group.first(where: { folder.matches(candidate, job.items[$0].destination.lastPathComponent) }) {
@@ -1859,6 +1869,11 @@ struct DestinationCaptureIndex {
             throw FileOperationError.changed(changed.url)
         }
         guard group.count > 1 else { return }
+        if group.count == 2, let last = group.last, items[first].group != items[last].group,
+           PhotoFile.Kind.areIndependentRasters(items[first].destination.lastPathComponent, items[last].destination.lastPathComponent) {
+            checkedGroups.insert(first)
+            return
+        }
         var kinds: [PhotoFile.Kind: URL] = [:]
         for index in group {
             let item = items[index]

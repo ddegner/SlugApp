@@ -20,6 +20,7 @@ package enum TIFFByteOrder {
 
 package struct TIFFXMPDirectory {
     package static let fileLimit = 128 * 1024 * 1024
+    static let rasterLimit = 512 * 1024 * 1024
     package static let packetLimit = 16 * 1024 * 1024
     package static let xmpTag: UInt16 = 700
 
@@ -44,7 +45,7 @@ package struct TIFFXMPDirectory {
     }
 
     package func appendingPacket(
-        _ packet: Data, to data: Data, unsupported: XMPStoreError, tooLarge: XMPStoreError
+        _ packet: Data, to data: Data, unsupported: XMPStoreError, tooLarge: XMPStoreError, limit: Int = Self.fileLimit
     ) throws -> Data {
         guard packet.count > 4, packet.count <= Self.packetLimit else { throw XMPStoreError.tooLarge }
         let replacesExisting = packetRange != nil
@@ -53,7 +54,7 @@ package struct TIFFXMPDirectory {
         let packetOffset = data.count + data.count % 2
         let directoryOffset = packetOffset + packet.count + packet.count % 2
         let outputSize = directoryOffset + 2 + count * 12 + 4
-        guard outputSize <= Self.fileLimit else { throw tooLarge }
+        guard outputSize <= limit else { throw tooLarge }
 
         var output = Data()
         output.reserveCapacity(outputSize)

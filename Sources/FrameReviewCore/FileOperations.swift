@@ -213,8 +213,8 @@ public actor FileOperations {
         }
         func recordMetadata(_ sources: CopyMetadataSources) -> Bool {
             guard record(sources.image, version: sources.imageVersion) else { return false }
-            if let version = sources.sidecarVersion {
-                return record(sources.sidecar, version: version)
+            if let version = sources.sidecarVersion, let sidecar = sources.sidecar {
+                return record(sidecar, version: version)
             }
             return true
         }

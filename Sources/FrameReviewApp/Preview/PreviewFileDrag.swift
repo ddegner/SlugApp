@@ -21,7 +21,7 @@ extension Workspace {
             let image = capture.raster ?? capture.primary
             if edits.contains(where: { $0.writes(image, in: capture) }) { return true }
             return hasScheduledMetadataAutosave(for: capture)
-                && preferences.metadataWriteMode.requestsProjection(of: image.kind, extension: image.url.pathExtension)
+                && preferences.metadataWriteMode.requestsProjection(of: image, in: capture)
         }
         return Task {
             defer { transferWorkflow.previewRequests[id] = nil }

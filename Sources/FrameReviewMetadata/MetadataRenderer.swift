@@ -3,6 +3,7 @@ import Foundation
 package enum MetadataImageKind: Codable, Equatable, Sendable {
     case sidecar
     case jpeg
+    case tiff
     case dng
     case arw
     case cr3
@@ -12,6 +13,7 @@ package enum MetadataImageKind: Codable, Equatable, Sendable {
     package init(_ format: MetadataEmbeddingFormat) {
         self = switch format {
         case .jpeg: .jpeg
+        case .tiff: .tiff
         case .dng: .dng
         case .arw: .arw
         case .cr3: .cr3
@@ -23,11 +25,18 @@ package enum MetadataImageKind: Codable, Equatable, Sendable {
     }
 
     package var writesRAWPacket: Bool { imageKind == .raw }
+    package var protectedFileError: XMPStoreError {
+        switch self {
+        case .jpeg: .protectedJPEG
+        case .tiff: .protectedTIFF
+        default: formatError
+        }
+    }
 
     package var imageKind: MediaFileKind? {
         switch self {
         case .sidecar: nil
-        case .jpeg: .raster
+        case .jpeg, .tiff: .raster
         case .dng, .arw, .cr3, .nef, .qualifiedRAW: .raw
         }
     }
@@ -36,6 +45,7 @@ package enum MetadataImageKind: Codable, Equatable, Sendable {
         switch self {
         case .sidecar: .invalidLocation
         case .jpeg: .unsupportedJPEG
+        case .tiff: .unsupportedTIFF
         case .dng: .unsupportedDNG
         case .arw: .unsupportedARW
         case .cr3: .unsupportedCR3
@@ -48,6 +58,7 @@ package enum MetadataImageKind: Codable, Equatable, Sendable {
         switch self {
         case .sidecar: 16 * 1024 * 1024
         case .jpeg: JPEGXMPLayout.fileLimit
+        case .tiff: TIFFXMPDirectory.rasterLimit
         case .dng: DNGXMPLayout.fileLimit
         case .arw: SonyARWXMPLayout.fileLimit
         case .cr3: TIFFXMPDirectory.fileLimit
@@ -60,6 +71,7 @@ package enum MetadataImageKind: Codable, Equatable, Sendable {
         switch self {
         case .sidecar: .tooLarge
         case .jpeg: .jpegTooLarge
+        case .tiff: .tiffTooLarge
         case .dng: .dngTooLarge
         case .arw: .arwTooLarge
         case .cr3: .cr3TooLarge
@@ -71,6 +83,7 @@ package enum MetadataImageKind: Codable, Equatable, Sendable {
 
 package enum ImageXMPLayout {
     case jpeg(JPEGXMPLayout)
+    case tiff(TIFFXMPDirectory)
     case dng(DNGXMPLayout)
     case arw(SonyARWXMPLayout)
     case cr3(CanonRAWXMPLayout)
@@ -111,6 +124,12 @@ package enum MetadataRenderer {
             let jpeg = try JPEGXMPLayout(data)
             layout = .jpeg(jpeg)
             embeddedPacket = jpeg.packet(in: data)
+        case .tiff:
+            guard MediaFileKind.isTIFFExtension(fileExtension) else { throw XMPStoreError.unsupportedTIFF }
+            guard data.count <= kind.limit else { throw kind.sizeError }
+            let directory = try ClassicTIFFDirectory.read(data, as: .tiff)
+            layout = .tiff(directory)
+            embeddedPacket = directory.packet(in: data)
         case .dng:
             let dng = try DNGXMPLayout(data)
             layout = .dng(dng)
@@ -178,8 +197,7 @@ package enum MetadataRenderer {
             throw XMPStoreError.unsupportedNamedJPEGXMPSubject
         }
         guard try !packet.referencesExtendedJPEGPacket() else { throw kind.formatError }
-        if kind == .jpeg, try packet.referencesC2PAManifest() { throw XMPStoreError.protectedJPEG }
-        if kind.writesRAWPacket || checksManifestReferences, try packet.referencesC2PAManifest() { throw kind.formatError }
+        if kind.imageKind != nil || checksManifestReferences, try packet.referencesC2PAManifest() { throw kind.protectedFileError }
         return packet
     }
 
@@ -202,7 +220,7 @@ package enum MetadataRenderer {
             }
         }
         let updatedXMP = try replacementPacket(
-            patch, packet: packet, before: before, forTIFF: kind.writesRAWPacket,
+            patch, packet: packet, before: before, forTIFF: kind.writesRAWPacket || kind == .tiff,
             fractionalRating: savedFields?.fractionalRating, creatorSequence: creatorSequence,
             localized: savedFields?.localized ?? [], metadataReaderVersion: metadataReaderVersion,
             preservesKeywordEntries: preservesKeywordEntries
@@ -220,6 +238,15 @@ package enum MetadataRenderer {
                 in: data, namedImageSubject: packet.namedImageSubject
             )
             verifiesStagedJPEG = packet.namedImageSubject != nil || jpeg.requiresStagedVerification(replacingWith: replacement)
+        case .tiff(let directory):
+            output = try replacement.map { packet in
+                let result = try directory.appendingPacket(packet, to: data, unsupported: kind.formatError,
+                                                          tooLarge: kind.sizeError, limit: kind.limit)
+                guard try ClassicTIFFDirectory.read(result, as: .tiff).packet(in: result) == packet else {
+                    throw XMPStoreError.invalidPacket
+                }
+                return result
+            }
         case .dng(let dng):
             output = try replacement.map { try dng.replacingPacket($0, in: data) }
         case .arw(let arw):

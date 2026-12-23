@@ -333,7 +333,7 @@ extension Workspace {
                 files: urls,
                 outputStem: try options.outputStem(original: capture.storageStem, on: run.date, offset: offset, timeZone: run.timeZone),
                 metadata: metadata,
-                expectedNoSidecar: hasOutputXMP ? nil : capture.sidecar,
+                expectedNoSidecar: hasOutputXMP ? nil : capture.reviewSidecar,
                 reviewedCapture: capture,
                 embedSavedJPEG: hasOutputXMP && options.deliversJPEG(capture) && (options.embedSavedXMP ?? writePolicy.embedsJPEG)
             )

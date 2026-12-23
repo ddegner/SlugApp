@@ -994,6 +994,76 @@ struct PhotoLibraryTests {
         await #expect(throws: CancellationError.self) { try await cancelled.value }
     }
 
+    @Test(arguments: ["jpg", "JPEG", "JpE", "jfif"], ["TIF", "tiff"])
+    func independentJPEGAndTIFFIgnoreTheCommonXMP(jpeg: String, tiff: String) async throws {
+        try await withLibrary { root in
+            let names = ["Frame.01." + jpeg, "Frame.01." + tiff]
+            for name in names { try Data([1]).write(to: root.appendingPathComponent(name)) }
+            let photos = try await readAll(root, recursive: false)
+            #expect(Set(photos.map(\.filename)) == Set(names))
+            #expect(Set(photos.map(\.id)).count == 2)
+            for photo in photos {
+                #expect(!photo.hasAmbiguousCompanions && !photo.isPair && photo.files.count == 1)
+                #expect(photo.storageStem == "Frame.01")
+                #expect(photo.reviewSidecar == nil && photo.usesEmbeddedMetadataOnly)
+                let current = try #require(try PhotoLibrary.currentCapture(containing: photo.primary.url))
+                #expect(current.primary.revision == photo.primary.revision)
+                #expect(current.filename == photo.filename && current.files.count == 1)
+                #expect(current.usesEmbeddedMetadataOnly)
+            }
+            let sidecar = root.appendingPathComponent("Frame.01.XmP")
+            try Data([2]).write(to: sidecar)
+            let updated = try PhotoLibrary.refresh(root, previous: photos, changedNames: [sidecar.lastPathComponent])
+            #expect(updated.map(\.id) == photos.map(\.id))
+            #expect(updated == (try await readAll(root, recursive: false)))
+            #expect(updated == (try await readAll(root, recursive: true)))
+            #expect(try PhotoLibrary.currentCompanions(of: Array(updated.reversed())) == Array(updated.reversed()))
+            #expect(try PhotoLibrary.changedCaptureGroups(updated).isEmpty)
+            for photo in updated {
+                #expect(try !PhotoLibrary.captureGroupHasChanged(photo))
+                #expect(!photo.hasAmbiguousCompanions)
+                #expect(photo.files == [photo.primary])
+                #expect(photo.reviewSidecar == nil)
+                #expect(photo.metadataFilesAreCurrent())
+            }
+        }
+    }
+
+    @Test(arguments: ["ACR", "wav"])
+    func unassignedCompanionStillBlocksJPEGAndTIFF(_ suffix: String) async throws {
+        try await withLibrary { root in
+            for name in ["Frame.jpg", "Frame.tiff"] { try Data([1]).write(to: root.appendingPathComponent(name)) }
+            let photos = try await readAll(root, recursive: false)
+            let shared = root.appendingPathComponent("Frame." + suffix)
+            try Data([2]).write(to: shared)
+            let disputed = try PhotoLibrary.refresh(root, previous: photos, changedNames: [shared.lastPathComponent])
+            #expect(disputed.count == 2)
+            #expect(disputed.map(\.id) == photos.map(\.id))
+            #expect(disputed.allSatisfy { $0.hasAmbiguousCompanions && $0.reviewSidecar == nil && $0.files.count == 1 })
+            #expect(throws: FileOperationError.self) { try PhotoLibrary.currentCompanions(of: photos) }
+            #expect(try PhotoLibrary.changedCaptureGroups(photos) == Set(photos.map(\.id)))
+            for photo in photos { #expect(try PhotoLibrary.captureGroupHasChanged(photo)) }
+            try FileManager.default.removeItem(at: shared)
+            #expect(try PhotoLibrary.refresh(root, previous: disputed, changedNames: [shared.lastPathComponent]) == photos)
+        }
+    }
+
+    @Test func sameStemTIFFDoesNotJoinTheCameraPair() async throws {
+        try await withLibrary { root in
+            for name in ["Frame.ARW", "Frame.jpg", "Frame.tif", "Frame.xmp", "Frame.acr"] {
+                try Data([1]).write(to: root.appendingPathComponent(name))
+            }
+            let photos = try await readAll(root, recursive: false)
+            #expect(photos.count == 2)
+            let pair = try #require(photos.first { $0.isPair })
+            #expect(pair.raster?.url.pathExtension == "jpg")
+            #expect(pair.files.map(\.url.pathExtension) == ["ARW", "jpg", "acr", "xmp"])
+            #expect(photos.last?.files.map(\.url.pathExtension) == ["tif"])
+            #expect(photos.last?.reviewSidecar == nil)
+            #expect(try PhotoLibrary.currentCompanions(of: photos) == photos)
+        }
+    }
+
     @Test func marksCollidingMediaSeparatelyAndNeverSharesASidecar() async throws {
         try await withLibrary { root in
             for name in ["Frame.ARW", "Frame.JPG", "Frame.HEIC", "Frame.xmp"] {

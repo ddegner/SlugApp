@@ -255,6 +255,19 @@ final class JobDirectory {
         Self.captureStem(leaf, caseSensitive: caseSensitive)
     }
 
+    /// A same-stem JPEG and TIFF are independent. Their common XMP is
+    /// outside both file operations, including when undo restores a photo.
+    func isIndependentNeighbor(_ candidate: String, of leaf: String) throws -> Bool {
+        if PhotoFile.Kind.areIndependentRasters(leaf, candidate) { return true }
+        guard PhotoFile.Kind.from(extension: (candidate as NSString).pathExtension) == .xmp,
+              let stem = captureStem(leaf) else { return false }
+        var found = false
+        try forEachOtherCompanion(of: leaf, stem: stem) { sibling in
+            if PhotoFile.Kind.areIndependentRasters(leaf, sibling), try regularState(sibling) != nil { found = true }
+        }
+        return found
+    }
+
     static func captureStem(_ leaf: String, caseSensitive: Bool) -> String? {
         let name = leaf as NSString
         guard !leaf.hasPrefix("."), PhotoFile.Kind.from(extension: name.pathExtension) != nil else { return nil }

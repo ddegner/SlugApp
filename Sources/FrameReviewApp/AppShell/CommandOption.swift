@@ -34,7 +34,7 @@ struct CommandOption: Hashable, Sendable {
     static let readOrder = Self(.metadataSettings, "Priority", section: "Metadata Read Order", aliases: "sidecar embedded first")
     static let xmp = Self(.metadataSettings, "XMP Sidecar", section: "Save Metadata To", aliases: "write xmp file")
     static let raw = Self(.metadataSettings, "RAW", section: "Save Metadata To", aliases: "embed raw originals")
-    static let jpeg = Self(.metadataSettings, "JPEG", section: "Save Metadata To", aliases: "embed jpeg jpg")
+    static let jpeg = Self(.metadataSettings, "JPEG & TIFF", section: "Save Metadata To", aliases: "embed jpeg jpg tif tiff")
     static let autoLocation = Self(.locationSettings, "Look Up Missing Location Data", aliases: "gps lookup automatic")
     static let cities = Self(.locationSettings, "Offline City Data", aliases: "location packs download")
     static let geoKey = Self(.locationSettings, "Geoapify API key", section: "Online Fallback")

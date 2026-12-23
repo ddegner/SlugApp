@@ -45,7 +45,7 @@ final class PendingMetadataEdit {
         guard positions[capture.id] != nil else { return false }
         switch operation {
         case let .save(_, policy), let .batch(_, policy):
-            return policy.requestsProjection(of: image.kind, extension: image.url.pathExtension)
+            return policy.requestsProjection(of: image, in: capture)
         case let .embed(progress):
             return progress.format.member(of: capture) == image
         }

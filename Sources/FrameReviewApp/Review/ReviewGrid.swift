@@ -549,7 +549,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         ids.reserveCapacity(waiting.count + tab.visible.count)
         for capture in tab.visible {
             let stem: String
-            if capture.hasAmbiguousCompanions {
+            if capture.usesFilenameID {
                 // Split captures use a full filename as their identity, while the scanner orders them by stem.
                 let sensitivity = caseSensitiveNames ?? PhotoLibrary.caseSensitiveNames(at: tab.lease.url)
                 caseSensitiveNames = sensitivity
