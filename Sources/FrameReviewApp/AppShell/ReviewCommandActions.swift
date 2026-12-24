@@ -323,7 +323,9 @@ extension Workspace {
             else if command == .importPairedJPEG { result.disabledReason = "Select a writable RAW and JPEG pair." }
             else if let format = command.embed { result.disabledReason = "Select writable \(format.rawValue) files with saved metadata." }
             else if command.scope == .preview && surfaceMode == .grid { result.disabledReason = "Open Preview first." }
+            else if command.scope == .contactSheet && surfaceMode != .grid { result.disabledReason = "Open Contact Sheet first." }
             else if tab?.isLoading == true { result.disabledReason = "Wait for this folder to finish loading." }
+            else if command == .toggleFocusedSelection { result.disabledReason = "Focus a thumbnail in Contact Sheet or Light Table." }
             else if tab?.hasSelection(in: surfaceMode) == false { result.disabledReason = "Select a photo in this view." }
             if result.disabledReason == nil { result.disabledReason = "Unavailable in the current view." }
         }
@@ -442,6 +444,9 @@ extension Workspace {
             return action(!photos.isEmpty) {
                 self.selectAll(photos, in: tab, surfaceMode: surfaceMode)
             }
+        case .toggleFocusedSelection:
+            guard let tab, let id = tab.thumbnailFocus(in: surfaceMode) else { return .unavailable }
+            return action { self.toggleFocusedSelection(id, in: tab, mode: surfaceMode) }
         case .undoReview, .redoReview:
             let direction: ReviewHistoryDirection = command == .undoReview ? .undo : .redo
             return action(reviewUndoTask == nil && reviewUndoHistory.next(direction) != nil) {
@@ -552,9 +557,14 @@ extension Workspace {
             return .init(isEnabled: false, reason: "Select this photo to export it.") {}
         }
         let source = activeTab?.lease
-        return .init(isEnabled: canBeginExport(for: photos), reason: "Select photos to export.") {
+        var action = ReviewCommandAction(isEnabled: canBeginExport(for: photos), reason: "Select photos to export.") {
             self.beginExport(in: mode, selecting: slot, destinationID: destinationID, targets: photos, source: source)
         }
+        // Only a new export uses the current selection. A draft keeps its original photos.
+        if slot == nil, destinationID == nil, exports.draft == nil, !exports.isWorking, !photos.isEmpty {
+            action.title = photos.count == 1 ? "Export 1 Selected Photo…" : "Export \(photos.count.formatted()) Selected Photos…"
+        }
+        return action
     }
 
     func systemPreviewAction(for photos: [PhotoCapture], in tab: ReviewTab) -> ReviewCommandAction {
@@ -585,8 +595,11 @@ extension Workspace {
 
     func arrivalAction(in tab: ReviewTab, arrivals: [String]) -> ReviewCommandAction {
         let ready = activeTab === tab && tab.canReviewPhotos && tab.mode != .survey && !isQuitting && !hasReviewModal
-        return .init(isEnabled: ready && !arrivals.isEmpty, reason: "No new photos in this view.") {
-            guard self.activeTab === tab, let newest = arrivals.last, tab.visibleArrivals.contains(newest) else { return }
+        return .init(isEnabled: ready && !arrivals.isEmpty, reason: "No new photos in this view.") { [weak self] in
+            guard let self, self.activeTab === tab, let newest = arrivals.last, tab.visibleArrivals.contains(newest) else { return }
+            if self.deferSelectionMetadataDeparture(in: tab.id, resume: { [weak self] in
+                self?.arrivalAction(in: tab, arrivals: arrivals).perform()
+            }) { return }
             tab.inspect(newest, in: tab.mode)
             tab.revealArrivals(arrivals)
             self.loadFocusedMetadata()

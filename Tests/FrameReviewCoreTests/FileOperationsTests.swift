@@ -59,6 +59,33 @@ struct FileOperationsTests {
         if existingXMP { #expect(try Data(contentsOf: sidecar) == Data([3])) }
     }
 
+    @Test func developedSidecarsKeepTheirFullNamesDuringCopyAndRename() async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let names = ["Frame.NEF", "Frame.jpg", "Frame.xmp", "Frame.acr", "Frame.tif", "Frame.tif.xmp",
+                     "Frame.HEIC", "Frame.HEIC.XMP", "Frame.png", "Frame.png.xmp"]
+        for name in names { _ = try fixture.makeFile(name, bytes: Data(name.utf8)) }
+        let photos = try ["Frame.NEF", "Frame.tif", "Frame.HEIC", "Frame.png"].map { name in
+            try #require(try PhotoLibrary.currentCapture(containing: fixture.source.appending(path: name)))
+        }
+        let operations = try FileOperations(journalURL: fixture.journal)
+        let groups = photos.map { PhotoCopyGroup(files: $0.files.map(\.url), outputStem: "Copy", reviewedCapture: $0) }
+        let preview = try await operations.previewPhotoCopy(groups: groups, destination: fixture.output, conflicts: .fail)
+        let job = try await operations.confirmPhotoCopy(preview, after: nil)
+        #expect(try await operations.run(jobID: job.id).isComplete)
+        for name in names {
+            let copy = fixture.output.appending(path: name.replacingOccurrences(of: "Frame.", with: "Copy."))
+            #expect(try Data(contentsOf: copy) == Data(name.utf8))
+        }
+        let rename = try await operations.previewRename(captures: [photos[1]], recipe: .init(prefix: "", exactStem: "Renamed"))
+        _ = try await operations.confirmRename(rename, captures: [photos[1]])
+        #expect(try await operations.run(jobID: rename.id).isComplete)
+        let renamed = try #require(try PhotoLibrary.currentCapture(containing: fixture.source.appending(path: "Renamed.tif")))
+        #expect(renamed.files.map(\.url.lastPathComponent) == ["Renamed.tif", "Renamed.tif.xmp"])
+        #expect(try Data(contentsOf: renamed.sidecar) == Data("Frame.tif.xmp".utf8))
+        #expect(try PhotoLibrary.currentCompanions(of: [photos[0], photos[2], photos[3]]) == [photos[0], photos[2], photos[3]])
+    }
+
     @Test func interruptedCopyKeepsUntouchedFilesUnattemptedWhenVolumeDisappears() async throws {
         let fixture = try OperationFixture()
         defer { fixture.cleanUp() }

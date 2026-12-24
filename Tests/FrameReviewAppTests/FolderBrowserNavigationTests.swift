@@ -289,7 +289,7 @@ struct FolderBrowserNavigationTests {
         #expect(workspace.tabs.count <= 17)
     }
 
-    @Test func pendingEditorialPasteKeepsItsInactiveContextOutsideTheEvictionBudget() async throws {
+    @Test func pendingEditorialPasteMustBeResolvedBeforeSwitchingFolderContexts() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let firstFolder = try fixture.folder("First", photos: ["Source.JPG", "Target.JPG"])
@@ -302,22 +302,27 @@ struct FolderBrowserNavigationTests {
         let target = try #require(first.captures.first { $0.filename == "Target.JPG" })
         let snapshot = try await workspace.metadata.readEditorialMetadataSnapshot(for: source)
         let version = try await workspace.metadata.read(target.sidecar).version
+        first.focus = target.id
+        first.selection = []
         workspace.editorialPastes[target.id] = SingleEditorialPaste(
             tabID: first.id, capture: target, expectedSidecarVersion: version,
             clipboard: EditorialClipboard(sourceName: source.filename, snapshot: snapshot), fields: [.metadata(.caption)]
         )
-        for index in 0..<19 {
-            let folder = try fixture.folder("Visit \(index)", photos: ["Frame.JPG"])
-            workspace.addTab(FolderLease(folder))
-            await navigation(in: workspace)
-        }
-        #expect(workspace.tabs.contains { $0 === first })
+        let folder = try fixture.folder("Next", photos: ["Frame.JPG"])
+        workspace.addTab(FolderLease(folder))
+        let cancel = try #require(workspace.selectionMetadataState.departure)
+        #expect(cancel.applyTitle == "Apply to 1 Photo")
+        workspace.resolveSelectionMetadataDeparture(cancel, decision: .cancel)
+        #expect(workspace.activeTab === first && first.focus == target.id)
         #expect(workspace.editorialPastes[target.id] != nil)
+        workspace.addTab(FolderLease(folder))
+        let discard = try #require(workspace.selectionMetadataState.departure)
+        workspace.resolveSelectionMetadataDeparture(discard, decision: .discard)
+        await navigation(in: workspace)
+        #expect(workspace.activeTab?.lease.url.path == folder.path)
+        #expect(workspace.editorialPastes[target.id] == nil)
+        #expect(try await workspace.metadata.read(target.sidecar).version == version)
         #expect(first.watcher == nil)
-        #expect(workspace.tabs.count <= 18)
-        workspace.discardEditorialPaste(for: target)
-        workspace.trimFolderBrowserContexts()
-        #expect(workspace.tabs.count <= 17)
     }
 
     @Test(arguments: [false, true])

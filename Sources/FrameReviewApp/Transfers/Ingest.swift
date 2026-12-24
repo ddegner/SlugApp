@@ -799,10 +799,10 @@ extension Workspace {
                       draft.ingestLocationOverrides.trimmed == locationOverrides,
                       draft.primary === primary, draft.backup === backup else { return }
                 if preview.items.isEmpty {
-                    draft.ingestNotice = "No new captures to ingest. \(preview.skippedCaptureCount.formatted()) already ingested."
+                    draft.ingestNotice = "No new photos to ingest. \(preview.skippedCaptureCount.formatted()) already ingested."
                 }
                 if startWhenReady, preview.items.isEmpty {
-                    self.recordJobLog(jobID: request, workflow: .ingest, step: "No new captures",
+                    self.recordJobLog(jobID: request, workflow: .ingest, step: "No new photos",
                                       message: "\(preview.skippedCaptureCount.formatted()) already ingested. No files copied.",
                                       affectedPath: primary.url.path)
                     return
@@ -1111,7 +1111,7 @@ extension Workspace {
                                           activationRevision: activationRevision)
                 if preview.skippedCaptureCount > 0 {
                     let count = preview.skippedCaptureCount
-                    let captures = count == 1 ? "capture" : "captures"
+                    let captures = count == 1 ? "photo" : "photos"
                     recordJobLog(jobID: job.id, workflow: .ingest, step: "Incremental",
                                  message: "Skipped \(count) previously copied \(captures).")
                 }

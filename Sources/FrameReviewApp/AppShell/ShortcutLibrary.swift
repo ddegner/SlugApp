@@ -28,7 +28,7 @@ struct ShortcutPreset: Identifiable, Equatable, Sendable {
                 .exportPhotos: chord("e"), .exportPrimaryDestination: chord("e", .shift),
                 .exportSecondaryDestination: chord("e", .command), .exportThirdDestination: chord("e", [.command, .shift]),
                 .exportFourthDestination: chord("e", [.command, .control]),
-                .deselectPhotos: chord("d", .command),
+                .toggleFocusedSelection: chord("space"), .deselectPhotos: chord("d", .command),
                 .findByFilename: chord("f", .command), .findCommands: chord("k", .command), .singlePhoto: chord("o"),
                 .survey: chord("n"), .surveyOnSecondDisplay: chord("n", .shift),
                 .untagAll: chord("u", [.command, .shift]), .removeFromSurvey: chord("/"),
@@ -464,7 +464,7 @@ private struct ShortcutSetDocument: Codable {
             .copyToClipboard, .selectAllPhotos, .undoReview, .redoReview, .editFieldLayout, .openParentFolder, .shortcutSettings,
             .moveToTrash, .findCommands, .printPhotos, .setCreatorDetails,
             .exportPrimaryDestination, .exportSecondaryDestination, .exportThirdDestination, .exportFourthDestination,
-            .printKeyboardShortcuts, .customizeExportPlugins, .duplicatePhotos
+            .printKeyboardShortcuts, .customizeExportPlugins, .duplicatePhotos, .toggleFocusedSelection, .embedTIFF
         ]
         var unknown = missing.subtracting(individualAdditions)
         for group in groups where group.isSubset(of: unknown) { unknown.subtract(group) }

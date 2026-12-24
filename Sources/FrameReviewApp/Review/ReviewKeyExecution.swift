@@ -5,6 +5,9 @@ extension Workspace {
     func focusCoordinator(for role: ReviewWindow) -> ReviewFocusCoordinator {
         let coordinator = role == .contactSheet ? windowRouter.contactSheetFocus : windowRouter.previewFocus
         coordinator.focusPhoto = { [weak self] in self?.focusPhoto(in: role) }
+        coordinator.deferLeavingMetadata = { [weak self] resume in
+            self?.deferSelectionMetadataDeparture(window: role, resume: resume) == true
+        }
         return coordinator
     }
 
@@ -58,14 +61,14 @@ extension Workspace {
         }
         let role: ReviewWindow = mode == .grid ? .contactSheet : .preview
         let preset = shortcutLibrary.activePreset
+        let target: ReviewKeySurface = surface == .canvas && mode == .survey && activeTab?.survey.isInspecting == false
+            ? .lightTable : surface
         let context = ReviewKeyContext(
-            surface: surface, canReview: activeTab?.canReviewPhotos == true,
+            surface: target, canReview: activeTab?.canReviewPhotos == true,
             blocked: isQuitting || hasReviewModal, composing: composing, completing: completing,
             activityIsOpen: activityPresentation?.window == role,
             findIsOpen: activeTab?.showsFilenameFind == true,
-            singleSelection: surface == .grid && event.chord.key == "return"
-                && activeTab?.selectedCaptures(in: mode).count == 1,
-            hasPendingMetadataApplication: event.chord.key == "return" && hasPendingMetadataEditor(in: mode),
+            hasFocusedPhoto: target.isThumbnailGrid && event.chord.key == "return" && activeTab?.thumbnailFocus(in: mode) != nil,
             verticalGridStep: verticalGridStep,
             alternateExportShortcut: preset.alternateExportShortcut, bindings: preset.bindings)
         let result = ReviewKeyRouter.route(event, in: context)
@@ -101,23 +104,17 @@ extension Workspace {
                     action.perform()
                 }
             case .move(let delta, let extend, let browsingStrip):
-                if browsingStrip, let tab = activeTab,
-                   let capture = tab.navigationTarget(by: delta, surfaceMode: mode) {
-                    tab.inspect(capture.id, in: mode)
-                    loadFocusedMetadata()
-                } else if !browsingStrip && mode == .survey {
+                if !browsingStrip && mode == .survey {
                     moveLightTableFocus(by: delta, key: event.chord.key, extend: extend)
-                } else if !browsingStrip, delta != 0 {
-                    moveFocus(by: delta, extend: extend, surfaceMode: mode)
+                } else if delta != 0 {
+                    moveFocus(by: delta, extend: extend && !browsingStrip, surfaceMode: mode)
                 }
-            case .applyCheckedMetadata:
-                reviewCommandAction(.saveMetadata, surfaceMode: mode).perform()
-            case .openPreview: openPreviewFromContactSheet()
+            case .inspectCurrentPhoto:
+                if mode == .survey { inspectSurvey() }
+                else { openPreview() }
             case .closePreview:
                 if mode == .survey, activeTab?.survey.isInspecting == true { restoreSurvey(); return true }
-                let needsContactSheet = previewWindow != nil && contactSheetWindow?.isVisible != true
                 closePreview()
-                if needsContactSheet { showGrid() }
             case .closeFind:
                 if let tab = activeTab { closeFilenameFind(in: tab) }
             case .dismissActivity: dismissActivityDetailsFromKeyboard(in: role)
@@ -127,16 +124,5 @@ extension Workspace {
             }
             return true
         }
-    }
-
-    // Return may arrive before SwiftUI installs the new default button in the inspector.
-    private func hasPendingMetadataEditor(in mode: ReviewMode) -> Bool {
-        let detailsVisible = mode == .grid
-            ? (contactSheetPanes?.visible.contains(.details) ?? preferences.showInspector)
-            : previewSession?.panes.visible.contains(.details) == true
-        guard detailsVisible else { return false }
-        if let scope = selectionMetadataScope(in: mode) { return selectionMetadataSession(for: scope)?.isDirty == true }
-        guard let capture = activeTab?.focused(in: mode) else { return false }
-        return editorialPastes[capture.id] != nil
     }
 }

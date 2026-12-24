@@ -34,10 +34,12 @@ struct PreviewWindowFramePlacementTests {
         for _ in 0..<2 {
             presentation.request(otherDisplay: nil)
             presentation.present(window, workspace: workspace)
-            var available = screen.frame
-            available.size.height -= screen.safeAreaInsets.top
-            #expect(window.frame == available)
-            #expect(window.contentView?.bounds.size == available.size)
+            let safeTop = screen.frame.maxY - screen.safeAreaInsets.top
+            #expect(window.frame.origin == screen.frame.origin)
+            #expect(window.frame.width == screen.frame.width)
+            #expect(window.frame.maxY <= safeTop)
+            #expect(safeTop - window.frame.maxY < 1)
+            #expect(window.contentView?.bounds.size == window.frame.size)
             #expect(window.childWindows?.map(\.frame) == [screen.frame])
             #expect(window.titlebarAppearsTransparent)
             #expect(window.standardWindowButton(.closeButton)?.isHidden == true)

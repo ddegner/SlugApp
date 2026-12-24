@@ -94,7 +94,7 @@ extension Workspace {
             if !canWriteMetadata(for: capture, in: tab) {
                 let reason = sidecarWriteProblem(for: capture) ?? transferBlock(for: capture)
                     ?? (metadataSaves.recoveryTasks[tab.id] != nil ? Self.metadataInspectionMessage
-                        : "\(capture.filename) needs an unambiguous capture on a writable volume.")
+                        : "\(capture.filename) needs unambiguous companion files and a writable volume.")
                 if targets.count == 1 { notice = reason }
                 else { reportMetadataSaveIssue(reason, at: capture.primary.url) }
                 return nil
@@ -106,7 +106,11 @@ extension Workspace {
         }
         let visible = value ?? .tag(targets.contains { !marksStore.entry(for: $0.id).displayedTag })
         let lease = tab.lease
+        let inspecting = targets.count == 1 && activeTab === tab && tab.focus == first.id
+            && (mode == .preview || mode == .compare)
         func changesSelection() -> Bool {
+            if inspecting && preferences.autoAdvance && (visible.rating != nil || visible.tag != nil) { return true }
+            if targets.contains(where: { hasPendingEditorialPaste(for: $0.id) }) { return true }
             if let picked = visible.tag, tab.mode == .survey || tab.scope.filtersByTag {
                 var projected = marksStore.displaySnapshot
                 for capture in targets { projected[capture.id, default: LocalMark()].picked = picked }
@@ -196,8 +200,6 @@ extension Workspace {
             }
         }
         for photo in targets { marksStore.showQueuedMark(visible, command: history.id, for: photo.id) }
-        let inspecting = targets.count == 1 && activeTab === tab && tab.focus == first.id
-            && (mode == .preview || mode == .compare)
         let advance: MarkAdvance = inspecting ? .focusedFrame : .removedSelection
         if inspecting { tab.cancelPendingReviewPosition() }
         switch visible {

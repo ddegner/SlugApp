@@ -312,7 +312,7 @@ private struct PreviewOneUpToolbarButton: View {
         let mode = workspace.activeTab?.previewMode ?? .preview
         let command = workspace.reviewCommandAction(.singlePhoto, surfaceMode: mode)
         ReviewToolbarButton("1-Up", systemImage: "photo",
-                            help: command.disabledReason ?? workspace.shortcutHelp("Show one frame", for: .singlePhoto),
+                            help: command.disabledReason ?? workspace.shortcutHelp("Show one photo", for: .singlePhoto),
                             action: command.perform)
             .disabled(!command.isEnabled || command.isChecked)
             .accessibilityHint(command.disabledReason ?? "")
@@ -601,10 +601,10 @@ private struct PreviewContent {
         let index = tab.previewFocus.flatMap { tab.previewPosition[$0] }
         let frameNumber = index.map { $0 + 1 } ?? 0
         return ReviewFooterCount(
-            number: frameNumber, total: tab.previewFrames.count, label: "Frame Position",
+            number: frameNumber, total: tab.previewFrames.count, label: "Photo Position",
             explanation: frameNumber > 0
-                ? "Frame \(frameNumber) of \(tab.previewFrames.count) in view"
-                : "No current frame, \(tab.previewFrames.count) in view"
+                ? "Photo \(frameNumber) of \(tab.previewFrames.count) in view"
+                : "No current photo, \(tab.previewFrames.count) in view"
         )
     }
 
@@ -754,6 +754,7 @@ private struct PreviewMarkOverlay: View {
             InspectorLabelPicker(workspace: workspace, current: label, choose: self.mark)
                 .id(capture.id)
         }
+        .reviewWindowControl()
         .buttonStyle(.borderless)
         .padding(.horizontal, 9)
         .frame(height: 30)
@@ -765,6 +766,7 @@ private struct PreviewMarkOverlay: View {
     private func stars() -> some View {
         let rating = workspace.marksStore.entry(for: capture.id).displayedRating ?? 0
         return ReviewMarkRatingButtons(workspace: workspace, rating: rating, choose: mark)
+        .reviewWindowControl()
         .padding(.horizontal, 6)
         .frame(height: 30)
         .background(.black.opacity(0.72), in: Capsule())
@@ -913,6 +915,7 @@ private struct PreviewPane: View {
                     Spacer(minLength: 0)
                 }
                 .font(.caption)
+                .reviewWindowControl()
                 .padding(.horizontal, 10)
                 .frame(height: 24)
                 .background(ReviewTheme.background(ReviewTheme.sidebar, in: colorScheme, light: .bar))

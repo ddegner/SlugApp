@@ -130,8 +130,6 @@ final class PhotoTileOverlay: NSView {
         case (_, true, true): Self.activeBadge
         case (_, true, false): Self.inactiveBadge
         }
-        let showCurrent = metadata.focused && !metadata.selected
-
         let nameInsets: CGFloat = geometry.compact ? 8 : 2
         let titleWidth = fullTitleWidth ?? style.filenameWidth(metadata.filename)
         fullTitleWidth = titleWidth
@@ -141,15 +139,15 @@ final class PhotoTileOverlay: NSView {
 
         if nameWidth >= (geometry.compact ? 35 : 20) {
             drawFilename(metadata.filename, at: CGPoint(x: bounds.minX + inset, y: bottom),
-                         width: nameWidth, showCurrent: showCurrent, style: style)
+                         width: nameWidth, style: style)
         } else if available >= 29, bounds.height >= 39 {
             let top = bounds.maxY - inset - Self.badgeHeight
             drawFilename(metadata.filename, at: CGPoint(x: bounds.minX + inset, y: top),
-                         width: available, showCurrent: showCurrent, style: style)
+                         width: available, style: style)
         }
     }
 
-    private func drawFilename(_ filename: String, at origin: CGPoint, width: CGFloat, showCurrent: Bool, style: BadgeStyle) {
+    private func drawFilename(_ filename: String, at origin: CGPoint, width: CGFloat, style: BadgeStyle) {
         let padding: CGFloat = style.background == nil ? 1 : 4
         let contentWidth = width - 2 * padding
         if fittedTitle?.width != contentWidth {
@@ -165,11 +163,6 @@ final class PhotoTileOverlay: NSView {
         let rect = NSRect(origin: origin,
                           size: CGSize(width: min(label.textWidth + 2 * padding, width), height: Self.badgeHeight))
         if let background = style.background { drawBackground(rect, color: background) }
-        if showCurrent {
-            let marker = NSRect(x: rect.minX - 3, y: rect.midY - 3.5, width: 2, height: 7)
-            NSColor.controlAccentColor.setFill()
-            NSBezierPath(roundedRect: marker, xRadius: 1, yRadius: 1).fill()
-        }
         let textRect = rect.insetBy(dx: padding, dy: 1)
         var attributes = style.filename
         if label.mode != .byTruncatingMiddle {

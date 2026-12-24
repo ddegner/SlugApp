@@ -158,7 +158,7 @@ struct TemplateEditor: View {
                             TextField("Starting Sequence", text: $session.sequence)
                                 .labelsHidden().monospacedDigit().textFieldStyle(.roundedBorder)
                                 .ingestMetadataTabStop().environment(\.ingestMetadataTabIndex, -1)
-                                .help("Numbers the selected frames in Contact Sheet order for {sequence}.")
+                                .help("Numbers the selected photos in Contact Sheet order for {sequence}.")
                         }
                     }
                     MetadataTemplateForm(workspace: workspace, window: window, template: $session.editing.draft,
@@ -192,7 +192,7 @@ struct TemplateEditor: View {
                     if session.busy || isFileOperationActive {
                         ProgressView().accessibilityLabel(session.busy ? "Applying template" : "Template file operation")
                     }
-                    Button(count == 0 ? "Apply" : "Apply to \(count.formatted()) \(count == 1 ? "Frame" : "Frames")",
+                    Button(count == 0 ? "Apply" : "Apply to \(count.formatted()) \(count == 1 ? "Photo" : "Photos")",
                            action: apply.perform)
                         .buttonStyle(.borderedProminent)
                         .disabled(!enabled)
@@ -209,7 +209,6 @@ struct TemplateEditor: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("batch-template-editor")
-        .onSubmit { apply.perform() }
         .onExitCommand { workspace.focusPhoto(in: window) }
         .onChange(of: selection?.scope) { resetFeedback(); session.accepted = nil }
         .onChange(of: session.editing.draft) { resetFeedback() }

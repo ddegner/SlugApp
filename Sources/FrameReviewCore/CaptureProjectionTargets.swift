@@ -2,13 +2,24 @@ import Foundation
 import FrameReviewMetadata
 
 extension MetadataWritePolicy {
+    /// RAW and paired photos follow the selected destinations. Standalone
+    /// developed images embed by default. Keep an existing, owned XMP in sync
+    /// when enabled, but never create a redundant copy of the embedded fields.
+    func resolved(for capture: PhotoCapture) -> Self {
+        guard capture.primary.kind == .raster else { return self }
+        if capture.requiresImageSidecar { return .sidecar }
+        if embedsDevelopedImage && !capture.files.contains(where: { $0.kind == .xmp }) && capture.sidecarIsCurrent() {
+            return .jpeg
+        }
+        return self
+    }
+
     public func writesSidecar(for capture: PhotoCapture) -> Bool {
-        writesSidecar && capture.reviewSidecar != nil
+        resolved(for: capture).writesSidecar && capture.reviewSidecar != nil
     }
 
     public func requestsProjection(of image: PhotoFile, in capture: PhotoCapture) -> Bool {
-        if capture.usesEmbeddedMetadataOnly, image == capture.primary { return embedsJPEG }
-        return requestsProjection(of: image.kind, extension: image.url.pathExtension)
+        !capture.requiresImageSidecar && requestsProjection(of: image.kind, extension: image.url.pathExtension)
     }
 
     public func projectionTargets(in capture: PhotoCapture) -> [PhotoFile] {

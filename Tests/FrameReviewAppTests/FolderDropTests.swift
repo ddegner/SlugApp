@@ -673,12 +673,14 @@ struct FolderDropTests {
             #expect(single.detail == "NEF + JPG · XMP")
 
             workspace.setFilenameQuery("Companion", in: tab)
-            let heicCapture = try #require(tab.visible.first)
-            let heicPhotos = workspace.capturesForDragging(heicCapture)
-            let heic = ReviewPhotoDrag.previewLabels(filename: heicCapture.filename, photoCount: heicPhotos.count,
-                                                     files: ReviewPhotoDrag.outboundFiles(for: heicPhotos))
-            #expect(heic.title == "Companion.ARW")
-            #expect(heic.detail == "ARW + HEIC · XMP")
+            let rawCapture = try #require(tab.visible.first { $0.filename == "Companion.ARW" })
+            let rawPhotos = workspace.capturesForDragging(rawCapture)
+            let raw = ReviewPhotoDrag.previewLabels(filename: rawCapture.filename, photoCount: rawPhotos.count,
+                                                     files: ReviewPhotoDrag.outboundFiles(for: rawPhotos))
+            #expect(raw.title == "Companion.ARW")
+            #expect(raw.detail == "ARW · XMP")
+            let developed = try #require(tab.visible.first { $0.filename == "Companion.HEIC" })
+            #expect(ReviewPhotoDrag.outboundFiles(for: workspace.capturesForDragging(developed)).map(\.url) == [developed.primary.url])
 
             workspace.setFilenameQuery("", in: tab)
             #expect(tab.selection.isEmpty)
@@ -686,7 +688,7 @@ struct FolderDropTests {
             let batch = workspace.capturesForDragging(capture)
             let batchFiles = ReviewPhotoDrag.outboundFiles(for: batch)
             let multiple = ReviewPhotoDrag.previewLabels(filename: capture.filename, photoCount: batch.count, files: batchFiles)
-            #expect(multiple.title == "\(3.formatted()) photos")
+            #expect(multiple.title == "\(4.formatted()) photos")
             let expected = "ARW, NEF, HEIC, \(2.formatted())\u{00A0}JPG, \(2.formatted())\u{00A0}XMP"
             #expect(multiple.detail == expected)
         }

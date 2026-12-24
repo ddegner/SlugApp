@@ -523,6 +523,108 @@ struct FolderRefreshTests {
         await workspace.focusedMetadataTask?.value
     }
 
+    @Test func photoToolTipListsOnlyOwnedFilesAndFollowsSaveAndReuse() async throws {
+        let root = try makeFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let stem = "20230112_SmithsonianCowGas_0218_AtEdge_02"
+        for suffix in ["NEF", "jPeG", "XMP", "acr", "TiF", "TiF.c2pa"] {
+            try Data([0]).write(to: root.appending(path: "\(stem).\(suffix)"))
+        }
+        let workspace = testWorkspace(supportDirectory: root.appending(path: ".support"))
+        let tab = addUnwatchedTab(for: root, to: workspace)
+        let photos = try #require(try await snapshots(in: root).last?.captures)
+        #expect(photos.count == 2)
+        _ = tab.replaceCaptures(photos, complete: true, marks: [:], ratings: [:])
+        let camera = try #require(photos.first { $0.isPair })
+        let tiff = try #require(photos.first { $0.filename == "\(stem).TiF" })
+        tab.focus = camera.id
+        tab.selection = [camera.id]
+        let tile = PhotoTile(nibName: nil, bundle: nil)
+        let owner = try #require(tile.view as? AccessiblePhotoTile)
+        func hover() -> String {
+            owner.photoToolTip(at: .zero)?.accessibilityLabel ?? owner.toolTip ?? ""
+        }
+        func show(_ photo: PhotoCapture) {
+            tile.show(capture: photo, request: nil, mark: LocalMark(), rating: 3,
+                      selected: tab.selection.contains(photo.id), focused: tab.focus == photo.id,
+                      workspace: workspace, lease: tab.lease, tab: tab)
+        }
+        show(camera)
+        func size(_ bytes: Int64) -> String { bytes.formatted(.byteCount(style: .file, spellsOutZero: false)) }
+        #expect(hover() == """
+            RAW + JPEG + XMP + ACR · 4 files · \(size(4))
+            \(stem).NEF · \(size(1))
+            \(stem).jPeG · \(size(1))
+            \(stem).XMP · \(size(1))
+            \(stem).acr · \(size(1))
+            """)
+        #expect(tile.view.accessibilityLabel() == hover())
+        show(tiff)
+        let before = hover()
+        #expect(before == """
+            TIFF · \(size(1))
+            \(stem).TiF
+            Protected by Content Credentials
+            First save creates an XMP Sidecar
+            \(stem).TiF.xmp
+            """)
+        #expect(!FileManager.default.fileExists(atPath: tiff.sidecar.path))
+        #expect(tab.focus == camera.id)
+        #expect(tab.selection == [camera.id])
+
+        // A writer can update the file list and issues while the grid is stationary.
+        workspace.marksStore.setError("Metadata could not be saved.", for: tiff.id)
+        #expect(hover().contains("\nMetadata could not be saved."))
+        workspace.marksStore.removeError(for: tiff.id)
+        #expect(hover() == before)
+        try Data([1]).write(to: tiff.sidecar)
+        let refreshed = try #require(try PhotoLibrary.currentCapture(containing: tiff.primary.url))
+        tab.publishMetadataCapture(tiff.id) { _ in refreshed }
+        #expect(hover() == """
+            TIFF + XMP · 2 files · \(size(2))
+            \(stem).TiF · \(size(1))
+            \(stem).TiF.xmp · \(size(1))
+            Protected by Content Credentials
+            Edits go to the XMP Sidecar.
+            """)
+        tile.prepareForReuse()
+        #expect(hover().isEmpty)
+        tile.showPendingIngest(filename: "Next.jpg")
+        #expect(hover() == "Next.jpg")
+        show(camera)
+        #expect(!hover().contains("Protected"))
+        #expect(!hover().contains("Next"))
+    }
+
+    @Test func photoToolTipsDistinguishReadOnlyFilesAndUnrelatedDevelopedImages() async throws {
+        let root = try makeFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        for name in ["Proof.jpg", "Proof.tiff", "Proof.xmp", "Proof.HEIC", "Voice.ARW", "Voice.WAV", "A.NEF", "A.DNG"] {
+            try Data([0]).write(to: root.appending(path: name))
+        }
+        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: root.appending(path: "Proof.jpg").path)
+        let workspace = testWorkspace(supportDirectory: root.appending(path: ".support"))
+        let photos = try #require(try await snapshots(in: root).last?.captures)
+        func help(_ filename: String) throws -> String {
+            let capture = try #require(photos.first { $0.filename == filename })
+            return workspace.photoToolTip(for: capture, in: nil).accessibilityLabel
+        }
+        let size = Int64(1).formatted(.byteCount(style: .file, spellsOutZero: false))
+        #expect(try help("Proof.jpg") == "JPEG · \(size)\nProof.jpg\nJPEG is read-only")
+        #expect(try help("Proof.tiff") == "TIFF · \(size)\nProof.tiff")
+        #expect(try help("Proof.HEIC") == "HEIC · \(size)\nProof.HEIC\nFirst save creates an XMP Sidecar\nProof.HEIC.xmp")
+        #expect(try help("Voice.ARW").hasPrefix("RAW + WAV · 2 files"))
+        #expect(try help("Voice.ARW").hasSuffix("Voice.WAV · \(size)"))
+        #expect(try help("A.NEF").contains("companion files"))
+        let tiff = try #require(photos.first { $0.filename == "Proof.tiff" })
+        #expect(PhotoToolTip(capture: tiff, canWrite: false).accessibilityLabel.contains("read-only"))
+        workspace.metadataSaves.embeddingIssues[tiff.id] = [
+            tiff.primary.url: MetadataEmbeddingIssue(message: "Unable to verify the edit.", publicationUncertain: true)
+        ]
+        #expect(try help("Proof.tiff").contains("Proof.tiff · Update unconfirmed. Unable to verify the edit."))
+        #expect(try !help("Proof.jpg").contains("unconfirmed"))
+    }
+
     @Test func aRenewedLeaseRetriesAFailedTileWithTheSameRequest() async throws {
         let root = try makeFolder()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -550,6 +652,7 @@ struct FolderRefreshTests {
         #expect(pixels.contents == nil)
         try #require(await eventually { tile.imageState == .failed })
         #expect(tile.view.accessibilityHelp() == "Thumbnail unavailable")
+        #expect(tile.view.accessibilityLabel()?.contains("Thumbnail unavailable") == true)
 
         let context = try #require(CGContext(
             data: nil, width: 2, height: 2, bitsPerComponent: 8, bytesPerRow: 0,
@@ -566,11 +669,12 @@ struct FolderRefreshTests {
         let renewed = FolderLease(root)
         tile.show(capture: capture, request: request, mark: LocalMark(), rating: nil,
                   selected: true, focused: true, workspace: workspace, lease: renewed)
-        #expect(tile.view.accessibilityHelp() == "Current frame, Thumbnail loading")
+        #expect(tile.view.accessibilityHelp() == "Current photo, Thumbnail loading")
         try #require(await eventually { tile.imageState == .displayed })
         #expect(pixels.contents != nil)
         #expect(pixels.backgroundColor == imageBackground)
-        #expect(tile.view.accessibilityHelp() == "Current frame")
+        #expect(tile.view.accessibilityHelp() == "Current photo")
+        #expect(tile.view.accessibilityLabel()?.contains("Thumbnail unavailable") == false)
         tile.prepareForReuse()
         #expect(pixels.contents == nil)
         #expect(tile.view.accessibilityHelp() == nil)

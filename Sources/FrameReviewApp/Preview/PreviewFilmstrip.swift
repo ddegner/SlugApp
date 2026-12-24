@@ -92,7 +92,8 @@ struct PreviewFilmstrip: View {
             .focusEffectDisabled()
             .overlay {
                 if focus.wrappedValue == .filmstrip {
-                    Rectangle().strokeBorder(.primary.opacity(0.48), lineWidth: 1).allowsHitTesting(false)
+                    Rectangle().strokeBorder(.primary.opacity(0.48), lineWidth: 1)
+                        .reviewWindowControl().allowsHitTesting(false)
                 }
             }
             .accessibilityLabel("Preview filmstrip")
@@ -368,9 +369,11 @@ private struct PreviewFilmstripTile: View, Equatable {
     let priority: ReviewImagePriority?
     let repeating: Bool
     let current: Bool
+    @Environment(\.reviewWindowContrast) private var windowContrast
     let choose: (Bool, NSEvent.ModifierFlags) -> Void
     let aspect: (CGFloat) -> Void
     @State private var rendition: (request: ReviewImageRequest, image: ReviewImage)?
+    @State private var failedRequest: ReviewImageRequest?
     @State private var renameSession: RenameSession?
     @State private var pointer: FilmstripPointerSelection?
 
@@ -409,9 +412,18 @@ private struct PreviewFilmstripTile: View, Equatable {
             if current {
                 FilmstripSelection().stroke(.black.opacity(0.72), lineWidth: 3.5)
                 FilmstripSelection().stroke(Color(nsColor: ReviewTheme.brackets), lineWidth: 2)
+                    .opacity(windowContrast.indicators)
             }
         }
         .contentShape(Rectangle())
+        .background {
+            if renameSession == nil {
+                FilmstripPhotoHover {
+                    workspace.photoToolTip(for: capture, in: tab, thumbnailUnavailable: image == nil && failedRequest == request)
+                }
+                .accessibilityHidden(true)
+            }
+        }
         .simultaneousGesture(
             DragGesture(minimumDistance: 0)
                 .onChanged { value in
@@ -440,11 +452,10 @@ private struct PreviewFilmstripTile: View, Equatable {
         .accessibilityElement(children: renameSession == nil ? .ignore : .contain)
         .accessibilityLabel(capture.filename)
         .accessibilityValue(PhotoAccessibilityDescription(
-            filename: capture.filename, format: capture.formatLabel, selected: nil,
-            tagged: entry.displayedTag,
+            selected: nil, tagged: entry.displayedTag,
             rating: entry.displayedRating,
             label: entry.displayedLabel ?? entry.displayMark?.label.title ?? "").value)
-        .accessibilityHint(current ? "Current frame" : "")
+        .accessibilityHint(current ? "Current photo" : "")
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { choose(false, []) }
         .onChange(of: image.map { CGSize(width: $0.pixelWidth, height: $0.pixelHeight) }, initial: true) { _, size in
@@ -457,7 +468,9 @@ private struct PreviewFilmstripTile: View, Equatable {
                 if let cached { cached } else {
                     try? await workspace.media.image(for: request, priority: priority)
                 }
-            guard let value, !Task.isCancelled, tab.lease === lease, tab.byID[capture.id] == capture else { return }
+            guard !Task.isCancelled, tab.lease === lease, tab.byID[capture.id] == capture else { return }
+            guard let value else { failedRequest = request; return }
+            failedRequest = nil
             rendition = (request, value)
         }
     }
@@ -487,6 +500,7 @@ private struct PreviewFilmstripTile: View, Equatable {
             }
             .font(.system(size: 10, weight: .semibold))
             .foregroundStyle(.white)
+            .opacity(windowContrast.controls)
             .padding(.horizontal, 4).padding(.vertical, 2)
             .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 3))
         }
@@ -509,7 +523,8 @@ private struct PreviewFilmstripTile: View, Equatable {
             .background(.background)
         } else {
             Text(capture.filename).font(.system(size: 11)).lineLimit(1).truncationMode(.middle)
-                .foregroundStyle(.white).padding(.horizontal, 4).padding(.vertical, 2)
+                .foregroundStyle(.white).opacity(windowContrast.controls)
+                .padding(.horizontal, 4).padding(.vertical, 2)
                 .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 3))
                 .onTapGesture(count: 2) {
                     guard tab.canWrite, workspace.canStartInlinePhotoRename else { return }

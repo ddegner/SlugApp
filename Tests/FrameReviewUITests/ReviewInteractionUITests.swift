@@ -661,7 +661,7 @@ final class ReviewInteractionUITests: XCTestCase {
         XCTAssertEqual(String(describing: ingest.checkBoxes["Incremental Ingest"].value ?? ""), "1")
         ingest.buttons["Start"].click()
         try await fixture.wait(timeout: .seconds(15)) {
-            ingest.staticTexts["No new captures to ingest. 1 already ingested."].exists
+            ingest.staticTexts["No new photos to ingest. 1 already ingested."].exists
         }
         XCTAssertTrue(try copies(in: second).isEmpty)
         XCTAssertEqual(try Data(contentsOf: published), try Data(contentsOf: image))
@@ -879,6 +879,10 @@ final class ReviewInteractionUITests: XCTestCase {
         fixture.app.typeKey("a", modifierFlags: .command)
         staged.typeText("Temporary change")
         XCTAssertEqual(staged.value as? String, "Temporary change")
+        fixture.app.typeKey(.return, modifierFlags: [])
+        staged.typeText("Second line")
+        XCTAssertEqual(staged.value as? String, "Temporary change\nSecond line")
+        XCTAssertTrue(apply.isEnabled)
         fixture.preview.buttons["Discard"].click()
         try await fixture.wait { !apply.exists && caption.exists }
         XCTAssertEqual(caption.value as? String, "")
@@ -887,6 +891,9 @@ final class ReviewInteractionUITests: XCTestCase {
         includeCaption.click()
         try await fixture.wait { apply.isEnabled && staged.value as? String == "Copied photo caption" }
         fixture.app.typeKey(.return, modifierFlags: [])
+        XCTAssertTrue(apply.isEnabled)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.root.appending(path: "Frame_000002.xmp").path))
+        fixture.app.typeKey("s", modifierFlags: .command)
         try await fixture.wait { (try? self.savedMetadata("description", for: 2, in: fixture)) == "Copied photo caption" }
 
         fixture.app.typeKey("g", modifierFlags: [])
@@ -898,17 +905,29 @@ final class ReviewInteractionUITests: XCTestCase {
         fixture.app.typeKey(.rightArrow, modifierFlags: .shift)
         fixture.app.typeKey("v", modifierFlags: [.command, .shift])
         let review = fixture.app.windows["review"]
-        try await fixture.wait { review.buttons["Apply"].isEnabled && review.checkBoxes["include-metadata-Caption"].exists }
+        let batchApply = review.buttons["Apply to 2 Photos"]
+        try await fixture.wait { batchApply.isEnabled && review.checkBoxes["include-metadata-Caption"].exists }
         XCTAssertFalse(review.staticTexts["2 Photos Selected"].exists)
         assertNoMarksInMetadataEditor(review)
+        fixture.app.typeKey(.rightArrow, modifierFlags: [])
+        let decision = review.sheets.firstMatch
+        try await fixture.wait {
+            decision.buttons["Apply to 2 Photos"].exists && decision.buttons["Discard"].exists
+        }
+        XCTAssertEqual(decision.buttons.count, 2)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.root.appending(path: "Frame_000003.xmp").path))
         fixture.app.typeKey(.return, modifierFlags: [])
         try await fixture.wait {
-            (try? self.savedMetadata("description", for: 2, in: fixture)) == "Copied photo caption"
+            !decision.exists && !batchApply.isEnabled
+                && (try? self.savedMetadata("description", for: 2, in: fixture)) == "Copied photo caption"
                 && (try? self.savedMetadata("description", for: 3, in: fixture)) == "Copied photo caption"
         }
+        fixture.app.typeKey(.return, modifierFlags: [])
+        try await fixture.expectPhoto(4)
+        fixture.app.typeKey(.escape, modifierFlags: [])
+        try await fixture.wait { !fixture.preview.exists && batchApply.exists }
         // The same editor stays open on the selection with the photos' own values.
         let headline = review.textViews["selection-headline"]
-        let batchApply = review.buttons["Apply to 2 Frames"]
         let checkHeadline = review.checkBoxes["include-metadata-Headline"]
         try await fixture.wait {
             headline.exists && batchApply.exists && !batchApply.isEnabled
@@ -942,7 +961,7 @@ final class ReviewInteractionUITests: XCTestCase {
         if !review.textViews["Caption"].exists { fixture.app.typeKey("i", modifierFlags: []) }
         try await fixture.wait { review.textViews["Caption"].exists }
         fixture.app.typeKey("v", modifierFlags: [.command, .shift])
-        fixture.app.typeKey(.return, modifierFlags: [])
+        fixture.app.typeKey("s", modifierFlags: .command)
         try await fixture.wait { (try? self.savedMetadata("description", for: 4, in: fixture)) == "Copied photo caption" }
         XCTAssertNil(try savedMetadata("headline", for: 4, in: fixture))
 

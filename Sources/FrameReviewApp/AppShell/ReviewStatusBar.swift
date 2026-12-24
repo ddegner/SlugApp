@@ -17,7 +17,7 @@ enum ReviewStatusBarItem: String, Identifiable {
         case .photoCount: "Photos in View"
         case .linkZoom: "Link Zoom"
         case .previewZoom: "Zoom"
-        case .framePosition: "Frame Position"
+        case .framePosition: "Photo Position"
         case .log: "Issues and Log"
         }
     }
@@ -195,12 +195,13 @@ struct ReviewFooter<Content: View>: View {
             HStack(spacing: 8) { statusMessage }
         case .folderPath:
             FolderBrowserNavigationBar(workspace: workspace, window: window, customizeStatusBar: customize)
+                .reviewWindowControl()
         case .alignmentDivider:
             Spacer(minLength: 0)
         case .log:
             ReviewActivityControl(workspace: workspace, window: window, pane: .issues)
         default:
-            content(item).layoutPriority(1)
+            content(item).reviewWindowControl().layoutPriority(1)
         }
     }
 

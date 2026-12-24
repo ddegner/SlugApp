@@ -498,6 +498,61 @@ struct ReviewWindowTests {
         #expect(tile.view.layer?.backgroundColor == nil)
     }
 
+    @Test func windowContrastFollowsActivationAndRespectsIncreaseContrast() {
+        var environment = EnvironmentValues()
+        environment.appearsActive = true
+        let active = environment.reviewWindowContrast
+        #expect(active.controls == 1)
+        #expect(active.indicators == 1)
+        environment.appearsActive = false
+        let inactive = environment.reviewWindowContrast
+        #expect(0 < inactive.indicators && inactive.indicators < inactive.controls)
+        #expect(inactive.controls < 1)
+        let accessible = ReviewWindowContrast(active: false, increased: true)
+        #expect(inactive.controls < accessible.controls && accessible.controls < 1)
+        #expect(inactive.indicators < accessible.indicators && accessible.indicators < 1)
+        environment.appearsActive = true
+        #expect(environment.reviewWindowContrast == active)
+    }
+
+    @Test func inactiveContactSheetKeepsPixelsAndChoicesWhileBrowsing() async throws {
+        let names = (1...48).map { "Photo\($0).jpg" }
+        try await withReview(photoNames: names) { workspace, tab, captures in
+            tab.mode = .grid
+            let selected: Set = [captures[0].id, captures[1].id]
+            tab.selection = selected
+            tab.focus = captures[2].id
+            try await withPinchGrid(workspace, tab) { controller, scroll, grid, _ in
+                let mounts = try #require(grid.backgroundView as? ContactSheetMounts)
+                let inactive = ReviewWindowContrast(active: false, increased: false)
+                let active = ReviewWindowContrast(active: true, increased: false)
+                @MainActor func verify(_ contrast: ReviewWindowContrast) throws {
+                    #expect(abs(mounts.alphaValue - contrast.indicators) < 0.001)
+                    let tiles = grid.visibleItems().compactMap { $0 as? PhotoTile }
+                    try #require(!tiles.isEmpty)
+                    for tile in tiles {
+                        let surface = try #require(tile.view as? AccessiblePhotoTile)
+                        let caption = try #require(surface.subviews.compactMap { $0 as? PhotoTileOverlay }.first)
+                        #expect(abs(caption.alphaValue - contrast.controls) < 0.001)
+                        #expect(surface.alphaValue == 1)
+                        #expect(surface.pixelsView.alphaValue == 1)
+                    }
+                    #expect(tab.selection == selected)
+                    #expect(tab.focus == captures[2].id)
+                }
+                try verify(active)
+                controller.windowContrast = inactive
+                try verify(inactive)
+                grid.scrollToItems(at: [IndexPath(item: 44, section: 0)], scrollPosition: .bottom)
+                scroll.layoutSubtreeIfNeeded()
+                try #require(scroll.documentVisibleRect.minY > 0)
+                try verify(inactive)
+                controller.windowContrast = active
+                try verify(active)
+            }
+        }
+    }
+
     @Test func narrowPhotoTileLabelsRetainFrameNumbers() {
         let filename = "FRQA_0103_SQUARE_GREEN.jpg"
         let fitsWide: (String) -> Bool = { $0.count <= 35 }
@@ -810,38 +865,126 @@ struct ReviewWindowTests {
         }
     }
 
-    @Test(arguments: [UInt16(36), 49, 76])
-    func previewOpensTheSelectedFrameFromTheMenuOrEnter(code: UInt16) async throws {
+    @Test func spaceTogglesOnlyTheCurrentPhotoWithoutNavigating() async throws {
         try await withReview { workspace, tab, captures in
             tab.mode = .grid
-            tab.choose(captures[0].id, extending: false, toggling: false)
+            let current = captures[1].id
+            let other = captures[0].id
+            let space = try keyEvent(49, characters: " ")
+            tab.focus = current
+            tab.anchor = other
+            let generation = tab.navigationGeneration
+            tab.selection = [other]
+            let repeated = try keyEvent(49, characters: " ", isRepeat: true)
+            let shifted = try keyEvent(49, characters: " ", modifiers: .shift)
+            #expect(workspace.handleReviewShortcut(repeated, surfaceMode: .grid))
+            #expect(!workspace.handleReviewShortcut(shifted, surfaceMode: .grid))
+            #expect(tab.selection == [other])
+            for others: Set<String> in [[], [other], [other, captures[3].id, "outside-the-sheet"]] {
+                tab.selection = others
+                #expect(workspace.handleReviewShortcut(space, surfaceMode: .grid))
+                #expect(tab.selection == others.union([current]))
+                #expect(tab.focus == current)
+                #expect(workspace.handleReviewShortcut(space, surfaceMode: .grid))
+                #expect(tab.selection == others)
+                #expect(tab.focus == current)
+                #expect(tab.anchor == other)
+                #expect(tab.navigationGeneration == generation)
+                #expect(tab.mode == .grid)
+            }
+            let action = workspace.reviewCommandAction(.toggleFocusedSelection, surfaceMode: .grid)
+            tab.focus = nil
+            action.perform()
+            #expect(!workspace.reviewCommandAction(.toggleFocusedSelection, surfaceMode: .grid).isEnabled)
+            #expect(tab.focus == nil)
+            #expect(tab.selection == [other, captures[3].id, "outside-the-sheet"])
+        }
+    }
+
+    @Test func showSelectedKeepsTheToggledPhotoUntilFocusMoves() async throws {
+        try await withReview { workspace, tab, captures in
+            tab.mode = .grid
+            let current = captures[0].id
+            let other = captures[2].id
+            tab.selection = [current, other]
+            tab.focus = current
+            tab.scope = .selected
+            workspace.changeFilters()
+            let space = try keyEvent(49, characters: " ")
+            for selected in [false, true, false] {
+                #expect(workspace.handleReviewShortcut(space, surfaceMode: .grid))
+                #expect(tab.selection == (selected ? [current, other] : [other]))
+                #expect(tab.visible.map(\.id) == [current, other])
+                #expect(tab.focus == current)
+            }
+            let enter = try keyEvent(36, characters: "\r")
+            #expect(workspace.handleReviewShortcut(enter, surfaceMode: .grid))
+            #expect(tab.previewFocused == captures[0])
+            #expect(tab.selection == [other])
+            workspace.closePreview()
+            #expect(tab.focus == current)
+            #expect(tab.visible.map(\.id) == [current, other])
+            workspace.moveFocus(by: 1, surfaceMode: .grid)
+            #expect(tab.focus == other)
+            #expect(tab.visible.map(\.id) == [other])
+            #expect(tab.selection == [other])
+        }
+    }
+
+    @Test(arguments: [UInt16(36), 76], [[], [0], [1], [0, 2], [0, 1, 2]])
+    func returnPreviewsTheFocusedPhotoAndKeepsTheSelection(code: UInt16, selected: [Int]) async throws {
+        try await withReview { workspace, tab, captures in
+            tab.mode = .grid
+            let selection = Set(selected.map { captures[$0].id })
+            let anchor = selected.first.map { captures[$0].id }
+            tab.selection = selection
+            tab.anchor = anchor
             tab.focus = captures[1].id
             var windows: [ReviewWindow] = []
             workspace.presentReviewWindow = { windows.append($0) }
-            let key = code == 36 ? "\r" : (code == 49 ? " " : "\u{3}")
+            let key = code == 36 ? "\r" : "\u{3}"
             let keypadFlags: NSEvent.ModifierFlags = code == 76 ? .numericPad : []
             let press = try keyEvent(code, characters: key, modifiers: keypadFlags)
             let repeated = try keyEvent(code, characters: key, modifiers: keypadFlags, isRepeat: true)
             let shifted = try keyEvent(code, characters: key, modifiers: keypadFlags.union(.shift))
 
-            let isEnter = code != 49
-            #expect(workspace.handleReviewShortcut(repeated, surfaceMode: .grid) == isEnter)
+            #expect(workspace.handleReviewShortcut(repeated, surfaceMode: .grid))
             #expect(!workspace.handleReviewShortcut(shifted, surfaceMode: .grid))
+            #expect(tab.selection == selection)
             #expect(tab.mode == .grid)
             #expect(windows.isEmpty)
 
-            if isEnter {
-                #expect(workspace.handleReviewShortcut(press, surfaceMode: .grid))
-            } else {
-                #expect(!workspace.handleReviewShortcut(press, surfaceMode: .grid))
-                workspace.showPreview()
-            }
+            #expect(workspace.handleReviewShortcut(press, surfaceMode: .grid))
             #expect(tab.mode == .preview)
-            #expect(tab.focused == captures[0])
-            #expect(tab.selection == [captures[0].id])
+            #expect(tab.previewFocused == captures[1])
+            #expect(tab.selection == selection)
+            #expect(tab.anchor == anchor)
             #expect(windows == [.preview])
             #expect(!workspace.handleReviewShortcut(press, surfaceMode: .preview))
+            workspace.closePreview()
+            #expect(tab.mode == .grid)
+            #expect(tab.focused == captures[1])
+            #expect(tab.selection == selection)
+            #expect(tab.anchor == anchor)
+        }
+    }
+
+    @Test func returnRequiresFocusWhileThePreviewMenuStillPrefersASingleSelection() async throws {
+        try await withReview { workspace, tab, captures in
+            tab.mode = .grid
+            tab.selection = [captures[0].id]
+            tab.focus = nil
+            let enter = try keyEvent(36, characters: "\r")
+            #expect(!workspace.handleReviewShortcut(enter, surfaceMode: .grid))
+            #expect(tab.mode == .grid)
+            #expect(tab.focus == nil)
+            #expect(tab.selection == [captures[0].id])
+
+            tab.focus = captures[1].id
+            workspace.reviewCommandAction(.showPreview, surfaceMode: .grid).perform()
             #expect(tab.mode == .preview)
+            #expect(tab.previewFocused == captures[0])
+            #expect(tab.selection == [captures[0].id])
         }
     }
 
@@ -1096,10 +1239,15 @@ struct ReviewWindowTests {
             workspace.paletteAction(result, surfaceMode: mode).perform()
             #expect(workspace.exports.draft == nil)
 
+            tab.selection = [a.id]
+            #expect(workspace.reviewCommandAction(.exportPhotos, surfaceMode: mode).title == "Export 1 Selected Photo…")
             tab.selection = [a.id, b.id]
             for candidate in [c, b] {
                 tab.inspect(candidate.id, in: mode)
                 #expect(tab.markingTargets(in: mode) == [candidate])
+                for view in [ReviewMode.grid, mode] {
+                    #expect(workspace.reviewCommandAction(.exportPhotos, surfaceMode: view).title == "Export 2 Selected Photos…")
+                }
                 workspace.reviewCommandAction(.rename, surfaceMode: mode).perform()
                 let rename = try #require(workspace.renameDraft)
                 #expect(rename.renameCaptures == [candidate])
@@ -1126,6 +1274,8 @@ struct ReviewWindowTests {
             accepted.perform()
             let draft = try #require(workspace.exports.draft)
             #expect(draft.captures == [a, b])
+            tab.selection = [d.id]
+            #expect(workspace.reviewCommandAction(.exportPhotos, surfaceMode: mode).title == ShortcutCommand.exportPhotos.title)
             #expect(draft.source === tab.lease)
             #expect(draft.destinations.selection == website.id)
             tab.selection = []
@@ -1241,7 +1391,7 @@ struct ReviewWindowTests {
                     controller.update(generation: tab.layoutGeneration)
                     let pin = IndexPath(item: try #require(tab.position[reference.id]), section: 0)
                     let menu = try #require(controller.contextMenu(at: pin))
-                    let tag = menu.indexOfItem(withTitle: "Tag Frame")
+                    let tag = menu.indexOfItem(withTitle: "Tag Photo")
                     try #require(tag >= 0)
                     try await verify { menu.performActionForItem(at: tag) }
                 }
@@ -1293,7 +1443,7 @@ struct ReviewWindowTests {
                 #expect(menu.item(withTitle: "Rename Photo…")?.isEnabled == false)
                 workspace.releaseHandoffAdmission()
                 let editableMenu = try #require(controller.contextMenu(at: pin))
-                let tagIndex = editableMenu.indexOfItem(withTitle: "Tag Frame")
+                let tagIndex = editableMenu.indexOfItem(withTitle: "Tag Photo")
                 try #require(tagIndex >= 0)
                 editableMenu.performActionForItem(at: tagIndex)
                 await workspace.metadataSaves.drainWrites()
@@ -1819,7 +1969,7 @@ struct ReviewWindowTests {
         }
     }
 
-    @Test func thumbnailCornersFollowTheCurrentPhotoWithinTheSelection() async throws {
+    @Test func thumbnailCornersFollowTheCurrentPhotoIndependentlyOfSelection() async throws {
         let bitmap = try #require(NSBitmapImageRep(
             bitmapDataPlanes: nil, pixelsWide: 64, pixelsHigh: 32, bitsPerSample: 8, samplesPerPixel: 4,
             hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
@@ -1846,10 +1996,13 @@ struct ReviewWindowTests {
                 controller.update(generation: tab.layoutGeneration)
                 #expect(corners.path == ContactSheetMounts.cornerPath(for: second))
                 #expect(tile.view.accessibilityHelp() == nil)
-                tab.selection.remove(captures[1].id)
+                let space = try keyEvent(49, characters: " ")
+                #expect(workspace.handleReviewShortcut(space, surfaceMode: .grid))
                 controller.update(generation: tab.layoutGeneration)
-                #expect(corners.path == nil)
+                #expect(corners.path == ContactSheetMounts.cornerPath(for: second))
                 #expect(fill.path?.boundingBoxOfPath.contains(first) == true)
+                #expect(fill.path?.boundingBoxOfPath.intersects(second) == false)
+                #expect(grid.selectionIndexPaths == [IndexPath(item: 0, section: 0)])
                 tab.focus = captures[0].id
                 tab.selection = [captures[0].id, "outside-the-sheet"]
                 controller.update(generation: tab.layoutGeneration)
@@ -1858,11 +2011,20 @@ struct ReviewWindowTests {
                 tab.selection.removeAll()
                 controller.update(generation: tab.layoutGeneration)
                 #expect(fill.path == nil)
-                #expect(corners.path == nil)
-                #expect(tile.view.accessibilityHelp() == "Current frame")
+                #expect(grid.selectionIndexPaths.isEmpty)
+                #expect(corners.path == ContactSheetMounts.cornerPath(for: first))
+                #expect(tile.view.accessibilityHelp() == "Current photo")
                 #expect(tile.thumbnailImage === image)
                 #expect(tile.view.layer?.shadowOpacity == 0)
                 #expect(tile.view.layer?.backgroundColor == nil)
+                tab.advance(by: 1, surfaceMode: .grid)
+                controller.update(generation: tab.layoutGeneration)
+                #expect(corners.path == ContactSheetMounts.cornerPath(for: second))
+                #expect(fill.path == nil)
+                #expect(tab.selection.isEmpty && grid.selectionIndexPaths.isEmpty)
+                tab.focus = nil
+                controller.update(generation: tab.layoutGeneration)
+                #expect(corners.path == nil)
             }
         }
     }
@@ -2388,9 +2550,12 @@ struct ReviewWindowTests {
         }
     }
 
-    @Test func successivePinchesLeaveNoExtraCornersOnTheSheet() async throws {
+    @Test(arguments: [true, false])
+    func successivePinchesLeaveNoExtraCornersOnTheSheet(selected: Bool) async throws {
         try await withReview { workspace, tab, captures in
             workspace.select(captures[2].id, surfaceMode: .grid)
+            if !selected { tab.selection.removeAll() }
+            let selection = tab.selection
             try await withPinchGrid(workspace, tab) { _, scroll, grid, layout in
                 let overlay = try #require(scroll.subviews.compactMap { $0 as? ContactSheetZoomOverlay }.first)
                 let mounts = try #require(grid.backgroundView as? ContactSheetMounts)
@@ -2410,7 +2575,7 @@ struct ReviewWindowTests {
                     let restored = try #require(mounts.layer?.sublayers?.last as? CAShapeLayer)
                     let current = try #require(layout.thumbnailGrid?.frame(at: 2))
                     #expect(restored.path == ContactSheetMounts.cornerPath(for: current))
-                    #expect(tab.selection == [captures[2].id])
+                    #expect(tab.selection == selection)
                 }
             }
         }
@@ -3455,7 +3620,7 @@ struct ReviewWindowTests {
         }
     }
 
-    @Test func narrowContactSheetUnmountsCollapsedDetailsAndSuppressesReturnApply() async throws {
+    @Test func returnPromptsBeforeInspectionWhetherDetailsIsCollapsedOrVisible() async throws {
         let bitmap = try #require(NSBitmapImageRep(
             bitmapDataPlanes: nil, pixelsWide: 8, pixelsHigh: 8,
             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
@@ -3468,6 +3633,7 @@ struct ReviewWindowTests {
             workspace.transferWorkflow.reservations = [:]
             tab.mode = .grid
             tab.selection = Set(captures.prefix(2).map(\.id))
+            tab.focus = captures[2].id
 
             let host = NSHostingController(rootView: WorkspaceView(workspace: workspace))
             let window = NSWindow(contentViewController: host)
@@ -3494,6 +3660,14 @@ struct ReviewWindowTests {
                     return textView.isEditable && !textView.isFieldEditor
                 }
             }
+            @MainActor func key(_ code: UInt16, _ characters: String, modifiers: NSEvent.ModifierFlags = []) throws -> NSEvent {
+                try #require(NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: modifiers,
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, characters: characters, charactersIgnoringModifiers: characters,
+                    isARepeat: false, keyCode: code
+                ))
+            }
 
             await settle()
             workspace.refreshSelectionMetadata()
@@ -3504,20 +3678,58 @@ struct ReviewWindowTests {
             await settle()
             #expect(workspace.contactSheetPanes?.visible.contains(.details) == true)
             #expect(hasEditableInspectorText())
+            let caption = try #require(descendants(host.view).compactMap { $0 as? NSTextView }
+                .first { $0.isEditable && !$0.isFieldEditor && $0.string == "Batch edit" })
+            try #require(window.makeFirstResponder(caption))
+            caption.setSelectedRange(NSRange(location: caption.string.utf16.count, length: 0))
+            NSApplication.shared.sendEvent(try key(36, "\r"))
+            await settle()
+            #expect(caption.string == "Batch edit\n")
+            #expect(tab.mode == .grid && session.saveTask == nil)
+            let coordinator = workspace.focusCoordinator(for: .contactSheet)
+            #expect(coordinator.advanceField(backwards: false, in: window))
+            await settle()
+            #expect(workspace.selectionMetadataState.departure == nil)
+            #expect(window.firstResponder !== caption)
+            #expect(coordinator.handleMetadataEscape(in: window))
+            let leavingField = try #require(workspace.selectionMetadataState.departure)
+            workspace.resolveSelectionMetadataDeparture(leavingField, decision: .cancel)
+            #expect(session.isDirty && session.saveTask == nil)
+            await settle()
+            let grid = try #require(GridSurface.find(in: host.view, for: tab))
+            try #require(window.makeFirstResponder(grid))
 
             // Narrow the window enough for ReviewSplitConfiguration to collapse Details.
             window.setContentSize(NSSize(width: 620, height: 720))
             await settle()
             #expect(workspace.contactSheetPanes?.visible.contains(.details) == false)
             #expect(!hasEditableInspectorText())
-            #expect(!workspace.routeReviewKey(.init(chord: .init(key: "return")), surface: .grid, mode: .grid))
+            // An offscreen test window can own first responder without becoming NSApp.keyWindow.
+            #expect(window.firstResponder === grid)
+            #expect(workspace.handleReviewShortcut(try key(36, "\r"), surfaceMode: .grid))
+            let collapsed = try #require(workspace.selectionMetadataState.departure)
+            #expect(tab.mode == .grid && tab.focused == captures[2])
+            #expect(tab.selection == Set(captures.prefix(2).map(\.id)))
             #expect(session.saveTask == nil)
+            workspace.resolveSelectionMetadataDeparture(collapsed, decision: .cancel)
+            #expect(workspace.selectionMetadataState.departure == nil && session.isDirty)
 
             window.setContentSize(NSSize(width: 1120, height: 720))
             await settle()
             #expect(workspace.contactSheetPanes?.visible.contains(.details) == true)
             #expect(hasEditableInspectorText())
-            #expect(workspace.routeReviewKey(.init(chord: .init(key: "return")), surface: .grid, mode: .grid))
+            #expect(window.defaultButtonCell == nil)
+            try #require(window.makeFirstResponder(grid))
+            let keypadEnter = try key(76, "\u{3}", modifiers: .numericPad)
+            #expect(!window.performKeyEquivalent(with: try key(36, "\r")))
+            #expect(workspace.handleReviewShortcut(keypadEnter, surfaceMode: .grid))
+            let visible = try #require(workspace.selectionMetadataState.departure)
+            #expect(tab.mode == .grid && tab.focused == captures[2])
+            #expect(session.saveTask == nil && session.isDirty)
+            #expect(session.value(for: .metadata(.caption)) == .shared(.text("Batch edit\n")))
+            workspace.resolveSelectionMetadataDeparture(visible, decision: .cancel)
+            #expect(tab.selection == Set(captures.prefix(2).map(\.id)))
+            #expect(workspace.handleReviewShortcut(try key(1, "s", modifiers: .command), surfaceMode: .grid))
             try await #require(session.saveTask).value
         }
     }

@@ -91,6 +91,7 @@ struct ReviewCommands: Commands {
             item(.printPhotos)
         }
         CommandGroup(after: .pasteboard) {
+            item(.toggleFocusedSelection)
             item(.deselectPhotos)
             item(.findByFilename)
             item(.findCommands)
@@ -318,10 +319,11 @@ struct FrameReviewHelpView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 Text("Choose File → Open Folder to browse a shoot, or File → Ingest to copy a card to a work drive.")
-                Text("Use Compare in the Contact Sheet or Preview toolbar to view two frames side by side or stacked.")
+                Text("Use Compare in the Contact Sheet or Preview toolbar to view two photos side by side or stacked.")
                 Text("Choose View → Filter Photos to narrow the results. Use Review to tag, rate, or label photos.")
-                Text("Edit captions in Details. Save Metadata uses the write destinations selected in Settings.")
-                Text("While editing metadata, Escape returns keyboard control to the photo and keeps Details open. Composition, completion menus, and dialogs handle Escape first. Tab and Shift-Tab follow the displayed metadata fields.")
+                Text("Use the arrows to browse thumbnails in Contact Sheet or Light Table. \(workspace.shortcutHelp("Toggle Selection", for: .toggleFocusedSelection)) changes just the current photo. Return inspects it.")
+                Text("Return starts a new line in Caption. For batch edits and pasted metadata, choose Apply or \(workspace.shortcutHelp("Save Metadata", for: .saveMetadata)) to write the checked fields.")
+                Text("Tab and Shift-Tab move between fields. Escape returns to the photo. Before you leave a batch edit or paste, press Return in the dialog to apply the changes or choose Discard to continue without saving.")
                 Text("Pull down at the top of the Contact Sheet to show subfolder icons and Up One Folder.")
                 Text("Folders and Favorites share one browser. Select a folder to show its photos. Use Back, Forward, or the path in the status bar to navigate. Removing a sidebar location keeps its photos open.")
                 Text("Choose File → Copy Photos to copy the selection to a folder. \(workspace.shortcutHelp("Export", for: .exportPhotos)) opens with no destination selected. Press Return to use the highlighted destination. Window → Log shows the job history.")

@@ -35,7 +35,8 @@ struct CopyPhotoOptionsView: View {
             }
             Picker("Files to copy", selection: options.components) {
                 Text("All").tag(CopyPhotoComponents.both)
-                Text("JPG").tag(CopyPhotoComponents.jpegOnly)
+                Text("Developed Image").tag(CopyPhotoComponents.developedOnly)
+                Text("JPEG").tag(CopyPhotoComponents.jpegOnly)
                 Text("RAW").tag(CopyPhotoComponents.rawOnly)
             }
             .labelsHidden().pickerStyle(.segmented)

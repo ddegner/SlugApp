@@ -121,7 +121,7 @@ enum ReviewScope: String, Codable, CaseIterable, Identifiable {
     case untagged = "Untagged"
 
     var id: String { rawValue }
-    var title: String { self == .picks ? "Tagged" : rawValue }
+    var title: String { self == .all ? "All photos" : (self == .picks ? "Tagged" : rawValue) }
     var filtersByTag: Bool { self == .picks || self == .untagged }
 }
 

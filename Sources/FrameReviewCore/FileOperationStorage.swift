@@ -255,15 +255,32 @@ final class JobDirectory {
         Self.captureStem(leaf, caseSensitive: caseSensitive)
     }
 
-    /// A same-stem JPEG and TIFF are independent. Their common XMP is
-    /// outside both file operations, including when undo restores a photo.
+    /// A dedicated XMP follows only its named image. A stem-only XMP or
+    /// adjustment may belong to a camera photo beside a developed image.
     func isIndependentNeighbor(_ candidate: String, of leaf: String) throws -> Bool {
-        if PhotoFile.Kind.areIndependentRasters(leaf, candidate) { return true }
-        guard PhotoFile.Kind.from(extension: (candidate as NSString).pathExtension) == .xmp,
-              let stem = captureStem(leaf) else { return false }
+        let a = candidate as NSString
+        let b = leaf as NSString
+        let firstScoped = PhotoFile.Kind.isDevelopedImageSidecar(a)
+        let secondScoped = PhotoFile.Kind.isDevelopedImageSidecar(b)
+        let first = firstScoped ? a.deletingPathExtension : candidate
+        let second = secondScoped ? b.deletingPathExtension : leaf
+        if PhotoFile.Kind.areIndependentImages(first, second) { return true }
+        let firstKind = PhotoFile.Kind.from(extension: a.pathExtension)
+        let secondKind = PhotoFile.Kind.from(extension: b.pathExtension)
+        if firstScoped || secondScoped {
+            if firstScoped && secondScoped { return !matches(first, second) }
+            let otherKind = firstScoped ? secondKind : firstKind
+            if otherKind == .xmp || otherKind == .adjustment { return true }
+            return otherKind?.isImage == true && !matches(first, second)
+        }
+        let image: String
+        if firstKind == .raster && (secondKind == .xmp || secondKind == .adjustment) { image = first }
+        else if secondKind == .raster && (firstKind == .xmp || firstKind == .adjustment) { image = second }
+        else { return false }
+        guard let stem = captureStem(image) else { return false }
         var found = false
-        try forEachOtherCompanion(of: leaf, stem: stem) { sibling in
-            if PhotoFile.Kind.areIndependentRasters(leaf, sibling), try regularState(sibling) != nil { found = true }
+        try forEachOtherCompanion(of: image, stem: stem) { sibling in
+            if PhotoFile.Kind.areIndependentImages(image, sibling), try regularState(sibling) != nil { found = true }
         }
         return found
     }
@@ -271,11 +288,21 @@ final class JobDirectory {
     static func captureStem(_ leaf: String, caseSensitive: Bool) -> String? {
         let name = leaf as NSString
         guard !leaf.hasPrefix("."), PhotoFile.Kind.from(extension: name.pathExtension) != nil else { return nil }
-        return PhotoLibrary.identifierComponent(name.deletingPathExtension, caseSensitive: caseSensitive)
+        return PhotoLibrary.identifierComponent(PhotoFile.Kind.captureStem(name), caseSensitive: caseSensitive)
     }
 
     func forEachOtherCompanion(of leaf: String, stem: String, _ visit: (String) throws -> Void) throws {
         let name = leaf as NSString
+        if PhotoFile.Kind.isDevelopedImageSidecar(name) {
+            try visit(name.deletingPathExtension)
+            return
+        }
+        if PhotoFile.Kind.from(extension: name.pathExtension) == .raster {
+            for ext in PhotoFile.Kind.companionExtensions(caseSensitive: caseSensitive) where ext.lowercased() == "xmp" {
+                let sidecar = leaf + "." + ext
+                if sidecar.utf8.count <= Int(NAME_MAX) { try visit(sidecar) }
+            }
+        }
         let basename = name.deletingPathExtension.precomposedStringWithCanonicalMapping
         // A shorter folded alias can fit when appending a suffix would exceed APFS's name limit.
         let stemUnits = max(basename.utf16.count, stem.utf16.count)

@@ -38,7 +38,7 @@ struct ContactSheetMountTests {
         #expect(!ell.contains(CGPoint(x: missing.midX, y: missing.midY)))
     }
 
-    @Test func onlyTheCurrentSelectedTileHasFourRoundedCorners() throws {
+    @Test func fourRoundedCornersFollowFocusAcrossTheSelectionBoundary() throws {
         let mounts = ContactSheetMounts()
         let layers = try #require(mounts.layer?.sublayers?.compactMap { $0 as? CAShapeLayer })
         try #require(layers.count == 3)
@@ -52,15 +52,13 @@ struct ContactSheetMountTests {
         let selection = Set(ids.dropLast())
         for index in [6, 8, 14] {
             mounts.update(grid: grid, viewport: viewport, ids: ids, selection: selection, focus: ids[index], force: true)
-            if index == 14 {
-                #expect(corners.path == nil)
-                #expect(layers[0].path?.isEmpty == false)
-            } else {
-                let path = try #require(corners.path)
-                #expect(elementCount(.moveToPoint, in: path) == 4)
-                #expect(elementCount(.addQuadCurveToPoint, in: path) == 4)
-                #expect(path.boundingBoxOfPath == grid.frame(at: index).insetBy(dx: -1, dy: -1))
-            }
+            let path = try #require(corners.path)
+            #expect(elementCount(.moveToPoint, in: path) == 4)
+            #expect(elementCount(.addQuadCurveToPoint, in: path) == 4)
+            let tile = grid.frame(at: index)
+            #expect(path.boundingBoxOfPath == tile.insetBy(dx: -1, dy: -1))
+            let fill = try #require(layers[0].path)
+            #expect(fill.contains(CGPoint(x: tile.midX, y: tile.midY)) == selection.contains(ids[index]))
         }
         // Reordering a fully selected row can move the same photo without changing the fill.
         for index in [6, 7] {
@@ -68,6 +66,24 @@ struct ContactSheetMountTests {
             #expect(corners.path == ContactSheetMounts.cornerPath(for: grid.frame(at: index)))
             ids.swapAt(6, 7)
         }
+    }
+
+    @Test func cornersFollowAnUnselectedPhotoThroughScrollingAndFiltering() throws {
+        let mounts = ContactSheetMounts()
+        let ids = (0..<100).map(String.init)
+        let backing = try #require(mounts.layer?.sublayers?.first as? CAShapeLayer)
+        let corners = try #require(mounts.layer?.sublayers?.last as? CAShapeLayer)
+        let viewport = CGRect(x: 0, y: 0, width: grid.viewportWidth, height: 340)
+        let expected = ContactSheetMounts.cornerPath(for: grid.frame(at: 1))
+        for row in [0, 10, 0] {
+            mounts.update(grid: grid, viewport: viewport.offsetBy(dx: 0, dy: grid.y(of: row)),
+                          ids: ids, selection: [], focus: ids[1], force: false)
+            #expect(backing.path == nil)
+            #expect(corners.path == (row == 0 ? expected : nil))
+        }
+        mounts.update(grid: grid, viewport: viewport, ids: Array(ids.dropFirst(2)),
+                      selection: [], focus: ids[1], force: true)
+        #expect(corners.path == nil)
     }
 
     @Test(arguments: [36, 56, 82, 174, 442])
@@ -153,17 +169,20 @@ struct ContactSheetMountTests {
         }
     }
 
-    @Test func filenameHitTargetStaysPutWhenSelectingAndClearing() throws {
+    @Test func filenameKeepsItsHitTargetAndHasNoSeparateFocusMarker() throws {
         let overlay = PhotoTileOverlay(frame: CGRect(x: 0, y: 0, width: 174, height: 174))
-        let bitmap = try #require(overlay.bitmapImageRepForCachingDisplay(in: overlay.bounds))
         var targets = Set<CGRect>()
+        var focusedLabels = Set<Data>()
         for (selected, focused) in [(false, false), (false, true), (true, true), (true, false)] {
+            let bitmap = try #require(overlay.bitmapImageRepForCachingDisplay(in: overlay.bounds))
             overlay.metadata = .init(filename: "20261115_Editorial_1024.jpg", rating: 4, tagged: true,
                                      label: .red, focused: focused, selected: selected)
             overlay.cacheDisplay(in: overlay.bounds, to: bitmap)
             targets.insert(try #require(overlay.filenameHitFrame))
+            if focused { focusedLabels.insert(try #require(bitmap.representation(using: .png, properties: [:]))) }
         }
         #expect(targets.count == 1)
+        #expect(focusedLabels.count == 1)
     }
 
     @Test func filenameMeasurementsFollowTileReuseAndRatingChanges() throws {

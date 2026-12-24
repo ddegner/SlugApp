@@ -157,7 +157,7 @@ struct TransferSheet: View {
                 .toggleStyle(.checkbox)
                 .tint(Color(nsColor: .systemGray))
                 .fixedSize()
-                .help("Copy only captures you haven’t already ingested.")
+                .help("Copy only photos you haven’t already ingested.")
                 .disabled(draft.preparing || draft.committing)
             Button("Start") { workspace.startIngest(draft) }
                 .buttonStyle(.borderedProminent)

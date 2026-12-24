@@ -343,7 +343,7 @@ struct ExportWindowView: View {
             ForEach(draft.plugins) { plugin in
                 Button(plugin.descriptor.displayName) {
                     let settings = ExportDestination.Plugin(descriptor: plugin.descriptor,
-                                                            embedSavedXMP: workspace.preferences.metadataWriteMode.embedsJPEG)
+                                                            embedSavedXMP: workspace.preferences.metadataWriteMode.embedsDevelopedImage)
                     editing = ExportDestination(name: draft.destinations.proposedName(plugin.descriptor.displayName),
                                                 target: .plugin(settings))
                 }
@@ -495,7 +495,7 @@ struct JobLogExportDetails: View {
                 ForEach(record.manifest.captures, id: \.id) { capture in
                     let outcome = outcomes[capture.id]
                     let image = capture.files.first { $0.kind == .raster || $0.kind == .raw } ?? capture.files.first
-                    let filename = image?.path.split(separator: "/").last.map(String.init) ?? "Frame"
+                    let filename = image?.path.split(separator: "/").last.map(String.init) ?? "Photo"
                     VStack(alignment: .leading, spacing: 2) {
                         HStack {
                             Text(verbatim: filename)

@@ -51,7 +51,7 @@ struct MetadataSavePresentation: Equatable {
         } else {
             dirty ? "Unsaved metadata edits" : nil
         }
-        let prefix = issues?[capture.primary.url] == nil ? capture.filename + " · " : ""
+        let prefix = issues?.isEmpty == false ? "" : capture.filename + " · "
         activityMessage = detail.map { prefix + $0 }
     }
 }

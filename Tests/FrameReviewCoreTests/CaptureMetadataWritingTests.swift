@@ -16,7 +16,7 @@ struct CaptureMetadataWritingTests {
         let xmp = try fixture.makeFile("Frame.xmp", bytes: Data("Unrelated".utf8))
         let groups = try [jpeg, tiff].map { url in
             let photo = try #require(try PhotoLibrary.currentCapture(containing: url))
-            let metadata = PhotoCopyMetadata(image: url, sidecar: xmp, patch: .init(caption: .set(photo.filename)),
+            let metadata = PhotoCopyMetadata(image: url, sidecar: photo.sidecar, patch: .init(caption: .set(photo.filename)),
                                              writePolicy: .default)
             return PhotoCopyGroup(files: [url], metadata: applyTemplate ? metadata : nil, reviewedCapture: photo,
                                   embedSavedJPEG: applyTemplate && url == jpeg)
@@ -91,7 +91,7 @@ struct CaptureMetadataWritingTests {
         #expect(try await store.readEmbedded(tiff).caption == "Frame.tif")
     }
 
-    @Test func protectedTIFFDoesNotFallBackToTheUnassignedXMP() async throws {
+    @Test func protectedTIFFUsesItsOwnSidecarAlongsideJPEG() async throws {
         let fixture = try OperationFixture()
         defer { fixture.cleanUp() }
         let folder = fixture.source
@@ -126,16 +126,82 @@ struct CaptureMetadataWritingTests {
                                            folder: folder)
         _ = try await writer.commit(jpegPlan, for: chosen, jobID: UUID())
         let protected = try #require(try PhotoLibrary.currentCapture(containing: tiff))
-        let patch = XMPPatch(rating: .set(4))
-        await #expect(throws: XMPStoreError.protectedTIFF) {
-            try await store.planCaptureWrite(patch, to: protected, policy: .default)
+        let dedicated = tiff.appendingPathExtension("xmp")
+        try #require(protected.reviewSidecar == dedicated)
+        let patch = XMPPatch(rating: .set(4), label: .set("Red"), caption: .set("Proof"),
+                             iptc: [.photoMechanicTag: .set(.text("True"))])
+        for policy: MetadataWritePolicy in [.default, .jpeg, .sidecar] {
+            let plan = try await store.planCaptureWrite(patch, to: protected, policy: policy, readOrder: .jpegRAWSidecar)
+            #expect(plan.destinationURLs == [dedicated])
         }
-        await #expect(throws: XMPStoreError.independentImageRequiresEmbedding) {
-            try await store.planCaptureWrite(patch, to: protected, policy: .sidecar)
+        let plan = try await store.planCaptureWrite(patch, to: protected, policy: .default)
+        let (_, pending) = try await writer.commit(plan, for: protected, jobID: UUID())
+        #expect(pending == nil)
+        let reopened = try #require(try PhotoLibrary.currentCapture(containing: tiff))
+        #expect(reopened.id == protected.id)
+        #expect(reopened.files.map(\.url) == [tiff, dedicated])
+        #expect(try PhotoLibrary.currentCapture(containing: dedicated) == reopened)
+        #expect(try !PhotoLibrary.captureGroupHasChanged(reopened))
+        let reader = XMPStore()
+        for order in MetadataReadOrder.allCases {
+            let marks = try await reader.readReviewMarks(for: [reopened], readOrder: order)
+            #expect(marks[0]?.rating == 4)
+            #expect(marks[0]?.label == "Red")
+            #expect(marks[0]?.tagged == true)
+            #expect(try await reader.readReviewMetadata(for: reopened, readOrder: order).values.caption == "Proof")
         }
+        #expect(try PhotoLibrary.currentCapture(containing: jpeg)?.files.count == 1)
         #expect(try Data(contentsOf: sidecar) == unrelated)
         #expect(try await store.readEmbedded(jpeg).rating == 2)
         #expect(protected.primary.isCurrent())
+    }
+
+    @Test func standaloneDevelopedImagesUseTheirFormatAndKeepDistinctEdits() async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let store = XMPStore()
+        let writer = CaptureMetadataWriter(store: store, images: store, journal: .init(folder: fixture.root.appending(path: "Pending")),
+                                           folder: fixture.source)
+        let jpeg = try fixture.makeFile("Photo.jpg", bytes: makeJPEG())
+        let standalone = try #require(try PhotoLibrary.currentCapture(containing: jpeg))
+        let defaultPlan = try await store.planCaptureWrite(.init(rating: .set(4)), to: standalone, policy: .default)
+        #expect(defaultPlan.destinationURLs == [jpeg])
+        _ = try await writer.commit(defaultPlan, for: standalone, jobID: UUID())
+        #expect(!FileManager.default.fileExists(atPath: standalone.sidecar.path))
+        let png = try fixture.makeFile("Photo.png", bytes: makeImage(.png))
+        let raw = try fixture.makeFile("Photo.NEF", bytes: Data([3]))
+        let common = try fixture.makeFile("Photo.xmp", bytes: Data("Unrelated".utf8))
+        let image = try #require(try PhotoLibrary.currentCapture(containing: png))
+        let original = try Data(contentsOf: png)
+        let patch = XMPPatch(rating: .set(2), label: .set("Green"))
+        let plan = try await store.planCaptureWrite(patch, to: image, policy: .default)
+        #expect(plan.destinationURLs == [png.appendingPathExtension("xmp")])
+        _ = try await writer.commit(plan, for: image, jobID: UUID())
+        let current = try #require(try PhotoLibrary.currentCapture(containing: png))
+        #expect(try await store.readReviewMetadata(for: current).values.rating == 2)
+        #expect(try Data(contentsOf: png) == original)
+        #expect(try Data(contentsOf: common) == Data("Unrelated".utf8))
+        #expect(try PhotoLibrary.currentCapture(containing: raw)?.isPair == true)
+        #expect(try await store.readEmbedded(jpeg).rating == 4)
+    }
+
+    @Test func standaloneTIFFEmbedsMarksWithoutCreatingASidecar() async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let tiff = try fixture.makeFile("Photo.TIFF", bytes: makeImage(.tiff))
+        let capture = try #require(try PhotoLibrary.currentCapture(containing: tiff))
+        let store = XMPStore()
+        let writer = CaptureMetadataWriter(store: store, images: store, journal: .init(folder: fixture.root.appending(path: "Pending")),
+                                           folder: fixture.source)
+        let patch = XMPPatch(rating: .set(5), label: .set("Green"), iptc: [.photoMechanicTag: .set(.text("True"))])
+        let plan = try await store.planCaptureWrite(patch, to: capture, policy: .default)
+        #expect(plan.destinationURLs == [tiff])
+        _ = try await writer.commit(plan, for: capture, jobID: UUID())
+        let embedded = try await store.readEmbedded(tiff)
+        #expect(embedded.rating == 5)
+        #expect(embedded.label == "Green")
+        #expect(embedded.iptc[.photoMechanicTag] == .text("True"))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.source.path) == ["Photo.TIFF"])
     }
 
     @Test func aBatchEmbedsDifferentRatingsAndUndoesBothImages() async throws {
@@ -228,7 +294,7 @@ struct CaptureMetadataWritingTests {
             let expected: (caption: String, rating: Int, label: String) = switch source {
             case .sidecar: ("Canonical", 1, "Blue")
             case .raw: ("RAW", 3, "Red")
-            case .jpeg: ("JPEG", 5, "Green")
+            case .developedImage: ("JPEG", 5, "Green")
             }
             let review = try await store.readReviewMetadata(for: capture, readOrder: order)
             let selection = try await store.readSelectionEditorialMetadata(for: capture, readOrder: order)
@@ -257,7 +323,7 @@ struct CaptureMetadataWritingTests {
             await #expect(throws: XMPStoreError.sidecarOverridesEmbeddedMetadata) {
                 try await store.planCaptureWrite(patch, to: capture, policy: .jpeg, readOrder: .sidecarRAWJPEG)
             }
-            await #expect(throws: XMPStoreError.metadataSourceOverridesSave("JPEG")) {
+            await #expect(throws: XMPStoreError.metadataSourceOverridesSave("Developed Image")) {
                 try await store.planCaptureWrite(patch, to: capture, policy: .sidecar, readOrder: .jpegSidecarRAW)
             }
             let plan = try await store.planCaptureWrite(patch, to: capture, policy: .jpeg, readOrder: .jpegSidecarRAW)
@@ -289,7 +355,7 @@ struct CaptureMetadataWritingTests {
             let edit = XMPPatch(rating: .clear, label: .clear, caption: .set(" and friends"),
                                 captionPlacement: .append, keywords: .append(["editorial"]))
             let plan = try await store.planCaptureWrite(edit, to: capture, policy: policy)
-            let targets = (policy.embedsRAW ? [raw] : []) + (policy.embedsJPEG ? [jpeg] : [])
+            let targets = (policy.embedsRAW ? [raw] : []) + (policy.embedsDevelopedImage ? [jpeg] : [])
             #expect(plan.mode == .sidecar(targets: targets))
             try await store.validate(plan)
             let saved = try await store.applyCaptureSidecar(plan)
@@ -336,7 +402,7 @@ struct CaptureMetadataWritingTests {
                 Issue.record("Expected an image-only edit")
                 return
             }
-            #expect(projections.map(\.image.kind) == (policy.embedsJPEG ? [.raw, .raster] : [.raw]))
+            #expect(projections.map(\.image.kind) == (policy.embedsDevelopedImage ? [.raw, .raster] : [.raw]))
             var current = capture
             for projection in projections {
                 let intended = OSAllocatedUnfairLock(initialState: Optional<XMPVersion>.none)
@@ -516,7 +582,7 @@ struct CaptureMetadataWritingTests {
             let before = try await store.readReviewMetadata(for: capture, readOrder: order).values
             let visible = switch order.sources[0] {
             case .sidecar: policy.writesSidecar
-            case .jpeg: policy.embedsJPEG
+            case .developedImage: policy.embedsDevelopedImage
             case .raw: policy.embedsRAW
             }
             let patch = XMPPatch(caption: .set(" plus"), captionPlacement: .append, keywords: .append(["plus"]))

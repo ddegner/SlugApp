@@ -53,7 +53,9 @@ extension Workspace {
 
     func embeddingRequest(in format: MetadataEmbeddingFormat, surfaceMode: ReviewMode? = nil) -> MetadataEmbeddingRequest? {
         guard let tab = activeTab, !tab.isLoading, tab.canWrite else { return nil }
-        let captures = tab.selectedCaptures(in: surfaceMode ?? activeReviewMode).filter { format.member(of: $0) != nil }
+        let captures = tab.selectedCaptures(in: surfaceMode ?? activeReviewMode).filter {
+            !$0.requiresImageSidecar && format.member(of: $0) != nil
+        }
         guard !captures.isEmpty, captures.allSatisfy({ canEmbedMetadata(for: $0, in: tab) }) else { return nil }
         return MetadataEmbeddingRequest(format: format, tab: tab, lease: tab.lease, captures: captures)
     }
@@ -504,7 +506,7 @@ extension Workspace {
     }
 
     private func canEmbedMetadata(for capture: PhotoCapture, in tab: ReviewTab) -> Bool {
-        capture.reviewSidecar != nil && canWriteMetadata(for: capture, in: tab)
+        !capture.requiresImageSidecar && capture.reviewSidecar != nil && canWriteMetadata(for: capture, in: tab)
             && draftStore.draft(for: capture.id)?.isDirty != true && !hasPendingEditorialPaste(for: capture.id)
             && selectionHandoffBlock(for: capture) == nil
             && metadataSaves.embeddingIssues[capture.id]?.values.contains(where: \.publicationUncertain) != true

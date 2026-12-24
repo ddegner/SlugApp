@@ -60,6 +60,11 @@ final class ContactSheetZoomOverlay: NSView {
         updateColors()
     }
 
+    func applyWindowContrast(_ contrast: ReviewWindowContrast) {
+        mount.alphaValue = contrast.indicators
+        caption.alphaValue = contrast.controls
+    }
+
     func begin(with metadata: PhotoTileOverlay.Metadata?) {
         caption.metadata = metadata
     }

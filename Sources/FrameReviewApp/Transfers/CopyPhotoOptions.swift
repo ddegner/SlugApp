@@ -15,6 +15,7 @@ enum CopyPhotoDestination: String, Codable, CaseIterable {
 enum CopyPhotoComponents: String, Codable, CaseIterable {
     case both = "Both files"
     case rawOnly = "RAW only"
+    case developedOnly = "Developed Image only"
     case jpegOnly = "JPEG only"
 }
 
@@ -65,13 +66,14 @@ struct CopyPhotoOptions: Codable, Equatable {
         switch components {
         case .both: true
         case .rawOnly: capture.primary.kind == .raw
+        case .developedOnly: capture.raster != nil
         case .jpegOnly: PhotoFile.Kind.isJPEGExtension(capture.raster?.url.pathExtension ?? "")
         }
     }
 
     func deliversJPEG(_ capture: PhotoCapture) -> Bool {
         guard let raster = capture.raster, MetadataEmbeddingFormat(image: raster) == .jpeg else { return false }
-        return !capture.isPair || components == .jpegOnly
+        return !capture.isPair || components == .jpegOnly || components == .developedOnly
     }
 
     private var naming: TransferNaming {

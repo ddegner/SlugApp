@@ -271,7 +271,7 @@ struct IngestWorkflowTests {
         #expect(draft.review?.locationWarning?.contains(lookupAllowed ? "Country (1)" : "Country (2)") == true)
         await (try #require(workspace.commitTransfer(draft), Comment(rawValue: draft.error ?? "Copy review unavailable"))).value
         await workspace.transferTask?.value
-        let copied = try await workspace.metadata.read(copies.appending(path: "GPS.xmp")).metadata
+        let copied = try await workspace.metadata.read(copies.appending(path: "GPS.JPG.xmp")).metadata
         #expect(copied.iptc[.locationCreated]?.capturePlaceText(.locationCountry) == (lookupAllowed ? "United States of America" : nil))
         #expect(copied.iptc[.locationCreated]?.capturePlaceText(.locationStateOrProvince) == nil)
 
@@ -279,7 +279,7 @@ struct IngestWorkflowTests {
         let batch = try workspace.startBatchTemplate(template)
         await batch.waitForCompletion()
         #expect(batch.result?.isSuccessful == true)
-        let metadata = try await workspace.metadata.read(fixture.review.appending(path: "GPS.xmp")).metadata
+        let metadata = try await workspace.metadata.read(fixture.review.appending(path: "GPS.JPG.xmp")).metadata
         #expect(metadata.caption == (lookupAllowed ? "Country: United States of America" : "Country: "))
         #expect(metadata.iptc[.locationCreated] == copied.iptc[.locationCreated])
     }
@@ -326,12 +326,11 @@ struct IngestWorkflowTests {
         let folder = usesSlugInNames ? "Editorial-Story" : "Delivery"
         let stem = usesSlugInNames ? "Editorial-Story_0042" : "Frame"
         let output = fixture.destination.appending(path: folder).appending(path: stem)
-        let sidecar = try await workspace.metadata.read(output.appendingPathExtension("xmp"))
-        let jpeg = try await workspace.metadata.readEmbedded(output.appendingPathExtension("JPG"))
-        for metadata in [sidecar.metadata, jpeg] {
-            #expect(metadata.iptc[.objectTitle] == .text("Editorial-Story"))
-            #expect(metadata.iptc[.instructions] == .text("Frame 2024-02-29 0042 012"))
-        }
+        let image = output.appendingPathExtension("JPG")
+        #expect(!FileManager.default.fileExists(atPath: image.appendingPathExtension("xmp").path))
+        let metadata = try await workspace.metadata.readEmbedded(image)
+        #expect(metadata.iptc[.objectTitle] == .text("Editorial-Story"))
+        #expect(metadata.iptc[.instructions] == .text("Frame 2024-02-29 0042 012"))
         #expect(workspace.saved.ingestOptions?.sequenceStart == 43)
         #expect(workspace.saved.ingestOptions?.ingestNumber == 13)
         #expect(try Data(contentsOf: photo) == sourceBytes)
@@ -1335,10 +1334,10 @@ struct IngestWorkflowTests {
         let committing = try #require(workspace.commitTransfer(draft))
         await committing.value
         await workspace.transferTask?.value
-        let sidecar = try await workspace.metadata.read(preview.primary.appending(path: "Frame.xmp"))
+        let sidecar = try await workspace.metadata.read(preview.primary.appending(path: "Frame.JPG.xmp"))
         #expect(sidecar.metadata.caption == "Reviewed ingest")
         #expect(try Data(contentsOf: preview.primary.appending(path: "Frame.JPG")) == Data(contentsOf: photo))
-        #expect(!FileManager.default.fileExists(atPath: card.appending(path: "Frame.xmp").path))
+        #expect(!FileManager.default.fileExists(atPath: card.appending(path: "Frame.JPG.xmp").path))
         // The next ingest starts from these values, with the deleted template no longer named.
         #expect(workspace.saved.ingestOptions?.metadata.caption == "Reviewed ingest")
         #expect(workspace.ingestTemplateName(workspace.saved.ingestOptions?.template) == nil)
@@ -1439,7 +1438,7 @@ struct IngestWorkflowTests {
         await workspace.transferTask?.value
 
         let copied = preview.primary.appending(path: "Frame.xmp")
-        let generated = preview.primary.appending(path: "Other.xmp")
+        let generated = preview.primary.appending(path: "Other.JPG.xmp")
         if apply {
             let result = try await workspace.metadata.read(copied)
             #expect(result.metadata.caption == "Desk caption")
@@ -2135,8 +2134,8 @@ struct IngestWorkflowTests {
             await (try #require(workspace.commitTransfer(draft))).value
             await workspace.transferTask?.value
             #expect(workspace.currentJob?.isComplete == true)
-            let readback = try await workspace.metadata.read(firstImage.destination.deletingPathExtension().appendingPathExtension("xmp"))
-            #expect(readback.metadata.credit == "Pool Credit")
+            let readback = try await workspace.metadata.readEmbedded(firstImage.destination)
+            #expect(readback.credit == "Pool Credit")
             return Set(preview.items.map(\.destination.lastPathComponent).filter { $0.hasSuffix(".JPG") })
         }
 
@@ -2177,11 +2176,11 @@ struct IngestWorkflowTests {
         let first = try await plan()
         let firstPreview = try #require(first.ingestPreview, Comment(rawValue: first.error ?? "Preview unavailable"))
         #expect(firstPreview.skippedCaptureCount == 0)
-        #expect(Set(firstPreview.items.map(\.destination.lastPathComponent)) == ["Game_0001.ARW", "Game_0001.HIF", "Game_0001.xmp"])
+        #expect(Set(firstPreview.items.map(\.destination.lastPathComponent)) == ["Game_0001.ARW", "Game_0001.xmp", "Game_0002.HIF", "Game_0002.HIF.xmp"])
         await (try #require(workspace.commitTransfer(first))).value
         await workspace.transferTask?.value
         #expect(workspace.currentJob?.isComplete == true)
-        #expect(workspace.saved.ingestOptions?.sequenceStart == 2)
+        #expect(workspace.saved.ingestOptions?.sequenceStart == 3)
         let previousOutputs = try firstPreview.items.map {
             (url: $0.destination, contents: try Data(contentsOf: $0.destination))
         }
@@ -2195,11 +2194,11 @@ struct IngestWorkflowTests {
             $0.metadata = CaptionTemplate(caption: "Revised selection")
         }
         let secondPreview = try #require(second.ingestPreview, Comment(rawValue: second.error ?? "Preview unavailable"))
-        #expect(secondPreview.skippedCaptureCount == 1)
+        #expect(secondPreview.skippedCaptureCount == 2)
         #expect(secondPreview.captureCount == 1)
         #expect(Set(secondPreview.items.map(\.destination.lastPathComponent))
-                == ["B_Revised_20240301_0002.JPG", "B_Revised_20240301_0002.xmp"])
-        #expect(try IngestNamingSection.example(for: second).get() == "Game/B_Revised_20240301_0002.JPG")
+                == ["B_Revised_20240301_0003.JPG", "B_Revised_20240301_0003.JPG.xmp"])
+        #expect(try IngestNamingSection.example(for: second).get() == "Game/B_Revised_20240301_0003.JPG")
         let inventory = try #require(second.ingestSources.first)
         let previousCapture = try #require(inventory.captures.first { $0.storageStem == "A" })
         let incomingCapture = try #require(inventory.captures.first { $0.storageStem == "B" })
@@ -2208,7 +2207,7 @@ struct IngestWorkflowTests {
         await (try #require(workspace.commitTransfer(second))).value
         await workspace.transferTask?.value
         #expect(workspace.currentJob?.isComplete == true)
-        #expect(workspace.saved.ingestOptions?.sequenceStart == 3)
+        #expect(workspace.saved.ingestOptions?.sequenceStart == 4)
         for output in previousOutputs {
             #expect(try Data(contentsOf: output.url) == output.contents)
         }
@@ -2261,7 +2260,7 @@ struct IngestWorkflowTests {
         await workspace.transferTask?.value
 
         #expect(workspace.dialog === repeated)
-        #expect(repeated.ingestNotice == "No new captures to ingest. 1 already ingested.")
+        #expect(repeated.ingestNotice == "No new photos to ingest. 1 already ingested.")
         #expect(repeated.error == nil)
         #expect(try FileManager.default.contentsOfDirectory(atPath: laterDestination.path).isEmpty)
         #expect(try Data(contentsOf: archived) == archivedBytes)
@@ -2275,8 +2274,8 @@ struct IngestWorkflowTests {
         defer { fixture.remove() }
         let card = try fixture.folder("Card")
         _ = try fixture.write("Frame.ARW", under: card, contents: "RAW")
-        _ = try fixture.write("Frame.HIF", under: card, contents: "HIF")
-        let occupied = try fixture.write("Frame_0007.HIF", under: fixture.destination, contents: "existing raster")
+        _ = try fixture.write("Frame.JPG", under: card, contents: "JPEG")
+        let occupied = try fixture.write("Frame_0007.JPG", under: fixture.destination, contents: "existing raster")
         let secondOccupied = try fixture.write("Frame_0007_2.xmp", under: fixture.destination, contents: Self.sourceXMP)
         let (workspace, _) = try await fixture.open()
         defer { workspace.tabs.forEach(workspace.close) }
@@ -2296,7 +2295,7 @@ struct IngestWorkflowTests {
         #expect(preview.skippedCaptureCount == 0)
         #expect(preview.captureCount == 1)
         #expect(Set(preview.items.map(\.destination.lastPathComponent))
-                == ["Frame_0007_3.ARW", "Frame_0007_3.HIF", "Frame_0007_3.xmp"])
+                == ["Frame_0007_3.ARW", "Frame_0007_3.JPG", "Frame_0007_3.xmp"])
         await (try #require(workspace.commitTransfer(draft))).value
         await workspace.transferTask?.value
 
@@ -2487,7 +2486,7 @@ struct IngestWorkflowTests {
         await (try #require(workspace.startIngest(next))).value
 
         #expect(workspace.dialog === next)
-        #expect(next.ingestNotice == "No new captures to ingest. 1 already ingested.")
+        #expect(next.ingestNotice == "No new photos to ingest. 1 already ingested.")
         #expect(next.ingestPreview == nil)
         #expect(next.error == nil)
         let operations = try #require(workspace.operations)
@@ -2590,10 +2589,10 @@ struct IngestWorkflowTests {
         let job = try #require(workspace.currentJob, Comment(rawValue: draft.error ?? "Ingest job unavailable"))
         #expect(job.isComplete)
         let output = destination.url.appending(path: "Delivery")
-        let sidecar = output.appending(path: "GPS.xmp")
+        let sidecar = output.appending(path: "GPS.JPG.xmp")
         #expect(try Data(contentsOf: output.appending(path: "GPS.JPG")) == photoBytes)
         #expect(try Data(contentsOf: photo) == photoBytes)
-        #expect(!FileManager.default.fileExists(atPath: card.appending(path: "GPS.xmp").path))
+        #expect(!FileManager.default.fileExists(atPath: card.appending(path: "GPS.JPG.xmp").path))
         #expect(FileManager.default.fileExists(atPath: sidecar.path) == optIn)
         let placeBytes: Data?
         if optIn {
@@ -2618,7 +2617,7 @@ struct IngestWorkflowTests {
         #expect(rerun.ingestGPSLookup == nil)
         if !optIn { #expect(workspace.ingestMetadataRules(for: rerun).gpsFields.isEmpty) }
         await (try #require(workspace.startIngest(rerun))).value
-        #expect(rerun.ingestNotice == "No new captures to ingest. 1 already ingested.")
+        #expect(rerun.ingestNotice == "No new photos to ingest. 1 already ingested.")
         #expect(rerun.error == nil)
         let operations = try #require(workspace.operations)
         #expect(try await operations.jobs().map(\.id) == [job.id])
@@ -2692,20 +2691,18 @@ struct IngestWorkflowTests {
         await workspace.transferTask?.value
         #expect(workspace.currentJob?.isComplete == true)
         #expect(requests.withLock { $0 } == 2)
-        let written = try await workspace.metadata.read(fixture.destination.appending(path: "Anchor.xmp"))
+        #expect(!FileManager.default.fileExists(atPath: fixture.destination.appending(path: "Anchor.xmp").path))
         let embedded = try await workspace.metadata.readEmbedded(fixture.destination.appending(path: "Anchor.JPG"))
-        #expect(written.metadata.caption == "Portrait in Cambridge, Massachusetts")
-        #expect(embedded.caption == written.metadata.caption)
-        #expect(embedded.iptc[.locationCreated] == written.metadata.iptc[.locationCreated])
-        #expect(written.metadata.iptc[.locationCreated] == .records([IPTCRecord(fields: [
+        #expect(embedded.caption == "Portrait in Cambridge, Massachusetts")
+        #expect(embedded.iptc[.locationCreated] == .records([IPTCRecord(fields: [
             .locationCity: .text("Cambridge"),
             .locationCountry: .text("United States of America"), .locationCountryCode: .text("US"),
             .locationStateOrProvince: .text("Massachusetts")
         ])]))
-        #expect(written.metadata.iptc[.locationAttribution] == .text(try #require(suggestions["Anchor.JPG"]?.attribution)))
-        let reused = try await workspace.metadata.read(fixture.destination.appending(path: "Nearby.xmp"))
-        #expect(reused.metadata.iptc[.locationCreated] == written.metadata.iptc[.locationCreated])
-        #expect(reused.metadata.iptc[.locationAttribution] == written.metadata.iptc[.locationAttribution])
+        #expect(embedded.iptc[.locationAttribution] == .text(try #require(suggestions["Anchor.JPG"]?.attribution)))
+        let reused = try await workspace.metadata.readEmbedded(fixture.destination.appending(path: "Nearby.JPG"))
+        #expect(reused.iptc[.locationCreated] == embedded.iptc[.locationCreated])
+        #expect(reused.iptc[.locationAttribution] == embedded.iptc[.locationAttribution])
         let preserved = try await workspace.metadata.read(fixture.destination.appending(path: "Named.xmp"))
         #expect(preserved.metadata.iptc[.city] == .text("Editorial city"))
         #expect(preserved.metadata.iptc[.locationAttribution] == nil)
@@ -2791,7 +2788,7 @@ struct IngestWorkflowTests {
         await workspace.transferTask?.value
         #expect(workspace.currentJob?.isComplete == true)
         for name in ["A", "B", "C"] {
-            let metadata = try await workspace.metadata.read(fixture.destination.appending(path: "\(name).xmp")).metadata
+            let metadata = try await workspace.metadata.read(fixture.destination.appending(path: name == "B" ? "B.xmp" : "\(name).JPG.xmp")).metadata
             let record = metadata.iptc[.locationCreated]
             #expect(metadata.iptc[.city] == .text("Boston"))
             #expect(record?.capturePlaceText(.locationStateOrProvince) == (name == "A" ? "Massachusetts" : nil))
@@ -2904,7 +2901,7 @@ struct IngestWorkflowTests {
         await workspace.transferTask?.value
         #expect(workspace.currentJob?.isComplete == true)
         for (city, region) in cities {
-            let metadata = try await workspace.metadata.read(fixture.destination.appending(path: "\(city).xmp")).metadata
+            let metadata = try await workspace.metadata.read(fixture.destination.appending(path: "\(city).JPG.xmp")).metadata
             var expected: [IPTCRecordField: IPTCValue] = [.locationStateOrProvince: .text(region)]
             if applyCity {
                 expected[.locationCity] = .text("Assignment City")
@@ -3108,7 +3105,8 @@ struct IngestWorkflowTests {
         #expect(workspace.currentJob?.isComplete == true)
         #expect(draft.ingestSources.first?.gpsReports.isEmpty == true)
         #expect(try Data(contentsOf: fixture.destination.appending(path: "Frame.JPG")) == photoBytes)
-        let metadata = try await workspace.metadata.read(fixture.destination.appending(path: "Frame.xmp")).metadata
+        let sidecarName = existingPlace ? "Frame.xmp" : "Frame.JPG.xmp"
+        let metadata = try await workspace.metadata.read(fixture.destination.appending(path: sidecarName)).metadata
         #expect(metadata.iptc[.city] == .text("Montréal"))
         #expect(metadata.iptc[.stateOrProvince] == .text("Quebec"))
         #expect(metadata.iptc[.country] == .text("Canada"))
@@ -3250,7 +3248,7 @@ struct IngestWorkflowTests {
         #expect(workspace.currentJob?.id == activity.id)
         #expect(workspace.reviewUndoHistory.next(.undo)?.id == activity.id)
         #expect(workspace.jobOutcomes.first { $0.id == activity.id }?.phase == .done)
-        let written = try await workspace.metadata.read(fixture.destination.appending(path: "GPS.xmp"))
+        let written = try await workspace.metadata.read(fixture.destination.appending(path: "GPS.JPG.xmp"))
         #expect(written.metadata.iptc[.locationCreated] == .records([IPTCRecord(fields: [
             .locationCountry: .text("United States of America"), .locationCountryCode: .text("US"),
             .locationStateOrProvince: .text("Massachusetts")
@@ -3345,8 +3343,8 @@ struct IngestWorkflowTests {
         await workspace.transferTask?.value
         let job = try #require(workspace.currentJob, Comment(rawValue: draft.error ?? "Ingest job unavailable"))
         #expect(job.isComplete)
-        let geocoded = try await workspace.metadata.read(fixture.destination.appending(path: "GPS.xmp"))
-        let fallback = try await workspace.metadata.read(fixture.destination.appending(path: "NoGPS.xmp"))
+        let geocoded = try await workspace.metadata.read(fixture.destination.appending(path: "GPS.JPG.xmp"))
+        let fallback = try await workspace.metadata.read(fixture.destination.appending(path: "NoGPS.JPG.xmp"))
         #expect(geocoded.metadata.caption == "\(captionCity), Fallback state, United States of America")
         #expect(geocoded.metadata.iptc[.countryCode] == .text("US"))
         #expect(geocoded.metadata.iptc[.stateOrProvince] == .text("Fallback state"))
@@ -3401,7 +3399,7 @@ struct IngestWorkflowTests {
         await workspace.transferTask?.value
         let job = try #require(workspace.currentJob, Comment(rawValue: draft.error ?? "Ingest job unavailable"))
         #expect(job.isComplete)
-        let sidecar = fixture.destination.appending(path: "Location.xmp")
+        let sidecar = fixture.destination.appending(path: useTemplate ? "Location.JPG.xmp" : "Location.xmp")
         let place = try await workspace.metadata.read(sidecar)
         #expect(place.metadata.iptc[.locationCreated] == manualPlace)
         if let sourceBytes {

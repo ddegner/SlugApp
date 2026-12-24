@@ -111,12 +111,12 @@ struct ReviewPanes<Folders: View, Canvas: View, Details: View, Filmstrip: View>:
                 onHidePanes != nil ? presentation.visible.contains(pane) : sizes[pane] != nil
             }
             layout {
-                ReviewPaneSlot { folders() }.modifier(PaneVisibility(
+                ReviewPaneSlot { folders().reviewWindowControl() }.modifier(PaneVisibility(
                     visible: sizes[.folders] != nil,
                     environmentVisible: paneEnvironmentVisible(.folders)
                 ))
                 ReviewPaneSlot { canvas() }
-                ReviewPaneSlot { details() }.modifier(PaneVisibility(
+                ReviewPaneSlot { details().reviewWindowControl() }.modifier(PaneVisibility(
                     visible: sizes[.details] != nil,
                     environmentVisible: paneEnvironmentVisible(.details)
                 ))

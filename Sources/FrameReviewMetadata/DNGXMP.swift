@@ -39,9 +39,9 @@ enum ClassicTIFFDirectory {
     private static let maxExternalRanges = 65_536
     private static let versionTag: UInt16 = 50706
     private static let backwardVersionTag: UInt16 = 50707
-    private static let contentCredentialsTag: UInt16 = 52545
+    private static let contentCredentialsTag = TIFFXMPDirectory.contentCredentialsTag
     private static let nikonNEFInfoTag: UInt16 = 0xc7d5
-    private static let directoryPointers: Set<UInt16> = [330, 34665, 34853, 40965]
+    private static let directoryPointers = TIFFXMPDirectory.directoryPointers
     private static let typeWidths = [0, 1, 1, 2, 4, 8, 1, 1, 2, 4, 8, 4, 8, 4]
 
     static func read(_ data: Data, as format: Format) throws -> TIFFXMPDirectory {

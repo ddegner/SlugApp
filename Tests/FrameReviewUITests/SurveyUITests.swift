@@ -108,7 +108,8 @@ final class SurveyUITests: XCTestCase {
         let viewer = survey.scrollViews["Photo viewer"]
         try await fixture.wait {
             tagCount(4) && NSScreen.screens.contains {
-                survey.frame.width == $0.frame.width && survey.frame.height == $0.frame.height - $0.safeAreaInsets.top
+                survey.frame.width == $0.frame.width
+                    && survey.frame.height == ($0.frame.height - $0.safeAreaInsets.top).rounded(.down)
             }
         }
         XCTAssertFalse(survey.toolbars.firstMatch.isHittable)

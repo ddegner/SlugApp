@@ -91,7 +91,7 @@ final class ReviewTab: Identifiable {
         if size != selectionSize { selectionSize = size }
     }
 
-    // Off keeps a newly filtered frame in place only until the next navigation or filter change.
+    // Keep a newly filtered frame in place until the next navigation or filter change.
     @ObservationIgnored private var heldFrame: (id: String, excluded: Bool)?
 
     func holdFocusedFrame() {
@@ -147,7 +147,8 @@ final class ReviewTab: Identifiable {
         didSet {
             if oldValue == .survey, mode != .survey {
                 survey.endSession()
-                selection = visibleSelectionIDs
+                // Opening a single photo from the sheet also preserves picks outside its filter.
+                if mode != .preview { selection = visibleSelectionIDs }
             }
         }
     }
@@ -155,6 +156,14 @@ final class ReviewTab: Identifiable {
     var previewMode: ReviewMode { mode == .grid ? .preview : mode }
     var previewFocused: PhotoCapture? { focused(in: previewMode) }
     func focused(in surface: ReviewMode) -> PhotoCapture? { surface == .survey ? survey.focused : focused }
+    func thumbnailFocus(in surface: ReviewMode) -> String? {
+        guard canReviewPhotos else { return nil }
+        switch surface {
+        case .grid: return focused?.id
+        case .survey where mode == .survey && !survey.isInspecting: return survey.focused?.id
+        default: return nil
+        }
+    }
     var previewFrames: [PhotoCapture] { mode == .survey ? survey.frames : visible }
     var previewPosition: [String: Int] { mode == .survey ? survey.position : position }
     var previewFocus: String? { mode == .survey ? survey.focus : focus }

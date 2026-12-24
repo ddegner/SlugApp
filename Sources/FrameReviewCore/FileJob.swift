@@ -1006,7 +1006,7 @@ public enum FileOperationError: LocalizedError, Sendable {
         case let .captureOneReferencedOriginal(url): "A Capture One catalog may reference “\(url.lastPathComponent)”. Use Copy Photos to create a renamed copy."
         case .captureOneProtectionUnavailable: "\(AppMetadata.displayName) couldn’t read its Capture One catalog protections. Rename the files in Capture One or use Copy Photos to create renamed copies."
         case let .duplicateDestination(url): "A destination named \(url.lastPathComponent) already exists or was planned twice."
-        case let .companionDestinationConflict(destination, existing): "\(destination.lastPathComponent) would share a capture name with \(existing.lastPathComponent). Choose a different name or destination, or move the conflicting file before continuing."
+        case let .companionDestinationConflict(destination, existing): "\(destination.lastPathComponent) would conflict with \(existing.lastPathComponent). Choose a different name or destination, or move the conflicting file before continuing."
         case let .unplannedSourceCompanion(source, existing): "\(existing.lastPathComponent) is outside the rename plan for \(source.deletingPathExtension().lastPathComponent). Move it to a safe location before continuing."
         case let .duplicateSource(url): "The selection contains \(url.lastPathComponent) more than once."
         case .overlappingDestinations: "Can’t copy to two destinations on the same volume."

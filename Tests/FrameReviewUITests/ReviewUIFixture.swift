@@ -106,7 +106,7 @@ final class ReviewUIFixture {
         guard label as? String == tile.label else { return nil }
         var help: CFTypeRef?
         AXUIElementCopyAttributeValue(hit, kAXHelpAttribute as CFString, &help)
-        return (help as? String)?.hasPrefix("Current frame") == true
+        return (help as? String)?.hasPrefix("Current photo") == true
     }
 
     func moveInGrid(_ key: XCUIKeyboardKey, to tile: XCUIElement) async throws {

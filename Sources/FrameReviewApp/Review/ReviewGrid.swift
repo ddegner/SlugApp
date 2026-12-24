@@ -45,6 +45,7 @@ struct ReviewGrid: NSViewControllerRepresentable {
     let preferPairedJPEG: Bool
     var ingestPresentation: IngestGridPresentation? = nil
     @Environment(\.reviewSplitIsResizing) private var isSplitResizing
+    @Environment(\.reviewWindowContrast) private var windowContrast
 
     func makeNSViewController(context: Context) -> GridController {
         #if FRAME_REVIEW_PROFILE_PREVIEW
@@ -60,6 +61,7 @@ struct ReviewGrid: NSViewControllerRepresentable {
     }
 
     func updateNSViewController(_ controller: GridController, context: Context) {
+        controller.windowContrast = windowContrast
         controller.surfaceMode = surfaceMode
         controller.lease = lease
         controller.setNativeSplitResizing(isSplitResizing)
@@ -187,6 +189,18 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     private weak var observedContactSheetWindow: NSWindow?
     private var contactSheetAllowsThumbnailWork = false
     private let itemName = NSUserInterfaceItemIdentifier("FrameReviewPhotoTile")
+
+    // A key-window change needs no new thumbnails, selection paths or layout.
+    var windowContrast = ReviewWindowContrast(active: true, increased: false) {
+        didSet {
+            guard windowContrast != oldValue else { return }
+            mounts.alphaValue = windowContrast.indicators
+            thumbnailZoomOverlay.applyWindowContrast(windowContrast)
+            for case let tile as PhotoTile in sheet.visibleItems() {
+                tile.applyWindowContrast(windowContrast)
+            }
+        }
+    }
 
     var liveZoomSize: Double? {
         keyboardZoomSettlement != nil || thumbnailPinch != nil ? layout.preferredWidth : nil
@@ -1028,7 +1042,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         let focused = tab.focus == id
         item.show(
             capture: capture, request: request, mark: entry.displayMark ?? LocalMark(),
-            rating: entry.displayedRating, selected: selected, focused: focused, workspace: workspace, lease: lease,
+            rating: entry.displayedRating, selected: selected, focused: focused, workspace: workspace, lease: lease, tab: tab,
             retainedThumbnail: previewImage?.request == request ? previewImage?.image : nil,
             deferThumbnailUpgrade: { [weak self] in
                 guard let time = self?.lastSweepTime else { return false }
@@ -1186,6 +1200,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
 
     func collectionView(_ collectionView: NSCollectionView, willDisplay item: NSCollectionViewItem, forRepresentedObjectAt indexPath: IndexPath) {
         if let item = item as? PhotoTile, let id = data.itemIdentifier(for: indexPath) {
+            item.applyWindowContrast(windowContrast)
             configure(item, for: id)
         }
     }

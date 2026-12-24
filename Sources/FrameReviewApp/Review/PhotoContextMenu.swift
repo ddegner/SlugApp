@@ -36,14 +36,20 @@ struct FrozenMenuTarget {
             && focused?.id == capture.id && focused?.primary.url == capture.primary.url
     }
 
-    func choosePreviewFrame(opensReference: Bool = false, modifiers: NSEvent.ModifierFlags = []) {
+    func choosePreviewFrame(opensReference: Bool = false, modifiers: NSEvent.ModifierFlags = [],
+                            afterChoice: (@MainActor () -> Void)? = nil) {
         guard let capture = resolveVisible() else { return }
         let extendsSelection = !modifiers.intersection([.shift, .command]).isEmpty
         let opensPin = opensReference && !extendsSelection && tab.mode == .compare && tab.reference == capture.id
         guard opensPin || tab.isCandidate(capture, in: tab.previewMode) else { return }
+        if workspace.deferSelectionMetadataDeparture(in: tab.id,
+            when: tab.previewFocus != capture.id || opensPin || afterChoice != nil,
+            resume: { choosePreviewFrame(opensReference: opensReference, modifiers: modifiers, afterChoice: afterChoice) }
+        ) { return }
         if opensPin { workspace.setPreviewLayout(.single) }
         tab.inspect(capture.id, in: tab.previewMode)
         workspace.loadFocusedMetadata()
+        afterChoice?()
     }
 }
 
@@ -103,7 +109,8 @@ struct PhotoContextActions {
         let subject = count == 1 ? "Photo" : "\(count) Photos"
         let editSubject = markingTargets.count == 1 ? "Photo" : subject
         let tag = command(for: .toggleTag)
-        let tagTitle = "\(tag.isChecked ? "Untag" : "Tag") \(markingTargets.count == 1 ? "Frame" : subject)"
+        let export = command(for: .exportPhotos)
+        let tagTitle = "\(tag.isChecked ? "Untag" : "Tag") \(editSubject)"
         func item(_ title: String, _ action: ShortcutCommand) -> Item {
             Item(title: title, action: action, command: command(for: action))
         }
@@ -114,7 +121,7 @@ struct PhotoContextActions {
             layout.append(.item(item(workspace.resetLightTableGroupsTitle, .resetLightTable)))
         }
         return layout + [
-            .item(item(ShortcutCommand.exportPhotos.title, .exportPhotos)),
+            .item(Item(title: export.title ?? ShortcutCommand.exportPhotos.title, action: .exportPhotos, command: export)),
             .item(item(ShortcutCommand.systemPreview.title, .systemPreview)),
             .item(item(ShortcutCommand.revealInFinder.title, .revealInFinder)),
             .separator,
@@ -145,8 +152,9 @@ struct PhotoContextActions {
             return .init(isEnabled: !revealTargets.isEmpty) { workspace.revealPhotos(revealTargets) }
         case .showPreview:
             return .init(isEnabled: canSelect) {
-                frozen.choosePreviewFrame(opensReference: true)
-                if mode == .survey { workspace.inspectSurvey() } else { workspace.openPreview() }
+                frozen.choosePreviewFrame(opensReference: true) {
+                    if mode == .survey { workspace.inspectSurvey() } else { workspace.openPreview() }
+                }
             }
         case .pasteMetadata:
             let canPaste = canSelect && workspace.editorialClipboard != nil
@@ -190,6 +198,7 @@ struct PhotoContextActions {
     private func withEditorSelection(_ perform: @escaping @MainActor () -> Void) {
         let inSurvey = window == .preview && tab.mode == .survey
         guard (inSurvey ? tab.survey.position : tab.position)[capture.id] != nil else { return }
+        if workspace.deferSelectionMetadataDeparture(in: tab.id, resume: { withEditorSelection(perform) }) { return }
         let opensPin = window == .preview && tab.mode == .compare && tab.reference == capture.id
         let complete: @MainActor () -> Void = {
             guard self.targetsAreCurrent, self.marksSelection == self.tab.marksSelection(in: self.mode),

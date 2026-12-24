@@ -1008,7 +1008,7 @@ final class XMPStoreTests: XCTestCase {
                 let updated = try await writer.applyCaptureProjection(projection,
                     capture: capture.publishingSidecar(finalSidecar, replacing: nil), recordingChanges: embeddingRecorder)
                 let native = try await writer.readJPEG(updated)
-                let packet = try await writer.read(sidecar)
+                let packet = try await writer.read(capture.sidecar)
                 XCTAssertEqual(native.metadata.caption, "Saved at capacity")
                 XCTAssertEqual(packet.metadata.caption, "Saved at capacity")
                 XCTAssertFalse(sidecarRecorder.capacityExceeded || embeddingRecorder.capacityExceeded)
@@ -1017,7 +1017,7 @@ final class XMPStoreTests: XCTestCase {
                 XCTAssertEqual(diskSidecar.byteCount + diskImage.byteCount, 0)
                 _ = try await writer.restoreHistoryChange(diskImage, direction: .undo)
                 _ = try await writer.restoreHistoryChange(diskSidecar, direction: .undo)
-                let restored = try await writer.read(sidecar)
+                let restored = try await writer.read(capture.sidecar)
                 XCTAssertEqual(restored.metadata.caption, "Earlier caption")
                 XCTAssertEqual(budget.retainedBytes, budget.limit)
             }
@@ -1045,6 +1045,7 @@ final class XMPStoreTests: XCTestCase {
             let before = try XCTUnwrap(JPEGXMPLayout.readHeaderMetadata(jpeg, includesAllLegacyFields: true))
             XCTAssertEqual(before.legacy.caption, "Older IPTC caption")
             XCTAssertEqual(before.packet, originalPacket)
+            try Data([1]).write(to: jpeg.deletingPathExtension().appendingPathExtension("NEF"))
             var photos: [PhotoCapture] = []
             for try await batch in PhotoLibrary.scan(jpeg.deletingLastPathComponent()) where batch.isComplete {
                 photos = batch.captures
@@ -1053,7 +1054,7 @@ final class XMPStoreTests: XCTestCase {
             let writer = XMPStore()
             let recorder = MetadataChangeRecorder()
             let plan = try await writer.planCaptureWrite(
-                .init(caption: .set("Edited caption")), to: capture, policy: .init(embedsJPEG: true, embedsRAW: false)
+                .init(caption: .set("Edited caption")), to: capture, policy: .init(embedsDevelopedImage: true, embedsRAW: false)
             )
             let sidecarResult = try await writer.applyCaptureSidecar(plan, recordingChanges: recorder)
             let sidecarFile = try XCTUnwrap(sidecarResult.sidecarFile)
@@ -1261,6 +1262,7 @@ final class XMPStoreTests: XCTestCase {
                 scanned = batch.captures
             }
             let capture = try XCTUnwrap(scanned.first)
+            let sidecar = capture.sidecar
             XCTAssertEqual(capture.files.map(\.kind), [.raster])
 
             let store = XMPStore()
@@ -1411,6 +1413,7 @@ final class XMPStoreTests: XCTestCase {
         try await withFixture { sidecar in
             let jpeg = sidecar.deletingPathExtension().appendingPathExtension("jpg")
             try writeJPEGWithReviewColor(classPacket("5", label: "Desk color"), to: jpeg)
+            let sidecar = jpeg.appendingPathExtension("xmp")
             try classPacket("7").write(to: sidecar)
             let store = XMPStore()
             let photo = try XCTUnwrap(PhotoFile(url: jpeg, kind: .raster))

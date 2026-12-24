@@ -11,13 +11,13 @@ struct MetadataRulesTests {
         let raw = Member(name: "Été.ARW", kind: try #require(MediaFileKind.from(extension: "aRw")))
         let photo = Member(name: "Été.JpG", kind: try #require(MediaFileKind.from(extension: "JpG")))
         let sidecar = Member(name: "Été.xmp", kind: .xmp)
-        let group = try #require(CaptureGroup([raw, sidecar, photo]))
+        let group = try #require(CaptureGroup.photos(in: [raw, sidecar, photo]).first)
         #expect(group.images.map(\.name) == [raw.name, photo.name])
         #expect(!group.ambiguous)
-        #expect(CaptureGroup([photo])?.ambiguous == false)
-        #expect(CaptureGroup([raw, photo, photo])?.ambiguous == true)
-        #expect(CaptureGroup([raw, sidecar, sidecar])?.ambiguous == true)
-        #expect(CaptureGroup([sidecar]) == nil)
+        #expect(CaptureGroup.photos(in: [photo]).first?.ambiguous == false)
+        #expect(CaptureGroup.photos(in: [raw, photo, photo]).first?.ambiguous == true)
+        #expect(CaptureGroup.photos(in: [raw, sidecar, sidecar]).first?.ambiguous == true)
+        #expect(CaptureGroup.photos(in: [sidecar]).isEmpty)
     }
 
     @Test func cancelledReadAndIneffectiveWriteAreRejected() async throws {

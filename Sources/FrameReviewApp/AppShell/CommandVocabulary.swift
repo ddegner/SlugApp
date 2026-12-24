@@ -33,7 +33,7 @@ extension CommandSearch {
             case .label(let label): return colorVocabulary(label, filtering: true)
             case .allRatings: return entry(.culling, filterSymbol, "clear star filter", title: "Show All Ratings")
             case .allColors: return entry(.culling, filterSymbol, "clear color filter", title: "Show All Colors")
-            case .scope(.all): return entry(.culling, filterSymbol, "all frames", "all photos", title: "Show All Frames")
+            case .scope(.all): return entry(.culling, filterSymbol, "all frames", "all photos", title: "Include All Photos")
             case .scope(.selected): return entry(.culling, filterSymbol, "selection only", "selected only", title: "Show Selected")
             case .scope(.picks):
                 return entry(.culling, filterSymbol, "picks", "show keepers", "only picks", "only tagged",
@@ -99,8 +99,8 @@ extension CommandSearch {
         case .showPreview:
             return entry(.browsing, "photo", "open photo", "view photo", "large preview",
                          aliases: [Alias(lightroom, "Loupe View", "Loupe"), Alias(captureOne, "Viewer")])
-        case .previousFrame: return entry(.browsing, "arrow.left", "previous photo", "previous image")
-        case .nextFrame: return entry(.browsing, "arrow.right", "next photo", "next image")
+        case .previousFrame: return entry(.browsing, "arrow.left", "previous frame", "previous image")
+        case .nextFrame: return entry(.browsing, "arrow.right", "next frame", "next image")
         case .zoomIn: return entry(.browsing, "plus.magnifyingglass", "enlarge", "bigger thumbnails")
         case .zoomOut: return entry(.browsing, "minus.magnifyingglass", "smaller thumbnails")
         case .fit:
@@ -143,6 +143,8 @@ extension CommandSearch {
                                         "clear all filters", "show all photos", "where did my photos go")
         case .copyToClipboard: return entry(.organizing, "doc.on.doc", "copy filenames", "copy photos to clipboard", "command c")
         case .selectAllPhotos: return entry(.culling, "square.grid.3x3", "select all", "select all images", "command a")
+        case .toggleFocusedSelection:
+            return entry(.culling, "checkmark.square", "select focused photo", "deselect focused photo", "toggle selection")
         case .undoReview: return entry(.browsing, "arrow.uturn.backward", "undo last change", "command z")
         case .redoReview: return entry(.browsing, "arrow.uturn.forward", "redo last change", "shift command z")
         case .openParentFolder: return entry(.browsing, "arrow.up.folder", "up one folder", "enclosing folder", "go up")

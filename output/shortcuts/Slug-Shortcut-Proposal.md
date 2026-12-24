@@ -39,8 +39,8 @@ In this set, R opens Preview, ⌘R renames, ⇧Z zooms to an eye and ⌘Y copies
 | Keys | Action |
 | :--- | :--- |
 | `T` | Tag or untag |
-| `←` | Previous Frame |
-| `→` | Next Frame |
+| `←` | Previous Photo |
+| `→` | Next Photo |
 | `⌘D` | Deselect Photos |
 | `O` | Single Photo |
 | `Z` | Switch between Fit and 100% |
@@ -66,7 +66,7 @@ F1 keeps filename, star and color filters in place. ⇧F clears them.
 
 | Keys | Action |
 | :--- | :--- |
-| `F1` | Show All Frames |
+| `F1` | All Photos |
 | `F2` | Show Selected |
 | `F3` | Show Tagged |
 | `F4` | Show Untagged |
@@ -137,7 +137,7 @@ Tab advances to the next field. Both bracket shortcuts keep the same field activ
 | `⇧⌘E` | Select Export destination 3 |
 | `⌃⌘E` | Select Export destination 4 |
 | `⌘P` | Print |
-| `⇧⌘R` | Reveal Frame in Finder |
+| `⇧⌘R` | Reveal Photo in Finder |
 | `⌘Delete` | Move to Trash |
 | `⌘/` | Recheck Folder |
 | `⇧⌘[` | Back to the previous folder |
@@ -157,6 +157,7 @@ Each phrase brings the listed command to the top of Find Commands. Availability 
 | `embed DNG` | Embed Saved Metadata in DNG |
 | `embed JPEG` | Embed Saved Metadata in JPEG |
 | `embed NEF` | Embed Saved Metadata in Nikon NEF |
+| `embed TIFF` | Embed Saved Metadata in TIFF |
 | `favorite folder` | Add or Remove Folder from Favorites |
 | `filmstrip at bottom` | Filmstrip at Bottom |
 | `filmstrip on left` | Filmstrip on Left |

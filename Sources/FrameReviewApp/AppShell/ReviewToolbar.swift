@@ -30,7 +30,7 @@ enum ReviewToolbarSize: String {
 @MainActor
 func reviewToolbarItem<Content: View>(_ id: String, in colorScheme: ColorScheme,
                                       @ViewBuilder content: () -> Content) -> some CustomizableToolbarContent {
-    ToolbarItem(id: id, placement: .automatic, content: content)
+    ToolbarItem(id: id, placement: .automatic) { content().reviewWindowControl() }
         .sharedBackgroundVisibility(colorScheme == .dark ? .hidden : .automatic)
 }
 
@@ -554,7 +554,7 @@ struct ReviewToolbarActionButton: View {
         case .ingest: ("Ingest", "sdcard", "Ingest")
         case .rename: ("Rename", "pencil.and.outline", workspace.activeTab?.marksSelection(in: mode) == false ? "Rename the displayed photo" : "Rename selected photos")
         case .copyPhotos: ("Copy Photos", "document.on.document", "Copy the selected photos in view")
-        case .exportPhotos: ("Export Photos", "square.and.arrow.up", "Export the selected photos in view")
+        case .exportPhotos: (command.title ?? "Export Photos", "square.and.arrow.up", command.title ?? "Export Photos")
         case .findFilename: ("Find", "magnifyingglass", query.map { "Find filter (\($0))" } ?? "Find by Filename")
         case .findCommands: ("Find Commands", "command", "Find Commands")
         }

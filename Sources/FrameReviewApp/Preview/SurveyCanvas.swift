@@ -11,7 +11,6 @@ struct SurveyCanvas: View {
     @State private var lift: SurveyLift?
     @State private var landingDepth: [String: Int] = [:]
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.controlActiveState) private var activeState
 
     var body: some View {
         let survey = tab.survey
@@ -58,7 +57,7 @@ struct SurveyCanvas: View {
                         let stack = held == nil ? landingDepth[capture.id] : depth
                         let photo = SurveyPhoto(workspace: workspace, tab: tab, capture: capture, lease: tab.lease,
                                                 size: tile.size, active: survey.focus == capture.id,
-                                                selected: tab.selection.contains(capture.id), isKey: activeState == .key,
+                                                selected: tab.selection.contains(capture.id),
                                                 isLifted: depth != nil) { ratio in
                             if abs((aspects[capture.primary] ?? 1.5) - ratio) > 0.003 { aspects[capture.primary] = ratio }
                         }
@@ -86,6 +85,7 @@ struct SurveyCanvas: View {
                             .background(.black.opacity(0.7), in: Circle())
                     }
                     .buttonStyle(.plain)
+                    .reviewWindowControl()
                     .accessibilityLabel("Untag \(capture.filename)")
                     .help(workspace.shortcutHelp(ShortcutCommand.removeFromSurvey.title, for: .removeFromSurvey))
                     .position(x: tiles[i].maxX - 18, y: tiles[i].maxY - 18)
@@ -197,6 +197,7 @@ struct SurveyMarkFeedback: View {
                 }
                 .font(.callout.weight(.medium))
                 .foregroundStyle(.white)
+                .reviewWindowControl()
                 .lineLimit(1)
                 .padding(.horizontal, 9).padding(.vertical, 5)
                 .background(.black.opacity(0.75), in: Capsule())
@@ -225,7 +226,7 @@ private struct SurveyPhoto: View {
     let size: CGSize
     let active: Bool
     let selected: Bool
-    let isKey: Bool
+    @Environment(\.reviewWindowContrast) private var windowContrast
     let isLifted: Bool
     let measured: (CGFloat) -> Void
     @Environment(\.colorSchemeContrast) private var contrast
@@ -245,7 +246,7 @@ private struct SurveyPhoto: View {
         let cached = workspace.media.peekCachedImage(for: plan.fit)
         let retained = frame.flatMap { $0.leaseID == ObjectIdentifier(lease) && $0.belongs(to: capture) ? $0.image : nil }
         let image = cached ?? retained ?? workspace.media.peekCachedThumbnail(for: plan.quick)
-        let rating = workspace.marksStore.entry(for: capture.id).displayedRating ?? 0
+        let entry = workspace.marksStore.entry(for: capture.id)
         ZStack {
             Color(white: 0.12)
             if let image {
@@ -260,13 +261,21 @@ private struct SurveyPhoto: View {
             }
         }
         .clipped()
-        .overlay {
+        .background {
             if selected && !isLifted {
-                Rectangle().strokeBorder(.black, lineWidth: 4).padding(-4)
-                Rectangle().strokeBorder(active && isKey || contrast == .increased ? .white : Color(white: 0.78),
-                                         lineWidth: contrast == .increased ? 3 : 2).padding(-3)
-            } else if active && !isLifted {
-                Rectangle().strokeBorder(.white.opacity(isKey ? 0.45 : 0.25), lineWidth: 1).padding(-3)
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(Color(white: contrast == .increased ? 0.38 : 0.29))
+                    .padding(-5)
+                    .opacity(windowContrast.indicators)
+            }
+        }
+        .overlay {
+            if active && !isLifted {
+                let tile = CGRect(origin: .zero, size: size).insetBy(dx: -2, dy: -2)
+                Path(ContactSheetMounts.cornerPath(for: tile))
+                    .stroke(contrast == .increased ? Color.white : Color(nsColor: ReviewTheme.brackets),
+                            style: StrokeStyle(lineWidth: contrast == .increased ? 3 : 2, lineCap: .round))
+                    .opacity(windowContrast.indicators)
             }
         }
         .overlay(alignment: .bottomLeading) {
@@ -274,7 +283,10 @@ private struct SurveyPhoto: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(capture.filename)
-        .accessibilityValue("\(rating) stars")
+        .accessibilityValue(PhotoAccessibilityDescription(
+            selected: selected, tagged: entry.displayedTag, rating: entry.displayedRating,
+            label: entry.displayedLabel ?? entry.displayMark?.label.title ?? "").value)
+        .accessibilityHint(active ? "Current photo" : "")
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction { workspace.chooseSurvey(capture.id) }
         .accessibilityAction(named: Text(ShortcutCommand.removeFromSurvey.title)) {
@@ -327,13 +339,26 @@ struct SurveyPointerSurface: NSViewRepresentable {
         view.validateGesture()
     }
 
-    final class Surface: NSView {
-        var input: SurveyPointerSurface?
+    final class Surface: PhotoHoverSurface {
+        var input: SurveyPointerSurface? {
+            didSet {
+                if oldValue?.tiles != input?.tiles || oldValue?.photos != input?.photos { endPhotoHover() }
+            }
+        }
         private var press: (photo: PhotoCapture, point: CGPoint)?
         private var gesture: SurveyLift?
         private let fileDrag = ReviewPhotoDrag()
         override var isFlipped: Bool { true }
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+        override func photoToolTip(at point: NSPoint) -> PhotoToolTip? {
+            guard let input, gesture == nil, let index = input.tiles.firstIndex(where: { $0.contains(point) }),
+                  input.photos.indices.contains(index) else { return nil }
+            // Leave the corner button's own shortcut help unobstructed.
+            let rect = input.tiles[index]
+            if abs(point.x - (rect.maxX - 18)) <= 12, abs(point.y - (rect.maxY - 18)) <= 12 { return nil }
+            return input.workspace.photoToolTip(for: input.photos[index], in: input.tab)
+        }
 
         override func menu(for event: NSEvent) -> NSMenu? {
             let point = convert(event.locationInWindow, from: nil)

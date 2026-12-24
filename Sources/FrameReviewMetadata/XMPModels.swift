@@ -613,7 +613,6 @@ public enum XMPStoreError: Error, Equatable, Sendable {
     case jpegTooLarge
     case unsupportedTIFF
     case protectedTIFF
-    case independentImageRequiresEmbedding
     case tiffTooLarge
     case unsupportedDNG
     case dngTooLarge

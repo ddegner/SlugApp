@@ -566,7 +566,7 @@ extension Workspace {
             }
         } else if let source = source ?? activeTab?.lease {
             let draft = ExportDraft(source: source, captures: photos,
-                                    embedSavedXMP: preferences.metadataWriteMode.embedsJPEG)
+                                    embedSavedXMP: preferences.metadataWriteMode.embedsDevelopedImage)
             draft.ingestHistory = operations?.historyReader
             draft.metadataReadOrder = preferences.metadataReadOrder
             draft.reviewWindow = mode == .grid ? .contactSheet : .preview

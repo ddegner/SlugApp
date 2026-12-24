@@ -108,6 +108,48 @@ struct TIFFCaptureMetadata: Equatable {
         return trimmingUTF8Padding ? XMPPacket.removingUTF8Padding(data) : data
     }
 
+    /// Probe only TIFF directories and the XMP packet. A manifest can be in a
+    /// thumbnail IFD even when the main image has no provenance property.
+    /// The writer still validates the actual file before any image exchange.
+    static func hasContentCredentials(in image: URL) -> Bool {
+        withEditorialDirectory(image) { header, root, read in
+            guard let root else { return false }
+            let order = header.order
+            var pending = [header.offset]
+            var visited = Set<Int>()
+            while let offset = pending.popLast(), visited.count < 128 {
+                guard visited.insert(offset).inserted,
+                      let table = offset == header.offset ? root : directory(at: offset, order: order, reading: read)
+                else { continue }
+                let found = table.entries.withUnsafeBytes { bytes in
+                    let end = bytes.count - 4
+                    let next = Int(order.uint32(bytes, at: end))
+                    if next != 0 { pending.append(next) }
+                    for row in stride(from: 0, to: end, by: 12) {
+                        let tag = order.uint16(bytes, at: row)
+                        if tag == TIFFXMPDirectory.contentCredentialsTag { return true }
+                        let type = order.uint16(bytes, at: row + 2)
+                        guard type == 13 || (type == 4 && TIFFXMPDirectory.directoryPointers.contains(tag)) else { continue }
+                        let count = Int(order.uint32(bytes, at: row + 4))
+                        guard count > 0, count <= 128 - pending.count else { continue }
+                        let value = Int(order.uint32(bytes, at: row + 8))
+                        if count == 1 {
+                            pending.append(value)
+                        } else if let pointers = read(value, count * 4) {
+                            pointers.withUnsafeBytes { offsets in
+                                for i in 0..<count { pending.append(Int(order.uint32(offsets, at: i * 4))) }
+                            }
+                        }
+                    }
+                    return false
+                }
+                if found { return true }
+            }
+            guard let data = editorialField(.xmp, root: root, order: order, read: read)?.data else { return false }
+            return (try? XMPPacket(XMPPacket.removingUTF8Padding(data)).referencesC2PAManifest()) == true
+        } ?? false
+    }
+
     static func readEditorialPacket(from image: URL, trimmingUTF8Padding: Bool = false) -> Data? {
         withEditorialDirectory(image) { header, root, read in
             let packet = root.flatMap { editorialField(.xmp, root: $0, order: header.order, read: read)?.data }

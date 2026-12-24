@@ -145,7 +145,7 @@ extension Workspace {
         let options = draft.copyOptions
         let writePolicy = preferences.metadataWriteMode
         let order = preferences.metadataReadOrder
-        let embedsSavedXMP = options.embedSavedXMP ?? writePolicy.embedsJPEG
+        let embedsSavedXMP = options.embedSavedXMP ?? writePolicy.embedsDevelopedImage
         let run = MetadataTemplateRun(date: draft.namingDate, timeZone: draft.namingTimeZone, slug: options.slug)
         let templateName: String?
         let metadata: MetadataTemplatePreparation?
@@ -317,7 +317,7 @@ extension Workspace {
             let selection = options.components
             let members = capture.files.filter { file in
                 switch file.kind {
-                case .raw, .adjustment: selection != .jpegOnly
+                case .raw, .adjustment: selection != .jpegOnly && selection != .developedOnly
                 case .raster: selection != .rawOnly
                 case .audio: options.includeAudio
                 case .xmp: patch == nil
@@ -335,7 +335,7 @@ extension Workspace {
                 metadata: metadata,
                 expectedNoSidecar: hasOutputXMP ? nil : capture.reviewSidecar,
                 reviewedCapture: capture,
-                embedSavedJPEG: hasOutputXMP && options.deliversJPEG(capture) && (options.embedSavedXMP ?? writePolicy.embedsJPEG)
+                embedSavedJPEG: hasOutputXMP && options.deliversJPEG(capture) && (options.embedSavedXMP ?? writePolicy.embedsDevelopedImage)
             )
         }
         return (groups, warnings.message(lookupAllowed: places?.lookupAllowed == true, results: places?.results))

@@ -15,7 +15,8 @@ struct ExternalEditorPreferencesTests {
             captures = scan.captures
         }
         let jpegPair = try #require(captures.first { $0.filename == "A.ARW" })
-        let tiffPair = try #require(captures.first { $0.filename == "B.NEF" })
+        let sameNameRAW = try #require(captures.first { $0.filename == "B.NEF" })
+        let tiff = try #require(captures.first { $0.filename == "B.TIF" })
         let rawOnly = try #require(captures.first { $0.filename == "C.DNG" })
         let jpegOnly = try #require(captures.first { $0.filename == "D.JPG" })
         let heicOnly = try #require(captures.first { $0.filename == "E.HEIC" })
@@ -25,8 +26,12 @@ struct ExternalEditorPreferencesTests {
         #expect(names(.rawOnly, jpegPair) == ["A.ARW"])
         #expect(names(.jpegOnly, jpegPair) == ["A.JpEg"])
         #expect(names(.allImageOriginals, jpegPair) == ["A.ARW", "A.JpEg"])
-        #expect(names(.allImageOriginals, tiffPair) == ["B.NEF", "B.TIF"])
-        #expect(names(.jpegOnly, tiffPair).isEmpty)
+        #expect(names(.allImageOriginals, sameNameRAW) == ["B.NEF"])
+        #expect(names(.jpegOnly, tiff).isEmpty)
+        #expect(names(.developedOnly, tiff) == ["B.TIF"])
+        #expect(names(.developedOnly, jpegPair) == ["A.JpEg"])
+        #expect(names(.developedOnly, heicOnly) == ["E.HEIC"])
+        #expect(names(.developedOnly, sameNameRAW).isEmpty)
         #expect(names(.jpegOnly, rawOnly).isEmpty)
         #expect(names(.rawOnly, jpegOnly).isEmpty)
         #expect(names(.jpegOnly, jpegOnly) == ["D.JPG"])
@@ -416,7 +421,7 @@ struct ExternalEditorPreferencesTests {
         let other = try #require(tab.visible.last)
         workspace.marksStore.setError("Other photo", for: other.id)
         try await #require(workspace.rate(3, surfaceMode: .grid)).value
-        #expect(try await workspace.metadata.read(capture.sidecar).metadata.rating == 3)
+        #expect(try await workspace.metadata.readEmbedded(capture.primary.url).rating == 3)
         try await workspace.sendToApplication(draft, launch: launch)
         #expect(launches == 1)
     }
@@ -440,7 +445,7 @@ struct ExternalEditorPreferencesTests {
             launches += 1
         }
         try await #require(workspace.rate(4, surfaceMode: .grid)).value
-        #expect(try await workspace.metadata.read(capture.sidecar).metadata.rating == 4)
+        #expect(try await workspace.metadata.readEmbedded(capture.primary.url).rating == 4)
         try await workspace.sendToApplication(draft, launch: launch)
         #expect(launches == 1)
     }

@@ -99,7 +99,7 @@ struct JobStatus: Equatable, Identifiable {
         case .export where phase.active: singular ? "photo prepared" : "photos prepared"
         case .export: singular ? "group accepted" : "groups accepted"
         case .printPhotos: singular ? "print segment accepted" : "print segments accepted"
-        case .ingest where phase == .preparing: singular ? "capture checked" : "captures checked"
+        case .ingest where phase == .preparing: singular ? "photo checked" : "photos checked"
         case .ingest, .autoIngest, .copyPhotos: "copied"
         case .batchMetadata:
             "\(singular ? "photo" : "photos") \(phase == .checking ? "checked" : "saved")"

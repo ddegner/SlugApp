@@ -119,7 +119,6 @@ final class Workspace {
     var drafts: [String: MetadataDraft] { draftStore.draftSnapshot }
     var editorialClipboard: EditorialClipboard?
     var editorialPastes: [String: SingleEditorialPaste] = [:]
-    private(set) var editorialDiscardRequest: EditorialDiscardRequest?
     var captionFocusRequest: (window: ReviewWindow, token: UUID)?
     var extendedMetadataWindows: Set<ReviewWindow> { preferences.extendedMetadataWindows ?? [] }
     var editorialCopyRequest: UUID?
@@ -257,7 +256,7 @@ final class Workspace {
 
     var hasReviewModal: Bool {
         let hasReviewPicker = folderPicker.map { $0.draftID == nil || $0.draftID != dialog?.id } ?? false
-        return selectionMetadataState.departure != nil || editorialDiscardRequest != nil
+        return selectionMetadataState.departure != nil
             || folderRenameInProgress || dialog?.purpose == .rename || hasReviewPicker
             || captureOneCatalogRequest != nil || pairedJPEGImport != nil
             || photoTransferConflictAlert != nil || folderActionPrompt != nil
@@ -494,7 +493,6 @@ final class Workspace {
         confirmFinishMove: @escaping @MainActor () -> Bool = { false },
         confirmCaptureOne: @escaping @MainActor () -> Bool = { true },
         confirmDiscardTemplate: @escaping @MainActor () -> Bool = { false },
-        confirmDiscardEditorialEdits: (@MainActor () -> Bool)? = nil,
         confirmUnsavedReviewState: (@MainActor (String) -> Bool)? = nil,
         confirmStop: @escaping @MainActor () -> Bool
     ) -> Task<Bool, Never> {
@@ -504,8 +502,8 @@ final class Workspace {
         let preparation = Task {
             defer { quitPreparation = nil }
             guard !batchEditor.busy, (!batchEditor.editing.hasChanges || confirmDiscardTemplate()),
-                  editorialDiscardRequest == nil, !hasUncommittedSelectionMetadata(),
-                  !hasPendingEditorialPastes() || confirmDiscardEditorialEdits?() == true else {
+                  selectionMetadataState.departure == nil, !hasUncommittedSelectionMetadata(),
+                  !hasPendingEditorialPastes() else {
                 resumeAfterCancelledQuit()
                 return false
             }
@@ -607,6 +605,7 @@ final class Workspace {
 
     func openFolder(fromSidebar: Bool) {
         guard !hasReviewModal, !isQuitting, !transferReconnectIsKey else { return }
+        if deferSelectionMetadataDeparture(resume: { [weak self] in self?.openFolder(fromSidebar: fromSidebar) }) { return }
         if !fromSidebar, keyReviewWindow == .preview { showGrid() }
         let profile = FolderOpenProfile.enabled ? FolderOpenProfile() : nil
         pickFolders("Open a photo folder", prompt: "Open Folder", multiple: true, profile: profile) { [weak self] urls in
@@ -875,20 +874,11 @@ final class Workspace {
     }
 
     func close(_ tab: ReviewTab) {
-        close(tab, discardingEditorialEdits: false)
-    }
-
-    private func close(_ tab: ReviewTab, discardingEditorialEdits: Bool) {
-        guard editorialDiscardRequest == nil else { return }
         guard tabs.contains(where: { $0 === tab }) else { return }
         if deferSelectionMetadataDeparture(in: tab.id, resume: { [weak self, weak tab] in
             guard let tab else { return }
             self?.close(tab)
         }) { return }
-        if !discardingEditorialEdits, hasPendingEditorialPastes(in: tab.id) {
-            editorialDiscardRequest = EditorialDiscardRequest(tabID: tab.id, window: keyReviewWindow)
-            return
-        }
         ingestGridTabWillClose(tab)
         releaseFolderBrowserContext(tab)
     }
@@ -920,18 +910,8 @@ final class Workspace {
         }
     }
 
-    func resolveEditorialDiscard(_ request: EditorialDiscardRequest, discard: Bool) {
-        guard editorialDiscardRequest?.id == request.id else { return }
-        editorialDiscardRequest = nil
-        if discard, let tab = tabs.first(where: { $0.id == request.tabID }) {
-            close(tab, discardingEditorialEdits: true)
-        }
-    }
-
-    private func hasPendingEditorialPastes(in tabID: UUID? = nil) -> Bool {
-        editorialPastes.contains {
-            (tabID == nil || $0.value.tabID == tabID) && $0.value.draft.hasPendingChanges && !marksStore.isWriting($0.key)
-        }
+    private func hasPendingEditorialPastes() -> Bool {
+        editorialPastes.values.contains { $0.draft.hasPendingChanges }
     }
 
     func toggleFavorite() {
@@ -1369,9 +1349,10 @@ final class Workspace {
         let extending = modifiers.contains(.shift)
         let toggling = modifiers.contains(.command)
         guard canFocus || extending || toggling else { return }
-        if deferSelectionMetadataDeparture(when: selectionMetadataScopeChanges(
+        if deferSelectionMetadataDeparture(when: id != tab.focus || afterSelection != nil || selectionMetadataScopeChanges(
             in: tab, selectedIDs: tab.selectionAfterChoosing(id, extending: extending, toggling: toggling)
-        ), resume: { [weak self] in
+        ), resume: { [weak self, weak tab] in
+            guard self?.activeTab === tab else { return }
             self?.select(id, modifiers: modifiers, surfaceMode: surfaceMode, afterSelection: afterSelection)
         }) { return }
         tab.choose(id, extending: extending, toggling: toggling, focusTarget: canFocus)
@@ -1380,6 +1361,23 @@ final class Workspace {
         }
         loadFocusedMetadata()
         afterSelection?()
+    }
+
+    func toggleFocusedSelection(_ id: String, in tab: ReviewTab, mode: ReviewMode) {
+        guard activeTab === tab, tab.thumbnailFocus(in: mode) == id else { return }
+        let selection = tab.selection.symmetricDifference([id])
+        if deferSelectionMetadataDeparture(when: selectionMetadataScopeChanges(in: tab, selectedIDs: selection),
+                                            resume: { [weak self, weak tab] in
+            if let tab { self?.toggleFocusedSelection(id, in: tab, mode: mode) }
+        }) { return }
+        tab.cancelPendingReviewPosition()
+        tab.selection = selection
+        if tab.scope == .selected {
+            // Keep the current photo available for a second press until the user moves away.
+            if mode == .grid { tab.holdFocusedFrame() }
+            tab.updateVisible(marks: marksStore.displaySnapshot, ratings: ratings, labels: portableLabels,
+                              knownLabelIDs: knownLabelIDs, surfaceMode: mode)
+        }
     }
 
     /// AppKit accessibility clients can replace a selection without a mouse or key event.
@@ -1437,20 +1435,30 @@ final class Workspace {
 
     func moveFocus(by delta: Int, extend: Bool = false, surfaceMode: ReviewMode? = nil) {
         guard let tab = activeTab, tab.canReviewPhotos else { return }
-        if extend && (surfaceMode ?? tab.mode) == .survey {
+        let mode = surfaceMode ?? tab.mode
+        if extend && mode == .survey {
             if let id = tab.survey.destination(delta) { chooseSurvey(id, modifiers: .shift) }
             return
         }
-        if extend && (surfaceMode ?? tab.mode) == .grid,
-           let target = tab.navigationTarget(by: delta, surfaceMode: .grid, allowsCurrent: true),
-           deferSelectionMetadataDeparture(when: selectionMetadataScopeChanges(
-               in: tab, selectedIDs: tab.selectionAfterChoosing(target.id, extending: true, toggling: false)
-           ), resume: { [weak self] in self?.moveFocus(by: delta, extend: extend, surfaceMode: surfaceMode) }) { return }
-        tab.advance(by: delta, extend: extend, surfaceMode: surfaceMode)
+        guard let target = tab.navigationTarget(by: delta, surfaceMode: mode, allowsCurrent: extend) else { return }
+        browsePhoto(target.id, in: tab, mode: mode, extend: extend)
+    }
+
+    /// A save can affect the sort order. Keep the photo requested at the keystroke.
+    func browsePhoto(_ id: String, in tab: ReviewTab, mode: ReviewMode, extend: Bool = false) {
+        guard activeTab === tab, tab.canReviewPhotos else { return }
+        if deferSelectionMetadataDeparture(in: tab.id, when: extend || tab.focused(in: mode)?.id != id,
+                                            resume: { [weak self, weak tab] in
+            if let tab { self?.browsePhoto(id, in: tab, mode: mode, extend: extend) }
+        }) { return }
+        if extend && mode == .grid { tab.choose(id, extending: true, toggling: false) }
+        else { tab.inspect(id, in: mode) }
         loadFocusedMetadata()
     }
 
     func showGrid() {
+        if deferSelectionMetadataDeparture(when: keyReviewWindow == .preview || activeReviewMode != .grid,
+                                           resume: { [weak self] in self?.showGrid() }) { return }
         if let presentReviewWindow { presentReviewWindow(.contactSheet) }
         else { activeTab?.mode = .grid }
     }
@@ -1458,8 +1466,10 @@ final class Workspace {
     func closePreview() {
         if deferSelectionMetadataDeparture(window: .preview, resume: { [weak self] in self?.closePreview() }) { return }
         if let previewWindow {
+            let needsContactSheet = contactSheetWindow?.isVisible != true
             if let dismissPreviewWindow { dismissPreviewWindow() }
             else { previewWindow.performClose(nil) }
+            if needsContactSheet { showGrid() }
             return
         }
         dismissPreviewWindow?()
@@ -1494,6 +1504,16 @@ final class Workspace {
 
     func reviewWindowDidBecomeKey(_ window: NSWindow) {
         if window === previewWindow || window === contactSheetWindow {
+            // A click or macOS window switch can bypass the review commands entirely.
+            let previous: ReviewWindow = surveyHasFocus ? .preview : .contactSheet
+            if !isQuitting, !hasReviewModal, let source = windowRouter.window(for: previous),
+               source !== window, source.isVisible,
+               deferSelectionMetadataDeparture(window: previous, resume: { [weak window] in
+                   window?.makeKeyAndOrderFront(nil)
+               }) {
+                source.makeKeyAndOrderFront(nil)
+                return
+            }
             surveyHasFocus = window === previewWindow
             if activeTab?.mode == .survey {
                 surveyPresentation.updateSystemBars(for: window)
@@ -1516,6 +1536,7 @@ final class Workspace {
     func findFilename() {
         guard let tab = activeTab, tab.canReviewPhotos, let window = NSApp?.keyWindow,
               permitsReviewCommands(in: window) else { return }
+        if deferSelectionMetadataDeparture(resume: { [weak self] in self?.findFilename() }) { return }
         if keyReviewWindow == .preview { showGrid() }
         tab.showsFilenameFind = true
         filenameFindRequest = UUID()
@@ -1531,6 +1552,8 @@ final class Workspace {
 
     func showPreview() {
         if previewWindow != nil {
+            if deferSelectionMetadataDeparture(when: keyReviewWindow != .preview,
+                                               resume: { [weak self] in self?.showPreview() }) { return }
             presentReviewWindow?(.preview)
         } else {
             openPreviewFromContactSheet()
@@ -1542,10 +1565,18 @@ final class Workspace {
         let selectedID = preferSingleSelection && tab.selection.count == 1 ? tab.selection.first : nil
         let selected = selectedID.flatMap { id in tab.position[id].map { tab.visible[$0] } }
         guard let capture = selected ?? tab.focused ?? tab.visibleSelectionOrFirst else { return }
+        presentOnePhoto(capture.id, in: tab)
+    }
+
+    private func presentOnePhoto(_ id: String, in tab: ReviewTab) {
+        guard activeTab === tab, tab.canReviewPhotos, tab.position[id] != nil else { return }
+        if deferSelectionMetadataDeparture(in: tab.id, resume: { [weak self, weak tab] in
+            if let tab { self?.presentOnePhoto(id, in: tab) }
+        }) { return }
         restoreSurvey()
-        let focusChanged = tab.focus != capture.id
+        let focusChanged = tab.focus != id
         tab.cancelPendingReviewPosition()
-        tab.inspect(capture.id)
+        tab.inspect(id)
         tab.mode = .preview
         if focusChanged { loadFocusedMetadata() }
         presentReviewWindow?(.preview)
@@ -1558,6 +1589,9 @@ final class Workspace {
         guard let tab = activeTab, tab.canReviewPhotos else { return }
         if layout == .survey { showSurvey(); return }
         if layout == .single {
+            if deferSelectionMetadataDeparture(when: tab.mode != .preview, resume: { [weak self] in
+                self?.setPreviewLayout(layout, from: window)
+            }) { return }
             restoreSurvey()
             tab.mode = .preview
             if tab.focused == nil, let frame = tab.visibleSelectionOrFirst {
@@ -1583,6 +1617,10 @@ final class Workspace {
     private func showComparison(layout: ReviewPreviewLayout? = nil, usingCurrentAsReference: Bool = false,
                                 presentWindow: Bool = true) {
         guard let tab = activeTab, let frames = tab.comparisonFrames(usingCurrentAsReference: usingCurrentAsReference) else { return }
+        if deferSelectionMetadataDeparture(in: tab.id, resume: { [weak self, weak tab] in
+            guard self?.activeTab === tab else { return }
+            self?.showComparison(layout: layout, usingCurrentAsReference: usingCurrentAsReference, presentWindow: presentWindow)
+        }) { return }
         restoreSurvey()
         let focusChanged = tab.focus != frames.candidate.id
         tab.cancelPendingReviewPosition()

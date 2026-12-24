@@ -127,7 +127,7 @@ final class BatchTemplateWindowUITests: XCTestCase {
         try await fixture.wait { city.isHittable }
         let globe = window.checkBoxes["City from GPS"]
         let checkbox = window.checkBoxes["Apply City"]
-        let apply = window.buttons["Apply to 1 Frame"]
+        let apply = window.buttons["Apply to 1 Photo"]
         func checked(_ element: XCUIElement) -> Bool { String(describing: element.value ?? "") == "1" }
         try await fixture.wait { globe.isHittable && checkbox.isHittable }
         XCTAssertFalse(checked(checkbox))
@@ -140,12 +140,16 @@ final class BatchTemplateWindowUITests: XCTestCase {
         try await fixture.wait { checked(globe) }
         city.click()
         city.typeText("Cambridge")
-        try await fixture.wait { !checked(globe) && checked(checkbox) }
+        try await fixture.wait { !checked(globe) && checked(checkbox) && apply.isEnabled }
+        app.typeKey(.return, modifierFlags: [])
+        let sidecar = fixture.root.appending(path: "Frame_000001.xmp")
+        XCTAssertTrue(apply.isEnabled)
         globe.click()
         try await fixture.wait { checked(globe) && city.value as? String == "" }
         capture(window, "City from GPS")
         globe.click()
         try await fixture.wait { city.value as? String == "Cambridge" && checked(checkbox) }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: sidecar.path))
         city.click()
         app.typeKey("a", modifierFlags: .command)
         app.typeKey(.delete, modifierFlags: [])
@@ -160,8 +164,7 @@ final class BatchTemplateWindowUITests: XCTestCase {
         city.click()
         city.typeText("Boston")
         apply.click()
-        let sidecar = fixture.root.appending(path: "Frame_000001.xmp")
-        try await fixture.wait { FileManager.default.fileExists(atPath: sidecar.path) && window.buttons["Apply to 1 Frame"].isEnabled }
+        try await fixture.wait { FileManager.default.fileExists(atPath: sidecar.path) && apply.isEnabled }
         XCTAssertFalse(window.staticTexts["Applied"].exists)
         let xml = try XMLDocument(contentsOf: sidecar)
         let cities = try xml.nodes(forXPath: "//*[local-name()='City'] | //@*[local-name()='City']")

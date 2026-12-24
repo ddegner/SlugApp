@@ -28,19 +28,35 @@ struct ReviewKeyRouterTests {
         ReviewKeyContext(surface: surface, bindings: ShortcutPreset.builtIns[0].bindings)
     }
 
-    @Test func returnAppliesPasteOnPhotoSurfacesAndStaysWithTextEditors() {
-        let enter = ReviewKeyEvent(chord: .init(key: "return"))
-        for surface in [ReviewKeySurface.grid, .canvas, .filmstrip, .metadata, .find] {
+    @Test func spaceOnlyTogglesSelectionOnThumbnailGridsAndRespectsTheActiveBinding() {
+        let space = ReviewKeyEvent(chord: .init(key: "space"))
+        for surface in [ReviewKeySurface.grid, .lightTable] {
             var keys = context(surface)
-            keys.singleSelection = true
-            if surface == .grid { #expect(ReviewKeyRouter.route(enter, in: keys) == .intent(.openPreview)) }
-            keys.hasPendingMetadataApplication = true
-            if surface == .metadata || surface == .find {
-                #expect(ReviewKeyRouter.route(enter, in: keys) == .ignored)
-            } else {
-                #expect(ReviewKeyRouter.route(enter, in: keys) == .intent(.applyCheckedMetadata))
-                #expect(ReviewKeyRouter.route(.init(chord: enter.chord, repeating: true), in: keys) == .consumed)
-            }
+            #expect(ReviewKeyRouter.route(space, in: keys) == .intent(.command(.toggleFocusedSelection)))
+            #expect(ReviewKeyRouter.route(.init(chord: space.chord, repeating: true), in: keys) == .consumed)
+            let replacement = ReviewKeyEvent(chord: .init(key: "k"))
+            keys.bindings[.toggleFocusedSelection] = replacement.chord
+            #expect(ReviewKeyRouter.route(space, in: keys) == .ignored)
+            #expect(ReviewKeyRouter.route(replacement, in: keys) == .intent(.command(.toggleFocusedSelection)))
+        }
+        for surface in [ReviewKeySurface.canvas, .filmstrip, .folders, .find, .toolbar, .metadata] {
+            #expect(ReviewKeyRouter.route(space, in: context(surface)) == .ignored)
+        }
+    }
+
+    @Test(arguments: ["\r", "\u{3}"])
+    func returnInspectsOnlyTheCurrentThumbnailAndLeavesOtherRespondersAlone(_ key: String) {
+        let enter = ReviewKeyEvent(chord: .init(key: key))
+        for surface in [ReviewKeySurface.grid, .lightTable, .canvas, .filmstrip, .metadata, .find, .folders, .toolbar] {
+            var keys = context(surface)
+            #expect(ReviewKeyRouter.route(enter, in: keys) == .ignored)
+            keys.hasFocusedPhoto = true
+            let grid = surface == .grid || surface == .lightTable
+            #expect(ReviewKeyRouter.route(enter, in: keys) == (grid ? .intent(.inspectCurrentPhoto) : .ignored))
+            #expect(ReviewKeyRouter.route(.init(chord: enter.chord, repeating: true), in: keys) == (grid ? .consumed : .ignored))
+            keys.composing = true
+            #expect(ReviewKeyRouter.route(enter, in: keys) == .ignored)
+            keys.composing = false
             keys.blocked = true
             #expect(ReviewKeyRouter.route(enter, in: keys) == .ignored)
         }

@@ -194,7 +194,8 @@ final class SurveyWindowPresentation: NSObject {
     private func fit(to screen: NSScreen) {
         guard let window else { return }
         var safeFrame = screen.frame
-        safeFrame.size.height -= screen.safeAreaInsets.top
+        // AppKit can round a half-point height up into the display's top inset.
+        safeFrame.size.height = (safeFrame.height - screen.safeAreaInsets.top).rounded(.down)
         if window.frame != safeFrame { window.setFrame(safeFrame, display: true) }
         // Child windows move with their parent. Always align the backing after moving Preview.
         if let backdrop, backdrop.frame != screen.frame { backdrop.setFrame(screen.frame, display: true) }

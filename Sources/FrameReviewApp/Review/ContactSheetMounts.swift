@@ -69,7 +69,7 @@ final class ContactSheetMounts: NSView {
 
     func update(grid: OriginalAspectGeometry.ContactSheet?, viewport: CGRect,
                 ids: [String], selection: Set<String>, focus: String?, force: Bool) {
-        guard let grid, !selection.isEmpty, !ids.isEmpty, !viewport.isEmpty else {
+        guard let grid, focus != nil || !selection.isEmpty, !ids.isEmpty, !viewport.isEmpty else {
             if geometry != nil {
                 geometry = nil
                 selected.removeAll(keepingCapacity: true)
@@ -89,8 +89,10 @@ final class ContactSheetMounts: NSView {
         // middle of a selection at the edge of the viewport.
         let start = min(ids.count, max(0, first - 1) * grid.columns)
         let limit = min(ids.count, (range.upperBound + 1) * grid.columns)
-        let indices = (start..<limit).filter { selection.contains(ids[$0]) }
-        let current = indices.first { ids[$0] == focus && range.contains($0 / grid.columns) }
+        let indices = selection.isEmpty ? [] : (start..<limit).filter { selection.contains(ids[$0]) }
+        let current = focus.flatMap { id in
+            (start..<limit).first { ids[$0] == id && range.contains($0 / grid.columns) }
+        }
         let redrawSelection = resized || indices != selected
         guard redrawSelection || current != currentIndex else { return }
         geometry = grid
@@ -99,7 +101,10 @@ final class ContactSheetMounts: NSView {
         currentIndex = current
         let region = CGRect(x: 0, y: top + CGFloat(first) * grid.rowPitch,
                             width: grid.viewportWidth, height: CGFloat(rows.count) * grid.rowPitch)
-        let fill = redrawSelection ? Self.selectionPath(grid: grid, rows: rows, selected: Set(indices)) : backing.path
+        var fill = backing.path
+        if redrawSelection {
+            fill = indices.isEmpty ? nil : Self.selectionPath(grid: grid, rows: rows, selected: Set(indices))
+        }
         display(fill: fill, current: current.map { grid.frame(at: $0) }, region: region, position: region.origin)
     }
 

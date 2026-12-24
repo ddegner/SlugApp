@@ -23,6 +23,8 @@ package struct TIFFXMPDirectory {
     static let rasterLimit = 512 * 1024 * 1024
     package static let packetLimit = 16 * 1024 * 1024
     package static let xmpTag: UInt16 = 700
+    package static let contentCredentialsTag: UInt16 = 52545
+    package static let directoryPointers: Set<UInt16> = [330, 34665, 34853, 40965]
 
     package let order: TIFFByteOrder
     package let entries: Range<Int>

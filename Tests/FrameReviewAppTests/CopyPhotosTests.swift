@@ -84,7 +84,7 @@ struct CopyPhotosTests {
         workspace.select(second.id, surfaceMode: .grid)
         await plan.value
         let preview = try #require(draft.copyPreview)
-        #expect(Set(preview.items.map { $0.destination.lastPathComponent }) == ["First.JPG", "First.xmp"])
+        #expect(Set(preview.items.map { $0.destination.lastPathComponent }) == ["First.JPG", "First.JPG.xmp"])
         let jpegURL = try #require(preview.items.first { $0.embedsMetadata }?.destination)
         let xmpURL = try #require(preview.items.first { $0.destination.pathExtension == "xmp" }?.destination)
 
@@ -461,7 +461,7 @@ struct CopyPhotosTests {
         #expect(try await operations.jobs().isEmpty)
     }
 
-    @Test(arguments: [CopyPhotoComponents.both, .jpegOnly, .rawOnly])
+    @Test(arguments: CopyPhotoComponents.allCases)
     func oneActionCopiesOnlyMatchingImagesAndUnchangedCompanions(_ component: CopyPhotoComponents) async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
@@ -493,6 +493,7 @@ struct CopyPhotosTests {
         let expected: Set<String> = switch component {
         case .both: Set(originals.keys)
         case .rawOnly: ["OnlyRaw.ARW", "Pair.ARW", "Pair.xmp", "Pair.acr"]
+        case .developedOnly: ["Alone.JPG", "Pair.jpg", "Pair.xmp", "Single.heic"]
         case .jpegOnly: ["Alone.JPG", "Pair.jpg", "Pair.xmp"]
         }
         #expect(workspace.dialog == nil)
@@ -706,7 +707,7 @@ struct CopyPhotosTests {
         await workspace.transferTask?.value
         #expect(try Data(contentsOf: copy) == sourceBytes)
         #expect(try Data(contentsOf: existing) == existingBytes)
-        let sidecar = copy.deletingPathExtension().appendingPathExtension("xmp")
+        let sidecar = copy.appendingPathExtension("xmp")
         #expect(try await workspace.metadata.read(sidecar).metadata.caption == "Frame 0037")
         workspace.selectAll()
         workspace.beginCopyPhotos()
@@ -1343,7 +1344,7 @@ struct CopyPhotosTests {
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
         try #require(sidecars.count == 2)
         for (index, sidecar) in sidecars.enumerated() {
-            let nameParts = sidecar.deletingPathExtension().lastPathComponent.split(separator: "_")
+            let nameParts = sidecar.deletingPathExtension().deletingPathExtension().lastPathComponent.split(separator: "_")
             try #require(nameParts.count == 3)
             #expect(nameParts[0] == (index == 0 ? "First" : "Second"))
             #expect(nameParts[2] == (index == 0 ? "009" : "010"))
@@ -1397,7 +1398,7 @@ struct CopyPhotosTests {
         let committing = try #require(workspace.commitTransfer(draft))
         await committing.value
         await workspace.transferTask?.value
-        let copied = try await workspace.metadata.read(preview.destination.appending(path: "Frame.xmp"))
+        let copied = try await workspace.metadata.read(preview.destination.appending(path: "Frame.JPG.xmp"))
         #expect(copied.metadata.caption == "Reviewed desk")
         #expect(try Data(contentsOf: preview.destination.appending(path: "Frame.JPG")) == photo)
         #expect(!FileManager.default.fileExists(atPath: fixture.photos.appending(path: "Frame.xmp").path))

@@ -2,8 +2,6 @@ import Foundation
 
 /// Shared status vocabulary for native grid tiles and SwiftUI filmstrip tiles.
 struct PhotoAccessibilityDescription {
-    let filename: String
-    let format: String
     let selected: Bool?
     let tagged: Bool
     let rating: Int?
@@ -20,6 +18,4 @@ struct PhotoAccessibilityDescription {
         return [selected.map { $0 ? "Selected" : "Unselected" }, tagged ? "Tagged" : "Untagged", stars,
                 label.isEmpty ? "No color label" : "\(label) label"].compactMap { $0 }.joined(separator: ", ")
     }
-
-    var summary: String { [filename, format, value].joined(separator: ", ") }
 }

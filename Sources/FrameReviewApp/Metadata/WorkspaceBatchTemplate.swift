@@ -68,7 +68,7 @@ final class BatchTemplateExecution {
         JobStatus(id: jobID, workflow: .batchMetadata, phase: stopRequested ? .stopping : (isWriting ? .running : .checking),
                   progress: .init(completed: isWriting ? verified : checked, total: total),
                   destination: destination,
-                  message: isWriting ? "Writing metadata." : "Checking the selected frames and sidecars.",
+                  message: isWriting ? "Writing metadata." : "Checking the selected photos and sidecars.",
                   canStop: !stopRequested && verified < total)
     }
 }
@@ -107,7 +107,7 @@ extension Workspace {
             if let conflict = batchTemplateConflict(for: selection) { throw BatchTemplateReviewError(conflict) }
         }
         guard let input = MetadataBatchInput(self, surface: selection?.mode ?? activeReviewMode) else {
-            throw BatchTemplateReviewError("Open the folder with the selected frames.")
+            throw BatchTemplateReviewError("Open the folder with the selected photos.")
         }
         if let issue = batchScopeIssue(input.tab, lease: input.lease, captures: input.selected, acceptingSelection: true) { throw issue }
         if let error = template.validationError { throw error }
@@ -141,7 +141,7 @@ extension Workspace {
         baseline: [String: SelectionMetadataBaseline.Target]? = nil, accepted: [PhotoCapture]? = nil,
         stop: @Sendable () -> Bool = { false }
     ) async throws -> BatchTemplateReview {
-        guard let input else { throw BatchTemplateReviewError("Open the folder with the selected frames.") }
+        guard let input else { throw BatchTemplateReviewError("Open the folder with the selected photos.") }
         let tab = input.tab
         // A preceding verified mark may have advanced the original capture's revision.
         let selected = accepted ?? input.selected
@@ -158,7 +158,7 @@ extension Workspace {
         }
 
         guard !captures.isEmpty, edit.hasChanges else {
-            throw BatchTemplateReviewError("Select frames and enable the fields to apply.")
+            throw BatchTemplateReviewError("Select photos and enable the fields to apply.")
         }
         if accepted == nil, let error = batchScopeIssue(tab, lease: input.lease, captures: captures) { throw error }
         let templatePlaces: MetadataTemplatePlaces?
@@ -207,7 +207,7 @@ extension Workspace {
         execution.task = enqueueMetadata(.batch(execution, input.policy), captures: targets) { [self] photos in
             defer { metadataSaves.batchSidecarsReady.subtract(ids) }
             recordJobLog(jobID: id, workflow: .batchMetadata, step: "Started",
-                         message: "Checking \(execution.total) selected frames before writing metadata.",
+                         message: "Checking \(execution.total) selected photos before writing metadata.",
                          affectedPath: execution.destination)
             do {
                 if execution.stopRequested { throw CancellationError() }
@@ -270,7 +270,7 @@ extension Workspace {
             execution.checked = execution.total
             execution.isWriting = true
             recordJobLog(jobID: execution.jobID, workflow: .batchMetadata, step: "Writing metadata",
-                         message: "Checked all \(execution.total) frames in this attempt.", affectedPath: execution.destination)
+                         message: "Checked all \(execution.total) photos in this attempt.", affectedPath: execution.destination)
         case .committed, .projected: break
         case .verified(let index, let write):
             let target = review.targets[index]

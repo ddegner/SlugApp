@@ -190,7 +190,7 @@ struct ReviewMarkTagButton: View {
     let toggle: () -> Void
 
     var body: some View {
-        PaneIconButton(title: picked ? "Untag Frame" : "Tag Frame",
+        PaneIconButton(title: picked ? "Untag Photo" : "Tag Photo",
                        symbol: picked ? "tag.fill" : "tag",
                        help: workspace.shortcutHelp(picked ? "Untag" : "Tag", for: .toggleTag), action: toggle)
             .accessibilityValue(picked ? "Tagged" : "Untagged")

@@ -1,6 +1,35 @@
 import AppKit
 import SwiftUI
 
+/// Window activity changes the surrounding UI only. Keep image layers at full opacity.
+struct ReviewWindowContrast: Equatable {
+    let controls: Double
+    let indicators: Double
+
+    init(active: Bool, increased: Bool) {
+        controls = active ? 1 : (increased ? 0.88 : 0.70)
+        indicators = active ? 1 : (increased ? 0.85 : 0.55)
+    }
+}
+
+extension EnvironmentValues {
+    var reviewWindowContrast: ReviewWindowContrast {
+        ReviewWindowContrast(active: appearsActive, increased: colorSchemeContrast == .increased)
+    }
+}
+
+private struct ReviewWindowControl: ViewModifier {
+    @Environment(\.reviewWindowContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        content.opacity(contrast.controls)
+    }
+}
+
+extension View {
+    func reviewWindowControl() -> some View { modifier(ReviewWindowControl()) }
+}
+
 @MainActor
 enum ReviewTheme {
     static let toolbar = gray(0x23)

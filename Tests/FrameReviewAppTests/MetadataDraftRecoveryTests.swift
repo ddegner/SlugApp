@@ -113,6 +113,7 @@ struct MetadataDraftRecoveryTests {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let (workspace, capture) = try await fixture.open()
+        workspace.preferences.metadataWriteMode = .sidecar
         workspace.updateMetadata(capture) { $0.caption = "Earlier draft" }
         workspace.updateMetadata(capture) {
             $0.caption = "Latest caption\nSecond line"
@@ -126,6 +127,7 @@ struct MetadataDraftRecoveryTests {
         #expect(!FileManager.default.fileExists(atPath: capture.sidecar.path))
 
         let (reopened, restoredCapture) = try await fixture.open()
+        reopened.preferences.metadataWriteMode = .sidecar
         let draft = try #require(reopened.drafts[restoredCapture.id])
         #expect(draft.value.caption == "Latest caption\nSecond line")
         #expect(draft.value.headline == "Local headline")
@@ -162,6 +164,7 @@ struct MetadataDraftRecoveryTests {
                                       in: unmodified.primary, expected: old.version)
 
         let (workspace, capture) = try await fixture.open()
+        workspace.preferences.metadataWriteMode = .sidecar
         let draft = try #require(workspace.drafts[capture.id])
         #expect(draft.value.keywords == original)
         #expect(!draft.isDirty)
@@ -322,6 +325,7 @@ struct MetadataDraftRecoveryTests {
         let fixture = try Fixture(includeNextFrame: true)
         defer { fixture.remove() }
         let (workspace, capture) = try await fixture.open()
+        workspace.preferences.metadataWriteMode = .sidecar
         let tab = try #require(workspace.activeTab)
         defer { workspace.close(tab) }
         let next = try #require(tab.visible.first { $0.filename == "B.jpg" })
@@ -372,8 +376,9 @@ struct MetadataDraftRecoveryTests {
             embedStarted.withLock { $0 = true }
             guard releaseImage.wait(timeout: .now() + .seconds(10)) == .success else { throw CancellationError() }
         }
+        try Data([1]).write(to: fixture.photos.appending(path: "A.NEF"))
         let (workspace, capture) = try await fixture.open(metadataWriter: sidecarWriter, embeddingWriter: imageWriter)
-        workspace.preferences.metadataWriteMode = .sidecarRAWAndJPEG
+        workspace.preferences.metadataWriteMode = .sidecarAndJPEG
         let tab = try #require(workspace.activeTab)
         let next = try #require(tab.visible.last)
         defer {
@@ -398,12 +403,12 @@ struct MetadataDraftRecoveryTests {
         try await waitUntil { embedStarted.withLock { $0 } }
         let reader = XMPStore()
         #expect(try await reader.read(capture.sidecar).metadata.caption == "Background caption")
-        #expect(try await reader.readEmbedded(capture.primary.url).caption == nil)
+        #expect(try await reader.readEmbedded(capture.raster!.url).caption == nil)
         #expect(workspace.metadataPending.contains(capture.id))
         releaseImage.signal()
         try await flush(workspace)
 
-        #expect(try await reader.readEmbedded(capture.primary.url).caption == "Background caption")
+        #expect(try await reader.readEmbedded(capture.raster!.url).caption == "Background caption")
         #expect(workspace.displayedJobStatus == nil)
         #expect(workspace.metadataPending.isEmpty)
     }
@@ -412,6 +417,9 @@ struct MetadataDraftRecoveryTests {
     func reopeningNeverWritesAnInterruptedJPEGSave(_ state: String) async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
+        if state != "sidecar fallback" {
+            _ = try await XMPStore().apply(.init(rating: .set(1)), to: fixture.photos.appending(path: "A.jpg.xmp"), expected: .missing)
+        }
         if state == "sidecar fallback" {
             let jpeg = fixture.photos.appending(path: "A.jpg")
             let original = try Data(contentsOf: jpeg)
@@ -474,6 +482,7 @@ struct MetadataDraftRecoveryTests {
     @Test func reopeningRetainsFailedEmbeddingWithoutResubmission() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
+        _ = try await XMPStore().apply(.init(rating: .set(1)), to: fixture.photos.appending(path: "A.jpg.xmp"), expected: .missing)
         var captures: [PhotoCapture] = []
         for try await scan in PhotoLibrary.scan(fixture.photos) where scan.isComplete { captures = scan.captures }
         let capture = try #require(captures.first)
@@ -561,7 +570,7 @@ struct MetadataDraftRecoveryTests {
         try await flush(workspace)
 
         #expect(workspace.focusedCapture?.id == destination.id)
-        #expect(try await workspace.metadata.read(capture.sidecar).metadata.caption == "Submitted caption")
+        #expect(try await workspace.metadata.readEmbedded(capture.primary.url).caption == "Submitted caption")
         let (reopened, _) = try await fixture.open()
         let restoredCapture = try #require(reopened.activeTab?.byID[capture.id])
         reopened.activeTab?.inspect(capture.id)
@@ -602,6 +611,7 @@ struct MetadataDraftRecoveryTests {
     @Test func pastedCaptionLineEndingsSaveToSidecarAndJPEG() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
+        _ = try await XMPStore().apply(.init(rating: .set(1)), to: fixture.photos.appending(path: "A.jpg.xmp"), expected: .missing)
         let (workspace, capture) = try await fixture.open()
         let tab = try #require(workspace.activeTab)
         defer { workspace.close(tab) }
@@ -976,6 +986,7 @@ struct MetadataDraftRecoveryTests {
         try corrupt.write(to: fixture.checkpoint)
 
         let (workspace, capture) = try await fixture.open()
+        workspace.preferences.metadataWriteMode = .sidecar
         #expect(workspace.notice?.contains("Local caption drafts could not be opened") == true)
         workspace.notice = nil
         workspace.updateMetadata(capture) { $0.caption = "Caption saved to the sidecar" }

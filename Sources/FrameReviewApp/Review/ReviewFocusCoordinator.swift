@@ -28,6 +28,7 @@ final class ReviewFocusCoordinator {
     @ObservationIgnored private var photoNavigation: Field?
     @ObservationIgnored weak var folderNavigation: FolderListFocus?
     @ObservationIgnored var focusPhoto: (() -> Void)?
+    @ObservationIgnored var deferLeavingMetadata: ((@escaping @MainActor () -> Void) -> Bool)?
 
     private var navigationTarget: ReviewFocusTarget { photoTarget == .grid ? .grid : .filmstrip }
 
@@ -147,10 +148,21 @@ final class ReviewFocusCoordinator {
             return true
         }
         let next = ordered[nextIndex]
-        guard window.makeFirstResponder(next.control) else { return true }
-        next.focus()
-        record(next.target)
-        if case .metadata = next.target, let control = next.control { control.scrollToVisible(control.bounds) }
+        let move: @MainActor () -> Void = { [weak self, weak window] in
+            guard let self, let window else { return }
+            if let control = next.control, control.window !== window { return }
+            guard window.makeFirstResponder(next.control) else { return }
+            next.focus()
+            record(next.target)
+            if case .metadata = next.target, let control = next.control { control.scrollToVisible(control.bounds) }
+        }
+        if case .metadata = current {
+            switch next.target {
+            case .metadata: break
+            default: if deferLeavingMetadata?(move) == true { return true }
+            }
+        }
+        move()
         return true
     }
 
@@ -193,9 +205,15 @@ final class ReviewFocusCoordinator {
         return result == .consumed
     }
 
-    func returnToPhoto(in window: NSWindow) {
+    func returnToPhoto(in window: NSWindow, stagingPaste: Bool = false) {
         guard case .metadata = actualTarget(in: window) else { return }
-        // Ending editing commits the current binding; it does not discard a draft or save a batch.
+        if !stagingPaste, deferLeavingMetadata?({ [weak self, weak window] in
+            if let window { self?.moveToPhoto(in: window) }
+        }) == true { return }
+        moveToPhoto(in: window)
+    }
+
+    private func moveToPhoto(in window: NSWindow) {
         guard window.makeFirstResponder(nil) else { return }
         record(photoTarget)
         focusPhoto?()

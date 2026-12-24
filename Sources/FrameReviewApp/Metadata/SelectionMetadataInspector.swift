@@ -20,7 +20,6 @@ struct EditorialMetadataInspector<Status: View>: View {
     let configure: () -> Void
     let move: ([InspectorField], InspectorField?, InspectorFieldCollection) -> Void
     @ViewBuilder let status: () -> Status
-    @Environment(\.reviewPaneIsVisible) private var isPaneVisible
     @State private var replacing: Set<InspectorField> = []
 
     var body: some View {
@@ -183,7 +182,8 @@ struct EditorialMetadataInspector<Status: View>: View {
     private var footer: some View {
         let canApply = canEdit && apply.isEnabled
         let clears = draft.checked.count { value(for: $0) == .empty }
-        let editing = fieldFocus.wrappedValue != nil || iptcFocus.wrappedValue != nil
+        let count = session?.scope.count ?? 1
+        let applyTitle = count == 1 ? "Apply" : "Apply to \(count.formatted()) Photos"
         return HStack(spacing: 8) {
             if draft.hasInvalidKeywords {
                 Text("Check keyword quotes").font(.caption).foregroundStyle(.orange)
@@ -194,13 +194,13 @@ struct EditorialMetadataInspector<Status: View>: View {
             Spacer(minLength: 0)
             Button("Discard", action: discard)
                 .disabled(isSaving || !draft.canDiscard)
-            let count = session?.scope.count ?? 1
-            Button(draft.isPaste ? "Apply" : "Apply to \(count.formatted()) Frames", action: apply.perform)
+            Button(applyTitle, action: apply.perform)
                 .buttonStyle(.borderedProminent)
-                .keyboardShortcut(isPaneVisible && !editing && canApply ? .defaultAction : nil)
                 .disabled(!canApply)
                 .accessibilityHint(apply.disabledReason ?? "")
-                .help(apply.disabledReason ?? workspace.shortcutHelp("Apply checked fields to the selected photos", for: .saveMetadata))
+                .help(apply.disabledReason ?? workspace.shortcutHelp(
+                    count == 1 ? "Apply checked fields to this photo" : "Apply checked fields to \(count.formatted()) photos",
+                    for: .saveMetadata))
         }
         .controlSize(.small)
         .padding(8)

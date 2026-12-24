@@ -39,18 +39,15 @@ extension Workspace {
         }
         guard let tab = activeTab, let id = tab.survey.destination(delta, acrossGroups: acrossGroups, orientation: orientation) else { return }
         if extend { chooseSurvey(id, modifiers: .shift) }
-        else {
-            tab.inspect(id, in: .survey)
-            loadFocusedMetadata()
-        }
+        else { browsePhoto(id, in: tab, mode: .survey) }
     }
 
     func showSurvey(onSecondDisplay: Bool = false) {
         guard let tab = activeTab, tab.canReviewPhotos else { return }
+        if deferSelectionMetadataDeparture(resume: { [weak self] in
+            self?.showSurvey(onSecondDisplay: onSecondDisplay)
+        }) { return }
         if tab.mode != .survey {
-            if deferSelectionMetadataDeparture(resume: { [weak self] in
-                self?.showSurvey(onSecondDisplay: onSecondDisplay)
-            }) { return }
             previewSession?.fit()
             previewSession?.candidateLoader.suspend()
             previewSession?.referenceLoader.suspend()
@@ -96,12 +93,16 @@ extension Workspace {
 
     func inspectSurvey(at point: CGPoint = PreviewAnchor.midpoint) {
         guard let tab = activeTab, tab.mode == .survey, tab.survey.focused != nil, let previewSession else { return }
+        if deferSelectionMetadataDeparture(when: !tab.survey.isInspecting, resume: { [weak self] in
+            self?.inspectSurvey(at: point)
+        }) { return }
         tab.survey.isInspecting = true
         previewSession.focusEye(at: point)
     }
 
     func restoreSurvey() {
         guard let tab = activeTab, tab.mode == .survey else { return }
+        if deferSelectionMetadataDeparture(when: tab.survey.isInspecting, resume: { [weak self] in self?.restoreSurvey() }) { return }
         tab.survey.isInspecting = false
         previewSession?.fit()
     }

@@ -122,11 +122,23 @@ final class SelectionMetadataSession {
 @MainActor
 struct SelectionMetadataDeparture {
     enum Decision { case save, discard, cancel }
+    enum Edit {
+        case selection(SelectionMetadataSession)
+        case paste(SingleEditorialPaste)
+    }
 
     let id = UUID()
-    let session: SelectionMetadataSession
+    let edit: Edit
     let window: ReviewWindow
     let resume: @MainActor () -> Void
+    var isSaving = false
+
+    var applyTitle: String {
+        switch edit {
+        case .selection(let session): "Apply to \(session.scope.count.formatted()) Photos"
+        case .paste: "Apply to 1 Photo"
+        }
+    }
 }
 
 @MainActor @Observable
@@ -158,6 +170,8 @@ extension Workspace {
 
     var selectionMetadataLoadTask: Task<Void, Never>? { selectionMetadataState.loadTask }
 
+    /// Keep the original edit and the requested action together. A second event cannot
+    /// replace the destination while the photographer decides or a write is in progress.
     @discardableResult
     func deferSelectionMetadataDeparture(
         in tabID: UUID? = nil, when leaves: @autoclosure () -> Bool = true,
@@ -165,12 +179,23 @@ extension Workspace {
     ) -> Bool {
         let state = selectionMetadataState
         if state.departure != nil { return true }
-        guard let session = state.sessions.values.first(where: {
+        let edit: SelectionMetadataDeparture.Edit
+        var pending: Task<Void, Never>?
+        if let session = state.sessions.values.first(where: {
             (tabID == nil || $0.scope.tabID == tabID) && $0.isDirty
-        }), leaves() else { return false }
-        let departure = SelectionMetadataDeparture(session: session, window: window ?? keyReviewWindow, resume: resume)
+        }) {
+            edit = .selection(session)
+            pending = session.saveTask
+        } else if let paste = editorialPastes.values.first(where: {
+            (tabID == nil || $0.tabID == tabID) && $0.draft.hasPendingChanges
+        }) {
+            edit = .paste(paste)
+            pending = metadataSaves.write(for: paste.capture.id)
+        } else { return false }
+        guard leaves() else { return false }
+        let departure = SelectionMetadataDeparture(edit: edit, window: window ?? keyReviewWindow, resume: resume)
         state.departure = departure
-        if let save = session.saveTask { finishSelectionMetadataDeparture(departure, after: save) }
+        if let pending { finishSelectionMetadataDeparture(departure, after: pending) }
         return true
     }
 
@@ -178,9 +203,20 @@ extension Workspace {
         selectionMetadataScope(in: session.origin) == session.scope
     }
 
-    func canSaveSelectionMetadataDeparture(_ departure: SelectionMetadataDeparture) -> Bool {
-        selectionMetadataScope(in: departure.session.origin) == departure.session.scope
-            && departure.session.canSave && !needsHiddenReview(departure.session.draft)
+    func departureApplyAction(_ departure: SelectionMetadataDeparture) -> ReviewCommandAction {
+        switch departure.edit {
+        case .selection(let session):
+            guard isCurrentSelectionMetadataSession(session), selectionMetadataSession(for: session.scope) === session else {
+                return .init(isEnabled: false, reason: "The original selection is no longer available.") {}
+            }
+            return metadataSaveAction(in: session.origin)
+        case .paste(let paste):
+            guard activeTab?.id == paste.tabID, editorialPastes[paste.capture.id]?.draft === paste.draft,
+                  activeTab?.focused(in: paste.origin) == paste.capture, selectionMetadataScope(in: paste.origin) == nil else {
+                return .init(isEnabled: false, reason: "The original photo is no longer available.") {}
+            }
+            return metadataSaveAction(in: paste.origin, displayed: paste.capture)
+        }
     }
 
     func selectionMetadataScopeChanges(
@@ -188,6 +224,10 @@ extension Workspace {
         ratings enabledRatings: Set<Int>? = nil, colors enabledColors: Set<LocalLabel>? = nil,
         filenameQuery: String? = nil, marks projectedMarks: [String: LocalMark]? = nil
     ) -> Bool {
+        // A paste can belong to the current photo even with an empty selection.
+        if editorialPastes.values.contains(where: { $0.tabID == tab.id && $0.draft.hasPendingChanges }) {
+            return true
+        }
         let ids = selectedIDs ?? tab.selection
         let captures = ids.compactMap { tab.byID[$0] }
         let query = tab.makeFilenameFindQuery(filenameQuery ?? tab.filenameQuery)
@@ -214,21 +254,31 @@ extension Workspace {
 
     func resolveSelectionMetadataDeparture(_ departure: SelectionMetadataDeparture, decision: SelectionMetadataDeparture.Decision) {
         let state = selectionMetadataState
-        guard state.departure?.id == departure.id else { return }
-        let session = departure.session
+        guard state.departure?.id == departure.id, state.departure?.isSaving == false else { return }
         switch decision {
         case .cancel:
             state.departure = nil
         case .discard:
-            guard !session.isSaving else { return }
-            if selectionMetadataScope(in: session.origin) == session.scope { discardSelectionMetadataEdits(in: session.scope) }
-            else { state.sessions.removeValue(forKey: session.scope) }
+            switch departure.edit {
+            case .selection(let session):
+                guard !session.isSaving else { return }
+                if isCurrentSelectionMetadataSession(session) { discardSelectionMetadataEdits(in: session.scope) }
+                else { state.sessions.removeValue(forKey: session.scope) }
+            case .paste(let paste):
+                guard editorialPastes[paste.capture.id]?.draft === paste.draft else { state.departure = nil; return }
+                discardEditorialPaste(for: paste.capture)
+            }
             state.departure = nil
             departure.resume()
         case .save:
-            guard canSaveSelectionMetadataDeparture(departure) else { return }
-            saveSelectionMetadata(in: session.scope)
-            guard let save = session.saveTask else {
+            let action = departureApplyAction(departure)
+            guard action.isEnabled else { return }
+            action.perform()
+            let task = switch departure.edit {
+            case .selection(let session): session.saveTask
+            case .paste(let paste): metadataSaves.write(for: paste.capture.id)
+            }
+            guard let save = task else {
                 state.departure = nil
                 return
             }
@@ -237,11 +287,20 @@ extension Workspace {
     }
 
     private func finishSelectionMetadataDeparture(_ departure: SelectionMetadataDeparture, after save: Task<Void, Never>) {
+        selectionMetadataState.departure?.isSaving = true
         Task { [weak self] in
             await save.value
             guard let self, selectionMetadataState.departure?.id == departure.id else { return }
             selectionMetadataState.departure = nil
-            if !departure.session.isDirty { departure.resume() }
+            switch departure.edit {
+            case .selection(let session):
+                guard !session.isDirty else { return }
+            case .paste(let paste):
+                let id = paste.capture.id
+                guard editorialPastes[id] == nil, marksStore.error(for: id) == nil,
+                      metadataSaves.interruptedSidecars[id] == nil else { return }
+            }
+            departure.resume()
         }
     }
 

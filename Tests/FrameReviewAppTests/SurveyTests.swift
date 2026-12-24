@@ -91,7 +91,7 @@ struct SurveyTests {
         _ = NSApplication.shared
         let menu = NSHostingMenu(rootView: PhotoContextMenu(actions: actions))
         #expect(menu.items.prefix(8).map(\.title) == [
-            "Preview", "Light Table", "Export Photos…", "Open in macOS Preview", "Reveal in Finder", "", "Rename 2 Photos…", "Copy Metadata from This Photo",
+            "Preview", "Light Table", "Export 2 Selected Photos…", "Open in macOS Preview", "Reveal in Finder", "", "Rename 2 Photos…", "Copy Metadata from This Photo",
         ])
         #expect(menu.items.last?.title == "Move 2 Photos to Trash")
         let trash = try #require(menu.item(withTitle: "Move 2 Photos to Trash"))
@@ -217,7 +217,7 @@ struct SurveyTests {
         #expect(tab.selectedCaptures(in: .grid) == [frames[0]])
         workspace.setFilenameQuery("B-portrait", in: tab)
         let departure = try #require(workspace.selectionMetadataState.departure)
-        #expect(workspace.canSaveSelectionMetadataDeparture(departure))
+        #expect(workspace.departureApplyAction(departure).isEnabled)
         workspace.resolveSelectionMetadataDeparture(departure, decision: .cancel)
         #expect(tab.filenameQuery == "A-portrait")
         #expect(session.isDirty)
@@ -291,6 +291,7 @@ struct SurveyTests {
             #expect(workspace.selectionMetadataScope?.captureIDs == Set(expected.map(\.id)))
             // Both toolbars are live even when the other window has keyboard focus.
             workspace.surveyHasFocus.toggle()
+            #expect(workspace.reviewCommandAction(.exportPhotos, surfaceMode: mode).title == "Export 2 Selected Photos…")
             workspace.reviewCommandAction(.exportPhotos, surfaceMode: mode).perform()
             #expect(workspace.exports.draft?.captures == expected)
             workspace.exports.draft = nil
@@ -882,6 +883,13 @@ extension SurveyTests {
         defer { window.contentView = nil }
         let tiles = photos.indices.map { CGRect(x: $0 * 100, y: 0, width: 98, height: 98) }
         surface.input = SurveyPointerSurface(workspace: workspace, tab: tab, photos: photos, tiles: tiles, orientation: .rows, lift: .constant(nil))
+        let help = try #require(surface.photoToolTip(at: CGPoint(x: 240, y: 50))).accessibilityLabel
+        #expect(help.contains(photos[2].filename))
+        #expect(!help.contains(photos[0].filename))
+        #expect(surface.photoToolTip(at: CGPoint(x: 199, y: 50)) == nil)
+        #expect(surface.photoToolTip(at: CGPoint(x: 280, y: 80)) == nil)
+        #expect(tab.selection == selection)
+        #expect(tab.survey.focus == focus)
         let event = try #require(NSEvent.mouseEvent(
             with: .rightMouseDown, location: surface.convert(CGPoint(x: 240, y: 50), to: nil),
             modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
@@ -913,6 +921,69 @@ extension SurveyTests {
         #expect(action.isEnabled)
         #expect(keyboard && actual == 3)
         await w.focusedMetadataTask?.value
+    }
+
+    @Test func lightTableKeysResolveEditsBeforeInspectingTheCurrentThumbnail() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (workspace, tab, photos) = (fixture.workspace, fixture.tab, fixture.photos)
+        let session = PreviewSession()
+        workspace.previewSession = session
+        fixture.seedTags(Array(photos.prefix(3)))
+        workspace.showSurvey()
+        workspace.setFilenameQuery("portrait", in: tab)
+        let selection = Set(photos.prefix(2).map(\.id))
+        tab.selection = selection
+        tab.anchor = photos[0].id
+        tab.inspect(photos[1].id, in: .survey)
+        #expect(fixture.key("rightArrow", mode: .survey))
+        #expect(tab.survey.focused == photos[2] && tab.focused == photos[1])
+        #expect(fixture.key("space", mode: .survey))
+        #expect(tab.selection == selection.union([photos[2].id]))
+        #expect(fixture.key("space", mode: .survey))
+        #expect(tab.selection == selection && tab.anchor == photos[0].id)
+        #expect(tab.survey.focused == photos[2])
+
+        workspace.refreshSelectionMetadata(in: .survey)
+        await workspace.selectionMetadataLoadTask?.value
+        let draft = try #require(workspace.selectionMetadataSession(for: workspace.selectionMetadataScope(in: .survey)))
+        workspace.editSelectionMetadata(.metadata(.headline), value: .text("Pending"), in: draft.scope)
+        for key in ["\r", "\u{3}"] {
+            try #require(draft.canSave)
+            #expect(fixture.key(key, mode: .survey))
+            let request = try #require(workspace.selectionMetadataState.departure)
+            #expect(!tab.survey.isInspecting && draft.isDirty)
+            workspace.resolveSelectionMetadataDeparture(request, decision: .discard)
+            #expect(tab.survey.isInspecting && session.magnification == .pixels)
+            #expect(tab.previewFocused == photos[2] && tab.selection == selection)
+            #expect(!fixture.key("space", mode: .survey))
+            #expect(!fixture.key(key, mode: .survey))
+            #expect(fixture.key("escape", mode: .survey))
+            #expect(!tab.survey.isInspecting && session.magnification == .fit)
+            #expect(tab.survey.focused == photos[2] && tab.selection == selection)
+            #expect(!draft.isDirty && draft.saveTask == nil)
+            workspace.editSelectionMetadata(.metadata(.headline), value: .text("Pending"), in: draft.scope)
+        }
+        workspace.discardSelectionMetadataEdits(in: draft.scope)
+    }
+
+    @Test func returnPreviewsSheetFocusWithoutDroppingLightTableSelections() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (workspace, tab, photos) = (fixture.workspace, fixture.tab, fixture.photos)
+        fixture.seedTags([photos[0], photos[2]])
+        workspace.showSurvey()
+        workspace.setFilenameQuery("portrait", in: tab)
+        try #require(tab.visible == Array(photos.prefix(2)))
+        tab.selection = [photos[0].id, photos[2].id]
+        tab.focus = photos[1].id
+        let selection = tab.selection
+
+        #expect(workspace.routeReviewKey(.init(chord: .init(key: "return")), surface: .grid, mode: .grid))
+        #expect(tab.mode == .preview)
+        #expect(tab.previewFocused == photos[1])
+        #expect(tab.selection == selection)
+        #expect(tab.selectedCaptures(in: .grid) == [photos[0]])
     }
 
     @Test func sheetCommandsExcludeIndependentLightTablePicksAndLaterResults() async throws {

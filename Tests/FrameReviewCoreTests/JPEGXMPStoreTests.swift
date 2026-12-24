@@ -2220,7 +2220,7 @@ final class JPEGXMPStoreTests: XCTestCase {
             let ingest = try await operations.previewIngest(groups: [
                 IngestGroup(files: [single.primary.url]), IngestGroup(files: [pair.primary.url, pair.sidecar])
             ], primary: destination)
-            XCTAssertEqual(Set(ingest.items.map(\.destination.lastPathComponent)), ["Single.JPE", "Stereo.MPO", "Stereo.xmp"])
+            XCTAssertEqual(Set(ingest.items.map(\.destination.lastPathComponent)), ["Single.JPE", "Stereo.MPO", "Stereo.MPO.xmp"])
         }
     }
 

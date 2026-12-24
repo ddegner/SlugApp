@@ -23,8 +23,11 @@ extension Workspace {
               captures.allSatisfy({ tab.byID[$0.id] == $0 }) else { return }
         let captureIDs = Set(captures.map(\.id))
         let affectsDraft = selectionMetadataScope?.captureIDs.isDisjoint(with: captureIDs) == false
+            || captureIDs.contains(where: { hasPendingEditorialPaste(for: $0) })
         if deferSelectionMetadataDeparture(in: tab.id, when: affectsDraft, window: window, resume: { [weak self] in
-            self?.requestPhotoTrash(captures, in: tab, window: window, using: trashPhotos)
+            let current = captures.compactMap { tab.byID[$0.id] }
+            guard current.count == captures.count else { return }
+            self?.requestPhotoTrash(current, in: tab, window: window, using: trashPhotos)
         }) { return }
 
         // Keep the selected photographs through earlier saves and tab changes.

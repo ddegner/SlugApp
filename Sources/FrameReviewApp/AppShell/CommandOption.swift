@@ -31,10 +31,10 @@ struct CommandOption: Hashable, Sendable {
     static let inspector = Self(.reviewSettings, "Show Details in the Contact Sheet", aliases: "inspector sidebar")
     static let table = Self(.reviewSettings, "Light Table Layout", aliases: "orientation")
     static let card = Self(.reviewSettings, "Open Ingest when a memory card is connected", section: "Ingest", aliases: "card insertion")
-    static let readOrder = Self(.metadataSettings, "Priority", section: "Metadata Read Order", aliases: "sidecar embedded first")
+    static let readOrder = Self(.metadataSettings, "Priority", section: "Metadata Read Order", aliases: "sidecar embedded first raw developed image jpeg tiff")
     static let xmp = Self(.metadataSettings, "XMP Sidecar", section: "Save Metadata To", aliases: "write xmp file")
     static let raw = Self(.metadataSettings, "RAW", section: "Save Metadata To", aliases: "embed raw originals")
-    static let jpeg = Self(.metadataSettings, "JPEG & TIFF", section: "Save Metadata To", aliases: "embed jpeg jpg tif tiff")
+    static let developedImage = Self(.metadataSettings, "Developed Image", section: "Save Metadata To", aliases: "embed jpeg jpg tif tiff jpeg & tiff heic png")
     static let autoLocation = Self(.locationSettings, "Look Up Missing Location Data", aliases: "gps lookup automatic")
     static let cities = Self(.locationSettings, "Offline City Data", aliases: "location packs download")
     static let geoKey = Self(.locationSettings, "Geoapify API key", section: "Online Fallback")
@@ -56,7 +56,7 @@ struct CommandOption: Hashable, Sendable {
     static let ingestTemplate = Self(.ingest, "Template", section: "Metadata", aliases: "saved template")
     static let copyParent = Self(.copyPhotos, "Parent folder")
     static let copyName = Self(.copyPhotos, "Folder Name")
-    static let components = Self(.copyPhotos, "Files to copy", aliases: "jpeg only jpg only raw only components")
+    static let components = Self(.copyPhotos, "Files to copy", aliases: "developed image jpeg only jpg only raw only components")
     static let openCopy = Self(.copyPhotos, "Open in new Contact Sheet")
     static let filename = Self(.rename, "Filename", aliases: "rename pattern template slug sequence")
     static let addDestination = Self(.exportPhotos, "Add Destination", aliases: "new exporter plugin")
@@ -78,7 +78,7 @@ struct CommandOption: Hashable, Sendable {
     static func creator(_ title: String) -> Self { Self(.setCreatorDetails, title) }
 
     static let all: [Self] = [
-        .advance, .jpegPreview, .inspector, .table, .card, .readOrder, .xmp, .raw, .jpeg, .autoLocation,
+        .advance, .jpegPreview, .inspector, .table, .card, .readOrder, .xmp, .developedImage, .raw, .autoLocation,
         .cities, .geoKey, .online, .creatorFields, .shortcutSet, .shortcutSearch, .importSet, .exportSet,
         .incremental, .cardInsertion, .sources, .destinations, .ingestSlug, .ingestFolder, .ingestNames,
         .ingestSequence, .ingestTemplate, .copyParent, .copyName, .components, .openCopy, .filename,

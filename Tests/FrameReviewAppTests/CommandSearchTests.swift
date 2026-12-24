@@ -61,6 +61,7 @@ struct CommandSearchTests {
 
     @Test(arguments: [
         ("select all", ShortcutCommand.selectAllPhotos), ("deselect all", .deselectPhotos),
+        ("select focused photo", .toggleFocusedSelection), ("toggle selection", .toggleFocusedSelection),
         ("color class red", .colorRed), ("hidden fields", .editFieldLayout), ("edit layout", .editFieldLayout),
         ("undo", .undoReview), ("redo", .redoReview), ("up one folder", .openParentFolder),
         ("edit shortcuts", .shortcutSettings), ("Photoshop", .exportPhotos), ("FTP", .exportPhotos),

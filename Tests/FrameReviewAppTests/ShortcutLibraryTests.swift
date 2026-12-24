@@ -11,6 +11,7 @@ struct ShortcutLibraryTests {
         try withLibrary { library, _ in
             let preset = try library.importPreset(Data(contentsOf: url))
             let standard = ShortcutPreset.builtIns[0].bindings
+            #expect(preset.bindings[.embedTIFF] == nil)
             #expect(preset.bindings[.duplicateFolder] == nil)
             #expect(preset.bindings[.jumpToNewest] == nil)
             for command in ExportDestinationSlot.allCases.map(\.command) + [.exportPhotos, .copyPhotos] {
@@ -35,6 +36,8 @@ struct ShortcutLibraryTests {
                     (.exportThirdDestination, chord("e", [.command, .shift])), (.exportFourthDestination, chord("e", [.command, .control])),
                 ]
                 try library.selectPreset(preset.id)
+                #expect(library.command(for: chord("space"), scope: .contactSheet) == .toggleFocusedSelection)
+                #expect(library.command(for: chord("space"), scope: .preview) == .toggleFocusedSelection)
                 #expect(ExportDestinationSlot.allCases.map(\.command) == slots.map { $0.0 })
                 for (command, shortcut) in [(.exportPhotos, chord("e"))] + slots {
                     #expect(preset.bindings[command] == shortcut)
@@ -237,6 +240,21 @@ struct ShortcutLibraryTests {
         }
     }
 
+    @Test func existingSetsKeepASeparatePreviewKeyWhenSpaceTogglesOnTheSheet() throws {
+        try withLibrary { library, url in
+            let data = try library.exportPreset(ShortcutPreset.defaultID)
+            var document = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let entries = try #require(document["commands"] as? [[String: Any]])
+            document["commands"] = replacing(.toggleFit, in: entries, key: "space", modifiers: [])
+            let custom = try library.importPreset(JSONSerialization.data(withJSONObject: document))
+            try library.selectPreset(custom.id)
+            let reopened = ShortcutLibrary(fileURL: url)
+            #expect(reopened.loadError == nil)
+            #expect(reopened.command(for: chord("space"), scope: .contactSheet) == .toggleFocusedSelection)
+            #expect(reopened.command(for: chord("space"), scope: .preview) == .toggleFit)
+        }
+    }
+
     @Test func existingShortcutSetsInheritFindCommandsOnlyWhenItsChordIsFree() throws {
         try withLibrary { library, url in
             let data = try library.exportPreset(ShortcutPreset.defaultID)
@@ -431,6 +449,23 @@ struct ShortcutLibraryTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    func legacySetsGainSpaceUnlessItIsAlreadyAssigned(_ assigned: Bool) throws {
+        try withLibrary { library, _ in
+            let preset = try library.duplicatePreset(library.activePresetID, name: "Older")
+            if assigned {
+                try library.setBinding(chord("space"), for: .showPreview, in: preset.id, replacing: [.toggleFocusedSelection])
+            }
+            let data = try library.exportPreset(preset.id)
+            var legacy = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let records = try #require(legacy["commands"] as? [[String: Any]])
+            legacy["commands"] = records.filter { $0["command"] as? String != "toggleFocusedSelection" }
+            let imported = try library.importPreset(JSONSerialization.data(withJSONObject: legacy))
+            #expect(imported.bindings[.toggleFocusedSelection] == (assigned ? nil : chord("space")))
+            #expect(imported.bindings[.showPreview] == chord(assigned ? "space" : "r"))
+        }
+    }
+
     @Test func legacyPresetAddsOnlyNonconflictingMetadataDefaults() throws {
         try withLibrary { library, url in
             let data = try library.exportPreset(ShortcutPreset.defaultID)
@@ -614,7 +649,7 @@ struct ShortcutLibraryTests {
                 try library.setBinding(nil, for: .fit, in: photoshop.id)
             }
             try library.setBinding(nil, for: .actualSize, in: custom.id)
-            try library.setBinding(chord("space"), for: .showPreview, in: custom.id)
+            try library.setBinding(chord("space"), for: .showPreview, in: custom.id, replacing: [.toggleFocusedSelection])
             try library.renamePreset(custom.id, name: "Inspection 2")
             try library.selectPreset(custom.id)
 
@@ -623,6 +658,7 @@ struct ShortcutLibraryTests {
             #expect(reopened.activePreset.name == "Inspection 2")
             #expect(reopened.binding(for: .actualSize) == nil)
             #expect(reopened.binding(for: .showPreview) == chord("space"))
+            #expect(reopened.binding(for: .toggleFocusedSelection) == nil)
             #expect(reopened.binding(for: .fit) == chord("0", .command))
 
             let data = try reopened.exportPreset(custom.id)

@@ -9,6 +9,87 @@ import UniformTypeIdentifiers
 
 @MainActor
 struct JPEGEmbeddingTests {
+    @Test func embedSavedTIFFMetadataSkipsContentCredentials() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let ordinary = try fixture.makeJPEG("Proof.tiff", type: .tiff)
+        let protected = try fixture.makeJPEG("Original.tif", type: .tiff)
+        let original = try Data(contentsOf: protected)
+        try Data([1]).write(to: protected.appendingPathExtension("c2pa"))
+        let store = XMPStore()
+        for image in [ordinary, protected] {
+            _ = try await store.apply(.init(rating: .set(4)), to: image.appendingPathExtension("xmp"), expected: .missing)
+        }
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        workspace.selectAll()
+        #expect(ShortcutCommand.embedCommands.contains(.embedTIFF))
+        let request = try #require(workspace.embeddingRequest(in: .tiff, surfaceMode: .grid))
+        #expect(request.captures.map(\.primary.url) == [ordinary])
+        try await #require(workspace.embedMetadata(request)).value
+        #expect(try await store.readEmbedded(ordinary).rating == 4)
+        #expect(try Data(contentsOf: protected) == original)
+    }
+
+    @Test func mixedDevelopedImagesSaveMarksReopenAndUndoTogether() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let jpeg = fixture.photos.appending(path: "Photo.jpg")
+        let tiff = fixture.photos.appending(path: "Photo.tif")
+        if let stem = ProcessInfo.processInfo.environment["SLUG_TEST_PROTECTED_PAIR_STEM"] {
+            for file in [jpeg, tiff] {
+                try FileManager.default.copyItem(at: URL(filePath: stem + "." + file.pathExtension), to: file)
+            }
+        } else {
+            _ = try fixture.makeJPEG("Photo.jpg")
+            _ = try fixture.makeJPEG("Photo.tif", type: .tiff)
+            try Data([1]).write(to: tiff.appendingPathExtension("c2pa"))
+        }
+        let original = try #require(PhotoFile(url: tiff, kind: .raster))
+        _ = try fixture.makeJPEG("Other.jpg")
+        let common = fixture.photos.appending(path: "Photo.xmp")
+        try Data([7]).write(to: common)
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        try #require(tab.captures.count == 3)
+        await workspace.loadViewportReviewMarks(tab.captures, in: tab)
+        let protected = try #require(tab.captures.first { $0.primary.url == tiff })
+        let before = workspace.photoToolTip(for: protected, in: tab)
+        #expect(before.files.map(\.name) == ["Photo.tif"])
+        #expect(before.notes.first?.kind == .protection)
+        #expect(before.notes.first?.destination == "Photo.tif.xmp")
+        tab.selection = Set(tab.captures.map(\.id))
+        tab.focus = tab.captures.first?.id
+        try await #require(workspace.rate(5, surfaceMode: .grid)).value
+        try await #require(workspace.setLabel(.red, surfaceMode: .grid)).value
+        workspace.toggleReviewTag(surfaceMode: .grid)
+        await workspace.metadataSaves.drainWrites()
+        let saved = try #require(tab.byID[protected.id])
+        let after = workspace.photoToolTip(for: saved, in: tab)
+        #expect(after.files.map(\.name) == ["Photo.tif", "Photo.tif.xmp"])
+        #expect(after.notes.first?.kind == .protection)
+        #expect(after.notes.first?.destination == nil)
+        #expect(after.total == saved.totalBytes.formatted(.byteCount(style: .file, spellsOutZero: false)))
+        let reader = XMPStore()
+        func check(_ tagged: Bool) async throws {
+            let photos = try tab.captures.compactMap { try PhotoLibrary.currentCapture(containing: $0.primary.url) }
+            let marks = try await reader.readReviewMarks(for: photos)
+            #expect(marks.count == 3)
+            #expect(marks.allSatisfy { $0?.rating == 5 && $0?.label == "Red" && ($0?.tagged == true) == tagged })
+            #expect(original.isCurrent())
+            #expect(try Data(contentsOf: common) == Data([7]))
+            #expect(!FileManager.default.fileExists(atPath: jpeg.appendingPathExtension("xmp").path))
+            #expect(try await reader.read(tiff.appendingPathExtension("xmp")).metadata.rating == 5)
+        }
+        try await check(true)
+        workspace.runReviewHistory(.undo)
+        try await #require(workspace.reviewUndoTask).value
+        try await check(false)
+        workspace.runReviewHistory(.redo)
+        try await #require(workspace.reviewUndoTask).value
+        try await check(true)
+    }
+
     @Test(arguments: [false, true])
     func sameNameJPEGAndTIFFHaveIndependentRatingsAndUndo(existingXMP: Bool) async throws {
         let fixture = try Fixture()
@@ -23,7 +104,8 @@ struct JPEGEmbeddingTests {
         defer { workspace.close(tab) }
         let first = try #require(tab.captures.first { $0.primary.url == jpeg })
         let second = try #require(tab.captures.first { $0.primary.url == tiff })
-        #expect(first.reviewSidecar == nil && second.reviewSidecar == nil)
+        #expect(first.sidecar == jpeg.appendingPathExtension("xmp"))
+        #expect(second.sidecar == tiff.appendingPathExtension("xmp"))
         await workspace.loadViewportReviewMarks([first, second], in: tab)
         let originalRating = workspace.ratings[second.id]
         #expect(workspace.ratings[first.id] == 2 && originalRating != 1)
@@ -58,7 +140,7 @@ struct JPEGEmbeddingTests {
         let original = try Data(contentsOf: url)
         let (workspace, tab) = try await fixture.open()
         defer { workspace.close(tab) }
-        workspace.preferences.embedInJPEGs = embed
+        workspace.preferences.embedInDevelopedImages = embed
         let capture = try #require(tab.captures.first)
         tab.choose(capture.id, extending: false, toggling: false)
         workspace.toggleReviewTag(surfaceMode: .grid)
@@ -66,7 +148,7 @@ struct JPEGEmbeddingTests {
         await workspace.metadataSaves.drainWrites()
         if let flush = workspace.flushPendingSaves() { #expect(await flush.value) }
         let sidecar = try await workspace.metadata.read(capture.sidecar)
-        #expect(sidecar.metadata.iptc[.photoMechanicTag] == .text("True"))
+        #expect(sidecar.metadata.iptc[.photoMechanicTag] == (embed ? nil : .text("True")))
         let jpeg = try #require(PhotoFile(url: url, kind: .raster))
         let embedded = try await workspace.metadata.readJPEG(jpeg)
         #expect(embedded.metadata.iptc[.photoMechanicTag] == (embed ? .text("True") : nil))
@@ -96,10 +178,9 @@ struct JPEGEmbeddingTests {
         let sidecar = try await store.read(first.sidecar)
         let jpeg = try #require(PhotoFile(url: url, kind: .raster))
         let embedded = try await store.readJPEG(jpeg)
-        for snapshot in [sidecar, embedded] {
-            #expect(snapshot.metadata.iptc[.photoMechanicTag] == .text("False"))
-            #expect(snapshot.metadata.rating == 4)
-        }
+        #expect(!sidecar.version.exists)
+        #expect(embedded.metadata.iptc[.photoMechanicTag] == .text("False"))
+        #expect(embedded.metadata.rating == 4)
         #expect(tab.focused?.filename == "Next.jpg")
     }
 
@@ -445,7 +526,7 @@ struct JPEGEmbeddingTests {
         let result = try await finishBatch(workspace.startBatchTemplate(template), in: workspace)
 
         let savedFirst = try await workspace.metadata.read(firstSidecar)
-        let savedSecond = try await workspace.metadata.read(fixture.sidecar(for: second))
+        let savedSecond = try await workspace.metadata.read(second.appendingPathExtension("xmp"))
         #expect(savedFirst.metadata.caption == "New event in Sidecar city. Prior first")
         #expect(savedSecond.metadata.caption == "New event in Embedded city. Prior second")
         #expect(savedFirst.metadata.headline == "Filed 20250304")
@@ -475,7 +556,7 @@ struct JPEGEmbeddingTests {
         #expect(workspace.saveCurrentCaptionTemplate(template))
         let result = try await finishBatch(workspace.startBatchTemplate(workspace.templateLibrary.current), in: workspace)
 
-        let merged = try await workspace.metadata.read(fixture.sidecar(for: inherited))
+        let merged = try await workspace.metadata.read(inherited.appendingPathExtension("xmp"))
         let replaced = try await workspace.metadata.read(fixture.sidecar(for: cleared))
         #expect(merged.metadata.keywords == ["Embedded keyword", "Assignment", "Cambridge", "MA"])
         #expect(replaced.metadata.keywords == ["Assignment", "Cambridge", "MA"])
@@ -566,7 +647,7 @@ struct JPEGEmbeddingTests {
         let result = try await finishBatch(workspace.startBatchTemplate(template), in: workspace)
         #expect(workspace.metadataPending.isEmpty)
         #expect(template.xmpPatch.dateCreatedSource == .captureTime)
-        let saved = try await workspace.metadata.read(fixture.sidecar(for: dated))
+        let saved = try await workspace.metadata.read(dated.appendingPathExtension("xmp"))
         let preserved = try await workspace.metadata.read(missingSidecar)
         #expect(saved.metadata.iptc[.dateCreated] == .text("2026-11-25T06:28:17-05:00"))
         #expect(preserved.metadata.iptc[.dateCreated] == originalDate)
@@ -605,7 +686,7 @@ struct JPEGEmbeddingTests {
         template.editIPTC(.dateCreated, value: .text("2032-02-29"))
         let result = try await finishBatch(workspace.startBatchTemplate(template), in: workspace)
         let savedFirst = try await workspace.metadata.read(firstSidecar)
-        let savedSecond = try await workspace.metadata.read(fixture.sidecar(for: second))
+        let savedSecond = try await workspace.metadata.read(second.appendingPathExtension("xmp"))
         #expect(savedFirst.metadata.iptc[.dateCreated] == .text("2032-02-29T14:06:09.004+05:45"))
         #expect(savedSecond.metadata.iptc[.dateCreated] == .text("2032-02-29T20:41:04-04:00"))
         #expect(savedSecond.metadata.iptc[.city] == .text("Cambridge"))
@@ -680,7 +761,7 @@ struct JPEGEmbeddingTests {
         #expect(workspace.currentJob?.isComplete == true)
 
         for folder in [ingestFolder, readyCopy.destination] {
-            let first = try await workspace.metadata.read(folder.appending(path: "A.xmp"))
+            let first = try await workspace.metadata.read(folder.appending(path: "A.jpg.xmp"))
             let second = try await workspace.metadata.read(folder.appending(path: "B.xmp"))
             let expectedFirst = dateAction == .fixedDay ? "2032-02-29T06:28:17-05:00" : "2026-11-25T06:28:17-05:00"
             let expectedSecond = dateAction == .fixedDay ? IPTCValue.text("2032-02-29T14:06:09.004+05:45") : oldDate
@@ -715,7 +796,7 @@ struct JPEGEmbeddingTests {
         let result = try await finishBatch(execution, in: workspace)
 
         let savedFirst = try await workspace.metadata.read(fixture.sidecar(for: first))
-        let savedSecond = try await workspace.metadata.read(fixture.sidecar(for: second))
+        let savedSecond = try await workspace.metadata.read(second.appendingPathExtension("xmp"))
         #expect([beforeApply, afterApply].contains { accepted in
             guard case .fixedDay(let day) = accepted.dateCreatedSource else { return false }
             return savedFirst.metadata.iptc[.dateCreated] == .text(day + "T14:06:09.004+05:45")

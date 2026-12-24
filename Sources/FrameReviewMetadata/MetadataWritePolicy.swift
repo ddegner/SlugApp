@@ -1,6 +1,7 @@
 import Foundation
 
 public enum MetadataWritePolicy: String, Codable, CaseIterable, Sendable {
+    // Keep the persisted JPEG-era keys readable in preferences, jobs and Undo records.
     case sidecar
     case sidecarAndJPEG
     case sidecarAndRAW
@@ -11,8 +12,8 @@ public enum MetadataWritePolicy: String, Codable, CaseIterable, Sendable {
 
     public static let `default`: Self = .sidecarAndJPEG
 
-    public init(embedsJPEG: Bool, embedsRAW: Bool, writesSidecar: Bool = true) {
-        self = switch (writesSidecar, embedsJPEG, embedsRAW) {
+    public init(embedsDevelopedImage: Bool, embedsRAW: Bool, writesSidecar: Bool = true) {
+        self = switch (writesSidecar, embedsDevelopedImage, embedsRAW) {
         case (_, false, false): .sidecar
         case (true, true, false): .sidecarAndJPEG
         case (true, false, true): .sidecarAndRAW
@@ -24,18 +25,18 @@ public enum MetadataWritePolicy: String, Codable, CaseIterable, Sendable {
     }
 
     public var writesSidecar: Bool { self != .jpeg && self != .raw && self != .rawAndJPEG }
-    public var embedsJPEG: Bool { self == .sidecarAndJPEG || self == .sidecarRAWAndJPEG || self == .jpeg || self == .rawAndJPEG }
+    public var embedsDevelopedImage: Bool { self == .sidecarAndJPEG || self == .sidecarRAWAndJPEG || self == .jpeg || self == .rawAndJPEG }
     public var embedsRAW: Bool { self == .sidecarAndRAW || self == .sidecarRAWAndJPEG || self == .raw || self == .rawAndJPEG }
 
     public var title: String {
         switch self {
-        case .sidecar: "Sidecar"
-        case .sidecarAndJPEG: "Sidecar + JPEG"
-        case .sidecarAndRAW: "Sidecar + RAW"
-        case .sidecarRAWAndJPEG: "Sidecar + RAW + JPEG"
-        case .jpeg: "JPEG"
+        case .sidecar: "XMP Sidecar"
+        case .sidecarAndJPEG: "XMP Sidecar + Developed Image"
+        case .sidecarAndRAW: "XMP Sidecar + RAW"
+        case .sidecarRAWAndJPEG: "XMP Sidecar + Developed Image + RAW"
+        case .jpeg: "Developed Image"
         case .raw: "RAW"
-        case .rawAndJPEG: "RAW + JPEG"
+        case .rawAndJPEG: "RAW + Developed Image"
         }
     }
 
@@ -44,7 +45,7 @@ public enum MetadataWritePolicy: String, Codable, CaseIterable, Sendable {
             // With XMP selected, also embed in supported RAW formats. Without XMP the RAW write is required.
             return embedsRAW && (!writesSidecar || MetadataEmbeddingFormat(fileExtension: fileExtension, kind: kind) != nil)
         }
-        return embedsJPEG && kind == .raster && MediaFileKind.isJPEGExtension(fileExtension)
+        return embedsDevelopedImage && kind == .raster && MetadataEmbeddingFormat(fileExtension: fileExtension, kind: kind) != nil
     }
 
 }

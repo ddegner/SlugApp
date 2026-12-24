@@ -1,7 +1,7 @@
 import AppKit
 import FrameReviewCore
 
-final class AccessiblePhotoTile: NSView {
+final class AccessiblePhotoTile: PhotoHoverSurface {
     var onSelect: (() -> Void)?
     var onAppearanceChange: (() -> Void)?
     let pixelsView = NSView()
@@ -9,6 +9,10 @@ final class AccessiblePhotoTile: NSView {
     override func layout() {
         super.layout()
         pixelsView.frame = PhotoTileGeometry(bounds).imageArea
+    }
+
+    override func accessibilityLabel() -> String? {
+        photoHelp?()?.accessibilityLabel ?? toolTip
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -57,10 +61,15 @@ final class PhotoTile: NSCollectionViewItem {
     private(set) var pendingIngestFilename: String?
     private weak var activeNameField: InlineNameField?
 
+    func applyWindowContrast(_ contrast: ReviewWindowContrast) {
+        overlay.alphaValue = contrast.controls
+    }
+
     func beginFilenameEditing(with event: NSEvent, filename: String, onCommit: @escaping (String) -> Void) -> Bool {
         guard pendingIngestFilename == nil else { return false }
         let point = overlay.convert(event.locationInWindow, from: nil)
         guard let hit = overlay.filenameHitFrame, hit.contains(point), let window = surface.window else { return false }
+        surface.endPhotoHover()
         activeNameField?.cancelEditing()
         let field = InlineNameField(
             frame: NSRect(x: hit.minX, y: hit.minY,
@@ -139,7 +148,6 @@ final class PhotoTile: NSCollectionViewItem {
                                  focused: false, selected: false)
         surface.toolTip = filename
         surface.setAccessibilityRole(.staticText)
-        surface.setAccessibilityLabel(filename)
         updateThumbnailPresentation()
     }
 
@@ -150,15 +158,21 @@ final class PhotoTile: NSCollectionViewItem {
 
     func show(
         capture: PhotoCapture, request: ReviewImageRequest?, mark: LocalMark, rating: Int?, selected: Bool, focused: Bool,
-        workspace: Workspace, lease: FolderLease, retainedThumbnail: CGImage? = nil,
+        workspace: Workspace, lease: FolderLease, tab: ReviewTab? = nil, retainedThumbnail: CGImage? = nil,
         deferThumbnailUpgrade: @escaping () -> Bool = { false }
     ) {
         _ = view
         if pendingIngestFilename != nil {
             pendingIngestFilename = nil
+            surface.toolTip = nil
             surface.setAccessibilityRole(.cell)
         }
+        if captureID != capture.id { surface.endPhotoHover() }
         captureID = capture.id
+        surface.photoHelp = { [weak self, weak workspace, weak tab] in
+            guard let self, activeNameField == nil else { return nil }
+            return workspace?.photoToolTip(for: capture, in: tab, thumbnailUnavailable: imageState == .failed)
+        }
         let label = workspace.marksStore.entry(for: capture.id).displayedLabel ?? (mark.label == .none ? "" : mark.label.title)
         updatePresentation(for: capture, mark: mark, label: label, rating: rating, selected: selected, focused: focused)
         guard let request else { return }
@@ -234,21 +248,15 @@ final class PhotoTile: NSCollectionViewItem {
             picked: mark.picked, label: label, rating: rating, selected: selected, focused: focused
         )
         guard presentation != lastPresentation else { return }
-        let samePhoto = lastPresentation?.primaryURL == primary.url &&
-            lastPresentation?.pairedRasterURL == presentation.pairedRasterURL
         lastPresentation = presentation
 
         let filename = capture.filename
-        let format = capture.formatLabel
         overlay.metadata = PhotoTileOverlay.Metadata(
             filename: filename, rating: rating ?? 0, tagged: mark.picked,
             label: LocalLabel.swatchColor(for: label), focused: focused, selected: selected
         )
         let description = PhotoAccessibilityDescription(
-            filename: filename, format: format, selected: selected,
-            tagged: mark.picked, rating: rating, label: label)
-        surface.toolTip = description.summary
-        if !samePhoto { surface.setAccessibilityLabel([filename, format].joined(separator: ", ")) }
+            selected: selected, tagged: mark.picked, rating: rating, label: label)
         surface.setAccessibilitySelected(selected)
         surface.setAccessibilityValue(description.value)
         updateThumbnailPresentation()
@@ -272,7 +280,7 @@ final class PhotoTile: NSCollectionViewItem {
             else if placeholder { unavailable ? "Thumbnail unavailable" : "Thumbnail loading" }
             else { nil }
         if lastPresentation?.focused == true {
-            surface.setAccessibilityHelp(status.map { "Current frame, \($0)" } ?? "Current frame")
+            surface.setAccessibilityHelp(status.map { "Current photo, \($0)" } ?? "Current photo")
         } else {
             surface.setAccessibilityHelp(status)
         }
@@ -300,6 +308,7 @@ final class PhotoTile: NSCollectionViewItem {
     }
 
     private func clearPresentation() {
+        surface.endPhotoHover()
         activeNameField?.cancelEditing()
         activeNameField = nil
         cancelVisible()
@@ -311,10 +320,10 @@ final class PhotoTile: NSCollectionViewItem {
         imageState = .needsLoad
         pixelsView.layer?.contents = nil
         overlay.metadata = nil
+        surface.photoHelp = nil
         surface.toolTip = nil
         surface.setAccessibilityRole(.cell)
         surface.setAccessibilitySelected(false)
-        surface.setAccessibilityLabel(nil)
         surface.setAccessibilityValue(nil)
         accessibilitySelect = nil
         imageReady = nil

@@ -26,7 +26,7 @@ enum ExternalEditorTarget: String, Codable, CaseIterable, Identifiable, Sendable
 }
 
 enum ExternalEditorFiles: String, Codable, CaseIterable, Identifiable, Sendable {
-    case primaryOriginal, rawOnly, jpegOnly, allImageOriginals
+    case primaryOriginal, rawOnly, developedOnly, jpegOnly, allImageOriginals
 
     var id: Self { self }
 
@@ -34,6 +34,7 @@ enum ExternalEditorFiles: String, Codable, CaseIterable, Identifiable, Sendable 
         switch self {
         case .primaryOriginal: "Primary Original"
         case .rawOnly: "RAW Only"
+        case .developedOnly: "Developed Image Only"
         case .jpegOnly: "JPEG Only"
         case .allImageOriginals: "All Image Originals"
         }
@@ -45,6 +46,8 @@ enum ExternalEditorFiles: String, Codable, CaseIterable, Identifiable, Sendable 
             [capture.primary]
         case .rawOnly:
             capture.files.filter { $0.kind == .raw }
+        case .developedOnly:
+            capture.files.filter { $0.kind == .raster }
         case .jpegOnly:
             capture.files.filter {
                 $0.kind == .raster && PhotoFile.Kind.isJPEGExtension($0.url.pathExtension)

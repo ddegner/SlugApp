@@ -16,7 +16,7 @@ struct BatchTemplateIssuesView: View {
                 }
                 .frame(height: 100)
             } label: {
-                Text("\(issues.count.formatted()) of \(result.outcomes.count.formatted()) frames need attention.")
+                Text("\(issues.count.formatted()) of \(result.outcomes.count.formatted()) photos need attention.")
                     .font(.callout.weight(.medium))
             }
         }

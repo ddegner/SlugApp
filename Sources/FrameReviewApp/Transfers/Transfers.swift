@@ -811,7 +811,7 @@ extension Workspace {
                     if !deliveredFirstPrimary, let folder = batch.firstVerifiedPrimaryDirectory {
                         deliveredFirstPrimary = true
                         self.recordJobLog(jobID: job.id, workflow: logWorkflow, step: "First files ready",
-                                          message: "The first capture is ready to review.", affectedPath: folder.path)
+                                          message: "The first photo is ready to review.", affectedPath: folder.path)
                         onFirstPrimary(folder)
                     }
                     if !batch.newlyVerifiedPrimaryDirectories.isEmpty {

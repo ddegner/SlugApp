@@ -335,6 +335,7 @@ private struct ContactSheetReviewArea: View {
         VStack(spacing: 0) {
             if tab.showsFilenameFind {
                 filenameFind
+                    .reviewWindowControl()
                     .frame(maxWidth: .infinity)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
@@ -391,6 +392,7 @@ private struct ContactSheetGridHost: View {
     var body: some View {
         VStack(spacing: 0) {
             ContactSheetFolderDrawerView(workspace: workspace, tab: tab)
+                .reviewWindowControl()
                 .frame(height: tab.folderDrawer.isOpen ? ContactSheetFolderShelf.height : 0)
                 .clipped()
                 .allowsHitTesting(tab.folderDrawer.isOpen)
@@ -877,22 +879,24 @@ struct SettingsView: View {
             Section("Save Metadata To") {
                 Toggle("XMP Sidecar", isOn: $workspace.preferences.writeXMPSidecars)
                     .toggleStyle(.checkbox)
-                    .disabled(!workspace.preferences.embedInJPEGs && !workspace.preferences.embedInRAWs)
+                    .disabled(!workspace.preferences.embedInDevelopedImages && !workspace.preferences.embedInRAWs)
                     .accessibilityIdentifier("metadataWriteXMPSidecar")
                     .commandOption(.xmp)
-                    .help("Save edits to a separate .xmp file alongside each photo.")
+                    .help("Save an XMP sidecar with RAW files and pairs. Keep an existing sidecar in sync when embedding in a standalone developed image.")
+                Toggle("Developed Image", isOn: $workspace.preferences.embedInDevelopedImages)
+                    .toggleStyle(.checkbox)
+                    .disabled(!workspace.preferences.writeXMPSidecars && !workspace.preferences.embedInRAWs)
+                    .accessibilityIdentifier("metadataEmbedDevelopedImage")
+                    .commandOption(.developedImage)
+                    .help("Embed edits in JPEG and TIFF files, including the JPEG in a RAW + JPEG pair.")
                 Toggle("RAW", isOn: $workspace.preferences.embedInRAWs)
                     .toggleStyle(.checkbox)
-                    .disabled(!workspace.preferences.writeXMPSidecars && !workspace.preferences.embedInJPEGs)
+                    .disabled(!workspace.preferences.writeXMPSidecars && !workspace.preferences.embedInDevelopedImages)
                     .accessibilityIdentifier("metadataEmbedRAW")
                     .commandOption(.raw)
                     .help("Save inside supported RAW originals. Embedding changes the RAW file checksum.")
-                Toggle("JPEG & TIFF", isOn: $workspace.preferences.embedInJPEGs)
-                    .toggleStyle(.checkbox)
-                    .disabled(!workspace.preferences.writeXMPSidecars && !workspace.preferences.embedInRAWs)
-                    .accessibilityIdentifier("metadataEmbedJPEG")
-                    .commandOption(.jpeg)
-                    .help("Embed edits in JPEGs, including RAW pairs. When a JPEG and TIFF share a name, save only inside the selected photograph.")
+                Text("Standalone JPEGs and TIFFs save edits in the image by default. TIFFs with Content Credentials and formats without embedding support use their own XMP sidecar, such as Photo.tif.xmp.")
+                    .font(.callout).foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)

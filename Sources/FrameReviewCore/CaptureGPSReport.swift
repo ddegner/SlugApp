@@ -68,15 +68,15 @@ public struct CaptureGPSReport: Sendable, Equatable {
         let images = [primary, paired].compactMap { $0 }
         let readings = images.map(\.gps) + [sidecar?.gps ?? .missing]
         let embedded = images.compactMap { $0.gps.coordinate }.first
-        let jpegPrimary = JPEGXMPLayout.hasJPEGExtension(capture.primary.url)
+        let developedPrimary = capture.primary.kind == .raster
         func layer(_ source: MetadataReadOrder.Source) -> GPSMetadata? {
             switch source {
             case .sidecar: sidecar
-            case .jpeg: jpegPrimary ? primary : paired
-            case .raw: jpegPrimary ? nil : primary
+            case .developedImage: developedPrimary ? primary : paired
+            case .raw: developedPrimary ? nil : primary
             }
         }
-        let ordered = readOrder.sources.compactMap(layer)
+        let ordered = readOrder.resolved(for: capture).sources.compactMap(layer)
         let coordinate = ordered.lazy.compactMap { $0.gps.coordinate }.first
         let availability: CaptureGPSAvailability
         if readings.contains(.conflict) || coordinate.map({ first in

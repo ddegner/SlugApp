@@ -3,8 +3,15 @@ import FrameReviewMetadata
 import ImageIO
 import os
 
+extension URL {
+    var captureFileExtension: String { MediaFileKind.companionExtension(lastPathComponent as NSString) }
+}
+
 public struct PhotoFile: Codable, Hashable, Sendable, CaptureMember {
     public typealias Kind = MediaFileKind
+    public enum WriteRestriction: Sendable {
+        case locked, appendOnly, readOnly
+    }
 
     public let url: URL
     package var name: String { url.lastPathComponent }
@@ -13,6 +20,8 @@ public struct PhotoFile: Codable, Hashable, Sendable, CaptureMember {
     public let modified: Date?
     public let revision: String
     private var inodeBirth: PhysicalFileIdentity? = nil
+    /// A hint from the folder scan, never a substitute for checking access at write time.
+    public private(set) var writeRestriction: WriteRestriction? = nil
 
     private enum CodingKeys: String, CodingKey {
         case url, kind, bytes, modified, revision
@@ -56,6 +65,13 @@ public struct PhotoFile: Codable, Hashable, Sendable, CaptureMember {
         modified = Date(timeIntervalSince1970: Double(info.st_mtimespec.tv_sec) + Double(info.st_mtimespec.tv_nsec) * 1e-9)
         revision = "\(info.st_dev):\(info.st_ino):\(info.st_size):\(info.st_mtimespec.tv_sec):\(info.st_mtimespec.tv_nsec):\(info.st_ctimespec.tv_sec):\(info.st_ctimespec.tv_nsec)"
         inodeBirth = PhysicalFileIdentity(info)
+        if info.st_flags & UInt32(UF_IMMUTABLE | SF_IMMUTABLE) != 0 {
+            writeRestriction = .locked
+        } else if info.st_flags & UInt32(UF_APPEND | SF_APPEND) != 0 {
+            writeRestriction = .appendOnly
+        } else if info.st_mode & S_IFMT == S_IFREG, info.st_mode & 0o222 == 0 {
+            writeRestriction = .readOnly
+        }
     }
 
     init(url: URL, kind: Kind, version: FileVersion, device: Int32) {
@@ -121,25 +137,33 @@ public struct StagedMetadataEmbedding: Sendable {
 }
 
 public struct PhotoCapture: Identifiable, Hashable, Sendable {
+    public enum ImageSidecarReason: Sendable {
+        case contentCredentials, noEmbeddingSupport
+    }
+
     public let id: String
     public private(set) var files: [PhotoFile]
     public let directory: URL
     public let storageStem: String
     public let hasAmbiguousCompanions: Bool
-    /// A JPEG and TIFF that share a stem each own their embedded metadata.
-    public private(set) var usesEmbeddedMetadataOnly = false
+    /// Same-stem developed photos have distinct identities and never share an XMP.
+    private(set) var isIndependentImage = false
+    public private(set) var imageSidecarReason: ImageSidecarReason? = nil
+    public var requiresImageSidecar: Bool { imageSidecarReason != nil }
 
     public var primary: PhotoFile { files.first { $0.kind == .raw } ?? files.first { $0.kind == .raster }! }
     public var raster: PhotoFile? { files.first { $0.kind == .raster } }
     public var filename: String { primary.url.lastPathComponent }
     /// Split photographs keep their existing IDs when a companion arrives or leaves.
-    public var usesFilenameID: Bool { hasAmbiguousCompanions || usesEmbeddedMetadataOnly }
+    public var usesFilenameID: Bool { hasAmbiguousCompanions || isIndependentImage }
     static func fileID(_ url: URL) -> String { "ambiguous-file:\(url.path)" }
     public var sidecar: URL {
-        files.first { $0.kind == .xmp }?.url ?? directory.appendingPathComponent(storageStem).appendingPathExtension("xmp")
+        if let existing = files.first(where: { $0.kind == .xmp }) { return existing.url }
+        let base = primary.kind == .raster ? primary.url : directory.appendingPathComponent(storageStem)
+        return base.appendingPathExtension("xmp")
     }
-    /// Only return a path when this photograph owns the stem's sidecar.
-    public var reviewSidecar: URL? { hasAmbiguousCompanions || usesEmbeddedMetadataOnly ? nil : sidecar }
+    /// Only return a path when this photograph owns the sidecar.
+    public var reviewSidecar: URL? { hasAmbiguousCompanions ? nil : sidecar }
     public var totalBytes: Int64 { files.reduce(0) { $0 + $1.bytes } }
     public var isPair: Bool { files.contains { $0.kind == .raw } && raster != nil }
 
@@ -152,7 +176,6 @@ public struct PhotoCapture: Identifiable, Hashable, Sendable {
     }
 
     func sidecarIsCurrent() -> Bool {
-        if usesEmbeddedMetadataOnly { return true }
         if let file = files.first(where: { $0.kind == .xmp }) { return file.isCurrent() }
         var state = stat()
         return lstat(sidecar.path, &state) == -1 && errno == ENOENT
@@ -421,7 +444,7 @@ public enum PhotoLibrary {
             guard !name.hasPrefix(".") else { return nil }
             let leaf = name as NSString
             guard PhotoFile.Kind.from(extension: leaf.pathExtension) != nil else { return nil }
-            return identifierComponent(leaf.deletingPathExtension, caseSensitive: caseSensitive)
+            return identifierComponent(MediaFileKind.captureStem(leaf), caseSensitive: caseSensitive)
         })
         let members = try readCaptureMembers(entries, in: directory, stems: stems, caseSensitive: caseSensitive,
                                              requiringStableSnapshot: true)
@@ -545,7 +568,7 @@ public enum PhotoLibrary {
     public static func currentCapture(containing photo: URL) throws -> PhotoCapture? {
         let directory = photo.deletingLastPathComponent().resolvingSymlinksInPath()
         let url = directory.appendingPathComponent(photo.lastPathComponent)
-        let stem = url.deletingPathExtension().lastPathComponent
+        let stem = MediaFileKind.captureStem(url.lastPathComponent as NSString)
         let files = try nearbyCaptureFiles(stem: stem, in: directory).sorted { $0.url.lastPathComponent < $1.url.lastPathComponent }
         let id = captureID(for: url, caseSensitive: caseSensitiveNames(at: directory))
         return groupFiles(key: id, files: files).first { !$0.hasAmbiguousCompanions && $0.files.contains { $0.url == url } }
@@ -570,6 +593,16 @@ public enum PhotoLibrary {
                   let leaf = try recordedCaptureMemberName(candidate, directory: directory, descriptor: descriptor) else { continue }
             let url = captureMemberURL(parentPath: parentPath, leaf: leaf)
             members.append(PhotoFile(url: url, kind: kind, fileState: state))
+            if kind == .raster {
+                for ext in suffixes where ext.lowercased() == "xmp" {
+                    let sidecar = leaf + "." + ext
+                    guard let state = try regularCaptureMember(sidecar, directory: directory, descriptor: descriptor),
+                          let recorded = try recordedCaptureMemberName(sidecar, directory: directory, descriptor: descriptor)
+                    else { continue }
+                    members.append(PhotoFile(url: captureMemberURL(parentPath: parentPath, leaf: recorded),
+                                             kind: .xmp, fileState: state))
+                }
+            }
         }
         try Task.checkCancellation()
         return members
@@ -582,7 +615,8 @@ public enum PhotoLibrary {
         let files = members.sorted { $0.url.lastPathComponent < $1.url.lastPathComponent }
         guard !capture.hasAmbiguousCompanions,
               let current = groupFiles(key: capture.id, files: files).first(where: { $0.primary.url == capture.primary.url }),
-              !current.hasAmbiguousCompanions, current.usesEmbeddedMetadataOnly == capture.usesEmbeddedMetadataOnly,
+              !current.hasAmbiguousCompanions, current.isIndependentImage == capture.isIndependentImage,
+              current.imageSidecarReason == capture.imageSidecarReason,
               Set(current.files.filter(requiresExactVersion)) == Set(capture.files.filter(requiresExactVersion)) else { return nil }
         return current
     }
@@ -620,7 +654,7 @@ public enum PhotoLibrary {
             guard let leaf, !leaf.hasPrefix(".") else { continue }
             let name = leaf as NSString
             guard let kind = PhotoFile.Kind.from(extension: name.pathExtension) else { continue }
-            let stem = identifierComponent(name.deletingPathExtension, caseSensitive: caseSensitive)
+            let stem = identifierComponent(MediaFileKind.captureStem(name), caseSensitive: caseSensitive)
             guard stems.contains(stem),
                   let state = try regularCaptureMember(leaf, directory: directory, descriptor: descriptor) else { continue }
             let recordedName: String?
@@ -657,13 +691,14 @@ public enum PhotoLibrary {
     ) -> Bool {
         var suffix: UInt64 = 0
         var stemSuffix: UInt64?
+        var previousSuffix: UInt64?
         for byte in bytes {
             guard byte < 128 else { return true }
-            if byte == 46 { stemSuffix = suffix }
+            if byte == 46 { previousSuffix = stemSuffix; stemSuffix = suffix }
             let folded = !caseSensitive && byte >= 65 && byte <= 90 ? byte + 32 : byte
             suffix = (suffix << 8) | UInt64(folded)
         }
-        return stemSuffix.map(hints.contains) ?? false
+        return stemSuffix.map(hints.contains) == true || previousSuffix.map(hints.contains) == true
     }
 
     private static func captureMemberURL(parentPath: String, leaf: String) -> URL {
@@ -864,7 +899,7 @@ public enum PhotoLibrary {
             let name = url.lastPathComponent
             let leaf = name as NSString
             guard let kind = PhotoFile.Kind.from(extension: leaf.pathExtension) else { continue }
-            let stem = identifierComponent(leaf.deletingPathExtension, caseSensitive: caseSensitive)
+            let stem = identifierComponent(MediaFileKind.captureStem(leaf), caseSensitive: caseSensitive)
             pairs[stem, default: []].append((url, name, kind))
         }
 
@@ -879,7 +914,8 @@ public enum PhotoLibrary {
         ) { stem, members in
             // A single image has no companions to sort or disambiguate. Use the
             // original filename for sidecars, since the lookup key may be case folded.
-            if members.count == 1, let member = members.first {
+            if members.count == 1, let member = members.first,
+               member.kind == .raw || MediaFileKind.isJPEGExtension(member.url.pathExtension) {
                 guard member.kind.isImage, let file = PhotoFile(url: member.url, kind: member.kind) else { return [] }
                 return [PhotoCapture(id: prefix + stem, files: [file], directory: directory,
                                      storageStem: (member.name as NSString).deletingPathExtension,
@@ -1057,7 +1093,7 @@ public enum PhotoLibrary {
     }
 
     public static func captureID(for file: URL, caseSensitive: Bool) -> String {
-        identifierComponent(file.deletingPathExtension().path, caseSensitive: caseSensitive)
+        identifierComponent(MediaFileKind.captureStem(file.path as NSString), caseSensitive: caseSensitive)
     }
 
     public static func identifierComponent(_ value: String, caseSensitive: Bool) -> String {
@@ -1069,30 +1105,26 @@ public enum PhotoLibrary {
     }
 
     static func groupFiles(key: String, files: [PhotoFile]) -> [PhotoCapture] {
-        guard let group = CaptureGroup(files), let lead = group.images.first else { return [] }
-        let images = group.images
-        let nonImages = group.companions
-        let directory = lead.url.deletingLastPathComponent()
-        let storageStem = lead.url.deletingPathExtension().lastPathComponent
-        if group.ambiguous {
-            return images.map {
-                // An image's full path can also be another capture's stem.
-                PhotoCapture(id: PhotoCapture.fileID($0.url), files: [$0], directory: directory,
-                             storageStem: $0.url.deletingPathExtension().lastPathComponent, hasAmbiguousCompanions: true)
-            }
+        let groups = CaptureGroup.photos(in: files)
+        return groups.compactMap { group in
+            guard let primary = group.images.first(where: { $0.kind == .raw }) ?? group.images.first else { return nil }
+            let separate = groups.count > 1 && primary.kind == .raster
+            let protected = primary.kind == .raster && MediaFileKind.isTIFFExtension(primary.url.pathExtension)
+                && XMPStore.tiffNeedsSidecar(primary.url)
+            let sidecarReason: PhotoCapture.ImageSidecarReason? =
+                if protected { .contentCredentials }
+                else if primary.kind == .raster && MetadataEmbeddingFormat(image: primary) == nil { .noEmbeddingSupport }
+                else { nil }
+            let companions = protected ? group.companions.filter {
+                $0.kind != .xmp || MediaFileKind.isDevelopedImageSidecar($0.name as NSString)
+            } : group.companions
+            return PhotoCapture(
+                id: separate || group.ambiguous ? PhotoCapture.fileID(primary.url) : key,
+                files: group.images + companions, directory: primary.url.deletingLastPathComponent(),
+                storageStem: primary.url.deletingPathExtension().lastPathComponent,
+                hasAmbiguousCompanions: group.ambiguous, isIndependentImage: separate, imageSidecarReason: sidecarReason
+            )
         }
-        if let tiff = group.independentTIFF {
-            func independent(_ image: PhotoFile) -> PhotoCapture {
-                PhotoCapture(id: PhotoCapture.fileID(image.url), files: [image], directory: directory,
-                             storageStem: image.url.deletingPathExtension().lastPathComponent,
-                             hasAmbiguousCompanions: false, usesEmbeddedMetadataOnly: true)
-            }
-            guard images.contains(where: { $0.kind == .raw }) else { return images.map(independent) }
-            let camera = PhotoCapture(id: key, files: images.filter { $0 != tiff } + nonImages,
-                                      directory: directory, storageStem: storageStem, hasAmbiguousCompanions: false)
-            return lead == tiff ? [independent(tiff), camera] : [camera, independent(tiff)]
-        }
-        return [PhotoCapture(id: key, files: images + nonImages, directory: directory, storageStem: storageStem, hasAmbiguousCompanions: false)]
     }
 
     public static func captureDate(for capture: PhotoCapture) -> Date? {

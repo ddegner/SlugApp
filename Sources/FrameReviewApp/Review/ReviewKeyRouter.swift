@@ -7,7 +7,9 @@ struct ReviewKeyEvent: Equatable, Sendable {
 }
 
 enum ReviewKeySurface: Equatable, Sendable {
-    case grid, canvas, filmstrip, folders, find, toolbar, metadata
+    case grid, lightTable, canvas, filmstrip, folders, find, toolbar, metadata
+
+    var isThumbnailGrid: Bool { self == .grid || self == .lightTable }
 }
 
 struct ReviewKeyContext: Sendable {
@@ -18,8 +20,7 @@ struct ReviewKeyContext: Sendable {
     var completing = false
     var activityIsOpen = false
     var findIsOpen = false
-    var singleSelection = false
-    var hasPendingMetadataApplication = false
+    var hasFocusedPhoto = false
     /// Signed native collection geometry, supplied for this particular up/down event.
     var verticalGridStep: Int?
     var alternateExportShortcut: ShortcutChord?
@@ -29,7 +30,7 @@ struct ReviewKeyContext: Sendable {
 enum ReviewKeyIntent: Equatable, Sendable {
     case command(ShortcutCommand)
     case move(delta: Int, extend: Bool, browsingStrip: Bool)
-    case openPreview, closePreview, closeFind, dismissActivity, focusPhoto, applyCheckedMetadata
+    case inspectCurrentPhoto, closePreview, closeFind, dismissActivity, focusPhoto
 }
 
 enum ReviewKeyResult: Equatable, Sendable {
@@ -50,7 +51,7 @@ enum ReviewKeyRouter {
             guard let command = match(chord, context: context), command.usesMetadataEditor else { return .ignored }
             return event.repeating ? .consumed : .intent(.command(command))
         }
-        guard context.surface == .grid || context.surface == .canvas || context.surface == .filmstrip else {
+        guard context.surface.isThumbnailGrid || context.surface == .canvas || context.surface == .filmstrip else {
             return .ignored
         }
         if chord == ShortcutChord(key: "escape") {
@@ -60,14 +61,12 @@ enum ReviewKeyRouter {
             return .intent(.closePreview)
         }
         guard context.canReview else { return .ignored }
-        if context.hasPendingMetadataApplication, chord == ShortcutChord(key: "return") {
-            return event.repeating ? .consumed : .intent(.applyCheckedMetadata)
+        if chord == ShortcutChord(key: "return"), context.surface.isThumbnailGrid {
+            guard context.hasFocusedPhoto else { return .ignored }
+            return event.repeating ? .consumed : .intent(.inspectCurrentPhoto)
         }
         if chord == context.alternateExportShortcut {
             return event.repeating ? .consumed : .intent(.command(.exportPrimaryDestination))
-        }
-        if chord == ShortcutChord(key: "return"), context.surface == .grid, context.singleSelection {
-            return event.repeating ? .consumed : .intent(.openPreview)
         }
         if chord == ShortcutCommand.copyToClipboard.nativeChord {
             return event.repeating ? .consumed : .intent(.command(.copyToClipboard))
@@ -91,6 +90,7 @@ enum ReviewKeyRouter {
         guard let command = match(chord, context: context), !command.usesNativeShortcut(chord) else {
             return .ignored
         }
+        if command == .toggleFocusedSelection && !context.surface.isThumbnailGrid { return .ignored }
         if event.repeating && !command.allowsRepeat { return .consumed }
         if context.surface == .filmstrip, command == .nextFrame || command == .previousFrame {
             return .intent(.move(delta: command == .nextFrame ? 1 : -1, extend: false, browsingStrip: true))

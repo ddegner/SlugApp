@@ -43,11 +43,11 @@ struct JobStatusTests {
 
         preferences.embedInRAWs = true
         #expect(preferences.metadataWriteMode == .sidecarRAWAndJPEG)
-        preferences.embedInJPEGs = false
+        preferences.embedInDevelopedImages = false
         #expect(preferences.metadataWriteMode == .sidecarAndRAW)
         preferences.embedInRAWs = false
         #expect(preferences.metadataWriteMode == .sidecar)
-        preferences.embedInJPEGs = true
+        preferences.embedInDevelopedImages = true
         #expect(preferences.metadataWriteMode == .sidecarAndJPEG)
     }
 

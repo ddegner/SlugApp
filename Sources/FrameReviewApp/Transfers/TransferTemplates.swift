@@ -38,7 +38,12 @@ extension CopyDraft {
         do { _ = try folderName(for: copyOptions) }
         catch { return error.localizedDescription }
         guard copyCaptures.contains(where: copyOptions.includes) else {
-            return copyOptions.components == .rawOnly ? "No RAW files selected." : "No JPG files selected."
+            switch copyOptions.components {
+            case .rawOnly: return "No RAW files selected."
+            case .jpegOnly: return "No JPEG files selected."
+            case .developedOnly: return "No developed images selected."
+            case .both: return "No photos selected."
+            }
         }
         return nil
     }

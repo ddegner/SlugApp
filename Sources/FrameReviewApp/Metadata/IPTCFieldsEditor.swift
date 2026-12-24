@@ -210,13 +210,13 @@ struct IPTCFieldsEditor: View {
                 Text(title).font(labelFont)
             }
             if templateOperation == .captureTime {
-                Text("Frames without a capture time keep their Date Created.")
+                Text("Photos without a capture time keep their Date Created.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else if templateOperation == .fixedDay {
                 fixedDayInput(field)
             } else if templateOperation == .today {
-                Text("Uses today’s local date and keeps each frame’s available time of day.")
+                Text("Uses today’s local date and keeps each photo’s available time of day.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else {
@@ -254,7 +254,7 @@ struct IPTCFieldsEditor: View {
                 .reviewInputOutline()
                 .ingestMetadataTabStop()
             if XMPDateCreatedSource.isValidFixedDay(day.wrappedValue) {
-                Text("Keeps each frame’s time of day.")
+                Text("Keeps each photo’s time of day.")
                     .foregroundStyle(.secondary)
                     .font(.caption)
             } else if !day.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -510,11 +510,11 @@ struct CaptionTemplateSummary {
         }
         switch dateCreatedSource {
         case .captureTime:
-            details.append("Set Date Created from each frame’s capture time. Frames without a capture time keep their Date Created.")
+            details.append("Set Date Created from each photo’s capture time. Photos without a capture time keep their Date Created.")
         case .fixedDay(let day):
-            details.append("Set the Date Created day to \(day) and keep each frame’s available time of day.")
+            details.append("Set the Date Created day to \(day) and keep each photo’s available time of day.")
         case .today:
-            details.append("Use today’s local date for Date Created and keep each frame’s available time of day.")
+            details.append("Use today’s local date for Date Created and keep each photo’s available time of day.")
         case nil:
             break
         }

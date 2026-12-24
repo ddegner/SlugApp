@@ -237,7 +237,7 @@ struct CaptionTemplateInterchangeTests {
         let summary = CaptionTemplateSummary(restored.template.xmpPatch)
         #expect(restored.template.appliedFields == [.iptc(.dateCreated)])
         #expect(summary.confirmationDetails == [
-            "Set the Date Created day to \(day) and keep each frame’s available time of day."
+            "Set the Date Created day to \(day) and keep each photo’s available time of day."
         ])
     }
 
@@ -264,7 +264,7 @@ struct CaptionTemplateInterchangeTests {
         let summary = CaptionTemplateSummary(restored.template.xmpPatch)
         #expect(restored.template.appliedFields == [.iptc(.dateCreated)])
         #expect(summary.confirmationDetails == [
-            "Use today’s local date for Date Created and keep each frame’s available time of day."
+            "Use today’s local date for Date Created and keep each photo’s available time of day."
         ])
 
         template.setIPTCAction(.clear, for: field)
@@ -294,7 +294,7 @@ struct CaptionTemplateInterchangeTests {
         #expect(reopened.template.appliedFields == [.iptc(.dateCreated)])
         #expect(summary.clearedFields.isEmpty)
         #expect(summary.confirmationDetails == [
-            "Set Date Created from each frame’s capture time. Frames without a capture time keep their Date Created."
+            "Set Date Created from each photo’s capture time. Photos without a capture time keep their Date Created."
         ])
     }
 

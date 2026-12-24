@@ -288,7 +288,7 @@ private struct ReviewCommandPalette: View {
         }
         let help = ([result.menuPath(title: action.title)] + result.synonyms + [guide, action.disabledReason].compactMap { $0 })
             .joined(separator: " · ")
-        let title = result.title
+        let title = command == .exportPhotos && result.choice == nil ? action.title ?? result.title : result.title
         let highlighted = selected && enabled
         let foreground = highlighted ? Color(nsColor: .alternateSelectedControlTextColor) : Color.primary
         return Button {

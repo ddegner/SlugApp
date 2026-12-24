@@ -16,23 +16,23 @@ final class MetadataSettingsUITests: XCTestCase {
         let order = app.windows.descendants(matching: .any)["metadataReadOrder"].firstMatch
         let sidecar = app.checkBoxes["metadataWriteXMPSidecar"]
         let raw = app.checkBoxes["metadataEmbedRAW"]
-        let jpeg = app.checkBoxes["metadataEmbedJPEG"]
-        try await fixture.wait { order.exists && sidecar.exists && raw.exists && jpeg.exists }
+        let developed = app.checkBoxes["metadataEmbedDevelopedImage"]
+        try await fixture.wait { order.exists && sidecar.exists && raw.exists && developed.exists }
         func checked(_ box: XCUIElement) -> Bool { String(describing: box.value ?? "") == "1" }
-        XCTAssertEqual(order.value as? String, "XMP Sidecar → JPEG → RAW (Default)")
-        XCTAssertTrue(checked(sidecar) && checked(jpeg) && !checked(raw))
+        XCTAssertEqual(order.value as? String, "XMP Sidecar → Developed Image → RAW (Default)")
+        XCTAssertTrue(checked(sidecar) && checked(developed) && !checked(raw))
 
         order.click()
-        let jpegFirst = app.menuItems["JPEG → RAW → XMP Sidecar"]
-        try await fixture.wait { jpegFirst.exists }
-        jpegFirst.click()
-        try await fixture.wait { order.value as? String == "JPEG → RAW → XMP Sidecar" }
-        XCTAssertTrue(checked(sidecar) && checked(jpeg) && !checked(raw))
+        let developedFirst = app.menuItems["Developed Image → RAW → XMP Sidecar"]
+        try await fixture.wait { developedFirst.exists }
+        developedFirst.click()
+        try await fixture.wait { order.value as? String == "Developed Image → RAW → XMP Sidecar" }
+        XCTAssertTrue(checked(sidecar) && checked(developed) && !checked(raw))
 
         raw.click()
         sidecar.click()
-        jpeg.click()
-        try await fixture.wait { checked(raw) && !checked(sidecar) && !checked(jpeg) && !raw.isEnabled }
-        XCTAssertEqual(order.value as? String, "JPEG → RAW → XMP Sidecar")
+        developed.click()
+        try await fixture.wait { checked(raw) && !checked(sidecar) && !checked(developed) && !raw.isEnabled }
+        XCTAssertEqual(order.value as? String, "Developed Image → RAW → XMP Sidecar")
     }
 }

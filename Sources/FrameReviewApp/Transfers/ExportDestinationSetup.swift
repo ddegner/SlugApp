@@ -338,8 +338,8 @@ private extension ExportFileType {
         switch self {
         case .jpeg: "JPEG"
         case .raw: "RAW"
-        case .xmp: "XMP"
-        case .otherRaster: "Other images"
+        case .xmp: "XMP Sidecar"
+        case .otherRaster: "Other Developed Images"
         case .adjustment: "ACR"
         case .audio: "Audio"
         }

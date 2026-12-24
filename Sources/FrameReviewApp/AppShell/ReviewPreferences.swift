@@ -50,27 +50,27 @@ struct ReviewPreferences: Codable, Equatable {
         set { metadataWritePreference = newValue.rawValue }
     }
 
-    var embedInJPEGs: Bool {
-        get { metadataWriteMode.embedsJPEG }
+    var embedInDevelopedImages: Bool {
+        get { metadataWriteMode.embedsDevelopedImage }
         set {
             guard newValue || embedInRAWs || writeXMPSidecars else { return }
-            metadataWriteMode = MetadataWritePolicy(embedsJPEG: newValue, embedsRAW: embedInRAWs, writesSidecar: writeXMPSidecars)
+            metadataWriteMode = MetadataWritePolicy(embedsDevelopedImage: newValue, embedsRAW: embedInRAWs, writesSidecar: writeXMPSidecars)
         }
     }
 
     var embedInRAWs: Bool {
         get { metadataWriteMode.embedsRAW }
         set {
-            guard newValue || embedInJPEGs || writeXMPSidecars else { return }
-            metadataWriteMode = MetadataWritePolicy(embedsJPEG: embedInJPEGs, embedsRAW: newValue, writesSidecar: writeXMPSidecars)
+            guard newValue || embedInDevelopedImages || writeXMPSidecars else { return }
+            metadataWriteMode = MetadataWritePolicy(embedsDevelopedImage: embedInDevelopedImages, embedsRAW: newValue, writesSidecar: writeXMPSidecars)
         }
     }
 
     var writeXMPSidecars: Bool {
         get { metadataWriteMode.writesSidecar }
         set {
-            guard newValue || embedInJPEGs || embedInRAWs else { return }
-            metadataWriteMode = MetadataWritePolicy(embedsJPEG: embedInJPEGs, embedsRAW: embedInRAWs, writesSidecar: newValue)
+            guard newValue || embedInDevelopedImages || embedInRAWs else { return }
+            metadataWriteMode = MetadataWritePolicy(embedsDevelopedImage: embedInDevelopedImages, embedsRAW: embedInRAWs, writesSidecar: newValue)
         }
     }
 }

@@ -119,7 +119,7 @@ public enum ExportJobStager {
             let stem = try filenameStem?(capture, index)
             let names = try members.map { file in
                 guard let stem else { return file.url.lastPathComponent }
-                let name = stem + "." + file.url.pathExtension
+                let name = stem + "." + file.url.captureFileExtension
                 guard !stem.isEmpty, renamedFiles.insert(name.folding(options: .caseInsensitive, locale: nil)).inserted else {
                     throw ExportProtocolError.invalidManifest("Choose a unique filename pattern. Try adding {sequence}.")
                 }

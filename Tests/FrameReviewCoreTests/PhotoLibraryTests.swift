@@ -980,6 +980,9 @@ struct PhotoLibraryTests {
             #expect(try !PhotoLibrary.captureGroupHasChanged(reviewed))
 
             try Data([4]).write(to: root.appendingPathComponent("Frame.HeIc"))
+            #expect(try PhotoLibrary.currentCompanions(of: [reviewed]) == [reviewed])
+            #expect(try !PhotoLibrary.captureGroupHasChanged(reviewed))
+            try Data([5]).write(to: root.appendingPathComponent("Frame.jpeg"))
             #expect(throws: FileOperationError.self) { try PhotoLibrary.currentCompanions(of: [reviewed]) }
             #expect(try PhotoLibrary.changedCaptureGroups([reviewed]) == [reviewed.id])
             #expect(try PhotoLibrary.captureGroupHasChanged(reviewed))
@@ -1005,11 +1008,11 @@ struct PhotoLibraryTests {
             for photo in photos {
                 #expect(!photo.hasAmbiguousCompanions && !photo.isPair && photo.files.count == 1)
                 #expect(photo.storageStem == "Frame.01")
-                #expect(photo.reviewSidecar == nil && photo.usesEmbeddedMetadataOnly)
+                #expect(photo.reviewSidecar == photo.primary.url.appendingPathExtension("xmp"))
                 let current = try #require(try PhotoLibrary.currentCapture(containing: photo.primary.url))
                 #expect(current.primary.revision == photo.primary.revision)
                 #expect(current.filename == photo.filename && current.files.count == 1)
-                #expect(current.usesEmbeddedMetadataOnly)
+                #expect(current.reviewSidecar == current.primary.url.appendingPathExtension("xmp"))
             }
             let sidecar = root.appendingPathComponent("Frame.01.XmP")
             try Data([2]).write(to: sidecar)
@@ -1023,7 +1026,7 @@ struct PhotoLibraryTests {
                 #expect(try !PhotoLibrary.captureGroupHasChanged(photo))
                 #expect(!photo.hasAmbiguousCompanions)
                 #expect(photo.files == [photo.primary])
-                #expect(photo.reviewSidecar == nil)
+                #expect(photo.reviewSidecar == photo.primary.url.appendingPathExtension("xmp"))
                 #expect(photo.metadataFilesAreCurrent())
             }
         }
@@ -1059,21 +1062,34 @@ struct PhotoLibraryTests {
             #expect(pair.raster?.url.pathExtension == "jpg")
             #expect(pair.files.map(\.url.pathExtension) == ["ARW", "jpg", "acr", "xmp"])
             #expect(photos.last?.files.map(\.url.pathExtension) == ["tif"])
-            #expect(photos.last?.reviewSidecar == nil)
+            #expect(photos.last?.sidecar.lastPathComponent == "Frame.tif.xmp")
             #expect(try PhotoLibrary.currentCompanions(of: photos) == photos)
         }
     }
 
-    @Test func marksCollidingMediaSeparatelyAndNeverSharesASidecar() async throws {
+    @Test func sameNameDevelopedImagesKeepTheirOwnSidecarsBesideACameraPair() async throws {
         try await withLibrary { root in
-            for name in ["Frame.ARW", "Frame.JPG", "Frame.HEIC", "Frame.xmp"] {
-                try Data().write(to: root.appendingPathComponent(name))
-            }
+            let files = ["Frame.ARW", "Frame.JPG", "Frame.HEIC", "Frame.TIFF", "Frame.png", "Frame.xmp", "Frame.acr"]
+            for name in files { try Data([1]).write(to: root.appendingPathComponent(name)) }
+            let initial = try await readAll(root, recursive: false)
+            #expect(initial.count == 4)
+            let changed = ["Frame.HEIC.XMP", "Frame.TIFF.xmp", "Frame.png.xmp"]
+            for name in changed { try Data([2]).write(to: root.appendingPathComponent(name)) }
             let result = try await readAll(root, recursive: false)
-            #expect(result.count == 3)
-            #expect(result.allSatisfy { $0.hasAmbiguousCompanions })
-            #expect(result.allSatisfy { $0.files.count == 1 })
-            #expect(result.allSatisfy { $0.reviewSidecar == nil })
+            #expect(try PhotoLibrary.refresh(root, previous: initial, changedNames: Set(changed)) == result)
+            #expect(try await readAll(root, recursive: true) == result)
+            #expect(result.map(\.id) == initial.map(\.id))
+            #expect(result.allSatisfy { !$0.hasAmbiguousCompanions })
+            let pair = try #require(result.first { $0.isPair })
+            #expect(pair.files.map(\.name) == ["Frame.ARW", "Frame.JPG", "Frame.acr", "Frame.xmp"])
+            for photo in result where !photo.isPair {
+                #expect(photo.files.count == 2)
+                #expect(photo.sidecar.deletingPathExtension() == photo.primary.url)
+                let lookup = try #require(try PhotoLibrary.currentCapture(containing: photo.sidecar))
+                #expect(lookup.files.map(\.revision) == photo.files.map(\.revision))
+                #expect(lookup.sidecar.lastPathComponent == photo.sidecar.lastPathComponent)
+            }
+            #expect(try PhotoLibrary.currentCompanions(of: result) == result)
         }
     }
 
@@ -1167,7 +1183,7 @@ struct PhotoLibraryTests {
             #expect(completed.isComplete)
             let recursive = try await readAll(root, recursive: true)
             #expect(completed.captures == recursive)
-            #expect(completed.captures.count == 332)
+            #expect(completed.captures.count == 331)
             let early = try #require(progress.first { !$0.isComplete })
             // The stream may drop the oldest buffered batch if the consumer is delayed.
             #expect([64, 256].contains(early.captures.count))
@@ -1179,8 +1195,9 @@ struct PhotoLibraryTests {
             #expect(pair.isPair)
             #expect(pair.files.count == 5)
             let collisions = early.captures.filter { $0.storageStem == "Frame_5" }
-            #expect(collisions.count == 3)
-            #expect(collisions.allSatisfy { $0.hasAmbiguousCompanions && $0.files.count == 1 })
+            #expect(collisions.count == 2)
+            #expect(collisions.first { $0.isPair }?.files.count == 3)
+            #expect(collisions.first { !$0.isPair }?.filename == "Frame_5.HEIC")
             let laterPair = try #require(completed.captures.first { $0.filename == "Frame_260.ARW" })
             #expect(laterPair.isPair)
             #expect(laterPair.files.count == 3)

@@ -192,7 +192,7 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
     case ingest, rename, copyPhotos, duplicatePhotos, exportPhotos
     case exportPrimaryDestination, exportSecondaryDestination, exportThirdDestination, exportFourthDestination
     case printPhotos, revealInFinder, moveToTrash
-    case copyToClipboard, selectAllPhotos, deselectPhotos, findByFilename, findCommands
+    case copyToClipboard, selectAllPhotos, toggleFocusedSelection, deselectPhotos, findByFilename, findCommands
     case undoReview, redoReview, editFieldLayout, openParentFolder, shortcutSettings
     case singlePhoto, compareHorizontally, compareVertically, zoomIn, zoomOut, toggleFit, zoomToEye
     case fit, actualSize, linkZoom, pinReference
@@ -209,7 +209,7 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
     case rate0, rate1, rate2, rate3, rate4, rate5
     case colorNone, colorRed, colorOrange, colorYellow, colorGreen, colorBlue, colorPink, colorPurple, colorTrash
     case focusCaption, saveMetadata, saveAndNext, saveAndPrevious, copyMetadata, pasteMetadata
-    case batchTemplate, setCreatorDetails, embedJPEG, embedDNG, embedARW, embedCR3, embedNEF
+    case batchTemplate, setCreatorDetails, embedJPEG, embedTIFF, embedDNG, embedARW, embedCR3, embedNEF
     case showContactSheet, showPreview, showLog, showShortcutHelp, printKeyboardShortcuts, customizeExportPlugins
 
     var id: String { rawValue }
@@ -237,7 +237,7 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
     static let filterColorCommands: [Self] = [.filterAllColors, .filterNoColor, .filterRed, .filterOrange, .filterYellow,
                                                .filterGreen, .filterBlue, .filterPink, .filterPurple, .filterTrash]
     static let sortCommands: [Self] = [.sortFilename, .sortCaptureTime, .sortModifiedTime, .sortColor, .sortRating, .sortArrangement]
-    static let embedCommands: [Self] = [.embedJPEG, .embedDNG, .embedARW, .embedCR3, .embedNEF]
+    static let embedCommands: [Self] = [.embedJPEG, .embedTIFF, .embedDNG, .embedARW, .embedCR3, .embedNEF]
 
     var rating: Int? { Self.ratingCommands.firstIndex(of: self) }
 
@@ -269,6 +269,7 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
     var embed: MetadataEmbeddingFormat? {
         switch self {
         case .embedJPEG: .jpeg
+        case .embedTIFF: .tiff
         case .embedDNG: .dng
         case .embedARW: .arw
         case .embedCR3: .cr3
@@ -291,6 +292,9 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
     }
 
     func shortcutScope(in bindings: [Self: ShortcutChord]) -> ShortcutScope {
+        // Preserve older sets that assigned the same key to a Preview-only action.
+        if self == .toggleFocusedSelection, let key = bindings[self],
+           bindings.contains(where: { $0.key.scope == .preview && $0.value == key }) { return .contactSheet }
         // Older sets could share a Preview comparison key with the Contact Sheet's sort editor.
         if self == .compareHorizontally || self == .compareVertically,
            let key = bindings[self], key == bindings[.editCustomSorts] { return .preview }
@@ -311,7 +315,8 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
              .ingest, .rename, .copyPhotos, .duplicatePhotos, .exportPhotos, .printPhotos,
              .exportPrimaryDestination, .exportSecondaryDestination, .exportThirdDestination, .exportFourthDestination,
              .revealInFinder, .moveToTrash, .systemPreview: "File"
-        case .copyToClipboard, .selectAllPhotos, .deselectPhotos, .findByFilename, .findCommands, .undoReview, .redoReview: "Edit"
+        case .copyToClipboard, .selectAllPhotos, .toggleFocusedSelection, .deselectPhotos,
+             .findByFilename, .findCommands, .undoReview, .redoReview: "Edit"
         case .openParentFolder: "File"
         case .shortcutSettings, .reviewSettings, .metadataSettings, .locationSettings: "Settings"
         case .duplicateFolder, .renameFolder, .trashFolder, .folderInfo, .openFolderInFinder, .copyFolderPath: "Folder Context Menu"
@@ -320,7 +325,7 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
              .rate0, .rate1, .rate2, .rate3, .rate4, .rate5,
              .colorNone, .colorRed, .colorOrange, .colorYellow, .colorGreen, .colorBlue, .colorPink, .colorPurple, .colorTrash: "Review"
         case .focusCaption, .saveMetadata, .saveAndNext, .saveAndPrevious, .copyMetadata, .pasteMetadata,
-             .batchTemplate, .setCreatorDetails, .importPairedJPEG, .embedJPEG, .embedDNG, .embedARW, .embedCR3, .embedNEF: "Metadata"
+             .batchTemplate, .setCreatorDetails, .importPairedJPEG, .embedJPEG, .embedTIFF, .embedDNG, .embedARW, .embedCR3, .embedNEF: "Metadata"
         case .showContactSheet, .showPreview, .showLog: "Window"
         case .showShortcutHelp, .printKeyboardShortcuts, .customizeExportPlugins: "Help"
         default: "View"
@@ -422,6 +427,7 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
         case .moveToTrash: "Move to Trash"
         case .copyToClipboard: "Copy"
         case .selectAllPhotos: "Select All Photos"
+        case .toggleFocusedSelection: "Toggle Selection of Current Photo"
         case .undoReview: "Undo"
         case .redoReview: "Redo"
         case .editFieldLayout: "Edit Metadata Field Layout…"
@@ -461,8 +467,8 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
         case .filmstripLeft: "Left"
         case .togglePanels: "Show/Hide Preview Panels"
         case .resetLayout: "Reset Layout"
-        case .previousFrame: "Previous Frame"
-        case .nextFrame: "Next Frame"
+        case .previousFrame: "Previous Photo"
+        case .nextFrame: "Next Photo"
         case .toggleTag: "Toggle Tag"
         case .tag: "Tag Selected in View"
         case .untag: "Untag Selected in View"

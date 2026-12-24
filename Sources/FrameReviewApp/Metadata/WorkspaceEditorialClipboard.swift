@@ -9,14 +9,16 @@ struct EditorialClipboard {
 @MainActor
 struct SingleEditorialPaste {
     let tabID: UUID
+    let origin: ReviewMode
     let capture: PhotoCapture
     let expectedSidecarVersion: XMPVersion
     let clipboard: EditorialClipboard
     let draft: EditorialMetadataDraft
 
     init(tabID: UUID, capture: PhotoCapture, expectedSidecarVersion: XMPVersion,
-         clipboard: EditorialClipboard, fields: Set<InspectorField> = []) {
+         clipboard: EditorialClipboard, fields: Set<InspectorField> = [], origin: ReviewMode = .grid) {
         self.tabID = tabID
+        self.origin = origin
         self.capture = capture
         self.expectedSidecarVersion = expectedSidecarVersion
         self.clipboard = clipboard
@@ -120,14 +122,14 @@ extension Workspace {
         } else if let capture = tab.focused(in: mode), let draft = inspectorDraft(for: capture) {
             editorialPastes[capture.id] = SingleEditorialPaste(
                 tabID: tab.id, capture: capture, expectedSidecarVersion: draft.snapshot.version,
-                clipboard: clipboard, fields: preferences.metadataPasteFields ?? []
+                clipboard: clipboard, fields: preferences.metadataPasteFields ?? [], origin: mode
             )
         }
         captionFocusRequest = nil
         let role: ReviewWindow = mode == .grid ? .contactSheet : .preview
         if batchEditor.window == role { batchEditor.window = nil }
         if let window = windowRouter.window(for: role), window === NSApp?.keyWindow {
-            focusCoordinator(for: role).returnToPhoto(in: window)
+            focusCoordinator(for: role).returnToPhoto(in: window, stagingPaste: true)
         }
     }
 

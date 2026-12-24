@@ -2,6 +2,34 @@
 
 The photographer using Slug: is usually on deadline and concentrating hard, making hundreds of quick judgments in a row while ingesting, culling, handing photos to an editor, captioning and delivering to a client. Every interruption, delay or surprise breaks that concentration and costs more than the seconds it takes. The photographs are also the photographer's livelihood. Some mistakes, such as a caption on the wrong photo or a delivery missing twelve images, are found only after they can no longer be fixed. So the app has to be fast and quiet, and it also has to be exact and dependable.
 
+## A philosophy of interaction
+
+**Look without choosing. Choose without judging. Judge without committing to delivery.**
+
+Each square on the Contact Sheet represents **one photograph**. It can be a RAW or a Developed Image, with any Sidecars that belong to it. A known RAW and JPEG pair shares a square. A separately developed TIFF has its own square, even if the names match. The same photo keeps its identity in every view.
+
+| What I want to know | What tells me |
+| --- | --- |
+| Which window am I working in? | **Contrast** brings the active window forward. The quieter window keeps my place. |
+| Where will my next keystroke go? | **Keyboard focus** identifies the active pane or field. |
+| Which photo am I looking at? | The corners identify **the current photo**. It stays current while I type a caption. |
+| Which photos have I chosen to work on? | Gray backgrounds show **selection**, my temporary working set. It can be empty. |
+| Which photos do I want to consider together? | **Tags** put candidates on the Light Table. |
+| How strongly do I prefer this photo? | **Stars** rank it. Zero means unrated. |
+| Which category or stage does it belong to? | A **color label** records a meaning I choose. |
+
+**Selection belongs to the task. Tags, stars and colors belong to the photograph.** These marks are saved. An unselected photo can be tagged, have five stars and carry a blue label. Changing one decision should leave the others alone.
+
+**Focus determines what receives my keystrokes.** Among thumbnails, arrows let me look, Space lets me choose and Return lets me inspect. In a caption, Return starts a new line.
+
+**Finish the edit before moving on.** Direct edits to one photo save automatically. I can move freely between fields in a batch edit or paste. When I leave, I see how many photos will change and have two choices. **Apply** is the default. Return confirms it and I continue once the save succeeds. **Discard** continues without saving. If a save fails, I stay with the photos and the work I need to fix.
+
+**Views change how I look.** The Contact Sheet gives me an overview of a folder. Preview lets me examine one photo. Compare holds a reference still while I change the candidate. The Light Table brings tagged photos together so I can arrange and narrow the set. The filmstrip lets me browse without disturbing my choices. Details tells me about the photograph. Hover tells me about its files.
+
+**Keep the photographs constant.** When I switch between Contact Sheet and Preview, the inactive window softens its controls and markings. I can still see where I was and what I chose. The photographs keep their color and brightness on either display.
+
+**Every action has a visible target.** I should know what the next key will affect before I press it. The [interaction reference](design-reference.md#one-meaning-for-each-cue) describes how to make that promise visible and test it.
+
 ## How a command works
 
 **Do exactly what the photographer asked. Leave everything else alone.**
@@ -12,13 +40,13 @@ Every command has two steps.
 
 Keep the photographs, files, fields, order and destination the photographer chose. Remember decisions already made. Ask only for a choice or value the command needs.
 
-**Selection and focus are independent.** Selection identifies the photographs the photographer has chosen. Focus identifies the photograph they are looking at. Navigation moves focus and preserves the selection.
+**Navigation preserves selection.** Moving between panes changes keyboard focus. Browsing changes the current photo. Neither action chooses photographs for the photographer.
 
 **Export always uses the selection.** Every destination requires at least one selected photograph.
 
-Ratings, tags, color labels, Rename and Move to Trash act on the selection when working with thumbnails in Contact Sheet or Light Table. When inspecting a single photograph in Preview, Compare or Light Table, they act on that photograph alone.
+Ratings, tags, color labels, Rename and Move to Trash act on the selection when working with thumbnails in Contact Sheet or Light Table. With an empty selection these commands wait for a choice. When inspecting a single photograph in Preview, Compare or Light Table, they act on that photograph alone. A menu opened on a specific photo names the photo or group it will affect.
 
-Suppose A and B are selected. In Preview, the photographer rates C and moves back to B. The rating belongs to C. Export still uses A and B. Move to Trash would move only B.
+Suppose A and B are selected and the corners are on C. Rating from the Contact Sheet applies to A and B. Open C in Preview and rate it there. Only C receives that rating. Tagging C in Preview puts it on the Light Table. Export still uses A and B.
 
 Where a drag begins determines what was selected.
 
@@ -75,6 +103,10 @@ When priorities conflict, use their order to decide.
 Suppose new photos arrive from a tethered camera while the photographer is captioning. Jumping to each new frame could send a caption or rating to the wrong photo, violating priorities 2 and 4. Adding the frames quietly, with a count and a key that jumps to the newest, keeps the photographer's place and teaches the shortcut.
 
 ## 1. Protect the photographs and the archive
+
+**A photo is what the photographer selects, edits and delivers.** Files have roles. A RAW holds camera data. A Developed Image holds a rendering made by a camera or an application. A Sidecar carries metadata or adjustments for one photo. Name a specific format when it changes what the photographer can do.
+
+Give each developed image its own identity unless a known pairing makes it part of one photo. Matching names alone do not justify sharing edits. Establish which photo owns each sidecar before reading, writing or moving it. If the owner is uncertain, leave the file alone.
 
 Writing metadata must preserve image data and unrelated metadata. Changing a rating leaves the caption, credit, subject codes and image untouched.
 
@@ -145,6 +177,8 @@ Follow macOS conventions for menu placement. Contextual menus make clear whether
 ## 7. Keep the interface visually quiet
 
 Show only what the current decision needs. Keep secondary functions readily accessible without cluttering the primary workflow. Avoid confirmations for actions that can be undone and success messages that have to be dismissed.
+
+**Hover explains what’s under the pointer and leaves it alone.** On a thumbnail, show which files belong to the photo, how much space they take and anything that changes what the photographer can do with them. Leave the photograph’s metadata in Details. Hover never moves focus, changes selection or touches the files.
 
 Every actionable icon has a clear tooltip explaining its function and showing any assigned shortcut. Simplicity must never cost clarity. Where an × could mean “close this popover,” use a labeled **Stop** button to stop the job.
 

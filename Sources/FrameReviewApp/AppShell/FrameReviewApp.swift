@@ -332,7 +332,6 @@ private final class ReviewApplicationDelegate: NSObject, NSApplicationDelegate, 
                 alert.addButton(withTitle: "Discard and Quit").hasDestructiveAction = true
                 return alert.runModal() == .alertSecondButtonReturn
             },
-            confirmDiscardEditorialEdits: Self.confirmDiscardingEditorialEdits,
             confirmUnsavedReviewState: Self.confirmQuittingWithUnsavedReviewState,
             confirmStop: { Self.confirmStoppingTransfer(isRename: workspace.currentJob?.kind == .rename) }
         )
@@ -342,14 +341,6 @@ private final class ReviewApplicationDelegate: NSObject, NSApplicationDelegate, 
             sender.reply(toApplicationShouldTerminate: finished)
         }
         return .terminateLater
-    }
-
-    private static func confirmDiscardingEditorialEdits() -> Bool {
-        let alert = NSAlert()
-        alert.messageText = "Discard unsaved metadata edits?"
-        alert.addButton(withTitle: "Keep Editing").keyEquivalent = "\u{1b}"
-        alert.addButton(withTitle: "Discard").hasDestructiveAction = true
-        return alert.runModal() == .alertSecondButtonReturn
     }
 
     private static func confirmInterruptingExport(includesTransfer: Bool, isRename: Bool) -> Bool {
@@ -506,7 +497,7 @@ private struct ReviewScene: ViewModifier {
     @Environment(\.dismissWindow) private var dismissWindow
 
     func body(content: Content) -> some View {
-        discardConfirmation(content)
+        content
             .defaultAppStorage(workspace.defaults)
             .focusedSceneValue(\.reviewToolbarWindow, role)
             .safeAreaInset(edge: .top, spacing: 0) {
@@ -564,44 +555,7 @@ private struct ReviewScene: ViewModifier {
                         .modifier(ReviewWindowSurface())
                 }
             }
-            .alert("Save changes to the selected photos?", isPresented: Binding(
-                get: {
-                    let departure = workspace.selectionMetadataState.departure
-                    return departure?.window == role && departure?.session.isSaving == false
-                },
-                set: { _ in }
-            ), presenting: workspace.selectionMetadataState.departure) { departure in
-                Button("Save") { workspace.resolveSelectionMetadataDeparture(departure, decision: .save) }
-                    .disabled(!workspace.canSaveSelectionMetadataDeparture(departure))
-                Button("Discard", role: .destructive) {
-                    workspace.resolveSelectionMetadataDeparture(departure, decision: .discard)
-                }
-                Button("Keep Editing", role: .cancel) {
-                    workspace.resolveSelectionMetadataDeparture(departure, decision: .cancel)
-                }
-            } message: { departure in
-                if !workspace.isCurrentSelectionMetadataSession(departure.session) {
-                    Text("The original selection is no longer available.")
-                } else if departure.session.hasInvalidKeywords {
-                    Text("Check the keyword quotes before saving.")
-                }
-            }
-    }
-
-    private func discardConfirmation(_ content: Content) -> some View {
-        content
-            .alert("Discard unsaved metadata edits?", isPresented: Binding(
-                get: { workspace.editorialDiscardRequest?.window == role },
-                set: { _ in }
-            ), presenting: workspace.editorialDiscardRequest) { request in
-                Button("Keep Editing", role: .cancel) {
-                    workspace.resolveEditorialDiscard(request, discard: false)
-                }
-                .keyboardShortcut(.defaultAction)
-                Button("Discard", role: .destructive) {
-                    workspace.resolveEditorialDiscard(request, discard: true)
-                }
-            }
+            .modifier(MetadataDeparturePrompt(workspace: workspace, role: role))
     }
 
     private func registerScene() {
@@ -630,8 +584,8 @@ private struct ReviewScene: ViewModifier {
         if workspace.captureOneCatalogRequest?.window == role { workspace.catalogDelivery.dismissRequest() }
         if workspace.pairedJPEGImport?.window == role { workspace.pairedJPEGImport = nil }
         if workspace.customSortEditorWindow == role { workspace.customSortEditorWindow = nil }
-        if let request = workspace.editorialDiscardRequest, request.window == role {
-            workspace.resolveEditorialDiscard(request, discard: false)
+        if let request = workspace.selectionMetadataState.departure, request.window == role {
+            workspace.resolveSelectionMetadataDeparture(request, decision: .cancel)
         }
         workspace.reviewWindowDidClose(role)
     }
