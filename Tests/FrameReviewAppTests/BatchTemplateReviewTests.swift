@@ -527,16 +527,19 @@ struct BatchTemplateReviewTests {
         }
     }
 
-    @Test func aConflictedBatchSaveStaysWithTheOriginalPhotos() async throws {
+    @Test(arguments: [false, true])
+    func aConflictedBatchSaveStaysWithTheOriginalPhotos(applyBeforeLeaving: Bool) async throws {
         try await withFrames { workspace, tab, frames in
             tab.selection = Set(frames.prefix(2).map(\.id))
             let session = try await readySelection(in: workspace)
             workspace.editSelectionMetadata(.metadata(.headline), value: .text("Draft"), in: session.scope)
             try Data("A different process replaced the sidecar".utf8).write(to: frames[0].sidecar, options: .atomic)
             let before = try folderBytes(tab)
+            if applyBeforeLeaving { workspace.metadataSaveAction(in: .grid).perform() }
             workspace.select(frames[2].id)
             let departure = try #require(workspace.selectionMetadataState.departure)
-            workspace.resolveSelectionMetadataDeparture(departure, decision: .save)
+            #expect(departure.isSaving == applyBeforeLeaving)
+            if !applyBeforeLeaving { workspace.resolveSelectionMetadataDeparture(departure, decision: .save) }
             try await #require(session.saveTask).value
             await waitForDeparture(in: workspace)
             #expect(tab.selection == session.scope.captureIDs)
@@ -741,6 +744,77 @@ struct BatchTemplateReviewTests {
             workspace.discardSelectionMetadataEdits()
             #expect(!session.draft.isPaste && workspace.preferences.metadataPasteFields == checked)
             #expect(try folderBytes(tab) == saved)
+        }
+    }
+
+    @Test(arguments: [1, 2], [false, true])
+    func explicitApplyAndSaveShortcutSkipTheDeparturePrompt(count: Int, shortcut: Bool) async throws {
+        let app = NSApplication.shared
+        try await withFrames { workspace, tab, frames in
+            let targets = Array(frames.prefix(count))
+            let next = frames[2]
+            tab.selection = Set(targets.map(\.id))
+            tab.focus = targets[0].id
+            workspace.preferences.showInspector = true
+            workspace.loadFocusedMetadata()
+            await workspace.focusedMetadataTask?.value
+            if count > 1 { _ = try await readySelection(in: workspace) }
+            try await #require(workspace.copyEditorialMetadata(from: frames[3])).value
+            workspace.rememberMetadataPasteFields([.metadata(.caption)])
+
+            let inspector = MetadataInspector(workspace: workspace, tab: tab, surfaceMode: .grid)
+                .modifier(MetadataDeparturePrompt(workspace: workspace, role: .contactSheet))
+            let host = NSHostingView(rootView: inspector)
+            let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 320, height: 900),
+                                  styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            workspace.windowRouter.register(window, as: .contactSheet)
+            defer {
+                if let sheet = window.attachedSheet { window.endSheet(sheet) }
+                workspace.windowRouter.register(nil, as: .contactSheet)
+                window.close()
+            }
+            @MainActor func settle() async {
+                for _ in 0..<12 { host.layoutSubtreeIfNeeded(); await Task.yield() }
+            }
+            window.orderBack(nil)
+            await settle()
+            try #require(!workspace.reviewCommandAction(.saveMetadata, surfaceMode: .grid).isEnabled)
+            let paste = ReviewKeyEvent(chord: .init(key: "v", modifiers: [.command, .shift]))
+            let staged = workspace.routeReviewKey(paste, surface: .grid, mode: .grid)
+            try #require(staged)
+            let session = workspace.selectionMetadataSession
+            if shortcut {
+                // A repeat paste and ⌘S can arrive in the same render turn.
+                let save = ReviewKeyEvent(chord: .init(key: "s", modifiers: .command))
+                let handled = workspace.routeReviewKey(save, surface: .grid, mode: .grid)
+                try #require(handled)
+            } else {
+                await settle()
+                // The trailing button in the inspector footer is Apply for both scopes.
+                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    let event = try #require(NSEvent.mouseEvent(with: type, location: NSPoint(x: host.frame.width - 30, y: 18),
+                        modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                        context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+                    app.sendEvent(event)
+                }
+            }
+            #expect(workspace.selectionMetadataState.departure == nil)
+            let write = try #require(session?.saveTask ?? workspace.metadataSaves.write(for: targets[0].id))
+            var moves = 0
+            workspace.select(next.id) { moves += 1 }
+            #expect(workspace.selectionMetadataState.departure?.isSaving == true)
+            #expect(workspace.metadataSaves.acceptedEdits.count == 1 && moves == 0)
+            host.layoutSubtreeIfNeeded()
+            #expect(window.attachedSheet == nil)
+            await write.value
+            await waitForDeparture(in: workspace)
+            #expect(window.attachedSheet == nil && moves == 1 && tab.focus == next.id)
+            for target in targets {
+                #expect(try await workspace.metadata.read(target.sidecar).metadata.caption == caption(for: frames[3].primary.url))
+            }
+            #expect(try await workspace.metadata.read(next.sidecar).metadata.caption == caption(for: next.primary.url))
         }
     }
 

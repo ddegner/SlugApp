@@ -191,8 +191,8 @@ extension Workspace {
         } else { return false }
         guard leaves() else { return false }
         let departure = SelectionMetadataDeparture(edit: edit, window: window ?? keyReviewWindow, resume: resume)
-        state.departure = departure
-        waitForDepartureSave(departure)
+        // Apply and ⌘S already made the decision. Never present a choice while waiting for their write.
+        if !waitForDepartureSave(departure) { state.departure = departure }
         return true
     }
 
@@ -290,7 +290,9 @@ extension Workspace {
             save = task
             succeeded = { command.result?.isSuccessful == true }
         }
-        selectionMetadataState.departure?.isSaving = true
+        var waiting = departure
+        waiting.isSaving = true
+        selectionMetadataState.departure = waiting
         Task { [weak self] in
             await save.value
             guard let self, selectionMetadataState.departure?.id == departure.id else { return }

@@ -846,18 +846,21 @@ struct MetadataInspector: View {
         guard isPaneVisible else { return [:] }
         let mode = surfaceMode ?? workspace.activeReviewMode
         let canCopy = snapshot.capture.map { workspace.canCopyEditorialMetadata(from: $0) } ?? false
-        let save = workspace.metadataSaveAction(in: mode, displayed: editingSelection ? nil : snapshot.capture)
+        // Leave Save Metadata to the live command resolver. A paste and ⌘S can
+        // arrive before SwiftUI refreshes the inspector's registered actions.
         var actions: [ShortcutCommand: ReviewCommandAction] = [
             .copyMetadata: .init(isEnabled: canCopy) {
                 if let capture = snapshot.capture { workspace.copyEditorialMetadata(from: capture) }
             },
             .pasteMetadata: .init(isEnabled: workspace.canPasteEditorialMetadata(
                 editingSelection: editingSelection, session: session, surface: mode
-            )) { workspace.pasteEditorialMetadata(surface: mode) },
-            .saveMetadata: editingSelection || snapshot.capture.map(permitsEditing) == true ? save : .unavailable
+            )) { workspace.pasteEditorialMetadata(surface: mode) }
         ]
         if editingSelection { return actions }
-        guard let capture = snapshot.capture, permitsEditing(capture) else { return actions }
+        guard let capture = snapshot.capture, permitsEditing(capture) else {
+            actions[.saveMetadata] = .unavailable
+            return actions
+        }
         for (command, direction) in [(ShortcutCommand.saveAndNext, 1), (.saveAndPrevious, -1)] {
             actions[command] = workspace.metadataSaveAction(in: mode, displayed: capture) {
                 saveAndNext(capture, direction: direction)
