@@ -1,6 +1,6 @@
 # SlugApp functional design
 
-**Status**  Proposed behavior for an independent macOS app. The [Slug: implementation plan](../implementation-plan.md) records the current decisions on Copy Photos, portable metadata, and Ingest. This chapter translates the broader research into testable design choices. Interface layout, artwork, and command names belong to the app’s own design.
+**Proposal.** This chapter translates the workflow research into testable design choices. The [implementation plan](../implementation-plan.md) records the earlier rollout. For current decisions, see the [design philosophy](../design-philosophy.md) and the rules for [Copy Photos](../design-reference.md#targets), [metadata](../design-reference.md#metadata) and [Ingest](../design-reference.md#jobs).
 
 The app helps a photographer move from a card or job folder to a reviewed, captioned set ready for editing or delivery. A useful first release should support this complete loop on local files. The product reference explains the workflows that motivated it, the interaction reference describes established photographer expectations, and the technology reference explains the performance trade-offs. [Product and workflows](01-product-and-workflows.md) · [Documented behaviors and shortcuts](05-documented-behaviors-and-shortcuts.md) · [Performance and technology](03-performance-and-technology.md)
 

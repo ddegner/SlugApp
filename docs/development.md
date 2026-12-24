@@ -1,10 +1,32 @@
 # Developing Slug:
 
-[Photographer’s guide](guide.md)
+The **[design philosophy](design-philosophy.md)** sets the priorities. The **[design reference](design-reference.md)** is the current specification for behavior, code responsibilities and verification. If a plan, review or old test disagrees, follow these two documents.
 
-**[Design manifesto](design-philosophy.md)** · [Design reference](design-reference.md) · [Interface and interaction](design-reference.md#interface) · [Jobs and failure handling](design-reference.md#jobs) · [Code structure](design-reference.md#code)
+[Review a feature change](#reviewing-a-feature-change) · [Document guide](#document-guide) · [Run](#run) · [Build and test](#build-and-test) · [Publish a release](#publish-a-github-release)
 
-[Download and support](download-and-support.md) · [Implementation plan](implementation-plan.md) · [Workflow research](workflow-research/README.md) · [Benchmarks](benchmark-method.md) · [Local verification](verification.md) · [Antigravity critique](antigravity-review.md)
+## Reviewing a feature change
+
+For each significant feature change, answer all three questions in the pull request or change summary. Include changes to command targets, file handling and recovery even when the interface looks the same.
+
+| Required for review | Example from a batch caption edit |
+| --- | --- |
+| **Governing principle** — Which [priority](design-philosophy.md#principles-in-order-of-priority) decides the issue, and why? | [Do what was commanded](design-philosophy.md#2-do-what-was-commanded). Opening C must never redirect a caption meant for A and B. |
+| **Expected behavior** — What does the photographer do, what changes and what stays untouched? | Edit the caption for A and B, then try to preview C. [Apply](design-reference.md#keep-the-keyboard-with-the-work) saves the caption to A and B before opening C. Discard opens C without writing. C’s caption stays unchanged either way. |
+| **Regression test** — Which test would catch a mistake, and what does it check? | The [batch edit test](../Tests/FrameReviewAppTests/BatchTemplateReviewTests.swift) `inspectionWaitsForAChoiceOnBatchEditsAndPastes` checks the files before the decision, the saved or discarded edit and the photo that opens in Preview. |
+
+If the intended behavior changes, update the [design reference](design-reference.md) and the corresponding tests with the code. Cite an existing test when it already covers the change. Use the [regression cases](design-reference.md#regression-cases) to plan additional checks. Report what passed, failed or went untested.
+
+## Document guide
+
+| Status | How to use these documents |
+| --- | --- |
+| **Current specification** | Read the [philosophy](design-philosophy.md) first. Look up [interface cues](design-reference.md#interface), [keyboard behavior](design-reference.md#interaction), [command targets](design-reference.md#targets), [metadata](design-reference.md#metadata), [jobs](design-reference.md#jobs), [code ownership](design-reference.md#code) and [verification criteria](design-reference.md#verification) in the reference. |
+| **Guides** | For photographers, see [installation](download-and-support.md), the [user guide](guide.md), [Find Commands](command-search.md), [location data](offline-location-packs.md) and [export extensions](export-extensions.md). For implementation details, see [review architecture](swiftui-review-architecture.md) and [Print Layout](photo-printing.md). |
+| **Proposals** | Use the [interaction review](interaction-review.md), [window examples](window-design-principles.md), [command ideas](command-palette-ideas.md) and [functional design](workflow-research/06-functional-design.md) to explore alternatives. They also describe existing behavior for comparison. |
+| **Historical plans and reviews** | The [implementation plan](implementation-plan.md), [Mac refactor](slug-architecture-plan.md), [working notes](frame-review-working-notes.md), [SwiftUI checkpoint](swiftui-implementation-status.md), [codebase report](codebase-recon-report.md), [Antigravity review](antigravity-review.md) and [sidebar follow-up](sidebar-review-followup.md) explain earlier decisions. The [workflow research](workflow-research/README.md) describes another app. |
+| **Verification records** | [Local results](verification.md), [Save & Next timings](save-and-next.md), [format qualification](jpeg-raw-compatibility.md) and [fixture results](jpeg-raw-fixture-matrix.md) describe specific runs. Use the [benchmark method](benchmark-method.md) and [qualification procedures](../tools/qualification/README.md) to repeat them. |
+
+Label new plans and reviews at the top. If a document mixes findings and proposals, mark them separately. When a proposal is adopted, link it to the updated reference and tests. Some historical records link to local build artifacts that are absent from a fresh checkout.
 
 ## Run
 

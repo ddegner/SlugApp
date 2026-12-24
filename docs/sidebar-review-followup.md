@@ -1,5 +1,7 @@
 # Sidebar and keyboard review follow-up
 
+**Historical review.** For current expectations, use the [keyboard rules](design-reference.md#keep-the-keyboard-with-the-work) and [regression cases](design-reference.md#regression-cases).
+
 This records the disposition of Antigravity's 14 findings about keyboard navigation, metadata editing, and recursive folders. The review covered the working tree against `30faa5db063e6ecf037a9faf0d53a3c5cffe5527`; its severity labels were source-review judgments, not newly reproduced runtime failures. [Original report](../Build/AntigravityReview/sidebar-keyboard-folders-20261204T020352Z/review.md) · [Goals and review scope](../Build/AntigravityReview/sidebar-keyboard-folders-20261204T020352Z/request.md)
 
 | # | Finding | Disposition |

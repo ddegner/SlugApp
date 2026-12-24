@@ -1,6 +1,6 @@
 # SlugApp implementation plan
 
-Start with the **[Slug: design philosophy](design-philosophy.md)**. It governs product and engineering decisions. This plan describes the implementation, examples and rollout.
+**Historical implementation plan.** This plan mixes rollout proposals with descriptions of earlier builds. Use the [design philosophy](design-philosophy.md) for decisions and the [design reference](design-reference.md) for current behavior and tests.
 
 Build a local Apple silicon macOS app that opens folders in place, culls and compares images, edits IPTC/XMP, ingests and renames with an optional verified APFS backup, and copies selected photos on request. The [workflow research](workflow-research/README.md) covers field formats and photographer workflows.
 
@@ -197,7 +197,7 @@ Let AppKit handle arrow and Escape chords with Command, Option, or Control. Keep
 
 Remember sort, filters, and review position per folder. Restore the focused capture when the scan can place it in a stable order, or use its last visible position if it has been removed. Allow thumbnails to load and the user to navigate while the saved position is pending. Persist selection membership for **Show Selected**, where it defines the view. Use the existing folder authorization path and flush recent changes on a normal quit.
 
-Checkpoint unfinished caption edits in local app storage, with their original image revision and expected XMP version. Reopening a folder restores its drafts and checks the focused frame for conflicts. Keep Draft and Save use the same sidecar verification as before relaunch. Normal Quit drains pending caption saves and the latest checkpoint. If a checkpoint fails, keep the app open and show the error.
+**Original proposal.** This plan called for restoring unfinished captions from a local checkpoint. Follow the [stored state rules](design-reference.md#keep-work-independent-of-presentation) for what survives a relaunch.
 
 Firsthand workflows informed the priorities below. Deadline sports needs a fast mark, filter, and handoff loop. Weddings use color labels and quick flips between poses. Wildlife culling uses successive rating thresholds to narrow bursts. Editorial work needs repeatable captioning, and Capture One handoff needs verified metadata for the intended files. [Jeff Cable’s sports workflow](https://blog.jeffcable.com/2026/02/olympics-in-milan-delivering-15-images.html) · [Lisa Mark’s wedding workflow](https://www.ppa.com/ppmag/articles/photo-mechanic-power-tips) · [Jonathan Gardner’s wildlife workflow](https://jonathangardner.photography/field-notes/wildlife-photography-post-processing-workflow) · [John Peltier’s Capture One workflow](https://www.jmpeltier.com/photo-mechanic-capture-one-workflow/)
 
@@ -291,6 +291,8 @@ Direct batch corrections and reusable templates use the same Batch Edit layout. 
 
 ### Apply a batch template
 
+**Earlier proposal.** For current behavior, see [Batch Edit targets](design-reference.md#targets), [metadata saves and failures](design-reference.md#stop-at-the-first-failure) and [stored state](design-reference.md#keep-work-independent-of-presentation).
+
 Open Batch Template in the Details sidebar from Contact Sheet or Preview. Support preparing a template without a selection. Resolve overlapping corrections before writing. Follow the visible selection until the photographer chooses **Apply to N Frames**. Freeze the visible selection, folder access, resolved calendar context, source and companion revisions, and sidecar versions for every target. Validate the full batch before the first write. Check each capture and its companions again at publication and use the frozen sidecar version in the guarded writer. Show progress during the write and log failures. After success, keep the draft ready to use on another selection. Applying and saving a reusable template are separate actions.
 
 Record inverse changes before each sidecar or embedded write. Retain the journal when a drive disappears. Apply the [shared failure and Undo rules](design-reference.md#stop-at-the-first-failure).
@@ -313,7 +315,7 @@ Collect an isolated native screenshot with disposable data before each major lay
 
 Extend the existing signed-app benchmarks alongside the first milestone. Record time to first visible information, time to the first correct photo, p95 key-to-photo, typing to settled results, and blank-tile occupancy during scrolling. Include a card or slower source, a populated transfer history, cold and warm 2,000- and 10,000-capture folders, and the 38,000-pair arrival workload. Preserve existing acceptance gates for exact scope, file bytes, and recovery. [Benchmark method](benchmark-method.md)
 
-Use Antigravity Orchestrator with Gemini 4 Neon Extra High to review this plan against Alpha 1. Request follow-up reviews at the first transfer checkpoint and on metadata, recovery, or scheduling changes that affect correctness. Record findings against the reviewed commit or diff with local verification. [Antigravity review log](antigravity-review.md)
+The [Antigravity review log](antigravity-review.md) records the Alpha 1 review and follow-ups on transfers, metadata, recovery and scheduling. For new changes, use the [feature review questions](development.md#reviewing-a-feature-change).
 
 ## Release gates
 

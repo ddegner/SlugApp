@@ -1,6 +1,6 @@
 # Slug: window examples and evaluation
 
-Use the [design manifesto](design-philosophy.md) to decide what belongs in a window and the [interface reference](design-reference.md#interface) to check its behavior. These examples apply them to specific tasks and record proposals for testing.
+**Examples and proposals.** Ingest illustrates existing decisions. The [order of work](#order-of-work) proposes changes to test. Use the [design manifesto](design-philosophy.md) to decide what belongs in a window and the [interface reference](design-reference.md#interface) to check its behavior.
 
 On the second card from a shoot, a photographer should be able to choose the card, recognize the destination and filename, and press Start. On the first card from a new assignment, the slug, template and caption should be within reach in that same window.
 
@@ -18,6 +18,8 @@ The visual hierarchy comes from alignment, spacing, a few headings, and quieter 
 Apple recommends placing frequently used controls above disclosures and keeping the disclosure next to its subject. Nielsen Norman Group recommends observing which controls people actually use before deciding what to fold. Camera Bits describes card intake as a background task and keyboard culling as a repeated decision on each frame. [Apple disclosure controls](https://developer.apple.com/design/human-interface-guidelines/disclosure-controls) · [Progressive disclosure research](https://www.nngroup.com/articles/progressive-disclosure/) · [Camera Bits on Ingest](https://docs.camerabits.com/support/solutions/articles/48000207409) · [Camera Bits on Preview](https://docs.camerabits.com/support/solutions/articles/48001144384-the-preview-window)
 
 ## Order of work
+
+The following proposals use Ingest as a starting point. Check each one against the [current interaction rules](design-reference.md#interaction) before adopting it.
 
 ### 1. Copy Photos and Rename Selection
 

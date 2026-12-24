@@ -1,5 +1,7 @@
 # SwiftUI implementation status — 2026-12-04
 
+**Historical checkpoint.** See the [review architecture](swiftui-review-architecture.md) for the Mac implementation and the [design reference](design-reference.md#code) for current responsibilities.
+
 The SwiftUI implementation and the separately authorized concurrent Ingest changes were integrated on `main` in commit `7850291`. The independent interaction-fix patch remains available as a separate review artifact. This qualification did not push, deploy, or replace the existing `Build/Release/FrameReview.app`.
 
 ## Implemented

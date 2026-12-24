@@ -1,17 +1,17 @@
 # Printing a sequence of photographs
 
-Print Layout in Slug. The roll measurements below come from an offline prototype and serve as test cases for the layout engine.
+**Print Layout guide.** The [design reference](design-reference.md#define-exactly-where-responsibility-ends) specifies the print and PDF handoff. The roll measurements below come from an offline prototype and serve as test cases for the layout engine.
 
 **Choose the photographs once. Show the finished piece of paper. Preserve the framing and physical dimensions the photographer approved.** A print might be a 4 × 6, a page of proofs or a long row of pictures. The order and the meaning of a white border should stay the same.
 
 ## From selection to paper
 
-1. Finish the selection and order in Contact Sheet, Preview or Light Table. **File → Print…** (⌘P) opens **Print Layout** with that exact sequence. Dim the command when nothing is selected.
-2. Take an ordered snapshot. Contact Sheet and Preview normally use the visible selection in display order. While Light Table is open, preserve the full shared selection in folder or Arrangement order. Show a count such as **12 photos · 2 hidden by filter**. A pinned comparison or a tag alone never adds a print. For the whole Light Table, press ⌘A there, then ⌘P.
+1. **File → Print…** (⌘P) opens **Print Layout** with the [photos targeted by Print](design-reference.md#targets). In Preview and Compare, an unselected candidate prints alone. A selected candidate prints with the selection.
+2. Take an ordered snapshot. On the Contact Sheet or Light Table, use the selected photos in the current results, in display order. A pinned comparison or a tag alone never adds a print. For the whole Light Table, press ⌘A there, then ⌘P.
 3. Give the paper preview the full width beside a narrow layout inspector. The preview starts in **Fit All** for every layout. Show page navigation only for multiple pages. Photo membership and order are read-only here. To change either, return to Review and invoke ⌘P again. Keep the layout choices and build a fresh snapshot. Changing a filter while looking at a layout cannot change the pending job.
 4. Show photo count and sheet count or roll length beside **Print…**. This button opens the macOS Print panel, which also offers PDF output. Canceling the panel returns to the same layout. Print Layout closes once macOS accepts the complete job or Slug verifies the saved PDF. Prints, Contact Sheet, and Strip each remember their last printer, paper, orientation, and measurements. Choosing a printer keeps the current page type. As Shot is the initial orientation in each type.
 
-This follows the existing [selection rules](../Sources/FrameReviewApp/Review/ReviewTab.swift) and [window design rules](design-reference.md#interface). Take the sequence from [Light Table](../Sources/FrameReviewApp/Review/SurveyState.swift). Screen wrapping and zoom have no physical meaning.
+The [Print command](../Sources/FrameReviewApp/Printing/PrintLayoutModel.swift) uses the [shared file targets](../Sources/FrameReviewApp/Review/ReviewPhotoDrag.swift) and [selection order](../Sources/FrameReviewApp/Review/ReviewTab.swift). Screen wrapping and zoom have no physical meaning.
 
 ## Where each decision belongs
 

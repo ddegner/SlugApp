@@ -1,6 +1,6 @@
 # Slug: Design Reference
 
-Use the [design philosophy](design-philosophy.md) to decide what Slug: should do. Use this reference to implement and test those decisions. It describes intended behavior. The [verification records](verification.md) document what has been tested.
+**Current specification.** The [design philosophy](design-philosophy.md) sets the priorities. This reference describes how Slug: should behave, which part of the code owns each decision and how to test it. The [verification records](verification.md) document what has been tested.
 
 [Decisions](#decisions) · [Interface](#interface) · [Interaction](#interaction) · [Targets](#targets) · [Metadata](#metadata) · [Jobs](#jobs) · [Code](#code) · [Verification](#verification)
 
@@ -47,7 +47,7 @@ Start with the photographer's task, the alternatives and the specific way each m
 
 **A connection drops during a delivery of 200 photos.** The server confirmed 150. The connection failed during upload 151 and 49 never started. Report the job as **Failed**. Show 150 done, 0 failed, 1 uncertain and 49 unattempted (2). The connection failed before the result of upload 151 was known. Keep the confirmed uploads. Inspect the uncertain destination before offering another send. Leave caption entry alone (4). If the photographer asks to share the gallery, explain that 50 photographs are unconfirmed and leave the link unsent until the photographer decides. See [Stop at the first failure](#stop-at-the-first-failure).
 
-For a new decision, record the task, options, concrete risk, deciding priority, chosen behavior and regression test. If the same priorities lead to incompatible answers, record the unresolved case and revise the philosophy explicitly.
+For each significant feature change, [record the governing principle, expected behavior and regression test](development.md#reviewing-a-feature-change). For a new design decision, also describe the task, options and concrete risk that settled it. If the same priorities lead to incompatible answers, record the unresolved case and revise the philosophy explicitly.
 
 ## Interface
 

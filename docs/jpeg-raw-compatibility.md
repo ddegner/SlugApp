@@ -1,5 +1,7 @@
 # JPEG and RAW compatibility qualification
 
+**Qualification method and results.** The [recorded evidence](#qualification-evidence) covers particular builds and camera samples. Some links point to local test files. Use the [current file integrity checks](design-reference.md#regression-cases) when evaluating a change.
+
 The release keeps Sidecar + JPEG as the default save policy. RAW embedding remains opt-in. New embedded writers use the existing Swift metadata publisher. The LibRaw helper handles read-only camera previews and camera facts for qualified Sigma X3F layouts when Apple cannot supply them. RAW Detail stays on the Apple rendering path. For uncommon formats outside the writer targets below, compatibility means review and metadata reads where supported, verified XMP sidecar saves, and byte-identical originals.
 
 ## Fixtures and reproduction

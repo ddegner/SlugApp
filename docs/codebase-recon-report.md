@@ -1,5 +1,7 @@
 # Slug: Codebase Recon Report
 
+**Historical report.** The rankings and recommendations reflect revision `5296803`. See the [design reference](design-reference.md#code) for current code responsibilities.
+
 ## Repo vitals
 
 | First commit | Latest commit | Commits | Branch references | Analysis window | Revision |

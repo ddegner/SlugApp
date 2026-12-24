@@ -1,6 +1,6 @@
 # Antigravity critique
 
-Use **Orchestrator** with **Gemini 4 Neon Extra High** as the planner for ongoing Slug: reviews.
+**Historical review log.** The findings and recommendations below apply to the revisions reviewed. Some evidence links point to local build artifacts. For new changes, use the [feature review questions](development.md#reviewing-a-feature-change) and [current specification](design-reference.md).
 
 ## Alpha 1 workflow rollout
 
@@ -66,7 +66,7 @@ Neon recommended reducing the work in each progress callback. A Release microben
 
 After the native Open-click comparison, Neon recommended tracing the external mouse-up through the picker completion callback, scan kickoff, first batch delivered to the main actor, and existing first thumbnail layer marker. Measure the first 24 distinct rendered layers against the externally sampled 24 photos to separate rendering from presentation. If the callback-to-scan interval shows a material cost, its recommended candidate is to activate and retain the folder lease immediately and persist the security-scoped bookmark outside the first-render path. Verify that immediate scanning, reopening by bookmark after relaunch, and reconnecting an offline volume still work. [Open-click benchmark](benchmark-method.md#native-open-click-to-24-thumbnails)
 
-The four resulting profiles put authorization and bookmark persistence at a 4.7 ms median. The interval from scan request through first batch delivery had a 439 ms median. The Release core benchmark on the same folders delivered batches in 12.9 and 55.6 ms, depending on folder size. Measure the worker start, first production, and main-actor receipt separately before changing the open path. [Folder-open stages](benchmark-method.md#frame-review-folder-open-stages)
+The four resulting profiles put authorization and bookmark persistence at a 4.7 ms median. The interval from scan request through first batch delivery had a 439 ms median. The Release core benchmark on the same folders delivered batches in 12.9 and 55.6 ms, depending on folder size. Measure the worker start, first production, and main-actor receipt separately before changing the open path. [Folder-open stages](benchmark-method.md#slug-folder-open-stages)
 
 Orchestrator Gemini 4 Neon Extra High also reviewed the tab update and the same-path JPEG regression test. It confirmed that sharing the capture array preserves the original order when a user applies and clears a sort. It recommended testing an early return for unchanged rescans by watching for needless observation notifications, with a paired-JPEG replacement as the change control. The optimized benchmark still measured about 32 ms to apply a fresh but equal 10,000-capture scan with existing marks. For the next presentation test, Neon recommended comparing continuous grid scrolling during a verified ingest with an idle run at the same scroll rate. Sample frame gaps and blank tiles separately, and correlate recurring hitches with Instruments. [Review-tab measurement](benchmark-method.md#review-tab-updates)
 

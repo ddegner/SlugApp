@@ -1,5 +1,7 @@
 # Slug: performance checks
 
+**Benchmark method and historical results.** Use the [assignment measurements](design-reference.md#measure-a-whole-assignment) to decide what to measure. The timings below describe specific test runs. Some links point to local benchmark artifacts.
+
 The project includes a Release command-line benchmark for folder discovery and decode. It calls the same `PhotoLibrary` and `MediaPipeline` types as the app. The resulting times measure app-core work before display.
 
 ## Run the core benchmark

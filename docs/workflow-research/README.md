@@ -1,5 +1,7 @@
 # Photographer workflow research
 
+**Research and proposals.** Chapters 1–5 document the reference app and compare features. [Chapter 6](06-functional-design.md) proposes a design for Slug:. Use the [design philosophy](../design-philosophy.md) and [design reference](../design-reference.md) for current Slug: decisions.
+
 This research documents how the Camera Bits reference app supports high-volume photography from card or folder through review, captioning, external editing, and delivery. It combines a live inspection of the installed Mac app, a read-only examination of its bundle, and Camera Bits’ manual and release documentation.
 
 **Live reference**  Camera Bits version 2026.6, build 9175 (2cfdfbb), inspected November 24, 2026. The active installation presented the standard browsing and review workflow. Camera Bits ships the build as a universal All-in-One binary, and the historical Plus catalog appears in the vendor material. [Build announcement](https://forums.camerabits.com/index.php?topic=17231.0) · [Plus availability notice](https://home.camerabits.com/photo-mechanic-plus-is-no-longer-available-for-purchase/)

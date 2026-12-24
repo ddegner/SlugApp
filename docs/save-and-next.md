@@ -1,5 +1,7 @@
 # Save & Next on the Mac
 
+**Historical measurements.** The December 16 tests included draft checkpoints. See the current [Save & Next behavior](design-reference.md#keep-the-keyboard-with-the-work) and [rules for stored state](design-reference.md#keep-work-independent-of-presentation).
+
 ## What changed
 
 When the caption field receives focus, the editor looks up the next and previous editable photos using the same visible shortlist and eligibility rules as Command–] and Command–[. It keeps up to two private metadata reads. Existing drafts stay in the editor. Thumbnail and Fit lookahead continue independently.

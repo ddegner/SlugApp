@@ -1,5 +1,7 @@
 # Teaching through Find Commands
 
+**Proposals.** The ideas below build on the [current prompts](#current-prompts). Use the [design reference](design-reference.md#teach-the-app-through-find-commands) for the rules and [command search](command-search.md) for the existing controls.
+
 Keep one useful line in the gray placeholder. Typing hides it immediately. Clearing the search restores it, and reopening the palette advances the [rotation](../Sources/FrameReviewApp/AppShell/CommandPalettePrompt.swift).
 
 ## Small changes to consider next

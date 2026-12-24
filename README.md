@@ -9,3 +9,9 @@ It works well for me, but before we fill out the rest of the features I'm curiou
 Save your contact details once. Switch templates to match each client’s credit line and caption style, and then make a change just for today’s assignment.
 
 [Download Slug: for Mac](https://github.com/ddegner/SlugApp/releases/latest/download/Slug-macOS-arm64.zip) · [Website](https://ddegner.github.io/slug/) · [Photographer’s guide](docs/guide.md)
+
+## Design and development
+
+Start with the **[Design philosophy](docs/design-philosophy.md)**. It ranks seven priorities so developers can resolve trade-offs consistently. The **[Design reference](docs/design-reference.md)** turns those priorities into expected behavior, code responsibilities and regression tests.
+
+[Review a feature change](docs/development.md#reviewing-a-feature-change) · [Find a document](docs/development.md#document-guide) · [Build and test](docs/development.md#build-and-test)

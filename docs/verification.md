@@ -1,5 +1,7 @@
 # Local verification
 
+**Verification records.** Each entry describes a particular build and test run. Some evidence links point to local build artifacts. Use the [current verification criteria](design-reference.md#verification) when testing a new change.
+
 Local signed builds and app tests used Apple silicon with macOS 27.2.1. App tests used generated or public camera fixtures and temporary destinations.
 
 ## Command rules and queue order · 21 December 2026
