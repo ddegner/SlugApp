@@ -507,7 +507,7 @@ public struct ReviewFileHistoryReceipt: Sendable {
         let originalFolder: FolderScanRootIdentity
         let movedFolder: FolderScanRootIdentity
         let destinationAlreadyExisted: Bool
-        var openedFile: (version: FileVersion, digest: String)?
+        let digest: String?
         var rejoining: [PhotoFile]?
     }
 
@@ -529,10 +529,7 @@ public struct ReviewFileHistoryReceipt: Sendable {
         guard expected.url == actual.url else { return }
         for index in members.indices {
             if members[index].original == expected { members[index].original = actual }
-            if members[index].moved == expected {
-                members[index].moved = actual
-                members[index].openedFile = nil
-            }
+            if members[index].moved == expected { members[index].moved = actual }
         }
     }
 }

@@ -618,8 +618,8 @@ struct FolderRefreshTests {
         #expect(try help("A.NEF").contains("companion files"))
         let tiff = try #require(photos.first { $0.filename == "Proof.tiff" })
         #expect(PhotoToolTip(capture: tiff, canWrite: false).accessibilityLabel.contains("read-only"))
-        workspace.metadataSaves.embeddingIssues[tiff.id] = [
-            tiff.primary.url: MetadataEmbeddingIssue(message: "Unable to verify the edit.", publicationUncertain: true)
+        workspace.marksStore.entry(for: tiff.id).failedWrites = [
+            tiff.primary.url: MetadataWriteIssue(message: "Unable to verify the edit.", publicationUncertain: true)
         ]
         #expect(try help("Proof.tiff").contains("Proof.tiff · Update unconfirmed. Unable to verify the edit."))
         #expect(try !help("Proof.jpg").contains("unconfirmed"))

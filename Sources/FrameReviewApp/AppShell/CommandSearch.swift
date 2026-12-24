@@ -187,6 +187,8 @@ enum CommandSearch {
         "Use Option-Tab and Shift-Option-Tab to reach setup controls, checkboxes and hidden metadata. Tab moves between editing fields.",
         "Choose the new photo count below the Contact Sheet to jump to the latest arrival.",
         "The filmstrip browses photos. Select photos in the Contact Sheet or Light Table.",
+        "In the Contact Sheet grid, Escape closes an open control first. With nothing to close, press Escape to deselect all photos and keep the corners in place.",
+        "On the Contact Sheet, tag, rate or label the selected photos. With nothing selected, these commands change only the photo inside the corners.",
         "Pinch to resize thumbnails in the Contact Sheet.",
         "Pinch to zoom in or out in Preview.",
         "In Preview, double-click a detail to see it at 100%.",

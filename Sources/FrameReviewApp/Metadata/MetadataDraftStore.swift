@@ -20,7 +20,43 @@ final class MetadataEditSession {
     @ObservationIgnored var revision: MetadataDraftRevision?
     @ObservationIgnored private(set) var fields: [InspectorField: MetadataDraftField] = [:]
 
+    // Only typing creates a new edit. A mark, a read or a completed save can
+    // change the displayed draft without requesting another write.
+    @ObservationIgnored private(set) var unsent: InspectorEdits = [:]
+    @ObservationIgnored private var submitted: [InspectorField: (id: UUID, edit: SelectionMetadataFieldEdit)] = [:]
+
     init(captureID: String) { self.captureID = captureID }
+
+    func recordEdits(_ updated: MetadataDraft) {
+        guard let draft else { return }
+        for (field, edit) in InspectorEdits(from: draft.value, to: updated.value) {
+            let previous = submitted[field]?.edit ?? field.edit(in: draft.baseline)
+            unsent[field] = edit == previous ? nil : edit
+        }
+    }
+
+    func submit(_ edits: InspectorEdits, id: UUID) {
+        for (field, edit) in edits {
+            submitted[field] = (id, edit)
+            unsent[field] = nil
+        }
+    }
+
+    func finish(_ id: UUID) {
+        submitted = submitted.filter { $0.value.id != id }
+    }
+
+    private var hasSubmission: Bool { !submitted.isEmpty }
+
+    func owns(_ field: InspectorField) -> Bool {
+        unsent[field] != nil || submitted[field] != nil
+    }
+
+    // Explicit Save can also correct a failed write.
+    var editsToSave: InspectorEdits {
+        if !unsent.isEmpty || hasSubmission { return unsent }
+        return draft?.edits ?? [:]
+    }
 
     func field(for id: InspectorField) -> MetadataDraftField {
         if let field = fields[id] { return field }
@@ -31,6 +67,7 @@ final class MetadataEditSession {
     }
 
     fileprivate func replaceDraft(_ value: MetadataDraft?) {
+        if value == nil || (!hasSubmission && value?.isDirty == false) { unsent.removeAll() }
         draft = value
         if source != value?.source { source = value?.source }
         if baseline != value?.baseline { baseline = value?.baseline }
@@ -40,12 +77,7 @@ final class MetadataEditSession {
     }
 
     private func refresh(_ field: MetadataDraftField, id: InspectorField) {
-        let value: IPTCValue? = switch id {
-        case .metadata(.keywords): draft.map { .list($0.value.keywords) }
-        case .metadata(let id): id.textPath.flatMap { draft?.value[keyPath: $0] }.map(IPTCValue.text)
-        case .iptc(let id): draft?.value.iptc[id]
-        case .capture: nil
-        }
+        let value = draft.flatMap { id.draftValue(in: $0.value) }
         if field.value != value { field.value = value }
         let invalid = id == .metadata(.keywords) ? draft?.invalidKeywordInput : nil
         if field.invalidInput != invalid { field.invalidInput = invalid }
@@ -57,7 +89,6 @@ final class MetadataEditSession {
 final class MetadataDraftStore {
     @ObservationIgnored private var sessions: [String: MetadataEditSession] = [:]
     @ObservationIgnored let clock: ReviewDebounceClock
-    @ObservationIgnored private let persistence: WorkspaceStore?
     // Keep focus changes proportional to pending saves, even after viewing thousands of captures.
     @ObservationIgnored private(set) var autosaves: [String: MetadataAutosave] = [:] {
         didSet { autosaveRevision &+= 1 }
@@ -70,32 +101,8 @@ final class MetadataDraftStore {
         _ = autosaveRevision
         return autosaves.keys
     }
-    @ObservationIgnored private var needsCheckpoint = false
-    @ObservationIgnored private var checkpointTimer: Task<Void, Never>?
-    @ObservationIgnored private var pendingCheckpoint: Task<Bool, Never>?
-    @ObservationIgnored let recoveryReadError: String?
-    @ObservationIgnored var recoveredIDs: Set<String> = []
-    private(set) var checkpointError: String?
 
-    init(clock: ReviewDebounceClock = .continuous, persistence: WorkspaceStore? = nil,
-         initial: Result<[String: MetadataDraft], any Error>? = nil) {
-        self.clock = clock
-        self.persistence = persistence
-        let restored: [String: MetadataDraft]
-        do {
-            restored = try initial?.get() ?? persistence?.loadMetadataDrafts() ?? [:]
-            recoveryReadError = nil
-        } catch {
-            recoveryReadError = "Local caption drafts could not be opened. \(error.localizedDescription)"
-            return
-        }
-        for (id, draft) in restored where draft.isDirty {
-            session(for: id).replaceDraft(draft)
-            recoveredIDs.insert(id)
-        }
-    }
-
-    var hasUncheckpointedChanges: Bool { needsCheckpoint || pendingCheckpoint != nil }
+    init(clock: ReviewDebounceClock = .continuous) { self.clock = clock }
 
     func draft(for id: String) -> MetadataDraft? { sessions[id]?.draft }
 
@@ -110,25 +117,15 @@ final class MetadataDraftStore {
         return session
     }
 
+    func recordEdits(_ draft: MetadataDraft, for id: String) {
+        session(for: id).recordEdits(draft)
+        setDraft(draft, for: id)
+    }
+
     func setDraft(_ draft: MetadataDraft?, for id: String) {
         let session = session(for: id)
         guard session.draft != draft else { return }
-        let wasDirty = session.isDirty
         session.replaceDraft(draft)
-        if !session.isDirty { recoveredIDs.remove(id) }
-        guard wasDirty || session.isDirty else { return }
-        needsCheckpoint = true
-        guard persistence != nil, checkpointTimer == nil, pendingCheckpoint == nil else { return }
-        checkpointTimer = Task { [weak self, clock] in
-            do { try await clock.sleep(.milliseconds(450)) } catch { return }
-            guard !Task.isCancelled else { return }
-            _ = self?.flushCheckpoint()
-        }
-    }
-
-    func setVerifiedDraft(_ draft: MetadataDraft, for id: String) {
-        recoveredIDs.remove(id)
-        setDraft(draft, for: id)
     }
 
     func setAutosave(_ request: MetadataAutosave, for id: String) {
@@ -149,41 +146,4 @@ final class MetadataDraftStore {
     }
 
     var draftSnapshot: [String: MetadataDraft] { sessions.compactMapValues(\.draft) }
-
-    func flushCheckpoint() -> Task<Bool, Never>? {
-        checkpointTimer?.cancel()
-        checkpointTimer = nil
-        if let pendingCheckpoint { return pendingCheckpoint }
-        guard needsCheckpoint, let persistence else { return nil }
-        pendingCheckpoint = Task { [weak self] in
-            guard let self else { return false }
-            defer { pendingCheckpoint = nil }
-            while needsCheckpoint {
-                let dirty = sessions.compactMapValues { $0.isDirty ? $0.draft : nil }
-                if let recoveryReadError {
-                    // Never replace an unreadable checkpoint, even after an explicit XMP save.
-                    guard dirty.isEmpty else {
-                        checkpointError = recoveryReadError
-                        return false
-                    }
-                    needsCheckpoint = false
-                    break
-                }
-                // Edits made while the actor writes set the flag again and join this flush.
-                needsCheckpoint = false
-                do {
-                    try await persistence.saveMetadataDrafts(dirty)
-                } catch {
-                    needsCheckpoint = true
-                    checkpointError = "Couldn’t save local caption drafts. \(error.localizedDescription)"
-                    return false
-                }
-            }
-            checkpointError = nil
-            return true
-        }
-        return pendingCheckpoint
-    }
-
-    isolated deinit { checkpointTimer?.cancel() }
 }

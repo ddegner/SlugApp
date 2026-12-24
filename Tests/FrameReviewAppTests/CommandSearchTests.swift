@@ -186,7 +186,8 @@ struct CommandSearchTests {
         #expect(matches.allSatisfy { $0.command == .showShortcutHelp && $0.instruction != nil })
         #expect(CommandSearch.instructions(for: "reorder fields").count == 1)
         #expect(CommandSearch.instructions(for: "").isEmpty)
-        for query in ["folder shelf", "rename filmstrip", "option skip", "color filter", "templates", "drag finder"] {
+        for query in ["escape deselect", "tag nothing selected", "folder shelf", "rename filmstrip", "option skip",
+                      "color filter", "templates", "drag finder"] {
             #expect(!CommandSearch.instructions(for: query).isEmpty)
         }
         #expect(search("⌘z").first?.command == .undoReview)

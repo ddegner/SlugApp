@@ -389,11 +389,9 @@ extension Workspace {
         for (id, draft) in drafts {
             guard let file = move.draftFiles[draft.source.url.path] else { continue }
             let relocatedID = PhotoLibrary.captureID(for: file.url, caseSensitive: caseSensitive)
-            let recovered = draftStore.recoveredIDs.contains(id)
             setMetadataDraft(MetadataDraft(source: file, snapshot: draft.snapshot, baseline: draft.baseline,
                                            value: draft.value, invalidKeywordInput: draft.invalidKeywordInput), for: relocatedID)
             if relocatedID != id { setMetadataDraft(nil, for: id) }
-            if recovered { draftStore.recoveredIDs.insert(relocatedID) }
         }
         for root in sidebarRoots.roots where root.url.pathComponents.starts(with: move.lease.url.pathComponents) {
             let lease = FolderLease(root.url, parent: move.lease)
@@ -441,7 +439,6 @@ extension Workspace {
         let evictions = browser.contextsToEvict(from: inactive) { tab in
             guard !tab.isRenaming, !tab.isProvisionalIngestTab,
                   !hasUncommittedSelectionMetadata(in: tab.id),
-                  metadataSaves.recoveryTasks[tab.id] == nil,
                   !editorialPastes.values.contains(where: { $0.tabID == tab.id && $0.draft.hasPendingChanges }) else { return false }
             return !tab.captures.contains { capture in
                 metadataSaves.write(for: capture.id) != nil || marksStore.isWriting(capture.id)

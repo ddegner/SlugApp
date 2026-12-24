@@ -28,6 +28,8 @@ Select A and B. Move the corners to C. Open C in Preview, then browse back to B.
 
 I can be **looking at C, rating C and captioning A and B**. Moving one step to B can double the print job. The selection never changed. Keep the first two rows and Export. Make the other two choices explicit.
 
+**Returning to one photo on the Contact Sheet (implemented).** With the grid focused and nothing to close, press Escape or use **Deselect Photos** (⌘D). The gray backgrounds disappear and the corners stay on C. T, stars, colors and metadata edits now affect C alone. There’s no need to select C first.
+
 ## Protect the command target
 
 ### 1. Return follows focus (implemented)

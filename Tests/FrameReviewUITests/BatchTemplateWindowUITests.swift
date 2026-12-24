@@ -103,9 +103,9 @@ final class BatchTemplateWindowUITests: XCTestCase {
         writer.click()
         writer.typeText("JS")
         capture(batch, "Creator Details in Batch Template")
-        let apply = batch.buttons["Apply to 1 Frame"]
+        let apply = batch.buttons["Apply to 1 Photo"]
         apply.click()
-        let sidecar = fixture.root.appending(path: "Frame_000001.xmp")
+        let sidecar = fixture.sidecar(for: 1)
         try await fixture.wait { FileManager.default.fileExists(atPath: sidecar.path) && apply.isEnabled }
         let xml = try String(contentsOf: sidecar, encoding: .utf8)
         XCTAssertTrue(xml.contains("( J. Smith )"))
@@ -142,7 +142,7 @@ final class BatchTemplateWindowUITests: XCTestCase {
         city.typeText("Cambridge")
         try await fixture.wait { !checked(globe) && checked(checkbox) && apply.isEnabled }
         app.typeKey(.return, modifierFlags: [])
-        let sidecar = fixture.root.appending(path: "Frame_000001.xmp")
+        let sidecar = fixture.sidecar(for: 1)
         XCTAssertTrue(apply.isEnabled)
         globe.click()
         try await fixture.wait { checked(globe) && city.value as? String == "" }
@@ -182,7 +182,7 @@ final class BatchTemplateWindowUITests: XCTestCase {
         let images = (1...32).map { fixture.root.appending(path: ReviewUIFixture.filename($0)) }
         let originals = try images.map { try Data(contentsOf: $0) }
         try await openBlankTemplate(in: fixture)
-        let applyOne = window.buttons["Apply to 1 Frame"]
+        let applyOne = window.buttons["Apply to 1 Photo"]
         try await fixture.wait { applyOne.exists }
         XCTAssertFalse(contact.sheets.firstMatch.exists)
         XCTAssertFalse(applyOne.isEnabled)
@@ -191,11 +191,10 @@ final class BatchTemplateWindowUITests: XCTestCase {
         let value = "A runner crosses the finish line in Boston."
         caption.typeText(value)
         try await fixture.wait { applyOne.isEnabled }
-        let first = contact.descendants(matching: .any).matching(
-            NSPredicate(format: "label BEGINSWITH %@", ReviewUIFixture.filename(1))).firstMatch
+        let first = fixture.gridPhoto(named: ReviewUIFixture.filename(1))
         first.click()
         app.typeKey("a", modifierFlags: .command)
-        let applyAll = window.buttons["Apply to 32 Frames"]
+        let applyAll = window.buttons["Apply to 32 Photos"]
         try await fixture.wait { applyAll.exists }
         openTemplate(in: app)
         try await fixture.wait { applyAll.isHittable }
@@ -203,13 +202,13 @@ final class BatchTemplateWindowUITests: XCTestCase {
         XCTAssertEqual(caption.value as? String, value)
         capture(window, "Batch Template")
         applyAll.click()
-        let sidecars = images.map { $0.deletingPathExtension().appendingPathExtension("xmp") }
+        let sidecars = images.map { $0.appendingPathExtension("xmp") }
         try await fixture.wait(timeout: .seconds(20)) {
             applyAll.isEnabled && sidecars.allSatisfy { FileManager.default.fileExists(atPath: $0.path) }
         }
         XCTAssertFalse(window.staticTexts["Applied"].exists)
         for (image, original) in zip(images, originals) {
-            let sidecar = image.deletingPathExtension().appendingPathExtension("xmp")
+            let sidecar = image.appendingPathExtension("xmp")
             let document = try XMLDocument(contentsOf: sidecar)
             let nodes = try document.nodes(forXPath: "//*[local-name()='description']/*[local-name()='Alt']/*[local-name()='li']")
             XCTAssertEqual(nodes.first?.stringValue, value)
@@ -249,7 +248,7 @@ final class BatchTemplateWindowUITests: XCTestCase {
         openTemplate(in: app)
         try await fixture.wait { caption.isHittable }
         XCTAssertEqual(caption.value as? String, starter)
-        XCTAssertTrue(window.buttons["Apply to 1 Frame"].isEnabled)
+        XCTAssertTrue(window.buttons["Apply to 1 Photo"].isEnabled)
         XCTAssertTrue(fixture.preview.exists)
     }
 
@@ -304,7 +303,7 @@ final class BatchTemplateWindowUITests: XCTestCase {
         sheet.buttons["Done"].click()
         let review = window.descendants(matching: .any)["review-hidden-metadata"]
         try await fixture.wait { !title.exists && review.exists }
-        XCTAssertFalse(window.buttons["Apply to 1 Frame"].isEnabled)
+        XCTAssertFalse(window.buttons["Apply to 1 Photo"].isEnabled)
         review.click()
         window.buttons["Omit Title"].click()
         try await fixture.wait { !review.exists }
@@ -324,18 +323,18 @@ final class BatchTemplateWindowUITests: XCTestCase {
         try await fixture.wait { !name.exists }
         window.menuButtons["Template"].click()
         app.menuItems["Blank Template"].click()
-        try await fixture.wait { !window.buttons["Apply to 1 Frame"].isEnabled }
+        try await fixture.wait { !window.buttons["Apply to 1 Photo"].isEnabled }
         let picker = window.menuButtons["Template"]
         picker.click()
         // Rename and Delete also have a submenu entry for the same saved template.
         picker.children(matching: .menu).firstMatch.children(matching: .menuItem)["Race coverage"].click()
-        try await fixture.wait { credit.exists && window.buttons["Apply to 1 Frame"].isEnabled }
+        try await fixture.wait { credit.exists && window.buttons["Apply to 1 Photo"].isEnabled }
         XCTAssertFalse(title.exists)
         XCTAssertEqual(credit.value as? String, "David Degner")
         capture(window, "Batch fields")
-        window.buttons["Apply to 1 Frame"].click()
-        let sidecar = fixture.root.appending(path: "Frame_000001.xmp")
-        try await fixture.wait { FileManager.default.fileExists(atPath: sidecar.path) && window.buttons["Apply to 1 Frame"].isEnabled }
+        window.buttons["Apply to 1 Photo"].click()
+        let sidecar = fixture.sidecar(for: 1)
+        try await fixture.wait { FileManager.default.fileExists(atPath: sidecar.path) && window.buttons["Apply to 1 Photo"].isEnabled }
         XCTAssertFalse(window.staticTexts["Applied"].exists)
         let xml = try String(contentsOf: sidecar, encoding: .utf8)
         XCTAssertTrue(xml.contains("Runners cross the finish line in Boston."))

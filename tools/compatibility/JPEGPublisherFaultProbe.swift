@@ -118,10 +118,9 @@ struct JPEGPublisherFaultProbe {
             recovery = try Data(contentsOf: recoveryURL)
             guard recovery == original else { throw ProbeError("The saved recovery copy differed from the displaced original") }
             let live = try await capture(in: folder)
-            do {
-                try await clean.verifyInterruptedImageProjection(projection, published: live.primary, expected: recorded, in: live)
-                throw ProbeError("Interruption verification accepted the concurrent replacement as the staged write")
-            } catch XMPStoreError.sourceChanged {}
+            guard try await clean.publishedImageVersion(for: live.primary) != recorded else {
+                throw ProbeError("The replacement matched the staged revision")
+            }
         }
         let stages = try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.hasPrefix(".frame-review-xmp-") }
         guard stages.count == (recovery == nil ? 0 : 1) else { throw ProbeError("Unexpected staging residue after the failure") }

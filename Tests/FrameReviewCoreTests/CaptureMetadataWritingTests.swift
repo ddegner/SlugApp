@@ -55,8 +55,7 @@ struct CaptureMetadataWritingTests {
             _ = try await store.apply(.init(rating: .set(4), caption: .set("Unrelated")), to: sidecar, expected: .missing)
         }
         let originalXMP = try? Data(contentsOf: sidecar)
-        let writer = CaptureMetadataWriter(store: store, images: store, journal: .init(folder: folder.appending(path: "Pending")),
-                                           folder: folder)
+        let writer = CaptureMetadataWriter(store: store, images: store, folder: folder)
         for (index, url) in [jpeg, tiff].enumerated() {
             let sibling = index == 0 ? tiff : jpeg
             let unchanged = try Data(contentsOf: sibling)
@@ -122,8 +121,7 @@ struct CaptureMetadataWritingTests {
         try unrelated.write(to: sidecar)
         let chosen = try #require(try PhotoLibrary.currentCapture(containing: jpeg))
         let jpegPlan = try await store.planCaptureWrite(.init(rating: .set(2)), to: chosen, policy: .default)
-        let writer = CaptureMetadataWriter(store: store, images: store, journal: .init(folder: folder.appending(path: "Pending")),
-                                           folder: folder)
+        let writer = CaptureMetadataWriter(store: store, images: store, folder: folder)
         _ = try await writer.commit(jpegPlan, for: chosen, jobID: UUID())
         let protected = try #require(try PhotoLibrary.currentCapture(containing: tiff))
         let dedicated = tiff.appendingPathExtension("xmp")
@@ -160,8 +158,7 @@ struct CaptureMetadataWritingTests {
         let fixture = try OperationFixture()
         defer { fixture.cleanUp() }
         let store = XMPStore()
-        let writer = CaptureMetadataWriter(store: store, images: store, journal: .init(folder: fixture.root.appending(path: "Pending")),
-                                           folder: fixture.source)
+        let writer = CaptureMetadataWriter(store: store, images: store, folder: fixture.source)
         let jpeg = try fixture.makeFile("Photo.jpg", bytes: makeJPEG())
         let standalone = try #require(try PhotoLibrary.currentCapture(containing: jpeg))
         let defaultPlan = try await store.planCaptureWrite(.init(rating: .set(4)), to: standalone, policy: .default)
@@ -191,8 +188,7 @@ struct CaptureMetadataWritingTests {
         let tiff = try fixture.makeFile("Photo.TIFF", bytes: makeImage(.tiff))
         let capture = try #require(try PhotoLibrary.currentCapture(containing: tiff))
         let store = XMPStore()
-        let writer = CaptureMetadataWriter(store: store, images: store, journal: .init(folder: fixture.root.appending(path: "Pending")),
-                                           folder: fixture.source)
+        let writer = CaptureMetadataWriter(store: store, images: store, folder: fixture.source)
         let patch = XMPPatch(rating: .set(5), label: .set("Green"), iptc: [.photoMechanicTag: .set(.text("True"))])
         let plan = try await store.planCaptureWrite(patch, to: capture, policy: .default)
         #expect(plan.destinationURLs == [tiff])
@@ -215,14 +211,12 @@ struct CaptureMetadataWritingTests {
         let photos = try [tiff, jpeg].compactMap { try PhotoLibrary.currentCapture(containing: $0) }
         try #require(photos.count == 2)
         let store = XMPStore()
-        let batch = MetadataBatchJournal(root: folder.appending(path: "History"), folder: folder, id: UUID())
-        let recorder = MetadataChangeRecorder(budget: .init(limit: 1_048_576), batch: batch)
-        let writer = CaptureMetadataWriter(store: store, images: store, journal: .init(folder: folder.appending(path: "Pending")),
-                                           folder: folder, recordingChanges: recorder)
+        let recorder = MetadataChangeRecorder(budget: .init(limit: 1_048_576))
+        let writer = CaptureMetadataWriter(store: store, images: store, folder: folder, recordingChanges: recorder)
         var targets = try await store.planEdits(.init(rating: .set(4)), to: photos, policy: .default, readOrder: .default)
         targets[1] = try await store.planEdits(.init(rating: .set(3)), to: [photos[1]], policy: .default, readOrder: .default)[0]
         let job = MetadataBatch(targets: targets, reviewed: true, writer: writer)
-        let result = try await job.run()
+        let result = await job.run(jobID: UUID())
         #expect(result.outcomes.map(\.status) == [.saved, .saved])
         #expect(recorder.changes.map(\.url) == [tiff, jpeg])
         #expect(try await store.readEmbedded(tiff).rating == 4)
@@ -335,10 +329,10 @@ struct CaptureMetadataWritingTests {
             #expect(projections.map(\.image) == [jpeg])
             let updated = try await store.applyCaptureProjection(projection, capture: capture)
             let current = capture.replacingFile(jpeg, with: updated)
-            let saved = try await store.readVerifiedImageOnlySave(plan, capture: current, original: capture)
-            #expect(saved.snapshot.metadata.caption == "Desk caption")
-            #expect(saved.snapshot.metadata.keywords.isEmpty && saved.snapshot.hasExplicitLabel)
-            #expect(try await store.readReviewMetadata(for: current, readOrder: .jpegSidecarRAW).portableLabel == "")
+            let saved = try await store.readReviewMetadata(for: current, readOrder: .jpegSidecarRAW)
+            #expect(saved.values.caption == "Desk caption")
+            #expect(saved.values.keywords.isEmpty && saved.portableLabel == "")
+            #expect(try await store.readJPEG(updated).hasExplicitLabel)
             #expect(try Data(contentsOf: current.primary.url) == originalRAW)
             #expect(try Data(contentsOf: current.sidecar) == originalSidecar)
         }
@@ -413,10 +407,10 @@ struct CaptureMetadataWritingTests {
                 #expect(try await store.publishedImageVersion(for: replacement) == intended.withLock { $0 })
                 current = current.replacingFile(projection.image, with: replacement)
             }
-            let saved = try await store.readVerifiedImageOnlySave(plan, capture: current, original: capture)
-            #expect(saved.imageFilesChanged)
-            #expect(saved.snapshot.metadata.headline == "New headline")
-            #expect(saved.snapshot.metadata.caption == "Canonical")
+            let saved = try await store.readReviewMetadata(for: current)
+            #expect(current != capture)
+            #expect(saved.values.headline == "New headline")
+            #expect(saved.values.caption == "Canonical")
             #expect(try Data(contentsOf: capture.sidecar) == xmp)
         }
     }
@@ -431,7 +425,7 @@ struct CaptureMetadataWritingTests {
             }
             _ = try await store.apply(XMPPatch(rating: .set(3)), to: capture.sidecar, expected: plan.expectedVersion)
             await #expect(throws: XMPStoreError.conflict) {
-                try await store.readVerifiedImageOnlySave(plan, capture: capture, original: capture)
+                try await store.validate(plan)
             }
         }
     }
@@ -475,44 +469,67 @@ struct CaptureMetadataWritingTests {
         }
     }
 
-    @Test func durableProjectionReceiptPrecedesSidecarPublication() async throws {
+    @Test func repeatedEditVerifiesTheUnchangedSidecarAndImageOnceEach() async throws {
         try await withPair { capture in
             let store = XMPStore()
-            let oldBytes = try Data(contentsOf: capture.sidecar)
-            let before = try await store.read(capture.sidecar)
-            let staged = OSAllocatedUnfairLock(initialState: [CaptureMetadataProjection]())
-            let plan = try await store.planCaptureWrite(XMPPatch(rating: .set(1)), to: capture, policy: .sidecarAndRAW)
-            let simulatedError = XMPStoreError.io("Save pending image work", 5)
-            do {
-                _ = try await store.applyCaptureSidecar(plan) { projections in
-                    let observed = try Data(contentsOf: capture.sidecar)
-                    #expect(observed == oldBytes)
-                    staged.withLock { $0 = projections }
-                    throw simulatedError
-                }
-                Issue.record("A sidecar was published after receipt persistence failed")
-            } catch let error as XMPSidecarWriteFailure {
-                #expect(error.publication == .notPublished)
-                #expect(error.underlyingError as? XMPStoreError == simulatedError)
+            let writer = CaptureMetadataWriter(store: store, images: store, folder: capture.directory)
+            let patch = XMPPatch(rating: .set(1))
+            for expected in [MetadataBatch.Outcome.Status.saved, .unchanged] {
+                let current = try #require(try PhotoLibrary.currentCapture(containing: capture.primary.url))
+                let targets = try await store.planEdits(patch, to: [current], policy: .sidecarAndRAW, readOrder: .default)
+                let job = MetadataBatch(targets: targets, reviewed: false, writer: writer)
+                let id = UUID()
+                let result = await job.run(jobID: id)
+                #expect(result.jobID == id && result.isSuccessful)
+                let outcome = try #require(result.outcomes.first)
+                #expect(outcome.status == expected)
+                #expect(outcome.files.map(\.url) == [current.sidecar, current.primary.url])
+                #expect(outcome.files.map(\.outcome) == [.verified, .verified])
+                #expect(try await store.read(capture.sidecar).metadata.rating == 1)
+                #expect(try await store.readEmbedded(capture.primary.url).rating == 1)
+                #expect(try await store.readEmbedded(capture.raster!.url).rating == 5)
             }
-            #expect(staged.withLock { $0.first?.sidecarVersion } != before.version)
-            #expect(try await store.read(capture.sidecar) == before)
+        }
+    }
 
-            let saved = try await store.applyCaptureSidecar(plan) { projections in
-                let observed = try Data(contentsOf: capture.sidecar)
-                #expect(observed == oldBytes)
-                staged.withLock { $0 = projections }
+    @Test func stopOrRejectedReviewLeavesEveryDestinationUnattempted() async throws {
+        try await withPair { capture in
+            let store = XMPStore()
+            let writer = CaptureMetadataWriter(store: store, images: store, folder: capture.directory)
+            let targets = try await store.planEdits(.init(rating: .set(1)), to: [capture], policy: .sidecarAndJPEG,
+                                                   readOrder: .default)
+            let job = MetadataBatch(targets: targets, reviewed: true, writer: writer)
+            let urls = [capture.sidecar, capture.raster!.url]
+            let before = try urls.map { try Data(contentsOf: $0) }
+            let stopped = await job.run(jobID: UUID(), stopped: { true })
+            #expect(stopped.stopped && !stopped.isSuccessful)
+            #expect(try urls.map { try Data(contentsOf: $0) } == before)
+            _ = try await store.apply(.init(credit: .set("Changed")), to: capture.sidecar, expected: targets[0].write.expectedVersion)
+            let changed = try urls.map { try Data(contentsOf: $0) }
+            let rejected = await job.run(jobID: UUID())
+            #expect(!rejected.stopped && !rejected.isSuccessful)
+            for result in [stopped, rejected] {
+                #expect(result.outcomes.flatMap(\.files).map(\.url) == urls)
+                #expect(result.outcomes.flatMap(\.files).map(\.outcome) == [.unattempted, .unattempted])
             }
-            #expect(saved.projections == staged.withLock { $0 })
-            #expect(saved.snapshot.version == saved.projections.first?.sidecarVersion)
+            #expect(try urls.map { try Data(contentsOf: $0) } == changed)
+        }
+    }
 
-            let noChange = try await store.planCaptureWrite(XMPPatch(rating: .set(1)), to: capture, policy: .sidecarAndRAW)
-            #expect(noChange.expectedVersion == saved.snapshot.version)
-            let unchanged = try await store.applyCaptureSidecar(noChange) { projections in
-                staged.withLock { $0 = projections }
-            }
-            #expect(unchanged.snapshot.version == saved.snapshot.version)
-            #expect(unchanged.projections == staged.withLock { $0 })
+    @Test func imageSaveReturnsTheVerifiedImageAndDisplayReadsInheritedFieldsSeparately() async throws {
+        try await withPair { capture in
+            let store = XMPStore()
+            let writer = CaptureMetadataWriter(store: store, images: store, folder: capture.directory)
+            let plan = try await store.planCaptureWrite(.init(headline: .set("New headline")), to: capture, policy: .jpeg)
+            let (write, pending) = try await writer.commit(plan, for: capture, jobID: UUID())
+            #expect(pending == nil && write.imageFilesChanged)
+            #expect(write.snapshot.version == plan.expectedVersion)
+            #expect(write.snapshot.metadata.headline == "New headline")
+            #expect(write.snapshot.metadata.caption == "JPEG")
+            let current = try #require(write.imageOnlyCapture)
+            let display = try await store.readReviewMetadata(for: current)
+            #expect(display.values.headline == "New headline")
+            #expect(display.values.caption == "Canonical")
         }
     }
 
@@ -611,9 +628,6 @@ struct CaptureMetadataWritingTests {
                 let record: (@Sendable (XMPVersion) throws -> Void)? = if policy.writesSidecar { nil } else { { _ in } }
                 let file = try await store.applyCaptureProjection(projection, capture: current, recordIntendedImageVersion: record)
                 current = current.replacingFile(projection.image, with: file)
-            }
-            if !policy.writesSidecar {
-                _ = try await store.readVerifiedImageOnlySave(plan, capture: current, original: capture)
             }
             let after = try await store.readReviewMetadata(for: current, readOrder: order).values
             #expect(after.caption == (before.caption ?? "") + " plus")

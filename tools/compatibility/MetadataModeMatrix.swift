@@ -49,7 +49,7 @@ struct MetadataModeMatrix {
             guard scan.captures.count == 1, let capture = scan.captures.first,
                   capture.isPair == (originals.count == 2) else { throw Failure.missingCapture }
             let requested = capture.files.filter {
-                ($0.kind == .raw && policy.embedsRAW) || ($0.kind == .raster && policy.embedsJPEG)
+                ($0.kind == .raw && policy.embedsRAW) || ($0.kind == .raster && policy.embedsDevelopedImage)
             }.sorted { $0.kind == .raw && $1.kind == .raster }
             let targets = requested.filter { MetadataEmbeddingFormat(image: $0) != nil }
             let unsupported = !policy.writesSidecar && targets.count != requested.count
@@ -86,8 +86,7 @@ struct MetadataModeMatrix {
             }
             if !policy.writesSidecar {
                 guard try Data(contentsOf: sidecar) == seed,
-                      try await store.readVerifiedImageOnlySave(plan, capture: current, original: capture)
-                        .snapshot.metadata.headline == title else { throw Failure.wrongReadback }
+                      try await store.readReviewMetadata(for: current).values.headline == title else { throw Failure.wrongReadback }
             }
             let saved = try await store.read(sidecar)
             guard saved.metadata.credit == "Untouched", saved.metadata.headline == (policy.writesSidecar ? title : nil)

@@ -103,6 +103,27 @@ struct ReviewKeyRouterTests {
         }
     }
 
+    @Test func escapeDeselectsOnlyInTheGridAfterClosingActivityAndFind() {
+        let escape = ReviewKeyEvent(chord: .init(key: "escape"))
+        var grid = context(.grid)
+        grid.activityIsOpen = true
+        grid.findIsOpen = true
+        #expect(ReviewKeyRouter.route(escape, in: grid) == .intent(.dismissActivity))
+        grid.activityIsOpen = false
+        #expect(ReviewKeyRouter.route(escape, in: grid) == .intent(.closeFind))
+        grid.findIsOpen = false
+        #expect(ReviewKeyRouter.route(.init(chord: escape.chord, repeating: true), in: grid) == .consumed)
+        #expect(ReviewKeyRouter.route(escape, in: grid) == .intent(.command(.deselectPhotos)))
+        grid.blocked = true
+        #expect(ReviewKeyRouter.route(escape, in: grid) == .ignored)
+        for surface in [ReviewKeySurface.folders, .find, .toolbar] {
+            #expect(ReviewKeyRouter.route(escape, in: context(surface)) == .ignored)
+        }
+        for surface in [ReviewKeySurface.canvas, .filmstrip, .lightTable] {
+            #expect(ReviewKeyRouter.route(escape, in: context(surface)) == .intent(.closePreview))
+        }
+    }
+
     @Test func metadataEscapeReturnsToPhotoAndYieldsToCompositionCompletionAndDialogs() {
         let event = ReviewKeyEvent(chord: .init(key: "escape"))
         var context = context(.metadata)

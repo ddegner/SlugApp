@@ -330,7 +330,7 @@ struct JPEGEmbeddingTests {
         }
         let secondCapture = try #require(tab.captures.last)
         #expect(try await workspace.metadata.readReviewMetadata(for: secondCapture).values.caption == "Preserved caption")
-        #expect(try await workspace.metadataSaves.journal.records(in: tab.lease.url).isEmpty)
+        #expect(workspace.metadataSaves.pendingEmbeddings.isEmpty)
     }
 
     @Test func emptyJPEGEditVerifiesMetadataWithoutWritingAnImageSidecarOrReceipt() async throws {
@@ -343,15 +343,16 @@ struct JPEGEmbeddingTests {
         let capture = try #require(tab.captures.first)
         let plan = try await workspace.metadata.planCaptureWrite(XMPPatch(), to: capture, policy: .jpeg)
         #expect(plan.mode == .verifyImageOnly)
-        let (result, pending) = try await workspace.commitCaptureMetadata(plan, for: capture, in: tab, lease: tab.lease)
-        #expect(result.snapshot.metadata.caption == "Embedded caption")
+        let writer = workspace.metadataWriter(in: tab, lease: tab.lease, recordingChanges: nil)
+        let (result, pending) = try await writer.commit(plan, for: capture, jobID: UUID())
+        #expect(try await workspace.metadata.readReviewMetadata(for: capture).values.caption == "Embedded caption")
         #expect(result.imageOnlyCapture == capture)
         #expect(!result.imageFilesChanged)
         #expect(pending == nil)
         #expect(capture.primary.isCurrent())
         #expect(try Data(contentsOf: jpeg) == original)
         #expect(!FileManager.default.fileExists(atPath: capture.sidecar.path))
-        #expect(try await workspace.metadataSaves.journal.records(in: tab.lease.url).isEmpty)
+        #expect(workspace.metadataSaves.pendingEmbeddings.isEmpty)
     }
 
     @Test(arguments: [false, true])
@@ -372,61 +373,6 @@ struct JPEGEmbeddingTests {
         await workspace.jobLog.flush()
         let rows = await workspace.jobLog.snapshot(matching: .init(workflow: .saveMetadata)).entries
         #expect(rows.contains { $0.severity == .error && $0.message.contains("XMP sidecar supplies") })
-    }
-
-    @Test(arguments: ["original", "published", "replaced"])
-    func strictImageReceiptDistinguishesOriginalPublishedAndReplacedImages(_ state: String) async throws {
-        let fixture = try Fixture()
-        defer { fixture.remove() }
-        let url = try fixture.makeJPEG("A.jpg")
-        let bytes = try Data(contentsOf: url)
-        let (first, tab) = try await fixture.open(metadataWriteMode: .jpeg)
-        let capture = try #require(tab.captures.first)
-        let review = try await first.metadata.readReviewMetadata(for: capture)
-        var draft = MetadataDraft(source: capture.primary, snapshot: review.snapshot, baseline: review.values, value: review.values)
-        draft.value.headline = "Journaled headline"
-        first.setMetadataDraft(draft, for: capture.id)
-        if let checkpoint = first.flushMetadataDrafts() { #expect(await checkpoint.value) }
-        let plan = try await first.metadata.planCaptureWrite(XMPPatch(headline: .set("Journaled headline")), to: capture, policy: .jpeg)
-        guard case .embedImages(let pending) = plan.mode else {
-            Issue.record("Expected a JPEG embedding plan")
-            return
-        }
-        let projection = try #require(pending.first)
-        let record = PendingMetadataEmbedding(id: UUID(), folder: tab.lease.url, captureID: capture.id,
-                                             previousSidecarVersion: plan.expectedVersion, expectedImages: [capture.primary],
-                                             remaining: pending, imageOnly: true,
-                                             editorialDraft: .init(source: draft.source, writtenValue: draft.value))
-        let journal = first.metadataSaves.journal
-        if state == "original" {
-            try journal.save(record)
-        } else {
-            _ = try await first.metadata.applyCaptureProjection(projection, capture: capture, recordIntendedImageVersion: { version in
-                var intended = record
-                intended.intendedImageVersions = [url: version]
-                try journal.save(intended)
-            })
-            if state == "replaced" { try bytes.write(to: url, options: .atomic) }
-        }
-        first.close(tab)
-
-        let (reopened, recovered) = try await fixture.open(metadataWriteMode: .jpeg)
-        defer { reopened.close(recovered) }
-        await reopened.metadataSaves.recoveryTasks[recovered.id]?.value
-        if state == "published" {
-            #expect(reopened.metadataSaves.pendingEmbeddings[record.id] == nil)
-            #expect(try await reopened.metadataSaves.journal.records(in: recovered.lease.url).isEmpty)
-            let image = try #require(recovered.captures.first?.primary)
-            #expect(try await reopened.metadata.readJPEG(image).metadata.headline == "Journaled headline")
-            #expect(reopened.drafts[capture.id]?.isDirty == false)
-            #expect(reopened.drafts[capture.id]?.source == image)
-        } else {
-            #expect(reopened.metadataSaves.pendingEmbeddings[record.id]?.canRetry == false)
-            #expect(try Data(contentsOf: url) == bytes)
-            #expect(reopened.drafts[capture.id]?.isDirty == true)
-            #expect(try await reopened.metadataSaves.journal.records(in: recovered.lease.url).map(\.id) == [record.id])
-        }
-        #expect(!FileManager.default.fileExists(atPath: fixture.sidecar(for: url).path))
     }
 
     @Test func strictTransferTemplateEmbedsOnIngestAndKeepsAnExistingSidecarByteForByte() async throws {
@@ -1079,7 +1025,7 @@ struct JPEGEmbeddingTests {
         let log = await workspace.jobLog.snapshot(matching: .init(jobID: jobID, errorsOnly: true, order: .oldestFirst))
         #expect(log.entries.map(\.step) == ["Needs attention"])
         let details = await workspace.jobLog.snapshot(matching: .init(jobID: jobID, order: .oldestFirst))
-        #expect(details.entries.filter { $0.step.hasPrefix("Embed · ") }.map(\.step) == ["Embed · failed", "Embed · unattempted"])
+        #expect(details.entries.filter { $0.step.hasPrefix("Embed · ") }.map(\.step) == ["Embed · unattempted", "Embed · unattempted"])
         #expect(log.entries.first?.affectedPath == request.captures.first?.primary.url.path)
         #expect(log.entries.first?.message.contains(error) == true)
         #expect(workspace.metadataPending.isEmpty)

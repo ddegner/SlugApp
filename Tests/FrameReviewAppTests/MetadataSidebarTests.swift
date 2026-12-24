@@ -164,14 +164,15 @@ struct MetadataSidebarTests {
             try #require(workspace.editorialClipboard?.snapshot.values.iptc[.city] == .text("Osaka"))
             workspace.rememberMetadataPasteFields([.iptc(.city)])
         }
-        if paste { #expect(!workspace.canPasteEditorialMetadata) }
-        workspace.selectAll(surfaceMode: .grid)
+        try #require(tab.selection.isEmpty && tab.focused != nil)
         if batch {
+            workspace.selectAll(surfaceMode: .grid)
             workspace.refreshSelectionMetadata()
             await workspace.selectionMetadataLoadTask?.value
             try #require(workspace.selectionMetadataSession?.canEdit == true)
         }
         if paste {
+            try #require(workspace.canPasteEditorialMetadata)
             workspace.pasteEditorialMetadata()
             let capture = try #require(tab.captures.first)
             let draft = try #require(workspace.selectionMetadataSession?.draft ?? workspace.editorialPastes[capture.id]?.draft)
@@ -190,14 +191,14 @@ struct MetadataSidebarTests {
             // A late image result must update the existing inspector without replacing its text editor.
             let capture = try #require(tab.focused)
             let originalY = caption.convert(caption.bounds, to: host).minY
-            workspace.metadataSaves.embeddingIssues[capture.id] = [
+            workspace.marksStore.entry(for: capture.id).failedWrites = [
                 capture.primary.url: .init(message: "XMP sidecar saved. JPEG write failed.", publicationUncertain: false)
             ]
             await settle(host)
             #expect(caption.convert(caption.bounds, to: host).minY != originalY)
             #expect(editor("Caption value", in: host) === caption)
             #expect(window.firstResponder === responder)
-            workspace.metadataSaves.embeddingIssues[capture.id] = nil
+            workspace.marksStore.entry(for: capture.id).failedWrites = [:]
             await settle(host)
             #expect(caption.convert(caption.bounds, to: host).minY == originalY)
             #expect(window.firstResponder === responder)
@@ -262,6 +263,7 @@ struct MetadataSidebarTests {
             }
             workspace.saveMetadata(capture)
             await workspace.metadataSaves.write(for: capture.id)?.value
+            #expect(tab.selection.isEmpty && tab.focus == capture.id)
         }
         for name in names {
             let saved = try await store.read(photos.appending(path: name + ".xmp"))

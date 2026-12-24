@@ -2,6 +2,14 @@ import Foundation
 import FrameReviewCore
 import Observation
 
+struct MetadataWriteIssue: Equatable {
+    var message: String
+    var publicationUncertain: Bool
+    var fields: Set<MetadataTemplateField> = []
+    // Only a verified embed or Undo of this XMP change settles a companion failure.
+    var sidecarEdits: [MetadataTemplateField: UUID] = [:]
+}
+
 @MainActor @Observable
 final class ReviewMarksEntry {
     let captureID: String
@@ -16,7 +24,10 @@ final class ReviewMarksEntry {
     fileprivate(set) var isPending = false
     fileprivate(set) var error: String?
     // A reread can clear the inspector message. Only a verified write settles failed fields.
-    fileprivate(set) var failedFields: Set<MetadataTemplateField> = []
+    var failedWrites: [URL: MetadataWriteIssue] = [:]
+    var failedFields: Set<MetadataTemplateField> {
+        failedWrites.values.reduce(into: []) { $0.formUnion($1.fields) }
+    }
     init(captureID: String) { self.captureID = captureID }
 
     // A completed save must never erase a later correction to the same field.
@@ -68,17 +79,25 @@ final class ReviewMarksStore {
         return photos.contains { entries[$0.id]?.displayedTag == true }
     }
 
-    func hasFailedWrite(for id: String) -> Bool { entries[id]?.failedFields.isEmpty == false }
-
-    func verified(_ patch: XMPPatch, for id: String) {
-        guard hasFailedWrite(for: id) else { return }
-        verifiedFields(patch.writtenTemplateFields, for: id)
+    var unresolvedFiles: [String: [URL: MetadataWriteIssue]] {
+        entries.compactMapValues { $0.failedWrites.isEmpty ? nil : $0.failedWrites }
     }
 
-    func verifiedFields(_ fields: Set<MetadataTemplateField>, for id: String) {
-        guard !fields.isEmpty, let entry = entries[id], !entry.failedFields.isEmpty else { return }
-        entry.failedFields.subtract(fields)
-        if entry.failedFields.isEmpty { removeError(for: id) }
+    func hasFailedWrite(for id: String) -> Bool { entries[id]?.failedWrites.isEmpty == false }
+
+    func verified(_ patch: XMPPatch, for id: String, files: [URL]) {
+        guard hasFailedWrite(for: id) else { return }
+        verifiedFields(patch.writtenTemplateFields, for: id, files: files)
+    }
+
+    func verifiedFields(_ fields: Set<MetadataTemplateField>, for id: String, files: [URL]) {
+        guard let entry = entries[id], !entry.failedWrites.isEmpty else { return }
+        for file in files where entry.failedWrites[file] != nil {
+            entry.failedWrites[file]?.fields.subtract(fields)
+            for field in fields { entry.failedWrites[file]?.sidecarEdits.removeValue(forKey: field) }
+            if entry.failedWrites[file]?.fields.isEmpty == true { entry.failedWrites[file] = nil }
+        }
+        if entry.failedWrites.isEmpty { removeError(for: id) }
     }
 
     func entry(for id: String) -> ReviewMarksEntry {
@@ -147,8 +166,23 @@ final class ReviewMarksStore {
         return changed
     }
 
-    func setError(_ value: String?, for id: String, failedWrite: XMPPatch? = nil) {
-        if let failedWrite { entry(for: id).failedFields.formUnion(failedWrite.writtenTemplateFields) }
+    func recordFailure(_ patch: XMPPatch, for id: String, files: [URL], message: String? = nil,
+                       uncertain: Bool = false, sidecarJob: UUID? = nil) {
+        let fields = patch.writtenTemplateFields
+        let entry = entry(for: id)
+        for file in files {
+            var issue = entry.failedWrites[file] ?? MetadataWriteIssue(message: "", publicationUncertain: false)
+            if !issue.publicationUncertain {
+                issue.message = message ?? entry.error ?? "Couldn’t save metadata."
+                issue.publicationUncertain = uncertain
+            }
+            issue.fields.formUnion(fields)
+            for field in fields { issue.sidecarEdits[field] = sidecarJob }
+            entry.failedWrites[file] = issue
+        }
+    }
+
+    func setError(_ value: String?, for id: String) {
         guard entries[id]?.error != value else { return }
         entry(for: id).error = value
         errorRevision &+= 1

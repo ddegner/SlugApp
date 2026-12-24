@@ -332,3 +332,17 @@ extension Workspace {
         return nil
     }
 }
+
+// Queue barriers for tests which pause an accepted command without writing a photo.
+extension Workspace {
+    @discardableResult
+    func enqueueMetadata(
+        _ operation: PendingMetadataEdit.Operation, captures: [PhotoCapture],
+        perform: @escaping @MainActor ([PhotoCapture]) async -> Void
+    ) -> Task<Void, Never> {
+        enqueueMetadata(PendingMetadataEdit(operation, captures: captures)) { photos in
+            await perform(photos)
+            return .init(jobID: operation.id, outcomes: [])
+        }
+    }
+}

@@ -36,7 +36,7 @@ extension Workspace {
             releaseHandoffAdmission()
             dropJobStatus = nil
         }
-        try await performApplicationMove(plan, opening: Set(opening), operations: operations, source: source, folder: folder)
+        try await performApplicationMove(plan, operations: operations, source: source, folder: folder)
         try await open(opening, folder)
     }
 
@@ -61,7 +61,7 @@ extension Workspace {
         }
     }
 
-    private func performApplicationMove(_ plan: FileJob, opening: Set<URL>, operations: FileOperations,
+    private func performApplicationMove(_ plan: FileJob, operations: FileOperations,
                                         source: FolderLease, folder: FolderLease) async throws {
         let id = plan.id
         let history = beginReviewAction("photo move", leases: [source, folder], targets: reviewFileTargets(plan.items), id: id)
@@ -86,7 +86,7 @@ extension Workspace {
         } catch {
             throw HandoffAdmissionError(reason: "Originals stayed in place. Check the copies in \(folder.url.path). \(error.localizedDescription)")
         }
-        try await finishPhotoMove(copy, operations: operations, history: history, statusID: id, opening: opening)
+        try await finishPhotoMove(copy, operations: operations, history: history, statusID: id)
         recordJobLog(jobID: id, workflow: .application, step: "Move and Open",
                      message: "\(copy.completedCount) files moved.", affectedPath: folder.url.path)
     }
@@ -120,9 +120,9 @@ extension Workspace {
     }
 
     func finishPhotoMove(_ copy: FileJob, operations: FileOperations, history: ReviewHistoryAction,
-                         statusID: UUID, groups: Set<Int>? = nil, opening: Set<URL> = []) async throws {
+                         statusID: UUID, groups: Set<Int>? = nil) async throws {
         do {
-            let receipt = copy.isFileDrop ? nil : try await operations.fileHistoryReceipt(for: copy, groups: groups, opening: opening)
+            let receipt = copy.isFileDrop ? nil : try await operations.fileHistoryReceipt(for: copy, groups: groups)
             let log = jobLog
             try await operations.trashVerifiedCopySources(copy, groups: groups) { member in
                 log.record(.init(jobID: statusID, workflow: .application, severity: .info, step: "Original moved to Trash",

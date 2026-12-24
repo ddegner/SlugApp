@@ -22,6 +22,11 @@ extension MetadataWritePolicy {
         !capture.requiresImageSidecar && requestsProjection(of: image.kind, extension: image.url.pathExtension)
     }
 
+    /// Used for failures before a capture plan exists.
+    public func destinationURLs(for capture: PhotoCapture) -> [URL] {
+        (writesSidecar(for: capture) ? [capture.sidecar] : []) + projectionTargets(in: capture).map(\.url)
+    }
+
     public func projectionTargets(in capture: PhotoCapture) -> [PhotoFile] {
         guard !capture.hasAmbiguousCompanions else { return [] }
         return capture.files.filter {

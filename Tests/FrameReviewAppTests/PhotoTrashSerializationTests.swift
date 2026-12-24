@@ -216,6 +216,55 @@ struct PhotoTrashSerializationTests {
         }
     }
 
+    @Test func duplicateAndRatingReplayTheRestoredSidecarAcrossMultipleCycles() async throws {
+        let fixture = try TrashFixture(names: ["A.NEF"])
+        defer { fixture.remove() }
+        let sidecar = fixture.photos.appending(path: "A.xmp")
+        _ = try await fixture.workspace.metadata.apply(.init(rating: .set(1)), to: sidecar, expected: .missing)
+        let baseline = try Data(contentsOf: sidecar)
+        let (workspace, tab) = await fixture.open()
+        let original = try #require(tab.captures.first)
+        tab.selection = [original.id]
+        workspace.reviewCommandAction(.duplicatePhotos, surfaceMode: .grid).perform()
+        await workspace.dropTransferTask?.value
+        await tab.scanTask?.value
+        let duplicate = try #require(tab.captures.first { $0.id != original.id })
+        let copy = duplicate.sidecar
+        try #require(try Data(contentsOf: copy) == baseline)
+        tab.choose(duplicate.id, extending: false, toggling: false)
+        let rating = try #require(workspace.rate(4, surfaceMode: .grid))
+        await rating.value
+        let rated = try Data(contentsOf: copy)
+        try #require(try await workspace.metadata.read(copy).metadata.rating == 4)
+
+        func replay(_ direction: ReviewHistoryDirection) async throws {
+            let action = try #require(workspace.reviewUndoHistory.next(direction))
+            workspace.runReviewHistory(direction)
+            await workspace.reviewUndoTask?.value
+            await tab.scanTask?.value
+            let problem = workspace.jobOutcomes.first?.message
+            try #require(workspace.reviewUndoHistory.next(direction == .undo ? .redo : .undo)?.id == action.id,
+                         "\(direction.name) \(action.name) failed. \(problem ?? "No status recorded.")")
+        }
+        for permissions in [0o640, 0o600] {
+            try await replay(.undo)
+            try #require(try Data(contentsOf: copy) == baseline)
+            try await replay(.undo)
+            try #require(!FileManager.default.fileExists(atPath: copy.path))
+            try #require(!FileManager.default.fileExists(atPath: duplicate.primary.url.path))
+            try await replay(.redo)
+            try #require(try Data(contentsOf: copy) == baseline)
+            #expect(try Data(contentsOf: duplicate.primary.url) == Data("A.NEF".utf8))
+            for url in [duplicate.primary.url, copy] {
+                try FileManager.default.setAttributes([.posixPermissions: permissions], ofItemAtPath: url.path)
+            }
+            try await replay(.redo)
+            #expect(try Data(contentsOf: copy) == rated)
+            #expect(try Data(contentsOf: original.primary.url) == Data("A.NEF".utf8))
+            #expect(try Data(contentsOf: sidecar) == baseline)
+        }
+    }
+
     @Test func partialCompanionFailureReportsCountSurvivingPathAndRecoversReservations() async throws {
         let fixture = try TrashFixture(names: ["Pair.NEF", "Pair.JPG"])
         defer { fixture.remove() }

@@ -346,6 +346,84 @@ struct FileOperationsTests {
         #expect(try Data(contentsOf: raw) == Data([2]))
     }
 
+    private func changeStatusTime(_ url: URL) throws {
+        let before = try FileVersion.read(url)
+        let permissions = try #require(FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? NSNumber)
+        try FileManager.default.setAttributes([.posixPermissions: permissions.intValue ^ 0o100], ofItemAtPath: url.path)
+        let after = try FileVersion.read(url)
+        try #require(after.changed != before.changed && after.matchesAfterRename(before))
+    }
+
+    @Test func trashHistoryAcceptsStatusChangesWithoutOverwritingAnOccupiedName() async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let original = try fixture.makeFile("\(UUID()).JPG", bytes: Data([1]))
+        let directory = try JobDirectory(url: fixture.source, writable: true)
+        let receipt = FileLocationReceipt(original: original, folder: directory, version: try FileVersion.read(original))
+        let operations = try FileOperations(journalURL: fixture.journal)
+        try changeStatusTime(original)
+        let restore = try await operations.reverseLocations([receipt]) { _ in }
+        let trash = try #require(restore.first?.trash)
+        defer { try? FileManager.default.removeItem(at: trash) }
+        try changeStatusTime(trash)
+        try Data([2]).write(to: original)
+        await #expect(throws: FileOperationError.self) {
+            _ = try await operations.reverseLocations(restore) { _ in Issue.record("Overwrote another file") }
+        }
+        #expect(try Data(contentsOf: original) == Data([2]))
+        #expect(try Data(contentsOf: trash) == Data([1]))
+        try FileManager.default.removeItem(at: original)
+        _ = try await operations.reverseLocations(restore) { _ in }
+        #expect(try Data(contentsOf: original) == Data([1]))
+    }
+
+    @Test(arguments: [false, true])
+    func copyHistoryDistinguishesStatusChangesFromEditsWithRestoredDates(inTrash: Bool) async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let source = try fixture.makeFile("\(UUID()).JPG", bytes: Data([1]))
+        let modified = Date(timeIntervalSince1970: 1_000_000_000)
+        try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: source.path)
+        let operations = try FileOperations(journalURL: fixture.journal)
+        let plan = try await operations.planCopy(groups: [[source]], primary: fixture.output)
+        let copy = try await operations.run(jobID: plan.id)
+        let output = try #require(copy.items.first?.destination)
+        try changeStatusTime(output)
+        let undo = try await operations.copyLocations(for: copy.id)
+        let redo = try await operations.reverseLocations(undo) { _ in }
+        let trash = try #require(redo.first?.trash)
+        defer { try? FileManager.default.removeItem(at: trash) }
+        try changeStatusTime(trash)
+        let receipts = try await inTrash ? redo : operations.reverseLocations(redo) { _ in }
+        let edited = inTrash ? trash : output
+        let before = try FileVersion.read(edited)
+        let writer = try FileHandle(forWritingTo: edited)
+        try writer.write(contentsOf: Data([2]))
+        try writer.close()
+        try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: edited.path)
+        try #require(try FileVersion.read(edited).matchesAfterRename(before))
+        await #expect(throws: FileOperationError.self) {
+            _ = try await operations.reverseLocations(receipts) { _ in Issue.record("Moved a changed copy") }
+        }
+        #expect(try Data(contentsOf: source) == Data([1]))
+        #expect(try Data(contentsOf: edited) == Data([2]))
+        #expect(FileManager.default.fileExists(atPath: output.path) == !inTrash)
+
+        // Undoing a later metadata edit can restore those same edited bytes
+        // on a new inode. That still isn't the copy Slug originally wrote.
+        if !inTrash {
+            let prior = try #require(PhotoFile(url: output, kind: .raster))
+            try Data([2]).write(to: output, options: .atomic)
+            let restored = try #require(PhotoFile(url: output, kind: .raster))
+            await #expect(throws: FileOperationError.self) {
+                _ = try await operations.reverseLocations(receipts, restored: [output: (prior, restored)]) { _ in
+                    Issue.record("Moved the edit that metadata Undo restored")
+                }
+            }
+            #expect(try Data(contentsOf: output) == Data([2]))
+        }
+    }
+
     @Test func historyRenameRestoresEveryCompanionAndReplaysWithNewProof() async throws {
         let fixture = try OperationFixture()
         defer { fixture.cleanUp() }
@@ -356,10 +434,12 @@ struct FileOperationsTests {
         let sources = try await operations.fileHistorySources(for: forward)
         let changed = try await operations.run(jobID: forward.id)
         let receipt = try await operations.fileHistoryReceipt(for: changed, renameSources: sources)
+        try changeStatusTime(changed.items[0].destination)
         let (undone, rebound) = try await operations.replayFileHistory(receipt, direction: .undo, jobID: UUID(), progress: { _ in })
         #expect(undone.isComplete)
         #expect(try Data(contentsOf: image) == Data([1]))
         #expect(try Data(contentsOf: sidecar) == Data([2]))
+        try changeStatusTime(sidecar)
         let (redone, _) = try await operations.replayFileHistory(rebound, direction: .redo, jobID: UUID(), progress: { _ in })
         #expect(redone.isComplete)
         for (index, member) in rebound.members.enumerated() {
@@ -453,6 +533,7 @@ struct FileOperationsTests {
         }
         #expect(earlierRevisions.allSatisfy { $0.isCurrent() })
 
+        try changeStatusTime(originals[0])
         let (redone, _) = try await operations.replayFileHistory(restored, direction: .redo, jobID: UUID(), progress: { _ in })
         #expect(redone.isComplete)
         #expect(originals.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })

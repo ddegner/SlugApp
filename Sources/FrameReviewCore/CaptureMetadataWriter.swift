@@ -9,19 +9,23 @@ public final class MetadataExchange: Sendable {
     public func record(_ value: StagedMetadataEmbedding) { candidate.withLock { $0 = value } }
 }
 
-public struct MetadataProjectionOutcome: Sendable {
-    public let capture: PhotoCapture
-    public let failure: Failure?
-    public var problem: String? { failure?.errorDescription }
+/// Only needed while the photographer can correct this session's edit.
+public struct PendingMetadataEmbedding: Sendable {
+    public let id: UUID
+    public let folder: URL
+    public let captureID: String
+    public var expectedImages: [PhotoFile]
+    public var remaining: [CaptureMetadataProjection]
+    public let imageOnly: Bool
+}
 
-    public struct Failure: LocalizedError {
-        public let file: URL
-        public let detail: String
-        public let record: PendingMetadataEmbedding
-        public let stopped: Bool
-        public var uncertain: Bool { record.uncertain.contains(file) }
-        public var errorDescription: String? { "\(file.lastPathComponent). \(detail)" }
-    }
+public struct MetadataProjectionFailure: LocalizedError {
+    public let file: URL
+    public let detail: String
+    public let record: PendingMetadataEmbedding
+    public let outcome: OperationOutcome
+    let verified: [URL]
+    public var errorDescription: String? { "\(file.lastPathComponent). \(detail)" }
 }
 
 extension CaptureMetadataSidecarResult {
@@ -37,157 +41,100 @@ extension CaptureMetadataSidecarResult {
 /// caller can display that revision immediately. Only the writer decides which
 /// images are still required and when a publication is uncertain.
 public struct CaptureMetadataWriter: Sendable {
-    /// Image publication was verified individually. The effective metadata
-    /// across the capture could not be established after the last exchange.
-    struct ReadbackFailure: LocalizedError {
-        let underlyingError: any Error
-        var errorDescription: String? {
-            "Images written. Couldn’t confirm the resulting metadata. " + underlyingError.localizedDescription
-        }
-    }
-
     public enum Event: Sendable {
         case sidecar(PhotoCapture, CaptureMetadataSidecarResult)
         case preparingImages
         case exchanging(MetadataExchange)
         case finished(MetadataExchange, PhotoCapture, PhotoFile, PhotoFile?)
-        case verified(String, CaptureMetadataProjection)
     }
 
     let store: XMPStore
     let images: XMPStore
-    let journal: MetadataEmbeddingJournal
     let folder: URL
     let changes: MetadataChangeRecorder?
     let observe: @Sendable (Event) async -> Void
-    private var recordsIndividualWrites: Bool { changes?.batch == nil }
 
-    public init(store: XMPStore, images: XMPStore, journal: MetadataEmbeddingJournal, folder: URL,
+    public init(store: XMPStore, images: XMPStore, folder: URL,
                 recordingChanges: MetadataChangeRecorder? = nil, observe: @escaping @Sendable (Event) async -> Void = { _ in }) {
         self.store = store
         self.images = images
-        self.journal = journal
         self.folder = folder
         changes = recordingChanges
         self.observe = observe
     }
 
     public func commit(
-        _ plan: CaptureMetadataWritePlan, for capture: PhotoCapture, jobID: UUID, writtenDraftValue: XMPMetadata? = nil,
+        _ plan: CaptureMetadataWritePlan, for capture: PhotoCapture, jobID: UUID,
         stopped: @Sendable () -> Bool = { false }
     ) async throws -> (result: CaptureMetadataSidecarResult, pending: PendingMetadataEmbedding?) {
-        @Sendable func pending(_ projections: [CaptureMetadataProjection], imageOnly: Bool = false) -> PendingMetadataEmbedding {
+        func pending(_ projections: [CaptureMetadataProjection], imageOnly: Bool = false) -> PendingMetadataEmbedding {
             PendingMetadataEmbedding(id: jobID, folder: folder, captureID: capture.id,
-                                     previousSidecarVersion: plan.expectedVersion,
-                                     expectedImages: capture.files.filter { $0.kind.isImage }, remaining: projections,
-                                     imageOnly: imageOnly ? true : nil,
-                                     editorialDraft: imageOnly ? writtenDraftValue.map {
-                                         .init(source: capture.primary, writtenValue: $0)
-                                     } : nil)
+                                     expectedImages: capture.files.filter { $0.kind.isImage },
+                                     remaining: projections, imageOnly: imageOnly)
         }
         switch plan.mode {
         case .verifyImageOnly:
-            return (try await store.readVerifiedImageOnlySave(plan, capture: capture, original: capture), nil)
+            try await store.validate(plan)
+            return (try plan.imageResult(nil, for: capture, original: capture), nil)
         case .embedImages(let projections):
-            let record = pending(projections, imageOnly: true)
-            if recordsIndividualWrites { try await journal.checkpoint(record) }
-            let outcome = await embed(record, for: capture, stopped: stopped)
-            if let failure = outcome.failure { throw failure }
-            do {
-                return (try await store.readVerifiedImageOnlySave(plan, capture: outcome.capture, original: capture), nil)
-            } catch {
-                throw ReadbackFailure(underlyingError: error)
-            }
+            let (updated, snapshot) = try await embed(pending(projections, imageOnly: true), for: capture,
+                                                      preferred: plan.authoritativeImage, stopped: stopped)
+            return (try plan.imageResult(snapshot, for: updated, original: capture), nil)
         case .sidecar:
-            do {
-                let commit = try await store.applyCaptureSidecar(plan, recordingChanges: changes) { projections in
-                    if recordsIndividualWrites { try journal.save(pending(projections)) }
-                }
-                if let sidecar = commit.sidecarFile, sidecar != capture.files.first(where: { $0.kind == .xmp }) {
-                    await observe(.sidecar(capture, commit))
-                }
-                return (commit, commit.projections.isEmpty ? nil : pending(commit.projections))
-            } catch let failure as XMPSidecarWriteFailure {
-                if recordsIndividualWrites, failure.publication == .notPublished { try? await journal.retire([jobID]) }
-                throw failure
+            let commit = try await store.applyCaptureSidecar(plan, recordingChanges: changes)
+            if let sidecar = commit.sidecarFile, sidecar != capture.files.first(where: { $0.kind == .xmp }) {
+                await observe(.sidecar(capture, commit))
             }
+            return (commit, commit.projections.isEmpty ? nil : pending(commit.projections))
         }
     }
 
-    public func embed(
-        _ original: PendingMetadataEmbedding?, for capture: PhotoCapture, stopped: @Sendable () -> Bool = { false }
-    ) async -> MetadataProjectionOutcome {
-        guard var record = original else { return .init(capture: capture, failure: nil) }
+    func embed(
+        _ original: PendingMetadataEmbedding, for capture: PhotoCapture, preferred: URL? = nil,
+        stopped: @Sendable () -> Bool = { false }
+    ) async throws -> (PhotoCapture, XMPSnapshot?) {
         var current = capture
-        record.lastFailure = nil
-        let imageOnly = record.imageOnly == true
+        var snapshot: XMPSnapshot?
+        var verified: [URL] = []
         await observe(.preparingImages)
-        for projection in record.remaining {
+        for projection in original.remaining {
             let file = projection.image
-            let latest = current
-            let intended = OSAllocatedUnfairLock(initialState: Optional<XMPVersion>.none)
-            var problem: String?
-            var interrupted = false
             do {
                 try Task.checkCancellation()
                 if stopped() { throw CancellationError() }
-                guard !record.uncertain.contains(file.url) else { throw XMPStoreError.conflict }
-                let beforeExchange: (@Sendable (XMPVersion) throws -> Void)?
-                if imageOnly, recordsIndividualWrites {
-                    let previous = record
-                    beforeExchange = { version in
-                        var staged = previous
-                        staged.intendedImageVersions = [file.url: version]
-                        try journal.save(staged)
-                        intended.withLock { $0 = version }
-                    }
-                } else {
-                    beforeExchange = nil
+                let latest = current
+                let (value, updated) = try await exchange(file, capture: latest) { staged in
+                    try await images.writeProjection(projection, capture: latest, recordingChanges: changes, willExchange: staged)
                 }
-                let updated = try await exchange(file, capture: latest) { staged in
-                    try await images.applyCaptureProjection(projection, capture: latest, recordingChanges: changes,
-                                                            willExchange: staged, recordIntendedImageVersion: beforeExchange)
-                }
+                if snapshot == nil || file.url == preferred { snapshot = value }
                 current = latest.replacingFile(file, with: updated)
-                record.expectedImages = current.files.filter { $0.kind.isImage }
-                record.remaining.removeFirst()
-                record.intendedImageVersions = nil
-                await observe(.verified(capture.id, projection))
+                verified.append(file.url)
             } catch {
-                if let version = intended.withLock({ $0 }) { record.intendedImageVersions = [file.url: version] }
                 let failure = error as? MetadataProjectionWriteFailure
-                if failure?.publication == .uncertain { record.uncertain.insert(file.url) }
-                let context = imageOnly ? "" : "XMP sidecar saved. "
                 let reason = failure?.underlyingError ?? error
-                interrupted = reason is CancellationError && !record.uncertain.contains(file.url)
-                problem = context + (interrupted ? "Embedding stopped." : reason.localizedDescription)
-                record.lastFailure = problem
-            }
-            if recordsIndividualWrites, record.editorialDraft == nil || !record.remaining.isEmpty {
-                do { try await journal.checkpoint(record) }
-                catch {
-                    record.uncertain.insert(file.url)
-                    interrupted = false
-                    problem = "Could not record the embedding result. \(error.localizedDescription)"
-                }
-            }
-            if let problem {
-                return .init(capture: current, failure: .init(file: file.url, detail: problem, record: record, stopped: interrupted))
+                let state: OperationOutcome = failure?.publication == .uncertain ? .uncertain :
+                    (reason is CancellationError ? .unattempted : .failed)
+                let context = original.imageOnly ? "" : "XMP sidecar saved. "
+                let detail = context + (state == .unattempted ? "Embedding stopped." : reason.localizedDescription)
+                var record = original
+                record.expectedImages = current.files.filter { $0.kind.isImage }
+                record.remaining.removeFirst(verified.count)
+                throw MetadataProjectionFailure(file: file.url, detail: detail, record: record, outcome: state, verified: verified)
             }
         }
-        return .init(capture: current, failure: nil)
+        return (current, snapshot)
     }
 
-    func exchange(
+    func exchange<Value: Sendable>(
         _ file: PhotoFile, capture: PhotoCapture,
-        operation: (@escaping @Sendable (StagedMetadataEmbedding) -> Void) async throws -> PhotoFile
-    ) async throws -> PhotoFile {
+        operation: (@escaping @Sendable (StagedMetadataEmbedding) -> Void) async throws -> (Value, PhotoFile)
+    ) async throws -> (Value, PhotoFile) {
         let exchange = MetadataExchange()
         await observe(.exchanging(exchange))
         do {
-            let updated = try await operation(exchange.record)
+            let (value, updated) = try await operation(exchange.record)
             await observe(.finished(exchange, capture, file, updated))
-            return updated
+            return (value, updated)
         } catch {
             await observe(.finished(exchange, capture, file, nil))
             throw error

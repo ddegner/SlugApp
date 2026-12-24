@@ -85,7 +85,7 @@ final class MetadataReadCache {
     fileprivate func prepare(_ photos: [PhotoCapture], in tab: ReviewTab, workspace: Workspace) {
         var next: [String: Read] = [:]
         for photo in photos where !photo.hasAmbiguousCompanions && !workspace.marksStore.isWriting(photo.id)
-            && !workspace.draftStore.hasDraft(for: photo.id) && !workspace.draftStore.recoveredIDs.contains(photo.id) {
+            && !workspace.draftStore.hasDraft(for: photo.id) {
             next[photo.id] = take(photo, lease: tab.lease, workspace: workspace)
                 ?? Read(photo, lease: tab.lease, workspace: workspace, reader: background)
         }

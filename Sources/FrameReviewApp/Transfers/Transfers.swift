@@ -685,7 +685,7 @@ extension Workspace {
         return nil
     }
 
-    func canWriteMetadata(for capture: PhotoCapture, in tab: ReviewTab, recoveringImageOnlyWrite: Bool = false,
+    func canWriteMetadata(for capture: PhotoCapture, in tab: ReviewTab,
                           finishingAcceptedEdit: Bool = false) -> Bool {
         // Preceding edits must finish before Trash or Export consumes the files.
         (finishingAcceptedEdit || (!pendingTrashCaptureIDs.contains(capture.id)
@@ -693,9 +693,8 @@ extension Workspace {
             && exports.reservation?.conflicts(with: capture.primary.url) != true))
             && tab.canReviewPhotos && tab.canWrite && !capture.hasAmbiguousCompanions
             && !reviewHistoryBlocksWrites(to: capture.id)
-            && metadataSaves.recoveryTasks[tab.id] == nil
             && transferBlock(for: capture) == nil
-            && sidecarWriteProblem(for: capture, recoveringImageOnlyWrite: recoveringImageOnlyWrite) == nil
+            && sidecarWriteProblem(for: capture) == nil
     }
 
     private func start(

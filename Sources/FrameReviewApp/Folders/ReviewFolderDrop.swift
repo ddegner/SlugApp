@@ -43,7 +43,7 @@ extension Workspace {
               !drafts.contains(where: { overlaps($0.key) && $0.value.isDirty }),
               !editorialPastes.contains(where: { $0.value.draft.hasPendingChanges && overlaps($0.key) }),
               !metadataSaves.interruptedSidecars.keys.contains(where: overlaps),
-              !metadataSaves.embeddingIssues.keys.contains(where: overlaps) else {
+              !marksStore.unresolvedFiles.keys.contains(where: overlaps) else {
             throw HandoffAdmissionError(reason: "Resolve unfinished metadata edits before copying this folder.")
         }
         transferWorkflow.snapshotRoots = roots

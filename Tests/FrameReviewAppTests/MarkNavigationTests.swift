@@ -230,6 +230,64 @@ struct MarkNavigationTests {
         }
     }
 
+    @Test func sheetMarksFollowTheArrowsWhenNothingIsSelected() async throws {
+        try await withReview { workspace, tab, photos in
+            workspace.preferences.autoAdvance = false
+            tab.mode = .grid
+            tab.replaceCaptures(photos, complete: true, marks: [:], ratings: [:])
+            workspace.clearSelection(surfaceMode: .grid)
+            #expect(!workspace.reviewCommandAction(.toggleTag, surfaceMode: .grid).isEnabled)
+            let right = try keyEvent(124, characters: "\u{F703}", modifiers: .numericPad)
+            #expect(workspace.handleReviewShortcut(right, surfaceMode: .grid))
+            #expect(workspace.handleReviewShortcut(right, surfaceMode: .grid))
+            let current = photos[1]
+            try #require(tab.focused == current && tab.selection.isEmpty)
+            let anchor = tab.anchor
+            for command in [ShortcutCommand.rename, .moveToTrash, .exportPhotos] {
+                #expect(!workspace.reviewCommandAction(command, surfaceMode: .grid).isEnabled)
+            }
+            let tag = try keyEvent(17, characters: "t")
+            let rate = try keyEvent(21, characters: "4")
+            let red = try keyEvent(18, characters: "1", modifiers: .command)
+            for event in [tag, rate, red] {
+                #expect(workspace.handleReviewShortcut(event, surfaceMode: .grid))
+                #expect(tab.focus == current.id && tab.selection.isEmpty && tab.anchor == anchor)
+            }
+            #expect(workspace.handleReviewShortcut(right, surfaceMode: .grid))
+            await workspace.metadataSaves.drainWrites()
+            #expect(tab.focus == photos[2].id && tab.selection.isEmpty && tab.anchor == anchor)
+            let saved = try await workspace.metadata.read(current.sidecar).metadata
+            #expect(saved.iptc[.photoMechanicTag] == .text("True"))
+            #expect(saved.rating == 4)
+            #expect(saved.label == LocalLabel.red.title)
+            for other in photos where other != current {
+                #expect(!FileManager.default.fileExists(atPath: other.sidecar.path))
+            }
+        }
+    }
+
+    @Test(arguments: [1, 2])
+    func sheetMarksKeepTheSelectionWhenTheCornersMoveOutsideIt(count: Int) async throws {
+        try await withReview { workspace, tab, photos in
+            tab.mode = .grid
+            tab.replaceCaptures(photos, complete: true, marks: [:], ratings: [:])
+            let selected = Set(photos.prefix(count).map(\.id))
+            tab.selection = selected
+            tab.focus = photos[1].id
+            workspace.moveFocus(by: 1, surfaceMode: .grid)
+            try #require(tab.focus == photos[2].id)
+            if count == 2 { #expect(workspace.selectionMetadataScope(in: .grid)?.captureIDs == selected) }
+            let tag = try keyEvent(17, characters: "t")
+            #expect(workspace.handleReviewShortcut(tag, surfaceMode: .grid))
+            await workspace.metadataSaves.drainWrites()
+            #expect(tab.selection == selected && tab.focus == photos[2].id)
+            for photo in photos {
+                let saved = try await workspace.metadata.read(photo.sidecar).metadata
+                #expect(saved.iptc[.photoMechanicTag] == (selected.contains(photo.id) ? .text("True") : nil))
+            }
+        }
+    }
+
     @Test func plainTTogglesTheSheetSelectionOrFocusedPreviewFrame() async throws {
         try await withReview { workspace, tab, captures in
             workspace.preferences.autoAdvance = false
@@ -482,7 +540,7 @@ struct MarkNavigationTests {
             defer { preview.contentView = nil }
             let old = workspace.reviewCommandAction(.rate5, surfaceMode: .preview)
             #expect(old.isEnabled)
-            #expect(!workspace.reviewCommandAction(.rate5, surfaceMode: .grid).isEnabled)
+            #expect(workspace.reviewCommandAction(.rate5, surfaceMode: .grid).isEnabled)
             workspace.reviewCommandAction(.toggleTag, surfaceMode: .preview).perform()
             await workspace.metadataSaves.drainWrites()
             #expect(workspace.marksStore.entry(for: photos[0].id).isTagged)

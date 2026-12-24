@@ -702,23 +702,6 @@ public struct MetadataProjectionRecipe: Codable, Equatable, Sendable {
     public var isEmpty: Bool {
         patch == XMPPatch() && creatorSequence == nil && fractionalRating == nil && localized?.isEmpty != false
     }
-
-    /// A newer receipt may replace an older one only if it writes all of the older edit's fields.
-    public func supersedes(_ earlier: Self) -> Bool {
-        guard readerVersion == earlier.readerVersion,
-              earlier.creatorSequence == nil || creatorSequence != nil,
-              earlier.fractionalRating == nil || fractionalRating != nil || patch.rating != .unchanged,
-              earlier.localized == nil || localized == earlier.localized,
-              earlier.patch.rating == .unchanged || patch.rating != .unchanged,
-              earlier.patch.label == .unchanged || patch.label != .unchanged,
-              earlier.patch.keywords == .unchanged || patch.keywords != .unchanged,
-              Set(earlier.patch.iptc.keys).isSubset(of: Set(patch.iptc.keys)) else { return false }
-        for field in [\XMPPatch.caption, \.headline, \.creator, \.credit, \.copyright]
-            where earlier.patch[keyPath: field] != .unchanged {
-            guard patch[keyPath: field] != .unchanged else { return false }
-        }
-        return true
-    }
 }
 
 package struct XMPPacketReplacement: Sendable {

@@ -27,32 +27,35 @@ public struct MetadataBatch: Sendable {
         public let filename: String
         public let status: Status
         public let detail: String?
-        public let affectedFile: URL?
+        public let files: [(url: URL, outcome: OperationOutcome)]
+        public let patch: XMPPatch?
+        public var affectedFile: URL? { files.first { $0.outcome != .verified }?.url }
 
-        private let attempted: Bool
-
-        public init(_ capture: PhotoCapture, _ status: Status, _ detail: String? = nil,
-                    file: URL? = nil, attempted: Bool = false) {
+        init(_ capture: PhotoCapture, _ status: Status, _ detail: String? = nil,
+             files: [(URL, OperationOutcome)], patch: XMPPatch? = nil) {
             id = capture.id
             filename = capture.filename
             self.status = status
             self.detail = detail
-            affectedFile = file
-            self.attempted = attempted
+            self.files = files
+            self.patch = patch
         }
 
-        /// Publication stops on the first unresolved destination. Checks before
-        /// publication do not count as attempts to write any member.
-        public func files(in plan: CaptureMetadataWritePlan) -> [(URL, OperationOutcome)] {
-            var next: OperationOutcome = attempted ? .verified : .unattempted
-            return plan.destinationURLs.map { url in
-                if attempted, url == affectedFile {
-                    next = .unattempted
-                    if status == .unwritten { return (url, .unattempted) }
-                    return (url, status == .uncertain ? .uncertain : .failed)
-                }
-                return (url, next)
+        init(unwritten target: MetadataBatchTarget, error: (any Error)? = nil) {
+            let conflict = (error as? XMPStoreError) == .conflict || (error as? XMPStoreError) == .sourceChanged
+            self.init(target.capture, error == nil ? .unwritten : conflict ? .conflict : .failed,
+                      error?.localizedDescription, files: target.write.destinationURLs.map { ($0, .unattempted) }, patch: target.patch)
+        }
+
+        init(_ capture: PhotoCapture, failure: MetadataProjectionFailure, sidecar: URL? = nil, patch: XMPPatch?) {
+            let verified = [sidecar].compactMap { $0 } + failure.verified
+            let remaining = failure.record.remaining.map { ($0.image.url, $0.image.url == failure.file ? failure.outcome : .unattempted) }
+            let status: Status = switch failure.outcome {
+            case .unattempted: .unwritten
+            case .uncertain: .uncertain
+            default: verified.isEmpty ? .failed : .partial
             }
+            self.init(capture, status, failure.detail, files: verified.map { ($0, .verified) } + remaining, patch: patch)
         }
     }
 
@@ -62,13 +65,27 @@ public struct MetadataBatch: Sendable {
         public let locationWarning: String?
         public let outcomes: [Outcome]
         public let stopped: Bool
-        public var isSuccessful: Bool { !stopped && !outcomes.contains { $0.status.needsAttention } }
+        public let preparationError: String?
+        public var isSuccessful: Bool { !stopped && preparationError == nil && !outcomes.contains { $0.status.needsAttention } }
 
-        public init(jobID: UUID, locationWarning: String?, outcomes: [Outcome], stopped: Bool) {
+        public static func rejected(_ error: any Error, jobID: UUID, captures: [PhotoCapture],
+                                    policy: MetadataWritePolicy, patch: XMPPatch? = nil) -> Self {
+            let outcomes = captures.map { capture in
+                Outcome(capture, .unwritten, error.localizedDescription,
+                        files: policy.destinationURLs(for: capture).map { ($0, .unattempted) }, patch: patch)
+            }
+            let stopped = error is CancellationError
+            return Self(jobID: jobID, outcomes: outcomes, stopped: stopped,
+                        preparationError: stopped ? "Stopped before writing." : error.localizedDescription)
+        }
+
+        public init(jobID: UUID, locationWarning: String? = nil, outcomes: [Outcome], stopped: Bool = false,
+                    preparationError: String? = nil) {
             self.jobID = jobID
             self.locationWarning = locationWarning
             self.outcomes = outcomes
             self.stopped = stopped
+            self.preparationError = preparationError
         }
     }
 
@@ -88,96 +105,78 @@ public struct MetadataBatch: Sendable {
         case committed(Int, CaptureMetadataSidecarResult)
         case projected(Int, CaptureMetadataSidecarResult, PhotoCapture)
         case verified(Int, CaptureMetadataSidecarResult)
-        case failed(Int, any Error)
+        case failed(Int, Outcome, any Error)
     }
 
     /// A preview may have survived a user decision. A plan created by the
     /// current command goes directly to the writer's publication checks.
     public func run(
-        individualID: UUID? = nil, locationWarning: String? = nil,
-        stopped: @Sendable () -> Bool = { false },
+        jobID: UUID, locationWarning: String? = nil, stopped: @Sendable () -> Bool = { false },
         progress: @Sendable (Progress) async -> Void = { _ in }
-    ) async throws -> Result {
-        let journal = writer.changes?.batch
-        guard let id = journal?.id ?? individualID, journal != nil || targets.count == 1 else {
-            throw XMPStoreError.invalidLocation
+    ) async -> Result {
+        var outcomes: [Outcome] = []
+        outcomes.reserveCapacity(targets.count)
+        func finish(stopped: Bool = false) -> Result {
+            outcomes.append(contentsOf: targets.dropFirst(outcomes.count).map { Outcome(unwritten: $0) })
+            return Result(jobID: jobID, locationWarning: locationWarning, outcomes: outcomes, stopped: stopped)
         }
-        let store = writer.store
+
         if reviewed {
             for (index, target) in targets.enumerated() {
-                if stopped() { throw CancellationError() }
-                do { try await store.validate(target.write) }
-                catch is CancellationError { throw CancellationError() }
+                if stopped() || Task.isCancelled { return finish(stopped: true) }
+                do { try await writer.store.validate(target.write) }
+                catch is CancellationError { return finish(stopped: true) }
                 catch {
-                    let results = targets.map { item in
-                        item.capture.id == target.capture.id ? failure(target, error, attempted: false) : Outcome(item.capture, .unwritten)
-                    }
-                    return Result(jobID: id, locationWarning: locationWarning, outcomes: results, stopped: false)
+                    outcomes = targets.enumerated().map { Outcome(unwritten: $1, error: $0 == index ? error : nil) }
+                    return finish()
                 }
                 if index.isMultiple(of: 16) { await progress(.checked(index + 1)) }
             }
         }
-        if stopped() { throw CancellationError() }
-        if let journal { try await store.prepareBatch(journal, plans: targets.map(\.write)) }
         await progress(.writing)
-        var outcomes: [Outcome] = []
-        outcomes.reserveCapacity(targets.count)
-        func finish(stopped: Bool = false) -> Result {
-            outcomes.append(contentsOf: targets.dropFirst(outcomes.count).map { Outcome($0.capture, .unwritten) })
-            return Result(jobID: id, locationWarning: locationWarning, outcomes: outcomes, stopped: stopped)
-        }
-
         for (index, target) in targets.enumerated() {
             if stopped() || Task.isCancelled { return finish(stopped: true) }
             let capture = target.capture
-            if let journal {
-                do { try await store.startBatchTarget(index, in: journal) }
-                catch {
-                    outcomes.append(Outcome(capture, .unwritten, error.localizedDescription))
-                    return finish()
-                }
-                if stopped() || Task.isCancelled { return finish(stopped: true) }
-            }
+            let plan = target.write
             do {
-                let (write, pending) = try await writer.commit(target.write, for: capture, jobID: id, stopped: stopped)
+                let (write, pending) = try await writer.commit(plan, for: capture, jobID: jobID, stopped: stopped)
                 await progress(.committed(index, write))
-                let current = write.publishingSidecar(in: capture, reviewed: capture)
-                let embedded = await writer.embed(pending, for: current, stopped: stopped)
-                if pending != nil { await progress(.projected(index, write, embedded.capture)) }
-                if let issue = embedded.failure { throw issue }
-                let changed = write.snapshot.version != target.write.expectedVersion || write.imageFilesChanged || embedded.capture != current
-                outcomes.append(Outcome(capture, changed ? .saved : .unchanged, attempted: true))
+                var changed = write.snapshot.version != plan.expectedVersion || write.imageFilesChanged
+                if let pending {
+                    let current = write.publishingSidecar(in: capture, reviewed: capture)
+                    let (updated, _) = try await writer.embed(pending, for: current, stopped: stopped)
+                    await progress(.projected(index, write, updated))
+                    changed = changed || updated != current
+                }
+                outcomes.append(Outcome(capture, changed ? .saved : .unchanged,
+                                        files: plan.destinationURLs.map { ($0, .verified) }, patch: target.patch))
                 await progress(.verified(index, write))
-            } catch is CancellationError {
-                return finish(stopped: true)
             } catch {
-                let problem = failure(target, error, attempted: true)
+                let problem: Outcome
+                if let failure = error as? MetadataProjectionFailure {
+                    problem = Outcome(capture, failure: failure, sidecar: failure.record.imageOnly ? nil : plan.sidecar,
+                                      patch: target.patch)
+                } else if let failure = error as? XMPSidecarWriteFailure {
+                    let reason = failure.underlyingError
+                    let uncertain = failure.publication == .uncertain
+                    if !uncertain, reason is CancellationError { return finish(stopped: true) }
+                    let conflict = (reason as? XMPStoreError) == .conflict || (reason as? XMPStoreError) == .sourceChanged
+                    let files = plan.destinationURLs.map { url -> (URL, OperationOutcome) in
+                        (url, url == plan.sidecar ? (uncertain ? .uncertain : .failed) : .unattempted)
+                    }
+                    problem = Outcome(capture, uncertain ? .uncertain : conflict ? .conflict : .failed,
+                                      reason.localizedDescription, files: files, patch: target.patch)
+                } else if error is CancellationError {
+                    return finish(stopped: true)
+                } else {
+                    problem = Outcome(unwritten: target, error: error)
+                }
                 outcomes.append(problem)
-                await progress(.failed(index, error))
+                await progress(.failed(index, problem, error))
                 return finish(stopped: problem.status == .unwritten)
             }
         }
         return finish(stopped: stopped() || Task.isCancelled)
-    }
-
-    private func failure(_ target: MetadataBatchTarget, _ error: any Error, attempted: Bool) -> Outcome {
-        let capture = target.capture
-        if let failure = error as? MetadataProjectionOutcome.Failure {
-            if failure.stopped { return Outcome(capture, .unwritten, file: failure.file, attempted: true) }
-            let known: Outcome.Status = failure.record.imageOnly == true ? .failed : .partial
-            return Outcome(capture, failure.uncertain ? .uncertain : known, failure.detail, file: failure.file, attempted: true)
-        }
-        if error is CaptureMetadataWriter.ReadbackFailure {
-            return Outcome(capture, .uncertain, error.localizedDescription, attempted: true)
-        }
-        let sidecar = error as? XMPSidecarWriteFailure
-        let reason = sidecar?.underlyingError ?? error
-        if reason is CancellationError, sidecar?.publication != .uncertain {
-            return Outcome(capture, .unwritten, file: target.write.destinationURLs.first, attempted: attempted)
-        }
-        let conflict = (reason as? XMPStoreError) == .conflict || (reason as? XMPStoreError) == .sourceChanged
-        let status: Outcome.Status = sidecar?.publication == .uncertain ? .uncertain : (conflict ? .conflict : .failed)
-        return Outcome(capture, status, reason.localizedDescription, file: target.write.destinationURLs.first, attempted: attempted)
     }
 }
 

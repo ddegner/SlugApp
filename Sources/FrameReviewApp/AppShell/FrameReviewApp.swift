@@ -333,6 +333,15 @@ private final class ReviewApplicationDelegate: NSObject, NSApplicationDelegate, 
                 return alert.runModal() == .alertSecondButtonReturn
             },
             confirmUnsavedReviewState: Self.confirmQuittingWithUnsavedReviewState,
+            confirmUnsavedMetadata: { message in
+                let alert = NSAlert()
+                alert.alertStyle = .warning
+                alert.messageText = "Quit with unfinished metadata edits?"
+                alert.informativeText = message
+                alert.addButton(withTitle: "Keep Working")
+                alert.addButton(withTitle: "Quit Anyway").hasDestructiveAction = true
+                return alert.runModal() == .alertSecondButtonReturn
+            },
             confirmStop: { Self.confirmStoppingTransfer(isRename: workspace.currentJob?.kind == .rename) }
         )
         Task { @MainActor in

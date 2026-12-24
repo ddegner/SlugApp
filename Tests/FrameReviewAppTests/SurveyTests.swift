@@ -142,8 +142,8 @@ struct SurveyTests {
         workspace.select(frames[0].id, modifiers: .command, surfaceMode: .grid)
         #expect(tab.selectedCaptures(in: .survey).isEmpty)
         #expect(tab.selection.isEmpty)
-        #expect(!workspace.reviewCommandAction(.toggleTag, surfaceMode: .grid).isEnabled)
-        #expect(workspace.rate(1, surfaceMode: .grid) == nil)
+        #expect(workspace.reviewCommandAction(.toggleTag, surfaceMode: .grid).isEnabled)
+        #expect(tab.markingTargets(in: .grid).map(\.id) == [frames[0].id])
         #expect(workspace.rate(1, surfaceMode: .survey) == nil)
         #expect(tab.survey.frames.count == 4)
     }

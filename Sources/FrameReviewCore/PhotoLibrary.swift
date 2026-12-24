@@ -13,7 +13,7 @@ public struct PhotoFile: Codable, Hashable, Sendable, CaptureMember {
         case locked, appendOnly, readOnly
     }
 
-    public let url: URL
+    public private(set) var url: URL
     package var name: String { url.lastPathComponent }
     public let kind: Kind
     public let bytes: Int64
@@ -42,6 +42,13 @@ public struct PhotoFile: Codable, Hashable, Sendable, CaptureMember {
 
     /// An inode and birth time remain stable through renames. Scope this value to the verified folder volume.
     public var physicalIdentity: String? { inodeBirth?.key }
+    var inode: UInt64? { inodeBirth?.inode }
+
+    func usingPath(_ path: URL) -> Self {
+        var file = self
+        file.url = path
+        return file
+    }
 
     public var created: Date? {
         inodeBirth.map {
@@ -89,7 +96,13 @@ public struct PhotoFile: Codable, Hashable, Sendable, CaptureMember {
         PhotoFile(url: url, kind: kind)?.revision == revision
     }
 
-    fileprivate var revisionBeforeExchange: String {
+    // A move or an attribute update can advance ctime without editing the file.
+    func matchesAfterMove(_ other: PhotoFile) -> Bool {
+        self == other || (url == other.url && kind == other.kind && inodeBirth != nil && inodeBirth == other.inodeBirth
+            && revision.hasPrefix(other.revisionWithoutChangeTime))
+    }
+
+    fileprivate var revisionWithoutChangeTime: String {
         revision.split(separator: ":").dropLast(2).joined(separator: ":") + ":"
     }
 }
@@ -117,7 +130,7 @@ public struct StagedMetadataEmbedding: Sendable {
     init(original: PhotoFile, staged: stat) {
         self.original = original
         // APFS updates ctime during the swap. The full revision is known only after publication.
-        stagedRevisionPrefix = PhotoFile(url: original.url, kind: original.kind, fileState: staged).revisionBeforeExchange
+        stagedRevisionPrefix = PhotoFile(url: original.url, kind: original.kind, fileState: staged).revisionWithoutChangeTime
     }
 
     func matches(_ file: PhotoFile) -> Bool {
@@ -505,9 +518,11 @@ public enum PhotoLibrary {
         return changed
     }
 
+    enum CaptureComparison { case reviewed, carryingFiles, history }
+
     /// Read each directory once. Only forward file operations can refresh adjustment files.
     private static func forEachMatchingCapture(
-        _ captures: [PhotoCapture], carryingFiles: Bool = false, _ visit: (Int, PhotoCapture?) throws -> Void
+        _ captures: [PhotoCapture], comparing comparison: CaptureComparison = .reviewed, _ visit: (Int, PhotoCapture?) throws -> Void
     ) throws {
         try Task.checkCancellation()
         for (directory, targets) in Dictionary(grouping: captures.indices, by: { captures[$0].directory }) {
@@ -521,7 +536,7 @@ public enum PhotoLibrary {
                 try Task.checkCancellation()
                 let files = members[stem, default: []]
                 for index in reviewed {
-                    try visit(index, matchingCapture(captures[index], members: files, carryingFiles: carryingFiles))
+                    try visit(index, matchingCapture(captures[index], members: files, comparing: comparison))
                 }
             }
         }
@@ -531,7 +546,7 @@ public enum PhotoLibrary {
     /// File commands carry current sidecars. An existing member must still be present.
     public static func currentCompanions(of selection: [PhotoCapture]) throws -> [PhotoCapture] {
         var result = selection
-        try forEachMatchingCapture(selection, carryingFiles: true) { index, current in
+        try forEachMatchingCapture(selection, comparing: .carryingFiles) { index, current in
             let original = selection[index]
             guard let current else { throw FileOperationError.changed(original.primary.url) }
             for previous in original.files where previous.kind == .xmp || previous.kind == .adjustment {
@@ -555,13 +570,25 @@ public enum PhotoLibrary {
         return nil
     }
 
+    static func firstChangedHistoryCapture(_ captures: [PhotoCapture]) throws -> PhotoCapture? {
+        var changed: PhotoCapture?
+        try forEachMatchingCapture(captures, comparing: .history) { index, current in
+            if changed == nil, current?.sidecar != captures[index].sidecar { changed = captures[index] }
+        }
+        return changed
+    }
+
     /// Checks one capture at publication time without enumerating its parent.
     /// The writer checks XMP content and identity at the reviewed sidecar URL separately.
     public static func captureGroupHasChanged(_ capture: PhotoCapture) throws -> Bool {
+        try captureGroupHasChanged(capture, comparing: .reviewed)
+    }
+
+    static func captureGroupHasChanged(_ capture: PhotoCapture, comparing comparison: CaptureComparison) throws -> Bool {
         try Task.checkCancellation()
         guard !capture.hasAmbiguousCompanions else { return true }
         let members = try nearbyCaptureFiles(stem: capture.storageStem, in: capture.directory)
-        return matchingCapture(capture, members: members)?.sidecar != capture.sidecar
+        return matchingCapture(capture, members: members, comparing: comparison)?.sidecar != capture.sidecar
     }
 
     /// Resolves a dropped regular photo to the group the review grid would move together.
@@ -608,16 +635,21 @@ public enum PhotoLibrary {
         return members
     }
 
-    private static func matchingCapture(_ capture: PhotoCapture, members: [PhotoFile], carryingFiles: Bool = false) -> PhotoCapture? {
+    private static func matchingCapture(_ capture: PhotoCapture, members: [PhotoFile], comparing comparison: CaptureComparison) -> PhotoCapture? {
         func requiresExactVersion(_ file: PhotoFile) -> Bool {
-            file.kind != .xmp && !(carryingFiles && file.kind == .adjustment)
+            file.kind != .xmp && !(comparison == .carryingFiles && file.kind == .adjustment)
         }
         let files = members.sorted { $0.url.lastPathComponent < $1.url.lastPathComponent }
         guard !capture.hasAmbiguousCompanions,
               let current = groupFiles(key: capture.id, files: files).first(where: { $0.primary.url == capture.primary.url }),
               !current.hasAmbiguousCompanions, current.isIndependentImage == capture.isIndependentImage,
-              current.imageSidecarReason == capture.imageSidecarReason,
-              Set(current.files.filter(requiresExactVersion)) == Set(capture.files.filter(requiresExactVersion)) else { return nil }
+              current.imageSidecarReason == capture.imageSidecarReason else { return nil }
+        if comparison == .history {
+            guard current.files.count == capture.files.count,
+                  capture.files.allSatisfy({ file in current.files.contains { $0.matchesAfterMove(file) } }) else { return nil }
+        } else if Set(current.files.filter(requiresExactVersion)) != Set(capture.files.filter(requiresExactVersion)) {
+            return nil
+        }
         return current
     }
 

@@ -17,18 +17,30 @@ public struct FileLocationReceipt: Codable, Sendable {
     public private(set) var trash: URL?
     private let parent: FileIdentity
     private let volume: String?
-    fileprivate var version: FileVersion
-    private let device: Int32?
+    private var version: FileVersion
+    private let digest: String?
+    private var device: Int32?
     private var beforeTrash: FileVersion?
     fileprivate var reviewedURL: URL?
-    fileprivate var isDropOutput: Bool?
+    private(set) var isDropOutput: Bool?
 
-    init(original: URL, folder: JobDirectory, version: FileVersion) {
+    init(original: URL, folder: JobDirectory, version: FileVersion, digest: String? = nil) {
         self.original = original
         self.parent = folder.identity
         self.volume = folder.volumeUUID
         self.version = version
-        self.device = folder.device
+        self.digest = digest
+    }
+
+    /// Journal expansion is in memory. Check the whole group in reverseLocations.
+    init(copy item: FileJobItem) throws {
+        guard let version = item.verifiedCopyVersion else { throw FileOperationError.changed(item.destination) }
+        original = item.destination
+        parent = item.folderIdentity
+        volume = item.volumeUUID
+        self.version = version
+        digest = item.verifiedSHA256
+        isDropOutput = item.explicitFile
     }
 
     /// Reconstruct the two verified revisions from the receipt, never by
@@ -42,32 +54,55 @@ public struct FileLocationReceipt: Codable, Sendable {
         }
     }
 
-    fileprivate func rebinding(_ restored: Restoration?) throws -> Self {
-        guard let restored, trash == nil, let device,
-              original == restored.after.url || reviewedURL == restored.after.url,
-              PhotoFile(url: restored.after.url, kind: restored.before.kind, version: version, device: device) == restored.before
-        else { return self }
-        var result = self
-        result.version = try FileVersion.read(original, matching: restored.after)
-        return result
-    }
-
     /// A displaced file travels through a private directory so Trash keeps its
     /// visible filename. Its restore location is the reviewed output directory.
     func restoringTo(_ destination: URL, in folder: JobDirectory, replacing reviewed: FileVersion) throws -> Self {
         guard let trash else { throw FileOperationError.invalidRecipe }
-        var result = Self(original: destination, folder: folder, version: version)
+        var result = Self(original: destination, folder: folder, version: version, digest: digest)
         result.trash = trash
         result.beforeTrash = reviewed
         return result
     }
 
-    func validate(afterRemoving earlier: Self? = nil) throws -> JobDirectory {
+    private func checkedFolder() throws -> JobDirectory {
         let directory = original.deletingLastPathComponent()
         let folder = try JobDirectory(url: directory, writable: true)
-        let expected = trash == nil ? version : earlier?.version
-        guard folder.url.path == directory.path, folder.identity == parent, folder.volumeUUID == volume,
-              try folder.version(original.lastPathComponent) == expected else {
+        guard folder.url.path == directory.path, folder.identity == parent, folder.volumeUUID == volume else {
+            throw FileOperationError.changed(original)
+        }
+        return folder
+    }
+
+    /// Resolve history once for the whole group. Each move then uses the
+    /// exact version observed here, just like a newly submitted command.
+    fileprivate mutating func prepareForReplay(restored: Restoration?, afterRemoving earlier: Self?) throws -> JobDirectory {
+        let folder = try checkedFolder()
+        if trash == nil, let restored {
+            let prior = restored.before
+            let recorded = PhotoFile(url: prior.url, kind: prior.kind, version: version, device: folder.device)
+            if recorded.matchesAfterMove(prior) {
+                // Metadata Undo restored the bytes it started with. A status
+                // change before that edit still belongs to the copy's history.
+                version = try folder.historyVersion(of: restored.after, digest: digest, priorStatusChanged: recorded != prior)
+                beforeTrash = version
+                return folder
+            }
+        }
+        let current = try folder.version(original.lastPathComponent)
+        if trash != nil, current != earlier?.version { throw FileOperationError.changed(original) }
+        let url = trash ?? original
+        guard let observed = try trash.map(FileVersion.read) ?? current, observed.matchesAfterRename(version) else {
+            throw FileOperationError.changed(url)
+        }
+        if observed != version { try observed.checkHistoryDigest(digest, at: url) }
+        if trash == nil { beforeTrash = version }
+        version = observed
+        return folder
+    }
+
+    func validate() throws -> JobDirectory {
+        let folder = try checkedFolder()
+        guard try folder.version(original.lastPathComponent) == (trash == nil ? version : nil) else {
             throw FileOperationError.changed(original)
         }
         if let trash, try FileVersion.read(trash) != version { throw FileOperationError.changed(trash) }
@@ -87,7 +122,7 @@ public struct FileLocationReceipt: Codable, Sendable {
         }
         var result = self
         result.trash = url
-        result.beforeTrash = version
+        result.beforeTrash = self.beforeTrash ?? version
         result.version = moved
         return result
     }
@@ -103,6 +138,7 @@ public struct FileLocationReceipt: Codable, Sendable {
         var result = self
         result.trash = nil
         result.version = restored
+        result.device = folder.device
         // Review uses the kernel path, while transfers use Foundation's resolved
         // path (e.g. /private/var and /var). Both refer to the pinned directory.
         let directory = try? JobDirectory.descriptorURL(folder.descriptor, directory: folder.url)
@@ -126,27 +162,15 @@ public struct LocationReplayFailure: LocalizedError, Sendable {
 }
 
 extension FileOperations {
-    func verifiedCopyLocation(_ item: FileJobItem, restored: FileLocationReceipt.Restoration? = nil) throws -> FileLocationReceipt {
-        let folder = try validatedDirectory(for: item)
-        guard let version = item.verifiedCopyVersion else { throw FileOperationError.changed(item.destination) }
-        let receipt = try FileLocationReceipt(original: item.destination, folder: folder, version: version).rebinding(restored)
-        guard try folder.version(item.destination.lastPathComponent) == receipt.version else {
-            throw FileOperationError.changed(item.destination)
-        }
-        return receipt
-    }
-
     /// Verify lazily at Undo, not on the interactive path after an Ingest.
-    public func copyLocations(for jobID: UUID, restored: [URL: FileLocationReceipt.Restoration] = [:]) throws -> [FileLocationReceipt] {
+    public func copyLocations(for jobID: UUID) throws -> [FileLocationReceipt] {
         guard let job = try journal.load(jobID), job.kind == .copy else { throw FileOperationError.invalidRecipe }
         // Restore retired originals before removing copies, then restore displaced destinations.
         var locations = job.items.compactMap(\.sourceRetirement)
         var displaced: [FileLocationReceipt] = []
         for item in job.items where item.canUndoCopy {
             try Task.checkCancellation()
-            var receipt = try verifiedCopyLocation(item, restored: restored[item.destination])
-            receipt.isDropOutput = item.explicitFile
-            locations.append(receipt)
+            locations.append(try FileLocationReceipt(copy: item))
             if let previous = item.displacedDestination { displaced.append(previous) }
         }
         locations.append(contentsOf: displaced)
@@ -160,13 +184,14 @@ extension FileOperations {
         let lease = try journal.acquireExecutionLease()
         defer { withExtendedLifetime(lease) {} }
         try checkCaptureOneProtectionAvailable()
-        let receipts = try restored.isEmpty ? receipts : receipts.map { receipt in
-            try receipt.rebinding(receipt.reviewedURL.flatMap { restored[$0] } ?? restored[receipt.original])
-        }
+        var receipts = receipts
         var vacating: [URL: FileLocationReceipt] = [:]
-        for receipt in receipts {
+        for index in receipts.indices {
             try Task.checkCancellation()
-            let folder = try receipt.validate(afterRemoving: vacating[receipt.original])
+            var receipt = receipts[index]
+            let change = receipt.reviewedURL.flatMap { restored[$0] } ?? restored[receipt.original]
+            let folder = try receipt.prepareForReplay(restored: change, afterRemoving: vacating[receipt.original])
+            receipts[index] = receipt
             if receipt.trash == nil { vacating[receipt.original] = receipt }
             // Redo publishes the dropped files again. Undo may restore a source
             // next to siblings the user deliberately left in place.

@@ -264,8 +264,7 @@ extension FileOperations {
     }
 
     public func fileHistoryReceipt(for completed: FileJob, groups: Set<Int>? = nil,
-                                   renameSources: [URL: PhotoFile] = [:],
-                                   opening: Set<URL> = []) throws -> ReviewFileHistoryReceipt {
+                                   renameSources: [URL: PhotoFile] = [:]) throws -> ReviewFileHistoryReceipt {
         guard completed.isComplete || completed.kind == .rename else { throw FileOperationError.invalidRecipe }
         let isRename = completed.kind == .rename
         // Restore a split group only when every remaining original is still
@@ -308,13 +307,10 @@ extension FileOperations {
                 }
                 original = file
             }
-            var member = ReviewFileHistoryReceipt.Member(group: item.group, original: original, moved: moved,
+            return ReviewFileHistoryReceipt.Member(group: item.group, original: original, moved: moved,
                 originalFolder: originalFolder, movedFolder: movedFolder,
-                destinationAlreadyExisted: item.reviewedCopyOutput != nil, rejoining: siblings[item.group])
-            if opening.contains(item.destination), let digest = item.verifiedSHA256 {
-                member.openedFile = (try FileVersion.read(item.destination, matching: moved), digest)
-            }
-            return member
+                destinationAlreadyExisted: item.reviewedCopyOutput != nil,
+                digest: isRename ? nil : item.verifiedSHA256, rejoining: siblings[item.group])
         }
         return ReviewFileHistoryReceipt(members: members, isRename: isRename)
     }
@@ -365,7 +361,7 @@ extension FileOperations {
                         continue
                     }
                     if direction == .undo { member.original = current }
-                    else { member.moved = current; member.openedFile = nil }
+                    else { member.moved = current }
                     renames.append(member)
                 } else if file.outcome == .copied || file.outcome == .copiedWithSourceAbsent {
                     // Never remove a last copy. Retiring a source requires its own
@@ -374,10 +370,9 @@ extension FileOperations {
                         guard let retired = item.sourceRetirement else { continue }
                         restores.append(retired)
                     }
-                    guard item.canUndoCopy, let version = item.publishedCopyVersion,
-                          let folder = try? validatedDirectory(for: item),
-                          (try? folder.version(item.destination.lastPathComponent)) == version else { continue }
-                    copies.append(FileLocationReceipt(original: item.destination, folder: folder, version: version))
+                    guard item.canUndoCopy, let copy = try? FileLocationReceipt(copy: item),
+                          (try? copy.validate()) != nil else { continue }
+                    copies.append(copy)
                 }
             }
             // A split capture would collide with its own companion on the next rename.
@@ -415,20 +410,7 @@ extension FileOperations {
             try input.checkCaptureOne()
             try output.checkCaptureOne()
             try checkCaptureOneSource(source.url, in: input)
-            let version: FileVersion
-            if direction == .undo, let opened = member.openedFile, !source.isCurrent() {
-                // Launch Services updates last-used attributes, changing ctime.
-                // Only accept the same physical file with unchanged time, size and bytes.
-                let file = try ReadFile(folder: input, name: source.url.lastPathComponent)
-                guard file.version.matchesAfterRename(opened.version),
-                      try file.consume(overlapHashing: true) == opened.digest,
-                      try FileVersion.read(source.url) == file.version else {
-                    throw FileOperationError.changed(source.url)
-                }
-                version = file.version
-            } else {
-                version = try FileVersion.read(source.url, matching: source)
-            }
+            let version = try input.historyVersion(of: source, digest: member.digest)
             var item = FileJobItem(id: UUID(), group: member.group, source: source.url, destination: destination.url,
                                    role: receipt.isRename ? .rename : .primary, sourceVersion: version,
                                    folderIdentity: output.identity, volumeUUID: output.volumeUUID,
@@ -438,16 +420,11 @@ extension FileOperations {
                 item.rejoining = rejoining
             }
             if direction == .redo, member.destinationAlreadyExisted {
-                let expected = try FileVersion.read(destination.url, matching: destination)
-                var candidates = [item]
-                var sourceProofs: [Int: IngestSourceProof] = [:]
-                if let conflict = try matchExistingCopyOutputs(&candidates, in: output, sourceProofs: &sourceProofs) {
-                    throw conflict
-                }
-                guard candidates[0].reviewedCopyOutput?.version == expected else {
-                    throw FileOperationError.changed(destination.url)
-                }
-                item = candidates[0]
+                // Undo left this identical copy in place. Both revisions are
+                // backed by the same digest from the completed move.
+                guard let digest = member.digest else { throw FileOperationError.invalidRecipe }
+                let expected = try output.historyVersion(of: destination, digest: digest)
+                item.reviewedCopyOutput = ReviewedCopyOutput(version: expected, digest: digest)
             } else if try output.contains(destination.url.lastPathComponent, distinctFrom: receipt.isRename ? source.url.lastPathComponent : nil) {
                 throw FileOperationError.duplicateDestination(destination.url)
             }
@@ -533,10 +510,7 @@ extension FileOperations {
                 throw FileOperationError.changed(item.destination)
             }
             if direction == .undo { result.members[index].original = restored }
-            else {
-                result.members[index].moved = restored
-                result.members[index].openedFile = nil
-            }
+            else { result.members[index].moved = restored }
         }
         return result
     }
@@ -647,8 +621,11 @@ extension FileOperations {
                verifiedStems.insert(CopyDestinations.captureID(for: item.source)).inserted {
                 try checkRenameSource(item, indexes: indices, in: completed, folder: folder)
             }
-            let source = FileLocationReceipt(original: item.source, folder: folder, version: item.sourceVersion)
-            outputs.append((source, try verifiedCopyLocation(item)))
+            let source = FileLocationReceipt(original: item.source, folder: folder, version: item.sourceVersion,
+                                             digest: item.verifiedSHA256)
+            let copy = try FileLocationReceipt(copy: item)
+            _ = try copy.validate()
+            outputs.append((source, copy))
         }
         for (item, (source, copy)) in zip(originals, outputs) {
             try Task.checkCancellation()

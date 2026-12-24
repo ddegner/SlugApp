@@ -20,8 +20,8 @@ struct MetadataSavePresentation: Equatable {
         var messages: [String] = []
         if let sidecarWriteProblem { messages.append(sidecarWriteProblem) }
         var editorError = metadataError
-        let issues = workspace.metadataSaves.embeddingIssues[id]
-        if let issues {
+        let issues = marks.failedWrites.filter { [sidecarWriteProblem] in $0.value.message != sidecarWriteProblem }
+        if !issues.isEmpty {
             for (file, issue) in issues.sorted(by: { $0.key.path < $1.key.path }) {
                 var detail = issue.message
                 if editorError == detail { editorError = nil }
@@ -34,7 +34,6 @@ struct MetadataSavePresentation: Equatable {
         }
         if let editorError, editorError != sidecarWriteProblem { messages.append(editorError) }
         let dirty = draft?.isDirty == true
-        if dirty, let error = workspace.draftCheckpointError { messages.append(error) }
         warning = messages.isEmpty ? nil : messages.joined(separator: "\n")
 
         let paste = workspace.editorialPastes[id]
@@ -51,7 +50,7 @@ struct MetadataSavePresentation: Equatable {
         } else {
             dirty ? "Unsaved metadata edits" : nil
         }
-        let prefix = issues?.isEmpty == false ? "" : capture.filename + " · "
+        let prefix = !issues.isEmpty ? "" : capture.filename + " · "
         activityMessage = detail.map { prefix + $0 }
     }
 }

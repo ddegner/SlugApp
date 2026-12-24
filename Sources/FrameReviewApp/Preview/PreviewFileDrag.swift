@@ -5,9 +5,10 @@ import SwiftUI
 extension Workspace {
     @discardableResult
     func openPhotosInPreview(_ captures: [PhotoCapture], lease: FolderLease,
+                             application: URL? = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Preview"),
                              launch: ExportApplicationLauncher? = nil) -> Task<Void, Never>? {
         guard !captures.isEmpty else { return nil }
-        guard let application = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Preview") else {
+        guard let application else {
             notice = "Couldn’t find Preview."
             return nil
         }
@@ -16,19 +17,27 @@ extension Workspace {
         transferWorkflow.previewRequests[id] = request
         // Preview only reads one image. A preference change cannot redirect an
         // accepted write or turn a sidecar-only save into a dependency.
-        let edits = metadataSaves.acceptedEdits
-        let pending = captures.filter { capture in
-            let image = capture.raster ?? capture.primary
-            if edits.contains(where: { $0.writes(image, in: capture) }) { return true }
-            return hasScheduledMetadataAutosave(for: capture)
-                && preferences.metadataWriteMode.requestsProjection(of: image, in: capture)
+        for capture in captures where hasScheduledMetadataAutosave(for: capture)
+            && preferences.metadataWriteMode.requestsProjection(of: capture.raster ?? capture.primary, in: capture) {
+            finishMetadataAutosave(for: capture.id)
+        }
+        let pending = metadataSaves.acceptedEdits.filter { edit in
+            captures.contains { edit.writes($0.raster ?? $0.primary, in: $0) }
         }
         return Task {
             defer { transferWorkflow.previewRequests[id] = nil }
             do {
-                if !pending.isEmpty { try await awaitMetadataForDelivery(pending) }
+                for edit in pending { await edit.task?.value }
                 let images = request.captures.map { $0.raster ?? $0.primary }
-                for image in images {
+                for (capture, image) in zip(request.captures, images) {
+                    if let issue = marksStore.entry(for: capture.id).failedWrites[image.url] {
+                        throw HandoffAdmissionError(reason: issue.message)
+                    }
+                    let last = pending.last { $0.writes(image, in: capture) }
+                    if let outcome = last?.result?.outcomes.first(where: { $0.id == capture.id }),
+                       outcome.files.first(where: { $0.url == image.url })?.outcome != .verified {
+                        throw HandoffAdmissionError(reason: "Couldn’t confirm the metadata for \(image.url.lastPathComponent).")
+                    }
                     guard image.isCurrent() else { throw FileOperationError.changed(image.url) }
                 }
                 try Task.checkCancellation()

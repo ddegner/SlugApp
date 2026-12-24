@@ -4,7 +4,7 @@ The photographer using Slug: is usually on deadline and concentrating hard, maki
 
 ## A philosophy of interaction
 
-**Look without choosing. Choose without judging. Judge without committing to delivery.**
+**The photographer should be able to look without choosing, choose without judging, and when selected decisively act upon the files.**
 
 Each square on the Contact Sheet represents **one photograph**. It can be a RAW or a Developed Image, with any Sidecars that belong to it. A known RAW and JPEG pair shares a square. A separately developed TIFF has its own square, even if the names match. The same photo keeps its identity in every view.
 
@@ -20,7 +20,7 @@ Each square on the Contact Sheet represents **one photograph**. It can be a RAW 
 
 **Selection belongs to the task. Tags, stars and colors belong to the photograph.** These marks are saved. An unselected photo can be tagged, have five stars and carry a blue label. Changing one decision should leave the others alone.
 
-**Focus determines what receives my keystrokes.** Among thumbnails, arrows let me look, Space lets me choose and Return lets me inspect. In a caption, Return starts a new line.
+**Focus determines what receives my keystrokes.** Among thumbnails, arrows let me look, Space lets me choose and Return lets me inspect. In a caption, Return starts a new line. Escape leaves the current task first. On the Contact Sheet with nothing to close, it clears my selection and keeps my place.
 
 **Finish the edit before moving on.** Direct edits to one photo save automatically. I can move freely between fields in a batch edit or paste. When I leave, I see how many photos will change and have two choices. **Apply** is the default. Return confirms it and I continue once the save succeeds. **Discard** continues without saving. If a save fails, I stay with the photos and the work I need to fix.
 
@@ -44,7 +44,9 @@ Keep the photographs, files, fields, order and destination the photographer chos
 
 **Export always uses the selection.** Every destination requires at least one selected photograph.
 
-Ratings, tags, color labels, Rename and Move to Trash act on the selection when working with thumbnails in Contact Sheet or Light Table. With an empty selection these commands wait for a choice. When inspecting a single photograph in Preview, Compare or Light Table, they act on that photograph alone. A menu opened on a specific photo names the photo or group it will affect.
+**On the Contact Sheet, I can judge a photo without choosing it.** With nothing selected, I can tag, rate, label or caption the photo inside the corners. My selection stays empty. When I select photos, marks apply to that selection, even if I move the corners elsewhere.
+
+On the Light Table, marks act on the selection among thumbnails. Rename and Move to Trash require a selection in both thumbnail views. When inspecting a single photograph in Preview, Compare or Light Table, marks, Rename and Move to Trash act on that photograph alone. A menu opened on a specific photo names the photo or group it will affect.
 
 Suppose A and B are selected and the corners are on C. Rating from the Contact Sheet applies to A and B. Open C in Preview and rate it there. Only C receives that rating. Tagging C in Preview puts it on the Light Table. Export still uses A and B.
 
@@ -65,7 +67,7 @@ Use the file as it is when the command runs. Time spent waiting in a queue is no
 
 **Trust the worker. Verify only what the underlying operation cannot reliably report. Prove everything else through testing.**
 
-If work fails or is interrupted, establish what changed. Preserve completed work and unfinished drafts. Say what remains and offer one Undo for the changes that can safely be reversed.
+If work fails or is interrupted, establish what changed. Preserve completed work and keep unfinished edits available for correction. Say what remains and offer one Undo for the changes that can safely be reversed.
 
 ## Principles in order of priority
 
@@ -116,6 +118,12 @@ A Contact Sheet represents a folder. What the folder can hold is independent of 
 
 Follow the open standards for XMP, IPTC and Exif. Accommodate other apps without breaking those standards. Keep metadata in the files or standard sidecars so the photos stay useful even if Slug: is no longer installed.
 
+### Start each session from the files
+
+**The photograph’s files are the source of truth for its metadata.** In each new session, read the photograph’s images and sidecars in the photographer’s chosen order. Never restore unsaved metadata or resume an earlier session’s writes.
+
+Metadata drafts and pending saves live in memory for the current session only. On Quit, let pending saves finish. If any edit remains unsaved or unconfirmed, warn the photographer and give them a chance to stay and fix it before quitting.
+
 ## 2. Do what was commanded
 
 The photographer must be able to issue a command and move on. A command applies to exactly the photos, fields and destinations targeted when it was issued, even if the selection, filter or sort changes a moment later.
@@ -124,7 +132,7 @@ What counts as completion depends on the request. A successful rename is enough.
 
 **Success means completing the whole request.** If 499 of 500 files copy and the last one fails, the job failed. If the photographer stopped it, report it as stopped. If a connection drops before the last upload is acknowledged, say that its outcome is unknown.
 
-On failure or Stop, start no new work in that job. Safely complete or interrupt operations already underway. Keep completed changes and unfinished drafts. Discard only the job’s own unpublished temporary files when safe.
+On failure or Stop, start no new work in that job. Safely complete or interrupt operations already underway. Keep completed changes. Discard only the job’s own unpublished temporary files when safe.
 
 Use the results already recorded. Investigate only what remains uncertain. Report what succeeded, what failed, what is unknown and what never started. Never retry, skip ahead, resume or reverse changes on the app's own initiative.
 
@@ -132,9 +140,11 @@ Use the results already recorded. Investigate only what remains uncertain. Repor
 
 Undo lets the photographer work fast without fear, but only if they can predict what it will do. Follow macOS conventions. One reversible command is one Undo step, and the Edit menu names it. When the scope is clear, move the photos to Trash immediately and offer Undo.
 
-Undo puts back each original value on the original photos, whatever is selected now. Redo reapplies exactly what was undone to those same photos. Both preserve the photographer's place. If another app has changed a value since, leave it alone and explain the conflict.
+Undo puts back each original value on the original photos, whatever is selected now. Redo reapplies exactly what was undone to those same photos. Both preserve the photographer's place.
 
-Slug: must recognize its own changes. If the photographer rates a photo and then moves it to Trash, the first Undo restores the photo and the second restores its previous rating.
+Slug: must recognize its own changes. If the photographer rates a photo and then moves it to Trash, the first Undo restores the photo and the second restores its previous rating. Redo must work just as reliably, however many times the photographer repeats the sequence.
+
+Trust the worker’s record of what it restored. A change in file status alone should never strand the photographer halfway through Undo or Redo. Check for conflicts where Slug: could overwrite a file or discard an edit. If there is a conflict, preserve the work and explain what stopped the command.
 
 After a failed or stopped job, offer one Undo for the completed changes that can safely be reversed. Undo and Redo follow the same execution and failure rules as the original command. Commands that cannot be undone, such as sending an email, say so before they run.
 
@@ -190,7 +200,9 @@ If the menu, the shortcut, the button and the Command Bar each decided what a co
 
 Each command defines what it acts on, when it is available, what it changes, what counts as success and how to undo it. Every way of issuing that command uses the same definition. The interface presents it. The worker executes it. Neither adds its own rules.
 
-One engine reads metadata and one engine writes it. The command decides which fields to write. The writer knows how to store them. Let photographers arrange the supported fields. Do not build custom metadata field editors.
+One engine reads metadata and one engine writes it. The command names the fields and required destinations. The writer alone reports what reached each file and whether the save succeeded. Every part of Slug: uses that result.
+
+Let photographers arrange the supported fields. Do not build custom metadata field editors.
 
 Implement each rule once. Correct it at its source and remove superseded code. Extend the shared system whenever possible. Document the technical reason for any departure.
 

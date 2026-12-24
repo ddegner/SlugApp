@@ -85,7 +85,6 @@ final class ReviewHistoryAction {
     var effect: ReviewHistoryEffect?
     private(set) var settled = false
     @ObservationIgnored private var waiters: [CheckedContinuation<Bool, Never>] = []
-    @ObservationIgnored var writeFailed = false
     @ObservationIgnored var locationMarks: [String: (before: LocalMark?, after: LocalMark?)] = [:]
     @ObservationIgnored var restoredFiles: [URL: FileLocationReceipt.Restoration] = [:]
     @ObservationIgnored var previousLabels: [String: LocalLabel] = [:]
@@ -270,37 +269,12 @@ final class ReviewUndoHistory {
         for entry in discarded where entry !== replaying || entry === action { entry.discard() }
     }
 
-    func rebind(_ expected: MetadataFileChange.State, to actual: MetadataFileChange.State, at url: URL) {
+    func rebind(_ expected: PhotoFile, to actual: PhotoFile) {
         for action in retainedActions {
-            if case .metadata(var files, let labels) = action.effect {
-                var changed = false
-                for index in files.indices where files[index].url == url {
-                    let before = files[index].before
-                    let after = files[index].after
-                    files[index].rebind(expected, to: actual)
-                    changed = changed || before != files[index].before || after != files[index].after
-                }
-                if changed { action.effect = .metadata(files: files, labels: labels) }
-            }
-            if let old = expected.file, let new = actual.file {
-                rebindCaptureFiles(action, from: old, to: new)
-            }
-        }
-    }
-
-    func hasMetadataReceipt(for photo: PhotoFile) -> Bool {
-        retainedActions.contains { action in
-            guard case .metadata(let files, _) = action.effect else { return false }
-            return files.contains { $0.before.file == photo || $0.after.file == photo }
-        }
-    }
-
-    func rebindMovedFile(_ expected: PhotoFile, to actual: PhotoFile, state: MetadataFileChange.State?) {
-        for action in retainedActions {
-            if let state, case .metadata(var files, let labels) = action.effect {
+            if case .metadata(var files, let labels) = action.effect,
+               files.contains(where: { $0.url == expected.url }) {
                 for index in files.indices where files[index].url == expected.url {
-                    if files[index].before.file == expected { files[index].rebind(files[index].before, to: state) }
-                    if files[index].after.file == expected { files[index].rebind(files[index].after, to: state) }
+                    files[index].rebind(expected, to: actual)
                 }
                 action.effect = .metadata(files: files, labels: labels)
             }

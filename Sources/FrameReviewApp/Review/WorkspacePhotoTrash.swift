@@ -53,7 +53,7 @@ extension Workspace {
             do {
                 try await awaitMetadataForDelivery(selection.captures)
                 guard !isQuitting, !selection.captures.contains(where: {
-                    reviewHistoryBlocksWrites(to: $0.id) || metadataSaves.embeddingIssues[$0.id]?.isEmpty == false
+                    reviewHistoryBlocksWrites(to: $0.id) || marksStore.hasFailedWrite(for: $0.id)
                 }) else {
                     throw HandoffAdmissionError(reason: "The photos changed. Review them and choose Move to Trash again.")
                 }

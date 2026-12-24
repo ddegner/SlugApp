@@ -28,7 +28,7 @@ extension XMPStore {
     public enum ReplayEvent: Sendable {
         case exchanging(MetadataExchange)
         case finished(MetadataExchange, PhotoFile?, PhotoFile?)
-        case verified(URL, PhotoFile?, MetadataFileChange.State, MetadataFileChange.State, String?, Int)
+        case verified(URL, PhotoFile?, [FileLocationReceipt.Restoration], PhotoFile?, String?, Int)
     }
 
     /// Only verified writes can be reversed. Keep receipts in their original
@@ -78,7 +78,7 @@ extension XMPStore {
             // A sidecar replay checks both its own version and the associated images
             // at publication. Check the rest of a multi-file edit before changing any member.
             if changesByFile.count > 1 || captures.contains(where: { expectedFiles[$0.sidecar] == nil }) {
-                if let changed = try PhotoLibrary.firstChangedReviewedCapture(captures) {
+                if let changed = try PhotoLibrary.firstChangedHistoryCapture(captures) {
                     affected = changed.primary.url
                     throw XMPStoreError.sourceChanged
                 }
@@ -110,7 +110,14 @@ extension XMPStore {
             for other in changesByFile[change.url] ?? [] {
                 files[other].rebind(desired, to: result)
             }
-            await observe(.verified(change.url, source.file, desired, result, captureIndex.map { captures[$0].id }, completed + 1))
+            var restored: [FileLocationReceipt.Restoration] = []
+            if let before = desired.file, let after = result.file {
+                restored.append((before, after))
+                // Review and transfers can spell the same folder /private/var and /var.
+                let transfer = change.url.resolvingSymlinksInPath()
+                if transfer != change.url { restored.append((before.usingPath(transfer), after.usingPath(transfer))) }
+            }
+            await observe(.verified(change.url, source.file, restored, result.file, captureIndex.map { captures[$0].id }, completed + 1))
             if Task.isCancelled {
                 affected = nil
                 throw interruption(CancellationError(), completed: completed + 1)

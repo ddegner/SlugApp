@@ -901,6 +901,35 @@ struct ReviewWindowTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    func escapeAndDeselectKeepTheCurrentPhotoReadyForTagging(showSelected: Bool) async throws {
+        try await withReview(sidecarTags: true) { workspace, tab, captures in
+            tab.mode = .grid
+            let current = captures[2]
+            let escape = try keyEvent(53, characters: "\u{1B}")
+            let deselect = try keyEvent(2, characters: "d", modifiers: .command)
+            for key in [escape, deselect] {
+                tab.selection = Set(captures.prefix(showSelected ? 3 : 2).map(\.id))
+                tab.focus = current.id
+                tab.anchor = captures[0].id
+                if showSelected { tab.scope = .selected }
+                workspace.changeFilters()
+                let generation = tab.navigationGeneration
+                #expect(workspace.handleReviewShortcut(key, surfaceMode: .grid))
+                #expect(tab.selection.isEmpty && tab.anchor == nil)
+                #expect(tab.focused == current && tab.navigationGeneration == generation)
+                #expect(tab.markingTargets(in: .grid) == [current])
+                #expect(!workspace.reviewCommandAction(.exportPhotos, surfaceMode: .grid).isEnabled)
+                if showSelected { #expect(tab.visible == [current]) }
+            }
+            let tag = try keyEvent(17, characters: "t")
+            #expect(workspace.handleReviewShortcut(tag, surfaceMode: .grid))
+            await workspace.metadataSaves.drainWrites()
+            #expect(workspace.marksStore.entry(for: current.id).isTagged)
+            #expect(tab.selection.isEmpty && tab.focus == current.id)
+        }
+    }
+
     @Test func showSelectedKeepsTheToggledPhotoUntilFocusMoves() async throws {
         try await withReview { workspace, tab, captures in
             tab.mode = .grid
@@ -1175,9 +1204,11 @@ struct ReviewWindowTests {
                 #expect(workspace.marksStore.entry(for: last.id).isTagged == false)
 
                 tab.selection.removeAll()
-                #expect(!workspace.reviewCommandAction(.toggleTag, surfaceMode: .grid).isEnabled)
-                _ = workspace.handleReviewShortcut(tag, surfaceMode: .grid)
-                #expect(workspace.marksStore.entry(for: first.id).isTagged == true)
+                #expect(workspace.reviewCommandAction(.toggleTag, surfaceMode: .grid).isChecked)
+                #expect(workspace.handleReviewShortcut(tag, surfaceMode: .grid))
+                await workspace.metadataSaves.drainWrites()
+                #expect(!workspace.marksStore.entry(for: first.id).isTagged)
+                #expect(tab.selection.isEmpty && tab.focus == first.id)
             }
         }
     }

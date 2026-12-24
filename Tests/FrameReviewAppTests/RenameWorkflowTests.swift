@@ -143,7 +143,6 @@ struct RenameWorkflowTests {
         _ = try fixture.photo("Other.JPG")
         let workspace = fixture.workspace
         let tab = await fixture.open()
-        await workspace.metadataSaves.recoveryTasks[tab.id]?.value
         tab.filenameQuery = "Keep_"
         tab.reverse = true
         tab.updateVisible(marks: [:], ratings: [:])

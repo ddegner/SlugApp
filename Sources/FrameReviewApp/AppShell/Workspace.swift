@@ -40,7 +40,6 @@ final class Workspace {
     @ObservationIgnored let ratingReader: XMPStore
     @ObservationIgnored let reviewMarkBatchOverride: ReviewMarkBatchReader?
     @ObservationIgnored let embeddingMetadataWriter: XMPStore
-    @ObservationIgnored let batchUndoRoot: URL
     let reviewUndoHistory = ReviewUndoHistory()
     let reviewStatusMessage = ReviewStatusMessage()
     @ObservationIgnored var reviewHistoryStatusID: UUID?
@@ -49,7 +48,6 @@ final class Workspace {
     var printTask: Task<Void, Never>?
     var reviewUndoProgress: JobStatus?
     @ObservationIgnored var reviewFileReplayID: UUID?
-    var submittedInspectorMetadata: [String: XMPMetadata] = [:]
     @ObservationIgnored var nativeMetadataRedo: [ReviewWindow: MetadataEditorIdentity] = [:]
 
     @ObservationIgnored let store: WorkspaceStore
@@ -129,14 +127,12 @@ final class Workspace {
         didSet { reviewActivity.setTagIssue(tagSaveIssue) }
     }
     var sidecarWriteProblems: [String: (revision: String, message: String)] = [:]
-    var draftCheckpointError: String? { draftStore.checkpointError }
     var metadataPending: Set<String> { marksStore.pendingIDs }
     var captureOneCatalogRequest: CaptureOneCatalogRequest? { catalogDelivery.request }
     var captureOneCatalogStatus: JobStatus? { catalogDelivery.status }
     var captureOneCatalogReceipts: [UUID: CaptureOneCatalogReceipt] { catalogDelivery.receipts }
     var captureOneCatalogTask: Task<Void, Never>? { catalogDelivery.task }
     var captureOneCatalogSubmitted: Bool { catalogDelivery.submitted }
-    @ObservationIgnored var recoveringMetadataBatchIDs: Set<UUID> = []
     let selectionMetadataState = SelectionMetadataState()
     private(set) var workspaceRecoveryNotices: [WorkspaceStateNotice]
     // Synchronous command callers can inspect the last refusal. Activity retains
@@ -330,9 +326,7 @@ final class Workspace {
             .appendingPathComponent("Frame Review", isDirectory: true)
         let stateFile = startup.stateFile
         let sessionsFile = startup.sessionsFile
-        let draftsURL = startup.draftsURL
-        batchUndoRoot = support.appending(path: "BatchUndo", directoryHint: .isDirectory)
-        metadataSaves = MetadataSaveCoordinator(support: support)
+        metadataSaves = MetadataSaveCoordinator()
         let restoredState = startup.state
         legacyIngestLayout = restoredState.value.ingestOptions?.metadataLayout
         let restoredSessions = startup.sessions
@@ -345,10 +339,10 @@ final class Workspace {
         saved = configuration
         workspaceRecoveryNotices = [restoredState.notice, restoredSessions.notice].compactMap { $0 }
         store = WorkspaceStore(
-            workspaceFile: stateFile, reviewSessionsFile: sessionsFile, draftsURL: draftsURL,
+            workspaceFile: stateFile, reviewSessionsFile: sessionsFile,
             workspaceWriteBlock: restoredState.writeBlock, reviewSessionsWriteBlock: restoredSessions.writeBlock
         )
-        draftStore = MetadataDraftStore(clock: metadataClock, persistence: store, initial: startup.drafts)
+        draftStore = MetadataDraftStore(clock: metadataClock)
         reviewSessions = ReviewSessionStore(restored: restoredSessions.value, folderTabs: folderTabs, persistence: store)
         shortcutLibrary = ShortcutLibrary(fileURL: support.appendingPathComponent("KeyboardShortcuts.json"), initial: startup.shortcuts)
         arrangementStore = ReviewArrangementStore(support: support)
@@ -373,7 +367,6 @@ final class Workspace {
             operations = nil
             operationsError = error.localizedDescription
         }
-        if let message = draftStore.recoveryReadError { notice = message }
         memoryPressureObserver = ReviewMemoryPressureObserver(media: media)
         templateLibrary.changed = { [weak self] in self?.saveWorkspace() }
         transferWorkflow.presentDraft = { [weak self] current in
@@ -381,10 +374,6 @@ final class Workspace {
             if let role = current.purpose.window { presentTransferWindow?(role) }
             if current is RenameDraft,
                contactSheetWindow?.isVisible != true || keyReviewWindow == .preview { showGrid() }
-        }
-        transferWorkflow.reservationsLoaded = { [weak self] in
-            guard let self else { return }
-            for tab in tabs where tab.completedOnce { recoverMetadataEmbeddings(in: tab) }
         }
         folderTabs.activeChanged = { [weak self] previous in self?.activeFolderDidChange(from: previous) }
         windowRouter.didBecomeKey = { [weak self] window in self?.reviewWindowDidBecomeKey(window) }
@@ -494,6 +483,7 @@ final class Workspace {
         confirmCaptureOne: @escaping @MainActor () -> Bool = { true },
         confirmDiscardTemplate: @escaping @MainActor () -> Bool = { false },
         confirmUnsavedReviewState: (@MainActor (String) -> Bool)? = nil,
+        confirmUnsavedMetadata: @escaping @MainActor (String) -> Bool = { _ in false },
         confirmStop: @escaping @MainActor () -> Bool
     ) -> Task<Bool, Never> {
         if let quitPreparation { return quitPreparation }
@@ -542,11 +532,27 @@ final class Workspace {
             await drainMetadataAutosaves()
             let saved = await flushPendingSaves(confirmUnsavedReviewState: confirmUnsavedReviewState)?.value ?? true
             await jobLog.flush()
-            if !saved { resumeAfterCancelledQuit() }
-            return saved
+            guard saved, unsavedMetadataWarning.map(confirmUnsavedMetadata) ?? true else {
+                resumeAfterCancelledQuit()
+                return false
+            }
+            return true
         }
         quitPreparation = preparation
         return preparation
+    }
+
+    private var unsavedMetadataWarning: String? {
+        let dirty = drafts.filter { $0.value.isDirty }
+        let failures = marksStore.unresolvedFiles
+        let ids = Set(dirty.keys).union(failures.keys).union(metadataSaves.interruptedSidecars.keys)
+        guard !ids.isEmpty else { return nil }
+        let files = Set(dirty.values.map(\.source.url) + failures.values.flatMap(\.keys)
+                        + metadataSaves.interruptedSidecars.values.map(\.capture.sidecar))
+        let names = files.map(\.lastPathComponent).sorted().prefix(5).joined(separator: ", ")
+        let photos = ids.count == 1 ? "1 photo has" : "\(ids.count) photos have"
+        return "\(photos) unsaved or unconfirmed metadata. \(names)\(files.count > 5 ? "…" : "")\n\n"
+            + "Changes already saved will stay in the files. If you quit, Slug: will discard unfinished edits and won’t retry any saves."
     }
 
     private func resumeAfterCancelledQuit() {
@@ -558,7 +564,7 @@ final class Workspace {
         if writeTask == nil, workspaceSaveError != nil, tagSaveIssue == nil { saveWorkspace() }
         let workspace = writeTask
         let transferCommit = transferCommitTask
-        guard sessions != nil || workspace != nil || transferCommit != nil || metadataSaves.hasWork || draftStore.hasUncheckpointedChanges
+        guard sessions != nil || workspace != nil || transferCommit != nil || metadataSaves.hasWork
                 || !pendingArrangements.isEmpty || tagSaveIssue != nil else { return nil }
         return Task {
             await sessions?.value
@@ -567,11 +573,7 @@ final class Workspace {
             repeat {
                 await metadataSaves.drainWrites()
                 await writeTask?.value
-                if let checkpoint = flushMetadataDrafts(), !(await checkpoint.value) {
-                    notice = draftCheckpointError ?? "Couldn’t save local caption drafts."
-                    return false
-                }
-            } while writeTask != nil || metadataSaves.hasWork || draftStore.hasUncheckpointedChanges
+            } while writeTask != nil || metadataSaves.hasWork
             guard await flushArrangementSaves() else { return false }
             if let workspaceSaveError, store.workspaceWriteBlock == nil {
                 if tagSaveIssue == nil { notice = workspaceSaveError }
@@ -595,7 +597,6 @@ final class Workspace {
         draftStore.setDraft(draft, for: id)
     }
 
-    func flushMetadataDrafts() -> Task<Bool, Never>? { draftStore.flushCheckpoint() }
 
     func flushReviewSessions() -> Task<Void, Never>? { reviewSessions.flush() }
 
@@ -899,7 +900,6 @@ final class Workspace {
         cancelAllReviewMarks(in: tab)
         cancelCustomSort(in: tab, clearResult: true)
         tab.watcher = nil
-        metadataSaves.inspected.remove(tab.id)
         folderTabs.remove(at: index)
         if activeID == tab.id {
             metadataReads.clear()
@@ -932,7 +932,6 @@ final class Workspace {
         transferWorkflow.ingestVolumes.unmounted(volume, in: self)
         invalidateBrowseFolders(on: volume)
         for tab in reviewTabs(on: volume) {
-            metadataSaves.inspected.remove(tab.id)
             tab.markDriveDisconnected()
             resetArrangement(in: tab)
             cancelCustomSort(in: tab, clearResult: true)
@@ -1159,12 +1158,10 @@ final class Workspace {
                             if tab.usesFolderReviewMarks { loadAllReviewMarks(tab) }
                         }
                         synchronizeArrangement(in: tab)
-                        recoverMetadataEmbeddings(in: tab)
                         finishFinderSelection(in: tab)
                     }
                     let restored = resolveReviewPosition(in: tab)
                     if tab.id == activeID, result.isComplete || restored { loadFocusedMetadata() }
-                    if result.isComplete { await metadataSaves.recoveryTasks[tab.id]?.value }
                 }
             } catch is CancellationError {
                 return
@@ -1400,15 +1397,19 @@ final class Workspace {
         loadFocusedMetadata()
     }
 
-    func clearSelection(surfaceMode: ReviewMode? = nil) {
+    func clearSelection(surfaceMode: ReviewMode? = nil, keepingFocus: Bool = false) {
         guard let tab = activeTab, tab.canReviewPhotos else { return }
         if deferSelectionMetadataDeparture(resume: { [weak self, weak tab, selection = tab.selection] in
             guard let tab, self?.activeTab === tab, tab.selection == selection else { return }
-            self?.clearSelection(surfaceMode: surfaceMode)
+            self?.clearSelection(surfaceMode: surfaceMode, keepingFocus: keepingFocus)
         }) { return }
         tab.cancelPendingReviewPosition()
         tab.selection.removeAll()
-        if (surfaceMode ?? tab.mode) == .grid { tab.focus = nil }
+        if (surfaceMode ?? tab.mode) == .grid {
+            tab.anchor = nil
+            if !keepingFocus { tab.focus = nil }
+            else if tab.scope == .selected { tab.holdFocusedFrame() }
+        }
         if tab.scope == .selected {
             tab.updateVisible(marks: marksStore.displaySnapshot, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs, surfaceMode: surfaceMode)
         }

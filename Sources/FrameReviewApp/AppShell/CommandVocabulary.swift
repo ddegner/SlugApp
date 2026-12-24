@@ -133,10 +133,10 @@ extension CommandSearch {
 
         case .toggleTag: return entry(.culling, "tag", "toggle pick", "toggle flag")
         case .tag:
-            return entry(.culling, "tag.fill", "mark as keeper", "flag", "tag photos", "mark picks",
+            return entry(.culling, "tag.fill", "mark as keeper", "flag", "tag photos", "mark picks", "tag selected in view",
                          aliases: [Alias(lightroom, "Flag as Pick", "Pick", "Flag Photo as a Pick")])
         case .untag:
-            return entry(.culling, "tag.slash", "remove tag", "unpick", "remove pick",
+            return entry(.culling, "tag.slash", "remove tag", "unpick", "remove pick", "untag selected in view",
                          aliases: [Alias(lightroom, "Unflag", "Remove Pick Flag")])
         case .untagAll: return entry(.culling, "tag.slash", "clear all tags", "remove all picks")
         case .clearFilters: return entry(.culling, "line.3.horizontal.decrease.circle", "reset filters", "remove filters",

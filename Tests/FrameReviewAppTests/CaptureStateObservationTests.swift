@@ -18,22 +18,6 @@ struct CaptureStateObservationTests {
         #expect(store.pendingIDs == ["first"])
     }
 
-    @Test func recoveryAvailabilityTracksBusyTabs() throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReview-RecoveryObservation-" + UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let workspace = testWorkspace(supportDirectory: root)
-        let notifications = OSAllocatedUnfairLock(initialState: 0)
-        let tabID = UUID()
-        withObservationTracking { _ = workspace.metadataSaves.recoveryTasks[tabID] != nil } onChange: {
-            notifications.withLock { $0 += 1 }
-        }
-        workspace.metadataSaves.recoveryTasks[tabID] = Task {}
-        #expect(notifications.withLock { $0 } == 1)
-        #expect(Set(workspace.metadataSaves.recoveryTasks.keys) == [tabID])
-        workspace.metadataSaves.recoveryTasks[tabID] = nil
-        #expect(workspace.metadataSaves.recoveryTasks.isEmpty)
-    }
-
     @Test func idleGestureCancellationDoesNotInvalidateTheViewport() {
         let transform = PreviewTransform()
         let notifications = OSAllocatedUnfairLock(initialState: 0)

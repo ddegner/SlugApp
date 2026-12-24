@@ -167,7 +167,7 @@ struct FixtureMatrix {
         if hasFixtureSidecar && !sidecarOnly {
             do {
                 let before = try digest(capture.sidecar)
-                let published = try await store.embedSavedMetadata(to: primary, capture: capture)
+                let published = try await store.embedSavedMetadata(to: primary, capture: capture).image
                 row["fixtureSidecar"] = try digest(capture.sidecar) == before
                 row["embedding"] = published.revision != primary.revision
             } catch {

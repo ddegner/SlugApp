@@ -47,13 +47,8 @@ extension Workspace {
 
     func handoffBlock(for capture: PhotoCapture) -> String? {
         if capture.hasAmbiguousCompanions { return "Resolve the file companions for \(capture.filename)." }
-        if !metadataSaves.recoveryTasks.isEmpty,
-           tabs.contains(where: { metadataSaves.recoveryTasks[$0.id] != nil && $0.byID[capture.id] != nil }) {
-            return Self.metadataInspectionMessage
-        }
         if marksStore.isWriting(capture.id) { return "Wait for the metadata save for \(capture.filename)." }
         if metadataSaves.interruptedSidecars[capture.id] != nil { return "\(capture.filename). \(InterruptedSidecarWrite.message)" }
-        if let block = imageOnlyRecoveryBlock(for: capture) { return block }
         if draftStore.draft(for: capture.id)?.isDirty == true { return "Save the metadata draft for \(capture.filename) first." }
         if let error = marksStore.error(for: capture.id) { return "\(capture.filename). \(error)" }
         return transferBlock(for: capture)
@@ -74,12 +69,6 @@ extension Workspace {
 
     func awaitMetadataForDelivery(_ captures: [PhotoCapture]) async throws {
         try Task.checkCancellation()
-        if !metadataSaves.recoveryTasks.isEmpty {
-            let ids = Set(captures.map(\.id))
-            for tab in tabs where ids.contains(where: { tab.byID[$0] != nil }) {
-                await metadataSaves.recoveryTasks[tab.id]?.value
-            }
-        }
         await awaitSelectionMetadataWrites(for: captures)
         try Task.checkCancellation()
         // The flush drains the edit queue before settling each pending draft.

@@ -197,8 +197,7 @@ final class ReviewTab: Identifiable {
         return selection.contains { positions[$0] != nil }
     }
 
-    /// Marking follows the presentation that received the action. Explicit batch
-    /// file commands resolve their own group independently of marks.
+    /// Thumbnail views can act on a selection. Single-photo views inspect one candidate.
     func marksSelection(in surface: ReviewMode) -> Bool {
         switch surface {
         case .grid: true
@@ -208,7 +207,11 @@ final class ReviewTab: Identifiable {
     }
 
     func markingTargets(in surface: ReviewMode) -> [PhotoCapture] {
-        if marksSelection(in: surface) { return selectedCaptures(in: surface) }
+        if marksSelection(in: surface) {
+            let selected = selectedCaptures(in: surface)
+            // The Contact Sheet can mark the current photo without choosing it for file commands.
+            if surface != .grid || !selected.isEmpty { return selected }
+        }
         guard canReviewPhotos, surface != .survey || mode == .survey,
               let photo = focused(in: surface), isCandidate(photo, in: surface) else { return [] }
         return [photo]

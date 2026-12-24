@@ -7,11 +7,12 @@ struct EditorialClipboard {
 }
 
 @MainActor
-struct SingleEditorialPaste {
+final class SingleEditorialPaste {
     let tabID: UUID
     let origin: ReviewMode
-    let capture: PhotoCapture
-    let expectedSidecarVersion: XMPVersion
+    var capture: PhotoCapture
+    var expectedSidecarVersion: XMPVersion
+    var save: PendingMetadataEdit?
     let clipboard: EditorialClipboard
     let draft: EditorialMetadataDraft
 
@@ -50,7 +51,7 @@ extension Workspace {
               !marksStore.isWriting(capture.id), editorialPastes[capture.id] == nil else { return false }
         guard let draft = draftStore.draft(for: capture.id), draft.isDirty else { return true }
         return draft.source == capture.primary && draft.invalidKeywordInput == nil && marksStore.error(for: capture.id) == nil
-            && sidecarWriteProblem(for: capture) == nil && !draftStore.recoveredIDs.contains(capture.id)
+            && sidecarWriteProblem(for: capture) == nil
     }
 
     var canPasteEditorialMetadata: Bool { canPasteEditorialMetadata(in: activeReviewMode) }
@@ -83,7 +84,7 @@ extension Workspace {
         guard let capture = source ?? focusedCapture, canCopyEditorialMetadata(from: capture),
               let lease = activeTab?.lease else { return nil }
         let draft = draftStore.draft(for: capture.id).flatMap { $0.isDirty ? $0 : nil }
-        let patch = draft.map(changedFields)
+        let patch = draft?.edits.patch
         let order = preferences.metadataReadOrder
         editorialCopyTask?.cancel()
         let request = UUID()

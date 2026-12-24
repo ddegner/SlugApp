@@ -57,7 +57,10 @@ enum ReviewKeyRouter {
         if chord == ShortcutChord(key: "escape") {
             if event.repeating { return .consumed }
             if context.activityIsOpen { return .intent(.dismissActivity) }
-            if context.surface == .grid { return context.findIsOpen ? .intent(.closeFind) : .ignored }
+            if context.surface == .grid {
+                if context.findIsOpen { return .intent(.closeFind) }
+                return context.canReview ? .intent(.command(.deselectPhotos)) : .ignored
+            }
             return .intent(.closePreview)
         }
         guard context.canReview else { return .ignored }

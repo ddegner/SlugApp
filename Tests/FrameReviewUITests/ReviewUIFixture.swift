@@ -43,6 +43,16 @@ final class ReviewUIFixture {
 
     static func filename(_ index: Int) -> String { String(format: "Frame_%06d.jpg", index) }
 
+    func sidecar(for index: Int) -> URL {
+        root.appending(path: Self.filename(index)).appendingPathExtension("xmp")
+    }
+
+    func gridPhoto(named filename: String) -> XCUIElement {
+        // The accessible label starts with the file summary and lists each member below it.
+        app.scrollViews["contact-sheet-scroll"].descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS %@", "\n" + filename)).firstMatch
+    }
+
     func openWith(_ urls: [URL]) async throws {
         let running = try XCTUnwrap(NSRunningApplication(processIdentifier: pid))
         let configuration = NSWorkspace.OpenConfiguration()
@@ -63,12 +73,9 @@ final class ReviewUIFixture {
         try launch()
         let running = try XCTUnwrap(NSRunningApplication(processIdentifier: pid))
         try await openWith([root])
-        try await wait { self.app.descendants(matching: .any).matching(
-            NSPredicate(format: "label BEGINSWITH %@", Self.filename(1))).firstMatch.exists }
-        if selectFirstPhoto {
-            app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", Self.filename(1)))
-                .firstMatch.click()
-        }
+        let first = gridPhoto(named: Self.filename(1))
+        try await wait { first.exists }
+        if selectFirstPhoto { first.click() }
         guard openPreview else { return }
         app.typeKey("r", modifierFlags: [])
         try await wait { self.preview.exists }

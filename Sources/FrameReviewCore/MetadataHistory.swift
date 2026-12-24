@@ -60,15 +60,13 @@ public final class MetadataChangeRecorder: Sendable {
 
     private let storage = OSAllocatedUnfairLock(initialState: Storage())
     private let budget: MetadataHistoryBudget
-    public let batch: MetadataBatchJournal?
 
     public convenience init(limit: Int = MetadataChangeRecorder.byteLimit) {
         self.init(budget: MetadataHistoryBudget(limit: limit))
     }
 
-    public init(budget: MetadataHistoryBudget, batch: MetadataBatchJournal? = nil) {
+    public init(budget: MetadataHistoryBudget) {
         self.budget = budget
-        self.batch = batch
     }
 
     public var changes: [MetadataFileChange] { storage.withLock { $0.changes } }

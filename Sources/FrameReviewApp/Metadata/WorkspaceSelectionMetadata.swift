@@ -180,22 +180,19 @@ extension Workspace {
         let state = selectionMetadataState
         if state.departure != nil { return true }
         let edit: SelectionMetadataDeparture.Edit
-        var pending: Task<Void, Never>?
         if let session = state.sessions.values.first(where: {
             (tabID == nil || $0.scope.tabID == tabID) && $0.isDirty
         }) {
             edit = .selection(session)
-            pending = session.saveTask
         } else if let paste = editorialPastes.values.first(where: {
             (tabID == nil || $0.tabID == tabID) && $0.draft.hasPendingChanges
         }) {
             edit = .paste(paste)
-            pending = metadataSaves.write(for: paste.capture.id)
         } else { return false }
         guard leaves() else { return false }
         let departure = SelectionMetadataDeparture(edit: edit, window: window ?? keyReviewWindow, resume: resume)
         state.departure = departure
-        if let pending { finishSelectionMetadataDeparture(departure, after: pending) }
+        waitForDepartureSave(departure)
         return true
     }
 
@@ -274,34 +271,33 @@ extension Workspace {
             let action = departureApplyAction(departure)
             guard action.isEnabled else { return }
             action.perform()
-            let task = switch departure.edit {
-            case .selection(let session): session.saveTask
-            case .paste(let paste): metadataSaves.write(for: paste.capture.id)
-            }
-            guard let save = task else {
-                state.departure = nil
-                return
-            }
-            finishSelectionMetadataDeparture(departure, after: save)
+            if !waitForDepartureSave(departure) { state.departure = nil }
         }
     }
 
-    private func finishSelectionMetadataDeparture(_ departure: SelectionMetadataDeparture, after save: Task<Void, Never>) {
+    // Capture the command before its completion clears the editor's save handle.
+    @discardableResult
+    private func waitForDepartureSave(_ departure: SelectionMetadataDeparture) -> Bool {
+        let save: Task<Void, Never>
+        let succeeded: @MainActor () -> Bool
+        switch departure.edit {
+        case .selection(let session):
+            guard let task = session.saveTask, let execution = session.execution else { return false }
+            save = task
+            succeeded = { execution.result?.isSuccessful == true && !session.isDirty }
+        case .paste(let paste):
+            guard let command = paste.save, let task = command.task else { return false }
+            save = task
+            succeeded = { command.result?.isSuccessful == true }
+        }
         selectionMetadataState.departure?.isSaving = true
         Task { [weak self] in
             await save.value
             guard let self, selectionMetadataState.departure?.id == departure.id else { return }
             selectionMetadataState.departure = nil
-            switch departure.edit {
-            case .selection(let session):
-                guard !session.isDirty else { return }
-            case .paste(let paste):
-                let id = paste.capture.id
-                guard editorialPastes[id] == nil, marksStore.error(for: id) == nil,
-                      metadataSaves.interruptedSidecars[id] == nil else { return }
-            }
-            departure.resume()
+            if succeeded() { departure.resume() }
         }
+        return true
     }
 
     var canStageSelectionMetadataPaste: Bool {
@@ -610,14 +606,7 @@ extension InspectorField {
     }
 
     func selectionValue(in metadata: XMPMetadata) -> SelectionMetadataValue? {
-        let value: SelectionMetadataValue?
-        switch self {
-        case .capture: value = nil
-        case .metadata(.keywords): value = .list(metadata.keywords)
-        case .metadata(let field): value = field.textPath.flatMap { metadata[keyPath: $0] }.map(IPTCValue.text)
-        case .iptc(let field): value = metadata.iptc[field]
-        }
-        return value.flatMap { normalizedSelectionValue($0) }
+        draftValue(in: metadata).flatMap { normalizedSelectionValue($0) }
     }
 
     func normalizedSelectionValue(_ value: SelectionMetadataValue) -> SelectionMetadataValue? {

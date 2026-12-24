@@ -404,16 +404,12 @@ struct JobLogView: View {
                 }
                 .padding(10)
             } else if let interrupted = workspace.metadataSaves.pendingEmbeddings[job.id],
-               let target = interrupted.record.remaining.first {
+               let target = interrupted.remaining.first {
                 Divider()
                 HStack {
                     Text(verbatim: target.image.url.path).lineLimit(1).truncationMode(.middle).help(target.image.url.path)
                     Spacer()
-                    if interrupted.canEmbedSavedMetadata {
-                        Text("Use Metadata → Embed Saved Metadata").foregroundStyle(.secondary)
-                    } else {
-                        Text("Check files manually").foregroundStyle(.secondary)
-                    }
+                    Text("Use Save to retry the edit").foregroundStyle(.secondary)
                 }
                 .padding(10)
             }

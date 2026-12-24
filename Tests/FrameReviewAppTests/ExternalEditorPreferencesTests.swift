@@ -406,17 +406,19 @@ struct ExternalEditorPreferencesTests {
         var launches = 0
         let launch: Workspace.ExportApplicationLauncher = { _, _, _ in launches += 1 }
         if repeated {
-            workspace.marksStore.setError("Unverified metadata", for: capture.id, failedWrite: XMPPatch(rating: .set(4)))
+            workspace.marksStore.setError("Unverified metadata", for: capture.id)
+            workspace.marksStore.recordFailure(XMPPatch(rating: .set(4)), for: capture.id, files: [capture.primary.url])
             workspace.marksStore.beginWrite(capture.id)
         }
         workspace.beginExport(selecting: .primary)
         let draft = try #require(workspace.exports.draft)
-        workspace.marksStore.setError("Unverified metadata", for: capture.id, failedWrite: XMPPatch(rating: .set(4)))
+        workspace.marksStore.setError("Unverified metadata", for: capture.id)
+        workspace.marksStore.recordFailure(XMPPatch(rating: .set(4)), for: capture.id, files: [capture.primary.url])
         if repeated { workspace.marksStore.endWrite(capture.id) }
         workspace.marksStore.removeError(for: capture.id)
         await #expect(throws: HandoffAdmissionError.self) { try await workspace.sendToApplication(draft, launch: launch) }
         #expect(launches == 0)
-        workspace.marksStore.verified(XMPPatch(caption: .set("Caption")), for: capture.id)
+        workspace.marksStore.verified(XMPPatch(caption: .set("Caption")), for: capture.id, files: [capture.primary.url])
         await #expect(throws: HandoffAdmissionError.self) { try await workspace.sendToApplication(draft, launch: launch) }
         let other = try #require(tab.visible.last)
         workspace.marksStore.setError("Other photo", for: other.id)
@@ -436,7 +438,8 @@ struct ExternalEditorPreferencesTests {
         workspace.selectAll()
         let preset = try ExportDestination.application(fixture.makeEditor())
         workspace.saved.exportDestinations = .init(items: [preset], selection: preset.id)
-        workspace.marksStore.setError("Unverified metadata", for: capture.id, failedWrite: XMPPatch(rating: .set(4)))
+        workspace.marksStore.setError("Unverified metadata", for: capture.id)
+        workspace.marksStore.recordFailure(XMPPatch(rating: .set(4)), for: capture.id, files: [capture.primary.url])
         workspace.beginExport(selecting: .primary)
         let draft = try #require(workspace.exports.draft)
         var launches = 0

@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import Testing
+import os
 @testable import FrameReviewCore
 @testable import FrameReviewMetadata
 
@@ -309,8 +310,8 @@ struct QualifiedRAWCompatibilityTests {
         }
     }
 
-    @Test(arguments: RAWRecoverySample.available)
-    func imageOnlyRAWRecoveryVerifiesThePersistedIntentWithoutReapplyingIt(_ sample: RAWRecoverySample) async throws {
+    @Test(arguments: RAWPublicationSample.available)
+    func imageOnlyRAWVerifiesPublicationWithoutReapplyingIt(_ sample: RAWPublicationSample) async throws {
         let original = try sample.readVerified()
         let folder = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -323,7 +324,7 @@ struct QualifiedRAWCompatibilityTests {
                                             expected: existing.version)
         let sidecarBytes = try Data(contentsOf: beforeSidecar.sidecar)
         let capture = try await scanCapture(folder)
-        let patch = XMPPatch(rating: .set(5), label: .clear, headline: .set("Recovered RAW headline"))
+        let patch = XMPPatch(rating: .set(5), label: .clear, headline: .set("Published RAW headline"))
         let plan = try await store.planCaptureWrite(patch, to: capture, policy: .raw)
         guard case .embedImages(let projections) = plan.mode else {
             Issue.record("Expected a RAW embedding plan")
@@ -331,24 +332,24 @@ struct QualifiedRAWCompatibilityTests {
         }
         #expect(projections.count == 1)
         let projection = try #require(projections.first)
-        let failureToSaveIntent = XMPStoreError.io("Persist RAW recovery intent", EIO)
+        let beforeExchangeFailure = XMPStoreError.io("Before RAW exchange", EIO)
         do {
             _ = try await store.applyCaptureProjection(projection, capture: capture, recordIntendedImageVersion: { _ in
-                throw failureToSaveIntent
+                throw beforeExchangeFailure
             })
-            Issue.record("The RAW was published after its recovery intent failed")
+            Issue.record("The RAW was published after the pre-exchange callback failed")
         } catch let failure as MetadataProjectionWriteFailure {
             #expect(failure.publication == .notPublished)
-            #expect(failure.underlyingError as? XMPStoreError == failureToSaveIntent)
+            #expect(failure.underlyingError as? XMPStoreError == beforeExchangeFailure)
         }
         #expect(try Data(contentsOf: image) == original)
 
-        let receiptURL = folder.appendingPathComponent("recovery.json")
+        let intended = OSAllocatedUnfairLock(initialState: Optional<XMPVersion>.none)
         let replacement = try await store.applyCaptureProjection(projection, capture: capture,
                                                                   recordIntendedImageVersion: { version in
-            #expect(try Data(contentsOf: image) == original)
-            let receipt = RAWRecoveryReceipt(projection: projection, intendedImageVersion: version)
-            try JSONEncoder().encode(receipt).write(to: receiptURL, options: .atomic)
+            let before = try Data(contentsOf: image)
+            #expect(before == original)
+            intended.withLock { $0 = version }
         })
         let publishedBytes = try Data(contentsOf: image)
         #expect(publishedBytes != original)
@@ -356,21 +357,17 @@ struct QualifiedRAWCompatibilityTests {
 
         let readback = XMPStore()
         let reopened = try await scanCapture(folder)
-        let receipt = try JSONDecoder().decode(RAWRecoveryReceipt.self, from: Data(contentsOf: receiptURL))
-        #expect(receipt.projection == projection)
         #expect(reopened.primary == replacement)
-        #expect(try await readback.publishedImageVersion(for: reopened.primary) == receipt.intendedImageVersion)
-        try await readback.verifyInterruptedImageProjection(receipt.projection, published: reopened.primary,
-                                                           expected: receipt.intendedImageVersion, in: reopened)
+        #expect(try await readback.publishedImageVersion(for: reopened.primary) == intended.withLock { $0 })
         let review = try await readback.readReviewMetadata(for: reopened)
-        #expect(review.values.headline == "Recovered RAW headline")
+        #expect(review.values.headline == "Published RAW headline")
         #expect(review.values.rating == 5)
         #expect(review.portableLabel == "")
         #expect(review.values.credit == "Unrelated credit")
         #expect(review.snapshot.version == sidecar.version)
 
         do {
-            _ = try await readback.applyCaptureProjection(receipt.projection, capture: reopened)
+            _ = try await readback.applyCaptureProjection(projection, capture: reopened)
             Issue.record("The pre-exchange projection reapplied to the published RAW")
         } catch let failure as MetadataProjectionWriteFailure {
             #expect(failure.publication == .notPublished)
@@ -379,19 +376,11 @@ struct QualifiedRAWCompatibilityTests {
         _ = try await readback.apply(XMPPatch(credit: .set("Later sidecar edit")), to: reopened.sidecar,
                                      expected: sidecar.version)
         let changed = try await scanCapture(folder)
-        await #expect(throws: XMPStoreError.conflict) {
-            try await readback.verifyInterruptedImageProjection(receipt.projection, published: changed.primary,
-                                                               expected: receipt.intendedImageVersion, in: changed)
-        }
+        #expect(try await readback.readReviewMetadata(for: changed).values.credit == "Later sidecar edit")
         #expect(try Data(contentsOf: image) == publishedBytes)
     }
 
-    private struct RAWRecoveryReceipt: Codable {
-        let projection: CaptureMetadataProjection
-        let intendedImageVersion: XMPVersion
-    }
-
-    struct RAWRecoverySample: CustomTestStringConvertible, Sendable {
+    struct RAWPublicationSample: CustomTestStringConvertible, Sendable {
         let filename: String
         let sha256: String
         var testDescription: String { filename }

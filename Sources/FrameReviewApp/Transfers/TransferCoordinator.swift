@@ -49,9 +49,7 @@ final class TransferCoordinator {
             if let draft { presentDraft?(draft) }
         }
     }
-    var reservations: [UUID: TransferReservation]? {
-        didSet { if oldValue == nil, reservations != nil { reservationsLoaded?() } }
-    }
+    var reservations: [UUID: TransferReservation]?
     // A handoff freezes its reviewed captures while a job is admitted to the journal.
     private(set) var admittedCaptureIDs: Set<String> = []
 
@@ -69,7 +67,6 @@ final class TransferCoordinator {
     @ObservationIgnored var ingestGrid: IngestGridSession?
     @ObservationIgnored weak var window: NSWindow?
     @ObservationIgnored var presentDraft: ((TransferDraft) -> Void)?
-    @ObservationIgnored var reservationsLoaded: (() -> Void)?
 }
 
 extension Workspace {

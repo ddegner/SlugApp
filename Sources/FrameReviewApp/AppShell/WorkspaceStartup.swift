@@ -1,16 +1,14 @@
 import Foundation
 import FrameReviewCore
 
-/// Read before creating any editor or scheduling a checkpoint. A failed read
+/// Read before creating any editor. A failed read
 /// travels with the snapshot so the corresponding save guard stays in effect.
 struct WorkspaceStartup: Sendable {
     let support: URL
     let stateFile: WorkspaceStateFile
     let sessionsFile: WorkspaceStateFile
-    let draftsURL: URL
     let state: WorkspaceStateFile.Load<SavedWorkspace>
     let sessions: WorkspaceStateFile.Load<[SavedReviewSession]>
-    let drafts: Result<[String: MetadataDraft], any Error>
     let shortcuts: Result<Data, any Error>
     let receipts: Result<[UUID: CaptureOneCatalogReceipt], any Error>
     let operations: Result<FileOperations, any Error>
@@ -24,9 +22,6 @@ struct WorkspaceStartup: Sendable {
         sessionsFile = WorkspaceStateFile(url: root.appending(path: "ReviewSessions.json"), name: "folder review sessions")
         state = stateFile.load(default: SavedWorkspace())
         sessions = sessionsFile.load(default: [SavedReviewSession]())
-        let url = root.appending(path: "MetadataDrafts.json")
-        draftsURL = url
-        drafts = Result { try WorkspaceStore.readDrafts(at: url) }
         shortcuts = Result { try Data(contentsOf: root.appending(path: "KeyboardShortcuts.json")) }
         let catalog = Result { try CaptureOneCatalogReceiptStore(url: root.appending(path: "CaptureOneCatalogs.json")).load() }
         receipts = catalog

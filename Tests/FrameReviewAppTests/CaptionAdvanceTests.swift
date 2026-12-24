@@ -769,8 +769,7 @@ struct CaptionAdvanceTests {
             #expect(issue.severity == .error)
             #expect(issue.affectedPath == first.primary.url.path)
             #expect(try Data(contentsOf: first.primary.url) == bytes)
-            if let checkpoint = workspace.draftStore.flushCheckpoint() { try #require(await checkpoint.value) }
-            let drafts = try workspace.store.loadMetadataDrafts()
+            let drafts = workspace.drafts
             #expect(drafts[first.id]?.value.caption == "Keep this edit")
             #expect(drafts[next.id]?.value.caption == "Second caption")
         }
@@ -1384,8 +1383,7 @@ struct CaptionAdvanceTests {
             workspace.updateInspectorMetadata(second, in: tab, surfaceMode: .preview) { $0.caption = "Second caption" }
             workspace.saveMetadata(second, advance: true, surfaceMode: .preview)
             try await waitUntil { tab.focus == photos[2].id }
-            if let checkpoint = workspace.draftStore.flushCheckpoint() { try #require(await checkpoint.value) }
-            let drafts = try workspace.store.loadMetadataDrafts()
+            let drafts = workspace.drafts
             #expect(drafts[first.id]?.value.caption == "First caption")
             #expect(drafts[second.id]?.value.caption == "Second caption")
             #expect(!FileManager.default.fileExists(atPath: second.sidecar.path))
@@ -1750,8 +1748,7 @@ struct CaptionAdvanceTests {
             await second.scanTask?.value
             let other = try #require(second.captures.first)
             workspace.activate(tab)
-            // Returning to the folder starts a scan. Its recovery check must finish
-            // before the inspector can save the caption that this test will replay.
+            // Returning to the folder starts a scan.
             await tab.scanTask?.value
 
             try await editCaption("Replay this caption", for: photo, in: workspace)

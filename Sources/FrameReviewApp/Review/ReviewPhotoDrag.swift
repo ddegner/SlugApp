@@ -244,8 +244,8 @@ extension Workspace {
     /// Resolve once at the command boundary. An explicit click always owns its target.
     func fileTargets(in mode: ReviewMode, scope: FileActionScope = .batch, clicked: PhotoCapture? = nil) -> [PhotoCapture] {
         guard let tab = activeTab, tab.canReviewPhotos else { return [] }
-        // Rename and Trash have exactly the same scope as a mark. A selected
-        // candidate is still one photo. Only Copy Photos and Print expand it.
+        // Rename and Trash require a selection among thumbnails. During inspection
+        // they use the candidate alone, even when it belongs to a larger selection.
         let inspecting = scope == .marks ? !tab.marksSelection(in: mode) : mode == .preview || mode == .compare
         if let clicked {
             guard tab.byID[clicked.id] == clicked else { return [] }

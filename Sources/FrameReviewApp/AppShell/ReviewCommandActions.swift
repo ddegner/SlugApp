@@ -473,7 +473,7 @@ extension Workspace {
             guard let tab, tab.hasSelection(in: surfaceMode) else { return .unavailable }
             return action { [selection = tab.selection] in
                 guard self.activeTab === tab, tab.selection == selection else { return }
-                self.clearSelection(surfaceMode: surfaceMode)
+                self.clearSelection(surfaceMode: surfaceMode, keepingFocus: true)
             }
         case .findByFilename: return action(canReview) { self.findFilename() }
         case .survey: return comparisonAction(.survey, from: window)
@@ -646,7 +646,10 @@ extension Workspace {
 
     func markCommand(_ command: ShortcutCommand, targets: [PhotoCapture], tab: ReviewTab,
                      mode: ReviewMode) -> ReviewCommandAction {
-        guard !targets.isEmpty else { return .init(isEnabled: false, reason: "Select a photo in this view.") {} }
+        guard !targets.isEmpty else {
+            let reason = mode == .grid ? "Use the arrow keys to focus a photo." : "Select a photo in this view."
+            return .init(isEnabled: false, reason: reason) {}
+        }
         if let blocked = targets.first(where: { !canWriteMetadata(for: $0, in: tab) }) {
             let reason = transferBlock(for: blocked) ?? sidecarWriteProblem(for: blocked)
                 ?? (blocked.hasAmbiguousCompanions ? "Check ambiguous companion files." : "Metadata is unavailable for \(blocked.filename).")
@@ -731,17 +734,18 @@ extension Workspace {
         let draft = inspectorDraft(for: photo)
         let marks = marksStore.entry(for: photo.id)
         let paste = editorialPastes[photo.id]
-        let canAdvance = advance != nil && paste == nil && draft != nil && marks.error == nil
+        let session = draftStore.session(for: photo.id)
+        let canAdvance = advance != nil && paste == nil && draft != nil && (marks.error == nil || !session.unsent.isEmpty)
         let problem: String?
         if let paste, needsHiddenReview(paste.draft) { problem = "Review hidden changes." }
         else if draft?.invalidKeywordInput != nil { problem = "Check keyword quotes." }
         else if photo.hasAmbiguousCompanions { problem = "Check ambiguous companion files." }
         else if !canWriteMetadata(for: photo, in: tab) {
             problem = transferBlock(for: photo) ?? sidecarWriteProblem(for: photo) ?? "Metadata needs a writable folder."
-        } else if marks.isPending && !(paste == nil && hasScheduledMetadataAutosave(for: photo)
-                    && (canAdvance || draftStore.autosaves[photo.id]?.history != nil)) {
+        } else if marks.isPending && !(paste == nil && (hasScheduledMetadataAutosave(for: photo)
+                    || (canAdvance && session.editsToSave.isEmpty))) {
             problem = "A save is in progress."
-        } else if !canAdvance && !(paste?.draft.canApply ?? (draft?.isDirty == true)) {
+        } else if !canAdvance && !(paste?.draft.canApply ?? (!session.editsToSave.isEmpty || retryableInspectorWrite(for: photo) != nil)) {
             if let paste {
                 problem = paste.draft.hasInvalidKeywords ? "Check keyword quotes." : "Check a field to apply."
             } else { problem = "No metadata changes to save." }

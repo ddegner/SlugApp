@@ -222,7 +222,6 @@ struct FolderDropTests {
             let tab = try #require(workspace.activeTab)
             await tab.scanTask?.value
             await workspace.loadPhotoTransferHistory()
-            await workspace.metadataSaves.recoveryTasks[tab.id]?.value
             let reserved = try #require(TransferReservation(
                 captureIDs: [CopyDestinations.captureID(for: output)], kind: .copy))
             workspace.transferWorkflow.reservations = [UUID(): reserved]
@@ -256,7 +255,6 @@ struct FolderDropTests {
             await tab.scanTask?.value
             // A late history load starts embedding recovery after the folder scan.
             await workspace.loadPhotoTransferHistory()
-            await workspace.metadataSaves.recoveryTasks[tab.id]?.value
             let frame = try #require(tab.captures.first)
             tab.choose(frame.id, extending: false, toggling: false)
             let provider = DeferredFileURLProvider()
@@ -515,10 +513,12 @@ struct FolderDropTests {
             await workspace.activeTab?.scanTask?.value
             #expect(workspace.activeTab?.captures.count == (extensions.contains("JPG") ? 1 : 0))
             try verify(transferred: true)
-            try await replay(.undo)
-            try verify(transferred: false)
-            try await replay(.redo)
-            try verify(transferred: true)
+            for _ in 0..<2 {
+                try await replay(.undo)
+                try verify(transferred: false)
+                try await replay(.redo)
+                try verify(transferred: true)
+            }
 
             if extensions == ["JPG"] {
                 try await replay(.undo)

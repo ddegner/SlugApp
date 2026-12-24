@@ -745,7 +745,7 @@ final class ReviewInteractionUITests: XCTestCase {
         fixture.app.typeKey(.downArrow, modifierFlags: [])
         XCTAssertEqual(contact.title, fixture.root.lastPathComponent)
         fixture.app.typeKey(.return, modifierFlags: [])
-        let second = contact.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "Select_2.jpg")).firstMatch
+        let second = fixture.gridPhoto(named: "Select_2.jpg")
         try await fixture.wait { contact.title == "Child" && second.exists }
         XCTAssertTrue(folders.debugDescription.contains("Keyboard Focused"))
         fixture.app.typeKey(.tab, modifierFlags: [])
@@ -892,15 +892,14 @@ final class ReviewInteractionUITests: XCTestCase {
         try await fixture.wait { apply.isEnabled && staged.value as? String == "Copied photo caption" }
         fixture.app.typeKey(.return, modifierFlags: [])
         XCTAssertTrue(apply.isEnabled)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.root.appending(path: "Frame_000002.xmp").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.sidecar(for: 2).path))
         fixture.app.typeKey("s", modifierFlags: .command)
         try await fixture.wait { (try? self.savedMetadata("description", for: 2, in: fixture)) == "Copied photo caption" }
 
         fixture.app.typeKey("g", modifierFlags: [])
         let grid = fixture.app.scrollViews["contact-sheet-scroll"]
         XCTAssertTrue(grid.waitForExistence(timeout: 5))
-        let second = grid.descendants(matching: .any).matching(
-            NSPredicate(format: "label BEGINSWITH %@", ReviewUIFixture.filename(2))).firstMatch
+        let second = fixture.gridPhoto(named: ReviewUIFixture.filename(2))
         second.click()
         fixture.app.typeKey(.rightArrow, modifierFlags: .shift)
         fixture.app.typeKey("v", modifierFlags: [.command, .shift])
@@ -915,7 +914,7 @@ final class ReviewInteractionUITests: XCTestCase {
             decision.buttons["Apply to 2 Photos"].exists && decision.buttons["Discard"].exists
         }
         XCTAssertEqual(decision.buttons.count, 2)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.root.appending(path: "Frame_000003.xmp").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.sidecar(for: 3).path))
         fixture.app.typeKey(.return, modifierFlags: [])
         try await fixture.wait {
             !decision.exists && !batchApply.isEnabled
@@ -924,7 +923,7 @@ final class ReviewInteractionUITests: XCTestCase {
         }
         fixture.app.typeKey(.return, modifierFlags: [])
         try await fixture.expectPhoto(4)
-        fixture.app.typeKey(.escape, modifierFlags: [])
+        fixture.preview.buttons[XCUIIdentifierCloseWindow].click()
         try await fixture.wait { !fixture.preview.exists && batchApply.exists }
         // The same editor stays open on the selection with the photos' own values.
         let headline = review.textViews["selection-headline"]
@@ -952,8 +951,7 @@ final class ReviewInteractionUITests: XCTestCase {
                 && (try? self.savedMetadata("headline", for: 3, in: fixture)) == "For both photos"
         }
         try await fixture.wait { !batchApply.isEnabled && headline.value as? String == "For both photos" }
-        let fourth = grid.descendants(matching: .any).matching(
-            NSPredicate(format: "label BEGINSWITH %@", ReviewUIFixture.filename(4))).firstMatch
+        let fourth = fixture.gridPhoto(named: ReviewUIFixture.filename(4))
         fourth.click()
         try await fixture.wait { !batchApply.exists && !review.textViews["selection-caption"].exists }
         // The I shortcut in Preview temporarily revealed its own Caption editor.
@@ -990,8 +988,7 @@ final class ReviewInteractionUITests: XCTestCase {
     }
 
     private func savedMetadata(_ field: String, for index: Int, in fixture: ReviewUIFixture) throws -> String? {
-        let name = URL(filePath: ReviewUIFixture.filename(index)).deletingPathExtension().lastPathComponent + ".xmp"
-        let document = try XMLDocument(contentsOf: fixture.root.appending(path: name))
+        let document = try XMLDocument(contentsOf: fixture.sidecar(for: index))
         let propertyName = field == "headline" ? "Headline" : field
         let path = field == "description"
             ? "//*[local-name()='description']/*[local-name()='Alt']/*[local-name()='li']"
@@ -1062,7 +1059,7 @@ final class ReviewInteractionUITests: XCTestCase {
         let caption = window.textViews["Caption"]
         let status = window.staticTexts["reviewFooterStatusMessage"]
         let jpeg = fixture.root.appending(path: ReviewUIFixture.filename(1))
-        let sidecar = jpeg.deletingPathExtension().appendingPathExtension("xmp")
+        let sidecar = fixture.sidecar(for: 1)
         let originalImage = try Data(contentsOf: jpeg)
         XCTAssertFalse(FileManager.default.fileExists(atPath: sidecar.path))
 
@@ -1109,7 +1106,7 @@ final class ReviewInteractionUITests: XCTestCase {
         fixture.app.typeKey("i", modifierFlags: [])
         let caption = fixture.preview.textViews["Caption"]
         XCTAssertTrue(caption.waitForExistence(timeout: 5))
-        let sidecar = fixture.root.appending(path: "Frame_000001.xmp")
+        let sidecar = fixture.sidecar(for: 1)
         for index in 1...20 {
             let value = "Caption save \(index) with exact readback"
             fixture.app.typeKey("a", modifierFlags: .command)

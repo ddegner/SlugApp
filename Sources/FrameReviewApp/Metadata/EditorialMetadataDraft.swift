@@ -107,37 +107,17 @@ final class EditorialMetadataDraft {
         keywordInput = input
     }
 
-    var patch: XMPPatch {
-        var patch = XMPPatch()
+    var checkedEdits: InspectorEdits {
+        var result: InspectorEdits = [:]
         for field in checked {
-            if let edit = edits[field] {
-                field.applySelectionEdit(edit, to: &patch)
-            } else if let clipboard {
+            if let edit = edits[field] { result[field] = edit }
+            else if let clipboard {
                 let value = field.selectionValue(in: clipboard.snapshot.values)
-                field.applySelectionEdit(value.map(SelectionMetadataFieldEdit.set) ?? .clear, to: &patch)
-            }
-        }
-        return patch
-    }
-
-    func preview(on destination: XMPMetadata) -> XMPMetadata {
-        var result = destination
-        for field in checked {
-            let value = value(for: field)
-            switch field {
-            case .capture: break
-            case .metadata(.keywords):
-                if case .shared(.list(let items)) = value { result.keywords = items }
-                else { result.keywords = [] }
-            case .metadata(let key):
-                guard let path = key.textPath else { continue }
-                if case .shared(.text(let text)) = value { result[keyPath: path] = text }
-                else { result[keyPath: path] = nil }
-            case .iptc(let key):
-                if case .shared(let iptc) = value { result.iptc[key] = iptc }
-                else { result.iptc[key] = nil }
+                result[field] = value.map(SelectionMetadataFieldEdit.set) ?? .clear
             }
         }
         return result
     }
+
+    var patch: XMPPatch { checkedEdits.patch }
 }

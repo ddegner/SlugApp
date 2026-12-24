@@ -17,8 +17,7 @@ extension Workspace {
                                        responder: ObjectIdentifier(editor)), editor)
     }
 
-    func checkpointInspectorUndo(captureID: String, value: XMPMetadata) {
-        submittedInspectorMetadata[captureID] = value
+    func checkpointInspectorUndo(captureID: String) {
         invalidateNativeMetadataRedo(for: [captureID])
         guard let window = NSApp?.keyWindow, let (identity, editor) = metadataHistoryEditor(in: window),
               identity.captureID == captureID else { return }
@@ -33,9 +32,8 @@ extension Workspace {
         guard permitsReviewCommands(in: window) else { return false }
         guard window.firstResponder is NSText else { return true }
         guard let (identity, editor) = metadataHistoryEditor(in: window), !editor.hasMarkedText() else { return false }
-        let draft = draftStore.draft(for: identity.captureID)
-        if let draft, draft.isDirty,
-           draft.value != submittedInspectorMetadata[identity.captureID] || draft.invalidKeywordInput != nil { return false }
+        let session = draftStore.session(for: identity.captureID)
+        if !session.editsToSave.isEmpty || session.invalidKeywordInput != nil { return false }
         return direction != .redo || nativeMetadataRedo[identity.window] != identity || editor.undoManager?.canRedo != true
     }
 
@@ -289,7 +287,7 @@ extension Workspace {
                 for tab in tabs where action.leases.contains(where: { $0.url == tab.lease.url }) { scan(tab) }
             }
             let locations: [FileLocationReceipt]
-            if case .copies(let id) = effect { locations = try await operations.copyLocations(for: id, restored: action.restoredFiles) }
+            if case .copies(let id) = effect { locations = try await operations.copyLocations(for: id) }
             else if case .locations(let current) = effect { locations = current }
             else { throw FileOperationError.invalidRecipe }
             var marks: [String: LocalMark?] = [:]
@@ -307,12 +305,12 @@ extension Workspace {
                 }
             } catch let failure as LocationReplayFailure {
                 action.restoredFiles.removeAll()
-                await rebindRestoredLocations(failure.verified)
+                rebindRestoredLocations(failure.verified)
                 throw failure
             }
             action.effect = .locations(result)
             action.restoredFiles.removeAll()
-            await rebindRestoredLocations(result)
+            rebindRestoredLocations(result)
             if !marks.isEmpty {
                 do {
                     try Task.checkCancellation()
@@ -339,18 +337,12 @@ extension Workspace {
         }
     }
 
-    private func rebindRestoredLocations(_ receipts: [FileLocationReceipt]) async {
+    private func rebindRestoredLocations(_ receipts: [FileLocationReceipt]) {
         for receipt in receipts {
             for change in receipt.restorations {
-                await rebindRestoredFile(change.before, to: change.after)
+                reviewUndoHistory.rebind(change.before, to: change.after)
             }
         }
-    }
-
-    private func rebindRestoredFile(_ expected: PhotoFile, to actual: PhotoFile) async {
-        let state = reviewUndoHistory.hasMetadataReceipt(for: expected)
-            ? try? await metadata.historyState(at: actual.url, matching: actual) : nil
-        reviewUndoHistory.rebindMovedFile(expected, to: actual, state: state)
     }
 
     private func replayMetadataHistory(_ original: [MetadataFileChange], action: ReviewHistoryAction,
@@ -358,7 +350,7 @@ extension Workspace {
         let files: [MetadataFileChange]
         do {
             files = try await metadata.replayHistory(original, captures: action.metadataCaptures, direction: direction) {
-                [self] event in await receiveHistoryEvent(event, total: original.count)
+                [self, id = action.id] event in await receiveHistoryEvent(event, total: original.count, undoing: direction == .undo ? id : nil)
             }
         } catch let failure as MetadataReplayFailure {
             let step = failure.preflight ? "Metadata preflight stopped"
@@ -380,7 +372,7 @@ extension Workspace {
         }
     }
 
-    private func receiveHistoryEvent(_ event: XMPStore.ReplayEvent, total: Int) {
+    private func receiveHistoryEvent(_ event: XMPStore.ReplayEvent, total: Int, undoing job: UUID?) {
         switch event {
         case .exchanging(let exchange):
             metadataSaves.beginExchange(exchange)
@@ -390,9 +382,12 @@ extension Workspace {
                 media.promoteCachedRenditions(from: staged, to: image)
             }
             finishMetadataExchange(exchange)
-        case let .verified(url, source, desired, result, id, completed):
-            reviewUndoHistory.rebind(desired, to: result, at: url)
-            if let id { publishUndoMetadata(result.file, replacing: source, at: url, id: id) }
+        case let .verified(url, source, restored, result, id, completed):
+            for change in restored { reviewUndoHistory.rebind(change.before, to: change.after) }
+            if let id {
+                if let job, url.pathExtension.lowercased() == "xmp" { undoOutstandingEmbeddings(for: id, job: job) }
+                publishUndoMetadata(result, replacing: source, at: url, id: id)
+            }
             reviewUndoProgress?.progress = .init(completed: completed, total: total)
         }
     }
@@ -401,7 +396,7 @@ extension Workspace {
         for id in targets {
             guard let capture = tabs.lazy.compactMap({ $0.byID[id] }).first else { continue }
             let review = try await metadata.readReviewMetadata(for: capture, readOrder: preferences.metadataReadOrder)
-            refreshMetadataAfterImageOnlyRecovery(capture, review: review)
+            refreshMetadataAfterUndo(capture, review: review)
         }
     }
 
@@ -506,7 +501,7 @@ extension Workspace {
         for (old, new) in zip(prior, receipt.members) {
             let expected = direction == .undo ? old.original : old.moved
             let actual = direction == .undo ? new.original : new.moved
-            await rebindRestoredFile(expected, to: actual)
+            reviewUndoHistory.rebind(expected, to: actual)
             if remapping.remove(new.group) != nil {
                 let source = direction == .undo ? old.moved : old.original
                 moves.append((source.url, actual.url))

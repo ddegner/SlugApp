@@ -76,9 +76,28 @@ struct FileVersion: Codable, Equatable {
     func matchesAfterRename(_ original: FileVersion) -> Bool {
         identity == original.identity && byteCount == original.byteCount && modified == original.modified
     }
+
+    // Only a copy can substitute different bytes for this file. Reuse its
+    // verified checksum when ctime is the sole difference in the receipt.
+    func checkHistoryDigest(_ digest: String?, at url: URL) throws {
+        guard let digest else { return }
+        let file = try ReadFile(url: url)
+        guard file.version == self, try file.consume(overlapHashing: true) == digest else {
+            throw FileOperationError.changed(url)
+        }
+    }
 }
 
 final class JobDirectory {
+    func historyVersion(of expected: PhotoFile, digest: String?, priorStatusChanged: Bool = false) throws -> FileVersion {
+        let url = expected.url
+        guard let current = try version(url.lastPathComponent) else { throw FileOperationError.changed(url) }
+        let file = PhotoFile(url: url, kind: expected.kind, version: current, device: device)
+        guard file.matchesAfterMove(expected) else { throw FileOperationError.changed(url) }
+        if priorStatusChanged || file != expected { try current.checkHistoryDigest(digest, at: url) }
+        return current
+    }
+
     let url: URL
     let descriptor: Int32
     let identity: FileIdentity

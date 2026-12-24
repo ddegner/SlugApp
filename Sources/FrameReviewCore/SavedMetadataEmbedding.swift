@@ -1,95 +1,85 @@
 import Foundation
 
-public struct SavedMetadataEmbedding: Sendable {
-    public struct Receipt: Sendable {
-        public let capture: PhotoCapture
-        public let original: PhotoFile
-        public let updated: PhotoFile
-        public let resolved: Bool
-        public let retired: [UUID]
-    }
-
-    public struct Failure: Sendable {
-        public enum Stage: Sendable { case check, write, receipt }
-        public let stage: Stage
-        public let index: Int
-        public let file: URL
-        public let uncertain: Bool
-        public let message: String
-    }
-
-    public let verified: [Receipt]
-    public let failure: Failure?
-    public let stopped: Bool
-    public var written: Int { verified.count { $0.updated != $0.original } }
-}
-
 extension CaptureMetadataWriter {
-    /// A bad later member must not leave a half-embedded selection. A single
-    /// image can go straight to the renderer unless an old receipt needs proof.
+    /// Retry only the original, unpublished images. Each exchange checks the
+    /// recorded sidecar version and image group before replacing any bytes.
+    public func retry(
+        _ record: PendingMetadataEmbedding, for capture: PhotoCapture, jobID: UUID, allowed: Bool,
+        failed: @Sendable (MetadataProjectionFailure) async -> Void
+    ) async -> MetadataBatch.Result {
+        let patch = record.remaining.first?.recipe.patch
+        let urls = record.remaining.map(\.image.url)
+        let outcome: MetadataBatch.Outcome
+        do {
+            guard allowed, folder == record.folder, record.captureID == capture.id,
+                  record.expectedImages == capture.files.filter({ $0.kind.isImage }) else { throw XMPStoreError.sourceChanged }
+            let version = try await store.readReviewSidecar(for: capture).version
+            guard record.remaining.allSatisfy({ $0.sidecarVersion == version }) else { throw XMPStoreError.conflict }
+            let (updated, _) = try await embed(record, for: capture)
+            outcome = .init(capture, updated == capture ? .unchanged : .saved, files: urls.map { ($0, .verified) }, patch: patch)
+        } catch let failure as MetadataProjectionFailure {
+            await failed(failure)
+            outcome = .init(capture, failure: failure, patch: patch)
+        } catch {
+            outcome = .init(capture, .conflict, error.localizedDescription, files: urls.map { ($0, .unattempted) }, patch: patch)
+        }
+        return .init(jobID: jobID, outcomes: [outcome], stopped: outcome.status == .unwritten)
+    }
+
+    /// Check the complete selection before starting a manual embed.
     public func embedSavedMetadata(
-        _ captures: [PhotoCapture], format: MetadataEmbeddingFormat,
-        blocked: [String: String] = [:], pending: Set<String> = [],
+        _ captures: [PhotoCapture], format: MetadataEmbeddingFormat, jobID: UUID,
+        blocked: [String: String] = [:],
         stopped: @Sendable () -> Bool = { false },
-        verified: @Sendable (SavedMetadataEmbedding.Receipt) async -> Void = { _ in }
-    ) async -> SavedMetadataEmbedding {
-        var receipts: [SavedMetadataEmbedding.Receipt] = []
-        var members: [(PhotoFile, XMPVersion?)] = []
-        func interrupted(_ error: any Error, _ stage: SavedMetadataEmbedding.Failure.Stage,
-                         _ index: Int, _ url: URL) -> SavedMetadataEmbedding {
-            let failure = error as? MetadataProjectionWriteFailure
-            let uncertain = failure?.publication == .uncertain
-            let cause = failure?.underlyingError ?? error
-            if !uncertain, cause is CancellationError { return .init(verified: receipts, failure: nil, stopped: true) }
-            let message = "\(url.lastPathComponent). " + (stage == .receipt ? "Image saved. Could not retire the earlier receipt. " : "")
-                + cause.localizedDescription + (uncertain ? " Check the file before writing again." : "")
-            return .init(verified: receipts, failure: .init(stage: stage, index: index, file: url,
-                         uncertain: uncertain, message: message), stopped: false)
+        verified: @Sendable (PhotoCapture, PhotoFile, PhotoFile) async -> Void
+    ) async -> MetadataBatch.Result {
+        let files = captures.map { format.member(of: $0) }
+        var outcomes = captures.enumerated().map { index, capture in
+            MetadataBatch.Outcome(capture, .unwritten, files: [(files[index]?.url ?? capture.primary.url, .unattempted)])
+        }
+        var versions: [XMPVersion?] = []
+        func finish(stopped: Bool = false) -> MetadataBatch.Result {
+            .init(jobID: jobID, outcomes: outcomes, stopped: stopped)
         }
         for (index, capture) in captures.enumerated() {
-            if stopped() || Task.isCancelled { return .init(verified: [], failure: nil, stopped: true) }
-            let member = format.member(of: capture)
+            if stopped() || Task.isCancelled { return finish(stopped: true) }
+            let url = files[index]?.url ?? capture.primary.url
             do {
-                guard let file = member else { throw XMPStoreError.sourceChanged }
+                guard let file = files[index] else { throw XMPStoreError.sourceChanged }
                 if let reason = blocked[capture.id] {
-                    return .init(verified: [], failure: .init(stage: .check, index: index, file: file.url, uncertain: false,
-                                 message: "\(capture.filename). \(reason)"), stopped: false)
+                    outcomes[index] = .init(capture, .failed, reason, files: [(url, .unattempted)])
+                    return finish()
                 }
-                let group = captures.count > 1
-                let version = group || pending.contains(capture.id)
-                    ? try await store.checkSavedEmbedding(in: file, capture: capture, render: group) : nil
-                members.append((file, version))
-            } catch { return interrupted(error, .check, index, member?.url ?? capture.primary.url) }
+                let version = captures.count > 1 ? try await store.checkSavedEmbedding(in: file, capture: capture) : nil
+                versions.append(version)
+            } catch is CancellationError { return finish(stopped: true) }
+            catch {
+                outcomes[index] = .init(capture, .failed, error.localizedDescription, files: [(url, .unattempted)])
+                return finish()
+            }
         }
         if !stopped(), !Task.isCancelled { await observe(.preparingImages) }
         for (index, capture) in captures.enumerated() {
-            if stopped() || Task.isCancelled { return .init(verified: receipts, failure: nil, stopped: true) }
-            let (file, version) = members[index]
-            let updated: PhotoFile
+            guard !stopped(), !Task.isCancelled, let file = files[index] else { return finish(stopped: true) }
+            let version = versions[index]
             do {
-                updated = try await exchange(file, capture: capture) { staged in
+                let (patch, updated) = try await exchange(file, capture: capture) { staged in
                     try await images.embedSavedMetadata(to: file, capture: capture, recordingChanges: changes,
                                                         expectedSidecar: version, willExchange: staged)
                 }
-            } catch { return interrupted(error, .write, index, file.url) }
-            var resolved = !pending.contains(capture.id)
-            var retired: [UUID] = []
-            var bookkeeping: (any Error)?
-            if !resolved, let version {
-                do {
-                    if try await store.read(capture.sidecar).version == version {
-                        (resolved, retired) = try await journal.retireVerifiedProjections(
-                            for: capture, from: file, to: updated, in: folder, at: version, requiresReceipt: false
-                        )
-                    }
-                } catch { bookkeeping = error }
+                outcomes[index] = .init(capture, file == updated ? .unchanged : .saved, files: [(file.url, .verified)], patch: patch)
+                await verified(capture, file, updated)
+            } catch {
+                let failure = error as? MetadataProjectionWriteFailure
+                let uncertain = failure?.publication == .uncertain
+                let cause = failure?.underlyingError ?? error
+                if !uncertain, cause is CancellationError { return finish(stopped: true) }
+                let message = cause.localizedDescription + (uncertain ? " Check the file before writing again." : "")
+                outcomes[index] = .init(capture, uncertain ? .uncertain : .failed, message,
+                                        files: [(file.url, uncertain ? .uncertain : .failed)])
+                return finish()
             }
-            let receipt = SavedMetadataEmbedding.Receipt(capture: capture, original: file, updated: updated,
-                                                         resolved: resolved, retired: retired)
-            receipts.append(receipt)
-            await verified(receipt)
-            if let bookkeeping { return interrupted(bookkeeping, .receipt, index, file.url) }
         }
-        return .init(verified: receipts, failure: nil, stopped: stopped() || Task.isCancelled)
+        return finish(stopped: stopped() || Task.isCancelled)
     }
 }

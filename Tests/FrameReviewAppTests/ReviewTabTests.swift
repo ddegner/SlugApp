@@ -940,6 +940,11 @@ struct ReviewTabTests {
             #expect(tab.focused == remaining)
             #expect(tab.selection.isEmpty)
             #expect(workspace.currentSelection.isEmpty)
+            let untag = workspace.reviewCommandAction(.untag, surfaceMode: .grid)
+            try #require(untag.isEnabled)
+            untag.perform()
+            await workspace.metadataSaves.drainWrites()
+            #expect(tab.visible.isEmpty && tab.focused == nil)
             #expect(!workspace.reviewCommandAction(.untag, surfaceMode: .grid).isEnabled)
         }
     }

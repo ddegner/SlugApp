@@ -127,9 +127,11 @@ struct ExternalFolderRelocationTests {
         await settle(workspace)
         #expect(workspace.marksStore.entry(for: current.id).error == nil)
         #expect(workspace.drafts[current.id]?.isDirty != true)
-        let saved = try await workspace.metadata.read(current.sidecar)
+        let sidecar = moved.appending(path: "Photo.JPG.xmp")
+        #expect(current.sidecar.standardizedFileURL == sidecar.standardizedFileURL)
+        let saved = try await workspace.metadata.read(sidecar)
         #expect(saved.metadata.caption == "Keep the edit through Finder rename")
-        #expect(FileManager.default.fileExists(atPath: moved.appending(path: "Photo.xmp").path))
+        #expect(!FileManager.default.fileExists(atPath: moved.appending(path: "Photo.xmp").path))
     }
 
     private func settle(_ workspace: Workspace) async {
