@@ -68,14 +68,16 @@ struct PhotoCopyPlanningTests {
         let jpeg = try fixture.write("Input.JPG", to: fixture.source, contents: "jpeg")
         let sidecar = try fixture.write("Input.xmp", to: fixture.source, contents: "metadata")
         let other = try fixture.write("Next.NEF", to: fixture.source, contents: "next capture")
-        let third = try fixture.write("Third.WEBP", to: fixture.source, contents: "another photo")
+        let third = try fixture.write("Third.NEF", to: fixture.source, contents: "another capture")
+        let webp = try fixture.write("Developed.WEBP", to: fixture.source, contents: "independent image")
         let collision = try fixture.write("Deliver.WAV", to: fixture.output, contents: "existing audio")
-        _ = try fixture.write("Deliver_2.HEIC", to: fixture.output, contents: "existing image")
+        let existing = try fixture.write("Deliver_2.HEIC", to: fixture.output, contents: "existing image")
         let service = try FileOperations(journalURL: fixture.journal)
         let plans = [
             PhotoCopyGroup(files: [raw, jpeg, sidecar], outputStem: "Deliver"),
             PhotoCopyGroup(files: [other], outputStem: "Deliver_3"),
             PhotoCopyGroup(files: [third], outputStem: "Deliver_3"),
+            PhotoCopyGroup(files: [webp], outputStem: "Deliver_3"),
         ]
 
         do {
@@ -88,9 +90,9 @@ struct PhotoCopyPlanningTests {
 
         let skipped = try await service.previewPhotoCopy(groups: plans, destination: fixture.output, conflicts: .skip)
         #expect(skipped.skippedGroups == [0, 2])
-        #expect(skipped.captureRanges == [0..<1])
-        #expect(skipped.items[0].group == 1)
-        #expect(skipped.items.map(\.destination.lastPathComponent) == ["Deliver_3.NEF"])
+        #expect(skipped.captureRanges == [0..<1, 1..<2])
+        #expect(skipped.items.map(\.group) == [1, 3])
+        #expect(skipped.items.map(\.destination.lastPathComponent) == ["Deliver_3.NEF", "Deliver_3.WEBP"])
         let allSkipped = try await service.previewPhotoCopy(
             groups: [plans[0]], destination: fixture.output, conflicts: .skip
         )
@@ -102,12 +104,16 @@ struct PhotoCopyPlanningTests {
         let unique = try await service.previewPhotoCopy(groups: plans, destination: fixture.output, conflicts: .unique)
         #expect(unique.skippedGroups.isEmpty)
         #expect(unique.items.map(\.destination.lastPathComponent) == [
-            "Deliver_3.ARW", "Deliver_3.JPG", "Deliver_3.xmp", "Deliver_3_2.NEF", "Deliver_3_3.WEBP"
+            "Deliver_3.ARW", "Deliver_3.JPG", "Deliver_3.xmp", "Deliver_3_2.NEF", "Deliver_3_3.NEF", "Deliver_3.WEBP"
         ])
         let plan = try await service.materializePhotoCopy(unique)
         try await service.persist(plan)
         #expect(try await service.run(jobID: plan.id).isComplete)
+        for item in plan.items {
+            #expect(try Data(contentsOf: item.destination) == Data(contentsOf: item.source))
+        }
         #expect(try Data(contentsOf: collision) == Data("existing audio".utf8))
+        #expect(try Data(contentsOf: existing) == Data("existing image".utf8))
         #expect(try Data(contentsOf: raw) == Data("raw".utf8))
     }
 
