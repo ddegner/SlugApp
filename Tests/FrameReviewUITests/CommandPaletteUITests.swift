@@ -156,8 +156,7 @@ final class CommandPaletteUITests: XCTestCase {
         let path = NSPredicate(format: "value == %@ OR label == %@", fixture.root.path, fixture.root.path)
         XCTAssertTrue(app.staticTexts.matching(path).firstMatch.exists)
         app.typeKey(.return, modifierFlags: [])
-        let review = app.windows["review"]
-        let first = review.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", ReviewUIFixture.filename(1))).firstMatch
+        let first = fixture.gridPhoto(1)
         try await fixture.wait { !done.exists && first.isHittable }
         XCTAssertTrue((first.value as? String)?.hasPrefix("Selected,") == true)
     }
@@ -179,7 +178,8 @@ final class CommandPaletteUITests: XCTestCase {
         XCTAssertFalse(preview.label.contains("Loupe View"))
         XCTAssertFalse(preview.label.contains("Window →"))
         XCTAssertTrue(preview.label.hasSuffix(", R"))
-        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "value CONTAINS %@", "Window → Preview")).count, 0)
+        let path = app.staticTexts["commandPaletteLocation"]
+        XCTAssertEqual(path.value as? String ?? path.label, "Window → Preview")
         capturePalette(in: app, named: "Compact Loupe View")
 
         app.typeKey(.return, modifierFlags: [])
@@ -259,6 +259,33 @@ final class CommandPaletteUITests: XCTestCase {
         app.typeText("Pilot")
         try await fixture.wait { field.value as? String == "Pilot" }
         XCTAssertTrue(ingest.buttons["Start"].exists)
+    }
+
+    func testCardInsertionPreferenceIsOnlyInReviewSettings() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        try await fixture.start(openPreview: false)
+        let app = fixture.app
+        let ingest = app.windows["ingest"]
+        let title = "Open Ingest when a memory card is connected"
+        app.typeKey("g", modifierFlags: .command)
+        try await fixture.wait { ingest.checkBoxes["Incremental Ingest"].exists }
+        XCTAssertFalse(ingest.checkBoxes["Open Ingest on card insertion"].exists)
+        XCTAssertFalse(ingest.checkBoxes[title].exists)
+        ingest.buttons["Cancel"].click()
+        try await fixture.wait { !ingest.exists }
+
+        let search = try await openPalette(in: fixture)
+        search.typeText("card insertion")
+        let setting = result("control-Settings → Review → Ingest → " + title, in: app)
+        try await fixture.wait { setting.isHittable }
+        setting.click()
+        let toggle = app.checkBoxes[title]
+        try await fixture.wait { toggle.isHittable }
+        XCTAssertFalse(ingest.exists)
+        XCTAssertEqual(toggle.value as? Int, 0)
+        toggle.click()
+        try await fixture.wait { toggle.value as? Int == 1 }
     }
 
     func testCommandBarShowsMetadataPathAndOpensSettingsWithoutToggling() async throws {
@@ -440,8 +467,8 @@ final class CommandPaletteUITests: XCTestCase {
         defer { fixture.stop() }
         try await fixture.start(openPreview: false)
         let app = fixture.app
-        let first = photo(1, in: app)
-        let second = photo(2, in: app)
+        let first = fixture.gridPhoto(1)
+        let second = fixture.gridPhoto(2)
         app.typeKey("t", modifierFlags: [])
         try await fixture.wait { (first.value as? String)?.contains(", Tagged,") == true }
         second.click()
@@ -480,9 +507,5 @@ final class CommandPaletteUITests: XCTestCase {
         try await fixture.wait { change.exists && change.isEnabled }
         change.click()
         try await fixture.wait { fixture.app.buttons["commandPaletteRecordShortcut"].exists }
-    }
-
-    private func photo(_ index: Int, in app: XCUIApplication) -> XCUIElement {
-        app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", ReviewUIFixture.filename(index))).firstMatch
     }
 }

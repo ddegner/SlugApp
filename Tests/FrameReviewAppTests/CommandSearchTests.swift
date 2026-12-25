@@ -21,6 +21,7 @@ struct CommandSearchTests {
         #expect(lookup("show details").first?.command == .toggleDetails)
         #expect(lookup("ingest").first?.choice == nil)
         #expect(lookup("ingest").first?.command == .ingest)
+        #expect(lookup("Open Ingest on card insertion").map(\.command) == [.reviewSettings])
         #expect(lookup("copy").first?.command == .copyToClipboard)
         #expect(lookup("ingest folder name").contains { $0.menuPath == "Ingest → Naming Options → Folder Name" })
         #expect(lookup("credit").filter { $0.menuPath == "Settings → Creator Details → Credit" }.count == 1)

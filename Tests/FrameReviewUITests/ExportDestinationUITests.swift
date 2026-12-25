@@ -32,8 +32,7 @@ final class ExportDestinationUITests: XCTestCase {
         app.typeKey("w", modifierFlags: .command)
         try await fixture.wait { !layout.exists }
         app.activate()
-        app.descendants(matching: .any).matching(
-            NSPredicate(format: "label BEGINSWITH %@", ReviewUIFixture.filename(1))).firstMatch.click()
+        fixture.gridPhoto(1).click()
         app.typeKey("e", modifierFlags: .command)
         let window = app.windows["Export"]
         try await fixture.wait { window.exists && window.buttons["Edit Destination"].isHittable }

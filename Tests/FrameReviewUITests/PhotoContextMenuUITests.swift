@@ -14,9 +14,7 @@ final class PhotoContextMenuUITests: XCTestCase {
         let unrated = buttons["Unrated"].firstMatch
         let blue = buttons["Blue"].firstMatch
         let red = buttons["Red"].firstMatch
-        let photo = contactSheet.descendants(matching: .any).matching(
-            NSPredicate(format: "label BEGINSWITH %@", ReviewUIFixture.filename(1))
-        ).firstMatch
+        let photo = fixture.gridPhoto(1)
         try await fixture.wait { scope.isHittable && two.isEnabled && blue.isEnabled && photo.exists }
 
         // The fixture contains only untagged, unrated photos with no color.
@@ -89,9 +87,7 @@ final class PhotoContextMenuUITests: XCTestCase {
         defer { fixture.stop() }
         try await fixture.start(openPreview: false)
         let app = fixture.app
-        let contact = app.windows["review"]
-        let secondName = ReviewUIFixture.filename(2)
-        let second = contact.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", secondName)).firstMatch
+        let second = fixture.gridPhoto(2)
         try await fixture.wait { second.exists && second.isHittable }
         XCUIElement.perform(withKeyModifiers: .command) { second.click() }
 
@@ -112,7 +108,7 @@ final class PhotoContextMenuUITests: XCTestCase {
         let selected = (1...2).map { fixture.root.appending(path: ReviewUIFixture.filename($0)) }
         let original = try selected.map { try Data(contentsOf: $0) }
         viewer.rightClick()
-        let single = app.menuItems["Move to Trash"]
+        let single = fixture.preview.menuItems["Move to Trash"]
         try await fixture.wait { single.exists && single.isEnabled }
         XCTAssertFalse(trash.exists)
         single.click()
@@ -143,8 +139,7 @@ final class PhotoContextMenuUITests: XCTestCase {
 
         try await fixture.start(openPreview: false)
         let app = fixture.app
-        let photo = app.windows["review"].descendants(matching: .any).matching(
-            NSPredicate(format: "label BEGINSWITH %@", image.lastPathComponent)).firstMatch
+        let photo = fixture.gridPhoto(named: image.lastPathComponent)
         try await fixture.wait { photo.exists && photo.isHittable }
         photo.click()
         app.typeKey(.delete, modifierFlags: .command)

@@ -63,9 +63,7 @@ final class ReviewInteractionUITests: XCTestCase {
         fixture.app.launchEnvironment["FRAME_REVIEW_UI_PASTEBOARD"] = clipboard.name.rawValue
         try await fixture.start(openPreview: false)
 
-        let firstPhoto = fixture.app.descendants(matching: .any).matching(
-            NSPredicate(format: "label BEGINSWITH %@", ReviewUIFixture.filename(1))
-        ).firstMatch
+        let firstPhoto = fixture.gridPhoto(1)
         fixture.app.typeKey("t", modifierFlags: [])
         try await fixture.wait { (firstPhoto.value as? String)?.contains(", Tagged,") == true }
         fixture.app.typeKey("z", modifierFlags: .command)
@@ -143,7 +141,7 @@ final class ReviewInteractionUITests: XCTestCase {
         let rootDisclosure = sidebar.disclosureTriangles.firstMatch
         let rootRow = sidebar.staticTexts[fixture.root.lastPathComponent]
         let childRow = sidebar.buttons[child.lastPathComponent]
-        let childPhoto = contact.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "Child Photo.jpg")).firstMatch
+        let childPhoto = fixture.gridPhoto(named: "Child Photo.jpg")
         try await fixture.wait { rootDisclosure.exists && rootDisclosure.isHittable }
         rootDisclosure.click()
         try await fixture.wait { childRow.exists && childRow.isHittable }
@@ -167,10 +165,8 @@ final class ReviewInteractionUITests: XCTestCase {
         let folderName = "FrameReview Finder " + UUID().uuidString
         let folder = fixture.root.appending(path: folderName, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
-        let originalFinderWindows = finderWindows()
-        defer {
-            if let originalFinderWindows { closeNewFinderWindow(named: folderName, preserving: originalFinderWindows) }
-        }
+        let window = XCUIApplication(bundleIdentifier: "com.apple.finder").windows[folderName]
+        defer { if window.exists { window.buttons[XCUIIdentifierCloseWindow].firstMatch.click() } }
         try await fixture.start(openPreview: false)
 
         let app = fixture.app
@@ -186,8 +182,7 @@ final class ReviewInteractionUITests: XCTestCase {
         try await fixture.wait { open.exists && open.isEnabled }
         open.click()
 
-        let finder = XCUIApplication(bundleIdentifier: "com.apple.finder")
-        try await fixture.wait { finder.windows[folderName].exists }
+        try await fixture.wait { window.exists }
         XCTAssertEqual(contact.title, fixture.root.lastPathComponent)
     }
 
@@ -246,13 +241,11 @@ final class ReviewInteractionUITests: XCTestCase {
         XCTAssertFalse(files.fileExists(atPath: child.path))
 
         breadcrumb.rightClick()
-        let move = app.menuItems["Move to Trash"]
+        let move = contact.menuItems["trash"]
         try await fixture.wait { move.exists && move.isEnabled }
         move.click()
-        let confirm = app.buttons["Move to Trash"]
-        try await fixture.wait { confirm.exists && confirm.isEnabled }
-        confirm.click()
         try await fixture.wait { !files.fileExists(atPath: renamed.path) && files.fileExists(atPath: trash.appending(path: photo).path) }
+        XCTAssertFalse(app.buttons["Move to Trash"].exists)
         try await fixture.wait { !current.exists && !sidebar.buttons[name].exists }
         XCTAssertTrue(files.fileExists(atPath: copy.appending(path: photo).path))
 
@@ -264,48 +257,51 @@ final class ReviewInteractionUITests: XCTestCase {
     }
 
     func testFinderFileDropUsesTheOpenFolderAndRespectsOption() async throws {
-        try await checkFinderDrop(from: FileManager.default.temporaryDirectory, acrossVolumes: false)
+        let folder = FileManager.default.temporaryDirectory.appending(path: "Slug-Finder-\(UUID())")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appending(path: "Assignment-\(UUID()).txt")
+        try Data("Finder file contents".utf8).write(to: file)
+        try await checkFinderDrop(file, acrossVolumes: false)
     }
 
     func testFinderFileDropAcrossVolumesRespectsCommand() async throws {
-        guard let path = ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_BACKUP_VOLUME"] else {
-            throw XCTSkip("Provide a disposable second volume to test a cross-volume drag.")
+        guard let path = ProcessInfo.processInfo.environment["FRAME_REVIEW_UI_FINDER_FILE"] else {
+            throw XCTSkip("Run run-ui-tests.sh with TEST_RUNNER_FRAME_REVIEW_TEST_BACKUP_VOLUME for a cross-volume drag.")
         }
-        try await checkFinderDrop(from: URL(filePath: path, directoryHint: .isDirectory), acrossVolumes: true)
+        try await checkFinderDrop(URL(filePath: path), acrossVolumes: true)
     }
 
-    private func checkFinderDrop(from parent: URL, acrossVolumes: Bool) async throws {
+    private func checkFinderDrop(_ file: URL, acrossVolumes: Bool) async throws {
         let fixture = try ReviewUIFixture()
         defer { fixture.stop() }
         let manager = FileManager.default
-        let folderName = "Slug-Finder-\(UUID())"
-        let source = parent.appending(path: folderName, directoryHint: .isDirectory)
-        try manager.createDirectory(at: source, withIntermediateDirectories: false)
-        defer { try? manager.removeItem(at: source) }
-        let file = source.appending(path: "Assignment-\(UUID()).txt")
         let output = fixture.root.appending(path: file.lastPathComponent)
-        let bytes = Data("Finder file contents".utf8)
-        try bytes.write(to: file)
+        let bytes = try Data(contentsOf: file)
+        XCTAssertEqual(bytes, Data("Finder file contents".utf8))
         try await fixture.start(openPreview: false)
-        let contact = fixture.app.windows["review"]
+        let grid = fixture.app.scrollViews["contact-sheet-scroll"]
         let finder = XCUIApplication(bundleIdentifier: "com.apple.finder")
-        let original = try XCTUnwrap(finderWindows())
-        defer { closeNewFinderWindow(named: folderName, preserving: original) }
+        let window = finder.windows[file.deletingLastPathComponent().lastPathComponent]
+        defer { if window.exists { window.buttons[XCUIIdentifierCloseWindow].firstMatch.click() } }
         NSWorkspace.shared.activateFileViewerSelecting([file])
-        let window = finder.windows[folderName]
         try await fixture.wait { window.exists }
         let item = window.descendants(matching: .any).matching(
             NSPredicate(format: "value BEGINSWITH %@ OR title BEGINSWITH %@ OR label BEGINSWITH %@",
                         file.deletingPathExtension().lastPathComponent, file.deletingPathExtension().lastPathComponent,
                         file.deletingPathExtension().lastPathComponent)).firstMatch
-        try await fixture.wait { item.exists && item.isHittable }
-        let targets = [0.87, 0.2, 0.5].flatMap { x in [0.75, 0.32].map { y in
-            contact.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y))
+        let targets = [0.9, 0.1, 0.5].flatMap { x in [0.75, 0.32].map { y in
+            grid.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y))
         } }
-        let point = try XCTUnwrap(targets.first { !window.frame.insetBy(dx: -10, dy: -10).contains($0.screenPoint) })
         for copy in [true, false] {
             finder.activate()
             try await fixture.wait { item.exists && item.isHittable }
+            // Activating Finder can bring other Finder windows in front of the grid.
+            let windows = finder.windows.allElementsBoundByIndex.map { $0.frame.insetBy(dx: -10, dy: -10) }
+            let point = try XCTUnwrap(targets.first { target in
+                let location = target.screenPoint
+                return !windows.contains { $0.contains(location) }
+            }, "Finder covers the drop targets on the Contact Sheet")
             let modifiers: XCUIElement.KeyModifierFlags = acrossVolumes ? (copy ? [] : .command) : (copy ? .option : [])
             XCUIElement.perform(withKeyModifiers: modifiers) {
                 item.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.5))
@@ -322,36 +318,13 @@ final class ReviewInteractionUITests: XCTestCase {
         }
     }
 
-    private func finderWindows() -> [AXUIElement]? {
-        guard let finder = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first else {
-            return []
-        }
-        let app = AXUIElementCreateApplication(finder.processIdentifier)
-        var windows: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows) == .success else { return nil }
-        return windows as? [AXUIElement]
-    }
-
-    private func closeNewFinderWindow(named name: String, preserving original: [AXUIElement]) {
-        guard let windows = finderWindows() else { return }
-        for window in windows where !original.contains(where: { CFEqual($0, window) }) {
-            var title: CFTypeRef?
-            var close: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(window, kAXTitleAttribute as CFString, &title) == .success,
-                  title as? String == name,
-                  AXUIElementCopyAttributeValue(window, kAXCloseButtonAttribute as CFString, &close) == .success,
-                  let close, CFGetTypeID(close) == AXUIElementGetTypeID() else { continue }
-            AXUIElementPerformAction(close as! AXUIElement, kAXPressAction as CFString)
-        }
-    }
-
     func testCancelOpenFolderPreservesTheSelectedPhoto() async throws {
         let fixture = try ReviewUIFixture()
         defer { fixture.stop() }
         try await fixture.start(openPreview: false)
         let app = fixture.app
         let contact = app.windows["review"]
-        let first = contact.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", ReviewUIFixture.filename(1))).firstMatch
+        let first = fixture.gridPhoto(1)
         app.typeKey("o", modifierFlags: .command)
         let choose = app.buttons["Open Folder"].firstMatch
         try await fixture.wait { choose.exists }
@@ -417,7 +390,7 @@ final class ReviewInteractionUITests: XCTestCase {
         try await fixture.wait { folder.exists && folder.isHittable }
 
         for (stem, copy) in zip(stems, [false, true]) {
-            let photo = contact.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", stem + ".jpg")).firstMatch
+            let photo = fixture.gridPhoto(named: stem + ".jpg")
             try await fixture.wait { photo.exists && photo.isHittable }
             let names = [stem + ".jpg", stem + ".xmp"]
             let originals = names.map { fixture.root.appending(path: $0) }
@@ -572,7 +545,7 @@ final class ReviewInteractionUITests: XCTestCase {
         try await chooseIngestFolder(output, in: fixture, destinationName: "Working")
         ingest.textFields.firstMatch.click()
         ingest.textFields.firstMatch.typeText("Assignment")
-        ingest.buttons["Start"].click()
+        try await startIngest(in: fixture)
         func copies() -> [URL] {
             let files = FileManager.default.enumerator(at: output, includingPropertiesForKeys: nil)
             return files?.compactMap { $0 as? URL }.filter { $0.pathExtension.lowercased() == "jpg" } ?? []
@@ -592,7 +565,7 @@ final class ReviewInteractionUITests: XCTestCase {
         try await fixture.wait { stop.exists && stop.isEnabled && copies().count > kept.count }
         app.typeKey(.escape, modifierFlags: [])
         let name = try XCTUnwrap(kept.first?.lastPathComponent)
-        let photo = contact.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
+        let photo = fixture.gridPhoto(named: name)
         try await fixture.wait { photo.exists && photo.isHittable }
         photo.click()
         app.typeKey("r", modifierFlags: [])
@@ -605,6 +578,12 @@ final class ReviewInteractionUITests: XCTestCase {
         resume.click()
         try await fixture.wait(timeout: .seconds(30)) { copies().count == names.count && !stop.exists && !resume.exists }
         XCTAssertTrue(Set(kept).isSubset(of: Set(copies())))
+    }
+
+    private func startIngest(in fixture: ReviewUIFixture) async throws {
+        let start = fixture.app.windows["ingest"].buttons["Start"]
+        try await fixture.wait { start.isHittable && start.isEnabled }
+        start.click()
     }
 
     func testIncrementalIngestSkipsACompletedCaptureAtANewDestination() async throws {
@@ -636,7 +615,7 @@ final class ReviewInteractionUITests: XCTestCase {
         try await chooseIngestFolder(first, in: fixture, destinationName: "Working")
         ingest.textFields.firstMatch.click()
         ingest.textFields.firstMatch.typeText("Workflow")
-        ingest.buttons["Start"].click()
+        try await startIngest(in: fixture)
         let commands = app.windows["review"].toolbars.buttons["Find Commands"].firstMatch
         try await fixture.wait(timeout: .seconds(15)) {
             (try? copies(in: first).count) == 1 && !ingest.exists && commands.isEnabled
@@ -659,7 +638,7 @@ final class ReviewInteractionUITests: XCTestCase {
         try await chooseIngestFolder(second, in: fixture, destinationName: "Other")
         try await fixture.wait { self.hasCheckState(ingest.checkBoxes["Other"], checked: true) }
         XCTAssertEqual(String(describing: ingest.checkBoxes["Incremental Ingest"].value ?? ""), "1")
-        ingest.buttons["Start"].click()
+        try await startIngest(in: fixture)
         try await fixture.wait(timeout: .seconds(15)) {
             ingest.staticTexts["No new photos to ingest. 1 already ingested."].exists
         }
@@ -762,6 +741,12 @@ final class ReviewInteractionUITests: XCTestCase {
         defer { fixture.stop() }
         try await fixture.start(openPreview: false, selectFirstPhoto: false)
         let contact = fixture.app.windows["review"]
+        // A narrow Contact Sheet hides Folders when Details opens. This test needs both.
+        if contact.frame.width < 860 {
+            let growLeft = contact.frame.minX > 260
+            let edge = contact.coordinate(withNormalizedOffset: CGVector(dx: growLeft ? 0 : 1, dy: 0.75))
+            edge.click(forDuration: 0.25, thenDragTo: edge.withOffset(CGVector(dx: growLeft ? -260 : 260, dy: 0)))
+        }
         let folders = contact.outlines["folderSidebar"]
         try await fixture.wait { folders.exists && folders.debugDescription.contains("Keyboard Focused") }
         fixture.app.typeKey(.tab, modifierFlags: [])
@@ -784,11 +769,8 @@ final class ReviewInteractionUITests: XCTestCase {
         fixture.app.typeKey(.tab, modifierFlags: [])
         try await fixture.wait { folders.debugDescription.contains("Keyboard Focused") }
         fixture.app.typeKey(.tab, modifierFlags: [])
-        let grid = contact.scrollViews["contact-sheet-scroll"]
-        let first = grid.descendants(matching: .any).matching(
-            NSPredicate(format: "label BEGINSWITH %@", ReviewUIFixture.filename(1))).firstMatch
-        let second = grid.descendants(matching: .any).matching(
-            NSPredicate(format: "label BEGINSWITH %@", ReviewUIFixture.filename(2))).firstMatch
+        let first = fixture.gridPhoto(1)
+        let second = fixture.gridPhoto(2)
         try await fixture.moveInGrid(.rightArrow, to: second)
         try await fixture.moveInGrid(.leftArrow, to: first)
         fixture.app.typeKey(.tab, modifierFlags: .shift)
@@ -899,7 +881,7 @@ final class ReviewInteractionUITests: XCTestCase {
         fixture.app.typeKey("g", modifierFlags: [])
         let grid = fixture.app.scrollViews["contact-sheet-scroll"]
         XCTAssertTrue(grid.waitForExistence(timeout: 5))
-        let second = fixture.gridPhoto(named: ReviewUIFixture.filename(2))
+        let second = fixture.gridPhoto(2)
         second.click()
         fixture.app.typeKey(.rightArrow, modifierFlags: .shift)
         fixture.app.typeKey("v", modifierFlags: [.command, .shift])
@@ -951,7 +933,7 @@ final class ReviewInteractionUITests: XCTestCase {
                 && (try? self.savedMetadata("headline", for: 3, in: fixture)) == "For both photos"
         }
         try await fixture.wait { !batchApply.isEnabled && headline.value as? String == "For both photos" }
-        let fourth = fixture.gridPhoto(named: ReviewUIFixture.filename(4))
+        let fourth = fixture.gridPhoto(4)
         fourth.click()
         try await fixture.wait { !batchApply.exists && !review.textViews["selection-caption"].exists }
         // The I shortcut in Preview temporarily revealed its own Caption editor.
@@ -1138,7 +1120,7 @@ final class ReviewInteractionUITests: XCTestCase {
         try await fixture.start(openPreview: inPreview)
         let window = inPreview ? fixture.preview : fixture.app.windows["review"]
         func tile(_ index: Int) -> XCUIElement {
-            window.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", ReviewUIFixture.filename(index))).firstMatch
+            inPreview ? fixture.filmstripPhoto(index) : fixture.gridPhoto(index)
         }
         let first = tile(1)
         let other = tile(2)
@@ -1158,9 +1140,11 @@ final class ReviewInteractionUITests: XCTestCase {
             other.click()
             try await fixture.expectPhoto(2)
         } else {
-            try await fixture.wait { fixture.isCurrentGridPhoto(first) == true && first.isSelected }
-            fixture.app.typeKey(.downArrow, modifierFlags: [])
-            try await fixture.wait { fixture.isCurrentGridPhoto(first) == false }
+            try await fixture.wait { first.isSelected }
+            let below = try XCTUnwrap((2...32).lazy.map { fixture.gridPhoto($0) }.first { next in
+                next.exists && next.frame.midY > first.frame.midY && abs(next.frame.midX - center) < 2
+            })
+            try await fixture.moveInGrid(.downArrow, to: below)
             XCTAssertTrue(first.isSelected)
         }
 
@@ -1202,7 +1186,7 @@ final class ReviewInteractionUITests: XCTestCase {
         let filename = ReviewUIFixture.filename(4)
         let original = fixture.root.appending(path: filename)
         let before = try Data(contentsOf: original)
-        let item = app.windows["review"].cells.matching(NSPredicate(format: "label BEGINSWITH %@", filename)).firstMatch
+        let item = fixture.gridPhoto(named: filename)
         try await fixture.openWith([original])
         let grant = app.buttons["Open"].firstMatch
         try await fixture.wait { item.exists || grant.exists }
@@ -1226,17 +1210,17 @@ final class ReviewInteractionUITests: XCTestCase {
         try await fixture.start(openPreview: false)
         let urls = [2, 4].map { fixture.root.appending(path: ReviewUIFixture.filename($0)) }
         try await fixture.openWith(urls)
-        let grid = app.windows["review"].descendants(matching: .any)
-        let chosen = urls.map { grid.matching(NSPredicate(format: "label BEGINSWITH %@", $0.lastPathComponent)).firstMatch }
+        let chosen = urls.map { fixture.gridPhoto(named: $0.lastPathComponent) }
         try await fixture.wait { chosen.allSatisfy { $0.exists && $0.isSelected } }
         app.typeKey("r", modifierFlags: [])
         try await fixture.expectPhoto(2)
+        let center = fixture.filmstripPhoto(2).frame.midX
         for (index, modifier) in [(3, XCUIElement.KeyModifierFlags.command), (5, .shift)] {
-            let item = fixture.preview.descendants(matching: .any)
-                .matching(NSPredicate(format: "label == %@", ReviewUIFixture.filename(index))).firstMatch
+            let item = fixture.filmstripPhoto(index)
             try await fixture.wait { item.isHittable }
             XCUIElement.perform(withKeyModifiers: modifier) { item.click() }
             try await fixture.expectPhoto(index)
+            try await fixture.wait { abs(item.frame.midX - center) <= 1 }
         }
         app.typeKey("a", modifierFlags: .command)
         app.typeKey("d", modifierFlags: .command)
@@ -1257,8 +1241,7 @@ final class ReviewInteractionUITests: XCTestCase {
         try await fixture.start()
         var current = 1
         for delay in [50, 200, 700] {
-            let tile = fixture.preview.descendants(matching: .any)
-                .matching(NSPredicate(format: "label == %@", ReviewUIFixture.filename(current))).firstMatch
+            let tile = fixture.filmstripPhoto(current)
             XCTAssertTrue(tile.waitForExistence(timeout: 5))
             fixture.click(tile.frame)
             // These delays are the regression inputs, not readiness synchronization.

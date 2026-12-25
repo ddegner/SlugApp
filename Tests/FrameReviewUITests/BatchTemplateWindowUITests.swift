@@ -63,8 +63,6 @@ final class BatchTemplateWindowUITests: XCTestCase {
         XCTAssertFalse(app.windows["batch-template"].exists)
         app.typeKey("g", modifierFlags: .command)
         try await verify(ingest)
-        let onMount = ingest.checkBoxes["Open Ingest on card insertion"]
-        XCTAssertEqual(String(describing: onMount.value ?? ""), "0")
         capture(ingest, "Freelance Client in Ingest")
         let credit = ingest.textFields["Credit"]
         try await fixture.wait { credit.exists && ingest.textFields["Caption Writer"].exists }

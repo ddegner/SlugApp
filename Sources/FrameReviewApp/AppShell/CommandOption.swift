@@ -30,7 +30,7 @@ struct CommandOption: Hashable, Sendable {
     static let jpegPreview = Self(.reviewSettings, "Use paired JPEG for fit previews and thumbnails", aliases: "prefer jpg raw")
     static let inspector = Self(.reviewSettings, "Show Details in the Contact Sheet", aliases: "inspector sidebar")
     static let table = Self(.reviewSettings, "Light Table Layout", aliases: "orientation")
-    static let card = Self(.reviewSettings, "Open Ingest when a memory card is connected", section: "Ingest", aliases: "card insertion")
+    static let card = Self(.reviewSettings, "Open Ingest when a memory card is connected", section: "Ingest", aliases: "on card insertion")
     static let readOrder = Self(.metadataSettings, "Priority", section: "Metadata Read Order", aliases: "sidecar embedded first raw developed image jpeg tiff")
     static let xmp = Self(.metadataSettings, "XMP Sidecar", section: "Save Metadata To", aliases: "write xmp file")
     static let raw = Self(.metadataSettings, "RAW", section: "Save Metadata To", aliases: "embed raw originals")
@@ -46,7 +46,6 @@ struct CommandOption: Hashable, Sendable {
     static let exportSet = Self(.shortcutSettings, "Export Active Set…", aliases: "export shortcuts")
 
     static let incremental = Self(.ingest, "Incremental Ingest", aliases: "skip already imported photos")
-    static let cardInsertion = Self(.ingest, "Open Ingest on card insertion")
     static let sources = Self(.ingest, "Sources", aliases: "camera card")
     static let destinations = Self(.ingest, "Destinations", aliases: "backup folder")
     static let ingestSlug = Self(.ingest, "Slug", section: "Naming")
@@ -80,7 +79,7 @@ struct CommandOption: Hashable, Sendable {
     static let all: [Self] = [
         .advance, .jpegPreview, .inspector, .table, .card, .readOrder, .xmp, .developedImage, .raw, .autoLocation,
         .cities, .geoKey, .online, .creatorFields, .shortcutSet, .shortcutSearch, .importSet, .exportSet,
-        .incremental, .cardInsertion, .sources, .destinations, .ingestSlug, .ingestFolder, .ingestNames,
+        .incremental, .sources, .destinations, .ingestSlug, .ingestFolder, .ingestNames,
         .ingestSequence, .ingestTemplate, .copyParent, .copyName, .components, .openCopy, .filename,
         .addDestination, .editDestination, .removeDestination, .exportOptions, .pageType, .printer,
         .paper, .orientation, .units, .logJob, .workflow, .errors, .timeOrder, .events

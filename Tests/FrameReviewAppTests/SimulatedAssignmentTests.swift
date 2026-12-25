@@ -90,7 +90,7 @@ struct SimulatedAssignmentTests {
         let job = try #require(app.currentJob)
         if interrupt {
             let batchID = try await interruptCaptions(app, tab: tab, job: job)
-            let reopened = try await reopen(app, support: support)
+            let reopened = try await reopen(app, support: support, unsaved: name(31) + ".xmp")
             let log = await reopened.jobLog.snapshot(matching: .init(jobID: job.id))
             try #require(log.transferResults[job.id]?.backup?.completed == 750)
             try #require(log.entries.contains { $0.context?.role == .backup && $0.severity == .error })
@@ -245,8 +245,18 @@ struct SimulatedAssignmentTests {
         return batch.jobID
     }
 
-    private func reopen(_ app: Workspace, support: URL) async throws -> Workspace {
-        try #require(await app.prepareToQuit(confirmStop: { true }).value)
+    private func reopen(_ app: Workspace, support: URL, unsaved: String? = nil) async throws -> Workspace {
+        if let unsaved {
+            for discard in [false, true] {
+                var warning = ""
+                let quit = await app.prepareToQuit(confirmUnsavedMetadata: { warning = $0; return discard },
+                                                   confirmStop: { true }).value
+                try #require(warning.contains(unsaved))
+                try #require(quit == discard)
+            }
+        } else {
+            try #require(await app.prepareToQuit(confirmStop: { true }).value)
+        }
         let reopened = testWorkspace(supportDirectory: support)
         reopened.refreshHistory()
         await reopened.historyTask?.value

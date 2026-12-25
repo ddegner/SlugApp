@@ -30,9 +30,9 @@ struct MetadataReliabilityBenchmarks {
         }
     }
 
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["SLUG_METADATA_BENCHMARK"] == "1"))
-    func twoThousandPhotoWorkload() async throws {
-        try await withFrames(count: 2_000, writer: XMPStore()) { workspace, tab, frames in
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["SLUG_METADATA_BENCHMARK"] == "1"), arguments: [false, true])
+    func twoThousandPhotoWorkload(existingXMP: Bool) async throws {
+        try await withFrames(count: 2_000, writer: XMPStore(), existingXMP: existingXMP) { workspace, tab, frames in
             workspace.preferences.autoAdvance = false
             tab.mode = .grid
             let clock = ContinuousClock()
@@ -88,7 +88,10 @@ struct MetadataReliabilityBenchmarks {
             let reader = XMPStore()
             for i in 500..<760 {
                 let frame = frames[i]
-                for data in [try await reader.read(frame.sidecar).metadata, try await reader.readEmbedded(frame.primary.url)] {
+                try #require(FileManager.default.fileExists(atPath: frame.sidecar.path) == existingXMP)
+                var saved = [try await reader.readEmbedded(frame.primary.url)]
+                if existingXMP { saved.append(try await reader.read(frame.sidecar).metadata) }
+                for data in saved {
                     if i >= 700 { try #require(data.caption == "Caption \(i)") }
                     else if i.isMultiple(of: 2) { try #require(data.rating == 4) }
                     else { try #require(data.label == "Red") }
@@ -129,7 +132,7 @@ struct MetadataReliabilityBenchmarks {
         try await withFrames(count: 1_000, writer: writer) { _, _, frames in
             let start = clock.now
             for frame in frames {
-                let plan = try await writer.planCaptureWrite(XMPPatch(rating: .set(4)), to: frame, policy: .sidecarAndJPEG)
+                let plan = try await writer.planCaptureWrite(XMPPatch(rating: .set(4)), to: frame, policy: .sidecar)
                 _ = try await writer.applyCaptureSidecar(plan)
             }
             print("CACHE xmp \(elapsed(start))")
@@ -141,7 +144,7 @@ struct MetadataReliabilityBenchmarks {
     }
 
     private func withFrames(
-        count: Int, writer: XMPStore,
+        count: Int, writer: XMPStore, existingXMP: Bool = false,
         _ test: (Workspace, ReviewTab, [PhotoCapture]) async throws -> Void
     ) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
@@ -157,7 +160,11 @@ struct MetadataReliabilityBenchmarks {
         CGImageDestinationAddImage(encoder, try #require(context.makeImage()), nil)
         try #require(CGImageDestinationFinalize(encoder))
         for index in 0..<count {
-            try (data as Data).write(to: photos.appending(path: String(format: "%04d.jpg", index)))
+            let image = photos.appending(path: String(format: "%04d.jpg", index))
+            try (data as Data).write(to: image)
+            if existingXMP {
+                _ = try await writer.apply(.init(rating: .set(1)), to: image.appendingPathExtension("xmp"), expected: .missing)
+            }
         }
 
         let workspace = testWorkspace(supportDirectory: root.appending(path: "Support"), embeddingMetadataWriter: writer)

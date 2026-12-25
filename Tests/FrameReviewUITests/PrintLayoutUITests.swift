@@ -13,9 +13,8 @@ final class PrintLayoutUITests: XCTestCase {
         try await fixture.wait { window.staticTexts["Page 1 of 2"].exists && window.buttons["Print…"].isEnabled }
         app.typeKey("w", modifierFlags: .command)
 
-        let grid = app.scrollViews["contact-sheet-scroll"]
         let filename = ReviewUIFixture.filename(3)
-        let third = grid.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", filename)).firstMatch
+        let third = fixture.gridPhoto(named: filename)
         try await fixture.wait { !window.exists && third.isHittable }
         third.click()
         let reopened = try await openPrint(in: fixture)
@@ -120,8 +119,7 @@ final class PrintLayoutUITests: XCTestCase {
         XCTAssertEqual(box.height, (100 * 4 / CGFloat(3) + 10) * 72 / 25.4, accuracy: 0.2)
 
         let filename2 = ReviewUIFixture.filename(2)
-        let second = app.scrollViews["contact-sheet-scroll"].descendants(matching: .any)
-            .matching(NSPredicate(format: "label BEGINSWITH %@", filename2)).firstMatch
+        let second = fixture.gridPhoto(named: filename2)
         try await fixture.wait { second.isHittable }
         second.click()
         let reopened = try await openPrint(in: fixture)

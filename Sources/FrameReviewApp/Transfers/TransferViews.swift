@@ -138,18 +138,6 @@ struct TransferSheet: View {
             if draft.preparing {
                 ProgressView().controlSize(.small).accessibilityLabel("Preparing ingest")
             }
-            Toggle("Open Ingest on card insertion", isOn: Binding(
-                get: { workspace.preferences.opensIngestForMemoryCards },
-                set: { enabled in
-                    workspace.preferences.opensIngestForMemoryCards = enabled
-                    workspace.savePreferences()
-                }
-            ))
-            .toggleStyle(.checkbox)
-            .tint(Color(nsColor: .systemGray))
-            .help("Open this window when a memory card is connected.")
-            .commandOption(.cardInsertion)
-            .disabled(draft.preparing || draft.committing)
             Toggle("Incremental Ingest", isOn: Binding(get: { draft.ingestOptions.incremental }, set: {
                 workspace.rememberIngestSetting(\.incremental, $0, in: draft)
             }))

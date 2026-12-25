@@ -110,7 +110,7 @@ Tab follows the photographer’s working sequence. Shift-Tab reverses it. Exampl
 | Context | Keyboard behavior |
 | --- | --- |
 | Contact Sheet and Preview | Cycle from Folders to photos to visible editable Details fields, including Batch Edit, in displayed order. Start in Folders when visible. Arrows and typing highlight a folder. Return opens it once. With photos focused, **I** focuses Caption. |
-| Ingest | Move through Sources → Destinations → Slug → Template → assignment fields. Arrows highlight a row. Space toggles it. Card insertion may open setup. Only Start begins the transfer. |
+| Ingest | Move through Sources → Destinations → Slug → Template → assignment fields. Arrows highlight a row. Space toggles it. The option to open setup on card insertion appears only in **Settings → Review → Ingest**. Transfers require **Start**. |
 | Text editing | The active field handles typing, selection, Undo and Redo. Return starts a new line in Caption. Other fields keep their native Return behavior. Composition, completion and dialogs take precedence. Escape returns to the photo after resolving any batch edit or paste. |
 
 **Contact Sheet focus and selection.** Four rounded corners frame the current photo and its filename, even when the photo is unselected. Use a soft white stroke in dark mode and dark gray in light mode. A gray background marks selected tiles and joins adjacent selections. Zoom leaves the selection unchanged. One current exception under review is that the corners follow the zoom target until zoom ends.

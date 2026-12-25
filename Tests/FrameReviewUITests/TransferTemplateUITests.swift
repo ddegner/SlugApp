@@ -34,7 +34,7 @@ final class TransferTemplateUITests: XCTestCase {
         let disclosure = sidebar.disclosureTriangles.firstMatch
         try await fixture.wait { disclosure.isHittable }
         XCTAssertEqual(review.title, fixture.root.lastPathComponent)
-        let first = review.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
+        let first = fixture.gridPhoto(named: name)
         XCTAssertTrue((first.value as? String)?.hasPrefix("Selected,") == true)
         disclosure.click()
         let selects = sidebar.buttons["Selects"]

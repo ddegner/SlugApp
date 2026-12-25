@@ -112,7 +112,7 @@ Open the **Light Table** with **N** to compare and arrange the photos you’ve t
 | Set the starting photo number | With continuous numbering, edit the number beside **Slug**. Enter `005` to start at 5 with three digits. The number wraps to one when it reaches the digit limit. With **Number by capture date** enabled, the number is today’s next count and is read-only. Each photo uses the saved counter for its own capture date. |
 | Copy only new photos | **Incremental Ingest** uses your current settings and skips photos this Mac already ingested successfully, even across destinations. It reuses exact matches, fills missing companions and adds a shared numeric suffix when names conflict. Turn it off to copy the card again. |
 | Stop and continue an Ingest | In Contact Sheet or Preview, click the progress bar to open Activity. Click **Stop**, then **Continue** on the same row when ready. Slug: keeps the original photos, numbering, metadata and destinations, even after you quit. Reconnect the original card and both folders if you used a backup. Starting another Ingest ends this option. |
-| Memory cards | Enable **Open Ingest on card insertion** during Ingest setup or turn it on in Review settings to open the Ingest setup window on mount. Review the source and destinations, then click **Start**. |
+| Memory cards | In **Settings → Review → Ingest**, turn on **Open Ingest when a memory card is connected**. When the window opens, review the source and destinations, then click **Start**. |
 
 ## Renaming, copying and delivering photos
 

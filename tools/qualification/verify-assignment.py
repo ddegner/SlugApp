@@ -59,19 +59,19 @@ def check(root, fixtures, interrupted_run):
         photo = desk / ("Regatta_" + name if name in selected else name)
         assert digest(photo) == originals[name], photo
         work[name] = photo
-    sidecars = {work[name].with_suffix(".xmp") for name in selected}
-    assert set(desk.iterdir()) == set(work.values()) | sidecars, "Unexpected working files"
+    sidecars = [Path(f"{work[name]}.xmp") for name in selected]
+    assert set(desk.iterdir()) == set(work.values()) | set(sidecars), "Unexpected working files"
 
     delivery = root / "Delivery"
     interrupted = root / "Interrupted"
     outputs = [delivery / work[name].name for name in selected]
     assert set(delivery.iterdir()) == set(outputs)
     assert {f.name: digest(f) for f in interrupted.iterdir()} == {f.name: digest(f) for f in outputs[:31]}
-    tags = metadata([*(fixtures / name for name in selected), *sorted(sidecars), *outputs])
-    for name, jpeg in zip(selected, outputs):
+    tags = metadata([*(fixtures / name for name in selected), *sidecars, *outputs])
+    for name, sidecar, jpeg in zip(selected, sidecars, outputs):
         title = {"Frame_000001.jpg": "Corrected finish", "Frame_001476.jpg": "Final finish"}.get(name, "Harbor regatta")
         caption = f"{title} — Montréal, {name}"
-        for file in (work[name].with_suffix(".xmp"), jpeg):
+        for file in (sidecar, jpeg):
             assert tags[file]["XMP-xmp:Rating"] == 5, file
             assert tags[file]["XMP-dc:Description"] == caption, file
             assert tags[file]["XMP-photoshop:Credit"] == "Assignment Desk", file

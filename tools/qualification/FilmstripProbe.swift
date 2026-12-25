@@ -117,7 +117,7 @@ func key(_ pid: Int32, _ code: CGKeyCode) {
         guard
           let photo = children.first(where: {
             guard let label = ax($0, kAXDescriptionAttribute) as? String else { return false }
-            return inFilmstrip ? label == filename : label.hasPrefix(filename)
+            return inFilmstrip ? label == filename : label.contains("\n" + filename)
           })
         else { return false }
         let frame = rect(photo)

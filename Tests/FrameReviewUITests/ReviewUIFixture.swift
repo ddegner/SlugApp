@@ -47,10 +47,19 @@ final class ReviewUIFixture {
         root.appending(path: Self.filename(index)).appendingPathExtension("xmp")
     }
 
+    func gridPhoto(_ index: Int) -> XCUIElement {
+        gridPhoto(named: Self.filename(index))
+    }
+
     func gridPhoto(named filename: String) -> XCUIElement {
         // The accessible label starts with the file summary and lists each member below it.
         app.scrollViews["contact-sheet-scroll"].descendants(matching: .any)
             .matching(NSPredicate(format: "label CONTAINS %@", "\n" + filename)).firstMatch
+    }
+
+    func filmstripPhoto(_ index: Int) -> XCUIElement {
+        preview.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == %@", Self.filename(index))).firstMatch
     }
 
     func openWith(_ urls: [URL]) async throws {
@@ -73,7 +82,7 @@ final class ReviewUIFixture {
         try launch()
         let running = try XCTUnwrap(NSRunningApplication(processIdentifier: pid))
         try await openWith([root])
-        let first = gridPhoto(named: Self.filename(1))
+        let first = gridPhoto(1)
         try await wait { first.exists }
         if selectFirstPhoto { first.click() }
         guard openPreview else { return }
@@ -101,26 +110,15 @@ final class ReviewUIFixture {
         try await wait { self.preview.exists && self.preview.title.hasPrefix(String(Self.filename(index).dropLast(4))) }
     }
 
-    // The grid exposes the current frame in AXHelp, independently of AXSelected.
-    func isCurrentGridPhoto(_ tile: XCUIElement) -> Bool? {
-        guard tile.exists else { return nil }
-        let frame = tile.frame
-        var hit: AXUIElement?
-        guard AXUIElementCopyElementAtPosition(AXUIElementCreateApplication(pid), Float(frame.midX),
-                                              Float(frame.midY), &hit) == .success, let hit else { return nil }
-        var label: CFTypeRef?
-        AXUIElementCopyAttributeValue(hit, kAXDescriptionAttribute as CFString, &label)
-        guard label as? String == tile.label else { return nil }
-        var help: CFTypeRef?
-        AXUIElementCopyAttributeValue(hit, kAXHelpAttribute as CFString, &help)
-        return (help as? String)?.hasPrefix("Current photo") == true
-    }
-
     func moveInGrid(_ key: XCUIKeyboardKey, to tile: XCUIElement) async throws {
         let wasSelected = tile.isSelected
         app.typeKey(key, modifierFlags: [])
-        try await wait { self.isCurrentGridPhoto(tile) == true }
         XCTAssertEqual(tile.isSelected, wasSelected)
+        // Space acts on the current photo. Toggle it back to preserve the selection.
+        app.typeKey(" ", modifierFlags: [])
+        try await wait { tile.isSelected != wasSelected }
+        app.typeKey(" ", modifierFlags: [])
+        try await wait { tile.isSelected == wasSelected }
     }
 
     var deliveredInput: [[String: String]] {
