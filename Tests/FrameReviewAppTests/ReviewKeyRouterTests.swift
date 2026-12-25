@@ -54,6 +54,10 @@ struct ReviewKeyRouterTests {
             let grid = surface == .grid || surface == .lightTable
             #expect(ReviewKeyRouter.route(enter, in: keys) == (grid ? .intent(.inspectCurrentPhoto) : .ignored))
             #expect(ReviewKeyRouter.route(.init(chord: enter.chord, repeating: true), in: keys) == (grid ? .consumed : .ignored))
+            keys.awaitingPasteFocus = true
+            let photo = grid || surface == .canvas || surface == .filmstrip
+            #expect(ReviewKeyRouter.route(enter, in: keys) == (photo ? .intent(.command(.saveMetadata)) : .ignored))
+            #expect(ReviewKeyRouter.route(.init(chord: enter.chord, repeating: true), in: keys) == (photo ? .consumed : .ignored))
             keys.composing = true
             #expect(ReviewKeyRouter.route(enter, in: keys) == .ignored)
             keys.composing = false

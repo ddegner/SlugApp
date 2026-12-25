@@ -21,6 +21,11 @@ struct EditorialMetadataInspector<Status: View>: View {
     let move: ([InspectorField], InspectorField?, InspectorFieldCollection) -> Void
     @ViewBuilder let status: () -> Status
     @State private var replacing: Set<InspectorField> = []
+    @State private var retainedRows: Set<InspectorField> = []
+    @FocusState private var applyFocused: Bool
+    @Environment(\.reviewPaneIsVisible) private var isVisible
+
+    private var windowRole: ReviewWindow { mode == .grid ? .contactSheet : .preview }
 
     var body: some View {
         let available = draft.availableFields
@@ -41,7 +46,8 @@ struct EditorialMetadataInspector<Status: View>: View {
                     }
                     .disabled(!canEdit)
                     InspectorMetadataFields(layout: layout, isExtendedExpanded: $extendedMetadataExpanded,
-                                            editorialOnly: true, checkedFields: draft.checked,
+                                            editorialOnly: true, checkedFields: draft.checked.union(retainedRows),
+                                            isPaste: draft.isPaste,
                                             canReorder: canReorder, move: move) { field, title in
                         row(field, title: title, available: available.contains(field))
                     }
@@ -57,22 +63,59 @@ struct EditorialMetadataInspector<Status: View>: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("editorial-metadata-editor")
         .onChange(of: ObjectIdentifier(draft)) { replacing.removeAll() }
+        .onChange(of: extendedMetadataExpanded) { retainedRows.removeAll() }
+        .task(id: isVisible) {
+            guard draft.isPaste, isVisible else { return }
+            let focus = workspace.focusCoordinator(for: windowRole)
+            guard focus.pendingPasteApply === draft else { return }
+            focus.pendingPasteApply = nil
+            if canEdit && apply.isEnabled { applyFocused = true }
+        }
     }
 
     private func header(_ available: Set<InspectorField>) -> some View {
         let allChecked = !draft.checked.isEmpty && available.isSubset(of: draft.checked)
         return HStack(spacing: 4) {
-            Text("Metadata").font(SidebarTypography.sectionHeading)
-            Spacer()
-            Button(allChecked ? "Uncheck All" : "Check All") {
-                draft.setAll(!allChecked, within: available)
+            if draft.isPaste {
+                ControlGroup {
+                    Button("Check All", systemImage: "checkmark.square") {
+                        retainedRows.removeAll()
+                        draft.setAll(true, within: available)
+                        focusAfterChoice()
+                    }
+                    .help("Check all fields, including empty fields that will clear existing values")
+                    .disabled(available.isEmpty)
+                    Button("Check Populated Fields", systemImage: "checklist") {
+                        retainedRows.removeAll()
+                        draft.checkPopulated(within: available)
+                        focusAfterChoice()
+                    }
+                    .help("Check only fields with values, including Extended Metadata")
+                    .disabled(available.isEmpty)
+                    Button("Uncheck All", systemImage: "square") {
+                        retainedRows.removeAll()
+                        draft.setAll(false)
+                    }
+                    .help("Uncheck all fields and keep the proposed values")
+                    .disabled(draft.checked.isEmpty)
+                }
+                .labelStyle(.iconOnly)
+                .controlSize(.small)
+                .disabled(!canEdit)
+                .fixedSize()
+                Spacer()
+            } else {
+                Text("Metadata").font(SidebarTypography.sectionHeading)
+                Spacer()
+                Button(allChecked ? "Uncheck All" : "Check All") {
+                    draft.setAll(!allChecked, within: available)
+                }
+                .font(.caption)
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
+                .disabled(!canEdit || (available.isEmpty && draft.checked.isEmpty))
+                .help("Toggle the fields you edited for this selection")
             }
-            .font(.caption)
-            .buttonStyle(.borderless)
-            .foregroundStyle(.secondary)
-            .disabled(!canEdit || (available.isEmpty && draft.checked.isEmpty))
-            .help(draft.isPaste ? "Toggle all copied fields, including empty fields in Extended Metadata"
-                                : "Toggle the fields you edited for this selection")
             InspectorEditButton(title: "Choose fields for Metadata", action: configure)
                 .focusable(false)
         }
@@ -80,14 +123,25 @@ struct EditorialMetadataInspector<Status: View>: View {
         .padding(.vertical, 2)
     }
 
+    // Only explicit choices move focus. Typing can also check a field and must keep its insertion point.
+    private func focusAfterChoice() {
+        guard draft.isPaste, canEdit, draft.canApply, !workspace.needsHiddenReview(draft) else { return }
+        applyFocused = true
+    }
+
     private func row(_ field: InspectorField, title: InspectorFieldTitle, available: Bool) -> some View {
         let checked = draft.checked.contains(field)
         let dimmed = !checked && available
+        let mutedPaste = dimmed && draft.isPaste
         let value = value(for: field)
         return VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 5) {
-                Toggle(field.title, isOn: Binding(get: { draft.checked.contains(field) },
-                                                   set: { draft.setChecked($0, for: field) }))
+                Toggle(field.title, isOn: Binding(get: { draft.checked.contains(field) }, set: {
+                    // Keep an individually unchecked row in place for correction or rechecking.
+                    if draft.isPaste && !extendedMetadataExpanded && !$0 { retainedRows.insert(field) }
+                    draft.setChecked($0, for: field)
+                    if NSApp.currentEvent?.type != .keyDown { focusAfterChoice() }
+                }))
                     .labelsHidden()
                     .toggleStyle(.checkbox)
                     .controlSize(.small)
@@ -97,13 +151,14 @@ struct EditorialMetadataInspector<Status: View>: View {
                     .disabled(!canEdit || !available)
                 title.foregroundStyle(dimmed ? .secondary : .primary)
                 if checked && value == .empty {
-                    Text("Will clear").font(.caption).foregroundStyle(.secondary)
+                    Text("Will clear").font(.caption).foregroundStyle(.orange)
                 }
                 if !draft.isPaste && canEdit { fieldMenu(field) }
             }
             editor(field, value: value)
                 .disabled(!canEdit)
                 .opacity(dimmed ? 0.55 : 1)
+                .background(.gray.opacity(mutedPaste ? 0.22 : 0), in: RoundedRectangle(cornerRadius: 6))
             if canEdit, !draft.isPaste, draft.edits[field] == nil,
                let suggestion = CreatorSuggestion(field, state: value, defaults: workspace.ingestCreatorDefaults) {
                 suggestion.button {
@@ -183,7 +238,7 @@ struct EditorialMetadataInspector<Status: View>: View {
         let canApply = canEdit && apply.isEnabled
         let clears = draft.checked.count { value(for: $0) == .empty }
         let count = session?.scope.count ?? 1
-        let applyTitle = count == 1 ? "Apply" : "Apply to \(count.formatted()) Photos"
+        let applyTitle = draft.isPaste || count == 1 ? "Apply" : "Apply to \(count.formatted()) Photos"
         return HStack(spacing: 8) {
             if draft.hasInvalidKeywords {
                 Text("Check keyword quotes").font(.caption).foregroundStyle(.orange)
@@ -194,8 +249,18 @@ struct EditorialMetadataInspector<Status: View>: View {
             Spacer(minLength: 0)
             Button("Discard", action: discard)
                 .disabled(isSaving || !draft.canDiscard)
-            Button(applyTitle, action: apply.perform)
+            Button(applyTitle, action: applyFields)
                 .buttonStyle(.borderedProminent)
+                .focusable(true)
+                .focused($applyFocused)
+                .onKeyPress(phases: [.down, .repeat]) { press in
+                    guard draft.isPaste, canApply, let chord = ShortcutChord(keyPress: press) else { return .ignored }
+                    if chord == ShortcutChord(key: "return") || chord == workspace.shortcutLibrary.binding(for: .saveMetadata) {
+                        if press.phase == .down { applyFields() }
+                        return .handled
+                    }
+                    return .ignored
+                }
                 .disabled(!canApply)
                 .accessibilityHint(apply.disabledReason ?? "")
                 .help(apply.disabledReason ?? workspace.shortcutHelp(
@@ -204,6 +269,11 @@ struct EditorialMetadataInspector<Status: View>: View {
         }
         .controlSize(.small)
         .padding(8)
+    }
+
+    private func applyFields() {
+        if draft.isPaste && applyFocused { workspace.focusPhoto(in: windowRole) }
+        apply.perform()
     }
 }
 

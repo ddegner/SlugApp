@@ -1,9 +1,23 @@
 import AppKit
 import FrameReviewCore
 
-struct EditorialClipboard {
+@MainActor
+final class EditorialClipboard {
     let sourceName: String
     let snapshot: EditorialMetadataSnapshot
+    // A blank can repeat a deliberate clear only until the next Copy.
+    fileprivate var appliedClears: Set<InspectorField> = []
+
+    init(sourceName: String, snapshot: EditorialMetadataSnapshot) {
+        self.sourceName = sourceName
+        self.snapshot = snapshot
+    }
+
+    func initialChecks(_ remembered: Set<InspectorField>?) -> Set<InspectorField> {
+        (remembered ?? []).filter {
+            appliedClears.contains($0) || $0.selectionValue(in: snapshot.values)?.isPopulatedForPaste == true
+        }
+    }
 }
 
 @MainActor @Observable
@@ -121,21 +135,45 @@ extension Workspace {
     func pasteEditorialMetadata(surface: ReviewMode? = nil) {
         let mode = surface ?? activeReviewMode
         guard canPasteEditorialMetadata(in: mode), let clipboard = editorialClipboard, let tab = activeTab else { return }
+        let role: ReviewWindow = mode == .grid ? .contactSheet : .preview
+        let staged: EditorialMetadataDraft
         if let scope = selectionMetadataScope(in: mode) {
             refreshSelectionMetadata(in: mode)
-            guard stageSelectionMetadataPaste(clipboard.snapshot, sourceName: clipboard.sourceName, in: scope) else { return }
+            guard stageSelectionMetadataPaste(clipboard, in: scope),
+                  let session = selectionMetadataSession(for: scope) else { return }
+            staged = session.draft
         } else if let capture = tab.focused(in: mode), let draft = inspectorDraft(for: capture) {
-            editorialPastes[capture.id] = SingleEditorialPaste(
+            let paste = SingleEditorialPaste(
                 tabID: tab.id, capture: capture, expectedSidecarVersion: draft.snapshot.version,
-                clipboard: clipboard, fields: preferences.metadataPasteFields ?? [], origin: mode
+                clipboard: clipboard, fields: clipboard.initialChecks(preferences.metadataPasteFields), origin: mode
             )
-        }
+            editorialPastes[capture.id] = paste
+            staged = paste.draft
+        } else { return }
         captionFocusRequest = nil
-        let role: ReviewWindow = mode == .grid ? .contactSheet : .preview
         if batchEditor.window == role { batchEditor.window = nil }
+        let focus = focusCoordinator(for: role)
+        focus.pendingPasteApply = metadataSaveAction(in: mode).isEnabled ? staged : nil
         if let window = windowRouter.window(for: role), window === NSApp?.keyWindow {
-            focusCoordinator(for: role).returnToPhoto(in: window, stagingPaste: true)
+            focus.returnToPhoto(in: window, stagingPaste: true)
         }
+    }
+
+    // Return can follow Paste before SwiftUI mounts the focused Apply button.
+    func awaitingPasteFocus(in mode: ReviewMode) -> Bool {
+        let role: ReviewWindow = mode == .grid ? .contactSheet : .preview
+        guard let draft = focusCoordinator(for: role).pendingPasteApply else { return false }
+        if let scope = selectionMetadataScope(in: mode) {
+            return selectionMetadataSession(for: scope)?.draft === draft
+        }
+        guard let capture = activeTab?.focused(in: mode) else { return false }
+        return editorialPastes[capture.id]?.draft === draft
+    }
+
+    func rememberMetadataPaste(_ draft: EditorialMetadataDraft) {
+        guard let clipboard = draft.clipboard else { return }
+        clipboard.appliedClears = draft.checked.filter { draft.value(for: $0) == .empty }
+        rememberMetadataPasteFields(draft.checked)
     }
 
     func rememberMetadataPasteFields(_ fields: Set<InspectorField>) {

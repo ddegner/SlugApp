@@ -68,6 +68,7 @@ extension Workspace {
             blocked: isQuitting || hasReviewModal, composing: composing, completing: completing,
             activityIsOpen: activityPresentation?.window == role,
             findIsOpen: activeTab?.showsFilenameFind == true,
+            awaitingPasteFocus: event.chord.key == "return" && awaitingPasteFocus(in: mode),
             hasFocusedPhoto: target.isThumbnailGrid && event.chord.key == "return" && activeTab?.thumbnailFocus(in: mode) != nil,
             verticalGridStep: verticalGridStep,
             alternateExportShortcut: preset.alternateExportShortcut, bindings: preset.bindings)

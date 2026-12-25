@@ -815,7 +815,7 @@ extension Workspace {
         guard !marksStore.isWriting(id) || (followsWrite && (paste?.canFollowMark(in: marksStore) ?? !session.unsent.isEmpty)) else { return }
         let lease = tab.lease
         let patch = edits.patch
-        if let paste { rememberMetadataPasteFields(paste.draft.checked) }
+        if let paste { rememberMetadataPaste(paste.draft) }
         let historyName = patch.caption == .unchanged || paste != nil ? "metadata edit" : "caption edit"
         let scheduled = takeMetadataAutosaveHistory(for: capture, in: tab)
         let history = scheduled ?? beginReviewAction(historyName, leases: [lease], targets: [id])

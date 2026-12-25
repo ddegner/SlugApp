@@ -846,6 +846,9 @@ final class ReviewInteractionUITests: XCTestCase {
         let includeCaption = fixture.preview.checkBoxes["include-metadata-Caption"]
         try await fixture.wait { apply.exists && includeCaption.exists }
         XCTAssertFalse(apply.isEnabled)
+        for title in ["Check All", "Check Populated Fields", "Uncheck All"] {
+            XCTAssertTrue(fixture.preview.buttons[title].exists)
+        }
         assertNoMarksInMetadataEditor(fixture.preview)
         XCTAssertFalse(fixture.preview.staticTexts["Replace Metadata"].exists)
         let staged = fixture.preview.textViews["selection-caption"]
@@ -872,10 +875,8 @@ final class ReviewInteractionUITests: XCTestCase {
         try await fixture.wait { includeCaption.exists && !apply.isEnabled }
         includeCaption.click()
         try await fixture.wait { apply.isEnabled && staged.value as? String == "Copied photo caption" }
-        fixture.app.typeKey(.return, modifierFlags: [])
-        XCTAssertTrue(apply.isEnabled)
         XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.sidecar(for: 2).path))
-        fixture.app.typeKey("s", modifierFlags: .command)
+        fixture.app.typeKey(.return, modifierFlags: [])
         try await fixture.wait { (try? self.savedMetadata("description", for: 2, in: fixture)) == "Copied photo caption" }
 
         fixture.app.typeKey("g", modifierFlags: [])
@@ -887,10 +888,12 @@ final class ReviewInteractionUITests: XCTestCase {
         fixture.app.typeKey("v", modifierFlags: [.command, .shift])
         let review = fixture.app.windows["review"]
         let batchApply = review.buttons["Apply to 2 Photos"]
-        try await fixture.wait { batchApply.isEnabled && review.checkBoxes["include-metadata-Caption"].exists }
+        try await fixture.wait { review.buttons["Apply"].isEnabled && review.checkBoxes["include-metadata-Caption"].exists }
+        XCTAssertFalse(batchApply.exists)
         XCTAssertFalse(review.staticTexts["2 Photos Selected"].exists)
         assertNoMarksInMetadataEditor(review)
-        fixture.app.typeKey(.rightArrow, modifierFlags: [])
+        fixture.app.menuBars.menuBarItems["Review"].click()
+        fixture.app.menuItems["Next Photo"].click()
         let decision = review.sheets.firstMatch
         try await fixture.wait {
             decision.buttons["Apply to 2 Photos"].exists && decision.buttons["Discard"].exists
@@ -951,6 +954,13 @@ final class ReviewInteractionUITests: XCTestCase {
         review.buttons["Check All"].click()
         try await fixture.wait { review.buttons["Uncheck All"].exists && review.staticTexts["Will clear"].firstMatch.exists }
         XCTAssertTrue(review.checkBoxes["include-metadata-Credit"].exists)
+        XCTAssertTrue(review.checkBoxes["include-metadata-Copyright"].exists)
+        review.buttons["Check Populated Fields"].click()
+        try await fixture.wait {
+            review.buttons["Apply"].isEnabled && !review.staticTexts["Will clear"].firstMatch.exists
+        }
+        XCTAssertEqual(review.checkBoxes["include-metadata-Caption"].value as? Int, 1)
+        XCTAssertEqual(review.checkBoxes["include-metadata-Credit"].value as? Int, 0)
         review.buttons["Uncheck All"].click()
         try await fixture.wait { !review.buttons["Apply"].isEnabled }
         let edited = review.textViews["selection-caption"]

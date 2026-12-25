@@ -20,6 +20,7 @@ struct ReviewKeyContext: Sendable {
     var completing = false
     var activityIsOpen = false
     var findIsOpen = false
+    var awaitingPasteFocus = false
     var hasFocusedPhoto = false
     /// Signed native collection geometry, supplied for this particular up/down event.
     var verticalGridStep: Int?
@@ -64,6 +65,9 @@ enum ReviewKeyRouter {
             return .intent(.closePreview)
         }
         guard context.canReview else { return .ignored }
+        if context.awaitingPasteFocus, chord == ShortcutChord(key: "return") {
+            return event.repeating ? .consumed : .intent(.command(.saveMetadata))
+        }
         if chord == ShortcutChord(key: "return"), context.surface.isThumbnailGrid {
             guard context.hasFocusedPhoto else { return .ignored }
             return event.repeating ? .consumed : .intent(.inspectCurrentPhoto)

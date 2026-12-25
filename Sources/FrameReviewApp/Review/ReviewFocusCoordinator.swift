@@ -28,6 +28,7 @@ final class ReviewFocusCoordinator {
     @ObservationIgnored private var photoNavigation: Field?
     @ObservationIgnored weak var folderNavigation: FolderListFocus?
     @ObservationIgnored var focusPhoto: (() -> Void)?
+    @ObservationIgnored weak var pendingPasteApply: EditorialMetadataDraft?
     @ObservationIgnored var deferLeavingMetadata: ((@escaping @MainActor () -> Void) -> Bool)?
 
     private var navigationTarget: ReviewFocusTarget { photoTarget == .grid ? .grid : .filmstrip }

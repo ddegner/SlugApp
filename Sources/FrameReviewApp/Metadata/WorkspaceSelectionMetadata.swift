@@ -466,12 +466,11 @@ extension Workspace {
 
     @discardableResult
     func stageSelectionMetadataPaste(
-        _ snapshot: EditorialMetadataSnapshot, sourceName: String, in expectedScope: SelectionMetadataScope? = nil
+        _ clipboard: EditorialClipboard, in expectedScope: SelectionMetadataScope? = nil
     ) -> Bool {
         guard activeTab?.canWrite == true, let session = activeSelectionMetadataSession(in: expectedScope), session.canStagePaste else { return false }
         session.draft = EditorialMetadataDraft(
-            clipboard: EditorialClipboard(sourceName: sourceName, snapshot: snapshot),
-            fields: preferences.metadataPasteFields ?? []
+            clipboard: clipboard, fields: clipboard.initialChecks(preferences.metadataPasteFields)
         )
         session.saveError = nil
         return true
@@ -563,7 +562,7 @@ extension Workspace {
             selectionMetadataState.loadGeneration = UUID()
         }
         let edit = session.batchEdit
-        if session.draft.isPaste { rememberMetadataPasteFields(session.draft.checked) }
+        rememberMetadataPaste(session.draft)
         session.isSaving = true
         session.saveError = nil
         let issue = batchScopeIssue(input.tab, lease: input.lease, captures: input.selected, acceptingSelection: true)

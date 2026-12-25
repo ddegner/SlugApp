@@ -70,7 +70,7 @@ struct BatchTemplateReviewTests {
             let original = try folderBytes(tab)
             if pasting {
                 let snapshot = try await workspace.metadata.readEditorialMetadataSnapshot(for: frames[3])
-                try #require(workspace.stageSelectionMetadataPaste(snapshot, sourceName: frames[3].filename))
+                try #require(workspace.stageSelectionMetadataPaste(.init(sourceName: frames[3].filename, snapshot: snapshot)))
             }
             workspace.editSelectionMetadata(.metadata(.caption), value: .text("Pending"))
             if invalid { workspace.editSelectionKeywords("\"unfinished", in: session.scope) }
@@ -291,7 +291,7 @@ struct BatchTemplateReviewTests {
                 #expect(saved.headline == "Revised headline" && saved.iptc[.city] == nil)
             }
             let snapshot = try await workspace.metadata.readEditorialMetadataSnapshot(for: frames[2])
-            #expect(workspace.stageSelectionMetadataPaste(snapshot, sourceName: frames[2].filename))
+            #expect(workspace.stageSelectionMetadataPaste(.init(sourceName: frames[2].filename, snapshot: snapshot)))
             #expect(session.draft.checked == [caption])
             workspace.editSelectionMetadata(city, value: .text("Cambridge"))
             #expect(session.draft.checked == [caption, city])
@@ -665,8 +665,9 @@ struct BatchTemplateReviewTests {
             tab.selection = Set(selected.map(\.id))
             let session = try await readySelection(in: workspace)
             let original = try folderBytes(tab)
-            let clipboard = try await workspace.metadata.readEditorialMetadataSnapshot(for: source)
-            #expect(workspace.stageSelectionMetadataPaste(clipboard, sourceName: source.filename, in: session.scope))
+            let snapshot = try await workspace.metadata.readEditorialMetadataSnapshot(for: source)
+            let clipboard = EditorialClipboard(sourceName: source.filename, snapshot: snapshot)
+            #expect(workspace.stageSelectionMetadataPaste(clipboard, in: session.scope))
             let paste = session.draft
             try #require(paste.isPaste)
             #expect(session.canEdit && !session.canSave)
@@ -687,6 +688,108 @@ struct BatchTemplateReviewTests {
                 #expect(try Data(contentsOf: frame.primary.url) == original[frame.filename])
             }
             #expect(try Data(contentsOf: source.sidecar) == original[source.sidecar.lastPathComponent])
+        }
+    }
+
+    @Test func checkPopulatedReplacesChecksUsingCurrentPasteValuesWithinTheLayout() {
+        let snapshot = EditorialMetadataSnapshot(values: XMPMetadata(
+            caption: "Original", headline: " \t", keywords: ["News"],
+            iptc: [.city: .text("Boston"), .altText: .text("Hidden"), .personsShown: .list([" ", "\n"])]
+        ), creators: [])
+        let clipboard = EditorialClipboard(sourceName: "Source.jpg", snapshot: snapshot)
+        #expect(clipboard.initialChecks([.metadata(.headline), .iptc(.personsShown), .metadata(.caption)]) == [.metadata(.caption)])
+        let draft = EditorialMetadataDraft(clipboard: clipboard)
+        let shown = Set(MetadataLocation.paste.initial.inspectorRows(editorialOnly: true))
+        #expect(draft.checked.isEmpty && !draft.canApply)
+        draft.setAll(true, within: shown)
+        #expect(draft.checked == shown && draft.checked.contains(.metadata(.copyright)))
+        draft.edit(.metadata(.caption), value: .text(""))
+        draft.edit(.metadata(.credit), value: .text("Typed credit"))
+        draft.editKeywords("")
+        draft.setChecked(false, for: .metadata(.credit))
+        draft.setChecked(true, for: .iptc(.altText))
+        draft.checkPopulated(within: shown)
+        #expect(draft.checked == [.metadata(.credit), .iptc(.city)])
+        #expect(draft.patch.credit == .set("Typed credit"))
+        #expect(draft.patch.caption == .unchanged && draft.patch.iptc[.altText] == nil)
+        draft.setAll(false)
+        #expect(!draft.canApply && draft.value(for: .metadata(.credit)) == .shared(.text("Typed credit")))
+        draft.editKeywords("\"unfinished")
+        draft.checkPopulated(within: shown)
+        #expect(draft.hasInvalidKeywords && !draft.canApply)
+    }
+
+    @Test(arguments: [1, 2])
+    func newCopyProtectsCopyrightAndOnlyAnAppliedClearRepeats(count: Int) async throws {
+        try await withFrames { workspace, tab, frames in
+            let targets = Array(frames.prefix(count))
+            let first = targets[0], source = frames[3]
+            let caption = InspectorField.metadata(.caption), copyright = InspectorField.metadata(.copyright)
+            for target in targets {
+                let baseline = try await workspace.metadata.read(target.sidecar)
+                _ = try await workspace.metadata.apply(XMPPatch(copyright: .set("© " + target.filename)),
+                                                       to: target.sidecar, expected: baseline.version)
+            }
+            tab.selection = Set(targets.map(\.id))
+            tab.focus = first.id
+            workspace.preferences.showInspector = true
+            workspace.loadFocusedMetadata()
+            await workspace.focusedMetadataTask?.value
+            if count > 1 { _ = try await readySelection(in: workspace) }
+            workspace.rememberMetadataPasteFields([caption, copyright])
+            try await #require(workspace.copyEditorialMetadata(from: source)).value
+
+            @MainActor func stage() throws -> EditorialMetadataDraft {
+                try #require(workspace.canPasteEditorialMetadata)
+                workspace.pasteEditorialMetadata()
+                return try #require(workspace.selectionMetadataSession?.draft ?? workspace.editorialPastes[first.id]?.draft)
+            }
+            @MainActor func discard() {
+                if count > 1 { workspace.discardSelectionMetadataEdits() }
+                else { workspace.discardEditorialPaste(for: first) }
+            }
+            @MainActor func apply() async throws {
+                let save = workspace.metadataSaveAction(in: .grid)
+                try #require(save.isEnabled)
+                save.perform()
+                try await #require(workspace.selectionMetadataSession?.saveTask ?? workspace.metadataSaves.write(for: first.id)).value
+                await workspace.selectionMetadataLoadTask?.value
+            }
+
+            let proposed = try stage()
+            #expect(proposed.checked == [caption])
+            proposed.setChecked(true, for: copyright)
+            discard()
+            #expect(workspace.preferences.metadataPasteFields == [caption, copyright])
+            let safe = try stage()
+            #expect(safe.checked == [caption])
+            safe.edit(.metadata(.headline), value: .text("One-time headline"))
+            try await apply()
+            for target in targets {
+                let saved = try await workspace.metadata.read(target.sidecar).metadata
+                #expect(saved.copyright == "© " + target.filename)
+                #expect(saved.caption == self.caption(for: source.primary.url))
+                #expect(saved.headline == "One-time headline")
+            }
+
+            let explicit = try stage()
+            // Typing a value into a blank does not authorize clearing it on repeat.
+            #expect(explicit.checked == [caption])
+            explicit.setChecked(true, for: copyright)
+            try await apply()
+            for target in targets {
+                let saved = try await workspace.metadata.read(target.sidecar).metadata
+                #expect(saved.copyright == "")
+                #expect(saved.headline == "One-time headline")
+            }
+            #expect(try stage().checked == [caption, copyright])
+            discard()
+            // A new Copy resets the deliberate clear, even when the file is the same.
+            for nextSource in [source, frames[4]] {
+                try await #require(workspace.copyEditorialMetadata(from: nextSource)).value
+                #expect(try stage().checked == [caption])
+                discard()
+            }
         }
     }
 
@@ -747,8 +850,12 @@ struct BatchTemplateReviewTests {
         }
     }
 
-    @Test(arguments: [1, 2], [false, true])
-    func explicitApplyAndSaveShortcutSkipTheDeparturePrompt(count: Int, shortcut: Bool) async throws {
+    enum PasteApplication: CaseIterable {
+        case click, saveShortcut, immediateReturn, returnKey, keypadEnter, checkCaption, checkPopulated
+    }
+
+    @Test(arguments: [1, 2], PasteApplication.allCases)
+    func explicitApplyAndSaveShortcutSkipTheDeparturePrompt(count: Int, method: PasteApplication) async throws {
         let app = NSApplication.shared
         try await withFrames { workspace, tab, frames in
             let targets = Array(frames.prefix(count))
@@ -760,7 +867,8 @@ struct BatchTemplateReviewTests {
             await workspace.focusedMetadataTask?.value
             if count > 1 { _ = try await readySelection(in: workspace) }
             try await #require(workspace.copyEditorialMetadata(from: frames[3])).value
-            workspace.rememberMetadataPasteFields([.metadata(.caption)])
+            let firstPaste = method == .checkCaption || method == .checkPopulated
+            if !firstPaste { workspace.rememberMetadataPasteFields([.metadata(.caption)]) }
 
             let inspector = MetadataInspector(workspace: workspace, tab: tab, surfaceMode: .grid)
                 .modifier(MetadataDeparturePrompt(workspace: workspace, role: .contactSheet))
@@ -768,6 +876,7 @@ struct BatchTemplateReviewTests {
             let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 320, height: 900),
                                   styleMask: [.titled], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
+            window.appearance = NSAppearance(named: count == 1 ? .aqua : .darkAqua)
             window.contentView = host
             workspace.windowRouter.register(window, as: .contactSheet)
             defer {
@@ -778,27 +887,62 @@ struct BatchTemplateReviewTests {
             @MainActor func settle() async {
                 for _ in 0..<12 { host.layoutSubtreeIfNeeded(); await Task.yield() }
             }
-            window.orderBack(nil)
+            @MainActor func click(_ point: NSPoint) throws {
+                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    let event = try #require(NSEvent.mouseEvent(with: type, location: point,
+                        modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                        context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+                    app.sendEvent(event)
+                }
+            }
+            window.makeKeyAndOrderFront(nil)
             await settle()
             try #require(!workspace.reviewCommandAction(.saveMetadata, surfaceMode: .grid).isEnabled)
             let paste = ReviewKeyEvent(chord: .init(key: "v", modifiers: [.command, .shift]))
             let staged = workspace.routeReviewKey(paste, surface: .grid, mode: .grid)
             try #require(staged)
             let session = workspace.selectionMetadataSession
-            if shortcut {
-                // A repeat paste and ⌘S can arrive in the same render turn.
-                let save = ReviewKeyEvent(chord: .init(key: "s", modifiers: .command))
+            switch method {
+            case .saveShortcut, .immediateReturn:
+                // A repeat paste and its confirmation can arrive in the same render turn.
+                let save = ReviewKeyEvent(chord: method == .immediateReturn
+                    ? .init(key: "return") : .init(key: "s", modifiers: .command))
                 let handled = workspace.routeReviewKey(save, surface: .grid, mode: .grid)
                 try #require(handled)
-            } else {
+            case .returnKey, .keypadEnter, .checkCaption, .checkPopulated:
+                await settle()
+                if firstPaste {
+                    try #require(!workspace.metadataSaveAction(in: .grid).isEnabled)
+                    let draft = try #require(session?.draft ?? workspace.editorialPastes[targets[0].id]?.draft)
+                    if method == .checkCaption {
+                        try click(NSPoint(x: 15, y: host.frame.height - 42))
+                    } else {
+                        // Exercise the three icon buttons on an initially empty checklist.
+                        let y = host.frame.height - 17
+                        try click(NSPoint(x: 20, y: y))
+                        await settle()
+                        #expect(draft.checked.contains(.metadata(.copyright)))
+                        try click(NSPoint(x: 68, y: y))
+                        await settle()
+                        #expect(draft.checked.isEmpty)
+                        try click(NSPoint(x: 44, y: y))
+                    }
+                    await settle()
+                    #expect(draft.checked == [.metadata(.caption)])
+                    try #require(workspace.metadataSaveAction(in: .grid).isEnabled)
+                }
+                let keypad = method == .keypadEnter
+                let text = keypad ? "\u{3}" : "\r"
+                let event = try #require(NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: keypad ? .numericPad : [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, characters: text, charactersIgnoringModifiers: text,
+                    isARepeat: false, keyCode: keypad ? 76 : 36))
+                app.sendEvent(event)
+            case .click:
                 await settle()
                 // The trailing button in the inspector footer is Apply for both scopes.
-                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                    let event = try #require(NSEvent.mouseEvent(with: type, location: NSPoint(x: host.frame.width - 30, y: 18),
-                        modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                        context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
-                    app.sendEvent(event)
-                }
+                try click(NSPoint(x: host.frame.width - 30, y: 18))
             }
             #expect(workspace.selectionMetadataState.departure == nil)
             let write = try #require(session?.saveTask ?? workspace.metadataSaves.write(for: targets[0].id))
@@ -825,7 +969,10 @@ struct BatchTemplateReviewTests {
             tab.focus = target.id
             workspace.loadFocusedMetadata()
             await workspace.focusedMetadataTask?.value
-            try await #require(workspace.copyEditorialMetadata(from: source)).value
+            let snapshot = try await workspace.metadata.readEditorialMetadataSnapshot(
+                for: source, applying: XMPPatch(iptc: [.altText: .set(.text("A mountain at sunset"))])
+            )
+            workspace.editorialClipboard = EditorialClipboard(sourceName: source.filename, snapshot: snapshot)
             workspace.rememberMetadataPasteFields([.iptc(.altText), .metadata(.caption)])
             workspace.pasteEditorialMetadata()
             let paste = try #require(workspace.editorialPastes[target.id]?.draft)

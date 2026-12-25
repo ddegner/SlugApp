@@ -1,6 +1,17 @@
 import FrameReviewCore
 import Observation
 
+extension IPTCValue {
+    // Ignore whitespace for automatic checks without rewriting the photographer's text.
+    var isPopulatedForPaste: Bool {
+        switch self {
+        case .text(let text): text.contains { !$0.isWhitespace }
+        case .list(let items): items.contains { item in item.contains { !$0.isWhitespace } }
+        case .records(let records): records.contains { $0.fields.values.contains(where: \.isPopulatedForPaste) }
+        }
+    }
+}
+
 /// Shared by direct selection edits and pastes. Checking controls inclusion independently
 /// of the text being edited, so unchecking a field never loses a proposed value.
 @MainActor @Observable
@@ -60,6 +71,16 @@ final class EditorialMetadataDraft {
     func setAll(_ enabled: Bool, within shown: Set<InspectorField>? = nil) {
         if enabled { checked.formUnion(availableFields.intersection(shown ?? availableFields)) }
         else { checked.removeAll() }
+    }
+
+    func checkPopulated(within shown: Set<InspectorField>) {
+        guard isPaste else { return }
+        checked = availableFields.intersection(shown).filter { field in
+            // Keep incomplete input selected so the editor can explain why Apply is unavailable.
+            if field == .metadata(.keywords), invalidKeywords { return true }
+            guard case .shared(let value) = value(for: field) else { return false }
+            return value.isPopulatedForPaste
+        }
     }
 
     func reset(_ field: InspectorField) {

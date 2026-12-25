@@ -182,7 +182,22 @@ struct MetadataSidebarTests {
         defer { window.close() }
         let caption = try #require(editor("Caption value", in: host))
         let headline = try #require(editor("Headline value", in: host))
-        #expect(editor("Osaka", in: host) == nil)
+        let editorialDraft = workspace.selectionMetadataSession?.draft ?? workspace.editorialPastes.values.first?.draft
+        if paste {
+            let draft = try #require(editorialDraft)
+            #expect(editor("Osaka", in: host) != nil)
+            draft.setAll(true, within: Set(layout.visibleMetadataFields(includingExtended: true)))
+            await settle(host)
+            #expect(editor("Creator value", in: host) != nil)
+            draft.setAll(false)
+            await settle(host)
+            #expect(editor("Osaka", in: host) == nil)
+            #expect(editor("Creator value", in: host) == nil)
+            draft.setChecked(true, for: .iptc(.city))
+            await settle(host)
+        }
+        let collapsedCity = editor("Osaka", in: host)
+        #expect((collapsedCity != nil) == paste)
         #expect(editor("Accessible description", in: host) == nil)
         #expect(editor("Creator value", in: host) == nil)
         try #require(window.makeFirstResponder(caption))
@@ -216,6 +231,10 @@ struct MetadataSidebarTests {
         #expect(coordinator.advanceField(backwards: false, in: window))
         #expect(coordinator.actualTarget(in: window) == .metadata(.metadata(.keywords)))
         #expect(coordinator.advanceField(backwards: false, in: window))
+        if paste {
+            #expect(coordinator.actualTarget(in: window) == .metadata(.iptc(IPTCEditTarget(field: .city))))
+            #expect(coordinator.advanceField(backwards: false, in: window))
+        }
         #expect(coordinator.actualTarget(in: window) == .metadata(.metadata(.caption)))
 
         layout.moveFields([.metadata(.headline)], before: .metadata(.caption), in: .metadata)
@@ -230,24 +249,61 @@ struct MetadataSidebarTests {
         let location: MetadataLocation = paste ? .paste : batch ? .batch : .details
         workspace.expandMetadata(true, at: location, in: .preview)
         await settle(host)
-        #expect(editor("Osaka", in: host) == nil)
+        #expect(editor("Osaka", in: host) === collapsedCity)
+        #expect(editor("Accessible description", in: host) == nil)
         workspace.expandMetadata(true, at: location, in: .contactSheet)
         await settle(host)
         let city = try #require(editor("Osaka", in: host))
+        if paste { #expect(city === collapsedCity) }
         let keywords = try #require(editor("Keyword", in: host))
         try #require(window.makeFirstResponder(keywords))
         #expect(coordinator.advanceField(backwards: false, in: window))
         #expect(coordinator.actualTarget(in: window) == .metadata(.iptc(IPTCEditTarget(field: .altText))))
         #expect(coordinator.advanceField(backwards: false, in: window))
         #expect(coordinator.actualTarget(in: window) == .metadata(.iptc(IPTCEditTarget(field: .city))))
-        if let draft = workspace.selectionMetadataSession?.draft ?? workspace.editorialPastes.values.first?.draft {
+        #expect((city as? NSTextField)?.currentEditor() != nil)
+        if let draft = editorialDraft {
             #expect(draft.checked == (paste ? [.iptc(.city)] : []))
             #expect(draft.edits.isEmpty && draft.keywordInput == nil)
+            if paste {
+                let description = try #require(editor("Accessible description", in: host))
+                draft.setChecked(true, for: .iptc(.altText))
+                workspace.expandMetadata(false, at: location, in: .contactSheet)
+                await settle(host)
+                #expect(editor("Accessible description", in: host) === description)
+                #expect(editor("Osaka", in: host) === city)
+                #expect(editor("Creator value", in: host) == nil)
+                workspace.expandMetadata(true, at: location, in: .contactSheet)
+                draft.setAll(false)
+                await settle(host)
+                // Typing into an unchecked extended field must check it without moving it.
+                #expect(editor("Osaka", in: host) === city)
+                #expect(draft.checked.isEmpty)
+                try #require(window.makeFirstResponder(city))
+            }
         }
         let cityEditor = try #require((city as? NSTextField)?.currentEditor() as? NSTextView)
         cityEditor.setSelectedRange(NSRange(location: 0, length: cityEditor.string.utf16.count))
         cityEditor.insertText("Kyoto", replacementRange: cityEditor.selectedRange())
         await settle(host)
+        if paste {
+            #expect(editorialDraft?.checked == [.iptc(.city)])
+            #expect(editor("Kyoto", in: host) === city)
+            // Apply is enabled. Return still belongs to the active Caption editor.
+            let text = try #require(caption as? NSTextView)
+            try #require(window.makeFirstResponder(text))
+            text.setSelectedRange(NSRange(location: text.string.utf16.count, length: 0))
+            let enter = try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
+                isARepeat: false, keyCode: 36))
+            window.sendEvent(enter)
+            await settle(host)
+            #expect(editorialDraft?.value(for: .metadata(.caption)) == .shared(.text("Caption value\n")))
+            #expect(window.firstResponder === text)
+            #expect(editorialDraft?.checked == [.metadata(.caption), .iptc(.city)])
+            editorialDraft?.setChecked(false, for: .metadata(.caption))
+        }
         if batch {
             #expect(workspace.selectionMetadataSession?.draft.checked == [.iptc(.city)])
             workspace.saveSelectionMetadata()
