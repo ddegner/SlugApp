@@ -51,6 +51,12 @@ extension Workspace {
         else { saved.ingestDestinations.append(entry) }
     }
 
+    func reuseIngestDestination(_ lease: FolderLease, in draft: IngestDraft) -> Bool {
+        guard let existing = saved.ingestDestinations.first(where: { $0.id == lease.url.path }) else { return false }
+        addIngestDestination(lease, name: existing.name, to: draft)
+        return true
+    }
+
     func addIngestDestination(_ lease: FolderLease, name: String, to draft: IngestDraft) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canEditTransferDraft(draft), !trimmed.isEmpty else { return }

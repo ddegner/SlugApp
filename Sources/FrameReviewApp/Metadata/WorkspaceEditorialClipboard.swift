@@ -6,7 +6,7 @@ struct EditorialClipboard {
     let snapshot: EditorialMetadataSnapshot
 }
 
-@MainActor
+@MainActor @Observable
 final class SingleEditorialPaste {
     let tabID: UUID
     let origin: ReviewMode
@@ -15,6 +15,10 @@ final class SingleEditorialPaste {
     var save: PendingMetadataEdit?
     let clipboard: EditorialClipboard
     let draft: EditorialMetadataDraft
+
+    func canFollowMark(in store: ReviewMarksStore) -> Bool {
+        save == nil && store.entry(for: capture.id).hasQueuedMark
+    }
 
     init(tabID: UUID, capture: PhotoCapture, expectedSidecarVersion: XMPVersion,
          clipboard: EditorialClipboard, fields: Set<InspectorField> = [], origin: ReviewMode = .grid) {
@@ -141,7 +145,7 @@ extension Workspace {
     }
 
     func discardEditorialPaste(for capture: PhotoCapture) {
-        guard !marksStore.isWriting(capture.id) else { return }
+        guard !marksStore.isWriting(capture.id) || editorialPastes[capture.id]?.canFollowMark(in: marksStore) == true else { return }
         editorialPastes.removeValue(forKey: capture.id)
         if marksStore.error(for: capture.id) != nil {
             reloadMetadata(capture)

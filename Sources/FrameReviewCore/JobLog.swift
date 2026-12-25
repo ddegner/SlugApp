@@ -196,6 +196,8 @@ public struct JobLogSnapshot: Sendable {
     }
 
     public let entries: [JobLogEvent]
+    /// Includes events excluded by search, workflow, job and file-event filters.
+    public let totalEntryCount: Int
     public let jobs: [Job]
     public let storageError: String?
     public var transferResults: [UUID: JobLogEvent.TransferResult] = [:]
@@ -391,7 +393,8 @@ public final class JobLog: @unchecked Sendable {
                 let text = query.search.trimmingCharacters(in: .whitespacesAndNewlines)
                 let matches = chronological.lazy.map(\.element.event).filter { query.includes($0, matching: text) }
                 let entries = query.order == .newestFirst ? Array(matches.reversed()) : Array(matches)
-                continuation.resume(returning: JobLogSnapshot(entries: entries, jobs: jobs, storageError: error,
+                continuation.resume(returning: JobLogSnapshot(entries: entries, totalEntryCount: chronological.count,
+                                                               jobs: jobs, storageError: error,
                                                                transferResults: transfers))
             }
         }

@@ -99,8 +99,12 @@ struct IngestDestinationSection: View {
     private func chooseFolder() {
         workspace.pickFolder("Choose an APFS destination folder", transferDraft: draft) { url in
             let folder = PendingFolder(lease: FolderLease(url))
-            name = workspace.saved.ingestDestinations.first { $0.id == folder.id }?.name
-                ?? IngestDestination.suggestedName(for: folder.lease.url)
+            if workspace.reuseIngestDestination(folder.lease, in: draft) {
+                cursorID = folder.id
+                focus.wrappedValue = .destinations
+                return
+            }
+            name = IngestDestination.suggestedName(for: folder.lease.url)
             pending = folder
         }
     }

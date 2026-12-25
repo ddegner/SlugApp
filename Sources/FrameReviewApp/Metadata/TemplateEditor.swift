@@ -29,18 +29,14 @@ struct TemplateEditor: View {
     }
 
     private enum Prompt {
-        case replaceDraft(TemplateToLoad)
         case saveNamed
         case renameNamed(CaptionTemplatePreset)
-        case deleteNamed(CaptionTemplatePreset)
         case error(title: String, message: String)
 
         var title: String {
             switch self {
-            case .replaceDraft: "Replace Template Draft?"
             case .saveNamed: "Save Named Template"
             case .renameNamed: "Rename Template"
-            case .deleteNamed: "Delete Saved Template?"
             case .error(let title, _): title
             }
         }
@@ -225,9 +221,6 @@ struct TemplateEditor: View {
     @ViewBuilder
     private func promptActions(_ prompt: Prompt) -> some View {
         switch prompt {
-        case .replaceDraft(let target):
-            Button("Keep Editing", role: .cancel) {}
-            Button("Load Template", role: .destructive) { stage(target) }
         case .saveNamed:
             TextField("Template Name", text: $templateName)
             Button("Cancel", role: .cancel) {}
@@ -238,9 +231,6 @@ struct TemplateEditor: View {
             Button("Cancel", role: .cancel) {}
             Button("Rename") { renameTemplate(preset) }
                 .disabled(trimmedTemplateName.isEmpty)
-        case .deleteNamed(let preset):
-            Button("Cancel", role: .cancel) {}
-            Button("Delete Template", role: .destructive) { deleteTemplate(preset) }
         case .error:
             Button("OK", role: .cancel) {}
         }
@@ -249,12 +239,8 @@ struct TemplateEditor: View {
     @ViewBuilder
     private func promptMessage(_ prompt: Prompt) -> some View {
         switch prompt {
-        case .replaceDraft(let target):
-            Text("Loading \(target.name) will replace the unsaved changes in this form.")
         case .saveNamed, .renameNamed:
             EmptyView()
-        case .deleteNamed(let preset):
-            Text("Remove “\(preset.name)” from Saved Templates?")
         case .error(_, let message):
             Text(message)
         }
@@ -310,7 +296,7 @@ struct TemplateEditor: View {
                 }
                 Menu("Delete Template") {
                     ForEach(presets, id: \.id) { preset in
-                        Button(preset.name, role: .destructive) { prompt = .deleteNamed(preset) }
+                        Button(preset.name, role: .destructive) { deleteTemplate(preset) }
                     }
                 }
             }
@@ -381,8 +367,6 @@ struct TemplateEditor: View {
     private func deleteTemplate(_ preset: CaptionTemplatePreset) {
         do {
             try workspace.deleteNamedCaptionTemplate(preset.id)
-            if case .named(let id) = session.origin, id == preset.id { session.origin = .detached(preset.name) }
-            session.status = "Deleted \(preset.name)"
         } catch {
             reportNamedTemplateError("Could Not Delete Template", error)
         }
@@ -444,14 +428,6 @@ struct TemplateEditor: View {
     }
 
     private func requestLoad(_ target: TemplateToLoad) {
-        if session.editing.hasChanges && (direct != nil || session.editing.differs(from: target.template)) {
-            prompt = .replaceDraft(target)
-        } else {
-            stage(target)
-        }
-    }
-
-    private func stage(_ target: TemplateToLoad) {
         let origin: BatchTemplateSession.Origin
         switch target {
         case .blank, .file: origin = .detached(target.name)
@@ -460,7 +436,7 @@ struct TemplateEditor: View {
             origin = preset.id == IngestMetadataPresets.freelance.id ? .detached(preset.name) : .named(preset.id)
         }
         let load: @MainActor @Sendable () -> Void = { [workspace] in
-            workspace.batchEditor.load(target.template, origin: origin, details: workspace.ingestCreatorDefaults)
+            workspace.loadBatchTemplate(target.template, origin: origin)
         }
         if direct == nil { load() }
         else { workspace.showBatchTemplate(in: window, loading: load) }

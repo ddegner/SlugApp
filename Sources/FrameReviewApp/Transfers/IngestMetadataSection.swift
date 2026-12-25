@@ -4,7 +4,7 @@ import SwiftUI
 struct IngestMetadataSection: View {
     private enum TemplateMenuChoice: Hashable {
         case template(IngestTemplateChoice)
-        case save, delete
+        case save, delete(UUID)
     }
 
     let workspace: Workspace
@@ -14,8 +14,6 @@ struct IngestMetadataSection: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.undoManager) private var undoManager
     @State private var editingFields = false
-    @State private var deletingTemplate = false
-    @State private var deletionID: UUID?
     @State private var namingTemplate = false
     @State private var templateName = ""
     @State private var templateError: String?
@@ -66,7 +64,6 @@ struct IngestMetadataSection: View {
         .sheet(isPresented: $editingFields) {
             MetadataFieldsLayoutSheet(workspace: workspace, location: .ingest)
         }
-        .sheet(isPresented: $deletingTemplate) { deleteTemplateSheet }
         .alert("Save as Template", isPresented: $namingTemplate) {
             TextField("Template Name", text: $templateName)
             Button("Cancel", role: .cancel) {}
@@ -88,25 +85,33 @@ struct IngestMetadataSection: View {
         let named = workspace.templateLibrary.namedPresets
         let presets: [(TemplateMenuChoice?, String)] = (builtIn + named).map { (.template(.named($0.id)), $0.name) }
         let list = presets + [(.template(.current), "Current Template"), (.save, "Save as Template…")]
-        let commands = named.isEmpty ? list : list + [(.delete, "Delete Template…")]
+        let deletions: [(TemplateMenuChoice?, String)] = named.map { (.delete($0.id), $0.name) }
         let selection = Binding<TemplateMenuChoice?>(get: {
             draft.ingestOptions.template.map(TemplateMenuChoice.template)
         }, set: { choice in
             switch choice {
             case .template(let preset): load(preset)
             case .save: beginSaveTemplate()
-            case .delete:
-                deletionID = selectedNamedTemplate?.id ?? named.first?.id
-                deletingTemplate = true
+            case .delete(let id):
+                guard let preset = named.first(where: { $0.id == id }) else { return }
+                guard let manager = undoManager ?? workspace.transferWindow(for: draft)?.undoManager else {
+                    templateError = "Undo is unavailable. The template was kept."
+                    return
+                }
+                do {
+                    try workspace.deleteIngestTemplate(preset, from: draft, undoManager: manager)
+                    templateError = nil
+                } catch { templateError = error.localizedDescription }
             case nil: break
             }
         })
         return IngestTabPopUp(title: "Template", selection: selection,
-                              choices: commands,
+                              choices: list,
                               order: [IngestTabSection.template.rawValue],
                               separatorsBefore: named.isEmpty ? [presets.count, presets.count + 1]
                                   : [builtIn.count, presets.count, presets.count + 1],
-                              placeholder: "Choose Template…")
+                              placeholder: "Choose Template…",
+                              submenu: ("Delete Template", deletions))
         .frame(maxWidth: 192, alignment: .leading)
         .fixedSize()
         .help("Load a template’s values and rules")
@@ -125,32 +130,6 @@ struct IngestMetadataSection: View {
         templateName = selectedNamedTemplate?.name ?? ""
         templateError = nil
         namingTemplate = true
-    }
-
-    private var deleteTemplateSheet: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Delete Template").font(.headline)
-            Picker("Saved Template", selection: $deletionID) {
-                ForEach(workspace.templateLibrary.namedPresets) { preset in
-                    Text(verbatim: preset.name).tag(preset.id as UUID?)
-                }
-            }
-            HStack {
-                Spacer()
-                Button("Cancel", role: .cancel) { deletingTemplate = false }
-                Button("Delete Template", role: .destructive) {
-                    guard let preset = workspace.templateLibrary.namedPresets.first(where: { $0.id == deletionID }) else { return }
-                    do {
-                        try workspace.deleteIngestTemplate(preset, from: draft)
-                        templateError = nil
-                    } catch { templateError = error.localizedDescription }
-                    deletingTemplate = false
-                }
-                .disabled(deletionID == nil)
-            }
-        }
-        .padding(16)
-        .frame(width: 360)
     }
 
     private func load(_ choice: IngestTemplateChoice) {

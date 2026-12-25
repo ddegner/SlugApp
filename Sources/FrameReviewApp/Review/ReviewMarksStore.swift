@@ -34,6 +34,7 @@ final class ReviewMarksEntry {
     fileprivate var pendingRating: (id: UUID, value: Int)?
     fileprivate var pendingLabel: (id: UUID, value: String)?
     fileprivate var pendingTag: (id: UUID, value: Bool)?
+    var hasQueuedMark: Bool { pendingRating != nil || pendingLabel != nil || pendingTag != nil }
     var queuedRating: Int? { pendingRating?.value }
     var displayedRating: Int? { queuedRating ?? rating }
     var displayedLabel: String? { pendingLabel?.value ?? portableLabel }

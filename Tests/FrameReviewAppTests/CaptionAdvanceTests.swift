@@ -36,6 +36,110 @@ struct CaptionAdvanceTests {
         }
     }
 
+    @Test(arguments: [MetadataWritePolicy.sidecar, .sidecarAndJPEG, .jpeg])
+    func marksKeepASinglePasteAndApplyFollowsTheLastMark(_ policy: MetadataWritePolicy) async throws {
+        try await withShortlist(mode: .grid, writeMode: policy) { workspace, tab, captures in
+            let target = captures[0]
+            tab.scope = .all
+            tab.selection = []
+            workspace.changeFilters()
+            await workspace.focusedMetadataTask?.value
+            try await stagePaste(from: captures[2], onto: target, in: tab, workspace: workspace)
+            let paste = try #require(workspace.editorialPastes[target.id])
+            paste.draft.edit(.metadata(.caption), value: .text("After marking"))
+            let rating = try #require(workspace.registerReviewMark(.rating(4), for: [target], in: tab, mode: .grid))
+            await rating.value
+            #expect(workspace.selectionMetadataState.departure == nil && workspace.editorialPastes[target.id] === paste)
+            let current = try #require(tab.focused)
+            #expect(try await workspace.metadata.readReviewMetadata(for: current).values.caption != "After marking")
+            try #require(workspace.registerReviewMark(.tag(true), for: [current], in: tab, mode: .grid) != nil)
+            try #require(workspace.registerReviewMark(.label(.blue), for: [current], in: tab, mode: .grid) != nil)
+            let apply = workspace.metadataSaveAction(in: .grid)
+            try #require(apply.isEnabled)
+            apply.perform()
+            #expect(!workspace.metadataSaveAction(in: .grid).isEnabled)
+            await workspace.metadataSaves.drainWrites()
+            #expect(workspace.selectionMetadataState.departure == nil && workspace.editorialPastes[target.id] == nil)
+            #expect(tab.selection.isEmpty && tab.focus == target.id)
+            let saved = try await XMPStore().readReviewMetadata(for: #require(tab.focused))
+            #expect(saved.values.caption == "After marking" && saved.values.rating == 4)
+            #expect(saved.tagged == true && saved.values.label == LocalLabel.blue.title)
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func previewMarkAsksBeforeAdvancingAwayFromAPaste(autoAdvance: Bool) async throws {
+        try await withShortlist(mode: .preview, writeMode: .sidecar) { workspace, tab, captures in
+            let target = captures[0]
+            tab.selection = []
+            workspace.preferences.autoAdvance = autoAdvance
+            workspace.loadFocusedMetadata()
+            await workspace.focusedMetadataTask?.value
+            try await stagePaste(from: captures[2], onto: target, in: tab, workspace: workspace)
+            let task = workspace.registerReviewMark(.tag(false), for: [target], in: tab, mode: .preview)
+            if autoAdvance {
+                let request = try #require(workspace.selectionMetadataState.departure)
+                #expect(task == nil && tab.focus == target.id)
+                workspace.resolveSelectionMetadataDeparture(request, decision: .discard)
+                #expect(tab.focus == captures[1].id && workspace.editorialPastes[target.id] == nil)
+            } else {
+                #expect(task != nil && workspace.selectionMetadataState.departure == nil)
+                await task?.value
+                #expect(tab.focus == target.id && workspace.editorialPastes[target.id] != nil)
+                workspace.discardEditorialPaste(for: try #require(tab.focused))
+            }
+            await workspace.metadataSaves.drainWrites()
+        }
+    }
+
+    @Test func markCannotApproveAnOutsideEditDuringAPaste() async throws {
+        try await withShortlist(mode: .grid, writeMode: .sidecar) { workspace, tab, captures in
+            let target = captures[0]
+            tab.selection = []
+            workspace.loadFocusedMetadata()
+            await workspace.focusedMetadataTask?.value
+            try await stagePaste(from: captures[2], onto: target, in: tab, workspace: workspace)
+            let paste = try #require(workspace.editorialPastes[target.id])
+            paste.draft.edit(.metadata(.caption), value: .text("Proposed"))
+            let writer = XMPStore()
+            let original = paste.expectedSidecarVersion
+            _ = try await writer.apply(XMPPatch(caption: .set("External")), to: target.sidecar, expected: original)
+            let task = try #require(workspace.registerReviewMark(.rating(3), for: [target], in: tab, mode: .grid))
+            await task.value
+            await workspace.focusedMetadataTask?.value
+            #expect(paste.expectedSidecarVersion == original)
+            workspace.metadataSaveAction(in: .grid).perform()
+            await workspace.metadataSaves.drainWrites()
+            #expect(workspace.editorialPastes[target.id] === paste)
+            let metadata = try await writer.read(target.sidecar).metadata
+            #expect(metadata.caption == "External" && metadata.rating == 3)
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func filtersAskOnlyWhenThePasteTargetOrSelectionChanges(selected: Bool) async throws {
+        try await withShortlist(mode: .grid) { workspace, tab, captures in
+            let target = captures[0]
+            tab.selection = selected ? [target.id] : []
+            try await stagePaste(from: captures[2], onto: target, in: tab, workspace: workspace)
+            let paste = try #require(workspace.editorialPastes[target.id])
+            workspace.setFilenameQuery(target.filename, in: tab)
+            #expect(tab.filenameQuery == target.filename && tab.focus == target.id)
+            workspace.clearReviewFilters(in: tab)
+            #expect(workspace.selectionMetadataState.departure == nil && workspace.editorialPastes[target.id] === paste)
+            #expect(tab.filenameQuery.isEmpty && tab.focus == target.id)
+            if selected {
+                workspace.select(captures[1].id, modifiers: .command)
+            } else {
+                workspace.applyReviewFilter(.scope(.selected))
+            }
+            let request = try #require(workspace.selectionMetadataState.departure)
+            #expect(tab.focus == target.id && tab.scope == .all)
+            workspace.resolveSelectionMetadataDeparture(request, decision: .discard)
+            #expect(workspace.editorialPastes[target.id] == nil)
+        }
+    }
+
     @Test func filteringAnUnselectedPhotoWaitsForItsPaste() async throws {
         try await withShortlist(mode: .grid) { workspace, tab, captures in
             let target = captures[0]

@@ -156,7 +156,7 @@ extension Workspace {
                 NSSound.beep()
                 return
             }
-            if let problem = reviewHistoryAdmissionProblem(effect, targets: action.targets) {
+            if let problem = reviewHistoryAdmissionProblem(effect, targets: action.targets, direction: direction) {
                 NSSound.beep()
                 reviewHistoryStatusID = postReviewStatus(problem)
                 return
@@ -229,7 +229,7 @@ extension Workspace {
     }
 
     private func reviewHistoryAdmissionProblem(
-        _ effect: ReviewHistoryEffect, targets: Set<String>
+        _ effect: ReviewHistoryEffect, targets: Set<String>, direction: ReviewHistoryDirection
     ) -> String? {
         for id in targets where marksStore.isWriting(id)
             || draftStore.draft(for: id)?.isDirty == true || hasPendingEditorialPaste(for: id) {
@@ -242,6 +242,8 @@ extension Workspace {
             if let reason = transferBlock(for: capture) { return reason }
         }
         switch effect {
+        case .templateLoad(let change):
+            return change.problem(in: batchEditor, direction: direction)
         case .files, .locations, .copies:
             return canAcceptFolderTransfer && transferCommitTask == nil ? nil : "Wait for the current file operation to finish."
         case .folders(let changes):
@@ -279,6 +281,10 @@ extension Workspace {
             change.surveyRows?.apply(direction)
         case .surveyRows(let change):
             change.apply(direction)
+        case .templateLoad(let change):
+            change.apply(direction, to: batchEditor)
+        case .templateDeletion(let change):
+            try change.apply(direction, in: self)
         case .copies, .locations:
             guard let operations else { throw FileOperationError.invalidRecipe }
             reviewFileReplayID = jobID

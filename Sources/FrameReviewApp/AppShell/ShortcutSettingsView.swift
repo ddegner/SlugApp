@@ -139,7 +139,7 @@ struct ShortcutSettingsView: View {
                         let baseName = library.presets.first { $0.id == preset.basePresetID }?.name ?? ShortcutPreset.defaultName
                         prompt = .reset(id: preset.id, name: preset.name, baseName: baseName)
                     }
-                    .disabled(preset.isBuiltIn)
+                    .disabled(!preset.canReset)
                     Divider()
                     Button("Delete Set…", role: .destructive) {
                         recording = nil

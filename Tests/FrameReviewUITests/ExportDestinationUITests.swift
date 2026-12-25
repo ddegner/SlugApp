@@ -61,9 +61,11 @@ final class ExportDestinationUITests: XCTestCase {
         try await fixture.wait { window.exists && rows.count == 6 }
         for count in (4...6).reversed() {
             window.buttons["Remove Destination"].click()
-            let remove = app.buttons["Remove"].firstMatch
-            try await fixture.wait { remove.isHittable }
-            remove.click()
+            try await fixture.wait { rows.count == count - 1 }
+            XCTAssertFalse(app.buttons["Remove"].firstMatch.exists)
+            app.typeKey("z", modifierFlags: .command)
+            try await fixture.wait { rows.count == count && rows.element(boundBy: 3).isSelected }
+            app.typeKey("z", modifierFlags: [.command, .shift])
             try await fixture.wait { rows.count == count - 1 }
         }
         app.typeKey("e", modifierFlags: .shift)

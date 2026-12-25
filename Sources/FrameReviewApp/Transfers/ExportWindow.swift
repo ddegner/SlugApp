@@ -39,7 +39,7 @@ struct ExportWindowView: View {
     @State private var editing: ExportDestination?
     @State private var choosingApp = false
     @State private var pendingAppPreset: (ExportNativePackage, ExportNativePackage.Preset)?
-    @State private var confirmingRemoval = false
+    @Environment(\.undoManager) private var undoManager
     @FocusState private var listFocused: Bool
 
     private var workflow: ExportWorkflow { workspace.exports }
@@ -112,16 +112,6 @@ struct ExportWindowView: View {
             catch { if !isUserCancelledError(error) { workflow.draft?.error = error.localizedDescription } }
         }
         .fileDialogDefaultDirectory(URL(filePath: "/Applications", directoryHint: .isDirectory))
-        .alert("Remove \(workflow.draft?.destinations.selected?.name ?? "destination")?", isPresented: $confirmingRemoval) {
-            Button("Cancel", role: .cancel) { listFocused = true }
-            Button("Remove", role: .destructive) {
-                guard let draft = workflow.draft else { return }
-                draft.destinations.removeSelected()
-                draft.chooseDestination(draft.destinations.selection)
-                workspace.saveDestinations(draft)
-                listFocused = true
-            }
-        }
     }
 
     private func close() {
@@ -221,7 +211,10 @@ struct ExportWindowView: View {
                 let item = draft.destinations.selected
                 HStack(spacing: 6) {
                     addMenu(draft)
-                    Button { confirmingRemoval = true } label: {
+                    Button {
+                        workspace.removeExportDestination(from: draft, undoManager: undoManager ?? workflow.pickerWindow?.undoManager)
+                        listFocused = true
+                    } label: {
                         Label("Remove Destination", systemImage: "minus")
                             .frame(width: 24, height: 24).contentShape(Rectangle())
                     }

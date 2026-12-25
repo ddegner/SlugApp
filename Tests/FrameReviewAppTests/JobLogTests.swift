@@ -245,13 +245,17 @@ struct JobLogTests {
         try await withLogPath { path in
             let log = JobLog(fileURL: path)
             let export = path.deletingLastPathComponent().appending(path: "Saved.jsonl")
+            #expect(await log.snapshot().totalEntryCount == 0)
             log.record(.init(jobID: UUID(), workflow: .ingest, severity: .error, step: "Failure",
                              message: "A photo could not be read"))
+            let hidden = await log.snapshot(matching: .init(workflow: .export))
+            #expect(hidden.entries.isEmpty && hidden.totalEntryCount == 1)
             try await log.save(to: export)
             let exported = try Data(contentsOf: export)
             #expect(exported == (try Data(contentsOf: path)))
             try await log.clear()
             #expect(await log.snapshot().entries.isEmpty)
+            #expect(await log.snapshot().totalEntryCount == 0)
             #expect((try Data(contentsOf: path)).isEmpty)
             #expect(try Data(contentsOf: export) == exported)
             log.record(.init(jobID: nil, workflow: .application, step: "Next", message: "Saved"))

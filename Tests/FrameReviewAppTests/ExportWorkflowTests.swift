@@ -8,6 +8,43 @@ import Testing
 
 @MainActor
 struct ExportWorkflowTests {
+    @Test func removingADestinationCanUndoAndRedoWithoutReplacingOtherRows() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let (workspace, tab, _) = try await openBatch(in: fixture)
+        defer { workspace.close(tab) }
+        workspace.selectAll()
+        workspace.beginExport()
+        let draft = try #require(workspace.exports.draft)
+        let original = draft.destinations.items
+        let removed = original[1]
+        draft.chooseDestination(removed.id)
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        undo.beginUndoGrouping()
+        workspace.removeExportDestination(from: draft, undoManager: undo)
+        undo.endUndoGrouping()
+        #expect(undo.undoActionName == "Remove Destination")
+        #expect(draft.destinations.selection == original[2].id)
+        #expect(workspace.saved.exportDestinations?.items == original.filter { $0.id != removed.id })
+        let new = ExportDestination(name: "New Desk", target: .website("https://example.com"))
+        try draft.destinations.put(new)
+        undo.undo()
+        #expect(workspace.saved.exportDestinations?.items == original + [new])
+        #expect(draft.destinations.selected == removed)
+        draft.chooseDestination(new.id)
+        undo.redo()
+        #expect(!draft.destinations.items.contains(removed) && draft.destinations.selected == new)
+        #expect(workspace.saved.exportDestinations == draft.destinations)
+        let replacement = ExportDestination(name: removed.name, target: .website("https://example.org"))
+        try draft.destinations.put(replacement)
+        undo.undo()
+        #expect(draft.destinations.selected == replacement && !draft.destinations.items.contains(removed))
+        #expect(draft.error?.contains("already exists") == true)
+        #expect(workspace.exports.records.isEmpty)
+        await workspace.writeTask?.value
+    }
+
     @Test func websiteDestinationsOpenOnlyTheirSavedURL() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }

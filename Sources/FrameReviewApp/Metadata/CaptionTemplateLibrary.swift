@@ -76,6 +76,13 @@ final class CaptionTemplateLibrary {
         storeNamedCaptionTemplates(templates)
     }
 
+    func restore(_ preset: CaptionTemplatePreset) throws {
+        guard !containsNamedPreset(named: preset.name), !namedPresets.contains(where: { $0.id == preset.id }) else {
+            throw CaptionTemplateLibraryError.duplicateName
+        }
+        storeNamedCaptionTemplates(namedPresets + [preset])
+    }
+
     private func checkedCaptionTemplateName(_ name: String) throws -> String {
         let label = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !label.isEmpty, label.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil else {

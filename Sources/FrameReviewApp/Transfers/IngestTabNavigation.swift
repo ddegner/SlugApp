@@ -180,6 +180,7 @@ struct IngestTabPopUp<Selection: Hashable>: NSViewRepresentable {
     let order: [Int]
     let separatorsBefore: Set<Int>
     var placeholder: String?
+    var submenu: (title: String, items: [(value: Selection, label: String)])?
     @Environment(\.ingestTabNavigation) private var navigation
     @Environment(\.isEnabled) private var enabled
 
@@ -198,11 +199,14 @@ struct IngestTabPopUp<Selection: Hashable>: NSViewRepresentable {
         let coordinator = context.coordinator
         coordinator.selection = $selection
         coordinator.values = choices.map(\.value)
+        coordinator.submenuValues = submenu?.items.map(\.value) ?? []
         coordinator.navigation = navigation
         let labels = choices.map(\.label)
+        let submenuLabels = submenu.map { [$0.title] + $0.items.map(\.label) } ?? []
         if (labels != coordinator.labels || separatorsBefore != coordinator.separatorsBefore
-            || placeholder != coordinator.placeholder), let menu = button.menu {
+            || placeholder != coordinator.placeholder || submenuLabels != coordinator.submenuLabels), let menu = button.menu {
             coordinator.labels = labels
+            coordinator.submenuLabels = submenuLabels
             coordinator.separatorsBefore = separatorsBefore
             coordinator.placeholder = placeholder
             menu.removeAllItems()
@@ -217,6 +221,18 @@ struct IngestTabPopUp<Selection: Hashable>: NSViewRepresentable {
                 let item = NSMenuItem(title: label, action: nil, keyEquivalent: "")
                 item.tag = index + 1
                 menu.addItem(item)
+            }
+            if let submenu, !submenu.items.isEmpty {
+                menu.addItem(.separator())
+                let parent = NSMenuItem(title: submenu.title, action: nil, keyEquivalent: "")
+                let children = NSMenu(title: submenu.title)
+                for (index, choice) in submenu.items.enumerated() {
+                    let item = children.addItem(withTitle: choice.label, action: #selector(Coordinator.chooseSubitem(_:)), keyEquivalent: "")
+                    item.target = coordinator
+                    item.tag = index
+                }
+                parent.submenu = children
+                menu.addItem(parent)
             }
             button.invalidateIntrinsicContentSize()
         }
@@ -254,6 +270,8 @@ struct IngestTabPopUp<Selection: Hashable>: NSViewRepresentable {
         var selection: Binding<Selection>
         var values: [Selection] = []
         var labels: [String] = []
+        var submenuValues: [Selection] = []
+        var submenuLabels: [String] = []
         var separatorsBefore: Set<Int> = []
         var placeholder: String?
 
@@ -262,6 +280,10 @@ struct IngestTabPopUp<Selection: Hashable>: NSViewRepresentable {
         @objc func choose(_ sender: NSPopUpButton) {
             let index = (sender.selectedItem?.tag ?? 0) - 1
             if values.indices.contains(index) { selection.wrappedValue = values[index] }
+        }
+
+        @objc func chooseSubitem(_ item: NSMenuItem) {
+            if submenuValues.indices.contains(item.tag) { selection.wrappedValue = submenuValues[item.tag] }
         }
     }
 }

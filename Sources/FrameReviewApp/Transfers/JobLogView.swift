@@ -171,6 +171,7 @@ struct JobLogView: View {
                     Button("Open Log File", action: openFile)
                     Divider()
                     Button("Clear Log…", role: .destructive) { confirmsClear = true }
+                        .disabled((snapshot?.totalEntryCount ?? 0) == 0)
                 }
                 .commandOption(.events)
             }
@@ -197,7 +198,7 @@ struct JobLogView: View {
         }
         .fileDialogMessage("Save Log")
         .fileDialogConfirmationLabel("Save")
-        .confirmationDialog("Clear the log?", isPresented: $confirmsClear) {
+        .confirmationDialog("Clear the entire log?", isPresented: $confirmsClear) {
             Button("Clear Log", role: .destructive) {
                 Task {
                     openError = nil
@@ -205,6 +206,8 @@ struct JobLogView: View {
                     catch { openError = error.localizedDescription }
                 }
             }
+        } message: {
+            Text("This removes all log entries, including those hidden by filters. You can’t undo this.")
         }
         .searchable(text: $query.search, placement: .toolbar, prompt: "Search Log")
         .onChange(of: workspace.jobLogRequest, initial: true) { _, request in

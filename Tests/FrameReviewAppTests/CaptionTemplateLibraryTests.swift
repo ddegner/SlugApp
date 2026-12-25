@@ -5,6 +5,71 @@ import Testing
 
 @MainActor
 struct CaptionTemplateLibraryTests {
+    @Test func replacingATemplateRestoresTheEntireUnfinishedDraftAndItsRevertTarget() async throws {
+        let support = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: support) }
+        let workspace = testWorkspace(supportDirectory: support)
+        let saved = try workspace.saveNamedCaptionTemplate(CaptionTemplate(caption: "Initial"), named: "Morning")
+        let editor = workspace.batchEditor
+        workspace.loadBatchTemplate(saved.template, origin: .named(saved.id))
+        editor.editing.draft.editTemplateText("Unfinished caption", for: .caption)
+        editor.editing.draft.setTemplateFieldChecked(false, for: .common(.caption))
+        editor.editing.draft.editTemplateText("Reporter", for: .credit)
+        let unfinished = editor.editing.draft
+        let next = CaptionTemplate(caption: "New assignment")
+        workspace.loadBatchTemplate(next, origin: .detached("New.xmp"))
+        #expect(editor.editing.draft.caption == "New assignment")
+        #expect(workspace.reviewUndoHistory.next(.undo)?.name == "Load Template")
+        workspace.runReviewHistory(.undo)
+        await workspace.reviewUndoTask?.value
+        #expect(editor.origin == .named(saved.id) && editor.editing.draft == unfinished && editor.editing.hasChanges)
+        var copy = editor.editing
+        copy.restoreSaved()
+        #expect(copy.draft.caption == "Initial" && !copy.hasChanges)
+        workspace.runReviewHistory(.redo)
+        await workspace.reviewUndoTask?.value
+        #expect(editor.origin == .detached("New.xmp") && !editor.editing.hasChanges)
+        #expect(editor.editing.draft.caption == "New assignment")
+        editor.editing.draft.editTemplateText("Later edit", for: .caption)
+        workspace.runReviewHistory(.undo)
+        await workspace.reviewUndoTask?.value
+        #expect(editor.editing.draft.caption == "Later edit")
+        #expect(workspace.reviewUndoHistory.next(.undo)?.name == "Load Template")
+        await workspace.writeTask?.value
+    }
+
+    @Test func undoDeletedTemplatePreservesIdentityValuesAndNewerPresets() async throws {
+        let support = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: support) }
+        let workspace = testWorkspace(supportDirectory: support)
+        let preset = try workspace.saveNamedCaptionTemplate(
+            CaptionTemplate(caption: "Morning"), named: "Desk", ingestLayout: workspace.metadataLayout(for: .ingest),
+            ingestReverseGeocodesGPS: true
+        )
+        workspace.loadBatchTemplate(preset.template, origin: .named(preset.id))
+        workspace.batchEditor.editing.draft.editTemplateText("Personal edit", for: .caption)
+        try workspace.deleteNamedCaptionTemplate(preset.id)
+        #expect(workspace.batchEditor.origin == .detached(preset.name))
+        #expect(workspace.reviewUndoHistory.next(.undo)?.name == "Delete Template")
+        let other = try workspace.saveNamedCaptionTemplate(CaptionTemplate(caption: "Evening"), named: "Second")
+        workspace.runReviewHistory(.undo)
+        await workspace.reviewUndoTask?.value
+        #expect(workspace.templateLibrary.namedPresets == [preset, other])
+        #expect(workspace.batchEditor.origin == .named(preset.id))
+        #expect(workspace.batchEditor.editing.draft.caption == "Personal edit")
+        let flush = try #require(workspace.flushPendingSaves())
+        #expect(await flush.value)
+        #expect(testWorkspace(supportDirectory: support).templateLibrary.namedPresets == [preset, other])
+        workspace.runReviewHistory(.redo)
+        await workspace.reviewUndoTask?.value
+        #expect(workspace.templateLibrary.namedPresets == [other])
+        let replacement = try workspace.saveNamedCaptionTemplate(CaptionTemplate(caption: "Later"), named: "DESK")
+        workspace.runReviewHistory(.undo)
+        await workspace.reviewUndoTask?.value
+        #expect(workspace.templateLibrary.namedPresets == [replacement, other])
+        await workspace.writeTask?.value
+    }
+
     @Test func olderWorkspaceRetainsTheCurrentTemplate() throws {
         var oldWorkspace = SavedWorkspace()
         let current = CaptionTemplate(caption: "Old desk template")

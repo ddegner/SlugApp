@@ -50,6 +50,8 @@ enum ReviewHistoryEffect {
     case metadata(files: [MetadataFileChange], labels: [ReviewLocalLabelChange])
     case arrangement(ReviewArrangementChange)
     case surveyRows(SurveyRowChange)
+    case templateLoad(BatchTemplateLoad)
+    case templateDeletion(CaptionTemplateDeletion)
     case files(ReviewFileHistory)
     case copies(UUID)
     case locations([FileLocationReceipt])
@@ -61,6 +63,8 @@ enum ReviewHistoryEffect {
         case .arrangement(let change):
             (change.before?.historyByteCount ?? 0) + change.after.historyByteCount + (change.surveyRows?.overhead ?? 0)
         case .surveyRows(let change): change.overhead
+        case .templateLoad(let change): change.overhead
+        case .templateDeletion(let change): change.overhead
         case .files(let change): change.byteCount
         case .copies: 128
         case .locations(let receipts): receipts.count * 512

@@ -742,7 +742,7 @@ extension Workspace {
         else if photo.hasAmbiguousCompanions { problem = "Check ambiguous companion files." }
         else if !canWriteMetadata(for: photo, in: tab) {
             problem = transferBlock(for: photo) ?? sidecarWriteProblem(for: photo) ?? "Metadata needs a writable folder."
-        } else if marks.isPending && !(paste == nil && (hasScheduledMetadataAutosave(for: photo)
+        } else if marks.isPending && paste?.canFollowMark(in: marksStore) != true && !(paste == nil && (hasScheduledMetadataAutosave(for: photo)
                     || (canAdvance && session.editsToSave.isEmpty))) {
             problem = "A save is in progress."
         } else if !canAdvance && !(paste?.draft.canApply ?? (!session.editsToSave.isEmpty || retryableInspectorWrite(for: photo) != nil)) {

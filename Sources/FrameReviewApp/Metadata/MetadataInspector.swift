@@ -240,11 +240,13 @@ struct MetadataInspector: View {
     private func editorialInspector(
         _ draft: EditorialMetadataDraft, session: SelectionMetadataSession?, snapshot: InspectorPresentationSnapshot
     ) -> some View {
+        let waitingForMark = snapshot.capture.flatMap { workspace.editorialPastes[$0.id] }?.canFollowMark(in: workspace.marksStore) == true
+        let isSaving = session?.isSaving ?? (snapshot.pending && !waitingForMark)
         let canEdit: Bool
         if let session {
             canEdit = session.canEdit && tab.canWrite
         } else if let capture = snapshot.capture {
-            canEdit = permitsEditing(capture) && !snapshot.pending && workspace.canWriteMetadata(for: capture, in: tab)
+            canEdit = permitsEditing(capture) && !isSaving && workspace.canWriteMetadata(for: capture, in: tab)
         } else {
             canEdit = false
         }
@@ -260,7 +262,7 @@ struct MetadataInspector: View {
             workspace: workspace, mode: mode, session: session, draft: draft, layout: layout,
             extendedMetadataExpanded: extendedMetadataExpanded,
             fieldFocus: $focusedGroupField, iptcFocus: $focusedGroupIPTC,
-            canEdit: canEdit, canReorder: permitsFieldReordering, isSaving: session?.isSaving ?? snapshot.pending,
+            canEdit: canEdit, canReorder: permitsFieldReordering, isSaving: isSaving,
             apply: save, discard: {
                 if let session { workspace.discardSelectionMetadataEdits(in: session.scope) }
                 else if let capture = snapshot.capture { workspace.discardEditorialPaste(for: capture) }

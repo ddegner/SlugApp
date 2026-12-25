@@ -172,6 +172,99 @@ final class BatchTemplateWindowUITests: XCTestCase {
         XCTAssertFalse(cities.contains { $0.stringValue == "Cambridge" })
     }
 
+    func testDeleteSavedTemplateFromIngestCanUndoAndRedoWithoutAsking() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        try await fixture.start(openPreview: false)
+        let app = fixture.app
+        app.typeKey("g", modifierFlags: .command)
+        let ingest = app.windows["ingest"]
+        let picker = ingest.popUpButtons["Template"]
+        try await fixture.wait { picker.isHittable }
+        picker.click()
+        app.menuItems["Save as Template…"].click()
+        let name = app.textFields["Template Name"]
+        try await fixture.wait { name.isHittable }
+        name.click()
+        name.typeText("Sports desk")
+        app.buttons["Save"].click()
+        try await fixture.wait { picker.value as? String == "Sports desk" }
+        picker.click()
+        let delete = app.menuItems["Delete Template"]
+        delete.hover()
+        let item = delete.menuItems["Sports desk"]
+        try await fixture.wait { item.isHittable }
+        item.click()
+        try await fixture.wait { picker.value as? String == "Choose Template…" }
+        XCTAssertFalse(ingest.sheets.firstMatch.exists)
+        app.typeKey("z", modifierFlags: .command)
+        try await fixture.wait { picker.value as? String == "Sports desk" }
+        app.typeKey("z", modifierFlags: [.command, .shift])
+        try await fixture.wait { picker.value as? String == "Choose Template…" }
+    }
+
+    func testDeleteSavedTemplateFromDetailsKeepsTheDraftAndSupportsUndo() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        try await fixture.start(openPreview: false)
+        let app = fixture.app
+        let window = app.windows["review"]
+        try await openBlankTemplate(in: fixture)
+        let picker = window.menuButtons["Template"]
+        let caption = window.textFields["Caption"]
+        caption.click()
+        caption.typeText("Evening edition")
+        picker.click()
+        app.menuItems["Save As…"].click()
+        let name = app.textFields["Template Name"]
+        try await fixture.wait { name.isHittable }
+        name.click()
+        name.typeText("Evening")
+        app.buttons["Save"].click()
+        try await fixture.wait { picker.value as? String == "Evening" }
+        picker.click()
+        let delete = app.menuItems["Delete Template"]
+        delete.hover()
+        let item = delete.menuItems["Evening"]
+        try await fixture.wait { item.isHittable }
+        item.click()
+        XCTAssertFalse(window.sheets.firstMatch.exists)
+        XCTAssertEqual(caption.value as? String, "Evening edition")
+        picker.click()
+        XCTAssertFalse(delete.exists)
+        app.typeKey(.escape, modifierFlags: [])
+        app.typeKey("z", modifierFlags: .command)
+        picker.click()
+        try await fixture.wait { delete.exists }
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertEqual(caption.value as? String, "Evening edition")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.sidecar(for: 1).path))
+    }
+
+    func testLoadOverEditedTemplateUsesUndoAndRedoWithoutAsking() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        try await fixture.start(openPreview: false)
+        let app = fixture.app
+        let window = app.windows["review"]
+        try await openBlankTemplate(in: fixture)
+        let picker = window.menuButtons["Template"]
+        let caption = window.textFields["Caption"]
+        caption.click()
+        caption.typeText("Unfinished caption")
+        try await fixture.wait { picker.value as? String == "Blank Template, edited" }
+        picker.click()
+        app.menuItems["Freelance Client"].click()
+        try await fixture.wait { picker.value as? String == "Freelance Client" }
+        XCTAssertFalse(window.sheets.firstMatch.exists)
+        app.typeKey("z", modifierFlags: .command)
+        try await fixture.wait { caption.value as? String == "Unfinished caption" }
+        XCTAssertEqual(picker.value as? String, "Blank Template, edited")
+        app.typeKey("z", modifierFlags: [.command, .shift])
+        try await fixture.wait { picker.value as? String == "Freelance Client" }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.sidecar(for: 1).path))
+    }
+
     func testSelectionFollowsContactSheetAndKeepsDraftAfterApply() async throws {
         let fixture = try ReviewUIFixture(folderName: "Boston 10K")
         defer { fixture.stop() }

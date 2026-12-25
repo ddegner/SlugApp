@@ -469,6 +469,51 @@ extension ExportDraft {
 }
 
 extension Workspace {
+    func removeExportDestination(from draft: ExportDraft, undoManager: UndoManager?) {
+        guard let item = draft.destinations.selected,
+              let index = draft.destinations.items.firstIndex(where: { $0.id == item.id }) else { return }
+        guard let undoManager else {
+            draft.error = "Undo is unavailable. The destination was kept."
+            return
+        }
+        changeExportDestination(item, at: index, restoring: false, in: draft, undoManager: undoManager)
+    }
+
+    // Replay just this row. The photographer may have edited or added other presets since removal.
+    private func changeExportDestination(_ item: ExportDestination, at index: Int, restoring: Bool,
+                                         in draft: ExportDraft, undoManager: UndoManager) {
+        guard exports.draft === draft, exports.canChangeDestination else { return }
+        if restoring {
+            guard !draft.destinations.items.contains(where: {
+                $0.id == item.id || $0.name.localizedCaseInsensitiveCompare(item.name) == .orderedSame
+            }) else {
+                draft.error = "A destination named “\(item.name)” already exists."
+                return
+            }
+            draft.destinations.items.insert(item, at: min(index, draft.destinations.items.count))
+            draft.chooseDestination(item.id)
+        } else {
+            guard draft.destinations.items.contains(item) else {
+                draft.error = "The destination changed. Its new settings were kept."
+                return
+            }
+            if draft.destinations.selection == item.id {
+                draft.destinations.removeSelected()
+                draft.chooseDestination(draft.destinations.selection)
+            } else {
+                draft.destinations.items.removeAll { $0.id == item.id }
+            }
+        }
+        saveDestinations(draft)
+        undoManager.registerUndo(withTarget: draft) { [weak self, weak undoManager] draft in
+            MainActor.assumeIsolated {
+                guard let undoManager else { return }
+                self?.changeExportDestination(item, at: index, restoring: !restoring, in: draft, undoManager: undoManager)
+            }
+        }
+        undoManager.setActionName("Remove Destination")
+    }
+
     func saveDestinations(_ draft: ExportDraft) {
         guard saved.exportDestinations != draft.destinations else { return }
         saved.exportDestinations = draft.destinations

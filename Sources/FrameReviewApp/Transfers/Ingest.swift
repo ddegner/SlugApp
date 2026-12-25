@@ -974,10 +974,24 @@ extension Workspace {
         draft.ingestOptions.template = .named(preset.id)
     }
 
-    func deleteIngestTemplate(_ preset: CaptionTemplatePreset, from draft: IngestDraft) throws {
+    func deleteIngestTemplate(_ preset: CaptionTemplatePreset, from draft: IngestDraft, undoManager: UndoManager) throws {
         guard canEditTransferDraft(draft) else { return }
-        try deleteNamedCaptionTemplate(preset.id)
-        if draft.ingestOptions.template == .named(preset.id) { draft.ingestOptions.template = nil }
+        let deletion = CaptionTemplateDeletion(preset, in: self)
+        try deletion.apply(.redo, in: self)
+        registerTemplateDeletion(deletion, in: draft, undoManager: undoManager)
+    }
+
+    private func registerTemplateDeletion(_ deletion: CaptionTemplateDeletion, in draft: IngestDraft, undoManager: UndoManager) {
+        undoManager.registerUndo(withTarget: draft) { [weak self, weak undoManager] draft in
+            MainActor.assumeIsolated {
+                guard let self, let undoManager, self.canEditTransferDraft(draft) else { return }
+                do {
+                    try deletion.apply(undoManager.isUndoing ? .undo : .redo, in: self)
+                    self.registerTemplateDeletion(deletion, in: draft, undoManager: undoManager)
+                } catch { draft.error = error.localizedDescription }
+            }
+        }
+        undoManager.setActionName("Delete Template")
     }
 
     func planIngest(

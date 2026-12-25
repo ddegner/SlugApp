@@ -110,15 +110,18 @@ extension Workspace {
         let inspecting = targets.count == 1 && activeTab === tab && tab.focus == first.id
             && (mode == .preview || mode == .compare)
         func changesSelection() -> Bool {
-            if inspecting && preferences.autoAdvance && (visible.rating != nil || visible.tag != nil) { return true }
-            if targets.contains(where: { hasPendingEditorialPaste(for: $0.id) }) { return true }
+            if inspecting && (visible.rating != nil || visible.tag != nil) {
+                // Preview holds a newly filtered photo until the photographer moves on.
+                if !preferences.autoAdvance && hasPendingEditorialPaste(for: first.id) { return false }
+                if preferences.autoAdvance && tab.navigationTarget(by: 1, surfaceMode: mode) != nil { return true }
+            }
             if let picked = visible.tag, tab.mode == .survey || tab.scope.filtersByTag {
                 var projected = marksStore.displaySnapshot
                 for capture in targets { projected[capture.id, default: LocalMark()].picked = picked }
                 return selectionMetadataScopeChanges(in: tab, marks: projected)
             }
             return visible.hidesFrame(in: tab) && targets.contains {
-                tab.position[$0.id] != nil && tab.selection.contains($0.id)
+                tab.position[$0.id] != nil && (tab.selection.contains($0.id) || hasPendingEditorialPaste(for: $0.id))
             }
         }
         if deferSelectionMetadataDeparture(in: tab.id, when: changesSelection(), resume: { [weak self, weak tab] in
@@ -809,7 +812,7 @@ extension Workspace {
             }
             return
         }
-        guard !marksStore.isWriting(id) || (followsWrite && paste == nil && !session.unsent.isEmpty) else { return }
+        guard !marksStore.isWriting(id) || (followsWrite && (paste?.canFollowMark(in: marksStore) ?? !session.unsent.isEmpty)) else { return }
         let lease = tab.lease
         let patch = edits.patch
         if let paste { rememberMetadataPasteFields(paste.draft.checked) }
@@ -854,7 +857,7 @@ extension Workspace {
                 if let paste {
                     plan = try await metadata.planCaptureEditorialPaste(
                         paste.clipboard.snapshot, fields: patch, to: capture, policy: policy,
-                        expectedSidecarVersion: paste.expectedSidecarVersion, baseline: draft.snapshot, readOrder: readOrder
+                        expectedSidecarVersion: paste.expectedSidecarVersion, baseline: source.snapshot, readOrder: readOrder
                     )
                 } else {
                     plan = try await metadata.planCaptureWrite(
@@ -965,6 +968,14 @@ extension Workspace {
             certifyDraftWrite(for: saved, sidecarRevision: write.sidecarRevision)
             displaySavedMark(write.snapshot, mark: mark, for: saved)
             let current = write.publishingSidecar(in: saved, reviewed: capture)
+            // Follow only the version this mark actually replaced. An intervening
+            // outside edit must still conflict when the photographer applies the paste.
+            if let paste = editorialPastes[capture.id], paste.capture == capture || paste.capture == current {
+                paste.capture = current
+                if paste.expectedSidecarVersion == write.previousVersion {
+                    paste.expectedSidecarVersion = write.snapshot.version
+                }
+            }
             advanceSelectionBaselineForMark(replacing: capture, version: target.write.expectedVersion,
                                              with: current, snapshot: write.snapshot)
             if let draft, draft.snapshot.version != write.previousVersion {
@@ -1039,7 +1050,15 @@ extension Workspace {
         try templateLibrary.renameNamedCaptionTemplate(id, to: name)
     }
 
-    func deleteNamedCaptionTemplate(_ id: UUID) throws { try templateLibrary.deleteNamedCaptionTemplate(id) }
+    func deleteNamedCaptionTemplate(_ id: UUID) throws {
+        guard let preset = templateLibrary.namedPresets.first(where: { $0.id == id }) else {
+            throw CaptionTemplateLibraryError.missing
+        }
+        let deletion = CaptionTemplateDeletion(preset, in: self)
+        try deletion.apply(.redo, in: self)
+        let action = beginReviewAction("Delete Template", leases: [], targets: [])
+        reviewUndoHistory.finish(action, with: .templateDeletion(deletion))
+    }
 
     func saveCurrentCaptionTemplate(_ template: CaptionTemplate) -> Bool {
         templateLibrary.saveCurrentCaptionTemplate(template)

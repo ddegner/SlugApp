@@ -221,32 +221,41 @@ extension Workspace {
         ratings enabledRatings: Set<Int>? = nil, colors enabledColors: Set<LocalLabel>? = nil,
         filenameQuery: String? = nil, marks projectedMarks: [String: LocalMark]? = nil
     ) -> Bool {
-        // A paste can belong to the current photo even with an empty selection.
-        if editorialPastes.values.contains(where: { $0.tabID == tab.id && $0.draft.hasPendingChanges }) {
-            return true
-        }
+        let paste = editorialPastes.values.first { $0.tabID == tab.id && $0.draft.hasPendingChanges }
         let ids = selectedIDs ?? tab.selection
-        let captures = ids.compactMap { tab.byID[$0] }
+        // Test the current photo against the proposed filters even when it isn't selected.
+        // Keep the actual selection separate so Show Selected still excludes it.
+        var candidates = ids
+        if let paste { candidates.insert(paste.capture.id) }
+        let captures = candidates.compactMap { tab.byID[$0] }
+        let marks = projectedMarks ?? marksStore.displaySnapshot
         let query = tab.makeFilenameFindQuery(filenameQuery ?? tab.filenameQuery)
         let projection = ReviewProjection.calculate(
             captures,
             filters: .init(scope: scope ?? tab.scope, selectedIDs: ids,
                            ratings: enabledRatings ?? tab.enabledRatings, colors: enabledColors ?? tab.enabledColors),
-            marks: projectedMarks ?? marksStore.displaySnapshot, ratings: ratings,
+            marks: marks, ratings: ratings,
             labels: portableLabels, knownLabelIDs: knownLabelIDs,
             query: query, names: query.isEmpty ? nil : captures.map(FilenameFindNames.init),
             sort: .filename, dates: [:], orderedIDs: [], reverse: false
         )
-        let nextSheet = Set(projection.captures.map(\.id))
+        let visible = Set(projection.captures.map(\.id))
+        let nextSheet = ids.intersection(visible)
         let session = selectionMetadataState.sessions.values.first { $0.scope.tabID == tab.id && $0.isDirty }
-        guard let session, session.origin == .survey else {
+        if let paste {
+            let id = paste.capture.id
+            guard tab.focused(in: paste.origin)?.id == id else { return true }
+            if paste.origin == .survey {
+                if marks[id]?.picked != true { return true }
+            } else if !visible.contains(id) { return true }
+        }
+        guard (paste?.origin ?? session?.origin) == .survey else {
             return nextSheet != (session?.scope.captureIDs ?? tab.visibleSelectionIDs)
         }
         // Only photos leaving the sheet now are deselected. Independent table picks survive.
         let removed = tab.visibleSelectionIDs.subtracting(nextSheet)
-        let marks = projectedMarks ?? marksStore.displaySnapshot
         let nextTable = ids.subtracting(removed).filter { tab.byID[$0] != nil && marks[$0]?.picked == true }
-        return nextTable != session.scope.captureIDs
+        return nextTable != (session?.scope.captureIDs ?? tab.selectedIDs(in: .survey))
     }
 
     func resolveSelectionMetadataDeparture(_ departure: SelectionMetadataDeparture, decision: SelectionMetadataDeparture.Decision) {

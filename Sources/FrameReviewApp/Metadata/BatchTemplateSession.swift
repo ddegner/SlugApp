@@ -6,7 +6,7 @@ import Observation
 /// is closed or a new folder has no selection. Only Apply captures a target.
 @MainActor @Observable
 final class BatchTemplateSession {
-    enum Origin {
+    enum Origin: Equatable {
         case current, named(UUID), detached(String)
     }
 
@@ -113,7 +113,62 @@ final class BatchTemplateSession {
     }
 }
 
+/// Keep the displayed defaults and the saved baseline together. Reconstructing
+/// the draft from its preset would lose unchecked values and the Revert target.
+@MainActor
+final class BatchTemplateLoad {
+    struct State {
+        let editing: CaptionTemplateEditSession
+        let origin: BatchTemplateSession.Origin
+
+        @MainActor init(_ editor: BatchTemplateSession) {
+            editing = editor.editing
+            origin = editor.origin
+        }
+    }
+
+    let before: State
+    let after: State
+
+    init(before: State, after: State) {
+        self.before = before
+        self.after = after
+    }
+
+    var overhead: Int {
+        let templates = [before.editing.saved, before.editing.draft, after.editing.saved, after.editing.draft]
+        return MemoryLayout<State>.stride * 2 + ((try? JSONEncoder().encode(templates).count) ?? 0)
+    }
+
+    func problem(in editor: BatchTemplateSession, direction: ReviewHistoryDirection) -> String? {
+        if editor.busy { return "Wait for the template to finish applying." }
+        let expected = direction == .undo ? after : before
+        if editor.editing.hasChanges && editor.editing.differs(from: expected.editing.draft) {
+            return "Save or revert the newer template edits first."
+        }
+        return nil
+    }
+
+    func apply(_ direction: ReviewHistoryDirection, to editor: BatchTemplateSession) {
+        let state = direction == .undo ? before : after
+        editor.editing = state.editing
+        editor.origin = state.origin
+        editor.reset()
+    }
+}
+
 extension Workspace {
+    func loadBatchTemplate(_ template: CaptionTemplate, origin: BatchTemplateSession.Origin) {
+        guard !batchEditor.busy else { return }
+        let previous = batchEditor.initialized ? BatchTemplateLoad.State(batchEditor) : nil
+        batchEditor.load(template, origin: origin, details: ingestCreatorDefaults)
+        guard let previous, previous.origin != origin || previous.editing.hasChanges
+                || previous.editing.differs(from: batchEditor.editing.draft) else { return }
+        let change = BatchTemplateLoad(before: previous, after: .init(batchEditor))
+        let action = beginReviewAction("Load Template", leases: [], targets: [])
+        reviewUndoHistory.finish(action, with: .templateLoad(change))
+    }
+
     func showBatchTemplate(in window: ReviewWindow, loading: (@MainActor @Sendable () -> Void)? = nil) {
         guard !isQuitting, !hasReviewModal else { return }
         let open: @MainActor @Sendable () -> Void = { [weak self] in

@@ -189,6 +189,20 @@ struct ShortcutLibraryTests {
         }
     }
 
+    @Test func resetSetIsAvailableOnlyForChangedBindings() throws {
+        try withLibrary { library, _ in
+            let base = try #require(library.presets.first { $0.id == "capture-one" })
+            #expect(!base.canReset)
+            let copy = try library.duplicatePreset(base.id, name: "Studio")
+            try library.selectPreset(copy.id)
+            #expect(!library.activePreset.canReset)
+            try library.setBinding(nil, for: .openFolder, in: copy.id)
+            #expect(library.activePreset.canReset)
+            try library.resetPreset(copy.id)
+            #expect(!library.activePreset.canReset)
+        }
+    }
+
     @Test func resettingAShortcutRequiresApprovalForItsCurrentOwner() throws {
         try withLibrary { library, url in
             let custom = try library.duplicatePreset(library.activePresetID, name: "Desk")

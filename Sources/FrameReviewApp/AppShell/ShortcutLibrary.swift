@@ -12,6 +12,10 @@ struct ShortcutPreset: Identifiable, Equatable, Sendable {
     static let defaultID = "frame-review-default"
     static let defaultName = "\(AppMetadata.displayName) Default"
 
+    var canReset: Bool {
+        !isBuiltIn && bindings != ShortcutLibrary.basePreset(id: basePresetID).bindings
+    }
+
     /// Retain the older primary export bindings on photo surfaces where they remain available.
     var alternateExportShortcut: ShortcutChord? {
         guard isBuiltIn, id != "lightroom-classic" else { return nil }
