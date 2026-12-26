@@ -826,6 +826,43 @@ final class ReviewInteractionUITests: XCTestCase {
         XCTAssertEqual(try savedMetadata("headline", for: 2, in: fixture), "Second headline")
     }
 
+    func testCaptionUsesSelectionUntilInspection() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        try await fixture.start(openPreview: false)
+        let app = fixture.app
+        let sheet = app.windows["review"]
+        let heading = sheet.staticTexts["metadata-editing-target"]
+        let caption = sheet.textViews["Caption"]
+        func editing(_ index: Int) -> Bool {
+            let name = ReviewUIFixture.filename(index)
+            return heading.exists && (heading.value as? String == name || heading.label == name)
+                && caption.exists && caption.debugDescription.contains("Keyboard Focused")
+        }
+
+        app.typeKey(.rightArrow, modifierFlags: [])
+        app.typeKey(.rightArrow, modifierFlags: [])
+        app.typeKey("i", modifierFlags: [])
+        try await fixture.wait { editing(1) }
+        caption.typeText("Chosen photo")
+        app.typeKey("]", modifierFlags: .command)
+        try await fixture.wait { editing(2) && fixture.gridPhoto(2).isSelected }
+        XCTAssertFalse(fixture.gridPhoto(1).isSelected)
+        try await fixture.wait { (try? self.savedMetadata("description", for: 1, in: fixture)) == "Chosen photo" }
+        app.typeKey(.escape, modifierFlags: [])
+        app.typeKey(.rightArrow, modifierFlags: [])
+        app.typeKey(.return, modifierFlags: [])
+        try await fixture.expectPhoto(3)
+        app.typeKey("i", modifierFlags: [])
+        let inspected = fixture.preview.textViews["Caption"]
+        try await fixture.wait { inspected.exists && inspected.debugDescription.contains("Keyboard Focused") }
+        inspected.typeText("Inspected photo")
+        app.typeKey("s", modifierFlags: .command)
+        try await fixture.wait { (try? self.savedMetadata("description", for: 3, in: fixture)) == "Inspected photo" }
+        XCTAssertTrue(fixture.gridPhoto(2).isSelected)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.sidecar(for: 2).path))
+    }
+
     func testDefaultMetadataClipboardShortcutsPasteToPhotoAndSelection() async throws {
         let fixture = try ReviewUIFixture()
         defer { fixture.stop() }
@@ -890,11 +927,15 @@ final class ReviewInteractionUITests: XCTestCase {
         let batchApply = review.buttons["Apply to 2 Photos"]
         try await fixture.wait { review.buttons["Apply"].isEnabled && review.checkBoxes["include-metadata-Caption"].exists }
         XCTAssertFalse(batchApply.exists)
-        XCTAssertFalse(review.staticTexts["2 Photos Selected"].exists)
+        XCTAssertTrue(review.staticTexts["metadata-editing-target"].exists)
         assertNoMarksInMetadataEditor(review)
         fixture.app.menuBars.menuBarItems["Review"].click()
         fixture.app.menuItems["Next Photo"].click()
         let decision = review.sheets.firstMatch
+        XCTAssertFalse(decision.exists)
+        XCTAssertTrue(review.buttons["Apply"].isEnabled)
+        fixture.app.menuBars.menuBarItems["Window"].click()
+        fixture.app.menuItems["Preview"].click()
         try await fixture.wait {
             decision.buttons["Apply to 2 Photos"].exists && decision.buttons["Discard"].exists
         }
@@ -906,7 +947,6 @@ final class ReviewInteractionUITests: XCTestCase {
                 && (try? self.savedMetadata("description", for: 2, in: fixture)) == "Copied photo caption"
                 && (try? self.savedMetadata("description", for: 3, in: fixture)) == "Copied photo caption"
         }
-        fixture.app.typeKey(.return, modifierFlags: [])
         try await fixture.expectPhoto(4)
         fixture.preview.buttons[XCUIIdentifierCloseWindow].click()
         try await fixture.wait { !fixture.preview.exists && batchApply.exists }

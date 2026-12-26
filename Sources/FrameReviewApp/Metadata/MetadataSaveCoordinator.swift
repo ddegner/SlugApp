@@ -393,7 +393,7 @@ extension Workspace {
             }
             #endif
         }) { released in
-            if let capture = self.focusedCapture, released.contains(capture.id),
+            if let capture = self.editingPhoto, released.contains(capture.id),
                self.marksStore.error(for: capture.id) == nil, self.inspectorDraft(for: capture) == nil {
                 self.loadFocusedMetadata()
             }

@@ -258,7 +258,7 @@ enum ReviewTitleDragTarget {
 
     @MainActor func displayedCapture() -> PhotoFileSelection? {
         guard case .photo(let frozen) = self, let capture = frozen.resolveVisible(), frozen.isStillFocused(capture),
-              frozen.workspace.fileTargets(in: frozen.tab.previewMode, scope: .copyOrReveal) == [capture]
+              frozen.workspace.fileTargets(in: frozen.tab.previewMode) == [capture]
         else { return nil }
         return PhotoFileSelection([capture], lease: frozen.lease)
     }
@@ -551,12 +551,13 @@ struct ReviewToolbarActionButton: View {
     var body: some View {
         let mode = workspace.reviewMode(for: window)
         let command = workspace.reviewCommandAction(action.command, surfaceMode: mode)
+        let inspecting = workspace.activeTab?.usesThumbnailSelection(in: mode) == false
         let query = action == .findFilename ? workspace.activeTab.flatMap { $0.hasFilenameQuery ? $0.filenameQuery : nil } : nil
         let label: (title: String, symbol: String, help: String) = switch action {
         case .openFolder: ("Open Folder", "folder", "Open Folder")
         case .ingest: ("Ingest", "sdcard", "Ingest")
-        case .rename: ("Rename", "pencil.and.outline", workspace.activeTab?.marksSelection(in: mode) == false ? "Rename the displayed photo" : "Rename selected photos")
-        case .copyPhotos: ("Copy Photos", "document.on.document", mode.supportsPhotoSelection ? "Copy the selected photos in view" : "Copy the displayed photo")
+        case .rename: ("Rename", "pencil.and.outline", inspecting ? "Rename the displayed photo" : "Rename selected photos")
+        case .copyPhotos: ("Copy Photos", "document.on.document", inspecting ? "Copy the displayed photo" : "Copy the selected photos in view")
         case .exportPhotos: (command.title ?? "Export Photos", "square.and.arrow.up", command.title ?? "Export Photos")
         case .findFilename: ("Find", "magnifyingglass", query.map { "Find filter (\($0))" } ?? "Find by Filename")
         case .findCommands: ("Find Commands", "command", "Find Commands")

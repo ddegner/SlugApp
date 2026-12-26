@@ -958,6 +958,6 @@ extension Workspace {
     private func submitReviewMark(_ value: ReviewMarkValue, surfaceMode: ReviewMode?) -> Task<Void, Never>? {
         guard let tab = activeTab else { return nil }
         let mode = surfaceMode ?? (tab.mode == .survey ? activeReviewMode : tab.mode)
-        return registerReviewMark(value, for: tab.markingTargets(in: mode), in: tab, mode: mode)
+        return registerReviewMark(value, for: tab.editingTargets(in: mode), in: tab, mode: mode)
     }
 }

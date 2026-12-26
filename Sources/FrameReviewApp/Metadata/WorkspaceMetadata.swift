@@ -251,11 +251,17 @@ extension Workspace {
         }
     }
 
+    // While a group is in Details, keep the focused photo ready for
+    // inspection. A single editor always needs its own photo's draft.
+    private var metadataReadPhoto: PhotoCapture? {
+        editingPhoto ?? focusedCapture
+    }
+
     func loadFocusedMetadata(force: Bool = false, advancing: Bool = false) {
         publishPreviewTargets()
         dismissEmptyPastesLeavingFocus()
         finishMetadataAutosavesLeavingFocus()
-        guard let capture = focusedCapture, let lease = activeTab?.lease,
+        guard let capture = metadataReadPhoto, let lease = activeTab?.lease,
               permitsFocusedMetadataRead(for: capture.id) else {
             cancelFocusedMetadata()
             return
@@ -302,7 +308,7 @@ extension Workspace {
             }
             @MainActor func currentCapture() -> PhotoCapture? {
                 guard !Task.isCancelled, focusedMetadataRequest == request, activeTab?.lease === lease,
-                      let current = focusedCapture, current.id == capture.id,
+                      let current = metadataReadPhoto, current.id == capture.id,
                       metadataSignature(current) == version, permitsFocusedMetadataRead(for: capture.id),
                       metadataSaves.generations[capture.id, default: 0] == writeGeneration else { return nil }
                 return current
@@ -402,11 +408,11 @@ extension Workspace {
             guard !Task.isCancelled, tab.lease === lease else { return }
             tab.allRatingsTask = nil
             tab.metadataLoading = false
-            let previousFocus = tab.focus
+            let previousPhoto = metadataReadPhoto?.id
             // An overlapping tab can fill the shared cache while this pass is waiting for its reader.
             tab.updateVisible(marks: marksStore.displaySnapshot, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs)
             resolveReviewPosition(in: tab)
-            if tab.id == activeID, tab.focus != previousFocus { loadFocusedMetadata() }
+            if tab.id == activeID, metadataReadPhoto?.id != previousPhoto { loadFocusedMetadata() }
         }
     }
 
@@ -512,9 +518,9 @@ extension Workspace {
             if publishReviewMarks(result.mark, for: id, version: request.signature, in: tab) { needsProjection = true }
         }
         if needsProjection {
-            let previousFocus = tab.focus
+            let previousPhoto = metadataReadPhoto?.id
             tab.updateVisible(marks: marksStore.displaySnapshot, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs)
-            if tab.id == activeID, previousFocus != tab.focus { loadFocusedMetadata() }
+            if tab.id == activeID, metadataReadPhoto?.id != previousPhoto { loadFocusedMetadata() }
         }
         #if FRAME_REVIEW_PROFILE_PREVIEW
         ReviewLatencyProfile.record("review_marks_publish", key: needsProjection ? 1 : 0,
@@ -699,7 +705,7 @@ extension Workspace {
     @discardableResult
     func recheckMetadataVersion(_ capture: PhotoCapture) -> Task<Void, Never>? {
         let id = capture.id
-        guard let tab = activeTab, focusedCapture?.id == id, !capture.hasAmbiguousCompanions,
+        guard let tab = activeTab, editingPhoto?.id == id, !capture.hasAmbiguousCompanions,
               let draft = draftStore.draft(for: id), draft.isDirty,
               !marksStore.isWriting(id) else { return nil }
         let lease = tab.lease
@@ -777,7 +783,7 @@ extension Workspace {
         let followsWrite = metadataSaves.hasAdmission(for: id)
         let sourceMode = surfaceMode ?? tab.mode
         func moveToDestination() {
-            guard advance, activeTab === tab, tab.focused(in: sourceMode)?.id == id,
+            guard advance, activeTab === tab, tab.editingTarget(in: sourceMode).photo?.id == id,
                   let next = advanceMetadata(in: tab, from: id, surfaceMode: sourceMode, direction: direction)
             else { return }
             // Navigation is synchronous. The focused loader owns verification of
@@ -912,7 +918,6 @@ extension Workspace {
             if marksStore.entry(for: id).portableLabel != writtenLabel.value { marksStore.setPortableLabel(writtenLabel.value, for: id) }
             if writtenLabel.isExplicit, retireLocalLabel(for: id) { saveWorkspace() }
         }
-        let previousFocus = tab.focus
         let refilterLabel = labelChanged && tab.hasColorFilter
         let reorderLabel = labelChanged && tab.sort == .colorClass
         let refilterRating = ratingChangesProjection(from: previousRating, to: rating, in: tab)
@@ -921,10 +926,11 @@ extension Workspace {
         let willHideCurrent = (refilterLabel || refilterRating)
             && (!tab.includesRating(rating) || !tab.includesColor(label, local: local, isKnown: knownLabelIDs.contains(id)))
         if refilterRating || refilterLabel || reorderLabel {
+            let previousPhoto = metadataReadPhoto?.id
             tab.updateVisible(marks: marksStore.displaySnapshot, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs,
-                              afterMark: willHideCurrent && previousFocus == id ? .removedSelection : nil, surfaceMode: sourceMode)
+                              afterMark: willHideCurrent && tab.focus == id ? .removedSelection : nil, surfaceMode: sourceMode)
+            if tab.id == activeID, metadataReadPhoto?.id != previousPhoto { loadFocusedMetadata() }
         }
-        if tab.id == activeID, tab.focus != previousFocus { loadFocusedMetadata() }
     }
 
     private func advanceMetadata(in tab: ReviewTab, from id: String, surfaceMode: ReviewMode, direction: Int) -> String? {
@@ -1098,7 +1104,7 @@ extension Workspace {
             affectedTab.updateVisible(marks: marksStore.displaySnapshot, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs,
                                       afterMark: affectedTab === tab ? .removedSelection : nil)
         }
-        if let id = focusedCapture?.id, metadataSaves.batchSidecarsReady.contains(id) { loadFocusedMetadata() }
+        if let id = metadataReadPhoto?.id, metadataSaves.batchSidecarsReady.contains(id) { loadFocusedMetadata() }
     }
 
     private func metadataSignature(_ capture: PhotoCapture) -> String {

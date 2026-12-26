@@ -69,7 +69,7 @@ struct PairedJPEGImportWorkflowTests {
                 workspace.transferWorkflow.admit([reserved])
             }
             #expect(!workspace.reviewCommandAction(.rate4, surfaceMode: .grid).isEnabled)
-            #expect(InspectorPresentationSnapshot(workspace: workspace, tab: tab, mode: .grid).writeProblem != nil)
+            #expect(InspectorPresentationSnapshot(workspace: workspace, tab: tab, mode: .preview).writeProblem != nil)
             #expect(!workspace.canBeginPairedJPEGMetadataImport(in: .grid))
             #expect(workspace.batchTemplateConflict(for: choice) != nil)
             #expect(throws: BatchTemplateReviewError.self) { try workspace.applyBatchTemplate(review) }
@@ -81,7 +81,7 @@ struct PairedJPEGImportWorkflowTests {
             #expect(workspace.metadataSaves.acceptedEdits.isEmpty)
             if export { workspace.exports.release(selection) }
             else { workspace.transferWorkflow.releaseAdmission() }
-            #expect(InspectorPresentationSnapshot(workspace: workspace, tab: tab, mode: .grid).writeProblem == nil)
+            #expect(InspectorPresentationSnapshot(workspace: workspace, tab: tab, mode: .preview).writeProblem == nil)
             #expect(workspace.metadataSaveAction(in: .grid).isEnabled)
             // The editor can apply its own changes. A separately reviewed import cannot consume them.
             #expect(!workspace.canBeginPairedJPEGMetadataImport(in: .grid))

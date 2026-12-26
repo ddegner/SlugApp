@@ -8,6 +8,136 @@ import UniformTypeIdentifiers
 
 @MainActor
 struct SurveyTests {
+    @Test(arguments: [ReviewMode.grid, .survey], [false, true])
+    func detailsAndShortcutsEditTheSameSinglePhoto(mode: ReviewMode, selected: Bool) async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (workspace, tab, photos) = (fixture.workspace, fixture.tab, fixture.photos)
+        let (a, c) = (photos[0], photos[2])
+        if mode == .survey {
+            fixture.seedTags(photos)
+            workspace.showSurvey()
+        }
+        let target = selected ? a : c
+        let selection: Set<String> = selected ? [a.id] : []
+        tab.selection = selection
+        tab.anchor = selected ? a.id : nil
+        workspace.browsePhoto(c.id, in: tab, mode: mode)
+        await workspace.focusedMetadataTask?.value
+
+        let details = InspectorPresentationSnapshot(workspace: workspace, tab: tab, mode: mode)
+        try #require(details.capture == target && details.availableDraft != nil)
+        #expect(tab.focused(in: mode) == c)
+        #expect(workspace.selectionMetadataScope(in: mode) == nil)
+        #expect(workspace.exportAction(in: mode).isEnabled == selected)
+        #expect(workspace.fileTargets(in: mode) == (selected ? [a] : []))
+        #expect(workspace.markButtonAction(.rate4, for: c, in: mode).isEnabled == !selected)
+        workspace.updateInspectorMetadata(target, in: tab, surfaceMode: mode) { $0.caption = "Typed" }
+        if selected {
+            workspace.updateInspectorMetadata(c, in: tab, surfaceMode: mode) { $0.caption = "Wrong" }
+            #expect(!workspace.metadataSaveAction(in: mode, displayed: c).isEnabled)
+        }
+        try await workspace.flushMetadataAutosaves(for: [target])
+        let current = try #require(tab.byID[target.id])
+        try #require(workspace.markButtonAction(.rate4, for: current, in: mode).isEnabled)
+        try #require(fixture.key("4", mode: mode))
+        await workspace.metadataSaves.drainWrites()
+        #expect(try await workspace.metadata.read(target.sidecar).metadata.caption == "Typed")
+        workspace.editorialClipboard = EditorialClipboard(sourceName: "Test.jpg",
+            snapshot: .init(values: XMPMetadata(caption: "Pasted"), creators: []))
+        workspace.rememberMetadataPasteFields([.metadata(.caption)])
+        let paste = workspace.paletteAction(.init(command: .pasteMetadata, alias: nil), surfaceMode: mode)
+        try #require(paste.isEnabled)
+        paste.perform()
+        try #require(workspace.editorialPastes[target.id] != nil)
+        if selected {
+            workspace.browsePhoto(photos[3].id, in: tab, mode: mode)
+            #expect(workspace.selectionMetadataState.departure == nil)
+            #expect(tab.focused(in: mode) == photos[3])
+        }
+        let apply = workspace.metadataSaveAction(in: mode, displayed: try #require(tab.byID[target.id]))
+        try #require(apply.isEnabled)
+        apply.perform()
+        await workspace.metadataSaves.drainWrites()
+        let values = try await workspace.metadata.read(target.sidecar).metadata
+        #expect(values.caption == "Pasted" && values.rating == 4)
+        #expect(tab.selection == selection)
+        #expect(tab.anchor == (selected ? a.id : nil))
+        for other in photos where other.id != target.id {
+            #expect(!FileManager.default.fileExists(atPath: other.sidecar.path))
+        }
+    }
+
+    @Test(arguments: [ReviewMode.grid, .survey])
+    func saveAndNextMovesOnlyAnExplicitSingleSelection(mode: ReviewMode) async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (workspace, tab, photos) = (fixture.workspace, fixture.tab, fixture.photos)
+        if mode == .survey {
+            fixture.seedTags(photos)
+            workspace.showSurvey()
+        }
+        let (a, b, c) = (photos[0], photos[1], photos[2])
+        workspace.select(a.id, surfaceMode: mode)
+        workspace.browsePhoto(c.id, in: tab, mode: mode)
+        try #require(tab.selectedCaptures(in: mode) == [a])
+        for (from, to, direction) in [(a, b, 1), (b, a, -1)] {
+            await workspace.focusedMetadataTask?.value
+            workspace.updateInspectorMetadata(from, in: tab, surfaceMode: mode) { $0.caption = from.filename }
+            let save = workspace.metadataSaveAction(in: mode, displayed: from) {
+                workspace.saveMetadata(from, advance: true, surfaceMode: mode, direction: direction)
+            }
+            try #require(save.isEnabled)
+            save.perform()
+            #expect(tab.selection == [to.id] && tab.anchor == to.id)
+            #expect(tab.focused(in: mode)?.id == to.id)
+            await workspace.metadataSaves.drainWrites()
+            #expect(try await workspace.metadata.read(from.sidecar).metadata.caption == from.filename)
+        }
+        workspace.clearSelection(surfaceMode: mode, keepingFocus: true)
+        await workspace.focusedMetadataTask?.value
+        workspace.saveMetadata(try #require(tab.byID[a.id]), advance: true, surfaceMode: mode)
+        #expect(tab.selection.isEmpty && tab.focused(in: mode)?.id == b.id)
+        #expect(!FileManager.default.fileExists(atPath: c.sidecar.path))
+    }
+
+    @Test func lightTableInspectionUsesOneEditorAndRetainsTheExportSelection() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (workspace, tab, photos) = (fixture.workspace, fixture.tab, fixture.photos)
+        fixture.seedTags(photos)
+        let session = PreviewSession()
+        workspace.previewSession = session
+        workspace.showSurvey()
+        let picked = Array(photos.prefix(2))
+        let c = photos[2]
+        tab.selection = Set(picked.map(\.id))
+        tab.anchor = picked[0].id
+        workspace.refreshSelectionMetadata(in: .survey)
+        await workspace.selectionMetadataLoadTask?.value
+        workspace.editSelectionMetadata(.metadata(.caption), value: .text("Group"))
+        workspace.browsePhoto(c.id, in: tab, mode: .survey)
+        try #require(workspace.selectionMetadataState.departure == nil)
+        try #require(tab.survey.focused == c && workspace.selectionMetadataSession?.isDirty == true)
+        workspace.inspectSurvey()
+        let departure = try #require(workspace.selectionMetadataState.departure)
+        workspace.resolveSelectionMetadataDeparture(departure, decision: .discard)
+        try #require(tab.survey.isInspecting && session.magnification == .pixels)
+        await workspace.focusedMetadataTask?.value
+        #expect(workspace.selectionMetadataScope(in: .survey) == nil)
+        #expect(workspace.selectionMetadataScope(in: .grid)?.captureIDs == tab.selection)
+        #expect(workspace.fileTargets(in: .survey) == [c])
+        #expect(workspace.fileTargets(in: .grid) == picked)
+        #expect(workspace.exportAction(in: .survey).isEnabled)
+        workspace.updateInspectorMetadata(c, in: tab, surfaceMode: .survey) { $0.caption = "Inspected" }
+        try await workspace.flushMetadataAutosaves(for: [c])
+        workspace.restoreSurvey()
+        #expect(tab.selectedCaptures(in: .survey) == picked && tab.anchor == picked[0].id)
+        #expect(workspace.selectionMetadataScope(in: .survey)?.captureIDs == tab.selection)
+        #expect(try await workspace.metadata.read(c.sidecar).metadata.caption == "Inspected")
+        #expect(picked.allSatisfy { !FileManager.default.fileExists(atPath: $0.sidecar.path) })
+    }
+
     @Test func auditNestedRAWRatingLeavesOtherJPEGUnchanged() async throws {
         let fixture = try await Fixture()
         defer { fixture.close() }
@@ -64,12 +194,20 @@ struct SurveyTests {
                 workspace.paletteAction(search, surfaceMode: mode)]
     }
 
-    @Test(arguments: [(ReviewMode.grid, 0), (.preview, 1), (.preview, 2), (.compare, 2)])
+    @Test(arguments: [(ReviewMode.grid, 0), (.preview, 1), (.preview, 2), (.compare, 2), (.survey, 0), (.survey, 2)])
     func pasteIntoCurrentPhotoPreservesSheetSelection(mode: ReviewMode, selectedCount: Int) async throws {
         let fixture = try await Fixture()
         defer { fixture.close() }
         let (workspace, tab, photo) = (fixture.workspace, fixture.tab, fixture.photos[1])
-        tab.mode = mode
+        if mode == .survey {
+            fixture.seedTags(fixture.photos)
+            workspace.showSurvey()
+            tab.survey.focus = photo.id
+            tab.survey.isInspecting = selectedCount > 0
+        } else {
+            tab.mode = mode
+            workspace.surveyHasFocus = mode != .grid
+        }
         if mode == .compare { tab.reference = fixture.photos[0].id }
         let selection = Set(fixture.photos.prefix(selectedCount).map(\.id))
         tab.selection = selection
@@ -210,6 +348,7 @@ struct SurveyTests {
         let (workspace, tab, photos) = (fixture.workspace, fixture.tab, fixture.photos)
         let (reference, candidate) = (photos[3], photos[1])
         tab.mode = .compare
+        workspace.surveyHasFocus = true
         tab.reference = reference.id
         workspace.select(candidate.id, surfaceMode: .compare)
         if group { tab.selection = [candidate.id, photos[0].id] }
@@ -719,8 +858,11 @@ struct SurveyTests {
         #expect(tab.selectedCaptures(in: .survey).isEmpty)
         #expect(tab.selection.isEmpty)
         #expect(workspace.reviewCommandAction(.toggleTag, surfaceMode: .grid).isEnabled)
-        #expect(tab.markingTargets(in: .grid).map(\.id) == [frames[0].id])
-        #expect(workspace.rate(1, surfaceMode: .survey) == nil)
+        #expect(tab.editingTargets(in: .grid).map(\.id) == [frames[0].id])
+        let target = try #require(tab.survey.focused)
+        await workspace.rate(1, surfaceMode: .survey)?.value
+        #expect(try await workspace.metadata.read(target.sidecar).metadata.rating == 1)
+        #expect(tab.selection.isEmpty)
         #expect(tab.survey.frames.count == 4)
     }
 
@@ -820,12 +962,16 @@ struct SurveyTests {
         #expect(ReviewCommandContext(.showLog, tab: tab, mode: .grid) == nil)
         #expect(ReviewCommandContext(.rate5, tab: tab, mode: .grid) == nil)
         #expect(ReviewCommandContext(.embedJPEG, tab: tab, mode: .grid) == nil)
+        let paste = try #require(ReviewCommandContext(.pasteMetadata, tab: tab, mode: .grid))
+        tab.inspect(frames[2].id, in: .grid)
+        #expect(paste.matches(tab, mode: .grid))
         let frozen = try #require(ReviewCommandContext(.batchTemplate, tab: tab, mode: .grid))
         #expect(frozen.matches(tab, mode: .grid))
         #expect(!frozen.matches(tab, mode: .preview))
         let embed = workspace.reviewCommandAction(.embedJPEG, surfaceMode: .grid)
         tab.selection = [frames[1].id]
         #expect(!frozen.matches(tab, mode: .grid))
+        #expect(!paste.matches(tab, mode: .grid))
         embed.perform()
         #expect(workspace.metadataPending == [frames[0].id])
         await workspace.metadataSaves.drainWrites()
@@ -851,7 +997,8 @@ struct SurveyTests {
         #expect(tab.selection.isEmpty)
         workspace.setFilenameQuery("portrait", in: tab)
         workspace.select(frames[1].id, surfaceMode: .grid)
-        #expect(!workspace.reviewCommandAction(.toggleTag, surfaceMode: .survey).isEnabled)
+        #expect(workspace.reviewCommandAction(.toggleTag, surfaceMode: .survey).isEnabled)
+        #expect(tab.editingTargets(in: .survey) == [frames[0]])
         #expect(workspace.fileTargets(in: .survey).isEmpty)
         #expect(!workspace.reviewCommandAction(.exportPhotos, surfaceMode: .survey).isEnabled)
         workspace.selectAll(surfaceMode: .grid)
@@ -908,10 +1055,10 @@ struct SurveyTests {
         workspace.windowRouter.register(sheet, as: .contactSheet)
         let preview = try makePresentedPreviewWindow(workspace, tab: tab, capture: c)
         defer { preview.contentView = nil }
-        try #require(tab.markingTargets(in: .grid) == [a, b])
+        try #require(tab.editingTargets(in: .grid) == [a, b])
         try #require(tab.selectedCaptures(in: .survey) == [a, c])
         let expected = inspecting ? [c] : [a, c]
-        #expect(tab.markingTargets(in: .survey) == expected)
+        #expect(tab.editingTargets(in: .survey) == expected)
         #expect(fixture.key("4", mode: .survey))
         await workspace.metadataSaves.drainWrites()
         workspace.reviewCommandAction(.colorRed, surfaceMode: .survey).perform()
@@ -1575,7 +1722,8 @@ extension SurveyTests {
         tab.selection = [photos[0].id, photos[2].id]
         let next = tab.advanceAfterCaption(from: photos[0].id, surfaceMode: .grid) { _ in true }
         #expect(next == photos[1].id)
-        #expect(tab.selection == [photos[0].id, photos[2].id])
+        #expect(tab.selection == [photos[1].id, photos[2].id])
+        #expect(tab.anchor == photos[1].id)
 
         let action = workspace.reviewCommandAction(.selectAllPhotos, surfaceMode: .grid)
         try #require(action.isEnabled)

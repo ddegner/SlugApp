@@ -138,7 +138,7 @@ extension Workspace {
 
     /// Save acts on the current editor. A new draft or paste takes precedence over a retry.
     func saveWouldRetry(_ record: PendingMetadataEmbedding) -> Bool {
-        guard let photo = focusedCapture, photo.id == record.captureID, activeTab?.lease.url == record.folder,
+        guard let photo = editingPhoto, photo.id == record.captureID, activeTab?.lease.url == record.folder,
               editorialPastes[photo.id] == nil, metadataSaveAction(in: activeReviewMode, displayed: photo).isEnabled,
               draftStore.session(for: photo.id).editsToSave.isEmpty else { return false }
         return retryableInspectorWrite(for: photo)?.id == record.id

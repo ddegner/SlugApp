@@ -285,7 +285,10 @@ struct CaptionAdvanceTests {
             case "mark": workspace.registerReviewMark(.tag(false), for: [original], in: tab, mode: .grid)
             case "inspect": workspace.presentOnePhoto(original, in: tab)
             case "deselect": workspace.clearSelection(surfaceMode: .grid, keepingFocus: true)
-            case "browse": workspace.browsePhoto(target.id, in: tab, mode: .grid)
+            case "browse":
+                // A pending paste follows focus only when the selection is empty.
+                tab.selection = []
+                workspace.browsePhoto(target.id, in: tab, mode: .grid)
             default: workspace.select(target.id)
             }
             let request = try #require(workspace.selectionMetadataState.departure)
@@ -344,7 +347,7 @@ struct CaptionAdvanceTests {
     }
 
     @Test func cleanCaptionNavigatesInBothDirectionsWithoutWriting() async throws {
-        try await withShortlist(mode: .grid) { workspace, tab, captures in
+        try await withShortlist(mode: .preview) { workspace, tab, captures in
             let first = captures[0]
             let last = captures[2]
             workspace.loadFocusedMetadata()
@@ -352,10 +355,10 @@ struct CaptionAdvanceTests {
             try #require(workspace.inspectorDraft(for: first)?.isDirty == false)
 
             var destination: String?
-            workspace.saveMetadata(first, advance: true, surfaceMode: .grid) { destination = $0 }
+            workspace.saveMetadata(first, advance: true, surfaceMode: .preview) { destination = $0 }
             #expect(destination == last.id)
             await workspace.focusedMetadataTask?.value
-            workspace.saveMetadata(last, advance: true, surfaceMode: .grid, direction: -1) { destination = $0 }
+            workspace.saveMetadata(last, advance: true, surfaceMode: .preview, direction: -1) { destination = $0 }
             #expect(destination == first.id)
             #expect(tab.focused == first)
             #expect(captures.allSatisfy { !FileManager.default.fileExists(atPath: $0.sidecar.path) })
@@ -371,7 +374,7 @@ struct CaptionAdvanceTests {
             let destination = try await saveAndWait(first, in: workspace)
             try #require(destination == second.id)
             try #require(tab.focused?.id == second.id && tab.selection == [first.id])
-            #expect(!workspace.canPasteEditorialMetadata(in: .grid))
+            #expect(workspace.canPasteEditorialMetadata(in: .grid))
             try #require(workspace.canPasteEditorialMetadata(in: .preview))
             workspace.pasteEditorialMetadata(surface: .preview)
             #expect(workspace.editorialPastes[second.id]?.clipboard.snapshot.values.caption == "Copied in Preview")
@@ -456,7 +459,7 @@ struct CaptionAdvanceTests {
     }
 
     @Test func largeSelectionLoadsOnceAndFocusMovementDoesNotRestartIt() async throws {
-        try await withShortlist(mode: .preview) { workspace, tab, _ in
+        try await withShortlist(mode: .grid) { workspace, tab, _ in
             let image = try testJPEG()
             let folder = tab.lease.url
             try await Task.detached(priority: .utility) {
@@ -479,7 +482,7 @@ struct CaptionAdvanceTests {
             #expect(session.value(for: .metadata(.caption)) == .empty)
             #expect(session.message == nil)
 
-            for _ in 0..<15 { workspace.moveFocus(by: 1, surfaceMode: .preview) }
+            for _ in 0..<15 { workspace.moveFocus(by: 1, surfaceMode: .grid) }
             #expect(workspace.selectionMetadataSession === session)
             #expect(workspace.selectionMetadataLoadTask == nil)
             #expect(workspace.metadataPending.isEmpty)
@@ -498,6 +501,11 @@ struct CaptionAdvanceTests {
             try #require(workspace.currentSelection.map(\.id) == [first.id, next.id])
             try #require(tab.visible.contains(intervening) && !tab.visible.contains(hidden))
 
+            if mode == .grid {
+                try #require(workspace.selectionMetadataScope(in: .grid)?.captureIDs == [first.id, next.id])
+                #expect(!workspace.metadataSaveAction(in: .grid, displayed: first, advance: {}).isEnabled)
+                workspace.presentOnePhoto(first, in: tab)
+            }
             try await editCaption("First keeper", for: first, in: workspace)
             let destination = try await saveAndWait(first, in: workspace)
 
@@ -1581,6 +1589,7 @@ struct CaptionAdvanceTests {
     @Test func undoQueuesBehindAutosaveAndKeepsNewerNavigation() async throws {
         try await withShortlist(mode: .grid) { workspace, tab, captures in
             let photo = captures[0]
+            tab.selection = []
             workspace.loadFocusedMetadata()
             await workspace.focusedMetadataTask?.value
             workspace.updateInspectorMetadata(photo, in: tab, surfaceMode: .grid) { $0.caption = "Waiting to save" }
@@ -1638,6 +1647,7 @@ struct CaptionAdvanceTests {
     @Test func undoChoosesTheNewestCaptionWhenTwoAutosavesOverlap() async throws {
         try await withShortlist(mode: .grid) { workspace, tab, captures in
             let photo = captures[0]
+            tab.selection = []
             workspace.loadFocusedMetadata()
             await workspace.focusedMetadataTask?.value
             workspace.updateInspectorMetadata(photo, in: tab, surfaceMode: .grid) { $0.caption = "First caption" }
@@ -1935,6 +1945,7 @@ struct CaptionAdvanceTests {
                                 metadataWriter: XMPStore(beforePublish: gate.pause)) { workspace, tab, captures in
             defer { gate.resume() }
             let (caption, tagged) = (captures[0], captures[2])
+            tab.selection = []
             workspace.loadFocusedMetadata()
             await workspace.focusedMetadataTask?.value
             workspace.updateInspectorMetadata(caption, in: tab, surfaceMode: .grid) { $0.caption = "Earlier draft" }
@@ -2329,6 +2340,7 @@ struct CaptionAdvanceTests {
         workspace.folderTabs.activate(tab.id)
         defer { for openTab in workspace.tabs { workspace.close(openTab) } }
         tab.mode = mode
+        workspace.surveyHasFocus = mode != .grid
         tab.isLoading = false
         tab.scope = .picks
         var captures: [PhotoCapture] = []

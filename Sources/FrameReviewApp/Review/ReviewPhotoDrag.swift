@@ -241,21 +241,18 @@ extension Workspace {
         !isQuitting && !hasReviewModal && canUseFileWorker && reviewFileReplayID == nil
     }
 
-    enum FileActionScope { case copyOrReveal, marks }
-
     /// Resolve once at the command boundary. An explicit click always owns its target.
-    func fileTargets(in mode: ReviewMode, scope: FileActionScope = .copyOrReveal, clicked: PhotoCapture? = nil) -> [PhotoCapture] {
+    func fileTargets(in mode: ReviewMode, clicked: PhotoCapture? = nil) -> [PhotoCapture] {
         guard let tab = activeTab, tab.canReviewPhotos else { return [] }
-        // Rename and Trash require a selection among thumbnails. During inspection
-        // they use the candidate alone, even when it belongs to a larger selection.
-        let inspecting = scope == .marks ? !tab.marksSelection(in: mode) : !mode.supportsPhotoSelection
+        // File commands require a selection among thumbnails. All single-photo
+        // inspection views use the displayed candidate, including Light Table.
+        let inspecting = !tab.usesThumbnailSelection(in: mode)
         if let clicked {
             guard tab.byID[clicked.id] == clicked else { return [] }
-            if scope == .marks && !tab.isCandidate(clicked, in: mode) { return [] }
             guard !inspecting, tab.selection.contains(clicked.id),
                   tab.positions(in: mode)[clicked.id] != nil else { return [clicked] }
         } else if inspecting {
-            guard let frame = tab.markingTargets(in: mode).first else { return [] }
+            guard let frame = tab.editingTarget(in: mode).photo else { return [] }
             if previewWindow?.isVisible == true, !permitsPreviewMark(in: mode, for: frame) { return [] }
             return [frame]
         }

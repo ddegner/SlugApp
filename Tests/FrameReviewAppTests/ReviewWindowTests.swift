@@ -981,7 +981,7 @@ struct ReviewWindowTests {
                 #expect(workspace.handleReviewShortcut(key, surfaceMode: .grid))
                 #expect(tab.selection.isEmpty && tab.anchor == nil)
                 #expect(tab.focused == current && tab.navigationGeneration == generation)
-                #expect(tab.markingTargets(in: .grid) == [current])
+                #expect(tab.editingTargets(in: .grid) == [current])
                 #expect(!workspace.reviewCommandAction(.exportPhotos, surfaceMode: .grid).isEnabled)
                 if showSelected { #expect(tab.visible == [current]) }
             }
@@ -1066,7 +1066,7 @@ struct ReviewWindowTests {
         }
     }
 
-    @Test func returnRequiresFocusWhileThePreviewMenuStillPrefersASingleSelection() async throws {
+    @Test func returnAndThePreviewMenuInspectFocusAndKeepTheSingleSelection() async throws {
         try await withReview { workspace, tab, captures in
             tab.mode = .grid
             tab.selection = [captures[0].id]
@@ -1080,7 +1080,7 @@ struct ReviewWindowTests {
             tab.focus = captures[1].id
             workspace.reviewCommandAction(.showPreview, surfaceMode: .grid).perform()
             #expect(tab.mode == .preview)
-            #expect(tab.previewFocused == captures[0])
+            #expect(tab.previewFocused == captures[1])
             #expect(tab.selection == [captures[0].id])
         }
     }
@@ -1343,7 +1343,7 @@ struct ReviewWindowTests {
             tab.selection = [a.id, b.id]
             for candidate in [c, b] {
                 tab.inspect(candidate.id, in: mode)
-                #expect(tab.markingTargets(in: mode) == [candidate])
+                #expect(tab.editingTargets(in: mode) == [candidate])
                 #expect(workspace.fileTargets(in: mode) == [candidate])
                 #expect(workspace.selectionMetadataScope(in: mode) == nil)
                 #expect(workspace.selectionMetadataScope(in: .grid)?.captureIDs == [a.id, b.id])
@@ -1405,14 +1405,13 @@ struct ReviewWindowTests {
                 #expect(tab.focus == frame.id)
                 #expect(workspace.fileTargets(in: .preview) == [frame])
                 #expect(workspace.fileTargets(in: .grid) == selected)
-                #expect(workspace.fileTargets(in: .preview, scope: .marks) == [frame])
                 workspace.moveFocus(by: -1, surfaceMode: .preview)
                 #expect(tab.selection == original && tab.anchor == selected.first?.id)
             }
             #expect(workspace.fileTargets(in: .preview) == [frames[1]])
             let menu = PhotoContextActions(workspace: workspace, tab: tab, capture: frames[0])
-            #expect(menu.revealTargets == [frames[0]])
-            #expect(workspace.fileTargets(in: .grid, scope: .copyOrReveal, clicked: frame) == [frame])
+            #expect(menu.captures == [frames[0]])
+            #expect(workspace.fileTargets(in: .grid, clicked: frame) == [frame])
             workspace.closePreview()
             #expect(tab.selection == original && tab.anchor == selected.first?.id)
         }
@@ -1687,7 +1686,7 @@ struct ReviewWindowTests {
 
             workspace.select(captures[4].id, surfaceMode: .grid)
             workspace.select(captures[3].id, modifiers: .command, surfaceMode: .grid)
-            workspace.openPreviewFromContactSheet()
+            workspace.openPreview()
             let blue = try #require(ReviewFilterCommand.label(.blue).functionKey)
             let red = try #require(ReviewFilterCommand.label(.red).functionKey)
             let four = try #require(ReviewFilterCommand.rating(4).functionKey)
@@ -2024,7 +2023,7 @@ struct ReviewWindowTests {
             try #require(grid.numberOfItems(inSection: 0) == 4)
             window.reportVisible(false)
             for _ in 0..<2 {
-                workspace.registerReviewMark(nil, for: tab.markingTargets(in: .preview), in: tab, mode: .preview)
+                workspace.registerReviewMark(nil, for: tab.editingTargets(in: .preview), in: tab, mode: .preview)
                 controller.update(generation: tab.layoutGeneration)
                 #expect(grid.numberOfItems(inSection: 0) == 4)
             }
@@ -2063,14 +2062,14 @@ struct ReviewWindowTests {
             window.reportVisible(true)
             try #require(data.snapshot().itemIdentifiers == captures.map(\.id))
 
-            workspace.registerReviewMark(nil, for: tab.markingTargets(in: .preview), in: tab, mode: .preview)
+            workspace.registerReviewMark(nil, for: tab.editingTargets(in: .preview), in: tab, mode: .preview)
             controller.update(generation: tab.layoutGeneration)
             #expect(data.snapshot().itemIdentifiers == [captures[0].id, captures[2].id, captures[3].id])
             #expect(tab.focus == captures[2].id)
             #expect(tab.selection.isEmpty)
 
             tab.reverse = true
-            workspace.registerReviewMark(nil, for: tab.markingTargets(in: .preview), in: tab, mode: .preview)
+            workspace.registerReviewMark(nil, for: tab.editingTargets(in: .preview), in: tab, mode: .preview)
             controller.update(generation: tab.layoutGeneration)
             #expect(data.snapshot().itemIdentifiers == [captures[3].id, captures[0].id])
             #expect(tab.focus == captures[3].id)

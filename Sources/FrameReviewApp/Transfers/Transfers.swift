@@ -117,7 +117,7 @@ extension Workspace {
     func beginRename(in window: ReviewWindow? = nil, targets: [PhotoCapture]? = nil) {
         guard !hasReviewModal, let tab = activeTab else { return }
         let mode = window.map(reviewMode(for:)) ?? activeReviewMode
-        let selection = targets ?? fileTargets(in: mode, scope: .marks)
+        let selection = targets ?? fileTargets(in: mode)
         guard renameProblem(for: selection, in: tab) == nil else { return }
         let draft = RenameDraft(prefix: saved.renamePrefix, selection: PhotoFileSelection(selection, lease: tab.lease))
         if let pattern = saved.renamePattern { draft.renamePattern = pattern }

@@ -53,7 +53,7 @@ extension Workspace {
     func dismissEmptyPastesLeavingFocus() {
         guard !editorialPastes.isEmpty else { return }
         for (id, paste) in editorialPastes where !paste.draft.hasPendingChanges
-            && (focusedCapture?.id != id || activeID != paste.tabID || selectionMetadataScope(in: activeReviewMode) != nil) {
+            && (editingPhoto?.id != id || activeID != paste.tabID) {
             editorialPastes[id] = nil
         }
     }
@@ -90,20 +90,12 @@ extension Workspace {
         pasteMetadataAction(in: mode).isEnabled
     }
 
-    /// Paste follows the same single-photo or group editor as Details.
-    /// A context click can explicitly name a different photo and load it first.
-    private func editorialPasteTargets(in mode: ReviewMode, tab: ReviewTab) -> [PhotoCapture] {
-        if selectionMetadataScope(in: mode) != nil { return tab.selectedCaptures(in: mode) }
-        guard let photo = tab.focused(in: mode), tab.markingTargets(in: mode).first == photo else { return [] }
-        return [photo]
-    }
-
     func pasteMetadataAction(
         in mode: ReviewMode, clicked: [PhotoCapture]? = nil, choose: ((EditorialClipboard) -> Void)? = nil
     ) -> ReviewCommandAction {
         guard let clipboard = editorialClipboard else { return .init(isEnabled: false, reason: "Copy metadata first.") {} }
         guard let tab = activeTab else { return .unavailable }
-        let current = editorialPasteTargets(in: mode, tab: tab)
+        let current = tab.editingTargets(in: mode)
         let targets = clicked ?? current
         let needsFocus = targets != current
         guard !needsFocus || (targets.count == 1 && choose != nil) else { return .unavailable }
@@ -135,7 +127,7 @@ extension Workspace {
         let reason = problem()
         return .init(isEnabled: reason == nil, reason: reason) {
             guard self.activeTab === tab, tab.lease === lease, self.editorialClipboard === clipboard,
-                  self.editorialPasteTargets(in: mode, tab: tab) == current, problem() == nil else { return }
+                  tab.editingTargets(in: mode) == current, problem() == nil else { return }
             if needsFocus { choose?(clipboard) }
             else { self.stageEditorialPaste(clipboard, in: mode, tab: tab) }
         }
@@ -188,7 +180,7 @@ extension Workspace {
             guard stageSelectionMetadataPaste(clipboard, in: scope),
                   let session = selectionMetadataSession(for: scope) else { return }
             staged = session.draft
-        } else if let capture = tab.focused(in: mode), let draft = inspectorDraft(for: capture) {
+        } else if let capture = tab.editingTarget(in: mode).photo, let draft = inspectorDraft(for: capture) {
             let paste = SingleEditorialPaste(
                 tabID: tab.id, capture: capture, expectedSidecarVersion: draft.snapshot.version,
                 clipboard: clipboard, fields: clipboard.initialChecks(preferences.metadataPasteFields), origin: mode
@@ -213,7 +205,7 @@ extension Workspace {
         if let scope = selectionMetadataScope(in: mode) {
             return selectionMetadataSession(for: scope)?.draft === draft
         }
-        guard let capture = activeTab?.focused(in: mode) else { return false }
+        guard let capture = activeTab?.editingTarget(in: mode).photo else { return false }
         return editorialPastes[capture.id]?.draft === draft
     }
 

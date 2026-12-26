@@ -112,7 +112,7 @@ extension Workspace {
         let open: () -> Void
         switch option.command {
         case .toggleDetails:
-            guard activeTab?.focused(in: mode) != nil, selectionMetadataScope(in: mode) == nil,
+            guard activeTab?.editingTarget(in: mode).photo != nil,
                   let show = windowCommands(for: role)?.revealDetails else {
                 return .init(isEnabled: false, reason: "Inspect a single photo first.") {}
             }

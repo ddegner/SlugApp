@@ -1,7 +1,7 @@
 import Foundation
 import FrameReviewCore
 
-/// Read-only presentation for the focused photo. Absence of an issue does not prove a past save.
+/// Read-only presentation for the photo in Details. Absence of an issue does not prove a past save.
 struct MetadataSavePresentation: Equatable {
     let metadataError: String?
     let sidecarWriteProblem: String?
@@ -57,7 +57,7 @@ struct MetadataSavePresentation: Equatable {
 
 extension Workspace {
     func focusedMetadataActivity(in window: ReviewWindow) -> String? {
-        guard let capture = activeTab?.focused(in: reviewMode(for: window)) else { return nil }
+        guard let capture = activeTab?.editingTarget(in: reviewMode(for: window)).photo else { return nil }
         return MetadataSavePresentation(workspace: self, capture: capture, draft: inspectorDraft(for: capture)).activityMessage
     }
 }

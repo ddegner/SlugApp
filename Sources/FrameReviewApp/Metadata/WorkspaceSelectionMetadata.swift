@@ -189,9 +189,8 @@ extension Workspace {
     var selectionMetadataScope: SelectionMetadataScope? { selectionMetadataScope(in: activeReviewMode) }
 
     func selectionMetadataScope(in mode: ReviewMode) -> SelectionMetadataScope? {
-        guard mode.supportsPhotoSelection, let tab = activeTab, tab.canReviewPhotos, tab.selectionSize == .multiple else { return nil }
-        let visibleIDs = tab.selectedIDs(in: mode)
-        guard visibleIDs.count >= 2 else { return nil }
+        guard let tab = activeTab, tab.selectionSize == .multiple,
+              case .group(let visibleIDs) = tab.editingTarget(in: mode) else { return nil }
         return SelectionMetadataScope(tabID: tab.id, leaseID: ObjectIdentifier(tab.lease), captureIDs: visibleIDs)
     }
 
@@ -311,7 +310,7 @@ extension Workspace {
             return metadataSaveAction(in: session.origin)
         case .paste(let paste):
             guard activeTab?.id == paste.tabID, editorialPastes[paste.capture.id]?.draft === paste.draft,
-                  activeTab?.focused(in: paste.origin) == paste.capture, selectionMetadataScope(in: paste.origin) == nil else {
+                  activeTab?.editingTarget(in: paste.origin).photo == paste.capture else {
                 return .init(isEnabled: false, reason: "The original photo is no longer available.") {}
             }
             return metadataSaveAction(in: paste.origin, displayed: paste.capture)
@@ -346,7 +345,7 @@ extension Workspace {
         let session = selectionMetadataState.sessions.values.first { $0.scope.tabID == tab.id && $0.isDirty }
         if let paste {
             let id = paste.capture.id
-            guard tab.focused(in: paste.origin)?.id == id else { return true }
+            guard tab.editingTarget(in: paste.origin).photo?.id == id else { return true }
             if paste.origin == .survey {
                 if marks[id]?.picked != true { return true }
             } else if !visible.contains(id) { return true }

@@ -79,9 +79,8 @@ struct PhotoContextActions {
     let capture: PhotoCapture
     let window: ReviewWindow
     let captures: [PhotoCapture]
-    let revealTargets: [PhotoCapture]
     private let frozen: FrozenMenuTarget
-    private let marksSelection: Bool
+    private let usesThumbnailSelection: Bool
     private let mode: ReviewMode
     private let markingTargets: [PhotoCapture]
 
@@ -92,11 +91,9 @@ struct PhotoContextActions {
         self.window = window
         frozen = FrozenMenuTarget(workspace: workspace, tab: tab, capture: capture)
         mode = window == .preview ? tab.previewMode : .grid
-        let positions = tab.positions(in: mode)
-        captures = positions[capture.id] == nil ? [capture] : workspace.capturesForDragging(capture, in: mode)
-        revealTargets = workspace.fileTargets(in: mode, scope: .copyOrReveal, clicked: capture)
-        marksSelection = tab.marksSelection(in: mode)
-        markingTargets = workspace.fileTargets(in: mode, scope: .marks, clicked: capture)
+        captures = workspace.fileTargets(in: mode, clicked: capture)
+        usesThumbnailSelection = tab.usesThumbnailSelection(in: mode)
+        markingTargets = tab.isCandidate(capture, in: mode) ? captures : []
     }
 
     var entries: [Entry] {
@@ -129,7 +126,7 @@ struct PhotoContextActions {
             .item(item(count == 1 ? "Copy Metadata" : "Copy Metadata from This Photo", .copyMetadata)),
             .item(item(count == 1 ? "Paste Metadata" : "Paste Metadata to \(subject)", .pasteMetadata)),
         ])
-        if mode.supportsPhotoSelection { layout.append(.item(item("Batch Template…", .batchTemplate))) }
+        if usesThumbnailSelection { layout.append(.item(item("Batch Template…", .batchTemplate))) }
         return layout + [
             .separator,
             .item(Item(title: tagTitle, action: .toggleTag, command: tag)),
@@ -152,7 +149,7 @@ struct PhotoContextActions {
         case .copyMetadata: return workspace.copyMetadataAction(for: capture)
         case .systemPreview: return workspace.systemPreviewAction(for: captures, in: tab)
         case .revealInFinder:
-            return .init(isEnabled: !revealTargets.isEmpty) { workspace.revealPhotos(revealTargets) }
+            return .init(isEnabled: !captures.isEmpty) { workspace.revealPhotos(captures) }
         case .showPreview:
             return .init(isEnabled: canSelect) {
                 if mode == .survey { frozen.choosePreviewFrame { [weak owner = workspace] in owner?.inspectSurvey() } }
@@ -162,11 +159,7 @@ struct PhotoContextActions {
             guard canSelect else { return .unavailable }
             return workspace.pasteMetadataAction(in: mode, clicked: captures) { clipboard in
                 let current = tab.selectedIDs(in: mode)
-                let keepSelection = switch mode {
-                case .preview, .compare: true
-                case .grid: current.isEmpty
-                case .survey: !marksSelection && current.count < 2
-                }
+                let keepSelection = !usesThumbnailSelection || current.isEmpty
                 let selection: Set<String> = keepSelection ? current : [capture.id]
                 withEditorSelection(selection) { actions, selection, editor in
                     actions.pasteMetadata(clipboard, selection: selection, in: editor)
@@ -211,18 +204,18 @@ struct PhotoContextActions {
         if workspace.deferPhotoCommand(
             retaining: [capture] + selection.subtracting([capture.id]).compactMap { tab.byID[$0] },
             in: tab, window: window,
-            resume: { [weak workspace, weak tab, window, mode, marksSelection] photos in
+            resume: { [weak workspace, weak tab, window, mode, usesThumbnailSelection] photos in
                 guard let workspace, let tab else { return }
                 let actions = PhotoContextActions(workspace: workspace, tab: tab, capture: photos[0], window: window)
                 let updated = Set(photos.dropFirst(includesClick ? 0 : 1).map(\.id))
-                guard actions.mode == mode, actions.marksSelection == marksSelection, updated.count == selection.count else { return }
+                guard actions.mode == mode, actions.usesThumbnailSelection == usesThumbnailSelection, updated.count == selection.count else { return }
                 actions.withEditorSelection(updated, perform: perform)
             }
         ) { return }
         let inSurvey = mode == .survey
         let opensPin = window == .preview && tab.mode == .compare && tab.reference == capture.id
         let complete: @MainActor () -> Void = {
-            guard self.targetsAreCurrent(in: self.mode), self.marksSelection == self.tab.marksSelection(in: self.mode),
+            guard self.targetsAreCurrent(in: self.mode), self.usesThumbnailSelection == self.tab.usesThumbnailSelection(in: self.mode),
                   self.frozen.isStillFocused(self.capture, in: self.window),
                   self.tab.selectedIDs(in: self.mode) == selection else { return }
             if opensPin { self.workspace.setPreviewLayout(.single) }

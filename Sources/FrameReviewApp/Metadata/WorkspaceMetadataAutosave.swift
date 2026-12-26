@@ -63,7 +63,7 @@ extension Workspace {
     }
 
     func editableInspectorCapture(_ capture: PhotoCapture, in tab: ReviewTab, surfaceMode: ReviewMode? = nil) -> PhotoCapture? {
-        guard !isQuitting, activeTab === tab, let current = tab.focused(in: surfaceMode ?? activeReviewMode),
+        guard !isQuitting, activeTab === tab, let current = tab.editingTarget(in: surfaceMode ?? activeReviewMode).photo,
               capture.matchesEditTarget(current),
               editorialPastes[capture.id] == nil,
               canWriteMetadata(for: current, in: tab) else { return nil }
@@ -152,7 +152,7 @@ extension Workspace {
 
     func finishMetadataAutosavesLeavingFocus() {
         guard !draftStore.autosaves.isEmpty else { return }
-        let id = focusedCapture?.id
+        let id = editingPhoto?.id
         for (captureID, request) in draftStore.autosaves where captureID != id || request.tab !== activeTab {
             finishMetadataAutosave(for: captureID)
         }

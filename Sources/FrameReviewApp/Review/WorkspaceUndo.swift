@@ -10,8 +10,8 @@ struct MetadataEditorIdentity: Equatable {
 
 extension Workspace {
     private func metadataHistoryEditor(in window: NSWindow) -> (MetadataEditorIdentity, NSTextView)? {
-        guard permitsReviewCommands(in: window), selectionMetadataScope == nil, let capture = focusedCapture,
-              let role = windowRouter.role(of: window), let editor = window.firstResponder as? NSTextView,
+        guard permitsReviewCommands(in: window), let role = windowRouter.role(of: window),
+              let capture = activeTab?.editingTarget(in: reviewMode(for: role)).photo, let editor = window.firstResponder as? NSTextView,
               case .metadata(let field) = focusCoordinator(for: role).actualTarget(in: window) else { return nil }
         return (MetadataEditorIdentity(window: role, captureID: capture.id, field: field,
                                        responder: ObjectIdentifier(editor)), editor)
@@ -152,7 +152,7 @@ extension Workspace {
         guard reviewUndoTask == nil, !isQuitting, !hasReviewModal else { NSSound.beep(); return }
         if direction == .undo {
             finishMetadataAutosavesLeavingFocus()
-            if let id = focusedCapture?.id { finishMetadataAutosave(for: id) }
+            if let id = editingPhoto?.id { finishMetadataAutosave(for: id) }
         }
         guard let action = reviewUndoHistory.next(direction) else {
             reviewStatusMessage.dismiss(reviewHistoryStatusID)

@@ -105,7 +105,7 @@ final class MetadataReadCache {
 
 extension Workspace {
     func prepareMetadataNeighbors(in tab: ReviewTab, from id: String, surfaceMode: ReviewMode, editingCaption: Bool) {
-        guard tab === activeTab, tab.focused(in: surfaceMode)?.id == id else { return }
+        guard tab === activeTab, tab.editingTarget(in: surfaceMode).photo?.id == id else { return }
         let photos = [1, -1].compactMap { direction in
             editingCaption
                 ? captionDestination(in: tab, from: id, surfaceMode: surfaceMode, direction: direction)

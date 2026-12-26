@@ -208,7 +208,7 @@ final class ReviewTab: Identifiable {
     }
 
     /// Thumbnail views can act on a selection. Single-photo views inspect one candidate.
-    func marksSelection(in surface: ReviewMode) -> Bool {
+    func usesThumbnailSelection(in surface: ReviewMode) -> Bool {
         switch surface {
         case .grid: true
         case .survey: !survey.isInspecting
@@ -216,15 +216,46 @@ final class ReviewTab: Identifiable {
         }
     }
 
-    func markingTargets(in surface: ReviewMode) -> [PhotoCapture] {
-        if marksSelection(in: surface) {
-            let selected = selectedCaptures(in: surface)
-            // The Contact Sheet can mark the current photo without choosing it for file commands.
-            if surface != .grid || !selected.isEmpty { return selected }
+    /// A selection is local to the originating view. Only a single-photo
+    /// editor can autosave. A group keeps its membership across sort changes.
+    enum EditingTarget: Equatable {
+        case none
+        case single(PhotoCapture)
+        case group(Set<String>)
+
+        var photo: PhotoCapture? {
+            if case .single(let photo) = self { return photo }
+            return nil
         }
-        guard canReviewPhotos, surface != .survey || mode == .survey,
-              let photo = focused(in: surface), isCandidate(photo, in: surface) else { return [] }
-        return [photo]
+    }
+
+    func editingTarget(in surface: ReviewMode) -> EditingTarget {
+        guard canReviewPhotos, surface != .survey || mode == .survey else { return .none }
+        if usesThumbnailSelection(in: surface), !selection.isEmpty {
+            let ids = selectedIDs(in: surface)
+            if ids.count > 1 { return .group(ids) }
+            if let id = ids.first, let index = positions(in: surface)[id] {
+                return .single(results(in: surface)[index])
+            }
+        }
+        guard let photo = focused(in: surface), isCandidate(photo, in: surface) else { return .none }
+        return .single(photo)
+    }
+
+    func browsingLeavesEdit(in surface: ReviewMode, movingTo id: String) -> Bool {
+        guard focused(in: surface)?.id != id else { return false }
+        // Navigating away also drops a selected photo being held past a filter change.
+        if let heldFrame, heldFrame.excluded, selection.contains(heldFrame.id) { return true }
+        return !usesThumbnailSelection(in: surface) || !hasSelection(in: surface)
+    }
+
+    /// Commands freeze the photos in display order when accepted.
+    func editingTargets(in surface: ReviewMode) -> [PhotoCapture] {
+        switch editingTarget(in: surface) {
+        case .none: []
+        case .single(let photo): [photo]
+        case .group: selectedCaptures(in: surface)
+        }
     }
 
     func chooseSurvey(_ id: String, modifiers: NSEvent.ModifierFlags = []) {
@@ -858,6 +889,13 @@ final class ReviewTab: Identifiable {
     ) -> String? {
         guard let next = captionDestination(from: id, surfaceMode: surfaceMode, direction: direction, canEdit: canEdit)
         else { return nil }
+        // Save & Next moves the one chosen photo, leaving picks in other
+        // views alone. Ordinary browsing and inspection never move selection.
+        if usesThumbnailSelection(in: surfaceMode), selectedIDs(in: surfaceMode) == [id] {
+            selection.remove(id)
+            selection.insert(next.id)
+            anchor = next.id
+        }
         inspect(next.id, in: surfaceMode)
         return next.id
     }

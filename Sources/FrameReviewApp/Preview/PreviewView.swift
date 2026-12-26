@@ -472,7 +472,7 @@ private struct PreviewCanvasView: View {
                     }
                 }
                 .onChange(of: content.session.magnification) { _, value in
-                    if value == .fit, content.mode == .survey { content.tab.survey.isInspecting = false }
+                    if value == .fit, content.mode == .survey, content.tab.survey.isInspecting { content.workspace.restoreSurvey() }
                 }
         }
     }
@@ -741,7 +741,7 @@ private struct PreviewMarkOverlay: View {
     }
 
     private func markAction(_ command: ShortcutCommand) -> ReviewCommandAction {
-        guard workspace.activeTab === tab, !tab.marksSelection(in: mode) else { return .unavailable }
+        guard workspace.activeTab === tab, !tab.usesThumbnailSelection(in: mode) else { return .unavailable }
         return workspace.markButtonAction(command, for: capture, in: mode)
     }
 

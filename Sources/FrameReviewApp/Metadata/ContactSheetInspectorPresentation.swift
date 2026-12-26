@@ -17,7 +17,7 @@ struct InspectorPresentationSnapshot: Equatable {
     #endif
 
     @MainActor init(workspace: Workspace, tab: ReviewTab, mode: ReviewMode? = nil) {
-        capture = tab.focused(in: mode ?? workspace.activeReviewMode)
+        capture = tab.editingTarget(in: mode ?? workspace.activeReviewMode).photo
         let id = capture?.id
         #if FRAME_REVIEW_PROFILE_PREVIEW
         profileIndex = id.flatMap { tab.position[$0] } ?? -1

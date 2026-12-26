@@ -273,7 +273,7 @@ extension Workspace {
 
     func renameSelectionProblem(in mode: ReviewMode) -> String? {
         guard let tab = activeTab else { return "Select photos to rename." }
-        return renameProblem(for: fileTargets(in: mode, scope: .marks), in: tab)
+        return renameProblem(for: fileTargets(in: mode), in: tab)
     }
 
     func renameProblem(for captures: [PhotoCapture], in tab: ReviewTab) -> String? {

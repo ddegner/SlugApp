@@ -1244,7 +1244,7 @@ extension FolderDropTests {
             await tab.scanTask?.value
             await w.historyTask?.value
             w.selectAll(surfaceMode: .grid)
-            let targets = w.fileTargets(in: .grid, scope: .copyOrReveal)
+            let targets = w.fileTargets(in: .grid)
             let board = NSPasteboard.withUniqueName()
             defer { board.releaseGlobally() }
             try Data("Outside edit".utf8).write(to: sidecar, options: .atomic)

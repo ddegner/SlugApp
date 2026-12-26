@@ -4,7 +4,7 @@ The photographer using Slug: is usually on deadline and concentrating hard, maki
 
 ## A philosophy of interaction
 
-**The photographer should be able to look without choosing, choose without judging, and when selected decisively act upon the files.**
+**The photographer should be able to look without choosing, choose without judging and edit one photograph as they browse.**
 
 Each square on the Contact Sheet represents **one photograph**. It can be a RAW or a Developed Image, with any Sidecars that belong to it. A known RAW and JPEG pair shares a square. A separately developed TIFF has its own square, even if the names match. The same photo keeps its identity in every view.
 
@@ -53,11 +53,13 @@ Keep the photographs, files, fields, order and destination the photographer chos
 
 **Export always uses the selection.** Every destination requires at least one selected photograph.
 
-**On the Contact Sheet, I can judge a photo without choosing it.** With nothing selected, I can tag, rate, label or caption the focused image. My selection stays empty. When I select photos, marks apply to that selection, even if I focus on another image.
+**Among thumbnails, I edit my selection. With nothing selected, I edit the focused image. When inspecting one photograph, I edit that photograph.** This holds for tags, stars, colors, captions and pasted metadata. Details names the photo or counts the group I’m editing.
 
-On the Light Table, marks act on the selection among thumbnails. Rename and Move to Trash require a selection in both thumbnail views. When inspecting a single photograph in Preview, Compare or Light Table, marks, Rename and Move to Trash act on that photograph alone. A menu opened on a specific photo names the photo or group it will affect.
+I can arrow through photos on the Contact Sheet or Light Table and caption each one without selecting it. Once I select A, I can look at C while finishing A’s caption. Ordinary browsing keeps my choices. When I’ve selected just one thumbnail, Save & Next moves my selection and focus to the next editable photo.
 
-Suppose A and B are selected and C is the focused image. Rating from the Contact Sheet applies to A and B. Open C in Preview and rate it there. Only C receives that rating. Tagging C in Preview puts it on the Light Table. Export still uses A and B.
+With A and B selected and C focused, rating from the thumbnails changes A and B. Open C for inspection and only C receives the rating. Export still uses A and B. In Compare the reference stays pinned while I edit the candidate.
+
+File commands such as Rename and Move to Trash require a selection among thumbnails. During inspection they act on that photograph alone. A menu opened on a specific photo names the photo or group it will affect.
 
 Where a drag begins determines what was selected.
 

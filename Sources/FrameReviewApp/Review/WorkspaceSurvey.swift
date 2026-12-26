@@ -102,6 +102,7 @@ extension Workspace {
             self?.inspectSurvey(at: point)
         }) { return }
         tab.survey.isInspecting = true
+        loadFocusedMetadata()
         previewSession.focusEye(at: point)
     }
 
@@ -109,6 +110,7 @@ extension Workspace {
         guard let tab = activeTab, tab.mode == .survey else { return }
         if deferSelectionMetadataDeparture(when: tab.survey.isInspecting, resume: { [weak self] in self?.restoreSurvey() }) { return }
         tab.survey.isInspecting = false
+        loadFocusedMetadata()
         previewSession?.fit()
     }
 

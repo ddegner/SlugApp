@@ -293,6 +293,7 @@ final class Workspace {
     }
     var surveyHasFocus = false
     @ObservationIgnored let surveyPresentation = SurveyWindowPresentation()
+    var editingPhoto: PhotoCapture? { activeTab?.editingTarget(in: activeReviewMode).photo }
     var focusedCapture: PhotoCapture? { activeTab?.focused(in: activeReviewMode) }
     var currentSelection: [PhotoCapture] { selection(in: activeReviewMode) }
     var currentSelectionIDs: Set<String> { activeTab?.selectedIDs(in: activeReviewMode) ?? [] }
@@ -1499,6 +1500,7 @@ final class Workspace {
             tab.updateVisible(marks: marksStore.displaySnapshot, ratings: ratings, labels: portableLabels,
                               knownLabelIDs: knownLabelIDs, surfaceMode: mode)
         }
+        loadFocusedMetadata()
     }
 
     /// AppKit accessibility clients can replace a selection without a mouse or key event.
@@ -1545,6 +1547,7 @@ final class Workspace {
         if tab.scope == .selected {
             tab.updateVisible(marks: marksStore.displaySnapshot, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs, surfaceMode: surfaceMode)
         }
+        loadFocusedMetadata()
     }
 
     func selectAll(surfaceMode: ReviewMode? = nil) {
@@ -1565,6 +1568,7 @@ final class Workspace {
         tab.cancelPendingReviewPosition()
         tab.selection = selection
         if survey, tab.scope == .selected { changeFilters() }
+        loadFocusedMetadata()
     }
 
     func moveFocus(by delta: Int, extend: Bool = false, surfaceMode: ReviewMode? = nil) {
@@ -1582,7 +1586,7 @@ final class Workspace {
     func browsePhoto(_ id: String, in tab: ReviewTab, mode: ReviewMode, extend: Bool = false) {
         guard activeTab === tab, tab.canReviewPhotos, let capture = tab.byID[id] else { return }
         if deferPhotoCommand(retaining: [capture], in: tab,
-                             when: extend || tab.focused(in: mode)?.id != id,
+                             when: extend || tab.browsingLeavesEdit(in: mode, movingTo: id),
                              resume: { [weak self, weak tab] photos in
             if let tab { self?.browsePhoto(photos[0].id, in: tab, mode: mode, extend: extend) }
         }) { return }
@@ -1650,10 +1654,8 @@ final class Workspace {
                 return
             }
             surveyHasFocus = window === previewWindow
-            if activeTab?.mode == .survey {
-                surveyPresentation.updateSystemBars(for: window)
-                loadFocusedMetadata()
-            }
+            if activeTab?.mode == .survey { surveyPresentation.updateSystemBars(for: window) }
+            loadFocusedMetadata()
         }
         if transferReconnectRequest != nil { transferReconnectKeyRevision += 1 }
     }
@@ -1678,11 +1680,8 @@ final class Workspace {
     }
 
     func openPreview() {
-        showOneUp()
-    }
-
-    func openPreviewFromContactSheet() {
-        showOneUp(preferSingleSelection: true)
+        guard let tab = activeTab, tab.canReviewPhotos, let capture = tab.focused else { return }
+        presentOnePhoto(capture, in: tab)
     }
 
     func showPreview() {
@@ -1691,16 +1690,8 @@ final class Workspace {
                                                resume: { [weak self] in self?.showPreview() }) { return }
             presentReviewWindow?(.preview)
         } else {
-            openPreviewFromContactSheet()
+            openPreview()
         }
-    }
-
-    private func showOneUp(preferSingleSelection: Bool = false) {
-        guard let tab = activeTab, tab.canReviewPhotos else { return }
-        let selectedID = preferSingleSelection && tab.selection.count == 1 ? tab.selection.first : nil
-        let selected = selectedID.flatMap { id in tab.position[id].map { tab.visible[$0] } }
-        guard let capture = selected ?? tab.focused ?? tab.visibleSelectionOrFirst else { return }
-        presentOnePhoto(capture, in: tab)
     }
 
     func presentOnePhoto(_ capture: PhotoCapture, in tab: ReviewTab) {
@@ -1711,11 +1702,10 @@ final class Workspace {
             if let tab { self?.presentOnePhoto(photos[0], in: tab) }
         }) { return }
         restoreSurvey()
-        let focusChanged = tab.focus != id
         tab.cancelPendingReviewPosition()
         tab.inspect(id)
         tab.mode = .preview
-        if focusChanged { loadFocusedMetadata() }
+        loadFocusedMetadata()
         presentReviewWindow?(.preview)
     }
 
@@ -1747,13 +1737,12 @@ final class Workspace {
             self?.showComparison(reference: photos[0], candidate: photos[1], in: tab, layout: layout, from: window)
         }) { return }
         restoreSurvey()
-        let focusChanged = tab.focus != candidate.id
         tab.cancelPendingReviewPosition()
         tab.reference = reference.id
         tab.inspect(candidate.id)
         tab.comparisonIsVertical = layout == .vertical
         tab.mode = .compare
-        if focusChanged { loadFocusedMetadata() }
+        loadFocusedMetadata()
         if window == .contactSheet { presentReviewWindow?(.preview) }
     }
 
