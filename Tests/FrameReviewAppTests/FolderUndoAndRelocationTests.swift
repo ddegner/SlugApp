@@ -43,6 +43,29 @@ struct FolderUndoAndRelocationTests {
         #expect(try files.contentsOfDirectory(atPath: empty.path).isEmpty)
     }
 
+    @Test func failedWriteInAClosedFolderBlocksBothCopyAndMutationUntilVerified() throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appending(path: "Shoot", directoryHint: .isDirectory)
+        let sibling = root.appending(path: "Shoot 2", directoryHint: .isDirectory)
+        for folder in [source, sibling] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false) }
+        let photo = source.appending(path: "Frame.JPG")
+        try makeJPEG().write(to: photo)
+        let id = PhotoCapture.fileID(photo)
+        let workspace = testWorkspace(supportDirectory: root.appending(path: "Support"))
+        workspace.transferWorkflow.reservations = [:]
+        let patch = XMPPatch(rating: .set(4))
+        workspace.marksStore.recordWrite(patch, for: id, files: [(photo, .failed)])
+        #expect(workspace.folderMutationBlock(for: [sibling]) == nil)
+        #expect(workspace.folderMutationBlock(for: [source]) != nil)
+        #expect(throws: HandoffAdmissionError.self) { try workspace.reserveFolderSnapshot([source]) }
+        #expect(workspace.transferWorkflow.snapshotRoots.isEmpty)
+        workspace.marksStore.recordWrite(patch, for: id, files: [(photo, .verified)])
+        #expect(workspace.folderMutationBlock(for: [source]) == nil)
+        try workspace.reserveFolderSnapshot([source])
+        #expect(workspace.transferWorkflow.snapshotRoots == [source])
+    }
+
     @Test func dirtyDraftAndPendingWriteBlockFolderUndoAndKeepEntryForRetry() async throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -261,7 +284,8 @@ struct FolderUndoAndRelocationTests {
         #expect(try await worker.recoverFolderJobs().isEmpty)
     }
 
-    @Test func savedRecursiveSelectionFollowsChildRenameAfterReopening() async throws {
+    @Test(arguments: [false, true], [false, true])
+    func savedRecursiveSelectionFollowsChildRenameAfterReopening(browser: Bool, replaced: Bool) async throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let support = root.appending(path: "Support", directoryHint: .isDirectory)
@@ -282,7 +306,8 @@ struct FolderUndoAndRelocationTests {
         first.focus = capture.id
         first.scope = .selected
         workspace.changeFilters()
-        workspace.close(first)
+        if browser { workspace.releaseFolderBrowserContext(first, clearsBrowserLocation: false) }
+        else { workspace.close(first) }
         await workspace.flushReviewSessions()?.value
         workspace.openDroppedFolders([try #require(FolderLease.droppedFolder(child))])
         let childTab = try #require(workspace.activeTab)
@@ -298,7 +323,11 @@ struct FolderUndoAndRelocationTests {
         workspace.close(childTab)
         await workspace.flushReviewSessions()?.value
         await workspace.writeTask?.value
-        let reopened = testWorkspace(supportDirectory: support)
+        if replaced {
+            try Data([9, 9]).write(to: moved.appending(path: "Frame.JPG"), options: .atomic)
+        }
+        let reopened = browser ? workspace : testWorkspace(supportDirectory: support)
+        try #require((reopened.browser.snapshot(for: parent) != nil) == browser)
         reopened.openDroppedFolders([try #require(FolderLease.droppedFolder(parent))])
         let restored = try #require(reopened.activeTab)
         defer { reopened.close(restored) }
@@ -306,8 +335,8 @@ struct FolderUndoAndRelocationTests {
         #expect(restored.includesSubfolders)
         #expect(restored.scope == .selected)
         #expect(restored.captures.count == 1)
-        #expect(restored.visible.map(\.filename) == ["Frame.JPG"])
-        #expect(restored.selection == Set(restored.captures.map(\.id)))
+        #expect(restored.visible.map(\.filename) == (replaced ? [] : ["Frame.JPG"]))
+        #expect(restored.selection == (replaced ? [] : Set(restored.captures.map(\.id))))
     }
 
     private func makeRoot() throws -> URL {

@@ -238,7 +238,7 @@ struct MetadataInspector: View {
         if let session {
             canEdit = session.canEdit && tab.canWrite
         } else if let capture = snapshot.capture {
-            canEdit = permitsEditing(capture) && !isSaving && workspace.canWriteMetadata(for: capture, in: tab)
+            canEdit = permitsEditing(capture) && !isSaving && snapshot.writeProblem == nil
         } else {
             canEdit = false
         }
@@ -263,7 +263,7 @@ struct MetadataInspector: View {
             if let session {
                 selectionStatus(session)
             } else if let capture = snapshot.capture {
-                frameWarnings(capture, transferBlock: snapshot.transferBlock)
+                frameWarnings(snapshot)
                 metadataErrors(capture, snapshot: snapshot)
             }
         }
@@ -283,7 +283,7 @@ struct MetadataInspector: View {
         }
     }
 
-    private var reviewWindow: ReviewWindow { surfaceMode == .grid ? .contactSheet : .preview }
+    private var reviewWindow: ReviewWindow { (surfaceMode ?? workspace.activeReviewMode).window }
 
     private func resetFieldFocus() {
         focusedField = nil
@@ -431,17 +431,14 @@ struct MetadataInspector: View {
         let rating = snapshot.rating
         let autosaving = deferredSnapshot == nil && workspace.hasScheduledMetadataAutosave(for: capture)
         let availableDraft = snapshot.availableDraft
-        let transferBlock = snapshot.transferBlock
-        let writeProblem = snapshot.save?.sidecarWriteProblem
-        let writable = tab.canWrite && !capture.hasAmbiguousCompanions && transferBlock == nil
-            && writeProblem == nil
+        let writable = snapshot.writeProblem == nil
         let order = layout.order
         let canReorder = deferredSnapshot == nil && permitsSectionMove(for: capture)
 
         return VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    frameWarnings(capture, transferBlock: transferBlock)
+                    frameWarnings(snapshot)
                     metadataErrors(capture, snapshot: snapshot)
                     ForEach(order) { section in
                         InspectorSectionRow(
@@ -457,12 +454,11 @@ struct MetadataInspector: View {
                             case .photoInfo:
                                 photoInfo(camera, metadata: availableDraft?.value)
                             case .marks:
-                                markingControls(capture, mark: mark, label: label, rating: rating,
-                                                writable: writable)
+                                markingControls(capture, mark: mark, label: label, rating: rating)
                             case .metadata:
                                 metadataFields(capture, layout: layout, camera: camera,
                                                editable: writable && availableDraft != nil,
-                                               readOnlyValue: writeProblem == nil ? nil : availableDraft?.value)
+                                               readOnlyValue: writable ? nil : availableDraft?.value)
                             case .histogram:
                                 histogram(for: capture, compact: false)
                                     .padding(.horizontal, Self.chromeInset)
@@ -470,7 +466,7 @@ struct MetadataInspector: View {
                         }
                         .commandOption(.details(section))
                     }
-                    metadataActions(capture, snapshot: snapshot, writable: writable, autosaving: autosaving)
+                    metadataActions(capture, snapshot: snapshot, autosaving: autosaving)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -485,17 +481,11 @@ struct MetadataInspector: View {
     }
 
     @ViewBuilder
-    private func frameWarnings(_ capture: PhotoCapture, transferBlock: String?) -> some View {
-        if capture.hasAmbiguousCompanions || transferBlock != nil {
-            VStack(alignment: .leading, spacing: 5) {
-                if capture.hasAmbiguousCompanions {
-                    Label("Conflicting companion filenames", systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(.orange)
-                }
-                if let transferBlock { Text(transferBlock).foregroundStyle(.secondary) }
-            }
-            .font(.caption)
-            .padding(Self.chromeInset)
+    private func frameWarnings(_ snapshot: InspectorPresentationSnapshot) -> some View {
+        if let problem = snapshot.writeProblem, problem != snapshot.save?.sidecarWriteProblem {
+            Label(problem, systemImage: "exclamationmark.triangle")
+                .foregroundStyle(.secondary).font(.caption)
+                .padding(Self.chromeInset)
         }
     }
 
@@ -618,10 +608,10 @@ struct MetadataInspector: View {
     }
 
     private func markingControls(
-        _ capture: PhotoCapture, mark: LocalMark, label: String, rating: Int, writable: Bool
+        _ capture: PhotoCapture, mark: LocalMark, label: String, rating: Int
     ) -> some View {
         InspectorMarksSection(workspace: workspace, capture: capture, surfaceMode: surfaceMode,
-            picked: mark.picked, label: label, rating: rating, writable: writable,
+            picked: mark.picked, label: label, rating: rating,
             permitsEditing: { permitsEditing(capture) })
     }
 
@@ -727,10 +717,10 @@ struct MetadataInspector: View {
 
     @ViewBuilder
     private func metadataActions(
-        _ capture: PhotoCapture, snapshot: InspectorPresentationSnapshot, writable: Bool, autosaving: Bool
+        _ capture: PhotoCapture, snapshot: InspectorPresentationSnapshot, autosaving: Bool
     ) -> some View {
         let keywordWarning = snapshot.save?.keywordWarning
-        let canApply = writable && !autosaving && workspace.metadataSaveAction(
+        let canApply = !autosaving && workspace.metadataSaveAction(
             in: surfaceMode ?? workspace.activeReviewMode, displayed: capture
         ).isEnabled
         if canApply || keywordWarning != nil {
@@ -830,10 +820,6 @@ struct MetadataInspector: View {
         return focusedField
     }
 
-    private func hasInvalidKeywords(_ capture: PhotoCapture, draft: MetadataDraft?) -> Bool {
-        draft?.matches(capture) == true && draft?.invalidKeywordInput != nil
-    }
-
     private func metadataAdvanceAction(in mode: ReviewMode, direction: Int) -> ReviewCommandAction {
         guard workspace.activeTab === tab, mode == (surfaceMode ?? workspace.activeReviewMode),
               let capture = tab.focused(in: mode), permitsEditing(capture) else { return .unavailable }
@@ -843,14 +829,12 @@ struct MetadataInspector: View {
     }
 
     private func saveCurrentMetadata(_ capture: PhotoCapture) {
-        guard permitsEditing(capture),
-              !hasInvalidKeywords(capture, draft: workspace.inspectorDraft(for: capture)) else { return }
+        guard permitsEditing(capture) else { return }
         workspace.metadataSaveAction(in: surfaceMode ?? workspace.activeReviewMode, displayed: capture).perform()
     }
 
     private func saveAndNext(_ capture: PhotoCapture, direction: Int = 1) {
-        guard permitsEditing(capture),
-              !hasInvalidKeywords(capture, draft: workspace.inspectorDraft(for: capture)) else { return }
+        guard permitsEditing(capture) else { return }
         ReviewTrace.record("metadata_save_shortcut")
         let request = restorationRequest(for: capture)
         focusRestoration = request

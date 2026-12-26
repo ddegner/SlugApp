@@ -33,12 +33,11 @@ struct InspectorMarksSection: View {
     let picked: Bool
     let label: String
     let rating: Int
-    let writable: Bool
     let permitsEditing: () -> Bool
 
     private func mark(_ command: ShortcutCommand) {
-        guard permitsEditing(), canMarkDisplayedPhoto else { return }
-        workspace.performMarkButton(command, in: surfaceMode ?? workspace.activeReviewMode)
+        guard permitsEditing() else { return }
+        markAction(command).perform()
     }
 
     var body: some View {
@@ -47,13 +46,11 @@ struct InspectorMarksSection: View {
             InspectorLabelPicker(workspace: workspace, current: label, choose: mark)
             ReviewMarkRatingButtons(workspace: workspace, rating: rating, choose: mark)
         }
-        .disabled(!writable || !canMarkDisplayedPhoto)
+        .disabled(!markAction(.toggleTag).isEnabled)
         .controlSize(.small).padding(.horizontal, 8)
     }
 
-    private var canMarkDisplayedPhoto: Bool {
-        guard let tab = workspace.activeTab else { return false }
-        let mode = surfaceMode ?? workspace.activeReviewMode
-        return tab.markingTargets(in: mode).contains { $0.id == capture.id }
+    private func markAction(_ command: ShortcutCommand) -> ReviewCommandAction {
+        workspace.markButtonAction(command, for: capture, in: surfaceMode ?? workspace.activeReviewMode)
     }
 }

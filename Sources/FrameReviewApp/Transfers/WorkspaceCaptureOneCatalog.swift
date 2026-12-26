@@ -388,7 +388,7 @@ extension Workspace {
         var receipts = captureOneCatalogReceipts
         receipts[id] = receipt
         try writeCaptureOneReceipts(receipts)
-        await operations?.setCaptureOneProtectedSources(Set(receipts.values.flatMap(\.originals)))
+        if let sources = catalogDelivery.protectedSources { await operations?.setCaptureOneProtectedSources(sources) }
     }
 
     func writeCaptureOneReceipts(_ receipts: [UUID: CaptureOneCatalogReceipt]) throws {
@@ -439,7 +439,8 @@ extension Workspace {
         if captureOneCatalogReceipts[id] != nil {
             if pending {
                 detail = updateCaptureOneReceiptOrAppendError(id, phase: .awaitingVerification, detail: detail)
-            } else if !duringVerification && (error is CaptureOneHandoffNotStarted || !FileManager.default.fileExists(atPath: catalog.path)) {
+            } else if !duringVerification && error is CaptureOneHandoffNotStarted {
+                // Only the sender knows whether dispatch was prevented. The catalog may simply be offline.
                 do { try await saveCaptureOneReceipt(nil, id: id) }
                 catch { detail += " \(error.localizedDescription)" }
             } else {

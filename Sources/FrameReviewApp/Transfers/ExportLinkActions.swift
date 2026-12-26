@@ -11,14 +11,18 @@ struct ExportEmailRequest: Encodable, Sendable {
     let body: String
     let link: String
 
+    static func containsLinkLine(_ link: String, in body: String) -> Bool {
+        body.split(whereSeparator: \.isNewline).contains(Substring(link))
+    }
+
     init?(jobID: UUID, recipient: String, subject: String, body: String, link: String) {
         let address = recipient.trimmingCharacters(in: .whitespacesAndNewlines)
         let title = subject.trimmingCharacters(in: .whitespacesAndNewlines)
         guard address.wholeMatch(of: /[^\s<>,;@]+@[^\s<>,;@]+\.[^\s<>,;@]+/) != nil,
               address.utf8.count <= 254, !title.isEmpty, title.utf8.count <= 512,
               !title.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
-              URL(string: link, encodingInvalidCharacters: false)?.scheme?.lowercased() == "https",
-              body.split(whereSeparator: \.isNewline).contains(Substring(link)),
+              ExportProtocol.httpsURL(link) != nil,
+              Self.containsLinkLine(link, in: body),
               let fields = try? JSONEncoder().encode([address, title, body, link]), fields.count <= 3800 else { return nil }
         let hash = SHA256.hash(data: fields).map { String(format: "%02x", $0) }.joined()
         self.requestID = "frame-review.\(jobID.uuidString).\(hash)"
@@ -87,7 +91,7 @@ struct ExportEmailSheet: View {
             }
             .disabled(saving || issue != nil)
             if let issue { Text(issue).foregroundStyle(.orange) }
-            else if !text.split(whereSeparator: \.isNewline).contains(Substring(link)) {
+            else if !ExportEmailRequest.containsLinkLine(link, in: text) {
                 Text("Keep the folder link on a line of its own.").foregroundStyle(.orange)
             }
             HStack {

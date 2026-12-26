@@ -129,7 +129,7 @@ struct TransferLogWorkflowTests {
         let operations = try #require(workspace.operations)
         let photo = try fixture.photo("Pending.JPG")
         let job = try await operations.planRename(groups: [[photo]], recipe: RenameRecipe(prefix: "Renamed_"))
-        try #require(job.canReconnectTransferFolder(fixture.source))
+        try #require(workspace.reconnectFolders(for: .init(job)).contains(fixture.source))
 
         switch setupPurpose {
         case .ingest: workspace.beginIngest()
@@ -142,11 +142,11 @@ struct TransferLogWorkflowTests {
         try #require(setup?.purpose == setupPurpose)
         try #require(workspace.exports.isWorking == (setupPurpose == nil))
         let deselected = workspace.recordTransferReconnectSelection(fixture.source, covering: fixture.source,
-                                                                    for: job, isSelected: { false })
+                                                                    for: .init(job), isSelected: { false })
         #expect(deselected == nil)
         #expect(workspace.jobLeases[job.id] == nil)
         let message = workspace.recordTransferReconnectSelection(fixture.source, covering: fixture.source,
-                                                                 for: job, isSelected: { true })
+                                                                 for: .init(job), isSelected: { true })
 
         #expect(message?.contains("Folder access updated") == true)
         #expect(message?.contains("remains stopped") == true)
@@ -358,13 +358,22 @@ struct TransferLogWorkflowTests {
 
         let copyRecovery = try #require(try await workspace.readTransferRecovery(jobID: copy.id))
         #expect(copyRecovery.reconnectFolders.isEmpty)
-        #expect(!copyRecovery.job.canReconnectTransferFolder(fixture.output.resolvingSymlinksInPath()))
+        #expect(!workspace.reconnectFolders(for: copyRecovery).contains(fixture.output.resolvingSymlinksInPath()))
         #expect(copyRecovery.destinations.map(\.path) == [fixture.output.resolvingSymlinksInPath().path])
         #expect(workspace.transferTask == nil)
 
+        // Application delivery also excludes conflicting transfers, but it has
+        // its own Activity. The last file job cannot inherit its Stop button.
+        workspace.transferWorkflow.currentJob = copy
+        workspace.exports.applicationMoveTask = Task<Void, Error> {}
+        #expect(workspace.runningTransfer)
+        #expect(workspace.activeTransferStatus == nil)
+        #expect(!workspace.displayedJobStatuses.contains { $0.id == copy.id && $0.canStop })
+        workspace.exports.applicationMoveTask = nil
+
         let renameRecovery = try #require(try await workspace.readTransferRecovery(jobID: rename.id))
         #expect(renameRecovery.reconnectFolders.map(\.path) == [fixture.source.resolvingSymlinksInPath().path])
-        #expect(renameRecovery.job.canReconnectTransferFolder(fixture.source.resolvingSymlinksInPath()))
+        #expect(workspace.reconnectFolders(for: renameRecovery).contains(fixture.source.resolvingSymlinksInPath()))
     }
 
     @Test func closingLogCancelsItsReconnectPanel() async throws {
@@ -381,7 +390,7 @@ struct TransferLogWorkflowTests {
         defer { log.close() }
         workspace.jobLogWindow = log
         let rawRequest = workspace.beginTransferReconnect(
-            fixture.source, for: rename, isSelected: { true }, report: { _ in }
+            fixture.source, for: .init(rename), isSelected: { true }, report: { _ in }
         )
         let request = try #require(rawRequest)
 
@@ -411,12 +420,12 @@ struct TransferLogWorkflowTests {
 
         var reports: [String] = []
         let firstRaw = workspace.beginTransferReconnect(
-            fixture.source, for: rename1, isSelected: { true }, report: { reports.append("first: \($0)") }
+            fixture.source, for: .init(rename1), isSelected: { true }, report: { reports.append("first: \($0)") }
         )
         let first = try #require(firstRaw)
         // Concurrent reconnect attempt is blocked while an earlier request is active.
         let blocked = workspace.beginTransferReconnect(
-            fixture.source, for: rename2, isSelected: { true }, report: { reports.append("blocked: \($0)") }
+            fixture.source, for: .init(rename2), isSelected: { true }, report: { reports.append("blocked: \($0)") }
         )
         #expect(blocked == nil)
         #expect(workspace.transferReconnectRequest?.id == first.id)
@@ -425,7 +434,7 @@ struct TransferLogWorkflowTests {
         workspace.cancelTransferReconnect(first)
         #expect(workspace.transferReconnectRequest == nil)
         let activeRaw = workspace.beginTransferReconnect(
-            fixture.source, for: rename2, isSelected: { true }, report: { reports.append("active: \($0)") }
+            fixture.source, for: .init(rename2), isSelected: { true }, report: { reports.append("active: \($0)") }
         )
         let active = try #require(activeRaw)
         workspace.finishTransferReconnect(first, result: .success([fixture.source]))
@@ -478,7 +487,7 @@ struct TransferLogWorkflowTests {
         #expect(workspace.transferTask == nil)
         #expect(TransferRecoverySnapshot(first).reconnectFolders.contains(fixture.source))
         let message = workspace.recordTransferReconnectSelection(fixture.source, covering: fixture.source,
-                                                                  for: first, isSelected: { true })
+                                                                  for: .init(first), isSelected: { true })
         #expect(message?.contains("Activity") == true)
         #expect(workspace.transferTask == nil)
         let counter = workspace.saved.ingestOptions?.sequenceStart
@@ -491,6 +500,31 @@ struct TransferLogWorkflowTests {
         #expect(workspace.saved.ingestOptions?.sequenceStart == counter)
         #expect(workspace.transferWorkflow.stoppedIngest == nil)
         #expect(workspace.continueIngest(first.id) == nil)
+    }
+
+    @Test func supersededIngestCannotReconnectFromAnEarlierLogSelection() async throws {
+        let fixture = try await stoppedFixture(["A.JPG", "B.JPG"])
+        let workspace = fixture.workspace
+        defer { workspace.tabs.forEach(workspace.close); fixture.remove() }
+        await workspace.historyTask?.value
+        let first = try #require(workspace.currentJob)
+        let recovery = TransferRecoverySnapshot(first)
+        var reports: [String] = []
+        let proposed = workspace.beginTransferReconnect(
+            fixture.source, for: recovery, isSelected: { true }, report: { reports.append($0) }
+        )
+        let request = try #require(proposed)
+        // Accepting a newer Ingest retires Continue even if Log stays on the older job.
+        workspace.transferWorkflow.stoppedIngest = nil
+        workspace.jobLeases.removeValue(forKey: first.id)
+        #expect(workspace.reconnectFolders(for: recovery).isEmpty)
+        workspace.finishTransferReconnect(request, result: .success([fixture.source]))
+        #expect(reports.isEmpty)
+        #expect(workspace.jobLeases[first.id] == nil)
+        let stale = workspace.beginTransferReconnect(
+            fixture.source, for: recovery, isSelected: { true }, report: { _ in }
+        )
+        #expect(stale == nil)
     }
 
     @Test func repeatedStopsAndUndoKeepEarlierAttemptsFiles() async throws {

@@ -45,9 +45,8 @@ struct ReviewToolbarSortMenu: View {
                     Button(choice.title, action: action.perform)
                 }
             }
-            .keyboardShortcut(workspace.shortcutLibrary.binding(for: command)?.swiftUIShortcut)
             .disabled(!action.isEnabled)
-            .help(action.disabledReason ?? choice.title)
+            .help(action.disabledReason ?? workspace.shortcutHelp(choice.title, for: command, in: window == .contactSheet ? .contactSheet : .preview))
             .accessibilityHint(action.disabledReason ?? "")
         } else if let tab, let preset = choice.preset {
             let action = workspace.customSortAction(preset, in: tab)

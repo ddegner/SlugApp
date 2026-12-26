@@ -79,10 +79,9 @@ extension FileOperations {
 
     /// Clear only the reporting obligation. Inspection of an unresolved output
     /// still protects the affected capture after the warning is acknowledged.
-    public func finishIngestReport(_ id: UUID, ending: IngestEnding) throws {
+    public func finishIngestReport(_ id: UUID) throws {
         guard var first = try journal.load(id)?.items.first, first.ingestReportPending == true else { return }
         first.ingestReportPending = nil
-        first.ingestEnding = ending
         try journal.update(first, jobID: id)
     }
 

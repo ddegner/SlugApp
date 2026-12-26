@@ -34,18 +34,25 @@ extension Workspace {
         } catch { return nil }
     }
 
-    /// Acquire after draining earlier writes. A new edit cannot slip in during copying.
-    func reserveFolderSnapshot(_ roots: [URL]) throws {
+    /// Pending and failed writes can outlive the tab that submitted them.
+    private func folderMetadataBlock(for roots: [URL]) -> String? {
         func overlaps(_ id: String) -> Bool {
             roots.contains { PhotoLibrary.captureID(id, isWithin: $0) }
         }
-        guard !reservedMetadataPhotoIDs.contains(where: overlaps),
-              !drafts.contains(where: { overlaps($0.key) && $0.value.isDirty }),
-              pendingMetadataEdit(matching: overlaps) == nil,
-              !metadataSaves.interruptedSidecars.keys.contains(where: overlaps),
-              !marksStore.unresolvedFiles.keys.contains(where: overlaps) else {
-            throw HandoffAdmissionError(reason: "Resolve unfinished metadata edits before copying this folder.")
+        if drafts.contains(where: { overlaps($0.key) && $0.value.isDirty }) {
+            return "Save the metadata drafts in this folder first."
         }
+        if reservedMetadataPhotoIDs.contains(where: overlaps) || pendingMetadataEdit(matching: overlaps) != nil
+            || metadataSaves.interruptedSidecars.keys.contains(where: overlaps)
+            || marksStore.unresolvedFiles.keys.contains(where: overlaps) {
+            return "Resolve unfinished metadata edits in this folder first."
+        }
+        return nil
+    }
+
+    /// Acquire after draining earlier writes. A new edit cannot slip in during copying.
+    func reserveFolderSnapshot(_ roots: [URL]) throws {
+        if let block = folderMetadataBlock(for: roots) { throw HandoffAdmissionError(reason: block) }
         transferWorkflow.snapshotRoots = roots
     }
 
@@ -66,19 +73,12 @@ extension Workspace {
         func includesReservation(_ id: String) -> Bool {
             folders.contains { PhotoLibrary.captureID(id, isWithin: $0, caseSensitive: false) }
         }
-        func includesCapture(_ id: String) -> Bool {
-            folders.contains { PhotoLibrary.captureID(id, isWithin: $0) }
-        }
         if let reservation = transferReservations.values.first(where: { $0.captureIDs.contains(where: includesReservation) }) {
             return reservation.message
         }
-        if drafts.contains(where: { includesCapture($0.key) && $0.value.isDirty }) {
-            return "Save the metadata drafts in this folder before moving it."
-        }
-        if reservedMetadataPhotoIDs.contains(where: includesCapture)
-            || pendingMetadataEdit(matching: includesCapture) != nil
-            || pendingTrashCaptureIDs.contains(where: includesCapture) {
-            return "Finish saving metadata in this folder before moving it."
+        if let block = folderMetadataBlock(for: folders) { return block }
+        if pendingTrashCaptureIDs.contains(where: { id in folders.contains { PhotoLibrary.captureID(id, isWithin: $0) } }) {
+            return "Finish moving photos to Trash first."
         }
         for original in captureOneCatalogReceipts.values.flatMap(\.originals) {
             if folders.contains(where: { PhotoLibrary.fileURL(original, isWithin: $0) }) {

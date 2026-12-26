@@ -414,7 +414,7 @@ struct JobLogTests {
         workspace.openJobLog(jobID: currentJob)
         let currentRequest = workspace.jobLogRequest
         let rawReconnect = workspace.beginTransferReconnect(
-            photos, for: rename, isSelected: { true }, report: { _ in }
+            photos, for: .init(rename), isSelected: { true }, report: { _ in }
         )
         let reconnect = try #require(rawReconnect)
 
@@ -428,7 +428,7 @@ struct JobLogTests {
         let requests: [(UUID?, JobLogWorkflow?)] = [(currentJob, nil), (UUID(), nil), (nil, .export)]
         for (job, workflow) in requests {
             let activeRaw = workspace.beginTransferReconnect(
-                photos, for: rename, isSelected: { true }, report: { _ in }
+                photos, for: .init(rename), isSelected: { true }, report: { _ in }
             )
             let activeReconnect = try #require(activeRaw)
             let previousRequest = workspace.jobLogRequest

@@ -10,19 +10,13 @@ struct PairedJPEGImportRequest: Identifiable {
     let selection: Set<String>
 }
 
-extension PhotoCapture {
-    var canImportPairedJPEGMetadata: Bool {
-        guard !hasAmbiguousCompanions, primary.kind == .raw, let raster else { return false }
-        return MetadataEmbeddingFormat(image: raster) == .jpeg
-    }
-}
-
 extension Workspace {
     var canBeginPairedJPEGMetadataImport: Bool { canBeginPairedJPEGMetadataImport(in: activeReviewMode) }
 
     func canBeginPairedJPEGMetadataImport(in mode: ReviewMode) -> Bool {
-        !hasReviewModal && !isQuitting && activeTab?.canWrite == true && activeTab?.isLoading == false
-            && selection(in: mode).contains(where: \.canImportPairedJPEGMetadata)
+        guard !hasReviewModal, let input = MetadataBatchInput(self, surface: mode) else { return false }
+        let targets = input.pairedJPEGTargets
+        return !targets.isEmpty && batchScopeIssue(input.tab, lease: input.lease, captures: targets) == nil
     }
 
     func beginPairedJPEGMetadataImport(in window: ReviewWindow) {

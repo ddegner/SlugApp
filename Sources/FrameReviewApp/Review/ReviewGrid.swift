@@ -41,6 +41,7 @@ struct ReviewGrid: NSViewControllerRepresentable {
     let focus: String?
     let revealRequest: ContactSheetRevealRequest?
     let marks: ReviewMarksStore.TileRevision
+    let rename: RenamePresentation?
     let thumbnailSize: Double
     let preferPairedJPEG: Bool
     var ingestPresentation: IngestGridPresentation? = nil
@@ -161,6 +162,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     private var lastSweepTime: TimeInterval?
     private var visibleThumbnailRendition: ThumbnailRendition?
     private var visibleMarks: ReviewMarksStore.TileRevision?
+    private var visibleRename: ObjectIdentifier?
     private var visibleCaptureGeneration: Int?
     private var viewportRatingBatch: Task<Void, Never>?
     private var layoutGeneration = -1
@@ -1097,9 +1099,11 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         guard allowsThumbnailWork, thumbnailZoomPreview == nil else { return 0 }
         let rendition = thumbnailRendition()
         let marks = workspace.marksStore.tileRevision
+        let rename = workspace.transferWorkflow.presentedRename.map(ObjectIdentifier.init)
         let selectionOnly = !itemsChanged && visibleThumbnailRendition == rendition &&
-            visibleMarks == marks && visibleCaptureGeneration == tab.captureGeneration
+            visibleMarks == marks && visibleRename == rename && visibleCaptureGeneration == tab.captureGeneration
         visibleMarks = marks
+        visibleRename = rename
         visibleCaptureGeneration = tab.captureGeneration
         visibleThumbnailRendition = rendition
         reconcileImagePrefetch(for: rendition)
@@ -1131,10 +1135,9 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     #endif
 
     func beginFilenameEditing(at index: IndexPath, event: NSEvent) -> Bool {
-        guard tab.canWrite, workspace.canStartInlinePhotoRename, workspace.activeTab === tab,
-              let capture = capture(at: index),
+        guard let capture = capture(at: index), workspace.renameProblem(for: [capture], in: tab) == nil,
               let item = sheet.item(at: index) as? PhotoTile else { return false }
-        return item.beginFilenameEditing(with: event, filename: capture.filename) { [weak self] name in
+        return item.beginFilenameEditing(with: event, filename: workspace.displayFilename(for: capture)) { [weak self] name in
             guard let self else { return }
             workspace.renamePhotoInline(capture, name: name, in: tab)
         }

@@ -3,36 +3,30 @@ import Foundation
 import FrameReviewCore
 
 private struct BrowserFolderMove {
-    let source: URL
+    let relocation: FolderRelocation
     let lease: FolderLease
-    let canonicalSource: URL
     var draftFiles: [String: PhotoCapture] = [:]
 
     init(source: URL, lease: FolderLease) {
-        self.source = source
         self.lease = lease
-        canonicalSource = (IngestDirectorySnapshot(source.deletingLastPathComponent())?.url ?? source.deletingLastPathComponent())
+        let canonicalSource = (IngestDirectorySnapshot(source.deletingLastPathComponent())?.url ?? source.deletingLastPathComponent())
             .appending(path: source.lastPathComponent)
+        relocation = FolderRelocation(from: source, to: lease.url, canonicalSource: canonicalSource)
     }
 
     func contains(_ url: URL) -> Bool {
-        url.pathComponents.starts(with: source.pathComponents)
-            || url.pathComponents.starts(with: canonicalSource.pathComponents)
+        relocation.folderPath(url.path) != nil
     }
 
     func matches(_ draft: MetadataDraft) -> Bool {
         guard let photo = draftFiles[draft.source.url.path] else { return false }
-        let reviewed = draft.capture.relocated(to: photo.directory, id: photo.id)
-        return reviewed.matchesEditTarget(photo)
+        let reviewed = draft.capture.relocated(to: photo.directory, id: draft.capture.id)
+        return reviewed.followingGrouping(of: photo).matchesEditTarget(photo)
     }
 
     func relocatedURL(_ url: URL) -> URL {
-        let requested = url.pathComponents
-        let old = requested.starts(with: canonicalSource.pathComponents)
-            ? canonicalSource.pathComponents : source.pathComponents
-        let components = requested
-        guard components.starts(with: old) else { return url }
-        return components.dropFirst(old.count).reduce(lease.url) { $0.appending(path: $1) }
+        guard let path = relocation.folderPath(url.path) else { return url }
+        return URL(filePath: path, directoryHint: url.hasDirectoryPath ? .isDirectory : .notDirectory)
     }
 
     func relocated(_ reference: FolderReference) -> FolderReference {
@@ -378,7 +372,7 @@ extension Workspace {
 
     private func canApplyBrowserFolderMove(_ move: BrowserFolderMove) -> Bool {
         func affected(_ id: String) -> Bool {
-            PhotoLibrary.captureID(id, isWithin: move.source) || PhotoLibrary.captureID(id, isWithin: move.canonicalSource)
+            PhotoLibrary.captureID(id, isWithin: move.relocation.source) || PhotoLibrary.captureID(id, isWithin: move.relocation.canonicalSource)
         }
         return pendingMetadataEdit(matching: affected) == nil && !reservedMetadataPhotoIDs.contains(where: affected)
     }
@@ -387,8 +381,7 @@ extension Workspace {
         let caseSensitive = PhotoLibrary.caseSensitiveNames(at: move.lease.url)
         let relocated = drafts.compactMapValues { move.draftFiles[$0.source.url.path] }
         for id in relocated.keys { cancelMetadataAutosave(for: id) }
-        relocateReviewFolder(from: move.source, into: move.lease,
-                             canonicalSource: move.canonicalSource, caseSensitive: caseSensitive, scanned: relocated)
+        relocateReviewFolder(move.relocation, into: move.lease, caseSensitive: caseSensitive, scanned: relocated)
         for (id, draft) in drafts {
             guard let photo = relocated[id] else { continue }
             var moved = draft
@@ -401,7 +394,7 @@ extension Workspace {
             sidebarRoots.replaceReference(id: root.id, reference: folderReference(for: lease))
         }
         folderReconnectProblems = folderReconnectProblems.filter {
-            !URL(filePath: $0.key).pathComponents.starts(with: move.source.pathComponents)
+            !URL(filePath: $0.key).pathComponents.starts(with: move.relocation.source.pathComponents)
         }
     }
 
@@ -442,7 +435,7 @@ extension Workspace {
         let evictions = browser.contextsToEvict(from: inactive) { tab in
             guard !tab.isRenaming, !tab.isProvisionalIngestTab,
                   pendingMetadataEdit(in: tab.id) == nil else { return false }
-            return !tab.captures.contains { capture in
+            return !tab.scannedCaptures.contains { capture in
                 metadataSaves.write(for: capture.id) != nil || marksStore.isWriting(capture.id)
                     || draftStore.draft(for: capture.id)?.isDirty == true
             }

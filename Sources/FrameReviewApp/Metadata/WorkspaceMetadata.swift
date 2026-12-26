@@ -58,7 +58,6 @@ extension Workspace {
             refreshIngestGPSLocations(draft)
         }
         metadataReads.clear()
-        editorialCopyTask?.cancel()
         for tab in tabs {
             cancelAllReviewMarks(in: tab)
             if tab.usesFolderReviewMarks { loadAllReviewMarks(tab) }
@@ -84,6 +83,34 @@ extension Workspace {
                                                        forEdit: order != nil)
     }
 
+    // Test reservations at acceptance. A rename, export or Trash request
+    // that arrived later is already waiting for the earlier autosave.
+    func metadataWriteProblem(for capture: PhotoCapture, in tab: ReviewTab,
+                              finishingAcceptedEdit: Bool = false) -> String? {
+        if !finishingAcceptedEdit {
+            if pendingTrashCaptureIDs.contains(capture.id) { return "Wait for Move to Trash to finish." }
+            if exports.reservation?.blocksMetadata(for: capture.primary.url) == true { return "Wait for Export to finish." }
+        }
+        guard tab.canReviewPhotos, tab.canWrite else {
+            return tab.isDriveDisconnected ? "The photo’s drive is disconnected." : "Metadata needs a writable folder."
+        }
+        if capture.hasAmbiguousCompanions { return "Check ambiguous companion files." }
+        if reviewHistoryBlocksWrites(to: capture.id) { return "Wait for Undo or Redo to finish." }
+        return transferBlock(for: capture, afterAcceptedCommands: true) ?? sidecarWriteProblem(for: capture)
+    }
+
+    func canWriteMetadata(for capture: PhotoCapture, in tab: ReviewTab, finishingAcceptedEdit: Bool = false) -> Bool {
+        metadataWriteProblem(for: capture, in: tab, finishingAcceptedEdit: finishingAcceptedEdit) == nil
+    }
+
+    func markWriteProblem(for capture: PhotoCapture, in tab: ReviewTab) -> String? {
+        if let problem = metadataWriteProblem(for: capture, in: tab) { return "\(capture.filename). \(problem)" }
+        if let draft = draftStore.draft(for: capture.id), draft.isDirty, !draft.matches(capture) {
+            return "\(capture.filename). \(XMPStoreError.sourceChanged.localizedDescription)"
+        }
+        return nil
+    }
+
     /// Resolve the targets and display the intention now. Only a toggle needs
     /// the previous tag, read in order after earlier commands have settled.
     @discardableResult
@@ -93,15 +120,9 @@ extension Workspace {
     ) -> Task<Void, Never>? {
         guard let first = targets.first else { return nil }
         for capture in targets {
-            if !canWriteMetadata(for: capture, in: tab) {
-                let reason = sidecarWriteProblem(for: capture) ?? transferBlock(for: capture)
-                    ?? "\(capture.filename) needs unambiguous companion files and a writable volume."
+            if let reason = markWriteProblem(for: capture, in: tab) {
                 if targets.count == 1 { notice = reason }
                 else { reportMetadataSaveIssue(reason, at: capture.primary.url) }
-                return nil
-            }
-            if let draft = draftStore.draft(for: capture.id), draft.isDirty, !draft.matches(capture) {
-                marksStore.setError(XMPStoreError.sourceChanged.localizedDescription, for: capture.id)
                 return nil
             }
         }
@@ -123,15 +144,8 @@ extension Workspace {
                 tab.position[$0.id] != nil && (tab.selection.contains($0.id) || hasPendingEditorialPaste(for: $0.id))
             }
         }
-        if deferSelectionMetadataDeparture(in: tab.id, when: changesSelection(), resume: { [weak self, weak tab] in
-            guard let self, let tab, tab.lease === lease else { return }
-            // Saving a batch may replace its sidecars or images. Follow just the
-            // original IDs, including an unselected context-menu target.
-            let current = targets.compactMap { tab.byID[$0.id] }
-            guard current.count == targets.count else {
-                self.notice = XMPStoreError.sourceChanged.localizedDescription
-                return
-            }
+        if deferPhotoCommand(retaining: targets, in: tab, when: changesSelection(), resume: { [weak self, weak tab] current in
+            guard let self, let tab else { return }
             self.registerReviewMark(value, for: current, in: tab, mode: mode, clearingFolder: clearingFolder)
         }) { return nil }
         for photo in targets { finishMetadataAutosave(for: photo.id) }
@@ -170,7 +184,7 @@ extension Workspace {
                 prepareMetadataReviewAction(history, captures: changes)
                 for photo in changes {
                     affected = photo
-                    try requireMetadataDestinations(for: photo, policy: policy)
+                    try requireMetadataDestinations(for: photo, command: command)
                 }
                 let targets = try await metadata.planEdits(mark.patch, to: changes, policy: policy, readOrder: order)
                 let writer = metadataWriter(in: tab, lease: lease, recordingChanges: history.recorder)
@@ -529,7 +543,7 @@ extension Workspace {
     }
 
     func updateMetadata(_ capture: PhotoCapture, edit: (inout XMPMetadata) -> Void) {
-        guard !capture.hasAmbiguousCompanions, !handoffAdmissionCaptureIDs.contains(capture.id),
+        guard !capture.hasAmbiguousCompanions, !handoffAdmissionCaptureIDs.contains(capture.id) || orderedTransferID(for: capture) != nil,
               var draft = inspectorDraft(for: capture) else { return }
         let previousCaption = draft.value.caption
         edit(&draft.value)
@@ -537,7 +551,7 @@ extension Workspace {
             draft.value.caption = normalizeCaptionLineEndings(caption)
         }
         if draft.value.label == "" { draft.value.label = nil }
-        draft.value.iptc = draft.value.iptc.filter { !$0.value.isEmptyForEditing }
+        draft.value.iptc = draft.value.iptc.compactMapValues(\.nonemptyEdit)
         draftStore.recordEdits(draft, for: capture.id)
     }
 
@@ -789,14 +803,12 @@ extension Workspace {
         }
         let policy = preferences.metadataWriteMode
         let readOrder = preferences.metadataReadOrder
-        // Copy reads a versioned snapshot of the current draft. Let an already requested copy
-        // finish before our own save changes that version (autosave uses this same write path).
-        let pendingEditorialCopy = editorialCopySource == capture ? editorialCopyTask : nil
         let command = PendingMetadataEdit(.save(history.id, policy), captures: [capture])
         paste?.save = command
         ReviewTrace.record("metadata_save_queued")
         enqueueMetadata(command, history: history, advancing: advance) { [self] photos in
             let capture = photos[0]
+            let id = capture.id
             prepareMetadataReviewAction(history, captures: photos)
             ReviewTrace.record("metadata_save_started")
             defer {
@@ -809,12 +821,11 @@ extension Workspace {
                 }
             }
             do {
-                await pendingEditorialCopy?.value
                 // Carry forward only Slug:'s own verified draft revision, retaining
                 // the exact field patch submitted before the preceding write finished.
-                let source = followsWrite ? draftStore.draft(for: id) ?? draft : draft
+                let source = followsWrite || draft.source.url != capture.primary.url ? session.draft ?? draft : draft
                 guard source.matches(capture) else { throw XMPStoreError.sourceChanged }
-                try requireMetadataDestinations(for: capture, policy: policy)
+                try requireMetadataDestinations(for: capture, command: command)
                 let expected = edits.applying(to: source.baseline)
                 let plan: CaptureMetadataWritePlan
                 if let paste {
@@ -1098,10 +1109,11 @@ extension Workspace {
 
     /// A previous command can leave a destination uncertain. Stop before writing
     /// any part of this command, while allowing independent sidecar-only edits.
-    func requireMetadataDestinations(for capture: PhotoCapture, policy: MetadataWritePolicy) throws {
+    func requireMetadataDestinations(for capture: PhotoCapture, command: PendingMetadataEdit) throws {
         if let problem = sidecarWriteProblem(for: capture) { throw HandoffAdmissionError(reason: problem) }
         let issues = marksStore.entry(for: capture.id).failedWrites
-        for target in policy.projectionTargets(in: capture) where issues[target.url]?.publicationUncertain == true {
+        for target in capture.files where target.kind.isImage && issues[target.url]?.publicationUncertain == true
+            && (command.writes(target, in: capture) || command.readsImportSource(target, in: capture)) {
             throw HandoffAdmissionError(reason: "Check the unconfirmed write to \(target.url.lastPathComponent) in Log.")
         }
     }
@@ -1123,16 +1135,5 @@ extension Workspace {
             sidecarWriteProblems[id] = (revision, message)
         }
         return message
-    }
-
-}
-
-private extension IPTCValue {
-    var isEmptyForEditing: Bool {
-        switch self {
-        case .text(let text): text.isEmpty
-        case .list(let items): items.isEmpty
-        case .records(let records): records.isEmpty
-        }
     }
 }

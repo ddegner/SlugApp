@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import FrameReviewCore
 import Observation
 import UniformTypeIdentifiers
 import os
@@ -25,6 +26,36 @@ struct FolderReference: Codable, Identifiable, Equatable, Sendable {
     var id: String { path }
     var name: String { URL(filePath: path).lastPathComponent }
     var url: URL { URL(filePath: path, directoryHint: .isDirectory) }
+    var standardized: Self { Self(path: url.standardizedFileURL.path, bookmark: bookmark) }
+}
+
+/// Folder references use the grant's standardized path. Image references must
+/// keep the spelling returned by enumeration, even under an aliased parent.
+struct FolderRelocation {
+    let source: URL
+    let destination: URL
+    let canonicalSource: URL
+    let canonicalDestination: URL
+
+    init(from source: URL, to destination: URL, canonicalSource: URL? = nil) {
+        self.source = source.standardizedFileURL
+        self.destination = destination.standardizedFileURL
+        self.canonicalSource = canonicalSource ?? source
+        canonicalDestination = PhotoLibrary.reviewDirectory(for: destination)
+    }
+
+    static func replacingRoot(of path: String, from old: String, to new: String) -> String? {
+        if path == old { return new }
+        return path.hasPrefix(old + "/") ? new + path.dropFirst(old.count) : nil
+    }
+
+    private func relocate(_ path: String, to root: URL) -> String? {
+        Self.replacingRoot(of: path, from: canonicalSource.path, to: root.path)
+            ?? Self.replacingRoot(of: path, from: source.path, to: root.path)
+    }
+
+    func folderPath(_ path: String) -> String? { relocate(path, to: destination) }
+    func imagePath(_ path: String) -> String? { relocate(path, to: canonicalDestination) }
 }
 
 final class FolderLease: @unchecked Sendable {
@@ -268,10 +299,7 @@ final class FolderAccess {
         guard let path = URL.resourceValues(forKeys: [.pathKey], fromBookmarkData: bookmark)?.path else { return false }
         // Bookmark paths use the on-disk spelling (/private/tmp); UI references may use /tmp.
         // Resolve the still-existing parents while retaining the original directory's leaf.
-        func originalPath(_ url: URL) -> String {
-            url.deletingLastPathComponent().resolvingSymlinksInPath().appending(path: url.lastPathComponent).path
-        }
-        return originalPath(URL(filePath: path)) == originalPath(reference.url)
+        return PhotoLibrary.resolvedMemberURL(URL(filePath: path)).path == PhotoLibrary.resolvedMemberURL(reference.url).path
     }
 
     nonisolated static func openDescendant(_ folder: FolderReference, within lease: FolderLease) async throws -> FolderLease {
@@ -433,15 +461,13 @@ final class FolderAccess {
         replaceSavedReference(at: reference.path, with: updated, in: .browseFolders)
     }
 
-    func relocateReferences(from old: URL, into new: FolderLease) {
-        let prefix = old.path + "/"
+    func relocateReferences(_ move: FolderRelocation, into new: FolderLease) {
         for key in ListKey.allCases {
             let entries = load(key)
             var usedPaths = Set<String>()
             let updated = entries.map { reference in
-                let suffix = reference.path.hasPrefix(prefix) ? String(reference.path.dropFirst(prefix.count)) : nil
-                guard reference.path == old.path || suffix != nil else { return reference }
-                let lease = suffix.map { FolderLease(new.url.appendingPathComponent($0, isDirectory: true), parent: new) } ?? new
+                guard let path = move.folderPath(reference.path) else { return reference }
+                let lease = path == new.url.path ? new : FolderLease(URL(filePath: path, directoryHint: .isDirectory), parent: new)
                 return FolderReference(path: lease.url.path, bookmark: (try? lease.bookmarkData()) ?? reference.bookmark)
             }.filter { usedPaths.insert($0.path).inserted }
             if entries != updated { save(updated, key: key) }

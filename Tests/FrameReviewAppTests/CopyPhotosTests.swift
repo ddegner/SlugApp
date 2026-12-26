@@ -21,11 +21,17 @@ struct CopyPhotosTests {
         let original = try #require(tab.captures.first { $0.primary.url == tiff })
         let drag = workspace.freezePhotoDrag([original], lease: tab.lease)
         if rawArrives { try Data([2]).write(to: raw) }
-        else { try FileManager.default.removeItem(at: raw) }
+        else {
+            await workspace.focusedMetadataTask?.value
+            let sibling = try #require(tab.captures.first { $0.primary.url == raw })
+            workspace.marksStore.setError("RAW read failed.", for: sibling.id)
+            try FileManager.default.removeItem(at: raw)
+        }
         workspace.scan(tab)
         while let scan = tab.scanTask { await scan.value }
         let reviewed = try #require(tab.captures.first { $0.primary.url == tiff })
         try #require(original.id != reviewed.id)
+        #expect(workspace.marksStore.error(for: reviewed.id) != "RAW read failed.")
         #expect(drag.captures == [reviewed])
         let sent = try await workspace.currentPhotosForPasteboard(drag)
         #expect(sent.flatMap(\.files).map(\.url) == [tiff, original.sidecar])
@@ -58,6 +64,9 @@ struct CopyPhotosTests {
             if batch { workspace.discardSelectionMetadataEdits() }
             else { workspace.discardEditorialPaste(for: frame) }
         }
+        #expect(workspace.hasUnfinishedMetadataEdit(removing: [frame.sidecar]))
+        #expect(workspace.hasUnfinishedMetadataEdit(removing: [PhotoLibrary.resolvedMemberURL(frame.sidecar)]))
+        #expect(!workspace.hasUnfinishedMetadataEdit(removing: [PhotoLibrary.resolvedMemberURL(raw.primary.url)]))
         let output = fixture.root.appending(path: "Copies", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         _ = workspace.access.authorize(fixture.root)
@@ -495,7 +504,7 @@ struct CopyPhotosTests {
         #expect(log.entries.allSatisfy { $0.workflow == .copyPhotos })
     }
 
-    @Test(arguments: ["dirty", "pending", "history", "reservation", "policy", "destination"])
+    @Test(arguments: ["dirty", "laterSave", "pending", "history", "reservation", "policy", "destination"])
     func copyHonorsItsAcceptedPolicyAndRejectsConflictingWrites(_ change: String) async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
@@ -542,10 +551,15 @@ struct CopyPhotosTests {
         case "destination":
             draft.copyOptions.subfolderPattern = "Different"
             error = "Copy settings changed"
-        case "dirty":
+        case "dirty", "laterSave":
             workspace.updateMetadata(capture) { $0.caption = "A new caption draft" }
             try #require(workspace.drafts[capture.id]?.isDirty == true)
-            error = "Save the metadata draft for Frame.JPG"
+            if change == "laterSave" {
+                workspace.preferences.metadataWriteMode = .sidecar
+                workspace.saveMetadata(capture)
+                #expect(workspace.metadataSaves.hasAdmission(for: capture.id))
+            }
+            error = ""
         case "pending":
             workspace.marksStore.beginWrite(capture.id)
             error = "Wait for the metadata save for Frame.JPG"
@@ -564,9 +578,15 @@ struct CopyPhotosTests {
         await commit.value
         await workspace.transferTask?.value
         await workspace.historyTask?.value
-        if change == "policy" {
+        if error.isEmpty {
+            await workspace.metadataSaves.drainWrites()
             #expect(workspace.currentJob?.isComplete == true)
             #expect(try Data(contentsOf: preview.destination.appending(path: "Frame.JPG")) == Data(contentsOf: capture.primary.url))
+            #expect(!FileManager.default.fileExists(atPath: preview.destination.appending(path: "Frame.JPG.xmp").path))
+            if change == "dirty" { #expect(workspace.drafts[capture.id]?.isDirty == true) }
+            if change == "laterSave" {
+                #expect(try await workspace.metadata.read(capture.sidecar).metadata.caption == "A new caption draft")
+            }
             return
         }
         #expect(workspace.dialog === draft)
@@ -698,6 +718,8 @@ struct CopyPhotosTests {
         draft.copyOptions.embedSavedXMP = true
         draft.copyOptions.completion = .none
         let omitted = fixture.photos.appending(path: "Plain.ARW")
+        let pair = try #require(tab.visible.first { $0.isPair })
+        workspace.marksStore.recordWrite(XMPPatch(rating: .set(4)), for: pair.id, files: [(pair.primary.url, .failed)])
         try Data([2]).write(to: omitted, options: .atomic)
         try await #require(workspace.previewTransfer(draft)).value
         let preview = try #require(draft.copyPreview)
@@ -706,6 +728,29 @@ struct CopyPhotosTests {
         try await #require(workspace.commitTransfer(draft)).value
         await workspace.transferTask?.value
         #expect(try Data(contentsOf: preview.destination.appending(path: "Plain.JPG")) == plain)
+        let image = preview.destination.appending(path: "Editorial.JPG")
+        #expect(try await workspace.metadata.readEmbedded(image).caption == "Source caption")
+    }
+
+    @Test func savedJPEGEmbeddingUsesASidecarArrivingBeforePlanning() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try fixture.writeSources(["Editorial.JPG": try jpeg(.blue)])
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        workspace.selectAll()
+        workspace.beginCopyPhotos()
+        let draft = try #require(workspace.copyDraft)
+        draft.copyOptions.components = .jpegOnly
+        draft.copyOptions.embedSavedXMP = true
+        draft.copyOptions.completion = .none
+        let original = try #require(draft.copyCaptures.first)
+        try Data(Self.sidecar.utf8).write(to: original.sidecar)
+        try await #require(workspace.previewTransfer(draft)).value
+        let preview = try #require(draft.copyPreview)
+        #expect(preview.items.filter(\.embedsMetadata).map(\.source.lastPathComponent) == ["Editorial.JPG"])
+        try await #require(workspace.commitTransfer(draft)).value
+        await workspace.transferTask?.value
         let image = preview.destination.appending(path: "Editorial.JPG")
         #expect(try await workspace.metadata.readEmbedded(image).caption == "Source caption")
     }

@@ -48,10 +48,10 @@ struct PrintLayoutView: View {
 
     private var footer: some View {
         VStack(alignment: .leading, spacing: 7) {
-            if let message = model.notice ?? blockingIssue {
+            if let message = blockingIssue {
                 Text(message)
                     .font(.callout)
-                    .foregroundStyle(blockingIssue == nil ? Color.secondary : Color.orange)
+                    .foregroundStyle(Color.orange)
                     .textSelection(.enabled)
                     .accessibilityIdentifier("Print Status")
             }
@@ -79,12 +79,9 @@ struct PrintLayoutView: View {
 
     private var blockingIssue: String? {
         if model.printerMissing { return "Choose an available printer under Format for." }
-        if let issue = model.plan.issue { return issue.message }
-        return model.plan.pages.lazy.flatMap(\.placements)
-            .first(where: { $0.issues.contains(where: \.blocksPrinting) })
-            .flatMap { item in
-                item.issues.first(where: \.blocksPrinting).map { "\(model.sources[item.sourceIndex].filename) · \($0.message)" }
-            }
+        guard let block = model.plan.blockingIssue else { return nil }
+        guard let index = block.sourceIndex else { return block.issue.message }
+        return "\(model.sources[index].filename) · \(block.issue.message)"
     }
 }
 

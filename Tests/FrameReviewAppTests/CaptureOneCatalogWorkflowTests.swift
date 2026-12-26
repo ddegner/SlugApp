@@ -351,6 +351,15 @@ struct CaptureOneCatalogWorkflowTests {
         await workspace.jobLog.flush()
         let log = await workspace.jobLog.snapshot(matching: .init(jobID: outcome.id, errorsOnly: true))
         #expect(log.entries.map(\.message) == [VerificationFailure.message])
+
+        // The import was submitted but the catalog path is unreachable. Keep the originals protected across launch.
+        let original = try #require(tab.visible.first?.primary.url)
+        #expect(workspace.catalogDelivery.protectedSources == [original])
+        let (reopened, reopenedTab) = try await fixture.open()
+        defer { reopened.close(reopenedTab) }
+        let receipt = try #require(reopened.captureOneCatalogReceipts[outcome.id])
+        #expect(receipt.phase == .needsAttention && !receipt.canRetryImport)
+        #expect(reopened.catalogDelivery.protectedSources == [original])
     }
 
     @Test func rechecksUnappliedMetadataBeforeStartingCaptureOne() async throws {

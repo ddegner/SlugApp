@@ -86,7 +86,7 @@ struct SidebarRootStoreTests {
         store.reveal(nested, in: originalRoot)
         store.setExpanded(true, path: original.path, in: "favorite:\(original.path)")
         try FileManager.default.moveItem(at: original, to: destination)
-        store.relocate(from: original, to: destination)
+        store.relocate(FolderRelocation(from: original, to: destination))
 
         let updated = try #require(store.root(id: originalRoot.id))
         #expect(updated.path == destination.path)

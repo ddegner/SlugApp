@@ -10,6 +10,90 @@ import UniformTypeIdentifiers
 struct PairedJPEGImportWorkflowTests {
     nonisolated private static let nikonPath = ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_NIKON_NEF"]
 
+    @Test(arguments: [true, false])
+    func reviewedImportKeepsJPEGAsSourceThroughPreviewAndStop(stop: Bool) async throws {
+        try await withMetadataFrames(count: 1, writer: XMPStore()) { workspace, tab, frames, _ in
+            let image = try #require(frames[0].raster)
+            let original = try await workspace.metadata.readJPEG(image)
+            _ = try await workspace.metadata.embedJPEG(.init(caption: .set("From camera")), in: image, expected: original.version)
+            let bytes = try Data(contentsOf: image.url)
+            let photos = try await scanTestCaptures(in: tab.lease.url)
+            tab.replaceCaptures(photos, complete: true, marks: [:], ratings: [:])
+            let photo = try #require(photos.first)
+            let jpeg = try #require(photo.pairedJPEGMetadataSource)
+            tab.choose(photo.id, extending: false, toggling: false)
+            let reviewed = try await workspace.preparePairedJPEGMetadataImport(.fillMissing)
+            let batch = try workspace.applyBatchTemplate(reviewed)
+            let edit = try #require(workspace.metadataSaves.acceptedEdits.first)
+            #expect(!edit.writes(jpeg, in: photo))
+            if stop { workspace.stopJob(batch.jobStatus) }
+            var opened: [URL] = []
+            let preview = workspace.openPhotosInPreview([photo], lease: tab.lease, application: tab.lease.url) { urls, _, _ in
+                opened = urls
+            }
+            await batch.waitForCompletion()
+            try await #require(preview).value
+            let outcome = try #require(batch.result?.outcomes.first)
+            #expect(outcome.files.map(\.url) == [photo.sidecar])
+            #expect(outcome.files.map(\.outcome) == [stop ? .unattempted : .verified])
+            #expect(batch.result?.stopped == stop)
+            #expect(opened == [jpeg.url])
+            #expect(try Data(contentsOf: jpeg.url) == bytes)
+            if stop {
+                #expect(!FileManager.default.fileExists(atPath: photo.sidecar.path))
+            } else {
+                let saved = try await workspace.metadata.read(photo.sidecar)
+                #expect(saved.metadata.caption == "From camera")
+            }
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func marksTemplatesSelectionAndImportsHonorTheSameReservation(export: Bool) async throws {
+        try await withMetadataFrames(count: 3, writer: XMPStore()) { workspace, tab, frames, _ in
+            let reserved = frames[0]
+            tab.focus = reserved.id
+            tab.selection = [reserved.id, frames[1].id]
+            let review = try await workspace.preparePairedJPEGMetadataImport(.fillMissing)
+            let template = CaptionTemplate(caption: "Group caption")
+            workspace.refreshSelectionMetadata(in: .grid)
+            await workspace.selectionMetadataLoadTask?.value
+            let session = try #require(workspace.selectionMetadataSession)
+            let choice = try #require(BatchTemplateSelection(tab: tab))
+            let selection: PhotoFileSelection
+            if export {
+                let draft = ExportDraft(source: tab.lease, captures: [reserved])
+                selection = workspace.exports.reserve(draft, excluding: [], destination: nil)
+            } else {
+                selection = PhotoFileSelection([reserved], lease: tab.lease)
+                workspace.transferWorkflow.admit([reserved])
+            }
+            #expect(!workspace.reviewCommandAction(.rate4, surfaceMode: .grid).isEnabled)
+            #expect(InspectorPresentationSnapshot(workspace: workspace, tab: tab, mode: .grid).writeProblem != nil)
+            #expect(!workspace.canBeginPairedJPEGMetadataImport(in: .grid))
+            #expect(workspace.batchTemplateConflict(for: choice) != nil)
+            #expect(throws: BatchTemplateReviewError.self) { try workspace.applyBatchTemplate(review) }
+            #expect(throws: BatchTemplateReviewError.self) { try workspace.startBatchTemplate(template, matching: choice) }
+            #expect(workspace.canWriteMetadata(for: frames[2], in: tab))
+
+            workspace.editSelectionMetadata(.metadata(.caption), value: .text("Keep this draft"), in: session.scope)
+            #expect(!workspace.metadataSaveAction(in: .grid).isEnabled)
+            #expect(workspace.metadataSaves.acceptedEdits.isEmpty)
+            if export { workspace.exports.release(selection) }
+            else { workspace.transferWorkflow.releaseAdmission() }
+            #expect(InspectorPresentationSnapshot(workspace: workspace, tab: tab, mode: .grid).writeProblem == nil)
+            #expect(workspace.metadataSaveAction(in: .grid).isEnabled)
+            // The editor can apply its own changes. A separately reviewed import cannot consume them.
+            #expect(!workspace.canBeginPairedJPEGMetadataImport(in: .grid))
+            #expect(throws: BatchTemplateReviewError.self) { try workspace.applyBatchTemplate(review) }
+            #expect(session.isDirty)
+            workspace.discardSelectionMetadataEdits(in: session.scope)
+            #expect(workspace.canBeginPairedJPEGMetadataImport(in: .grid))
+            #expect(workspace.batchTemplateConflict(for: choice) == nil)
+            #expect(frames.allSatisfy { !FileManager.default.fileExists(atPath: $0.sidecar.path) })
+        }
+    }
+
     @Test(arguments: [
         (MetadataTemplateField.common(.caption), """
             <dc:description><rdf:Alt><rdf:li xml:lang="x-default">Caption</rdf:li>

@@ -282,6 +282,13 @@ struct PreviewWindowView: View {
     }
 }
 
+private extension Workspace {
+    func previewTitle(in tab: ReviewTab?) -> String {
+        if tab?.mode == .survey { return ReviewMode.survey.rawValue }
+        return tab?.previewFocused.map { displayStem(for: $0) } ?? "Preview"
+    }
+}
+
 /// Keep per-frame title and command reads out of the window's toolbar and split configuration.
 private struct PreviewWindowCommands: ViewModifier {
     let workspace: Workspace
@@ -296,7 +303,7 @@ private struct PreviewWindowCommands: ViewModifier {
         let registration = ReviewWindowCommandRegistration(
             tabID: tab?.id, sessionID: ObjectIdentifier(session), presentation: current.mapValues(\.presentation))
         content
-            .navigationTitle(tab?.mode == .survey ? ReviewMode.survey.rawValue : tab?.previewFocused?.storageStem ?? "Preview")
+            .navigationTitle(workspace.previewTitle(in: tab))
             .focusedSceneValue(\.reviewWindowCommands, context)
             .onChange(of: registration, initial: true) { _, _ in
                 context.update(actions: current, revealDetails: { details.wrappedValue = true })
@@ -309,7 +316,7 @@ private struct PreviewOneUpToolbarButton: View {
     let workspace: Workspace
 
     var body: some View {
-        let mode = workspace.activeTab?.previewMode ?? .preview
+        let mode = workspace.reviewMode(for: .preview)
         let command = workspace.reviewCommandAction(.singlePhoto, surfaceMode: mode)
         ReviewToolbarButton("1-Up", systemImage: "photo",
                             help: command.disabledReason ?? workspace.shortcutHelp("Show one photo", for: .singlePhoto),
@@ -323,14 +330,14 @@ private struct PreviewPinReferenceToolbarButton: View {
     let workspace: Workspace
 
     var body: some View {
-        let mode = workspace.activeTab?.previewMode ?? .preview
-        let commandsBlocked = workspace.hasReviewModal || workspace.isQuitting
+        let mode = workspace.reviewMode(for: .preview)
+        let command = workspace.reviewCommandAction(.pinReference, surfaceMode: mode)
         ReviewToolbarButton(
             "Pin Reference", systemImage: "pin",
-            help: workspace.shortcutHelp("Use the candidate as the reference", for: .pinReference),
-            action: workspace.pinReference
+            help: command.disabledReason ?? workspace.shortcutHelp("Use the candidate as the reference", for: .pinReference),
+            action: command.perform
         )
-        .disabled(commandsBlocked || mode != .compare || !workspace.canPinComparisonReference)
+        .disabled(!command.isEnabled)
     }
 }
 
@@ -341,12 +348,12 @@ private struct PreviewFilename: View {
     var body: some View {
         let capture = tab?.mode == .survey ? nil : tab?.previewFocused
         ReviewToolbarTitle(
-            title: tab?.mode == .survey ? ReviewMode.survey.rawValue : capture?.storageStem ?? "Preview",
+            title: workspace.previewTitle(in: tab),
             label: "Filename", dragTarget: tab.flatMap { tab in
                 capture.map { .photo(FrozenMenuTarget(workspace: workspace, tab: tab, capture: $0)) }
             },
             rename: tab.flatMap { tab in
-                guard tab.canWrite, workspace.canStartInlinePhotoRename, let capture else { return nil }
+                guard let capture, workspace.renameProblem(for: [capture], in: tab) == nil else { return nil }
                 return { name in workspace.renamePhotoInline(capture, stem: name, in: tab) }
             }
         )
@@ -733,17 +740,16 @@ private struct PreviewMarkOverlay: View {
         .padding(10)
         .controlSize(.small)
         .environment(\.colorScheme, .dark)
-        .disabled(!canMark || !workspace.canWriteMetadata(for: capture, in: tab))
+        .disabled(!markAction(.toggleTag).isEnabled)
     }
 
-    private var canMark: Bool {
-        !workspace.hasReviewModal && !workspace.isQuitting && workspace.activeTab === tab
-            && !tab.marksSelection(in: mode) && tab.markingTargets(in: mode).first?.id == capture.id
+    private func markAction(_ command: ShortcutCommand) -> ReviewCommandAction {
+        guard workspace.activeTab === tab, !tab.marksSelection(in: mode) else { return .unavailable }
+        return workspace.markButtonAction(command, for: capture, in: mode)
     }
 
     private func mark(_ command: ShortcutCommand) {
-        guard canMark else { return }
-        workspace.performMarkButton(command, in: mode)
+        markAction(command).perform()
     }
 
     private func tagAndColor() -> some View {
@@ -907,7 +913,7 @@ private struct PreviewPane: View {
                 HStack(spacing: 6) {
                     Text(title).fontWeight(.semibold)
                     if let capture {
-                        Text(capture.filename)
+                        Text(workspace.displayFilename(for: capture))
                             .foregroundStyle(ReviewTheme.text(in: colorScheme, selected: acceptsKeys))
                             .lineLimit(1)
                             .truncationMode(.middle)
@@ -1252,9 +1258,10 @@ private struct PreviewPane: View {
 
     private func viewerDescription(for display: ReviewImage?, isOriginal: Bool) -> String? {
         guard let capture else { return nil }
-        guard let display else { return capture.filename }
+        let filename = workspace.displayFilename(for: capture)
+        guard let display else { return filename }
         let size = "\(display.pixelWidth) by \(display.pixelHeight) pixels"
-        let description = "\(capture.filename), \(Self.label(display.source)), \(size)"
+        let description = "\(filename), \(Self.label(display.source)), \(size)"
         return magnification == .pixels && isOriginal ? description + ", 100 percent" : description
     }
 

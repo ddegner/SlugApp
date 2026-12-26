@@ -38,12 +38,12 @@ struct SelectionMetadataBaseline: Sendable {
 
     /// Change the key without adopting a newer file or sidecar snapshot.
     @MainActor
-    mutating func followRegroupedPhotos(_ changes: [String: PhotoCapture], in scope: SelectionMetadataScope) throws {
+    mutating func followRegroupedPhotos(_ changes: [String: PhotoCapture], in scope: SelectionMetadataScope, renamed: Set<String> = []) throws {
         var revised = targets
         for id in changes.keys { revised[id] = nil }
         for (id, photo) in changes {
             guard let target = targets[id] else { continue }
-            let reviewed = target.capture.followingGrouping(of: photo)
+            let reviewed = renamed.contains(id) ? photo : target.capture.followingGrouping(of: photo)
             guard reviewed.matchesEditTarget(photo) else { throw XMPStoreError.sourceChanged }
             revised[reviewed.id] = Target(capture: reviewed, snapshot: target.snapshot)
         }
@@ -146,6 +146,7 @@ struct SelectionMetadataDeparture {
     let edit: Edit
     let window: ReviewWindow
     let resume: @MainActor () -> Void
+    var targets: PhotoFileSelection?
     var isSaving = false
 
     var applyTitle: String {
@@ -164,14 +165,14 @@ final class SelectionMetadataState {
     @ObservationIgnored fileprivate var loadTask: Task<Void, Never>?
     @ObservationIgnored fileprivate var loadGeneration = UUID()
 
-    func followRegroupedPhotos(_ changes: [String: PhotoCapture], in tab: ReviewTab, mapping: (String) -> String?) {
+    func followRegroupedPhotos(_ changes: [String: PhotoCapture], in tab: ReviewTab, renamed: Set<String>, mapping: (String) -> String?) {
         for (old, session) in sessions where old.tabID == tab.id && old.leaseID == ObjectIdentifier(tab.lease)
-            && session.isDirty && !session.isSaving && !old.captureIDs.isDisjoint(with: changes.keys) {
+            && session.isDirty && (!session.isSaving || !old.captureIDs.isDisjoint(with: renamed)) && !old.captureIDs.isDisjoint(with: changes.keys) {
             let scope = SelectionMetadataScope(tabID: old.tabID, leaseID: old.leaseID,
                                                captureIDs: Set(old.captureIDs.compactMap(mapping)))
             guard scope.count == old.count, sessions[scope] == nil else { continue }
             do {
-                try session.baseline?.followRegroupedPhotos(changes, in: scope)
+                try session.baseline?.followRegroupedPhotos(changes, in: scope, renamed: renamed)
             } catch {
                 session.saveError = error.localizedDescription
                 continue
@@ -214,15 +215,17 @@ extension Workspace {
     /// A checked paste can belong to one photo or to an entire selection.
     /// Ask the edit which photos it covers, even if the visible selection has changed.
     func pendingMetadataEdit(
-        in tabID: UUID? = nil, matching includes: (String) -> Bool = { _ in true }
+        in tabID: UUID? = nil, excluding submitted: SelectionMetadataSession? = nil,
+        matching includes: (String) -> Bool = { _ in true }
     ) -> SelectionMetadataDeparture.Edit? {
-        pendingMetadataEdit(in: tabID) { id, _ in includes(id) }
+        pendingMetadataEdit(in: tabID, excluding: submitted) { id, _ in includes(id) }
     }
 
     private func pendingMetadataEdit(
-        in tabID: UUID?, matchingTarget includes: (String, PhotoCapture?) -> Bool
+        in tabID: UUID?, excluding submitted: SelectionMetadataSession? = nil,
+        matchingTarget includes: (String, PhotoCapture?) -> Bool
     ) -> SelectionMetadataDeparture.Edit? {
-        for session in selectionMetadataState.sessions.values where session.isDirty &&
+        for session in selectionMetadataState.sessions.values where session !== submitted && session.isDirty &&
             (tabID == nil || session.scope.tabID == tabID) {
             let scope = session.scope
             // A paste can be checked while the original metadata is still loading.
@@ -242,10 +245,12 @@ extension Workspace {
     /// actual filenames, including owned sidecars, without expanding the drop.
     func hasUnfinishedMetadataEdit(removing files: [URL]) -> Bool {
         guard !files.isEmpty else { return false }
-        func key(_ file: URL) -> String { PhotoLibrary.identifierComponent(file.path, caseSensitive: false) }
-        let removed = Set(files.map(key))
+        // The final transfer plan already uses resolved parents. Compare only
+        // edited members against it, without resolving a whole drop on the UI thread.
+        func key(_ file: URL) -> String { PhotoLibrary.identifierComponent(file.standardizedFileURL.path, caseSensitive: false) }
+        lazy var removed = Set(files.map(key))
         func overlaps(_ photo: PhotoCapture) -> Bool {
-            photo.files.contains { removed.contains(key($0.url)) }
+            photo.files.contains { removed.contains(key(PhotoLibrary.resolvedMemberURL($0.url))) }
         }
         return draftStore.hasDirtyDraft(where: overlaps) ||
             pendingMetadataEdit(in: nil, matchingTarget: { _, photo in photo.map(overlaps) == true }) != nil
@@ -259,10 +264,40 @@ extension Workspace {
         when leaves: @autoclosure () -> Bool = true,
         window: ReviewWindow? = nil, resume: @escaping @MainActor () -> Void
     ) -> Bool {
+        deferDeparture(in: tabID, matching: includes, when: leaves) { edit in
+            SelectionMetadataDeparture(edit: edit, window: window ?? keyReviewWindow, resume: resume)
+        }
+    }
+
+    /// A scan can reuse the same key for a different image during Apply or Discard.
+    /// Keep the requested order and advance only through verified changes by Slug.
+    func deferPhotoCommand(
+        retaining photos: @autoclosure () -> [PhotoCapture], in tab: ReviewTab,
+        matching affected: ((String) -> Bool)? = nil, when leaves: @autoclosure () -> Bool = true,
+        window: ReviewWindow? = nil, resume: @escaping @MainActor ([PhotoCapture]) -> Void
+    ) -> Bool {
+        // Destructive commands must resolve overlapping edits even in a different tab.
+        deferDeparture(in: affected == nil ? tab.id : nil, matching: affected ?? { _ in true }, when: leaves) { edit in
+            let selection = PhotoFileSelection(photos(), lease: tab.lease)
+            return SelectionMetadataDeparture(edit: edit, window: window ?? keyReviewWindow, resume: { [weak self, weak tab] in
+                guard let self, let tab, activeTab === tab, tab.lease === selection.lease else { return }
+                guard selection.captures.allSatisfy({ tab.byID[$0.id] == $0 }) else {
+                    notice = XMPStoreError.sourceChanged.localizedDescription
+                    return
+                }
+                resume(selection.captures)
+            }, targets: selection)
+        }
+    }
+
+    private func deferDeparture(
+        in tabID: UUID?, matching includes: (String) -> Bool, when leaves: () -> Bool,
+        request: (SelectionMetadataDeparture.Edit) -> SelectionMetadataDeparture
+    ) -> Bool {
         let state = selectionMetadataState
         if state.departure != nil { return true }
         guard let edit = pendingMetadataEdit(in: tabID, matching: includes), leaves() else { return false }
-        let departure = SelectionMetadataDeparture(edit: edit, window: window ?? keyReviewWindow, resume: resume)
+        let departure = request(edit)
         // Apply and ⌘S already made the decision. Never present a choice while waiting for their write.
         if !waitForDepartureSave(departure) { state.departure = departure }
         return true
@@ -434,10 +469,10 @@ extension Workspace {
         }
     }
 
-    // A template can remain open in Preview while a correction starts in the contact sheet.
-    func batchTemplateConflict(for selection: BatchTemplateSelection?) -> String? {
-        guard let selection, pendingMetadataEdit(matching: selection.scope.captureIDs.contains) != nil else { return nil }
-        return "Apply or discard the selected photos’ pending edits before applying a template."
+    func selectionMetadataWriteProblem(_ session: SelectionMetadataSession) -> String? {
+        guard session.canSave, let tab = activeTab else { return nil }
+        return batchScopeIssue(tab, lease: tab.lease, captures: tab.selectedCaptures(in: session.origin),
+                               submission: .selection(session))?.message
     }
 
     func invalidateReadSelectionMetadata(for captureID: String) {
@@ -459,12 +494,15 @@ extension Workspace {
         }
     }
 
+    func selectionMetadataWrites(for ids: Set<String>) -> [Task<Void, Never>] {
+        selectionMetadataState.sessions.values.compactMap { session in
+            session.scope.captureIDs.isDisjoint(with: ids) ? nil : session.saveTask
+        }
+    }
+
     func awaitSelectionMetadataWrites(for captures: [PhotoCapture]) async {
         let ids = Set(captures.map(\.id))
-        while let write = selectionMetadataState.sessions.values.lazy
-            .filter({ !$0.scope.captureIDs.isDisjoint(with: ids) }).compactMap(\.saveTask).first {
-            await write.value
-        }
+        for write in selectionMetadataWrites(for: ids) { await write.value }
     }
 
     func selectionMetadataWriteInProgress(for capture: PhotoCapture) -> Bool {
@@ -480,7 +518,7 @@ extension Workspace {
             if let outcome = session.execution?.result?.outcomes.first(where: { $0.id == capture.id }) {
                 switch outcome.status {
                 case .saved, .unchanged, .partial:
-                    // The sidecar is verified. Handoff checks any embedding issue against the output format.
+                    // Handoff checks failures on the remaining images against the requested output.
                     continue
                 case .conflict, .failed, .unwritten, .uncertain:
                     return "\(capture.filename). \(outcome.detail ?? "The selection metadata save has not been confirmed.")"
@@ -635,14 +673,12 @@ extension Workspace {
         let clipboard = session.draft.clipboard
         let edits = session.draft.checkedEdits
         let edit: BatchMetadataEdit = clipboard.map { .editorialPaste($0.snapshot, fields: edits.patch) } ?? .fields(edits.patch)
-        let pendingCopy = editorialCopySource.flatMap { session.scope.captureIDs.contains($0.id) ? editorialCopyTask : nil }
         session.isSaving = true
         session.saveError = nil
-        let issue = batchScopeIssue(input.tab, lease: input.lease, captures: input.selected, acceptingSelection: true)
+        let issue = batchScopeIssue(input.tab, lease: input.lease, captures: input.selected, submission: .selection(session))
         let execution = enqueueMetadataBatch(input: input, targets: input.selected, template: false) { [self] photos, execution in
             if let issue { throw issue }
             await load?.value
-            await pendingCopy?.value
             guard let baseline = session.baseline, baseline.writeProblem == nil else {
                 throw BatchTemplateReviewError(session.message ?? "Couldn’t read the selected photos.")
             }
@@ -691,15 +727,7 @@ extension InspectorField {
     }
 
     func selectionValue(in metadata: XMPMetadata) -> SelectionMetadataValue? {
-        draftValue(in: metadata).flatMap { normalizedSelectionValue($0) }
-    }
-
-    func normalizedSelectionValue(_ value: SelectionMetadataValue) -> SelectionMetadataValue? {
-        switch value {
-        case .text(let text): text.isEmpty ? nil : value
-        case .list(let entries): entries.isEmpty ? nil : value
-        case .records(let records): records.isEmpty ? nil : value
-        }
+        draftValue(in: metadata)?.nonemptyEdit
     }
 
     func acceptsSelectionValue(_ value: SelectionMetadataValue?) -> Bool {

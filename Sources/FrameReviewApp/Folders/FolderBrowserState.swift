@@ -13,12 +13,8 @@ struct FolderBrowserLocation: Codable, Equatable, Sendable {
     var authorization: FolderReference?
 
     init(reference: FolderReference, authorization: FolderReference? = nil) {
-        self.reference = Self.normalized(reference)
-        self.authorization = authorization.map(Self.normalized)
-    }
-
-    private static func normalized(_ reference: FolderReference) -> FolderReference {
-        FolderReference(path: reference.url.standardizedFileURL.path, bookmark: reference.bookmark)
+        self.reference = reference.standardized
+        self.authorization = authorization?.standardized
     }
 }
 
@@ -157,34 +153,34 @@ final class FolderBrowserState {
         }
     }
 
-    func relocate(from source: URL, to destination: URL, remapID: (String) -> String? = { $0 }) {
-        current = current.map { Self.relocated($0, from: source, to: destination) }
-        lastLocation = lastLocation.map { Self.relocated($0, from: source, to: destination) }
-        backHistory = backHistory.map { Self.relocated($0, from: source, to: destination) }
-        forwardHistory = forwardHistory.map { Self.relocated($0, from: source, to: destination) }
-        pendingLocation = pendingLocation.map { Self.relocated($0, from: source, to: destination) }
+    func relocate(_ move: FolderRelocation, remapID: (String) -> String? = { $0 }) {
+        current = current.map { Self.relocated($0, by: move) }
+        lastLocation = lastLocation.map { Self.relocated($0, by: move) }
+        backHistory = backHistory.map { Self.relocated($0, by: move) }
+        forwardHistory = forwardHistory.map { Self.relocated($0, by: move) }
+        pendingLocation = pendingLocation.map { Self.relocated($0, by: move) }
         if let preferredSelection {
             switch preferredSelection {
             case .folders(let rootID, let path):
-                self.preferredSelection = .folders(rootID: rootID, path: Self.relocated(path, from: source, to: destination) ?? path)
+                self.preferredSelection = .folders(rootID: rootID, path: move.folderPath(path) ?? path)
             case .favorite(let rootPath, let path):
-                self.preferredSelection = .favorite(rootPath: Self.relocated(rootPath, from: source, to: destination) ?? rootPath,
-                                                    path: Self.relocated(path, from: source, to: destination) ?? path)
+                self.preferredSelection = .favorite(rootPath: move.folderPath(rootPath) ?? rootPath,
+                                                    path: move.folderPath(path) ?? path)
             case .external, .history, .restoration:
                 break
             }
         }
-        remapReviews(folderPath: { Self.relocated($0, from: source, to: destination) }) { _, id in remapID(id) }
+        remapReviews(move: move) { _, id in remapID(id) }
         persistLastLocation()
     }
 
-    func remapReviews(folderPath: (String) -> String? = { _ in nil }, verified: [String: PhotoCapture] = [:],
+    func remapReviews(move: FolderRelocation? = nil, verified: [String: PhotoCapture] = [:],
                       captureID: (String, String) -> String?) {
         var relocated: [String: FolderReviewSnapshot] = [:]
         for (path, var snapshot) in snapshots {
-            let next = folderPath(path) ?? path
+            let next = move?.folderPath(path) ?? path
             func remapID(_ id: String) -> String? { captureID(next, id) }
-            snapshot.session = snapshot.session.relocated(to: next, verified: verified, remapPath: folderPath, remapID: remapID)
+            snapshot.session = snapshot.session.relocated(to: next, verified: verified, move: move, remapID: remapID)
             snapshot.selection = Set(snapshot.selection.compactMap(remapID))
             snapshot.reference = snapshot.reference.flatMap(remapID)
             snapshot.anchor = snapshot.anchor.flatMap(remapID)
@@ -215,28 +211,21 @@ final class FolderBrowserState {
         }
     }
 
-    private static func relocated(_ location: FolderBrowserLocation, from source: URL, to destination: URL) -> FolderBrowserLocation {
-        let reference = FolderReference(path: relocated(location.reference.path, from: source, to: destination) ?? location.reference.path,
+    private static func relocated(_ location: FolderBrowserLocation, by move: FolderRelocation) -> FolderBrowserLocation {
+        let reference = FolderReference(path: move.folderPath(location.reference.path) ?? location.reference.path,
                                         bookmark: location.reference.bookmark)
         var authorization = location.authorization.map {
-            FolderReference(path: relocated($0.path, from: source, to: destination) ?? $0.path, bookmark: $0.bookmark)
+            FolderReference(path: move.folderPath($0.path) ?? $0.path, bookmark: $0.bookmark)
         }
         if let grant = authorization,
            !reference.url.pathComponents.starts(with: grant.url.pathComponents) { authorization = nil }
         return FolderBrowserLocation(reference: reference, authorization: authorization)
     }
-
-    private static func relocated(_ path: String, from source: URL, to destination: URL) -> String? {
-        let components = URL(filePath: path, directoryHint: .isDirectory).standardizedFileURL.pathComponents
-        let old = source.standardizedFileURL.pathComponents
-        guard components.starts(with: old) else { return nil }
-        return components.dropFirst(old.count).reduce(destination.standardizedFileURL) { $0.appending(path: $1, directoryHint: .isDirectory) }.path
-    }
 }
 
 extension FolderBrowserState {
     func snapshot(for folder: URL) -> FolderReviewSnapshot? {
-        snapshots[folder.path]
+        snapshots[folder.standardizedFileURL.path]
     }
 
     private func remember(_ tab: ReviewTab) {
@@ -320,7 +309,7 @@ struct FolderReviewSnapshot {
 
 extension SavedReviewSession {
     func relocated(to path: String, verified: [String: PhotoCapture] = [:],
-                   remapPath: (String) -> String?, remapID: (String) -> String?) -> SavedReviewSession {
+                   move: FolderRelocation?, remapID: (String) -> String?) -> SavedReviewSession {
         var result = SavedReviewSession(
             folderPath: path, scope: scope, sort: sort, reverse: reverse,
             enabledRatings: enabledRatings, enabledColors: enabledColors, query: query,
@@ -332,7 +321,7 @@ extension SavedReviewSession {
         for (id, var image) in images {
             guard let next = remapID(id) else { continue }
             if let photo = verified[id] { image = ReviewImageReference(photo.primary) }
-            else if let path = remapPath(image.path) { image.path = path }
+            else if let path = move?.imagePath(image.path) { image.path = path }
             result.images[next] = image
         }
         return result

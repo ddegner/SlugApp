@@ -37,13 +37,14 @@ struct PhotoToolTip: Equatable {
     }
 
     init(capture: PhotoCapture, canWrite: Bool, folderRoot: URL? = nil,
-         thumbnailUnavailable: Bool = false, warning: String? = nil) {
+         thumbnailUnavailable: Bool = false, warning: String? = nil,
+         filename: (URL) -> String = { $0.lastPathComponent }) {
         let members = capture.files.sorted { $0.kind.displayOrder < $1.kind.displayOrder }
         images = members.filter(\.kind.isImage).map(\.photoFormat).joined(separator: " + ")
         companions = members.filter { !$0.kind.isImage }.map { " + " + $0.photoFormat }.joined()
         func size(_ bytes: Int64) -> String { bytes.formatted(.byteCount(style: .file, spellsOutZero: false)) }
         total = size(capture.totalBytes)
-        files = members.map { File(name: $0.url.lastPathComponent, size: size($0.bytes)) }
+        files = members.map { File(name: filename($0.url), size: size($0.bytes)) }
         folder = folderRoot.map { root in
             let prefix = root.deletingLastPathComponent().path
             let path = capture.directory.path
@@ -79,7 +80,7 @@ struct PhotoToolTip: Equatable {
                 } else {
                     let action = canWrite ? "First save creates an XMP Sidecar" : "Edits require a new XMP Sidecar"
                     if protected { note.detail = action } else { note = Note(kind: .sidecar, title: action) }
-                    note.destination = sidecar.lastPathComponent
+                    note.destination = filename(sidecar)
                 }
             }
             notes.append(note)
@@ -95,7 +96,8 @@ extension Workspace {
         return PhotoToolTip(capture: photo, canWrite: tab?.canWrite ?? true,
                             folderRoot: tab?.includesSubfolders == true ? tab?.lease.url : nil,
                             thumbnailUnavailable: thumbnailUnavailable,
-                            warning: MetadataSavePresentation(workspace: self, capture: photo, draft: nil).warning)
+                            warning: MetadataSavePresentation(workspace: self, capture: photo, draft: nil).warning,
+                            filename: { displayFilename(for: photo, member: $0) })
     }
 }
 

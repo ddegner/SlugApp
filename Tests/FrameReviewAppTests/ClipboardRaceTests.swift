@@ -9,6 +9,48 @@ import UniformTypeIdentifiers
 @MainActor
 @Suite(.serialized)
 struct ClipboardRaceTests {
+    @Test func changingReadOrderCannotCancelAnAcceptedCopy() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        let workspace = fixture.workspace
+        let copying = try #require(workspace.copyEditorialMetadata())
+        workspace.setMetadataReadOrder(workspace.preferences.metadataReadOrder == .default ? .jpegSidecarRAW : .default)
+        await copying.value
+        #expect(workspace.editorialClipboard?.snapshot.values.caption == "Original caption")
+        #expect(workspace.editorialClipboard?.sourceName == fixture.capture.filename)
+        await workspace.focusedMetadataTask?.value
+    }
+
+    @Test(arguments: [true, false])
+    func marksAndTemplatesRespectAnEarlierCopyOfTheSamePhoto(mark: Bool) async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        let workspace = fixture.workspace
+        let photo = fixture.capture
+        let before = try Data(contentsOf: photo.sidecar)
+        let gate = CopyCompletionGate()
+        let copying = Task { await gate.wait() }
+        workspace.editorialCopySource = photo
+        workspace.editorialCopyTask = copying
+        defer { gate.release(); workspace.editorialCopyTask = nil; workspace.editorialCopySource = nil }
+        while !gate.isWaiting { await Task.yield() }
+        fixture.tab.selection = [photo.id]
+        if mark {
+            _ = try #require(workspace.registerReviewMark(.rating(5), for: [photo], in: fixture.tab, mode: .grid))
+        } else {
+            _ = try workspace.startBatchTemplate(CaptionTemplate(caption: "New template"))
+        }
+        let saving = try #require(workspace.metadataSaves.write(for: photo.id))
+        // Yield the writer queue while the source snapshot remains outstanding.
+        for _ in 0..<12 { await Task.yield() }
+        #expect(try Data(contentsOf: photo.sidecar) == before)
+        gate.release()
+        await saving.value
+        let saved = try await workspace.metadata.read(photo.sidecar)
+        #expect(saved.metadata.caption == (mark ? "Original caption" : "New template"))
+        #expect(saved.metadata.rating == (mark ? 5 : nil))
+    }
+
     @Test(arguments: [false, true])
     func navigationAdvancesWhileAnAlreadyRequestedCopyWaits(autosave: Bool) async throws {
         let fixture = try await Fixture()

@@ -101,6 +101,7 @@ extension Workspace {
     }
 
     func prepareMetadataReviewAction(_ action: ReviewHistoryAction, captures: [PhotoCapture]) {
+        action.targets = Set(captures.map(\.id))
         action.metadataCaptures = captures
         reviewUndoHistory.reserveMetadataScope(for: action)
         action.previousLabels.reserveCapacity(captures.count)

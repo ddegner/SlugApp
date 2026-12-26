@@ -79,10 +79,10 @@ extension Workspace {
 
     func chooseSurvey(_ id: String, modifiers: NSEvent.ModifierFlags = [], inspectAt point: CGPoint? = nil,
                       afterSelection: (@MainActor () -> Void)? = nil) {
-        guard let tab = activeTab, tab.mode == .survey, tab.survey.position[id] != nil else { return }
-        if deferSelectionMetadataDeparture(resume: { [weak self, weak tab] in
-            guard self?.activeTab === tab else { return }
-            self?.chooseSurvey(id, modifiers: modifiers, inspectAt: point, afterSelection: afterSelection)
+        guard let tab = activeTab, tab.mode == .survey, tab.survey.position[id] != nil,
+              let capture = tab.byID[id] else { return }
+        if deferPhotoCommand(retaining: [capture], in: tab, resume: { [weak self] photos in
+            self?.chooseSurvey(photos[0].id, modifiers: modifiers, inspectAt: point, afterSelection: afterSelection)
         }) { return }
         tab.chooseSurvey(id, modifiers: modifiers)
         if tab.scope == .selected { changeFilters() }
@@ -92,8 +92,9 @@ extension Workspace {
     }
 
     func inspectSurvey(at point: CGPoint = PreviewAnchor.midpoint) {
-        guard let tab = activeTab, tab.mode == .survey, tab.survey.focused != nil, let previewSession else { return }
-        if deferSelectionMetadataDeparture(when: !tab.survey.isInspecting, resume: { [weak self] in
+        guard let tab = activeTab, tab.mode == .survey, let current = tab.survey.focused, let previewSession else { return }
+        if deferPhotoCommand(retaining: [current], in: tab, when: !tab.survey.isInspecting, resume: { [weak self, weak tab] photos in
+            guard tab?.survey.focused == photos[0] else { return }
             self?.inspectSurvey(at: point)
         }) { return }
         tab.survey.isInspecting = true

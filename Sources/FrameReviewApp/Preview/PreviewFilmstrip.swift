@@ -450,7 +450,7 @@ private struct PreviewFilmstripTile: View, Equatable {
         }
         // Keep a single photo button until the inline editor needs its own focus.
         .accessibilityElement(children: renameSession == nil ? .ignore : .contain)
-        .accessibilityLabel(capture.filename)
+        .accessibilityLabel(workspace.displayFilename(for: capture))
         .accessibilityValue(PhotoAccessibilityDescription(
             selected: nil, tagged: entry.displayedTag,
             rating: entry.displayedRating,
@@ -522,14 +522,14 @@ private struct PreviewFilmstripTile: View, Equatable {
             .padding(3)
             .background(.background)
         } else {
-            Text(capture.filename).font(.system(size: 11)).lineLimit(1).truncationMode(.middle)
+            Text(workspace.displayFilename(for: capture)).font(.system(size: 11)).lineLimit(1).truncationMode(.middle)
                 .foregroundStyle(.white).opacity(windowContrast.controls)
                 .padding(.horizontal, 4).padding(.vertical, 2)
                 .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 3))
                 .onTapGesture(count: 2) {
-                    guard tab.canWrite, workspace.canStartInlinePhotoRename else { return }
+                    guard workspace.renameProblem(for: [capture], in: tab) == nil else { return }
                     choose(false, [])
-                    renameSession = RenameSession(originalFilename: capture.filename, capture: capture)
+                    renameSession = RenameSession(originalFilename: workspace.displayFilename(for: capture), capture: capture)
                 }
         }
     }

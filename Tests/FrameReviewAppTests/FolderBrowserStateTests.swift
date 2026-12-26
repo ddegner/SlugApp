@@ -148,7 +148,7 @@ struct FolderBrowserStateTests {
         #expect(browser.snapshot(for: fixture.root)?.anchor == "anchor")
 
         let moved = fixture.root.deletingLastPathComponent().appending(path: "Moved")
-        browser.relocate(from: fixture.root, to: moved) { "moved-\($0)" }
+        browser.relocate(FolderRelocation(from: fixture.root, to: moved)) { "moved-\($0)" }
         let snapshot = try #require(browser.snapshot(for: moved))
         #expect(browser.snapshot(for: fixture.root) == nil)
         #expect(snapshot.session.folderPath == moved.path)
@@ -173,7 +173,7 @@ struct FolderBrowserStateTests {
         browser.commit(siblingPrefix, origin: .external)
         browser.commit(child, origin: .favorite(rootPath: grant.path, path: child.reference.path))
         let renamed = fixture.root.appending(path: "Renamed", directoryHint: .isDirectory)
-        browser.relocate(from: grant.url, to: renamed)
+        browser.relocate(FolderRelocation(from: grant.url, to: renamed))
         let movedChild = renamed.appending(path: "Child", directoryHint: .isDirectory)
         #expect(browser.current?.reference.path == movedChild.path)
         #expect(browser.current?.authorization?.path == renamed.path)
@@ -181,7 +181,7 @@ struct FolderBrowserStateTests {
         #expect(browser.backDestination == siblingPrefix)
 
         let outside = fixture.root.appending(path: "Other/Child", directoryHint: .isDirectory)
-        browser.relocate(from: movedChild, to: outside)
+        browser.relocate(FolderRelocation(from: movedChild, to: outside))
         #expect(browser.current?.reference.path == outside.path)
         #expect(browser.current?.authorization == nil)
         #expect(browser.current?.reference.bookmark == Data([2]))

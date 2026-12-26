@@ -20,8 +20,8 @@ struct FolderBrowserChromeTests {
             try library.setBinding(back, for: .folderBack, in: custom.id)
             try library.setBinding(forward, for: .folderForward, in: custom.id)
             try library.selectPreset(custom.id)
-            #expect(library.metadataEditorCommand(for: back) == .folderBack)
-            #expect(library.metadataEditorCommand(for: forward) == .folderForward)
+            #expect(ShortcutCommand.matching(back, in: .metadata, bindings: library.activePreset.bindings) == .folderBack)
+            #expect(ShortcutCommand.matching(forward, in: .metadata, bindings: library.activePreset.bindings) == .folderForward)
             #expect(ShortcutCommand.folderBack.usesNativeShortcut(back))
             #expect(ShortcutCommand.folderForward.usesNativeShortcut(forward))
             #expect(throws: ShortcutLibraryError.requiresCommandOrControl(.folderBack)) {

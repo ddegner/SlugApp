@@ -52,25 +52,27 @@ struct ReviewPreferences: Codable, Equatable {
 
     var embedInDevelopedImages: Bool {
         get { metadataWriteMode.embedsDevelopedImage }
-        set {
-            guard newValue || embedInRAWs || writeXMPSidecars else { return }
-            metadataWriteMode = MetadataWritePolicy(embedsDevelopedImage: newValue, embedsRAW: embedInRAWs, writesSidecar: writeXMPSidecars)
-        }
+        set { setDestinations(developed: newValue, raw: embedInRAWs, sidecar: writeXMPSidecars) }
     }
 
     var embedInRAWs: Bool {
         get { metadataWriteMode.embedsRAW }
-        set {
-            guard newValue || embedInDevelopedImages || writeXMPSidecars else { return }
-            metadataWriteMode = MetadataWritePolicy(embedsDevelopedImage: embedInDevelopedImages, embedsRAW: newValue, writesSidecar: writeXMPSidecars)
-        }
+        set { setDestinations(developed: embedInDevelopedImages, raw: newValue, sidecar: writeXMPSidecars) }
     }
 
     var writeXMPSidecars: Bool {
         get { metadataWriteMode.writesSidecar }
-        set {
-            guard newValue || embedInDevelopedImages || embedInRAWs else { return }
-            metadataWriteMode = MetadataWritePolicy(embedsDevelopedImage: embedInDevelopedImages, embedsRAW: embedInRAWs, writesSidecar: newValue)
-        }
+        set { setDestinations(developed: embedInDevelopedImages, raw: embedInRAWs, sidecar: newValue) }
+    }
+
+    private mutating func setDestinations(developed: Bool, raw: Bool, sidecar: Bool) {
+        guard developed || raw || sidecar else { return }
+        metadataWriteMode = MetadataWritePolicy(embedsDevelopedImage: developed, embedsRAW: raw, writesSidecar: sidecar)
+    }
+
+    func canToggleDestination(_ key: WritableKeyPath<Self, Bool>) -> Bool {
+        var proposed = self
+        proposed[keyPath: key].toggle()
+        return proposed.metadataWriteMode != metadataWriteMode
     }
 }

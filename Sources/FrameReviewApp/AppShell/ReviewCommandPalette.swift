@@ -70,7 +70,7 @@ struct ReviewCommandPalettePresentation: ViewModifier {
     }
 
     private var surfaceMode: ReviewMode {
-        role == .contactSheet ? .grid : workspace.activeTab?.previewMode ?? .preview
+        workspace.reviewMode(for: role)
     }
 }
 
@@ -107,7 +107,7 @@ private struct ReviewCommandPalette: View {
     @State private var editing: ShortcutCommand?
 
     private var surfaceMode: ReviewMode {
-        role == .contactSheet ? .grid : workspace.activeTab?.previewMode ?? .preview
+        workspace.reviewMode(for: role)
     }
 
     private var isComposing: Bool {

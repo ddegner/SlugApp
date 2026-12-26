@@ -25,7 +25,7 @@ struct EditorialMetadataInspector<Status: View>: View {
     @FocusState private var applyFocused: Bool
     @Environment(\.reviewPaneIsVisible) private var isVisible
 
-    private var windowRole: ReviewWindow { mode == .grid ? .contactSheet : .preview }
+    private var windowRole: ReviewWindow { mode.window }
 
     var body: some View {
         let available = draft.availableFields
@@ -222,7 +222,7 @@ struct EditorialMetadataInspector<Status: View>: View {
         // Text fields can commit their existing value on Tab. Only edits and
         // explicit Clear actions (nil) should change which fields are checked.
         if let value {
-            let proposed = field.normalizedSelectionValue(value).map(SelectionMetadataFieldState.shared) ?? .empty
+            let proposed = value.nonemptyEdit.map(SelectionMetadataFieldState.shared) ?? .empty
             guard proposed != self.value(for: field) else { return }
         }
         if let session { workspace.editSelectionMetadata(field, value: value, in: session.scope) }

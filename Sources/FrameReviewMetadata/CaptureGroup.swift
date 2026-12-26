@@ -88,7 +88,7 @@ public enum MediaFileKind: CaseIterable, Codable, Sendable {
             from(extension: (name.deletingPathExtension as NSString).pathExtension)?.role == .developedImage
     }
 
-    package static func captureStem(_ name: NSString) -> String {
+    public static func captureStem(_ name: NSString) -> String {
         let stem = name.deletingPathExtension
         return isDevelopedImageSidecar(name) ? (stem as NSString).deletingPathExtension : stem
     }

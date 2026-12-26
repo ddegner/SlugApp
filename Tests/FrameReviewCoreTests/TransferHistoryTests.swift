@@ -101,7 +101,19 @@ struct TransferHistoryTests {
         #expect(legacy.first { $0.id == renameJob.id }?.isIngest == false)
         #expect(legacy.first { $0.id == renameJob.id }?.primaryDirectory == fixture.source)
 
+        let expected: [UUID: JobLogWorkflow] = [
+            legacyCopy.id: .copyPhotos, copyJob.id: .copyPhotos, automaticJob.id: .autoIngest,
+            manualJob.id: .ingest, renameJob.id: .rename
+        ]
+        for summary in legacy {
+            #expect(summary.workflow == expected[summary.id])
+            #expect(try await reader.historyReader.job(id: summary.id)?.summary.workflow == summary.workflow)
+        }
+        let journal = try OperationJournal(url: fixture.journal, readOnly: true)
+        let expectedIngests = Set([automaticJob.id, manualJob.id])
+        #expect(try Set(journal.ingestJobs().map(\.id)) == expectedIngests)
         #expect(try await reader.jobSummaries() == legacy)
+        #expect(try Set(journal.ingestJobs().map(\.id)) == expectedIngests)
         #expect(try fixture.hasProjection())
         #expect(try await reader.historyReader.jobSummaries() == legacy)
         #expect(try await reader.unfinishedJobs().map(\.id) == legacy.map(\.id))

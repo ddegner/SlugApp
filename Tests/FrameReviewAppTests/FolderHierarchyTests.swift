@@ -221,8 +221,8 @@ struct FolderHierarchyTests {
         let canonical = original.resolvingSymlinksInPath()
         let caseSensitive = PhotoLibrary.caseSensitiveNames(at: original)
         try FileManager.default.moveItem(at: original, to: destination)
-        workspace.relocateReviewFolder(from: original, into: FolderLease(destination),
-                                       canonicalSource: canonical, caseSensitive: caseSensitive)
+        let move = FolderRelocation(from: original, to: destination, canonicalSource: canonical)
+        workspace.relocateReviewFolder(move, into: FolderLease(destination), caseSensitive: caseSensitive)
         while let scan = tab.scanTask { await scan.value }
         #expect(workspace.activeTab === tab)
         #expect(tab.lease.url.path == destination.path)

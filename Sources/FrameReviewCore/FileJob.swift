@@ -87,6 +87,31 @@ public enum FileJobKind: String, Codable, Sendable {
     case copy, rename
 }
 
+/// Resolve the first member's persisted markers identically for execution,
+/// history projections and recovery. An unmarked legacy copy is never Ingest.
+enum FileJobPurpose: Sendable {
+    case rename, copy, photoCopy, ingest, autoIngest
+
+    init(kind: FileJobKind, photoCopy: Bool, copyFinish: Bool, manualIngest: Bool, ingestFinish: Bool, automatic: Bool) {
+        if kind == .rename { self = .rename }
+        else if photoCopy || copyFinish { self = .photoCopy }
+        else if automatic { self = .autoIngest }
+        else if manualIngest || ingestFinish { self = .ingest }
+        else { self = .copy }
+    }
+
+    var isIngest: Bool { self == .ingest || self == .autoIngest }
+
+    var workflow: JobLogWorkflow {
+        switch self {
+        case .rename: .rename
+        case .copy, .photoCopy: .copyPhotos
+        case .ingest: .ingest
+        case .autoIngest: .autoIngest
+        }
+    }
+}
+
 public enum FileJobRole: String, Codable, Sendable {
     case primary, backup, rename
 }
@@ -589,19 +614,19 @@ public struct FileJob: Identifiable, Sendable {
     public var failedCount: Int { items.filter { $0.status == .failed }.count }
     var isHistoryReplay: Bool { items.first?.reviewHistoryReplay == true }
     public var isFileDrop: Bool { !items.isEmpty && items.allSatisfy { $0.explicitFile == true } }
-    public var isPhotoCopy: Bool { items.first?.manualPhotoCopy == true || copyFinishAction != nil }
+    public var isPhotoCopy: Bool { purpose == .photoCopy }
     public var copyFinishAction: PhotoCopyFinishAction? { items.first?.copyFinishAction }
     public var ingestFinishAction: IngestFinishAction? { items.first?.ingestFinishAction }
     public var autoIngestRuleID: UUID? { items.first?.autoIngestRuleID }
 
     public var ingestEnding: IngestEnding? { items.first?.ingestEnding }
 
-    public var isIngest: Bool {
-        kind == .copy && !isPhotoCopy && (isRecordedManualIngest || ingestFinishAction != nil || autoIngestRuleID != nil)
-    }
+    public var isIngest: Bool { purpose.isIngest }
 
-    private var isRecordedManualIngest: Bool {
-        recordedManualIngest || items.first?.manualIngest == true
+    private var purpose: FileJobPurpose {
+        FileJobPurpose(kind: kind, photoCopy: items.first?.manualPhotoCopy == true, copyFinish: copyFinishAction != nil,
+                       manualIngest: recordedManualIngest || items.first?.manualIngest == true,
+                       ingestFinish: ingestFinishAction != nil, automatic: autoIngestRuleID != nil)
     }
 
     public var summary: FileJobSummary {
@@ -620,9 +645,8 @@ public struct FileJob: Identifiable, Sendable {
         }
         return FileJobSummary(id: id, kind: kind, createdAt: createdAt, completedCount: completed, failedCount: failed,
                               totalCount: items.count, primaryDirectory: primary, backupDirectory: backup,
-                              isPhotoCopy: isPhotoCopy, copyFinishAction: copyFinishAction,
-                              ingestFinishAction: ingestFinishAction, autoIngestRuleID: autoIngestRuleID,
-                              manualIngest: isRecordedManualIngest)
+                              purpose: purpose, copyFinishAction: copyFinishAction,
+                              ingestFinishAction: ingestFinishAction, autoIngestRuleID: autoIngestRuleID)
     }
 
     public var copyDestinations: CopyDestinations {
@@ -658,17 +682,21 @@ public struct FileJobSummary: Identifiable, Equatable, Sendable {
     public let totalCount: Int
     public let primaryDirectory: URL?
     public let backupDirectory: URL?
-    public let isPhotoCopy: Bool
+    let purpose: FileJobPurpose
     public let copyFinishAction: PhotoCopyFinishAction?
     public let ingestFinishAction: IngestFinishAction?
     public let autoIngestRuleID: UUID?
-    let manualIngest: Bool
 
+    public var workflow: JobLogWorkflow { purpose.workflow }
     public var isComplete: Bool { completedCount == totalCount }
-    public var isIngest: Bool {
-        kind == .copy && !isPhotoCopy && (manualIngest || ingestFinishAction != nil || autoIngestRuleID != nil)
+    public var isPhotoCopy: Bool { purpose == .photoCopy }
+    public var isIngest: Bool { purpose.isIngest }
+    public var isManualIngest: Bool { purpose == .ingest }
+
+    /// The journal separately checks that no newer Ingest has been accepted.
+    public func canContinueIngest(ending: IngestEnding?) -> Bool {
+        isIngest && ending == .stopped && !isComplete && failedCount == 0
     }
-    public var isManualIngest: Bool { isIngest && autoIngestRuleID == nil }
 }
 
 /// Committed history on its own query-only connection, independent of the transfer executor.
@@ -749,7 +777,9 @@ public struct PhotoCopyGroup: Sendable {
     public let metadata: PhotoCopyMetadata?
     public let expectedNoSidecar: URL?
     public let reviewedCapture: PhotoCapture?
-    public let embedSavedJPEG: Bool
+    let requestsSavedJPEG: Bool
+    public var embedSavedJPEG: Bool { requestsSavedJPEG && expectedNoSidecar == nil }
+    var transformsMetadata: Bool { metadata != nil || embedSavedJPEG }
 
     public init(files: [URL], outputStem: String? = nil, metadata: PhotoCopyMetadata? = nil,
                 expectedNoSidecar: URL? = nil, reviewedCapture: PhotoCapture? = nil, embedSavedJPEG: Bool = false) {
@@ -758,7 +788,7 @@ public struct PhotoCopyGroup: Sendable {
         self.metadata = metadata
         self.expectedNoSidecar = expectedNoSidecar
         self.reviewedCapture = reviewedCapture
-        self.embedSavedJPEG = embedSavedJPEG
+        requestsSavedJPEG = embedSavedJPEG
     }
 }
 
@@ -814,6 +844,7 @@ public struct PhotoCopyNameConflict: Identifiable, Sendable {
 }
 
 public struct PhotoCopyPreview: Sendable {
+    public var jobID: UUID { job.id }
     public let items: [PhotoCopyItem]
     public var alreadyPresentFileCount: Int { items.count(where: \.isAlreadyPresent) }
     /// Contiguous ranges of file actions that belong to one capture, in plan order.
@@ -842,15 +873,22 @@ public struct IngestGroup: Sendable {
     let sourceReceipt: IngestSourceCaptureReceipt?
 
     public init(
+        copy: PhotoCopyGroup, relativeDirectory: [String], sourceRoot: URL?, sourceReceipt: IngestSourceCaptureReceipt?
+    ) {
+        self.copy = copy
+        self.relativeDirectory = relativeDirectory
+        self.sourceRoot = sourceRoot
+        self.sourceReceipt = sourceReceipt
+    }
+
+    public init(
         files: [URL], relativeDirectory: [String] = [], outputStem: String? = nil,
         metadata: PhotoCopyMetadata? = nil, expectedNoSidecar: URL? = nil, sourceRoot: URL? = nil,
         reviewedCapture: PhotoCapture? = nil, sourceReceipt: IngestSourceCaptureReceipt? = nil
     ) {
-        copy = PhotoCopyGroup(files: files, outputStem: outputStem, metadata: metadata, expectedNoSidecar: expectedNoSidecar,
-                              reviewedCapture: reviewedCapture)
-        self.relativeDirectory = relativeDirectory
-        self.sourceRoot = sourceRoot
-        self.sourceReceipt = sourceReceipt
+        self.init(copy: PhotoCopyGroup(files: files, outputStem: outputStem, metadata: metadata,
+                                        expectedNoSidecar: expectedNoSidecar, reviewedCapture: reviewedCapture),
+                  relativeDirectory: relativeDirectory, sourceRoot: sourceRoot, sourceReceipt: sourceReceipt)
     }
 }
 
@@ -908,9 +946,9 @@ public enum OperationOutcome: String, Codable, Sendable {
 public struct PhotoTrashResult: Sendable {
     /// The groups the worker actually planned, in move order.
     public let captures: [PhotoCapture]
-    public let movedFileCount: Int
+    public let receipts: [FileLocationReceipt]
     public let failure: String?
-    public internal(set) var receipts: [FileLocationReceipt] = []
+    public var movedFileCount: Int { receipts.count }
     public internal(set) var stopped = false
     var uncertain = false
 

@@ -40,9 +40,7 @@ public actor FileOperations {
 
     private static func captureOnePaths(_ sources: Set<URL>) -> (exact: Set<String>, folded: Set<String>) {
         let exact = Set(sources.lazy.filter(\.isFileURL).map { source in
-            let directory = source.deletingLastPathComponent().resolvingSymlinksInPath()
-            let path = directory.appendingPathComponent(source.lastPathComponent, isDirectory: false).path
-            return PhotoLibrary.identifierComponent(path, caseSensitive: true)
+            PhotoLibrary.identifierComponent(PhotoLibrary.resolvedMemberURL(source).path, caseSensitive: true)
         })
         return (exact, Set(exact.lazy.map { PhotoLibrary.identifierComponent($0, caseSensitive: false) }))
     }

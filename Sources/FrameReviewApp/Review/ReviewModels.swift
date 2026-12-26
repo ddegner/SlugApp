@@ -197,6 +197,7 @@ enum ReviewMode: String, CaseIterable, Identifiable {
     case compare = "Compare"
     case survey = "Light Table"
     var id: String { rawValue }
+    var window: ReviewWindow { self == .grid ? .contactSheet : .preview }
 }
 
 enum ReviewPreviewLayout: Equatable {

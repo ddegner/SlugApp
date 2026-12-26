@@ -11,7 +11,7 @@ struct InspectorPresentationSnapshot: Equatable {
     let draft: MetadataDraft?
     let availableDraft: MetadataDraft?
     let save: MetadataSavePresentation?
-    let transferBlock: String?
+    let writeProblem: String?
     #if FRAME_REVIEW_PROFILE_PREVIEW
     let profileIndex: Int
     #endif
@@ -30,7 +30,7 @@ struct InspectorPresentationSnapshot: Equatable {
         let verifiedDraft = capture.flatMap { workspace.inspectorDraft(for: $0) }
         availableDraft = verifiedDraft
         save = capture.map { MetadataSavePresentation(workspace: workspace, capture: $0, draft: verifiedDraft) }
-        transferBlock = capture.flatMap { workspace.transferBlock(for: $0) }
+        writeProblem = capture.flatMap { workspace.metadataWriteProblem(for: $0, in: tab) }
     }
 }
 

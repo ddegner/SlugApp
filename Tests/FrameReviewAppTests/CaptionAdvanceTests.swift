@@ -234,6 +234,70 @@ struct CaptionAdvanceTests {
         }
     }
 
+    @Test(arguments: ["trash", "mark", "inspect", "browse", "select", "deselect"])
+    func departureCannotRedirectACommandToAReusedPhotoID(_ route: String) async throws {
+        try await withShortlist(mode: .grid) { workspace, tab, captures in
+            let original = captures[0]
+            tab.selection = [original.id]
+            try await stagePaste(from: captures[2], onto: original, in: tab, workspace: workspace)
+            let target = ["browse", "select"].contains(route) ? captures[1] : original
+            switch route {
+            case "trash":
+                workspace.requestPhotoTrash([original], in: tab, window: .contactSheet) { _, _, _ in
+                    Issue.record("A replacement reached Trash")
+                    throw CancellationError()
+                }
+            case "mark": workspace.registerReviewMark(.tag(false), for: [original], in: tab, mode: .grid)
+            case "inspect": workspace.presentOnePhoto(original, in: tab)
+            case "deselect": workspace.clearSelection(surfaceMode: .grid, keepingFocus: true)
+            case "browse": workspace.browsePhoto(target.id, in: tab, mode: .grid)
+            default: workspace.select(target.id)
+            }
+            let request = try #require(workspace.selectionMetadataState.departure)
+            let bytes = try testJPEG(red: 0.8)
+            try bytes.write(to: target.primary.url, options: .atomic)
+            for try await scan in PhotoLibrary.scan(tab.lease.url) where scan.isComplete {
+                tab.replaceCaptures(scan.captures, complete: true, marks: workspace.marksStore.localSnapshot, ratings: workspace.ratings)
+            }
+            let replacement = try #require(tab.byID[target.id])
+            try #require(replacement.primary != target.primary)
+            let focus = tab.focus
+            let selection = tab.selection
+            workspace.resolveSelectionMetadataDeparture(request, decision: .discard)
+            #expect(workspace.dropTransferTask == nil)
+            #expect(workspace.metadataSaves.acceptedEdits.isEmpty)
+            #expect(workspace.notice == XMPStoreError.sourceChanged.localizedDescription)
+            #expect(tab.mode == .grid && tab.focus == focus && tab.selection == selection)
+            #expect(try Data(contentsOf: target.primary.url) == bytes)
+        }
+    }
+
+    @Test(arguments: [MetadataWritePolicy.sidecar, .jpeg])
+    func selectAllFollowsVerifiedPasteWithoutAddingArrivals(_ policy: MetadataWritePolicy) async throws {
+        try await withShortlist(mode: .grid, writeMode: policy) { workspace, tab, captures in
+            tab.scope = .all
+            tab.selection = [captures[0].id]
+            workspace.changeFilters()
+            workspace.loadFocusedMetadata()
+            await workspace.focusedMetadataTask?.value
+            try await stagePaste(from: captures[2], onto: captures[0], in: tab, workspace: workspace)
+            let paste = try #require(workspace.editorialPastes[captures[0].id])
+            paste.draft.edit(.metadata(.caption), value: .text("Verified"))
+            workspace.selectAll(surfaceMode: .grid)
+            let request = try #require(workspace.selectionMetadataState.departure)
+            try testJPEG().write(to: tab.lease.url.appending(path: "New.JPG"))
+            for try await scan in PhotoLibrary.scan(tab.lease.url) where scan.isComplete {
+                tab.replaceCaptures(scan.captures, complete: true, marks: workspace.marksStore.localSnapshot, ratings: workspace.ratings)
+            }
+            workspace.resolveSelectionMetadataDeparture(request, decision: .save)
+            try await waitUntil { workspace.selectionMetadataState.departure == nil }
+            #expect(tab.selection == Set(captures.map(\.id)))
+            let updated = try #require(tab.byID[captures[0].id])
+            #expect(updated != captures[0])
+            #expect(try await XMPStore().readReviewMetadata(for: updated).values.caption == "Verified")
+        }
+    }
+
     private func stagePaste(from source: PhotoCapture, onto target: PhotoCapture,
                             in tab: ReviewTab, workspace: Workspace) async throws {
         let snapshot = try await workspace.metadata.readEditorialMetadataSnapshot(for: source)

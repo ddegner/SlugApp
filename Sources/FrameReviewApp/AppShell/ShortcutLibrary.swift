@@ -150,7 +150,6 @@ final class ShortcutLibrary {
     private let fileURL: URL
     private var state = ShortcutLibraryState()
     private(set) var loadError: String?
-    @ObservationIgnored private var commandIndex: [ShortcutChord: [ShortcutCommand]] = [:]
 
     var presets: [ShortcutPreset] { ShortcutPreset.builtIns + state.customPresets }
     var activePresetID: String { state.activePresetID }
@@ -167,23 +166,11 @@ final class ShortcutLibrary {
         } catch {
             loadError = "\(ShortcutLibraryError.damagedLibrary.localizedDescription) \(fileURL.path)"
         }
-        rebuildCommandIndex()
     }
 
     func binding(for command: ShortcutCommand) -> ShortcutChord? { activePreset.bindings[command] }
 
     func shortcutLabel(for command: ShortcutCommand) -> String? { binding(for: command)?.displayLabel }
-
-    func command(for chord: ShortcutChord, scope: ShortcutScope) -> ShortcutCommand? {
-        let isReviewWindow = scope == .contactSheet || scope == .preview
-        return commandIndex[chord]?.first {
-            $0.shortcutScope(in: activePreset.bindings).isAvailable(in: scope) || (isReviewWindow && $0.scope == .metadata)
-        }
-    }
-
-    func metadataEditorCommand(for chord: ShortcutChord) -> ShortcutCommand? {
-        commandIndex[chord]?.first(where: \.usesMetadataEditor)
-    }
 
     func selectPreset(_ id: String) throws {
         guard preset(id: id) != nil else { throw ShortcutLibraryError.unknownPreset }
@@ -334,11 +321,6 @@ final class ShortcutLibrary {
         try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try data.write(to: fileURL, options: .atomic)
         state = next
-        rebuildCommandIndex()
-    }
-
-    private func rebuildCommandIndex() {
-        commandIndex = Dictionary(grouping: activePreset.bindings, by: \.value).mapValues { $0.map(\.key) }
     }
 
     private static var encoder: JSONEncoder {

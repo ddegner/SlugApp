@@ -598,7 +598,7 @@ struct ContactSheetTagToolbarButton: View {
 struct PreviewTagToolbarButton: View {
     let workspace: Workspace
 
-    var body: some View { ReviewTagButton(workspace: workspace, mode: workspace.activeTab?.previewMode ?? .preview) }
+    var body: some View { ReviewTagButton(workspace: workspace, mode: workspace.reviewMode(for: .preview)) }
 }
 
 private struct ReviewTagButton: View {

@@ -4,6 +4,12 @@ import Testing
 @testable import FrameReviewApp
 
 struct ExportResultStatusTests {
+    @Test(arguments: ["https:relative", "https://me:secret@example.org/s/abc", "http://example.org/abc"])
+    func draftsOnlyAcceptValidDeliveryLinks(_ link: String) {
+        #expect(ExportEmailRequest(jobID: UUID(), recipient: "person@example.org",
+                                   subject: "Photos", body: link, link: link) == nil)
+    }
+
     @Test func draftHelperUsesPipesAndRequiresTheExactReceipt() async throws {
         let link = "https://example.org/s/abc"
         let request = try #require(ExportEmailRequest(jobID: UUID(), recipient: "person@example.org",

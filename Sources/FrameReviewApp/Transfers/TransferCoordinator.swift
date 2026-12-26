@@ -18,6 +18,28 @@ final class PhotoFileSelection {
         positions = Dictionary(captures.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
     }
 
+    var captureIDs: Dictionary<String, Int>.Keys { positions.keys }
+
+    fileprivate func position(of photo: PhotoCapture) -> Int? {
+        guard let index = positions[photo.id], captures[index].primary == photo.primary else { return nil }
+        return index
+    }
+
+    func contains(_ photo: PhotoCapture) -> Bool { position(of: photo) != nil }
+
+    /// Only the worker's verified source-to-photo mapping can replace paths.
+    /// Apply it in one pass so a swap never consumes an already moved target.
+    func followRename(_ moves: [String: PhotoCapture], from source: PhotoFileSelection) {
+        let updated = captures.map { photo in
+            source.contains(photo) ? moves[photo.id] ?? photo : photo
+        }
+        guard updated != captures else { return }
+        let next = Dictionary(updated.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a })
+        guard next.count == updated.count else { return }
+        positions = next
+        captures = updated
+    }
+
     @discardableResult
     func advance(_ id: String, updating update: (PhotoCapture) -> PhotoCapture) -> (PhotoCapture, PhotoCapture)? {
         guard let index = positions[id] else { return nil }
@@ -34,15 +56,55 @@ final class PhotoFileSelection {
     }
 }
 
+/// Readers keep using the scanned URLs until the worker verifies their moves.
+/// An interrupted rename can publish only part of one group.
+@MainActor
+final class RenamePresentation {
+    let selection: PhotoFileSelection
+    private let recipe: RenameRecipe
+    private let published: [Int: [String: String]]?
+
+    init(_ selection: PhotoFileSelection, recipe: RenameRecipe, published: [Int: [String: String]]? = nil) {
+        self.selection = selection
+        self.recipe = recipe
+        self.published = published
+    }
+
+    func confirmed(by job: FileJob) -> RenamePresentation? {
+        if job.isComplete { return self }
+        var names = [Int: [String: String]]()
+        for item in job.items where item.outcome == .verified {
+            names[item.group, default: [:]][item.source.lastPathComponent] = item.destination.lastPathComponent
+        }
+        return names.isEmpty ? nil : RenamePresentation(selection, recipe: recipe, published: names)
+    }
+
+    func filename(for capture: PhotoCapture, member: URL) -> String? {
+        guard let index = selection.position(of: capture) else { return nil }
+        if let published { return published[index]?[member.lastPathComponent] }
+        return try? recipe.filename(groupOffset: index, extension: member.captureFileExtension, original: capture.storageStem)
+    }
+}
+
 @MainActor @Observable
 final class TransferCoordinator {
     @ObservationIgnored var ingestVolumes = IngestVolumeDiscovery()
     @ObservationIgnored var previewRequests: [UUID: PhotoFileSelection] = [:]
     @ObservationIgnored weak var pendingClipboard: PhotoFileSelection?
     @ObservationIgnored weak var pendingDrop: PhotoFileSelection?
-    var pendingTrash: PhotoFileSelection?
+    struct TrashRequest {
+        let selection: PhotoFileSelection
+        var status: JobStatus
+        let task: Task<Void, Never>
+    }
+    var pendingTrash: [TrashRequest] = []
     var snapshotRoots: [URL] = []
-    var pendingInlineRename: PhotoFileSelection?
+    var presentedRename: RenamePresentation?
+
+    func presentRename(_ selection: PhotoFileSelection?, recipe: RenameRecipe) {
+        presentedRename = selection.map { RenamePresentation($0, recipe: recipe) }
+    }
+
     var inlineRenameProgress: JobStatus?
     var draft: TransferDraft? {
         didSet {
@@ -78,4 +140,18 @@ extension Workspace {
     var ingestDraft: IngestDraft? { dialog as? IngestDraft }
     var copyDraft: CopyDraft? { dialog as? CopyDraft }
     var renameDraft: RenameDraft? { dialog as? RenameDraft }
+    var presentedRenameDraft: RenameDraft? {
+        guard let draft = renameDraft else { return nil }
+        if let rename = transferWorkflow.presentedRename, draft.selection === rename.selection { return nil }
+        return draft
+    }
+
+    func displayFilename(for capture: PhotoCapture, member: URL? = nil) -> String {
+        let file = member ?? capture.primary.url
+        return transferWorkflow.presentedRename?.filename(for: capture, member: file) ?? file.lastPathComponent
+    }
+
+    func displayStem(for capture: PhotoCapture) -> String {
+        (displayFilename(for: capture) as NSString).deletingPathExtension
+    }
 }

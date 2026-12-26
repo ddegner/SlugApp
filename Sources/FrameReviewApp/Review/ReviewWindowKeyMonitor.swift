@@ -41,7 +41,7 @@ struct ReviewWindowKeyMonitor: NSViewRepresentable {
                 guard role == .preview else { return event }
                 let id = ReviewTrace.nextID()
                 ReviewTrace.record("native_event_received", id: id)
-                let mode: ReviewMode = workspace.activeTab?.previewMode ?? .preview
+                let mode = workspace.reviewMode(for: role)
                 let handled = ReviewTrace.$interaction.withValue(id) {
                     workspace.handleKey(event, surfaceMode: mode)
                 }

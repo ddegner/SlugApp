@@ -129,9 +129,7 @@ extension Workspace {
             failMetadataAutosave(request, reason: XMPStoreError.sourceChanged.localizedDescription)
             return
         }
-        guard canWriteMetadata(for: capture, in: tab, finishingAcceptedEdit: true) else {
-            let reason = sidecarWriteProblem(for: capture) ?? transferBlock(for: capture)
-                ?? (tab.isDriveDisconnected ? "The photo’s drive is disconnected." : "The folder is no longer writable.")
+        if let reason = metadataWriteProblem(for: capture, in: tab, finishingAcceptedEdit: true) {
             failMetadataAutosave(request, reason: reason)
             return
         }

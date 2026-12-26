@@ -190,6 +190,31 @@ struct MetadataBackgroundWritesTests {
         }
     }
 
+    @Test func waitingBatchOrdersOverlappingEditsWithoutHoldingAnIndependentPhoto() async throws {
+        try await withFrames(count: 3, writer: XMPStore()) { workspace, tab, photos in
+            workspace.preferences.metadataWriteMode = .sidecar
+            let read = PhotoFileSelection([photos[0]], lease: tab.lease)
+            workspace.acceptFileCommand(read)
+            defer { workspace.finishFileCommand(read) }
+            let batch = try #require(workspace.registerReviewMark(.rating(2), for: Array(photos.prefix(2)), in: tab, mode: .grid))
+            let correction = try #require(workspace.registerReviewMark(.rating(5), for: [photos[1]], in: tab, mode: .grid))
+            let independent = try #require(workspace.registerReviewMark(.rating(4), for: [photos[2]], in: tab, mode: .grid))
+            #expect(workspace.marksStore.entry(for: photos[1].id).displayedRating == 5)
+            try await waitUntil { !workspace.marksStore.isWriting(photos[2].id) }
+            await independent.value
+            #expect(try await workspace.metadata.read(photos[2].sidecar).metadata.rating == 4)
+            for photo in photos.prefix(2) {
+                #expect(workspace.marksStore.isWriting(photo.id))
+                #expect(!FileManager.default.fileExists(atPath: photo.sidecar.path))
+            }
+            workspace.finishFileCommand(read)
+            await batch.value
+            await correction.value
+            #expect(try await workspace.metadata.read(photos[0].sidecar).metadata.rating == 2)
+            #expect(try await workspace.metadata.read(photos[1].sidecar).metadata.rating == 5)
+        }
+    }
+
     @Test func queuedCommandsVerifyInAcceptanceOrderEvenForDifferentPhotos() async throws {
         let gate = EmbeddingGate(pauses: 3)
         try await withFrames(count: 3, writer: XMPStore(beforePublish: gate.pause)) { workspace, tab, frames in
@@ -300,6 +325,7 @@ struct MetadataBackgroundWritesTests {
             await batch.waitForCompletion()
             let result = try #require(batch.result)
             #expect(result.outcomes.map(\.status) == [.saved, .partial, .unwritten])
+            #expect(result.outcomes[1].status.title == "Partially Saved")
             #expect(result.outcomes.map { $0.files.map(\.outcome) } == [
                 [.verified, .verified], [.verified, .failed], [.unattempted, .unattempted]
             ])
@@ -358,7 +384,7 @@ struct MetadataBackgroundWritesTests {
             #expect(result.outcomes.first?.affectedFile == first.raster!.url)
             #expect(workspace.metadataEmbeddingIssue(for: first, format: .jpeg)?.publicationUncertain == true)
             #expect(throws: HandoffAdmissionError.self) {
-                try workspace.requireMetadataDestinations(for: first, policy: policy)
+                try workspace.requireMetadataDestinations(for: first, command: .init(.save(UUID(), policy), captures: [first]))
             }
             let log = await workspace.jobLog.snapshot(matching: .init(jobID: job.jobID))
             let issue = try #require(log.entries.first { $0.severity == .error })

@@ -36,8 +36,7 @@ final class PhotoTile: NSCollectionViewItem {
     }
 
     private struct Presentation: Equatable {
-        let primaryURL: URL
-        let pairedRasterURL: URL?
+        let filename: String
         let picked: Bool
         let label: String
         let rating: Int?
@@ -174,7 +173,8 @@ final class PhotoTile: NSCollectionViewItem {
             return workspace?.photoToolTip(for: capture, in: tab, thumbnailUnavailable: imageState == .failed)
         }
         let label = workspace.marksStore.entry(for: capture.id).displayedLabel ?? (mark.label == .none ? "" : mark.label.title)
-        updatePresentation(for: capture, mark: mark, label: label, rating: rating, selected: selected, focused: focused)
+        updatePresentation(filename: workspace.displayFilename(for: capture), mark: mark, label: label,
+                           rating: rating, selected: selected, focused: focused)
         guard let request else { return }
         let renewedAccess = imageLease !== lease
         imageLease = lease
@@ -240,17 +240,14 @@ final class PhotoTile: NSCollectionViewItem {
     }
 
     private func updatePresentation(
-        for capture: PhotoCapture, mark: LocalMark, label: String, rating: Int?, selected: Bool, focused: Bool
+        filename: String, mark: LocalMark, label: String, rating: Int?, selected: Bool, focused: Bool
     ) {
-        let primary = capture.primary
         let presentation = Presentation(
-            primaryURL: primary.url, pairedRasterURL: primary.kind == .raw ? capture.raster?.url : nil,
-            picked: mark.picked, label: label, rating: rating, selected: selected, focused: focused
+            filename: filename, picked: mark.picked, label: label, rating: rating, selected: selected, focused: focused
         )
         guard presentation != lastPresentation else { return }
         lastPresentation = presentation
 
-        let filename = capture.filename
         overlay.metadata = PhotoTileOverlay.Metadata(
             filename: filename, rating: rating ?? 0, tagged: mark.picked,
             label: LocalLabel.swatchColor(for: label), focused: focused, selected: selected

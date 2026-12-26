@@ -96,12 +96,7 @@ extension Workspace {
         if !remaining.isEmpty { notice = "Couldn’t find \(remaining.sorted().joined(separator: ", ")) in the folder." }
         guard let first = ids.first else { return }
         if ids.contains(where: { tab.position[$0] == nil }) {
-            tab.scope = .all
-            tab.enabledRatings = ReviewTab.allRatings
-            tab.enabledColors = ReviewTab.allColors
-            tab.filenameQuery = ""
-            tab.showsFilenameFind = false
-            changeFilters()
+            resetReviewFilters(in: tab)
         }
         guard ids.allSatisfy({ tab.position[$0] != nil }) else { return }
         if tab.mode == .survey || tab.mode == .compare { setPreviewLayout(.single) }

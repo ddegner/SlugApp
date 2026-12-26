@@ -55,7 +55,7 @@ struct JobLogCatalog: Sendable {
     }
 
     static func transfer(_ summary: FileJobSummary) -> JobLogSnapshot.Job {
-        .init(id: summary.id, workflow: JobLogWorkflow(summary), date: summary.createdAt,
+        .init(id: summary.id, workflow: summary.workflow, date: summary.createdAt,
               destination: summary.primaryDirectory?.lastPathComponent, transferSummary: summary)
     }
 

@@ -4,7 +4,7 @@ import ImageIO
 import os
 
 extension URL {
-    var captureFileExtension: String { MediaFileKind.companionExtension(lastPathComponent as NSString) }
+    public var captureFileExtension: String { MediaFileKind.companionExtension(lastPathComponent as NSString) }
 }
 
 public struct PhotoFile: Codable, Hashable, Sendable, CaptureMember {
@@ -184,6 +184,32 @@ public struct PhotoCapture: Identifiable, Hashable, Sendable {
     }
     public static func filenamePath(for id: String) -> String? {
         id.hasPrefix(fileIDPrefix) ? String(id.dropFirst(fileIDPrefix.count)) : nil
+    }
+
+    /// A draft is scoped to its review key. Both draft rebasing and the worker
+    /// require the same owner and members. The writer versions XMP separately.
+    public func matchesEditTarget(_ current: PhotoCapture) -> Bool {
+        id == current.id && matchesMembers(of: current, comparing: .reviewed)
+    }
+
+    fileprivate func matchesMembers(of current: PhotoCapture, comparing comparison: PhotoLibrary.CaptureComparison) -> Bool {
+        guard !hasAmbiguousCompanions, !current.hasAmbiguousCompanions, primary.url == current.primary.url else { return false }
+        if self == current { return true }
+        if case .selected(let types) = comparison {
+            return Set(current.files(matching: types)) == Set(files(matching: types))
+        }
+        guard current.isIndependentImage == isIndependentImage,
+              current.imageSidecarReason == imageSidecarReason else { return false }
+        if comparison == .history {
+            return current.files.count == files.count && files.allSatisfy { file in
+                current.files.contains { $0.matchesAfterMove(file) }
+            }
+        }
+        if comparison == .reviewed, current.sidecar != sidecar { return false }
+        func requiresExactVersion(_ file: PhotoFile) -> Bool {
+            comparison == .carryingFiles ? file.role != .sidecar : file.kind != .xmp
+        }
+        return Set(current.files.filter(requiresExactVersion)) == Set(files.filter(requiresExactVersion))
     }
 
     /// Compare a moved folder's next scan with the exact revisions last reviewed.
@@ -624,8 +650,7 @@ public enum PhotoLibrary {
     public static func changedCaptureGroups(_ captures: [PhotoCapture]) throws -> Set<String> {
         var changed: Set<String> = []
         try forEachMatchingCapture(captures) { index, current in
-            let capture = captures[index]
-            if current?.sidecar != capture.sidecar { changed.insert(capture.id) }
+            if current == nil { changed.insert(captures[index].id) }
         }
         return changed
     }
@@ -690,10 +715,7 @@ public enum PhotoLibrary {
         var first = captures.endIndex
         try forEachMatchingCapture(captures, comparing: comparison) { index, current in
             guard index < first else { return }
-            guard let current else { first = index; return }
-            guard fileTypes == nil else { return }
-            let reviewed = captures[index]
-            if current.sidecar != reviewed.sidecar || !reviewed.sidecarIsCurrent() { first = index }
+            if current == nil || (fileTypes == nil && !captures[index].sidecarIsCurrent()) { first = index }
         }
         return first == captures.endIndex ? nil : captures[first]
     }
@@ -721,8 +743,10 @@ public enum PhotoLibrary {
 
     /// Resolves a dropped regular photo to the group the review grid would move together.
     public static func currentCapture(containing photo: URL) throws -> PhotoCapture? {
-        let directory = photo.deletingLastPathComponent().resolvingSymlinksInPath()
-        let url = directory.appendingPathComponent(photo.lastPathComponent)
+        // Keep the caller’s spelling, including the path returned by a scan.
+        // Re-resolving it here can change both the review key and the write URL.
+        let directory = photo.deletingLastPathComponent()
+        let url = photo
         let stem = MediaFileKind.captureStem(url.lastPathComponent as NSString)
         let files = try nearbyCaptureFiles(stem: stem, in: directory).sorted { $0.url.lastPathComponent < $1.url.lastPathComponent }
         let id = captureID(for: url, caseSensitive: caseSensitiveNames(at: directory))
@@ -752,25 +776,8 @@ public enum PhotoLibrary {
     }
 
     private static func matchingCapture(_ capture: PhotoCapture, members: [PhotoFile], comparing comparison: CaptureComparison) -> PhotoCapture? {
-        func requiresExactVersion(_ file: PhotoFile) -> Bool {
-            comparison == .carryingFiles ? file.role != .sidecar : file.kind != .xmp
-        }
         let files = members.sorted { $0.url.lastPathComponent < $1.url.lastPathComponent }
-        guard !capture.hasAmbiguousCompanions,
-              let current = groupFiles(key: capture.id, files: files).first(where: { $0.primary.url == capture.primary.url }),
-              !current.hasAmbiguousCompanions else { return nil }
-        if case .selected(let types) = comparison {
-            return Set(current.files(matching: types)) == Set(capture.files(matching: types)) ? current : nil
-        }
-        guard current.isIndependentImage == capture.isIndependentImage,
-              current.imageSidecarReason == capture.imageSidecarReason else { return nil }
-        if comparison == .history {
-            guard current.files.count == capture.files.count,
-                  capture.files.allSatisfy({ file in current.files.contains { $0.matchesAfterMove(file) } }) else { return nil }
-        } else if Set(current.files.filter(requiresExactVersion)) != Set(capture.files.filter(requiresExactVersion)) {
-            return nil
-        }
-        return current
+        return groupFiles(key: capture.id, files: files).first { capture.matchesMembers(of: $0, comparing: comparison) }
     }
 
     private static func readCaptureMembers(in directory: URL, stems: Set<String>, caseSensitive: Bool)
@@ -1252,6 +1259,13 @@ public enum PhotoLibrary {
         return caseSensitive ? composed : composed.folding(options: .caseInsensitive, locale: Locale(identifier: "en_US_POSIX"))
     }
 
+    /// Match an explicit transfer member across parent aliases, preserving the
+    /// exact leaf even when a new file or a symbolic link occupies that name.
+    public static func resolvedMemberURL(_ url: URL) -> URL {
+        url.deletingLastPathComponent().resolvingSymlinksInPath()
+            .appendingPathComponent(url.lastPathComponent, isDirectory: false)
+    }
+
     public static func reviewDirectory(for directory: URL) -> URL {
         // Folder enumeration uses the on-disk path, including aliases such as /private/tmp.
         let fd = directory.withUnsafeFileSystemRepresentation { path in
@@ -1380,7 +1394,7 @@ public enum PhotoLibrary {
                 let owner = survivor(group.primary, in: group.group.images, excluding: departures)
                 if owner == nil { result.disappeared[id] = group.group.images.map(\.url) }
                 guard let target = owner ?? destinations[url]?.url,
-                      let photo = photos[target], id != photo.id else { continue }
+                      let photo = photos[target], id != photo.id || (owner == nil && target != url) else { continue }
                 if let verified = destinations[url]?.verified, !photo.primary.matchesAfterMove(verified) {
                     throw FileOperationError.changed(verified.url)
                 }

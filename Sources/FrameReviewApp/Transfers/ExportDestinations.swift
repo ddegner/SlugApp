@@ -118,30 +118,6 @@ struct ExportDestination: Codable, Equatable, Identifiable {
         return url
     }
 
-    @MainActor func previewTarget(in draft: ExportDraft) -> String? {
-        let raw: String
-        if nativePlugin == .captureOneCatalog {
-            raw = catalogName ?? "{folder}"
-            if catalogBehavior == nil, catalogName != nil { return raw }
-        } else if movesOriginals, let move = applicationMove {
-            if move.subfolderPattern.isEmpty { return move.folder?.name }
-            raw = move.subfolderPattern
-        } else if let plugin {
-            raw = plugin.subfolderPattern ?? plugin.folderName
-            if plugin.descriptor.protocolVersion == 1 { return raw }
-        } else { return nil }
-        let value = try? TransferNaming.expand(raw) { token in
-            switch token {
-            case "folder": draft.source.url.lastPathComponent
-            case "parentfolder": draft.source.url.deletingLastPathComponent().lastPathComponent
-            case "client": client
-            case "date": TransferNaming.day(draft.namingDate, in: draft.namingTimeZone)
-            default: nil
-            }
-        }
-        return (value ?? raw).split(separator: "/").last.map(String.init)
-    }
-
     static func application(_ url: URL) throws -> Self {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
@@ -445,26 +421,6 @@ extension ExportDraft {
                                              enabledFields: enabledFields.isEmpty ? nil : enabledFields,
                                              subfolderPattern: subfolderPattern.isEmpty ? nil : subfolderPattern,
                                              fileTypes: fileTypes)
-    }
-
-    var filenameStem: ExportJobStager.FilenameStem? {
-        guard !filenamePattern.isEmpty else { return nil }
-        let pattern = filenamePattern
-        let date = namingDate
-        let zone = namingTimeZone
-        return { capture, index in
-            try TransferNaming(slug: "").render(pattern, for: .filename(original: capture.storageStem, offset: index),
-                                               on: date, timeZone: zone)
-        }
-    }
-
-    func exampleFilename() throws -> String? {
-        guard let filenameStem, let capture = captures.first else { return nil }
-        let stem = try filenameStem(capture, 0)
-        guard let file = capture.files.first(where: { fileTypes.contains(ExportFileType($0)) }) else {
-            return nil
-        }
-        return stem + "." + file.url.pathExtension
     }
 }
 

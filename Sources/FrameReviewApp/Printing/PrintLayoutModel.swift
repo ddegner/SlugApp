@@ -10,7 +10,7 @@ struct PrintSelection: Sendable {
     init(lease: FolderLease, captures: [PhotoCapture], prefersPairedJPEG: Bool) {
         self.lease = lease
         photos = captures.map {
-            PrintPhoto(file: prefersPairedJPEG ? $0.raster ?? $0.primary : $0.primary, filename: $0.filename)
+            PrintPhoto(file: reviewSource($0, pairedJPEG: prefersPairedJPEG), filename: $0.filename)
         }
     }
 }
@@ -44,7 +44,6 @@ final class PrintLayoutModel {
     private(set) var plan = PhotoPrintLayout.Plan()
     private(set) var estimates: [PhotoPrintLayout.Orientation: CGFloat] = [:]
     private(set) var activity: Activity?
-    private(set) var notice: String?
     var page = 0
 
     init(defaults: UserDefaults, media: MediaPipeline) {
@@ -84,7 +83,6 @@ final class PrintLayoutModel {
         self.selection = selection
         cropAnchors.removeAll()
         retryPrintInfo = nil
-        notice = nil
         sources = []
         page = 0
         refreshPrinters()
@@ -173,13 +171,11 @@ final class PrintLayoutModel {
         guard updated != settings else { return }
         preferences.pages[type] = updated
         preferences.save(in: defaults)
-        notice = nil
         resolve()
     }
 
     private func resetPaperPreview() {
         retryPrintInfo = nil
-        notice = nil
         page = 0
         resolve()
     }
@@ -239,24 +235,19 @@ final class PrintLayoutModel {
         }
         PrintNative.configure(info, pageCount: plan.pages.count)
         activity = .panel
-        notice = nil
         return PrintRequest(window: window, selection: selection, plan: plan, sources: sources, info: info, isRoll: printRoll != nil)
     }
 
-    func printPhotos(_ request: PrintRequest, progress: (_ count: Int, _ total: Int, _ pdf: URL?) -> Void,
-                     onFailure: (String) -> Void) async {
+    func printPhotos(_ request: PrintRequest, progress: (_ count: Int, _ total: Int, _ pdf: URL?) -> Void) async throws {
         defer { activity = nil }
         let approved = request.plan
         let info = request.info
         let selection = request.selection
-        guard !Task.isCancelled, await PrintNative.chooseSettings(info, in: request.window, isRoll: request.isRoll) else { return }
-        guard validateAcceptedSettings(info, approved: approved) else {
-            if let notice {
-                self.notice = nil
-                onFailure(notice)
-            }
-            return
+        defer { withExtendedLifetime(selection.lease) {} }
+        guard !Task.isCancelled, await PrintNative.chooseSettings(info, in: request.window, isRoll: request.isRoll) else {
+            throw CancellationError()
         }
+        try validateAcceptedSettings(info, approved: approved)
         let deliveryRoll = roll
 
         activity = .rendering
@@ -274,40 +265,32 @@ final class PrintLayoutModel {
                     page = affected
                 }
             }
-            onFailure(failure.localizedDescription)
-        } catch is CancellationError {
-            // The layout remains available after cancellation.
-        } catch {
-            onFailure(error.localizedDescription)
+            throw failure
         }
-        withExtendedLifetime(selection.lease) {}
     }
 
     private func validateAcceptedSettings(
         _ info: NSPrintInfo, approved: PhotoPrintLayout.Plan
-    ) -> Bool {
+    ) throws {
         // The PDF destination writes the approved artwork directly, including mixed page lengths.
         if info.jobDisposition == .save,
-           info.dictionary()[NSPrintInfo.AttributeKey.jobSavingURL] as? URL != nil { return true }
+           info.dictionary()[NSPrintInfo.AttributeKey.jobSavingURL] as? URL != nil { return }
         let across = info.dictionary()[NSPrintInfo.AttributeKey.pagesAcross] as? Int ?? 1
         let down = info.dictionary()[NSPrintInfo.AttributeKey.pagesDown] as? Int ?? 1
         guard abs(info.scalingFactor - 1) < 0.0001, across == 1, down == 1 else {
             retryPrintInfo = info
-            notice = "Use 100% scale and one page per sheet in the macOS Print panel to keep these dimensions."
-            return false
+            throw HandoffAdmissionError(reason: "Use 100% scale and one page per sheet in the macOS Print panel to keep these dimensions.")
         }
         let saving = info.jobDisposition == .save || info.jobDisposition == .preview
         refreshPrinters()
         let destination = printers.first { $0.id == info.queueID }
         if !saving && destination == nil {
-            notice = "Choose an installed printer in the macOS Print panel."
-            return false
+            throw HandoffAdmissionError(reason: "Choose an installed printer in the macOS Print panel.")
         }
-        if saving, let first = approved.pages.first, PrintNative.sizesMatch(info.paperSize, first.size) { return true }
+        if saving, let first = approved.pages.first, PrintNative.sizesMatch(info.paperSize, first.size) { return }
 
         guard let selectedPaper = PrintPaper.read(from: info) else {
-            notice = "The selected printer didn’t provide a usable paper size."
-            return false
+            throw HandoffAdmissionError(reason: "The selected printer didn’t provide a usable paper size.")
         }
         let landscape = info.orientation == .landscape
         let candidates = destination?.papers ?? PrintPaper.standardSheets
@@ -318,7 +301,8 @@ final class PrintLayoutModel {
         let nativeRoll = type == .strip && !saving ? destination?.roll : nil
         let actual = nativeRoll?.geometry ?? selectedPaper.geometry(landscape: landscape)
         let updated = makePlan(actual)
-        if !saving || !PrintNative.matches(approved, updated) {
+        let matches = PrintNative.matches(approved, updated)
+        if !saving || !matches {
             change {
                 if !saving { $0.printer = destination?.reference }
                 $0.paperID = nativeRoll?.id ?? equivalent?.id ?? selectedPaper.id
@@ -326,16 +310,13 @@ final class PrintLayoutModel {
                 $0.landscape = nativeRoll == nil && landscape
             }
         }
-        guard PrintNative.matches(approved, updated) else {
+        guard matches else {
             retryPrintInfo = info
-            notice = "Paper or printer settings changed. Review the updated layout, then choose Print again."
-            return false
+            throw HandoffAdmissionError(reason: "Paper or printer settings changed. Review the updated layout, then choose Print again.")
         }
         if nativeRoll != nil, let first = approved.pages.first, let issue = PrintNative.rollPageIssue(first, info: info) {
-            notice = issue
-            return false
+            throw HandoffAdmissionError(reason: issue)
         }
-        return true
     }
 }
 
@@ -361,29 +342,31 @@ extension Workspace {
                 printTask = nil
                 if printJobStatus?.id == id { printJobStatus = nil }
             }
-            var receipt = ""
-            await model.printPhotos(request, progress: { count, total, pdf in
-                let status = JobStatus(id: id, workflow: .printPhotos, phase: total == 0 ? .preparing : .running,
-                                       progress: total == 0 ? nil : .init(completed: count, total: total),
-                                       destination: pdf?.path,
-                                       canStop: !Task.isCancelled && (total == 0 || count + 1 < total))
-                printJobStatus = status
-                guard total > 0 else { return }
-                receipt = pdf == nil ? "\(count) of \(total) print segments accepted." : "PDF saved."
-                if count > 0 {
+            var status = JobStatus(id: id, workflow: .printPhotos, phase: .preparing)
+            do {
+                try await model.printPhotos(request) { count, total, pdf in
+                    status.phase = total == 0 ? .preparing : .running
+                    status.progress = total == 0 ? nil : .init(completed: count, total: total)
+                    status.destination = pdf?.path
+                    status.canStop = !Task.isCancelled && (total == 0 || count < total)
+                    printJobStatus = status
+                    guard total > 0 else { return }
+                    let receipt = pdf == nil ? "\(count) of \(total) print segments accepted." : "PDF saved."
+                    status.message = receipt
+                    guard count > 0 else { return }
                     recordJobLog(jobID: id, workflow: .printPhotos, step: pdf == nil ? "Accepted" : "Saved",
-                                           message: receipt, affectedPath: pdf?.path)
+                                 message: receipt, affectedPath: pdf?.path)
                 }
-            }, onFailure: { issue in
-                printJobStatus = nil
-                showJobOutcome(JobStatus(id: id, workflow: .printPhotos, phase: .failed,
-                                                   message: receipt.isEmpty ? issue : "\(receipt) \(issue)"))
-            })
-            guard var status = printJobStatus else { return }
-            let complete = status.progress.map { $0.completed == $0.total } ?? false
-            status.phase = complete && !Task.isCancelled ? .done : .stopped
+                status.phase = .done
+            } catch is CancellationError {
+                guard printJobStatus?.id == id else { return } // Cancel in the settings panel.
+                status.phase = .stopped
+                status.message = status.message ?? "Print preparation stopped."
+            } catch {
+                status.phase = .failed
+                status.message = [status.message, error.localizedDescription].compactMap { $0 }.joined(separator: " ")
+            }
             status.canStop = false
-            status.message = receipt.isEmpty ? "Print preparation stopped." : receipt
             showJobOutcome(status)
             if status.phase == .done { request.window.close() }
         }

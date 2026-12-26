@@ -576,7 +576,7 @@ struct ReviewWindowTests {
             workspace.jobLogWindow = log
             workspace.windowRouter.register(contactSheet, as: .contactSheet)
             let rawRequest = workspace.beginTransferReconnect(
-                folder, for: rename, isSelected: { true }, report: { _ in }
+                folder, for: .init(rename), isSelected: { true }, report: { _ in }
             )
             let request = try #require(rawRequest)
             for window in [contactSheet, log] {
@@ -605,7 +605,7 @@ struct ReviewWindowTests {
             workspace.windowRouter.register(preview, as: .preview)
             workspace.jobLogWindow = log
             let rawRequest = workspace.beginTransferReconnect(
-                folder, for: rename, isSelected: { true }, report: { _ in }
+                folder, for: .init(rename), isSelected: { true }, report: { _ in }
             )
             let request = try #require(rawRequest)
             workspace.select(captures[0].id, surfaceMode: .grid)
@@ -1135,7 +1135,7 @@ struct ReviewWindowTests {
             #expect(tab.mode == .preview)
             #expect(tab.reference == nil)
             #expect(tab.focused == captures[0])
-            #expect(!workspace.canOpenComparison)
+            #expect(!workspace.comparisonAction(.horizontal, from: .contactSheet).isEnabled)
         }
     }
 
@@ -1515,7 +1515,8 @@ struct ReviewWindowTests {
                 PhotoContextActions(workspace: workspace, tab: tab, capture: expected.last!).perform(.moveToTrash)
             }
             #expect(workspace.pendingTrashCaptureIDs == Set(expected.map(\.id)))
-            #expect(tab.selection == Set(batch.map(\.id)))
+            #expect(tab.selection == Set(batch.map(\.id)).subtracting(expected.map(\.id)))
+            #expect(tab.visible.allSatisfy { !expected.contains($0) })
             await workspace.dropTransferTask?.value
             await tab.scanTask?.value
             for photo in captures {

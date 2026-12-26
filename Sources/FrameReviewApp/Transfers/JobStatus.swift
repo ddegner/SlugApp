@@ -35,13 +35,6 @@ struct DeliveryCounts {
 }
 
 extension JobLogWorkflow {
-    init(_ summary: FileJobSummary) {
-        if summary.kind == .rename { self = .rename }
-        else if summary.isPhotoCopy { self = .copyPhotos }
-        else if summary.autoIngestRuleID != nil { self = .autoIngest }
-        else { self = .ingest }
-    }
-
     var runningTitle: String {
         switch self {
         case .ingest, .autoIngest: "Ingesting"
@@ -94,6 +87,7 @@ struct JobStatus: Equatable, Identifiable {
     var progress: Count?
     var primary: Count?
     var backup: Count?
+    var failedCount = 0
     var destination: String?
     var backupDestination: String?
     var message: String?
@@ -177,10 +171,10 @@ struct JobStatus: Equatable, Identifiable {
             $0.total > 0 ? Count(completed: $0.completed, total: $0.total) : nil
         }
         let count = Count(completed: live?.completedCount ?? summary.completedCount, total: live?.totalCount ?? summary.totalCount)
-        let workflow = JobLogWorkflow(summary)
+        let workflow = summary.workflow
         return JobStatus(
             id: summary.id, workflow: workflow, phase: phase, progress: count,
-            primary: primary, backup: backup,
+            primary: primary, backup: backup, failedCount: live?.failedCount ?? summary.failedCount,
             destination: summary.primaryDirectory?.path, backupDestination: summary.backupDirectory?.path,
             message: message,
             canStop: phase == .running && [.ingest, .autoIngest, .copyPhotos, .rename].contains(workflow)
@@ -283,6 +277,11 @@ extension Workspace {
         jobActivityClock.observe { [weak self] in self?.activeJobStatuses(includingBriefMetadataJobs: true) ?? [] }
     }
 
+    var activeTransferStatus: JobStatus? {
+        guard transferTask != nil, let summary = currentJobSummary else { return nil }
+        return .transfer(summary, progress: liveTransferProgress, phase: transferStopRequested ? .stopping : .running)
+    }
+
     private func activeJobStatuses(includingBriefMetadataJobs: Bool = false) -> [JobStatus] {
         var statuses: [JobStatus] = []
         if let tab = activeTab, let title = tab.isLoading ? "Reading folder" :
@@ -294,6 +293,12 @@ extension Workspace {
                       destination: $0.value, titleOverride: "Reading subfolders")
         }
         if let printJobStatus { statuses.append(printJobStatus) }
+        for (index, request) in transferWorkflow.pendingTrash.enumerated() {
+            var status = request.status
+            status.canStop = status.phase != .stopping
+            status.isQueued = index > 0
+            statuses.append(status)
+        }
         if var status = dropJobStatus {
             status.canStop = dropTransferTask != nil && status.phase != .stopping
             statuses.append(status)
@@ -307,8 +312,8 @@ extension Workspace {
             statuses.append(JobStatus(id: action.id, workflow: draft.rename ? .rename : .copyPhotos,
                                       phase: .preparing, destination: (draft.primary ?? draft.source)?.url.path))
         }
-        if runningTransfer, let summary = currentJobSummary {
-            statuses.append(.transfer(summary, progress: liveTransferProgress, phase: transferStopRequested ? .stopping : .running))
+        if let activeTransferStatus {
+            statuses.append(activeTransferStatus)
         } else if let draft = ingestDraft, draft.isStartingIngest, let request = draft.previewRequest {
             statuses.append(JobStatus(id: request, workflow: .ingest, phase: .preparing,
                                       progress: draft.committing ? nil : draft.ingestPreparationProgress,
@@ -330,10 +335,10 @@ extension Workspace {
             }
         }
         if let catalog = captureOneCatalogStatus { statuses.append(catalog) }
-        for (position, edit) in metadataSaves.acceptedEdits.enumerated() {
+        for edit in metadataSaves.acceptedEdits {
             guard includingBriefMetadataJobs || jobActivityClock.visibleIDs.contains(edit.id) else { continue }
             var status = edit.jobStatus
-            status.isQueued = position > 0
+            status.isQueued = metadataSaves.executing != edit.id
             statuses.append(status)
         }
         if includingBriefMetadataJobs {
@@ -378,7 +383,10 @@ extension Workspace {
         case .export:
             Task { await exports.stop(jobID: current.id) }
         case .application:
-            if current.id == dropJobStatus?.id {
+            if let index = transferWorkflow.pendingTrash.firstIndex(where: { $0.status.id == current.id }) {
+                transferWorkflow.pendingTrash[index].status.phase = .stopping
+                transferWorkflow.pendingTrash[index].task.cancel()
+            } else if current.id == dropJobStatus?.id {
                 dropJobStatus?.phase = .stopping
                 cancelPhotoTransferConflict()
                 dropTransferTask?.cancel()

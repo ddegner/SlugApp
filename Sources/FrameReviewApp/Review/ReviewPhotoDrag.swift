@@ -252,13 +252,10 @@ extension Workspace {
             if scope == .marks && !tab.isCandidate(clicked, in: mode) { return [] }
             if inspecting && scope != .batch { return [clicked] }
             guard tab.selection.contains(clicked.id),
-                  (mode == .survey ? tab.survey.position : tab.position)[clicked.id] != nil else { return [clicked] }
+                  tab.positions(in: mode)[clicked.id] != nil else { return [clicked] }
         } else if inspecting {
             guard let frame = tab.markingTargets(in: mode).first else { return [] }
-            if let window = previewWindow, window.isVisible,
-               previewPresentation.window !== window || previewPresentation.readyTarget != PreviewMarkTarget(tab: tab, capture: frame) {
-                return []
-            }
+            if previewWindow?.isVisible == true, !permitsPreviewMark(in: mode, for: frame) { return [] }
             if scope != .batch || !tab.selection.contains(frame.id) { return [frame] }
         }
         return tab.selectedCaptures(in: mode)

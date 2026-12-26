@@ -1121,7 +1121,7 @@ struct FileOperationsTests {
         #expect(FileManager.default.fileExists(atPath: original.path) == (!afterPublication || command != "rename"))
         if command == "ingest" {
             #expect(try await reopened.recoverPhotoBatches().first?.ingestEnding == .stopped)
-            try await reopened.finishIngestReport(plan.id, ending: .stopped)
+            try await reopened.finishIngestReport(plan.id)
             #expect(try await reopened.recoverPhotoBatches().isEmpty)
         }
         try await expectSealed(reopened, jobID: plan.id)
@@ -1390,7 +1390,7 @@ struct FileOperationsTests {
         let reopened = try FileOperations(journalURL: fixture.journal)
         let recovered = try await reopened.recoverPhotoBatches()
         #expect(recovered.first?.ingestEnding == .failed)
-        try await reopened.finishIngestReport(plan.id, ending: .failed)
+        try await reopened.finishIngestReport(plan.id)
         #expect(try await reopened.recoverPhotoBatches().isEmpty)
         #expect(try await reopened.unfinishedJobs().map(\.id) == [plan.id])
         let root = try #require(FolderScanRootIdentity.identity(at: fixture.output))
@@ -1416,7 +1416,7 @@ struct FileOperationsTests {
         #expect(recovered.first?.ingestEnding == .interrupted)
         #expect(try await reopened.unfinishedJobs().isEmpty)
         #expect(try await reopened.recoverPhotoBatches().first?.id == job.id)
-        try await reopened.finishIngestReport(job.id, ending: .interrupted)
+        try await reopened.finishIngestReport(job.id)
         #expect(try await reopened.recoverPhotoBatches().isEmpty)
         #expect(!FileManager.default.fileExists(atPath: first.destination.path))
         try await expectSealed(reopened, jobID: job.id)

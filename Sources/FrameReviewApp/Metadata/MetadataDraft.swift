@@ -1,15 +1,6 @@
 import Foundation
 import FrameReviewCore
 
-extension PhotoCapture {
-    /// A sidecar can be rebased independently. Every other member must still
-    /// match the revision the photographer reviewed, including a paired JPEG.
-    func matchesEditTarget(_ current: PhotoCapture) -> Bool {
-        guard !current.hasAmbiguousCompanions, current.id == id, current.sidecar == sidecar else { return false }
-        return current == self || Set(current.files.filter { $0.kind != .xmp }) == Set(files.filter { $0.kind != .xmp })
-    }
-}
-
 struct MetadataDraft: Equatable, Sendable {
     var capture: PhotoCapture
     var snapshot: XMPSnapshot

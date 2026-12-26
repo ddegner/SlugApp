@@ -76,6 +76,11 @@ struct IngestWorkflowTests {
         draft.ingestSources[0].history = .init(route: route, entries: [capture.id: .init(receipt: nil, match: .completed)])
         #expect(draft.incomingIngestSources.first?.captures.isEmpty == true)
         #expect(draft.ingestGPSAvailability == .unavailable)
+        draft.ingestSources[0].history = .init(route: route, entries: [
+            capture.id: .init(receipt: nil, match: .incomplete(jobID: UUID()))
+        ])
+        #expect(draft.incomingIngestSources.first?.captures == [capture])
+        #expect(draft.ingestGPSAvailability == .available)
         draft.primary = FolderLease(fixture.destination)
         #expect(draft.ingestGPSAvailability == .checking)
         #expect(draft.incomingIngestSources.isEmpty)
@@ -2021,6 +2026,27 @@ struct IngestWorkflowTests {
         #expect(workspace.dialog === draft)
         #expect(draft.ingestSources.first?.problem == "Source changed. Read it again.")
         #expect(workspace.currentJob == nil)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.destination.path).isEmpty)
+    }
+
+    @Test func plainIngestChecksTheScannedRevisionBeforePlanning() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let card = try fixture.folder("Card")
+        let original = try fixture.write("Frame.JPG", under: card, contents: "reviewed")
+        let (workspace, _) = try await fixture.open()
+        defer { workspace.tabs.forEach(workspace.close) }
+        workspace.preferences.automaticLocationLookupEnabled = false
+        workspace.beginIngest()
+        let draft = try #require(workspace.ingestDraft)
+        draft.primary = FolderLease(fixture.destination)
+        draft.ingestOptions = IngestOptions(folderPattern: "Assignment")
+        workspace.addIngestFolders([FolderLease(card)], to: draft)
+        for scan in draft.ingestScans.values { await scan.value }
+        try Data("replaced".utf8).write(to: original, options: .atomic)
+        await (try #require(workspace.previewTransfer(draft))).value
+        #expect(draft.ingestPreview == nil)
+        #expect(draft.error != nil || draft.ingestSources.first?.problem != nil)
         #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.destination.path).isEmpty)
     }
 

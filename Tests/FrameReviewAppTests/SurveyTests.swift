@@ -129,9 +129,12 @@ struct SurveyTests {
                                                          snapshot: .init(values: XMPMetadata(caption: "Copied"), creators: []))
         let stale = try pasteActions(fixture, photo: photo, mode: .grid)
         try #require(stale.allSatisfy { $0.isEnabled })
-        workspace.pendingTrashCaptureIDs = [batch ? fixture.photos[2].id : photo.id]
+        workspace.transferWorkflow.pendingTrash = [
+            .init(selection: PhotoFileSelection([batch ? fixture.photos[2] : photo], lease: tab.lease),
+                  status: JobStatus(id: UUID(), workflow: .application, phase: .preparing), task: Task {})
+        ]
         #expect(try pasteActions(fixture, photo: photo, mode: .grid).allSatisfy { !$0.isEnabled })
-        workspace.pendingTrashCaptureIDs = []
+        workspace.transferWorkflow.pendingTrash = []
         if batch { workspace.editSelectionMetadata(caption, value: .text("Unfinished")) }
         else { workspace.updateMetadata(photo) { $0.caption = "Unfinished" } }
         let actions = try pasteActions(fixture, photo: photo, mode: .grid)
@@ -379,6 +382,116 @@ struct SurveyTests {
         #expect(tab.selection == [photos[2].id, photos[3].id])
     }
 
+    @Test(arguments: [ReviewMode.grid, .survey])
+    func deselectAfterSpaceClearsTheAnchorEvenWhenNothingIsSelected(mode: ReviewMode) async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (workspace, tab, photos) = (fixture.workspace, fixture.tab, fixture.photos)
+        if mode == .survey {
+            fixture.seedTags(photos)
+            workspace.showSurvey()
+        }
+        workspace.select(photos[0].id, surfaceMode: mode)
+        try #require(fixture.key("space", mode: mode))
+        try #require(tab.selection.isEmpty && tab.anchor == photos[0].id)
+        workspace.browsePhoto(photos[2].id, in: tab, mode: mode)
+        let clear = workspace.reviewCommandAction(.deselectPhotos, surfaceMode: mode)
+        try #require(clear.isEnabled)
+        clear.perform()
+        #expect(!workspace.reviewCommandAction(.deselectPhotos, surfaceMode: mode).isEnabled)
+        workspace.select(photos[3].id, modifiers: .shift, surfaceMode: mode)
+        #expect(tab.selection == [photos[2].id, photos[3].id])
+    }
+
+    @Test(arguments: [ReviewMode.grid, .survey])
+    func lightTableRangesShrinkLikeSheetRangesAndKeepSeparatePicks(mode: ReviewMode) async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (workspace, tab, photos) = (fixture.workspace, fixture.tab, fixture.photos)
+        if mode == .survey {
+            fixture.seedTags(photos)
+            workspace.showSurvey()
+        }
+        workspace.select(photos[0].id, surfaceMode: mode)
+        workspace.select(photos[2].id, modifiers: .command, surfaceMode: mode)
+        workspace.select(photos[4].id, modifiers: .shift, surfaceMode: mode)
+        #expect(tab.selection == [photos[0].id, photos[2].id, photos[3].id, photos[4].id])
+        workspace.select(photos[3].id, modifiers: .shift, surfaceMode: mode)
+        #expect(tab.selection == [photos[0].id, photos[2].id, photos[3].id])
+        #expect(tab.anchor == photos[2].id)
+    }
+
+    @Test(arguments: [false, true])
+    func finderClearAndClearFiltersRestoreTheSameProjection(finder: Bool) async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (workspace, tab, photos) = (fixture.workspace, fixture.tab, fixture.photos)
+        tab.showsFilenameFind = true
+        tab.scope = .selected
+        tab.enabledRatings = [4]
+        tab.enabledColors = [.blue]
+        workspace.setFilenameQuery("portrait", in: tab)
+        try #require(tab.position[photos[3].id] == nil)
+        if finder {
+            tab.pendingFinderPhotos = [photos[3].primary.url]
+            workspace.finishFinderSelection(in: tab)
+            #expect(tab.focus == photos[3].id && tab.selection == [photos[3].id])
+            #expect(tab.contactSheetReveal?.captureID == photos[3].id)
+        } else {
+            workspace.reviewCommandAction(.clearFilters, surfaceMode: .grid).perform()
+        }
+        #expect(tab.filterSummary == nil && !tab.showsFilenameFind)
+        #expect(tab.visible == photos)
+    }
+
+    @Test func comparisonKeepsAcceptedPairThroughDismissalAndMetadataDeparture() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (workspace, tab, photos) = (fixture.workspace, fixture.tab, fixture.photos)
+        tab.focus = photos[0].id
+        tab.selection = Set(photos.prefix(3).map(\.id))
+        workspace.refreshSelectionMetadata(in: .grid)
+        await workspace.selectionMetadataLoadTask?.value
+        workspace.editSelectionMetadata(.metadata(.caption), value: .text("Keep my place"))
+        let compare = workspace.paletteAction(.init(command: .compareHorizontally, alias: nil), surfaceMode: .grid)
+        try #require(compare.isEnabled)
+        tab.focus = photos[1].id
+        compare.perform()
+        let departure = try #require(workspace.selectionMetadataState.departure)
+        tab.reverse = true
+        workspace.changeFilters()
+        workspace.resolveSelectionMetadataDeparture(departure, decision: .discard)
+        #expect(tab.mode == .compare)
+        #expect(tab.reference == photos[0].id && tab.focus == photos[1].id)
+        let pin = workspace.reviewCommandAction(.pinReference, surfaceMode: .compare)
+        try #require(pin.isEnabled)
+        tab.focus = photos[3].id
+        pin.perform()
+        #expect(tab.reference == photos[1].id && tab.focus == photos[2].id)
+        workspace.reviewCommandAction(.compareVertically, surfaceMode: .compare).perform()
+        #expect(tab.comparisonIsVertical && tab.reference == photos[1].id && tab.focus == photos[2].id)
+    }
+
+    @Test func contactSheetDetailsDepartureKeepsThePanelOnCancelAndClosesItOnDiscard() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (workspace, tab, photos) = (fixture.workspace, fixture.tab, fixture.photos)
+        workspace.showsContactSheetDetails = true
+        tab.selection = [photos[0].id, photos[1].id]
+        workspace.refreshSelectionMetadata(in: .grid)
+        await workspace.selectionMetadataLoadTask?.value
+        workspace.editSelectionMetadata(.metadata(.caption), value: .text("In progress"))
+        workspace.showsContactSheetDetails = false
+        let cancel = try #require(workspace.selectionMetadataState.departure)
+        #expect(workspace.preferences.showInspector)
+        workspace.resolveSelectionMetadataDeparture(cancel, decision: .cancel)
+        #expect(workspace.preferences.showInspector)
+        workspace.showsContactSheetDetails = false
+        let discard = try #require(workspace.selectionMetadataState.departure)
+        workspace.resolveSelectionMetadataDeparture(discard, decision: .discard)
+        #expect(!workspace.preferences.showInspector)
+    }
+
     @Test func lightTableFeedbackFadesAndReturnsForANewMark() async throws {
         let fixture = try await Fixture()
         defer { fixture.close() }
@@ -469,8 +582,11 @@ struct SurveyTests {
         workspace.marksStore.setRating(3, for: photos[3].id)
         #expect(!marks().contains { $0.action.rating != nil && $0.checked == true })
         let saved = try #require(available.first { $0.action == .colorBlue })
-        workspace.pendingTrashCaptureIDs = [photos[3].id]
-        defer { workspace.pendingTrashCaptureIDs = [] }
+        workspace.transferWorkflow.pendingTrash = [
+            .init(selection: PhotoFileSelection([photos[3]], lease: tab.lease),
+                  status: JobStatus(id: UUID(), workflow: .application, phase: .preparing), task: Task {})
+        ]
+        defer { workspace.transferWorkflow.pendingTrash = [] }
         let blocked = marks()
         #expect(blocked.allSatisfy { !$0.enabled })
         #expect(Set(blocked.compactMap(\.command.disabledReason)).count == 1)

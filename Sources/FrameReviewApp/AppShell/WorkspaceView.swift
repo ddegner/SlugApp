@@ -3,6 +3,26 @@ import FrameReviewCore
 import SwiftUI
 import UniformTypeIdentifiers
 
+extension Workspace {
+    var showsContactSheetDetails: Bool {
+        get { preferences.showInspector }
+        set { setContactSheetDetails(newValue) }
+    }
+
+    fileprivate func setContactSheetDetails(_ visible: Bool, afterChange: @escaping @MainActor () -> Void = {}) {
+        guard visible != preferences.showInspector else { afterChange(); return }
+        let apply: @MainActor () -> Void = { [weak self] in
+            guard let self else { return }
+            if !visible { prepareFocusForHiding([.details], in: .contactSheet) }
+            preferences.showInspector = visible
+            savePreferences()
+            afterChange()
+        }
+        if !visible, deferSelectionMetadataDeparture(window: .contactSheet, resume: apply) { return }
+        apply()
+    }
+}
+
 struct WorkspaceView: View {
     @Bindable var workspace: Workspace
     @Environment(\.colorScheme) private var colorScheme
@@ -18,26 +38,7 @@ struct WorkspaceView: View {
         paneSizes = ReviewPaneSizes(window: .contactSheet, defaults: workspace.defaults)
     }
 
-    private var details: Binding<Bool> {
-        Binding(
-            get: { workspace.preferences.showInspector },
-            set: { setDetailsVisible($0) }
-        )
-    }
-
-    private func setDetailsVisible(_ visible: Bool) {
-        guard visible != workspace.preferences.showInspector else { return }
-        if !visible, workspace.deferSelectionMetadataDeparture(window: .contactSheet, resume: {
-            applyDetailsVisible(false)
-        }) { return }
-        applyDetailsVisible(visible)
-    }
-
-    private func applyDetailsVisible(_ visible: Bool) {
-        if !visible { workspace.prepareFocusForHiding([.details], in: .contactSheet) }
-        workspace.preferences.showInspector = visible
-        workspace.savePreferences()
-    }
+    private var details: Binding<Bool> { $workspace.showsContactSheetDetails }
 
     var body: some View {
         let canvasActions: [ShortcutCommand: ReviewCommandAction] = [
@@ -61,7 +62,6 @@ struct WorkspaceView: View {
                 filenameFocusRequest: filenameFocus,
                 filenameFocus: $filenameFocus,
                 restoreFocus: restoreContactSheetFocus(afterClosingFindIn:),
-                onHidePanes: relinquishFocusIfOwned(whenHiding:previousFrames:),
                 sizeChanged: { pane, extent in paneSizes[pane] = extent }
             )
             .equatable()
@@ -122,33 +122,12 @@ struct WorkspaceView: View {
         .modifier(ReviewToolbarTheme())
     }
 
-    private func relinquishFocusIfOwned(
-        whenHiding hidden: Set<ReviewResizablePane>,
-        previousFrames: [ReviewResizablePane: CGRect]
-    ) {
-        guard !hidden.isEmpty, let window = workspace.contactSheetWindow else { return }
-        let owner = workspace.focusCoordinator(for: .contactSheet).actualTarget(in: window)
-        let mustMove: Bool = switch owner {
-        case .folders: hidden.contains(.folders)
-        case .metadata: hidden.contains(.details)
-        default: false
-        }
-        guard mustMove else { return }
-        window.makeFirstResponder(nil)
-        workspace.focusPhoto(in: .contactSheet)
-    }
-
     private func resetLayout() {
-        let apply: @MainActor () -> Void = {
+        workspace.setContactSheetDetails(false) {
             showsSources = true
-            applyDetailsVisible(false)
             paneSizes[.folders] = ReviewResizablePane.folders.defaultSize
             paneSizes[.details] = ReviewResizablePane.details.defaultSize
         }
-        if details.wrappedValue, workspace.deferSelectionMetadataDeparture(window: .contactSheet, resume: apply) {
-            return
-        }
-        apply()
     }
 
     #if FRAME_REVIEW_PROFILE_PREVIEW
@@ -234,7 +213,6 @@ private struct ContactSheetPaneHost: View, Equatable {
     let filenameFocusRequest: (tabID: UUID, request: UUID)?
     @Binding var filenameFocus: (tabID: UUID, request: UUID)?
     let restoreFocus: (ReviewTab) -> Void
-    let onHidePanes: (Set<ReviewResizablePane>, [ReviewResizablePane: CGRect]) -> Void
     let sizeChanged: (ReviewResizablePane, CGFloat) -> Void
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
@@ -269,9 +247,7 @@ private struct ContactSheetPaneContents: View {
                     .reviewPhotoDrop(workspace: workspace, into: workspace.activeTab?.lease.url, opensFolders: true)
             },
             details: { detailsPane },
-            onHidePanes: { hidden, previousFrames, _ in
-                input.onHidePanes(hidden, previousFrames)
-            },
+            onHidePanes: { hidden, _, _ in workspace.prepareFocusForHiding(hidden, in: .contactSheet) },
             sizeChanged: input.sizeChanged
         )
         .foregroundStyle(ReviewTheme.text(in: colorScheme))
@@ -402,6 +378,7 @@ private struct ContactSheetGridHost: View {
                 workspace: workspace, tab: tab, lease: tab.lease, surfaceMode: .grid, layout: tab.layoutGeneration,
                 selected: tab.selection, focus: tab.focus, revealRequest: tab.contactSheetReveal,
                 marks: workspace.marksStore.tileRevision,
+                rename: workspace.transferWorkflow.presentedRename,
                 thumbnailSize: workspace.preferences.thumbnailSize, preferPairedJPEG: workspace.preferences.preferPairedJPEG,
                 ingestPresentation: tab.ingestGridPresentation
             )
@@ -836,7 +813,7 @@ struct SettingsView: View {
                     .commandOption(.advance)
                 Toggle("Use paired JPEG for fit previews and thumbnails", isOn: $workspace.preferences.preferPairedJPEG)
                     .commandOption(.jpegPreview)
-                Toggle("Show Details in the Contact Sheet", isOn: $workspace.preferences.showInspector)
+                Toggle("Show Details in the Contact Sheet", isOn: $workspace.showsContactSheetDetails)
                     .commandOption(.inspector)
                 Picker("Light Table Layout", selection: Binding(
                     get: { workspace.preferences.lightTableOrientation },
@@ -879,19 +856,19 @@ struct SettingsView: View {
             Section("Save Metadata To") {
                 Toggle("XMP Sidecar", isOn: $workspace.preferences.writeXMPSidecars)
                     .toggleStyle(.checkbox)
-                    .disabled(!workspace.preferences.embedInDevelopedImages && !workspace.preferences.embedInRAWs)
+                    .disabled(!workspace.preferences.canToggleDestination(\.writeXMPSidecars))
                     .accessibilityIdentifier("metadataWriteXMPSidecar")
                     .commandOption(.xmp)
                     .help("Save an XMP sidecar with RAW files and pairs. Keep an existing sidecar in sync when embedding in a standalone developed image.")
                 Toggle("Developed Image", isOn: $workspace.preferences.embedInDevelopedImages)
                     .toggleStyle(.checkbox)
-                    .disabled(!workspace.preferences.writeXMPSidecars && !workspace.preferences.embedInRAWs)
+                    .disabled(!workspace.preferences.canToggleDestination(\.embedInDevelopedImages))
                     .accessibilityIdentifier("metadataEmbedDevelopedImage")
                     .commandOption(.developedImage)
                     .help("Embed edits in JPEG and TIFF files, including the JPEG in a RAW + JPEG pair.")
                 Toggle("RAW", isOn: $workspace.preferences.embedInRAWs)
                     .toggleStyle(.checkbox)
-                    .disabled(!workspace.preferences.writeXMPSidecars && !workspace.preferences.embedInDevelopedImages)
+                    .disabled(!workspace.preferences.canToggleDestination(\.embedInRAWs))
                     .accessibilityIdentifier("metadataEmbedRAW")
                     .commandOption(.raw)
                     .help("Save inside supported RAW originals. Embedding changes the RAW file checksum.")

@@ -680,7 +680,12 @@ struct ExportV2Tests {
         let draft = try #require(shoot.workspace.exports.draft)
         draft.destinations = .initial(for: saved)
         draft.chooseDestination(draft.destinations.selection)
-        #expect(draft.destinations.items.compactMap { $0.previewTarget(in: draft) } == ["Shoot", "Shoot Selects"])
+        var catalogs: [String] = []
+        for item in draft.destinations.items where item.nativePlugin == .captureOneCatalog {
+            let groups = try await draft.exportNaming(for: item).groups(draft.captures)
+            catalogs += groups.map(\.destination)
+        }
+        #expect(catalogs == ["Shoot", "Shoot Selects"])
         #expect(draft.filenamePattern.isEmpty)
         guard let directory = ProcessInfo.processInfo.environment["FRAME_REVIEW_EXPORT_QA_DIRECTORY"] else { return }
         let panel = ExportWindowView(workspace: shoot.workspace)

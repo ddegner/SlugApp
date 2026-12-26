@@ -74,6 +74,7 @@ class TransferDraft: Identifiable {
     var error: String?
     var committing = false
     var acceptedAction: ReviewHistoryAction?
+    var acceptedInputs: PhotoFileSelection?
     // A new Start gets a fresh ID even when setup reuses this draft.
     private(set) var previewRequest: UUID?
     @ObservationIgnored private var previewTask: Task<Void, Never>?
@@ -252,7 +253,7 @@ class TransferDraft: Identifiable {
         let inventory = ingestSources
         let route = ingestHistoryRoute
         if let cachedIncoming, cachedIncoming.route == route { return cachedIncoming }
-        let sources = route == nil ? inventory : inventory.compactMap { $0.incoming(for: route) }
+        let sources = route == nil ? inventory : inventory.compactMap { try? $0.incoming(for: route) }
         let gps: IngestGPSAvailability
         if inventory.isEmpty { gps = .noSources }
         else if sources.contains(where: { $0.gpsReports.values.contains { $0.coordinate != nil } }) { gps = .available }
@@ -319,15 +320,8 @@ class TransferDraft: Identifiable {
     init() { super.init(purpose: .ingest) }
 
     override var qualifies: Bool {
-        guard super.qualifies, !ingestSources.isEmpty else { return false }
-        let needsNewMetadata = !ingestOptions.incremental || (!checkingIngestHistory
-            && incomingIngestSources.contains { !$0.captures.isEmpty }
-            && !ingestSources.contains { $0.history?.problem != nil })
-        return primary != nil
-            && (ingestOptions.backupPath == nil || backup != nil)
-            && (!needsNewMetadata || (ingestOptions.metadata.validationError == nil && creatorDetails?.validationError == nil))
-            && ingestSources.allSatisfy { !$0.scanning && $0.problem == nil }
-            && ingestSources.contains { !$0.captures.isEmpty }
+        guard super.qualifies, ingestInputFeedback() == nil else { return false }
+        return needsHistoryReview || !incomingIngestSources.contains { !$0.captures.isEmpty } || ingestMetadataError == nil
     }
 
     fileprivate override func previewDidFinish() {

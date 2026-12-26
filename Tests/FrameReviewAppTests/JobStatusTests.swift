@@ -52,6 +52,19 @@ struct JobStatusTests {
     }
 
     @Test(arguments: MetadataWritePolicy.allCases)
+    func destinationTogglesProtectTheLastRequestedSaveLocation(_ policy: MetadataWritePolicy) {
+        let keys: [WritableKeyPath<ReviewPreferences, Bool>] = [\.writeXMPSidecars, \.embedInRAWs, \.embedInDevelopedImages]
+        var preferences = ReviewPreferences()
+        for key in keys {
+            preferences.metadataWriteMode = policy
+            let canChange = keys.contains { $0 != key && preferences[keyPath: $0] }
+            #expect(preferences.canToggleDestination(key) == canChange)
+            preferences[keyPath: key].toggle()
+            #expect((preferences.metadataWriteMode != policy) == canChange)
+        }
+    }
+
+    @Test(arguments: MetadataWritePolicy.allCases)
     func explicitlySavedMetadataPolicySurvivesUpgrade(_ policy: MetadataWritePolicy) throws {
         let saved = Data("""
             {"autoAdvance":false,"thumbnailSize":141,"showInspector":true,"preferPairedJPEG":false,

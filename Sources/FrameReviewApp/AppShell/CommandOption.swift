@@ -107,7 +107,7 @@ final class CommandGuide {
 
 extension Workspace {
     func optionAction(_ option: CommandOption, in mode: ReviewMode) -> ReviewCommandAction {
-        let role: ReviewWindow = mode == .grid ? .contactSheet : .preview
+        let role = mode.window
         guard !isQuitting, !hasReviewModal, !transferReconnectIsKey else { return .unavailable }
         let open: () -> Void
         switch option.command {

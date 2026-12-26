@@ -291,6 +291,18 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
         }
     }
 
+    static func matching(_ chord: ShortcutChord, in scope: ShortcutScope, bindings: [Self: ShortcutChord]) -> Self? {
+        let reviewWindow = scope == .contactSheet || scope == .preview
+        if let command = allCases.first(where: { command in
+            guard bindings[command] == chord else { return false }
+            if scope == .metadata { return command.usesMetadataEditor }
+            return command.shortcutScope(in: bindings).isAvailable(in: scope) || (reviewWindow && command.scope == .metadata)
+        }) { return command }
+        if reviewWindow, chord == ShortcutChord(key: "=", modifiers: .command),
+           bindings[.zoomIn] == ShortcutChord(key: "+", modifiers: .command) { return .zoomIn }
+        return nil
+    }
+
     func shortcutScope(in bindings: [Self: ShortcutChord]) -> ShortcutScope {
         // Preserve older sets that assigned the same key to a Preview-only action.
         if self == .toggleFocusedSelection, let key = bindings[self],

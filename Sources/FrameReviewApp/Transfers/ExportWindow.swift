@@ -267,7 +267,8 @@ struct ExportWindowView: View {
         } else if !openingApp {
             draft.error = nil
             workflow.openingApplication = true
-            Task { @MainActor in
+            // Reserve the chosen originals before the next editor event.
+            Task.immediate { @MainActor in
                 defer {
                     workflow.openingApplication = false
                     if !workflow.windowVisible, workflow.draft === draft { workflow.draft = nil }

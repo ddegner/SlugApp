@@ -9,6 +9,7 @@ struct MetadataBatchInput {
     let lease: FolderLease
     let surface: ReviewMode
     let selected: [PhotoCapture]
+    var pairedJPEGTargets: [PhotoCapture] { selected.filter { $0.pairedJPEGMetadataSource != nil } }
     let policy: MetadataWritePolicy
     let readOrder: MetadataReadOrder
     let lookupAllowed: Bool
@@ -93,23 +94,37 @@ struct BatchTemplateSelection: Equatable {
         scope = SelectionMetadataScope(tabID: tab.id, leaseID: ObjectIdentifier(tab.lease), captureIDs: visible)
         folder = tab.lease.url
     }
+
+    @MainActor func matches(_ tab: ReviewTab?) -> Bool {
+        scope == Self(tab: tab, mode: mode)?.scope
+    }
 }
 
 extension Workspace {
-    func startBatchTemplate(
-        _ template: CaptionTemplate, slug: String = "", sequenceStart: Int = 1,
-        matching selection: BatchTemplateSelection? = nil
-    ) throws -> BatchTemplateExecution {
-        if let selection {
-            guard !hasReviewModal, selection.scope == BatchTemplateSelection(tab: activeTab, mode: selection.mode)?.scope else {
-                throw BatchTemplateReviewError("Check the visible selection and apply the template again.")
-            }
-            if let conflict = batchTemplateConflict(for: selection) { throw BatchTemplateReviewError(conflict) }
+    private func templateInput(matching selection: BatchTemplateSelection?) throws(BatchTemplateReviewError) -> MetadataBatchInput {
+        if let selection, !selection.matches(activeTab) {
+            throw BatchTemplateReviewError("Check the visible selection and apply the template again.")
         }
         guard let input = MetadataBatchInput(self, surface: selection?.mode ?? activeReviewMode) else {
             throw BatchTemplateReviewError("Open the folder with the selected photos.")
         }
-        if let issue = batchScopeIssue(input.tab, lease: input.lease, captures: input.selected, acceptingSelection: true) { throw issue }
+        if let issue = batchScopeIssue(input.tab, lease: input.lease, captures: input.selected, submission: .template) { throw issue }
+        return input
+    }
+
+    func batchTemplateConflict(for selection: BatchTemplateSelection?) -> String? {
+        guard let selection else { return nil }
+        do { _ = try templateInput(matching: selection) }
+        catch { return error.message }
+        return nil
+    }
+
+    func startBatchTemplate(
+        _ template: CaptionTemplate, slug: String = "", sequenceStart: Int = 1,
+        matching selection: BatchTemplateSelection? = nil
+    ) throws -> BatchTemplateExecution {
+        guard !hasReviewModal else { throw BatchTemplateReviewError("Finish the open dialog first.") }
+        let input = try templateInput(matching: selection)
         if let error = template.validationError { throw error }
         let preparation = MetadataTemplatePreparation(template)
         if let issue = preparation.inputIssue(slug: slug) { throw BatchTemplateReviewError(issue) }
@@ -151,7 +166,7 @@ extension Workspace {
         let importMode: PairedJPEGMetadataImportMode?
         if case .pairedJPEGImport(let mode) = edit {
             importMode = mode
-            captures = selected.filter(\.canImportPairedJPEGMetadata)
+            captures = input.pairedJPEGTargets
         } else {
             importMode = nil
             captures = selected
@@ -189,12 +204,12 @@ extension Workspace {
         }
         let targets = review.targets.map(\.capture)
         if let error = batchScopeIssue(tab, lease: review.lease, captures: targets) { throw error }
-        return enqueueMetadataBatch(input: review.input, targets: targets, template: review.isTemplate, reviewed: true) { _, _ in review }
+        return enqueueMetadataBatch(input: review.input, targets: targets, template: review.isTemplate, reviewed: review.targets) { _, _ in review }
     }
 
     /// Apply owns its place in the queue and history before any baseline or GPS read.
     func enqueueMetadataBatch(
-        input: MetadataBatchInput, targets: [PhotoCapture], template: Bool, reviewed: Bool = false,
+        input: MetadataBatchInput, targets: [PhotoCapture], template: Bool, reviewed: [MetadataBatchTarget]? = nil,
         prepare: @escaping @MainActor ([PhotoCapture], BatchTemplateExecution) async throws -> BatchTemplateReview
     ) -> BatchTemplateExecution {
         let ids = Set(targets.map(\.id))
@@ -202,7 +217,7 @@ extension Workspace {
         let id = execution.jobID
         let name = template ? "Apply Caption Template" : (targets.count == 1 ? "metadata edit" : "metadata edits on \(targets.count) photos")
         let history = beginReviewAction(name, leases: [input.lease], targets: ids, id: id)
-        let command = PendingMetadataEdit(.batch(execution, input.policy), captures: targets)
+        let command = PendingMetadataEdit(.batch(execution, input.policy), captures: targets, reviewed: reviewed)
         enqueueMetadata(command, history: history) { [self] photos in
             defer { metadataSaves.batchSidecarsReady.subtract(ids) }
             recordJobLog(jobID: id, workflow: .batchMetadata, step: "Started",
@@ -210,7 +225,7 @@ extension Workspace {
                          affectedPath: execution.destination)
             do {
                 if execution.stopRequested { throw CancellationError() }
-                for photo in photos { try requireMetadataDestinations(for: photo, policy: input.policy) }
+                for photo in photos { try requireMetadataDestinations(for: photo, command: command) }
                 let review = try await prepare(photos, execution)
                 prepareMetadataReviewAction(history, captures: photos)
                 if let warning = review.locationWarning {
@@ -218,7 +233,7 @@ extension Workspace {
                                  step: "Template GPS", message: warning, affectedPath: execution.destination)
                 }
                 let writer = metadataWriter(in: input.tab, lease: input.lease, recordingChanges: history.recorder)
-                let job = MetadataBatch(targets: review.targets, reviewed: reviewed, writer: writer)
+                let job = MetadataBatch(targets: review.targets, reviewed: reviewed != nil, writer: writer)
                 let result = await job.run(jobID: id, locationWarning: review.locationWarning, stopped: execution.shouldStop) { event in
                     await self.receiveBatchProgress(event, review: review, execution: execution)
                 }
@@ -227,7 +242,7 @@ extension Workspace {
                 await finishMetadataBatch(result, folder: input.lease.url, workflow: .batchMetadata)
                 return result
             } catch {
-                let result = MetadataBatch.Result.rejected(error, jobID: id, captures: photos, policy: input.policy)
+                let result = MetadataBatch.Result.rejected(error, jobID: id, captures: photos, policy: input.policy, reviewed: reviewed)
                 await reportMetadataPreparationFailure(result, workflow: .batchMetadata, destination: input.lease.url)
                 return result
             }
@@ -351,24 +366,44 @@ extension Workspace {
             + "\(counts[.uncertain, default: 0]) uncertain, \(counts[.unattempted, default: 0]) unattempted."
     }
 
+    enum BatchSubmission {
+        case selection(SelectionMetadataSession), template, reviewed
+    }
+
     func batchScopeIssue(
-        _ tab: ReviewTab, lease: FolderLease, captures: [PhotoCapture], acceptingSelection: Bool = false
+        _ tab: ReviewTab, lease: FolderLease, captures: [PhotoCapture], submission: BatchSubmission = .reviewed
     ) -> BatchTemplateReviewError? {
-        guard !isQuitting, tab.lease === lease, tab.canReviewPhotos, tab.canWrite else {
+        guard !isQuitting, tab.lease === lease else {
             return BatchTemplateReviewError("The original folder is no longer available for writing.")
         }
+        // A template or import can overlap a pending correction in another window.
+        // Only the editor applying its own checks may consume that draft.
+        let editor: SelectionMetadataSession?
+        let canQueue: Bool
+        switch submission {
+        case .selection(let session): (editor, canQueue) = (session, true)
+        case .template: (editor, canQueue) = (nil, true)
+        case .reviewed: (editor, canQueue) = (nil, false)
+        }
+        if let conflict = pendingMetadataEdit(excluding: editor, matching: Set(captures.map(\.id)).contains) {
+            switch conflict {
+            case .paste(let paste):
+                return BatchTemplateReviewError("\(paste.capture.filename). Apply or discard the pending metadata paste first.")
+            case .selection:
+                return BatchTemplateReviewError("Apply or discard the selected photos’ pending edits first.")
+            }
+        }
         for capture in captures {
+            if let problem = metadataWriteProblem(for: capture, in: tab) {
+                return BatchTemplateReviewError("\(capture.filename). \(problem)")
+            }
             // The writer checks the sidecar against this edit's baseline.
             guard let current = tab.byID[capture.id], capture.matchesEditTarget(current) else {
                 return BatchTemplateReviewError("\(capture.filename) changed. Refresh the folder and try again.")
             }
-            if metadataSaves.interruptedSidecars[capture.id] != nil {
-                return BatchTemplateReviewError("\(capture.filename). \(InterruptedSidecarWrite.message)")
-            }
-            if let block = transferBlock(for: capture) { return BatchTemplateReviewError("\(capture.filename). \(block)") }
-            if capture.hasAmbiguousCompanions || draftStore.draft(for: capture.id)?.isDirty == true || hasPendingEditorialPaste(for: capture.id)
-                || pendingTrashCaptureIDs.contains(capture.id) || (marksStore.isWriting(capture.id) && !(acceptingSelection && metadataSaves.hasAdmission(for: capture.id))) {
-                return BatchTemplateReviewError("\(capture.filename) has unsaved edits, an ongoing write, or ambiguous companions.")
+            if draftStore.draft(for: capture.id)?.isDirty == true
+                || (marksStore.isWriting(capture.id) && (!canQueue || !metadataSaves.hasAdmission(for: capture.id))) {
+                return BatchTemplateReviewError("\(capture.filename) has unsaved edits or an ongoing write.")
             }
         }
         return nil

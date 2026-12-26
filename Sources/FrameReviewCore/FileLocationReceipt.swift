@@ -21,7 +21,7 @@ public struct FileLocationReceipt: Codable, Sendable {
     private let digest: String?
     private var device: Int32?
     private var beforeTrash: FileVersion?
-    fileprivate var reviewedURL: URL?
+    private var reviewedURL: URL?
     /// The revisions that can legitimately rejoin this photo after a partial
     /// reversal. A Finder source has no photo scope and restores by exact path.
     fileprivate var photoMembers: [URL: FileVersion]?
@@ -97,9 +97,16 @@ public struct FileLocationReceipt: Codable, Sendable {
 
     /// Resolve history once for the whole group. Each move then uses the
     /// exact version observed here, just like a newly submitted command.
-    fileprivate mutating func prepareForReplay(restored: Restoration?, afterRemoving earlier: Self?) throws -> JobDirectory {
+    fileprivate mutating func prepareForReplay(restored revisions: [URL: Restoration], afterRemoving earlier: Self?) throws -> JobDirectory {
         let folder = try checkedFolder()
-        if trash == nil, let restored {
+        // Review uses the kernel path. Transfers can use an alias such as /var.
+        // Match verified metadata changes even on the first Undo of a journaled copy.
+        if trash != nil || !revisions.isEmpty {
+            let directory = try? JobDirectory.descriptorURL(folder.descriptor, directory: folder.url)
+            let reviewed = directory?.appendingPathComponent(original.lastPathComponent, isDirectory: false)
+            reviewedURL = reviewed == original ? nil : reviewed
+        }
+        if trash == nil, let restored = reviewedURL.flatMap({ revisions[$0] }) ?? revisions[original] {
             let prior = restored.before
             let recorded = PhotoFile(url: prior.url, kind: prior.kind, version: version, device: folder.device)
             if recorded.matchesAfterMove(prior) {
@@ -207,11 +214,6 @@ public struct FileLocationReceipt: Codable, Sendable {
         result.trash = nil
         result.version = restored
         result.device = folder.device
-        // Review uses the kernel path, while transfers use Foundation's resolved
-        // path (e.g. /private/var and /var). Both refer to the pinned directory.
-        let directory = try? JobDirectory.descriptorURL(folder.descriptor, directory: folder.url)
-        let reviewed = directory?.appendingPathComponent(original.lastPathComponent, isDirectory: false)
-        result.reviewedURL = reviewed == original ? nil : reviewed
         return result
     }
 }
@@ -273,8 +275,7 @@ extension FileOperations {
         for index in receipts.indices {
             try Task.checkCancellation()
             var receipt = receipts[index]
-            let change = receipt.reviewedURL.flatMap { restored[$0] } ?? restored[receipt.original]
-            let folder = try receipt.prepareForReplay(restored: change, afterRemoving: vacating[receipt.original])
+            let folder = try receipt.prepareForReplay(restored: restored, afterRemoving: vacating[receipt.original])
             receipts[index] = receipt
             if receipt.trash == nil { vacating[receipt.original] = receipt }
             try folder.checkCaptureOne()

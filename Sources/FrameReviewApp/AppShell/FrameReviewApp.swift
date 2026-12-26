@@ -433,10 +433,10 @@ private struct PhotoReviewDialogs: ViewModifier {
 
     private var renameDraft: Binding<TransferDraft?> {
         Binding(get: {
-            guard let draft = workspace.renameDraft, draft.renameWindow == role else { return nil }
+            guard let draft = workspace.presentedRenameDraft, draft.renameWindow == role else { return nil }
             return draft
         }, set: { draft in
-            if draft == nil, let current = workspace.renameDraft, current.renameWindow == role {
+            if draft == nil, let current = workspace.presentedRenameDraft, current.renameWindow == role {
                 workspace.cancelTransferDraft(current)
             }
         })

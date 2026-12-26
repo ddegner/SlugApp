@@ -2,6 +2,15 @@ import FrameReviewCore
 import Observation
 
 extension IPTCValue {
+    // An empty editor clears the field. Keep literal spaces and structured entries.
+    var nonemptyEdit: Self? {
+        switch self {
+        case .text(let text): text.isEmpty ? nil : self
+        case .list(let entries): entries.isEmpty ? nil : self
+        case .records(let records): records.isEmpty ? nil : self
+        }
+    }
+
     // Ignore whitespace for automatic checks without rewriting the photographer's text.
     var isPopulatedForPaste: Bool {
         switch self {
@@ -99,12 +108,12 @@ final class EditorialMetadataDraft {
         }
         let normalized = value.flatMap { input -> IPTCValue? in
             if field == .metadata(.caption), case .text(let text) = input {
-                return field.normalizedSelectionValue(.text(normalizeCaptionLineEndings(text)))
+                return IPTCValue.text(normalizeCaptionLineEndings(text)).nonemptyEdit
             }
             if field == .metadata(.keywords), case .list(let items) = input {
-                return field.normalizedSelectionValue(.list(items.filter { !$0.isEmpty }))
+                return IPTCValue.list(items.filter { !$0.isEmpty }).nonemptyEdit
             }
-            return field.normalizedSelectionValue(input)
+            return input.nonemptyEdit
         }
         if !isPaste, (normalized.map(SelectionMetadataFieldState.shared) ?? .empty) == original {
             reset(field)

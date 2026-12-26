@@ -86,7 +86,7 @@ struct SurveyCanvas: View {
                     }
                     .buttonStyle(.plain)
                     .reviewWindowControl()
-                    .accessibilityLabel("Untag \(capture.filename)")
+                    .accessibilityLabel("Untag \(workspace.displayFilename(for: capture))")
                     .help(workspace.shortcutHelp(ShortcutCommand.removeFromSurvey.title, for: .removeFromSurvey))
                     .position(x: tiles[i].maxX - 18, y: tiles[i].maxY - 18)
                 }
@@ -252,7 +252,7 @@ private struct SurveyPhoto: View {
             if let image {
                 Image(decorative: image.image, scale: 1).resizable().scaledToFit()
             } else if failed {
-                Label(capture.filename, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary)
+                Label(workspace.displayFilename(for: capture), systemImage: "exclamationmark.triangle").foregroundStyle(.secondary)
             }
             if active {
                 PreviewDisplayObserver(workspace: workspace, target: PreviewMarkTarget(tab: tab, capture: capture),
@@ -282,7 +282,7 @@ private struct SurveyPhoto: View {
             if !isLifted { SurveyMarkFeedback(workspace: workspace, captureID: capture.id) }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(capture.filename)
+        .accessibilityLabel(workspace.displayFilename(for: capture))
         .accessibilityValue(PhotoAccessibilityDescription(
             selected: selected, tagged: entry.displayedTag, rating: entry.displayedRating,
             label: entry.displayedLabel ?? entry.displayMark?.label.title ?? "").value)

@@ -68,11 +68,11 @@ final class ReviewSessionStore {
         _ = writeIfNeeded()
     }
 
-    func relocate(folderPath: (String) -> String? = { _ in nil }, verified: [String: PhotoCapture] = [:],
+    func relocate(move: FolderRelocation? = nil, verified: [String: PhotoCapture] = [:],
                   captureID: (String, String) -> String?) {
         let updated = sessions.map { session in
-            let path = folderPath(session.folderPath) ?? session.folderPath
-            return session.relocated(to: path, verified: verified, remapPath: folderPath) { captureID(path, $0) }
+            let path = move?.folderPath(session.folderPath) ?? session.folderPath
+            return session.relocated(to: path, verified: verified, move: move) { captureID(path, $0) }
         }
         guard updated != sessions else { return }
         sessions = updated

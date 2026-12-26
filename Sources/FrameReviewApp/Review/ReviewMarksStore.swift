@@ -264,6 +264,28 @@ final class ReviewMarksStore {
         }
     }
 
+    func followQueuedEdits(_ moves: [String: PhotoCapture]) {
+        let pending = moves.keys.compactMap { id in entries[id].flatMap { $0.isPending ? $0 : nil } }
+        let values = pending.map { entry in
+            defer {
+                entry.pendingRating = nil
+                entry.pendingTag = nil
+                entry.pendingLabel = nil
+                setPending(false, for: entry.captureID)
+            }
+            return (entry.captureID, entry.pendingRating, entry.pendingTag, entry.pendingLabel)
+        }
+        for (id, rating, tag, label) in values {
+            guard let photo = moves[id] else { continue }
+            let next = entry(for: photo.id)
+            next.pendingRating = rating
+            next.pendingTag = tag
+            next.pendingLabel = label
+            setPending(true, for: photo.id)
+        }
+        if !pending.isEmpty { queuedRevision &+= 1 }
+    }
+
     func setPending(_ value: Bool, for id: String) {
         let entry = entry(for: id)
         guard entry.isPending != value else { return }
@@ -318,20 +340,11 @@ final class ReviewMarksStore {
         return previous
     }
 
-    @discardableResult func removeRating(for id: String) -> Int? {
-        let previous = entry(for: id).rating
+    func removePortableMarks(for id: String) -> (rating: Int?, label: String?, tag: Bool?) {
+        guard let entry = entries[id] else { return (nil, nil, nil) }
+        let previous = (entry.rating, entry.portableLabel, entry.portableTag)
         setRating(nil, for: id)
-        return previous
-    }
-
-    @discardableResult func removeLabel(for id: String) -> String? {
-        let previous = entry(for: id).portableLabel
         setPortableLabel(nil, for: id)
-        return previous
-    }
-
-    @discardableResult func removePortableTag(for id: String) -> Bool? {
-        let previous = entry(for: id).portableTag
         setPortableTag(nil, for: id)
         return previous
     }

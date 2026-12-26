@@ -58,7 +58,7 @@ final class ExportDraft: Identifiable {
     var hasFileSelection: Bool { originalFiles != nil || plugin != nil }
     var error: String?
 
-    /// Resolve the approved IDs against the same draft after earlier metadata writes settle.
+    /// Reserve the approved subset before earlier metadata writes settle.
     func captures(excluding excluded: Set<String>) -> [PhotoCapture] {
         excluded.isEmpty ? captures : captures.filter { !excluded.contains($0.id) }
     }
@@ -73,11 +73,6 @@ final class ExportDraft: Identifiable {
     }
 
     var plugin: InstalledExportPlugin? { plugins.first { $0.id == pluginID } }
-
-    var offersSavedXMP: Bool {
-        guard fileTypes.contains(.jpeg), !fileTypes.contains(.xmp) else { return false }
-        return captures.contains { $0.raster.flatMap(MetadataEmbeddingFormat.init(image:)) == .jpeg }
-    }
 
     var destination: String {
         if plugin?.descriptor.effectiveDestinationKind == .folder { return destinationSnapshot?.url.path ?? "" }
@@ -117,25 +112,26 @@ final class ExportDraft: Identifiable {
         })
     }
 
+    private var excludes: ((PhotoCapture) -> Bool)? {
+        if let originalFiles { return { originalFiles.files(for: $0).isEmpty } }
+        guard plugin != nil else { return nil }
+        return { [fileTypes] in $0.files(matching: fileTypes).isEmpty }
+    }
+
     func advanceMetadataCapture(_ id: String, updating update: (PhotoCapture) -> PhotoCapture) {
-        guard let (capture, updated) = selection.advance(id, updating: update) else { return }
-        if updated.id != id, excludedIDs.remove(id) != nil { excludedIDs.insert(updated.id) }
-        // A save or Undo may add or remove an XMP while Export is open.
-        guard updated.files.count != capture.files.count, fileTypes.contains(.xmp) else { return }
-        if updated.files.contains(where: { fileTypes.contains(ExportFileType($0)) }) {
-            excludedIDs.remove(updated.id)
-        } else {
-            excludedIDs.insert(updated.id)
-        }
+        guard let (_, updated) = selection.advance(id, updating: update) else { return }
+        excludedIDs.remove(id)
+        if excludes?(updated) == true { excludedIDs.insert(updated.id) }
+    }
+
+    func followRename(_ moves: [String: PhotoCapture], from source: PhotoFileSelection) {
+        selection.followRename(moves, from: source)
+        updateScope()
     }
 
     func updateScope() {
-        let originals = originalFiles
-        guard originals != nil || plugin != nil else { excludedIDs = []; return }
-        excludedIDs = Set(captures.compactMap { capture in
-            if let originals { return originals.files(for: capture).isEmpty ? capture.id : nil }
-            return capture.files.contains { fileTypes.contains(ExportFileType($0)) } ? nil : capture.id
-        })
+        guard let excludes else { excludedIDs = []; return }
+        excludedIDs = Set(captures.lazy.filter(excludes).map(\.id))
     }
 
     func setDestinationFolder(_ url: URL) throws {
@@ -152,28 +148,53 @@ final class ExportDraft: Identifiable {
     }
 }
 
-/// A plugin can write anywhere inside its authorized folder. Its immutable
-/// source groups and that folder remain reserved even when the picker closes.
+/// The plugin receives staged copies. Only the output folder needs to stay
+/// reserved after staging. Opening originals holds the read until macOS replies.
 @MainActor
 struct ExportReservation {
-    let selection: PhotoFileSelection
-    private let inputs: Set<String>
-    private let destination: URL?
+    typealias BeginRead = @MainActor (PhotoFileSelection) -> (@MainActor () -> Void)
 
-    init(_ selection: PhotoFileSelection, destination: URL?) {
+    let selection: PhotoFileSelection
+    private var inputs: Set<String>
+    private let destination: URL?
+    private var endRead: (@MainActor () -> Void)?
+
+    init(_ selection: PhotoFileSelection, destination: URL?, beginRead: BeginRead?) {
         self.selection = selection
-        inputs = Set(selection.captures.lazy.flatMap(\.files).map { Self.group($0.url) })
+        inputs = Self.groups(in: selection)
         self.destination = destination
+        endRead = beginRead?(selection)
     }
 
     private static func group(_ file: URL) -> String {
         CopyDestinations.captureID(for: file.standardizedFileURL)
     }
 
+    private static func groups(in selection: PhotoFileSelection) -> Set<String> {
+        Set(selection.captures.lazy.flatMap(\.files).map { group($0.url) })
+    }
+
+    mutating func refreshSources() {
+        guard !inputs.isEmpty else { return }
+        inputs = Self.groups(in: selection)
+    }
+
     func conflicts(with file: URL, released: Bool = false) -> Bool {
         if !released && inputs.contains(Self.group(file)) { return true }
         guard let destination else { return false }
         return PhotoLibrary.fileURL(file, isWithin: destination, allowsEqual: true, caseSensitive: false)
+    }
+
+    func blocksMetadata(for file: URL) -> Bool {
+        // An ordered read delays later writes to originals, never the edit.
+        // Moves and catalog dispatch also need exclusive access to originals.
+        conflicts(with: file, released: endRead != nil)
+    }
+
+    mutating func releaseSources() {
+        inputs.removeAll()
+        endRead?()
+        endRead = nil
     }
 }
 
@@ -210,9 +231,10 @@ final class ExportWorkflow {
 
     /// Retain only the approved members. Earlier accepted edits can update
     /// their verified revisions even after the picker has been dismissed.
-    func reserve(_ draft: ExportDraft, excluding excluded: Set<String>, destination: URL?) -> PhotoFileSelection {
+    func reserve(_ draft: ExportDraft, excluding excluded: Set<String>, destination: URL?,
+                 beginRead: ExportReservation.BeginRead? = nil) -> PhotoFileSelection {
         let inputs = PhotoFileSelection(draft.captures(excluding: excluded), lease: draft.source)
-        reservation = ExportReservation(inputs, destination: destination)
+        reservation = ExportReservation(inputs, destination: destination, beginRead: beginRead)
         return inputs
     }
 
@@ -221,8 +243,16 @@ final class ExportWorkflow {
         draft?.advanceMetadataCapture(id, updating: update)
     }
 
+    func followRename(_ moves: [String: PhotoCapture], from source: PhotoFileSelection) {
+        // The queue already advanced its accepted subset. Never reselect from
+        // the draft, which can include photos the photographer omitted.
+        reservation?.refreshSources()
+        draft?.followRename(moves, from: source)
+    }
+
     func release(_ selection: PhotoFileSelection) {
         guard reservation?.selection === selection else { return }
+        reservation?.releaseSources()
         reservation = nil
     }
     var applicationMoveTask: Task<Void, Error>?
@@ -330,7 +360,8 @@ final class ExportWorkflow {
     func start(
         _ draft: ExportDraft, excluding excluded: Set<String> = [],
         runPlugin: @escaping PluginLauncher = ExportPluginRunner.launch,
-        prepareMetadata: @escaping @MainActor (Set<ExportFileType>?) async throws -> Void = { _ in },
+        beginRead: ExportReservation.BeginRead? = nil,
+        prepareMetadata: @escaping @MainActor (PhotoFileSelection, Set<ExportFileType>?, Bool) async throws -> Void = { _, _, _ in },
         onAccepted: @escaping @MainActor (ExportJobRecord) -> Void = { _ in },
         onOutcome: @escaping @MainActor (ExportJobRecord) -> Void = { _ in },
         onStatus: @escaping @MainActor (JobStatus) -> JobLogEvent? = { _ in nil },
@@ -343,7 +374,7 @@ final class ExportWorkflow {
         let ingestHistory = draft.ingestHistory
         let displayName = draft.destinations.selected?.plugin?.descriptor.identifier == plugin.id
             ? draft.destinations.selected?.name ?? plugin.descriptor.displayName : plugin.descriptor.displayName
-        let embedSavedJPEG = draft.offersSavedXMP && draft.embedSavedXMP
+        let embedSavedJPEG = draft.embedSavedXMP
         let expectsShareURL = draft.expectsShareURL
         let autoCopy = expectsShareURL &&
             draft.destinations.selected?.plugin?.descriptor == plugin.descriptor &&
@@ -351,7 +382,7 @@ final class ExportWorkflow {
         let clipboardAtStart = autoCopy ? clipboardChangeCount() : nil
         let destinationFolder = draft.destinationFolder
         let destinationSnapshot = draft.destinationSnapshot
-        let inputs = reserve(draft, excluding: excluded, destination: destinationSnapshot?.url)
+        let inputs = reserve(draft, excluding: excluded, destination: destinationSnapshot?.url, beginRead: beginRead)
         activity = .preparing(jobID, completed: 0, total: draft.eligibleCount)
         draft.error = nil
         resetIssues(for: jobID)
@@ -367,7 +398,7 @@ final class ExportWorkflow {
                 withExtendedLifetime(destinationFolder) {}
             }
             do {
-                try await prepareMetadata(embedSavedJPEG ? nil : naming.filesOnly)
+                try await prepareMetadata(inputs, naming.filesOnly, embedSavedJPEG)
                 try Task.checkCancellation()
                 let captures = inputs.captures
                 let groups = try await naming.groups(captures, history: ingestHistory)
@@ -384,6 +415,9 @@ final class ExportWorkflow {
                 }, observe: { @MainActor [self] event in
                     switch event {
                     case .sending(let record):
+                        // ExportBatch prepares every group before announcing the first.
+                        // The launch check reads only staged files and the output folder.
+                        if isPreparing { reservation?.releaseSources() }
                         upsert(record)
                         guard !stopRequested, !Task.isCancelled else { return }
                         activity = .sending(record.id, stopRequested: false)
@@ -601,7 +635,7 @@ extension Workspace {
                                     embedSavedXMP: preferences.metadataWriteMode.embedsDevelopedImage)
             draft.ingestHistory = operations?.historyReader
             draft.metadataReadOrder = preferences.metadataReadOrder
-            draft.reviewWindow = mode == .grid ? .contactSheet : .preview
+            draft.reviewWindow = mode.window
             draft.destinations = .load(from: saved)
             if let destinationID, !draft.destinations.items.contains(where: { $0.id == destinationID }) { return }
             draft.destinations.selection = destinationID ?? slot.flatMap { draft.destinations.id(at: $0) }
@@ -609,6 +643,11 @@ extension Workspace {
             exports.draft = draft
         }
         if exports.draft != nil { presentExportWindow?() }
+    }
+
+    func beginExportRead(_ inputs: PhotoFileSelection) -> @MainActor () -> Void {
+        acceptFileCommand(inputs)
+        return { [weak self] in self?.finishFileCommand(inputs) }
     }
 
     func startExport(
@@ -620,29 +659,29 @@ extension Workspace {
             draft.error = "Finish the current operation before starting the export."
             return
         }
-        exports.start(draft, excluding: excluded, runPlugin: runPlugin, prepareMetadata: { [weak self] filesOnly in
+        exports.start(draft, excluding: excluded, runPlugin: runPlugin, beginRead: beginExportRead,
+                      prepareMetadata: { [weak self] inputs, filesOnly, embed in
             guard let self else { throw CancellationError() }
-            let captures = draft.captures(excluding: excluded)
-            if needsDeliveryMetadataWait(for: captures) {
-                exports.waitingForMetadata = true
-                defer { exports.waitingForMetadata = false }
-                try await awaitMetadataForDelivery(captures)
-            }
-            if runningTransfer, let job = currentJob, let reservation = exports.reservation {
+            exports.waitingForMetadata = needsDeliveryMetadataWait(for: inputs.captures)
+            defer { exports.waitingForMetadata = false }
+            try await awaitEarlierMetadata(for: inputs)
+            if transferTask != nil, let job = currentJob, let reservation = exports.reservation {
                 // Ingest releases each verified destination group as soon as
                 // it can be reviewed. The card and output tree stay protected.
                 let waiting = transferReservations?[job.id]?.captureIDs ?? []
                 for item in job.items {
-                    let released = !waiting.contains(CopyDestinations.captureID(for: item.destination))
+                    let released = job.isIngest && !waiting.contains(CopyDestinations.captureID(for: item.destination))
                     if reservation.conflicts(with: item.source) || reservation.conflicts(with: item.destination, released: released) {
-                        throw HandoffAdmissionError(reason: "Wait for Ingest to finish using this source or destination.")
+                        throw HandoffAdmissionError(reason: "Wait for \(job.summary.workflow.rawValue) to finish using this source or destination.")
                     }
                 }
             }
-            if let block = draft.captures(excluding: excluded).lazy.compactMap({
-                self.deliveryHandoffBlock(for: $0, filesOnly: filesOnly)
-            }).first {
-                throw HandoffAdmissionError(reason: block)
+            for capture in inputs.captures {
+                var required = filesOnly
+                if required?.sidecarToEmbed(for: capture, requested: embed) != nil { required?.insert(.xmp) }
+                if let block = executionHandoffBlock(for: capture, filesOnly: required) {
+                    throw HandoffAdmissionError(reason: block)
+                }
             }
         }, onAccepted: { [weak self] record in
             guard let self else { return }
@@ -679,6 +718,7 @@ extension Workspace {
     /// An admitted Move and Open must still validate its inputs while quit waits for it.
     var exportPrerequisitesMet: Bool {
         !hasReviewModal && dialog == nil && allowsExportAlongsideTransfer && transferCommitTask == nil
+            && (transferTask == nil || currentJobSummary?.isIngest == true || exports.draft?.plugin != nil)
             && captureOneCatalogStatus == nil
     }
 

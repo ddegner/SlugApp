@@ -64,7 +64,7 @@ struct CopyPhotoOptions: Codable, Equatable {
 
     var includes: (PhotoCapture) -> Bool {
         let types = fileTypes
-        return { capture in capture.files.contains { $0.kind.isImage && types.contains(ExportFileType($0)) } }
+        return { capture in capture.files(matching: types).contains { $0.kind.isImage } }
     }
 
     var fileTypes: Set<ExportFileType> {
@@ -78,7 +78,7 @@ struct CopyPhotoOptions: Codable, Equatable {
 
     func deliversJPEG(_ capture: PhotoCapture) -> Bool {
         guard let raster = capture.raster, MetadataEmbeddingFormat(image: raster) == .jpeg else { return false }
-        return !capture.isPair || components == .jpegOnly || components == .developedOnly
+        return fileTypes.contains(.jpeg) && (!capture.isPair || !fileTypes.contains(.raw))
     }
 
     private var naming: TransferNaming {

@@ -42,9 +42,13 @@ struct FrozenMenuTarget {
         let extendsSelection = !modifiers.intersection([.shift, .command]).isEmpty
         let opensPin = opensReference && !extendsSelection && tab.mode == .compare && tab.reference == capture.id
         guard opensPin || tab.isCandidate(capture, in: tab.previewMode) else { return }
-        if workspace.deferSelectionMetadataDeparture(in: tab.id,
+        if workspace.deferPhotoCommand(retaining: [capture], in: tab,
             when: tab.previewFocus != capture.id || opensPin || afterChoice != nil,
-            resume: { choosePreviewFrame(opensReference: opensReference, modifiers: modifiers, afterChoice: afterChoice) }
+            resume: { [weak workspace, weak tab] photos in
+                guard let workspace, let tab else { return }
+                FrozenMenuTarget(workspace: workspace, tab: tab, capture: photos[0])
+                    .choosePreviewFrame(opensReference: opensReference, modifiers: modifiers, afterChoice: afterChoice)
+            }
         ) { return }
         if opensPin { workspace.setPreviewLayout(.single) }
         tab.inspect(capture.id, in: tab.previewMode)
@@ -79,15 +83,6 @@ struct PhotoContextActions {
     private let frozen: FrozenMenuTarget
     private let marksSelection: Bool
     private let mode: ReviewMode
-    private var markTargetReady: Bool {
-        if marksSelection || mode == .grid { return true }
-        return frozen.isStillFocused(capture, in: window)
-            && (mode != .compare || tab.reference != capture.id)
-            && workspace.previewWindow != nil
-            && workspace.previewPresentation.window === workspace.previewWindow
-            && workspace.previewPresentation.readyTarget == frozen.target
-    }
-
     private let markingTargets: [PhotoCapture]
 
     init(workspace: Workspace, tab: ReviewTab, capture: PhotoCapture, window: ReviewWindow = .preview) {
@@ -97,7 +92,7 @@ struct PhotoContextActions {
         self.window = window
         frozen = FrozenMenuTarget(workspace: workspace, tab: tab, capture: capture)
         mode = window == .preview ? tab.previewMode : .grid
-        let positions = window == .preview ? tab.previewPosition : tab.position
+        let positions = tab.positions(in: mode)
         captures = positions[capture.id] == nil ? [capture] : workspace.capturesForDragging(capture, in: mode)
         revealTargets = workspace.fileTargets(in: mode, scope: .copyOrReveal, clicked: capture)
         marksSelection = tab.marksSelection(in: mode)
@@ -108,7 +103,7 @@ struct PhotoContextActions {
         let count = captures.count
         let subject = count == 1 ? "Photo" : "\(count) Photos"
         let editSubject = markingTargets.count == 1 ? "Photo" : subject
-        let mark: (ShortcutCommand) -> ReviewCommandAction = markTargetReady && canSelect
+        let mark: (ShortcutCommand) -> ReviewCommandAction = canSelect
             ? workspace.markCommands(targets: markingTargets, tab: tab, mode: mode) : { _ in .unavailable }
         let tag = mark(.toggleTag)
         func markItem(_ command: ShortcutCommand) -> Item {
@@ -143,7 +138,7 @@ struct PhotoContextActions {
         ]
     }
 
-    private var canSelect: Bool { (window == .preview ? tab.previewPosition : tab.position)[capture.id] != nil }
+    private var canSelect: Bool { tab.positions(in: mode)[capture.id] != nil }
 
     // Resolve the clicked group without changing the live selection just to validate the menu.
     private func command(for action: ShortcutCommand) -> ReviewCommandAction {
@@ -158,7 +153,7 @@ struct PhotoContextActions {
             return .init(isEnabled: !revealTargets.isEmpty) { workspace.revealPhotos(revealTargets) }
         case .showPreview:
             return .init(isEnabled: canSelect) {
-                if mode == .survey { frozen.choosePreviewFrame { workspace.inspectSurvey() } }
+                if mode == .survey { frozen.choosePreviewFrame { [weak owner = workspace] in owner?.inspectSurvey() } }
                 else { workspace.presentOnePhoto(capture, in: tab) }
             }
         case .pasteMetadata:
@@ -167,14 +162,16 @@ struct PhotoContextActions {
                 let current = tab.selectedIDs(in: mode)
                 let keepSelection = mode == .grid && current.isEmpty || !marksSelection && current.count < 2
                 let selection: Set<String> = keepSelection ? current : [capture.id]
-                withEditorSelection(selection) { editor in
-                    pasteMetadata(clipboard, selection: selection, in: editor)
+                withEditorSelection(selection) { actions, selection, editor in
+                    actions.pasteMetadata(clipboard, selection: selection, in: editor)
                 }
             }
         case .batchTemplate:
             let canEdit = canSelect && tab.canWrite && workspace.windowCommands(for: window)?.revealDetails != nil
             return .init(isEnabled: canEdit, reason: "Select writable photos.") {
-                withEditorSelection(Set(captures.map(\.id))) { _ in workspace.showBatchTemplate(in: window) }
+                withEditorSelection(Set(captures.map(\.id))) { actions, _, _ in
+                    actions.workspace.showBatchTemplate(in: actions.window)
+                }
             }
         default: return .unavailable
         }
@@ -189,7 +186,7 @@ struct PhotoContextActions {
         guard !workspace.hasReviewModal, !workspace.isQuitting, workspace.activeTab === tab,
               tab.lease === frozen.lease, tab.canReviewPhotos, !captures.isEmpty else { return false }
         guard window != .preview || tab.previewMode == mode else { return false }
-        let positions = mode == .survey ? tab.survey.position : tab.position
+        let positions = tab.positions(in: mode)
         let visibleTargets = captures.allSatisfy {
             tab.byID[$0.id] == $0 && (positions[$0.id] != nil || mode == .compare && tab.reference == $0.id)
         }
@@ -200,17 +197,30 @@ struct PhotoContextActions {
         return true
     }
 
-    private func withEditorSelection(_ selection: Set<String>, perform: @escaping @MainActor (ReviewMode) -> Void) {
-        let inSurvey = window == .preview && tab.mode == .survey
-        guard (inSurvey ? tab.survey.position : tab.position)[capture.id] != nil else { return }
-        if workspace.deferSelectionMetadataDeparture(in: tab.id, resume: { withEditorSelection(selection, perform: perform) }) { return }
+    private func withEditorSelection(
+        _ selection: Set<String>, perform: @escaping @MainActor (PhotoContextActions, Set<String>, ReviewMode) -> Void
+    ) {
+        guard canSelect else { return }
+        let includesClick = selection.contains(capture.id)
+        if workspace.deferPhotoCommand(
+            retaining: [capture] + selection.subtracting([capture.id]).compactMap { tab.byID[$0] },
+            in: tab, window: window,
+            resume: { [weak workspace, weak tab, window, mode, marksSelection] photos in
+                guard let workspace, let tab else { return }
+                let actions = PhotoContextActions(workspace: workspace, tab: tab, capture: photos[0], window: window)
+                let updated = Set(photos.dropFirst(includesClick ? 0 : 1).map(\.id))
+                guard actions.mode == mode, actions.marksSelection == marksSelection, updated.count == selection.count else { return }
+                actions.withEditorSelection(updated, perform: perform)
+            }
+        ) { return }
+        let inSurvey = mode == .survey
         let opensPin = window == .preview && tab.mode == .compare && tab.reference == capture.id
         let complete: @MainActor () -> Void = {
             guard self.targetsAreCurrent(in: self.mode), self.marksSelection == self.tab.marksSelection(in: self.mode),
                   self.frozen.isStillFocused(self.capture, in: self.window),
                   self.tab.selectedIDs(in: self.mode) == selection else { return }
             if opensPin { self.workspace.setPreviewLayout(.single) }
-            perform(opensPin ? .preview : self.mode)
+            perform(self, selection, opensPin ? .preview : self.mode)
         }
         if tab.selectedIDs(in: mode) == selection {
             tab.cancelPendingReviewPosition()

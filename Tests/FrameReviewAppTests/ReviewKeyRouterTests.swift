@@ -159,6 +159,19 @@ struct ReviewKeyRouterTests {
                 == .intent(.move(delta: 1, extend: false, browsingStrip: true)))
     }
 
+    @Test func shortcutMatchingSharesScopesAndPrefersExplicitAssignmentsToZoomAlias() {
+        let chord = ShortcutChord(key: "=", modifiers: .command)
+        for surface in [ReviewKeySurface.grid, .canvas] {
+            var keys = context(surface)
+            let scope: ShortcutScope = surface == .grid ? .contactSheet : .preview
+            #expect(ShortcutCommand.matching(chord, in: scope, bindings: keys.bindings) == .zoomIn)
+            keys.bindings[.rate3] = chord
+            #expect(ShortcutCommand.matching(chord, in: scope, bindings: keys.bindings) == .rate3)
+            #expect(ReviewKeyRouter.route(.init(chord: chord), in: keys) == .intent(.command(.rate3)))
+            #expect(ShortcutCommand.matching(chord, in: .metadata, bindings: keys.bindings) == nil)
+        }
+    }
+
     @Test func zoomFallbackDoesNotOverrideCustomBinding() {
         var value = context(.canvas)
         let event = ReviewKeyEvent(chord: .init(key: "=", modifiers: .command))

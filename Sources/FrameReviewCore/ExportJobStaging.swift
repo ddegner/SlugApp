@@ -83,6 +83,17 @@ struct ExportStagingRetryProof: Codable, Sendable {
     private let manifestProof: ExportStageManifestProof
 }
 
+public extension Set where Element == ExportFileType {
+    var offersSavedJPEGEmbedding: Bool { contains(.jpeg) && !contains(.xmp) }
+
+    /// The sidecar is an input to a JPEG projection even though it is omitted from the delivery.
+    func sidecarToEmbed(for capture: PhotoCapture, requested: Bool) -> URL? {
+        guard requested, offersSavedJPEGEmbedding, let raster = capture.raster,
+              MetadataEmbeddingFormat(image: raster) == .jpeg else { return nil }
+        return capture.reviewSidecar
+    }
+}
+
 public enum ExportJobStager {
     public typealias FilenameStem = @Sendable (PhotoCapture, Int) throws -> String
 
@@ -114,8 +125,7 @@ public enum ExportJobStager {
             guard !members.isEmpty else {
                 throw ExportJobStagingError.unsupportedCapture(capture.filename)
             }
-            let embeds = embedSavedJPEG && !selected.contains(.xmp) && members.contains { ExportFileType($0) == .jpeg }
-            let sidecar = embeds ? capture.reviewSidecar : nil
+            let sidecar = selected.sidecarToEmbed(for: capture, requested: embedSavedJPEG)
             let stem = try filenameStem?(capture, index)
             let names = try members.map { file in
                 guard let stem else { return file.url.lastPathComponent }

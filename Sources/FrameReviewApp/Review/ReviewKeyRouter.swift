@@ -49,7 +49,7 @@ enum ReviewKeyRouter {
             if chord == ShortcutChord(key: "escape") {
                 return event.repeating ? .consumed : .intent(.focusPhoto)
             }
-            guard let command = match(chord, context: context), command.usesMetadataEditor else { return .ignored }
+            guard let command = ShortcutCommand.matching(chord, in: .metadata, bindings: context.bindings) else { return .ignored }
             return event.repeating ? .consumed : .intent(.command(command))
         }
         guard context.surface.isThumbnailGrid || context.surface == .canvas || context.surface == .filmstrip else {
@@ -78,7 +78,7 @@ enum ReviewKeyRouter {
         if chord == ShortcutCommand.copyToClipboard.nativeChord {
             return event.repeating ? .consumed : .intent(.command(.copyToClipboard))
         }
-        if chord == ShortcutChord(key: "a", modifiers: .command) {
+        if chord == ShortcutCommand.selectAllPhotos.nativeChord {
             return event.repeating || context.surface == .filmstrip ? .consumed : .intent(.command(.selectAllPhotos))
         }
         let direction: Int?
@@ -94,7 +94,8 @@ enum ReviewKeyRouter {
                                  browsingStrip: context.surface == .filmstrip))
         }
         if context.surface == .filmstrip, context.bindings[.deselectPhotos] == chord { return .consumed }
-        guard let command = match(chord, context: context), !command.usesNativeShortcut(chord) else {
+        let scope: ShortcutScope = context.surface == .grid ? .contactSheet : .preview
+        guard let command = ShortcutCommand.matching(chord, in: scope, bindings: context.bindings), !command.usesNativeShortcut(chord) else {
             return .ignored
         }
         if command == .toggleFocusedSelection && !context.surface.isThumbnailGrid { return .ignored }
@@ -103,15 +104,5 @@ enum ReviewKeyRouter {
             return .intent(.move(delta: command == .nextFrame ? 1 : -1, extend: false, browsingStrip: true))
         }
         return .intent(.command(command))
-    }
-
-    private static func match(_ chord: ShortcutChord, context: ReviewKeyContext) -> ShortcutCommand? {
-        let scope: ShortcutScope = context.surface == .grid ? .contactSheet : .preview
-        if let command = ShortcutCommand.allCases.first(where: {
-            context.bindings[$0] == chord && ($0.shortcutScope(in: context.bindings).isAvailable(in: scope) || $0.scope == .metadata)
-        }) { return command }
-        if chord == ShortcutChord(key: "=", modifiers: .command),
-           context.bindings[.zoomIn] == ShortcutChord(key: "+", modifiers: .command) { return .zoomIn }
-        return nil
     }
 }

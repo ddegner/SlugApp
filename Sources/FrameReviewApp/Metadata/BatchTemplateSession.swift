@@ -59,22 +59,23 @@ final class BatchTemplateSession {
               gps: fields.lookupAllowed ? fields.preparation.requestedGPSFields : [], selection: selection?.scope)
     }
 
-    func canApply(_ fields: BatchTemplateFields, to selection: BatchTemplateSelection?, in workspace: Workspace) -> Bool {
-        guard let selection, selection.scope.count > 0, let tab = workspace.activeTab, tab.canWrite, !tab.isLoading,
-              !busy, !workspace.isQuitting, !workspace.hasReviewModal, workspace.batchTemplateConflict(for: selection) == nil,
-              !fields.checked.isEmpty, fields.preparation.hasWork,
-              fields.templateToApply.validationError == nil,
-              fields.preparation.inputIssue(slug: slug) == nil,
-              !fields.preparation.requiredVariables.contains("sequence") || sequenceStart != nil,
-              !hidden(fields, for: selection).requiresReview(accepted) else { return false }
-        return true
+    func applyAction(_ fields: BatchTemplateFields, to selection: BatchTemplateSelection?,
+                     in workspace: Workspace, enabled: Bool = true) -> ReviewCommandAction {
+        let sequenceIssue = fields.preparation.requiredVariables.contains("sequence") && sequenceStart == nil
+            ? "Enter a valid starting sequence." : nil
+        let issue = fields.templateToApply.validationError?.localizedDescription
+            ?? fields.preparation.inputIssue(slug: slug) ?? workspace.batchTemplateConflict(for: selection) ?? sequenceIssue
+        let ready = enabled && issue == nil && (selection?.scope.count ?? 0) > 0 && !busy && !workspace.hasReviewModal
+            && !fields.checked.isEmpty && fields.preparation.hasWork && !hidden(fields, for: selection).requiresReview(accepted)
+        return ReviewCommandAction(isEnabled: ready, reason: issue) {
+            self.apply(fields, to: selection, in: workspace)
+        }
     }
 
     func apply(_ fields: BatchTemplateFields, to selection: BatchTemplateSelection?, in workspace: Workspace) {
-        guard let selection, selection.scope == BatchTemplateSelection(tab: workspace.activeTab, mode: selection.mode)?.scope,
-              workspace.metadataLayout(for: .batch) == fields.layout, editing.draft == fields.templateToApply,
+        guard let selection, workspace.metadataLayout(for: .batch) == fields.layout, editing.draft == fields.templateToApply,
               workspace.preferences.automaticLocationLookupEnabled == fields.lookupAllowed,
-              canApply(fields, to: selection, in: workspace) else { return }
+              applyAction(fields, to: selection, in: workspace).isEnabled else { return }
         status = nil
         locationWarning = nil
         issues = nil
@@ -102,7 +103,7 @@ final class BatchTemplateSession {
                 } else {
                     issues = result
                 }
-                if selection.scope == BatchTemplateSelection(tab: workspace.activeTab, mode: selection.mode)?.scope {
+                if selection.matches(workspace.activeTab) {
                     locationWarning = result.locationWarning
                 }
             }

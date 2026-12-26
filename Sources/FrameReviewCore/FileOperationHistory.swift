@@ -585,14 +585,15 @@ extension FileOperations {
                 }))
             } catch {
                 if !submitted, error is CancellationError { break }
-                return PhotoTrashResult(captures: captures, movedFileCount: receipts.count,
-                                        failure: "\(item.original.lastPathComponent). \(error.localizedDescription)",
-                                        receipts: receipts, uncertain: submitted)
+                // Report the reviewed path even if Finder used a directory alias.
+                let failed = captures.flatMap(\.files)[receipts.count]
+                return PhotoTrashResult(captures: captures, receipts: receipts,
+                                        failure: "\(failed.url.path). \(error.localizedDescription)", uncertain: submitted)
             }
         }
         let stopped = Task.isCancelled || receipts.count < reviewed.count
-        return PhotoTrashResult(captures: captures, movedFileCount: receipts.count,
-                                failure: stopped ? "Stopped." : nil, receipts: receipts, stopped: stopped)
+        return PhotoTrashResult(captures: captures, receipts: receipts,
+                                failure: stopped ? "Stopped." : nil, stopped: stopped)
     }
 
     @discardableResult

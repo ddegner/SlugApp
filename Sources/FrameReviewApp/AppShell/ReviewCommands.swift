@@ -18,8 +18,7 @@ struct ReviewCommands: Commands {
     }
 
     private var surfaceMode: ReviewMode {
-        if activeReviewWindow != .preview { return .grid }
-        return workspace.activeTab?.previewMode ?? .preview
+        workspace.reviewMode(for: activeReviewWindow ?? .contactSheet)
     }
 
     private func historyItem(_ direction: ReviewHistoryDirection) -> some View {

@@ -287,8 +287,10 @@ struct ExternalEditorPreferencesTests {
     @Test func acceptedOpenReservesJustItsInputsThroughApplicationAcknowledgment() async throws {
         let fixture = try Fixture(["A.JPG", "B.JPG"])
         defer { fixture.remove() }
+        for name in ["A.JPG", "B.JPG"] { try writeJPEG(to: fixture.photos.appending(path: name)) }
         let editor = try fixture.makeEditor()
         let (workspace, tab) = try await fixture.open()
+        workspace.preferences.metadataWriteMode = .sidecar
         let first = try #require(tab.visible.first)
         let last = try #require(tab.visible.last)
         workspace.select(first.id, surfaceMode: .grid)
@@ -299,10 +301,21 @@ struct ExternalEditorPreferencesTests {
         var launches = 0
         try await workspace.sendToApplication(draft) { urls, _, lease in
             launches += 1
-            #expect(!workspace.canWriteMetadata(for: first, in: tab))
+            #expect(workspace.canWriteMetadata(for: first, in: tab))
             #expect(workspace.canWriteMetadata(for: last, in: tab))
             #expect(!workspace.exports.canPerformJobAction)
+            _ = try #require(workspace.rate(4, surfaceMode: .grid))
+            #expect(workspace.marksStore.entry(for: first.id).displayedRating == 4)
             workspace.select(last.id, surfaceMode: .grid)
+            _ = try #require(workspace.rate(3, surfaceMode: .grid))
+            // Only A is being opened. B can finish during the delayed acknowledgement.
+            let deadline = ContinuousClock.now + .seconds(3)
+            while workspace.marksStore.isWriting(last.id), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            #expect(workspace.marksStore.isWriting(first.id))
+            #expect(!FileManager.default.fileExists(atPath: first.sidecar.path))
+            #expect(try await workspace.metadata.read(last.sidecar).metadata.rating == 3)
             workspace.close(tab)
             #expect(lease === tab.lease)
             #expect(workspace.exports.reservation?.conflicts(with: first.primary.url) == true)
@@ -311,6 +324,8 @@ struct ExternalEditorPreferencesTests {
         #expect(launches == 1)
         #expect(workspace.exports.reservation == nil)
         #expect(workspace.exports.canPerformJobAction)
+        await workspace.metadataSaves.drainWrites()
+        #expect(try await workspace.metadata.read(first.sidecar).metadata.rating == 4)
     }
 
     @Test func applicationRejectionFailsTheWholeHandoffWithoutSendingAgain() async throws {
@@ -636,7 +651,8 @@ struct ExternalEditorPreferencesTests {
         try draft.destinations.put(item)
         draft.destinations = try JSONDecoder().decode(ExportDestinations.self, from: JSONEncoder().encode(draft.destinations))
         draft.chooseDestination(item.id)
-        #expect(item.previewTarget(in: draft) == "Photos Selects")
+        let groups = try await draft.exportNaming(for: item).groups(draft.captures)
+        #expect(groups.first?.destination == fixture.root.appending(path: "Photos Selects").path)
         #expect(draft.destinations.items.contains(original))
         #expect(draft.destinations.duplicate(item).applicationMove == item.applicationMove)
         tab.selection.removeAll() // Export owns the original selection even after focus changes.

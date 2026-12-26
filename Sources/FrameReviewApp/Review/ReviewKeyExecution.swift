@@ -59,7 +59,7 @@ extension Workspace {
             if event.chord.key == "escape" { cancel(); return true }
             if event.chord.modifiers.isEmpty { return true }
         }
-        let role: ReviewWindow = mode == .grid ? .contactSheet : .preview
+        let role = mode.window
         let preset = shortcutLibrary.activePreset
         let target: ReviewKeySurface = surface == .canvas && mode == .survey && activeTab?.survey.isInspecting == false
             ? .lightTable : surface
@@ -98,7 +98,11 @@ extension Workspace {
             switch intent {
             case .command(let command):
                 let action = reviewCommandAction(command, surfaceMode: mode)
-                guard action.isEnabled else { return false }
+                guard action.isEnabled else {
+                    guard let feedback = action.onDisabledKey else { return false }
+                    feedback()
+                    return true
+                }
                 if mode == .survey, command == .previousFrame || command == .nextFrame {
                     moveLightTableFocus(by: command == .previousFrame ? -1 : 1, key: event.chord.key)
                 } else {

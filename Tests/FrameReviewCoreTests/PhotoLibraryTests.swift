@@ -992,7 +992,10 @@ struct PhotoLibraryTests {
             try FileManager.default.removeItem(at: adjustment)
             #expect(try PhotoLibrary.changedCaptureGroups(latest) == [capture.id])
             let revised = try #require(latest.first { $0.id == capture.id })
+            #expect(!capture.matchesEditTarget(revised))
             #expect(try PhotoLibrary.captureGroupHasChanged(revised))
+            let withoutAdjustment = try #require(try await readAll(root, recursive: true).first { $0.id == capture.id })
+            #expect(!revised.matchesEditTarget(withoutAdjustment))
         }
     }
 
@@ -1005,6 +1008,7 @@ struct PhotoLibraryTests {
             #expect(try !PhotoLibrary.captureGroupHasChanged(reviewed))
 
             let latest = try #require(try await readAll(root, recursive: false).first)
+            #expect(reviewed.matchesEditTarget(latest))
             try Data([3]).write(to: latest.sidecar, options: .atomic)
             #expect(try PhotoLibrary.currentCompanions(of: [latest]).first?.metadataFilesAreCurrent() == true)
             #expect(try PhotoLibrary.changedCaptureGroups([latest]).isEmpty)
@@ -1020,6 +1024,7 @@ struct PhotoLibraryTests {
 
             let alternateSidecar = try #require(try await readAll(root, recursive: false).first)
             #expect(alternateSidecar.sidecar.lastPathComponent == "Frame.XmP")
+            #expect(!reviewed.matchesEditTarget(alternateSidecar))
             #expect(try !PhotoLibrary.captureGroupHasChanged(alternateSidecar))
         }
     }

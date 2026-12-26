@@ -551,7 +551,7 @@ struct MarkNavigationTests {
             #expect(undone.metadata.label != LocalLabel.blue.title)
             #expect(undone.metadata.rating == 4)
             #expect(tab.selection == batch)
-            workspace.performMarkButton(.rate4, in: mode)
+            workspace.markButtonAction(.rate4, for: try #require(tab.focused(in: mode)), in: mode).perform()
             await workspace.metadataSaves.write(for: current.id)?.value
             #expect(try await workspace.metadata.read(current.sidecar).metadata.rating == 0)
             for other in photos where other != current {
@@ -608,6 +608,42 @@ struct MarkNavigationTests {
             #expect(try await workspace.metadata.read(captures[1].sidecar).metadata.rating == 4)
             #expect(!FileManager.default.fileExists(atPath: captures[3].sidecar.path))
             if keepingBatch { #expect(tab.selection == batch) }
+        }
+    }
+
+    @Test(arguments: [ReviewMode.preview, .compare])
+    func previewControlsSharePresentationReadinessAcrossAllMarkRoutes(mode: ReviewMode) async throws {
+        try await withReview { workspace, tab, photos in
+            workspace.preferences.metadataWriteMode = .sidecar
+            tab.replaceCaptures(photos, complete: true, marks: [:], ratings: [:])
+            tab.mode = mode
+            tab.focus = photos[1].id
+            if mode == .compare { tab.reference = photos[0].id }
+            let window = NSWindow()
+            let driver = PreviewPresentationDriver(workspace: workspace, window: window)
+            workspace.windowRouter.register(window, as: .preview)
+            driver.stage(PreviewMarkTarget(tab: tab, capture: photos[1]))
+
+            @MainActor func actions() throws -> [ReviewCommandAction] {
+                let menu = PhotoContextActions(workspace: workspace, tab: tab, capture: photos[1])
+                let item = try #require(menu.entries.compactMap { entry -> PhotoContextActions.Item? in
+                    if case .item(let item) = entry, item.action == .toggleTag { return item }
+                    return nil
+                }.first)
+                return [item.command, workspace.markButtonAction(.toggleTag, for: photos[1], in: mode),
+                        workspace.reviewCommandAction(.toggleTag, surfaceMode: mode),
+                        workspace.paletteAction(.init(command: .toggleTag, alias: nil), surfaceMode: mode)]
+            }
+            let loading = try actions()
+            #expect(loading.allSatisfy { !$0.isEnabled && $0.disabledReason != nil })
+            #expect(Set(loading.compactMap(\.disabledReason)).count == 1)
+            driver.acknowledge(at: CACurrentMediaTime())
+            let ready = try actions()
+            #expect(ready.allSatisfy { $0.isEnabled })
+            #expect(!workspace.markButtonAction(.toggleTag, for: photos[0], in: mode).isEnabled)
+            tab.focus = photos[2].id
+            for command in ready { command.perform() }
+            #expect(!workspace.metadataSaves.hasWork)
         }
     }
 

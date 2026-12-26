@@ -48,7 +48,7 @@ struct InlineNameEditorTests {
         let firstTile = try #require(grid.item(at: IndexPath(item: 0, section: 0)) as? PhotoTile)
         let overlay = try #require(descendants(firstTile.view).compactMap { $0 as? PhotoTileOverlay }.first)
         let hit = try #require(overlay.filenameHitFrame)
-        try #require(tab.canWrite && workspace.canStartInlinePhotoRename)
+        try #require(workspace.renameProblem(for: [tab.captures[0]], in: tab) == nil)
         let clickPoint = overlay.convert(NSPoint(x: hit.midX, y: hit.midY), to: nil)
 
         // Single-click selects without entering inline edit mode.

@@ -168,7 +168,7 @@ public struct CaptureMetadataWritePlan: Sendable {
         switch mode {
         case .sidecar(let images): [sidecar] + images.map(\.url)
         case .embedImages(let projections): projections.map(\.image.url)
-        case .verifyImageOnly: sidecarWrite.sources.map(\.url)
+        case .verifyImageOnly: []
         }
     }
 
@@ -184,6 +184,13 @@ public struct CaptureMetadataWritePlan: Sendable {
 
     public var sidecar: URL { sidecarWrite.sidecar }
     public var expectedVersion: XMPVersion { sidecarWrite.expectedVersion }
+}
+
+extension PhotoCapture {
+    public var pairedJPEGMetadataSource: PhotoFile? {
+        guard !hasAmbiguousCompanions, isPair, let raster, MetadataEmbeddingFormat(image: raster) == .jpeg else { return nil }
+        return raster
+    }
 }
 
 public enum PairedJPEGMetadataImportMode: String, CaseIterable, Identifiable, Sendable {
@@ -1896,10 +1903,7 @@ public actor XMPStore {
         _ mode: PairedJPEGMetadataImportMode, to capture: PhotoCapture, policy: MetadataWritePolicy,
         readOrder: MetadataReadOrder = .default
     ) throws -> PairedJPEGMetadataImportPlan {
-        guard !capture.hasAmbiguousCompanions, capture.primary.kind == .raw,
-              let jpeg = capture.raster, JPEGXMPLayout.hasJPEGExtension(jpeg.url) else {
-            throw XMPStoreError.invalidLocation
-        }
+        guard let jpeg = capture.pairedJPEGMetadataSource else { throw XMPStoreError.invalidLocation }
         try Task.checkCancellation()
         let sources = [capture.primary, jpeg]
         try Self.requireCurrentSources(sources)

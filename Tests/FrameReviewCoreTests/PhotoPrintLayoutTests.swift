@@ -40,10 +40,13 @@ struct PhotoPrintLayoutTests {
         let mixed = [source(2_000, 3_000), photographs[0]]
         let blocked = Layout.resolve(.init(type: .contactSheet, paper: letter, options: options, sources: mixed))
         #expect(!blocked.canPrint)
+        #expect(blocked.blockingIssue?.sourceIndex == 0)
+        #expect(blocked.blockingIssue?.issue == .outsidePrintableArea)
         #expect(blocked.pages[0].placements[0].issues.contains(.outsidePrintableArea))
         options.orientation = .horizontal
         let turned = Layout.resolve(.init(type: .contactSheet, paper: letter, options: options, sources: mixed))
         #expect(turned.canPrint)
+        #expect(turned.blockingIssue == nil)
         #expect(turned.pages[0].placements.map(\.clockwiseTurns) == [1, 0])
     }
 
@@ -105,5 +108,7 @@ struct PhotoPrintLayoutTests {
         #expect(a.pages[0].placements[0].issues.contains(.lowResolution(80)))
         #expect(a.pages[1].placements[0].clockwiseTurns == 0)
         #expect(!a.canPrint && a.pages[2].placements[0].issues.contains(.unavailable))
+        #expect(a.blockingIssue?.sourceIndex == 2)
+        #expect(a.blockingIssue?.issue == .unavailable)
     }
 }

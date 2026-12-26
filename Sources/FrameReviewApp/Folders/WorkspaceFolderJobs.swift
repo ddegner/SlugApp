@@ -172,8 +172,8 @@ extension Workspace {
                     let canonical = originals.isEmpty ? reviewDirectory(for: plan.source.deletingLastPathComponent())
                         .appendingPathComponent(plan.source.lastPathComponent, isDirectory: true) : originals[index]
                     let lease = FolderLease(plan.destination, parent: parent ?? (try? access.authorization(for: plan.destination)))
-                    relocateReviewFolder(from: source, into: lease, canonicalSource: canonical,
-                                         caseSensitive: PhotoLibrary.caseSensitiveNames(at: plan.destination))
+                    let move = FolderRelocation(from: source, to: lease.url, canonicalSource: canonical)
+                    relocateReviewFolder(move, into: lease, caseSensitive: PhotoLibrary.caseSensitiveNames(at: plan.destination))
                 case .location(let location):
                     if location.trash != nil { forgetTrashedFolder(location.original) }
                     refreshFoldersContaining(location.original)

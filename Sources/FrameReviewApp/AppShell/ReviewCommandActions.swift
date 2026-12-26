@@ -43,6 +43,7 @@ struct ReviewCommandAction {
     let isEnabled: Bool
     var isChecked: Bool
     let perform: () -> Void
+    var onDisabledKey: (() -> Void)?
 
     init(isEnabled: Bool, isChecked: Bool = false, reason: String? = nil, perform: @escaping () -> Void) {
         self.isEnabled = isEnabled
@@ -253,17 +254,11 @@ extension Workspace {
 
     func permitsPreviewMark(in surfaceMode: ReviewMode?, for capture: PhotoCapture?) -> Bool {
         let mode = surfaceMode ?? activeReviewMode
-        if activeTab?.marksSelection(in: mode) == true { return true }
-        if let window = previewWindow, let tab = activeTab, let capture, let current = tab.previewFocused,
-           previewPresentation.window === window,
-           let target = previewPresentation.readyTarget,
-           target == PreviewMarkTarget(tab: tab, capture: current),
-           target == PreviewMarkTarget(tab: tab, capture: capture) {
-            previewMarkNotice = nil
-            return true
-        }
-        if previewMarkNotice == nil { previewMarkNotice = UUID() }
-        return false
+        guard let tab = activeTab, let capture, let current = tab.previewFocused,
+              tab.isCandidate(current, in: mode), let ready = previewPresentation.readyTarget,
+              let window = previewWindow, previewPresentation.window === window else { return false }
+        return ready == PreviewMarkTarget(tab: tab, capture: current)
+            && ready == PreviewMarkTarget(tab: tab, capture: capture)
     }
 
     func handleMetadataEditorShortcut(_ event: NSEvent, in window: NSWindow, role: ReviewWindow, owner: UUID) -> Bool {
@@ -277,7 +272,7 @@ extension Workspace {
               reviewShortcutSurfaces.acceptsMetadataTextShortcuts(in: role, owner: owner),
               let chord = ShortcutChord(event: event)
         else { return false }
-        let mode: ReviewMode = role == .contactSheet ? .grid : activeTab?.previewMode ?? .preview
+        let mode = reviewMode(for: role)
         return routeReviewKey(ReviewKeyEvent(chord: chord, repeating: event.isARepeat),
                               surface: .metadata, mode: mode)
     }
@@ -358,7 +353,7 @@ extension Workspace {
         default: break
         }
         guard !hasReviewModal, !transferReconnectIsKey else { return .unavailable }
-        let window: ReviewWindow = surfaceMode == .grid ? .contactSheet : .preview
+        let window = surfaceMode.window
         if command == .findCommands {
             guard commandPalette == nil, let owner = windowRouter.keyWindow,
                   windowRouter.window(for: window) === owner, permitsReviewCommands(in: owner) else { return .unavailable }
@@ -485,9 +480,9 @@ extension Workspace {
         case .deselectPhotos:
             guard let tab else { return .unavailable }
             let targets = tab.selectedIDs(in: surfaceMode)
-            guard !targets.isEmpty else { return .unavailable }
-            return action { [selection = tab.selection] in
-                guard self.activeTab === tab, tab.selection == selection else { return }
+            guard tab.canReviewPhotos, !targets.isEmpty || tab.hasAnchor(in: surfaceMode) else { return .unavailable }
+            return action { [selection = tab.selection, anchor = tab.anchor] in
+                guard self.activeTab === tab, tab.selection == selection, tab.anchor == anchor else { return }
                 self.clearSelection(surfaceMode: surfaceMode, keepingFocus: true, removing: targets)
             }
         case .findByFilename: return action(canReview) { self.findFilename() }
@@ -510,7 +505,8 @@ extension Workspace {
         case .compareHorizontally: return comparisonAction(.horizontal, from: window)
         case .compareVertically: return comparisonAction(.vertical, from: window)
         case .pinReference:
-            return action(surfaceMode == .compare && canPinComparisonReference) { self.pinReference() }
+            guard surfaceMode == .compare, let tab, tab.mode == .compare else { return .unavailable }
+            return comparisonAction(tab.previewLayout, from: window, pinning: true)
         case .zoomIn, .zoomOut:
             guard surfaceMode == .grid, canReview else { return .unavailable }
             let direction = command == .zoomIn ? 1 : -1
@@ -606,10 +602,10 @@ extension Workspace {
 
     func arrivalAction(in tab: ReviewTab, arrivals: [String]) -> ReviewCommandAction {
         let ready = activeTab === tab && tab.canReviewPhotos && tab.mode != .survey && !isQuitting && !hasReviewModal
-        return .init(isEnabled: ready && !arrivals.isEmpty, reason: "No new photos in this view.") { [weak self] in
-            guard let self, self.activeTab === tab, let newest = arrivals.last, tab.visibleArrivals.contains(newest) else { return }
-            if self.deferSelectionMetadataDeparture(in: tab.id, resume: { [weak self] in
-                self?.arrivalAction(in: tab, arrivals: arrivals).perform()
+        return .init(isEnabled: ready && !arrivals.isEmpty, reason: "No new photos in this view.") { [weak self, weak tab] in
+            guard let self, let tab, self.activeTab === tab, let newest = arrivals.last, tab.visibleArrivals.contains(newest) else { return }
+            if self.deferPhotoCommand(retaining: arrivals.compactMap { tab.byID[$0] }, in: tab, resume: { [weak self, weak tab] photos in
+                if let tab { self?.arrivalAction(in: tab, arrivals: photos.map(\.id)).perform() }
             }) { return }
             tab.inspect(newest, in: tab.mode)
             tab.revealArrivals(arrivals)
@@ -646,13 +642,14 @@ extension Workspace {
         }
     }
 
-    func performMarkButton(_ command: ShortcutCommand, in mode: ReviewMode) {
-        let action = reviewCommandAction(command, surfaceMode: mode)
-        if command.rating != nil && action.isChecked {
-            reviewCommandAction(.rate0, surfaceMode: mode).perform()
-        } else {
-            action.perform()
-        }
+    /// Controls showing one photo must never redirect their click to a different selection.
+    func markButtonAction(_ command: ShortcutCommand, for displayed: PhotoCapture, in mode: ReviewMode) -> ReviewCommandAction {
+        guard let tab = activeTab else { return .unavailable }
+        let targets = tab.markingTargets(in: mode)
+        guard targets.contains(displayed) else { return .unavailable }
+        let resolve = markCommands(targets: targets, tab: tab, mode: mode)
+        let action = resolve(command)
+        return command.rating != nil && action.isChecked ? resolve(.rate0) : action
     }
 
     func markCommand(_ command: ShortcutCommand, targets: [PhotoCapture], tab: ReviewTab,
@@ -662,13 +659,19 @@ extension Workspace {
 
     /// One eligibility check per target set. Each command still has its own checkmark.
     func markCommands(targets: [PhotoCapture], tab: ReviewTab, mode: ReviewMode) -> (ShortcutCommand) -> ReviewCommandAction {
+        guard activeTab === tab, !hasReviewModal, !isQuitting, !transferReconnectIsKey else { return { _ in .unavailable } }
         guard !targets.isEmpty else {
             let reason = mode == .grid ? "Use the arrow keys to focus a photo." : "Select a photo in this view."
             return { _ in .init(isEnabled: false, reason: reason) {} }
         }
-        if let blocked = targets.first(where: { !canWriteMetadata(for: $0, in: tab) }) {
-            let reason = transferBlock(for: blocked) ?? sidecarWriteProblem(for: blocked)
-                ?? (blocked.hasAmbiguousCompanions ? "Check ambiguous companion files." : "Metadata is unavailable for \(blocked.filename).")
+        if !tab.marksSelection(in: mode), !permitsPreviewMark(in: mode, for: targets.first) {
+            var waiting = ReviewCommandAction(isEnabled: false, reason: "Wait for the photo to appear.") {}
+            waiting.onDisabledKey = { [weak self] in
+                if self?.previewMarkNotice == nil { self?.previewMarkNotice = UUID() }
+            }
+            return { _ in waiting }
+        }
+        if let reason = targets.lazy.compactMap({ self.markWriteProblem(for: $0, in: tab) }).first {
             return { _ in .init(isEnabled: false, reason: reason) {} }
         }
         return { command in self.availableMark(command, targets: targets, tab: tab, mode: mode) }
@@ -696,6 +699,7 @@ extension Workspace {
         return .init(isEnabled: true, isChecked: checked) {
             guard self.activeTab === tab, inspecting == !tab.marksSelection(in: mode),
                   !inspecting || self.permitsPreviewMark(in: mode, for: targets.first) else { return }
+            if inspecting { self.previewMarkNotice = nil }
             self.registerReviewMark(value, for: targets, in: tab, mode: mode)
         }
     }
@@ -711,16 +715,26 @@ extension Workspace {
     }
 
     // The Contact Sheet opens a comparison. Preview can also rotate an existing pair.
-    func comparisonAction(_ layout: ReviewPreviewLayout, from window: ReviewWindow) -> ReviewCommandAction {
+    func comparisonAction(_ layout: ReviewPreviewLayout, from window: ReviewWindow, pinning: Bool = false) -> ReviewCommandAction {
         guard let tab = activeTab, tab.canReviewPhotos, !isQuitting, !hasReviewModal, !transferReconnectIsKey else {
             return .unavailable
         }
-        let rotating = window == .preview && tab.mode == .compare
-        let selected = layout == .survey ? tab.mode == .survey : rotating && tab.previewLayout == layout
-        return .init(isEnabled: layout == .survey || rotating || canOpenComparison, isChecked: selected,
-                     reason: "Choose two photos to compare.") {
-            guard self.activeTab === tab else { return }
-            self.setPreviewLayout(layout, from: window)
+        if layout == .survey {
+            return .init(isEnabled: true, isChecked: tab.mode == .survey) {
+                if self.activeTab === tab { self.showSurvey() }
+            }
+        }
+        if !pinning, window == .preview, tab.mode == .compare {
+            return .init(isEnabled: true, isChecked: tab.previewLayout == layout) {
+                guard self.activeTab === tab, tab.mode == .compare else { return }
+                tab.comparisonIsVertical = layout == .vertical
+            }
+        }
+        guard let frames = tab.comparisonFrames(usingCurrentAsReference: pinning) else {
+            return .init(isEnabled: false, reason: "Choose two photos to compare.") {}
+        }
+        return .init(isEnabled: true) {
+            self.showComparison(reference: frames.reference, candidate: frames.candidate, in: tab, layout: layout, from: window)
         }
     }
 
@@ -740,6 +754,7 @@ extension Workspace {
                 return .unavailable
             }
             if needsHiddenReview(session.draft) { return .init(isEnabled: false, reason: "Review hidden changes.") {} }
+            if let problem = selectionMetadataWriteProblem(session) { return .init(isEnabled: false, reason: problem) {} }
             return ReviewCommandAction(
                 isEnabled: session.canSave,
                 reason: session.hasInvalidKeywords ? "Check keyword quotes." : session.message
@@ -761,10 +776,8 @@ extension Workspace {
         if let paste, needsHiddenReview(paste.draft) { problem = "Review hidden changes." }
         else if session.isDirty && draft == nil { problem = XMPStoreError.sourceChanged.localizedDescription }
         else if draft?.invalidKeywordInput != nil { problem = "Check keyword quotes." }
-        else if photo.hasAmbiguousCompanions { problem = "Check ambiguous companion files." }
-        else if !canWriteMetadata(for: photo, in: tab) {
-            problem = transferBlock(for: photo) ?? sidecarWriteProblem(for: photo) ?? "Metadata needs a writable folder."
-        } else if marks.isPending && paste?.canFollowMark(in: marksStore) != true && !(paste == nil && (hasScheduledMetadataAutosave(for: photo)
+        else if let blocked = metadataWriteProblem(for: photo, in: tab) { problem = blocked }
+        else if marks.isPending && paste?.canFollowMark(in: marksStore) != true && !(paste == nil && (hasScheduledMetadataAutosave(for: photo)
                     || (canAdvance && session.editsToSave.isEmpty))) {
             problem = "A save is in progress."
         } else if !canAdvance && !(paste?.draft.canApply ?? (!session.editsToSave.isEmpty || retryableInspectorWrite(for: photo) != nil)) {

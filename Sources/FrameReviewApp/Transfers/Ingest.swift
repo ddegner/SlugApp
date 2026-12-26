@@ -55,13 +55,23 @@ struct IngestSourceEntry: Identifiable, Sendable {
         }
     }
 
-    func incoming(for route: IngestHistoryRoute?) -> Self? {
-        guard let route, !captures.isEmpty else { return self }
-        guard let history, history.route == route, history.problem == nil else { return nil }
+    fileprivate func checkedHistory(for route: IngestHistoryRoute?) throws -> IngestSourceHistory? {
+        guard let route, !captures.isEmpty else { return nil }
+        guard let history, history.route == route else { throw IngestInputError.historyUnavailable(nil) }
+        if let problem = history.problem { throw IngestInputError.historyUnavailable(problem) }
+        return history
+    }
+
+    /// The form uses the same partition as the planner. Only the latter collects proof for each skip.
+    func incoming(
+        for route: IngestHistoryRoute?, skipping: (IngestSourceCaptureReceipt?) throws -> Void = { _ in }
+    ) throws -> Self {
+        guard let history = try checkedHistory(for: route) else { return self }
         var incoming = self
-        incoming.captures = captures.filter { capture in
-            guard let entry = history.entries[capture.id] else { return true }
-            return entry.match != .completed
+        incoming.captures = try captures.filter { capture in
+            guard let entry = history.entries[capture.id], entry.match == .completed else { return true }
+            try skipping(entry.receipt)
+            return false
         }
         let ids = Set(incoming.captures.map(\.id))
         incoming.captureDates = captureDates.filter { ids.contains($0.key) }
@@ -103,6 +113,37 @@ extension IngestDraft {
     var checkingIngestHistory: Bool {
         guard let route = ingestHistoryRoute else { return false }
         return ingestSources.contains { !$0.captures.isEmpty && $0.problem == nil && $0.history?.route != route }
+    }
+
+    var needsHistoryReview: Bool {
+        checkingIngestHistory || (ingestOptions.incremental && ingestSources.contains { $0.history?.problem != nil })
+    }
+
+    var ingestMetadataError: CaptionTemplate.ValidationError? {
+        ingestOptions.metadata.validationError ?? creatorDetails?.validationError
+    }
+
+    func ingestInputFeedback(destinationName: (String) -> String? = { _ in nil }) -> IngestStartFeedback? {
+        guard !ingestSources.isEmpty else { return .init(field: .sources, message: "Choose an ingest source.") }
+        if let failed = ingestSources.first(where: { $0.problem != nil }) {
+            return .init(field: .source(failed.lease.url.path), message: failed.problem ?? "Read the ingest source again.")
+        }
+        if let scanning = ingestSources.first(where: \.scanning) {
+            return .init(field: .source(scanning.lease.url.path), message: "Wait for the ingest source to finish reading.")
+        }
+        guard ingestSources.contains(where: { !$0.captures.isEmpty }) else {
+            return .init(field: .sources, message: "Choose an ingest source that contains photos.")
+        }
+        func reconnect(_ path: String, field: IngestStartField) -> IngestStartFeedback {
+            let name = destinationName(path) ?? URL(filePath: path).lastPathComponent
+            return .init(field: field, message: "Reconnect \(name).")
+        }
+        guard primary != nil else {
+            if let path = ingestOptions.primaryPath { return reconnect(path, field: .primaryDestination) }
+            return .init(field: .primaryDestination, message: "Choose the ingest destination.")
+        }
+        if let path = ingestOptions.backupPath, backup == nil { return reconnect(path, field: .backupDestination) }
+        return nil
     }
 }
 
@@ -326,7 +367,7 @@ extension Workspace {
                 checkIngestHistory(for: inventory, route: route, in: draft,
                                    refresh: refreshFailedHistory && inventory.history?.problem != nil)
             }
-            guard let source = inventory.incoming(for: route), !source.captures.isEmpty else {
+            guard let source = try? inventory.incoming(for: route), !source.captures.isEmpty else {
                 draft.ingestSourceWork.removeValue(forKey: inventory.id)?.task.cancel()
                 draft.ingestSources[index].readingLocation = false
                 continue
@@ -619,16 +660,12 @@ extension Workspace {
             draft.ingestStartFeedback = feedback
             return nil
         }
-        guard !hiddenIngestChanges(draft).requiresReview(draft.acceptedHiddenChanges) else {
-            draft.ingestStartFeedback = .init(field: .metadata, message: "Review the hidden metadata changes before starting.")
-            return nil
-        }
-        guard draft.qualifies else { return nil }
+        guard confirmsHiddenIngestChanges(draft) else { return nil }
         guard let operations else {
             draft.error = operationsError ?? "The transfer journal is unavailable."
             return nil
         }
-        let needsHistory = ingestHistoryNeedsReview(draft)
+        let needsHistory = draft.needsHistoryReview
         let hasIncoming = draft.incomingIngestSources.contains { !$0.captures.isEmpty }
         guard let task = previewIngest(draft, operations: operations, startWhenReady: true) else { return nil }
         if !needsHistory, hasIncoming { acceptIngestStart(draft) }
@@ -646,41 +683,25 @@ extension Workspace {
         }
     }
 
-    private func ingestHistoryNeedsReview(_ draft: IngestDraft) -> Bool {
-        draft.checkingIngestHistory || (draft.ingestOptions.incremental && draft.ingestSources.contains { $0.history?.problem != nil })
+    private func confirmsHiddenIngestChanges(_ draft: IngestDraft) -> Bool {
+        guard hiddenIngestChanges(draft).requiresReview(draft.acceptedHiddenChanges) else { return true }
+        if draft.hasReview { draft.invalidatePlan() }
+        draft.ingestStartFeedback = .init(field: .metadata, message: "Review the hidden metadata changes before starting.")
+        return false
     }
 
     private func ingestStartFeedback(for draft: IngestDraft, options: IngestOptions) -> IngestStartFeedback? {
-        guard !draft.ingestSources.isEmpty else {
-            return .init(field: .sources, message: "Choose an ingest source.")
-        }
-        if let failed = draft.ingestSources.first(where: { $0.problem != nil }) {
-            return .init(field: .source(failed.lease.url.path), message: failed.problem ?? "Read the ingest source again.")
-        }
-        if let scanning = draft.ingestSources.first(where: \.scanning) {
-            return .init(field: .source(scanning.lease.url.path), message: "Wait for the ingest source to finish reading.")
-        }
-        guard draft.ingestSources.contains(where: { !$0.captures.isEmpty }) else {
-            return .init(field: .sources, message: "Choose an ingest source that contains photos.")
-        }
-        func reconnect(_ path: String, field: IngestStartField) -> IngestStartFeedback {
-            let name = saved.ingestDestinations.first { $0.id == path }?.name ?? URL(filePath: path).lastPathComponent
-            return .init(field: field, message: "Reconnect \(name).")
-        }
-        guard draft.primary != nil else {
-            if let path = options.primaryPath { return reconnect(path, field: .primaryDestination) }
-            return .init(field: .primaryDestination, message: "Choose the ingest destination.")
-        }
-        if let path = options.backupPath, draft.backup == nil {
-            return reconnect(path, field: .backupDestination)
-        }
-        if ingestHistoryNeedsReview(draft) { return nil }
+        if let input = draft.ingestInputFeedback(destinationName: { path in
+            saved.ingestDestinations.first { $0.id == path }?.name
+        }) { return input }
+        if draft.needsHistoryReview { return nil }
         guard let firstCapture = draft.incomingIngestSources.lazy.compactMap({ $0.captures.first }).first else { return nil }
-        return ingestOptionsFeedback(options, creatorDetails: draft.creatorDetails, metadataVariables: ingestMetadataVariables(for: draft), firstCapture: firstCapture)
+        return ingestOptionsFeedback(options, metadataError: draft.ingestMetadataError,
+                                     metadataVariables: ingestMetadataVariables(for: draft), firstCapture: firstCapture)
     }
 
     private func ingestOptionsFeedback(
-        _ options: IngestOptions, creatorDetails: CaptionTemplate?, metadataVariables: Set<String>, firstCapture: PhotoCapture
+        _ options: IngestOptions, metadataError: CaptionTemplate.ValidationError?, metadataVariables: Set<String>, firstCapture: PhotoCapture
     ) -> IngestStartFeedback? {
         if options.needsSlug(for: metadataVariables), options.slug.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return .init(field: .slug, message: "Enter a slug.")
@@ -696,7 +717,7 @@ extension Workspace {
                                        captureDay: captureDay)
         }
         catch { return .init(field: .fileNames, message: error.localizedDescription) }
-        if let error = options.metadata.validationError ?? creatorDetails?.validationError {
+        if let error = metadataError {
             return .init(field: .metadata, message: error.localizedDescription)
         }
         return nil
@@ -712,6 +733,7 @@ extension Workspace {
         let options = draft.ingestOptions
         let rules = ingestMetadataRules(for: draft)
         let metadataVariables = rules.preparation.referencedVariables
+        let metadataError = draft.ingestMetadataError
         let metadataName = ingestTemplateName(options.template)
         let historyRoute = draft.ingestHistoryRoute
         let writePolicy = preferences.metadataWriteMode
@@ -740,9 +762,10 @@ extension Workspace {
                     try Task.checkCancellation()
                 }
                 guard draft.isCurrentPreview(request), self.dialog === draft else { return }
-                _ = try Self.skippedIngestReceipts(draft.ingestSources, route: historyRoute)
+                for source in draft.ingestSources { _ = try source.checkedHistory(for: historyRoute) }
                 if let first = draft.incomingIngestSources.lazy.compactMap({ $0.captures.first }).first {
-                    if let feedback = self.ingestOptionsFeedback(options, creatorDetails: draft.creatorDetails, metadataVariables: metadataVariables, firstCapture: first) {
+                    if let feedback = self.ingestOptionsFeedback(options, metadataError: metadataError,
+                                                                 metadataVariables: metadataVariables, firstCapture: first) {
                         if startWhenReady { draft.ingestStartFeedback = feedback }
                         else { draft.error = feedback.message }
                         return
@@ -1012,35 +1035,19 @@ extension Workspace {
                                                  operations: operations, locations: nil).0
     }
 
-    nonisolated private static func skippedIngestReceipts(
-        _ sources: [IngestSourceEntry], route: IngestHistoryRoute?
-    ) throws -> [IngestSourceCaptureReceipt] {
-        guard let route else { return [] }
-        var skipped: [IngestSourceCaptureReceipt] = []
-        for source in sources where !source.captures.isEmpty {
-            guard let history = source.history, history.route == route else { throw IngestInputError.historyUnavailable(nil) }
-            if let problem = history.problem { throw IngestInputError.historyUnavailable(problem) }
-            for capture in source.captures {
-                guard let entry = history.entries[capture.id] else { continue }
-                switch entry.match {
-                case .new, .incomplete: continue
-                case .completed:
-                    guard let receipt = entry.receipt else { throw IngestInputError.historyUnavailable(nil) }
-                    skipped.append(receipt)
-                }
-            }
-        }
-        return skipped
-    }
-
     private func planIngestWithLocations(
         sources: [IngestSourceEntry], options: IngestOptions, metadata: MetadataTemplatePreparation, date: Date, writePolicy: MetadataWritePolicy,
         primary: FolderLease, backup: FolderLease?, operations: FileOperations, locations: IngestPlaceResults?,
         jobID: UUID = UUID(), onCheckingCaptures: (@Sendable (Int, Int) -> Void)? = nil
     ) async throws -> (IngestPreview, IngestLocationSummary, IngestSequenceNumbers) {
         let route = IngestHistoryRoute(primary: primary.url, backup: backup?.url)
-        let skipped = try Self.skippedIngestReceipts(sources, route: options.incremental ? route : nil)
-        var incoming = sources.compactMap { $0.incoming(for: options.incremental ? route : nil) }
+        var skipped: [IngestSourceCaptureReceipt] = []
+        var incoming = try sources.map { source in
+            try source.incoming(for: options.incremental ? route : nil) { receipt in
+                guard let receipt else { throw IngestInputError.historyUnavailable(nil) }
+                skipped.append(receipt)
+            }
+        }
         if !options.incremental {
             // Ordinary ingests record source history too, so the next Incremental Ingest can find them.
             let entries = try await operations.ingestSourceHistory(for: sources.flatMap(\.historyCaptures),
@@ -1088,11 +1095,7 @@ extension Workspace {
 
     func commitIngest(_ draft: IngestDraft, operations: FileOperations, activationRevision: UUID) -> Task<Void, Never>? {
         guard dialog === draft, let review = draft.review, !review.preview.items.isEmpty else { return nil }
-        guard !hiddenIngestChanges(draft).requiresReview(draft.acceptedHiddenChanges) else {
-            draft.invalidatePlan()
-            draft.ingestStartFeedback = .init(field: .metadata, message: "Review the hidden metadata changes before starting.")
-            return nil
-        }
+        guard confirmsHiddenIngestChanges(draft) else { return nil }
         guard review.matches(draft) else {
             draft.invalidatePlan()
             draft.error = Self.ingestOptionsChanged
@@ -1243,17 +1246,11 @@ extension Workspace {
                     capture, run: run, sequence: IngestOptions.formatSequence(sequence, digits: options.sequenceDigits), date: captureDate,
                     report: source.gpsReports[capture.id], locations: gpsLocations, summary: &locationSummary
                 )
-                let capturePatch = prepared.patch
                 warnings.record(prepared.unresolved)
-                let files = capture.files.filter { capturePatch == nil || $0.kind != .xmp }.map(\.url)
                 groups.append(IngestGroup(
-                    files: files, relativeDirectory: folder, outputStem: outputStem,
-                    metadata: capturePatch.map {
-                        PhotoCopyMetadata(image: capture.primary.url, sidecar: capture.sidecar, patch: $0,
-                                          writePolicy: writePolicy, readOrder: metadata.readOrder)
-                    },
-                    expectedNoSidecar: capturePatch == nil && !files.contains(capture.sidecar) ? capture.reviewSidecar : nil,
-                    sourceRoot: root, reviewedCapture: capturePatch == nil && gpsLocations == nil ? nil : capture,
+                    copy: PhotoCopyGroup(capture: capture, outputStem: outputStem, patch: prepared.patch,
+                                         writePolicy: writePolicy, readOrder: metadata.readOrder),
+                    relativeDirectory: folder, sourceRoot: root,
                     sourceReceipt: source.history?.entries[capture.id]?.receipt
                 ))
             }

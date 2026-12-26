@@ -19,10 +19,10 @@ extension FileOperations {
     // Plain copies carry the matching sidecars at planning time. Only
     // transformed photos require all their reviewed metadata inputs.
     private func resolvePhotoCopyInputs(
-        _ groups: [PhotoCopyGroup], fileTypes: Set<ExportFileType>?, metadataGroups: Set<Int>
+        _ groups: [PhotoCopyGroup], fileTypes: Set<ExportFileType>?
     ) throws -> [PhotoCopyGroup] {
-        let indices = groups.indices.filter { groups[$0].reviewedCapture != nil && !metadataGroups.contains($0) }
-        let transformed = groups.indices.compactMap { metadataGroups.contains($0) ? groups[$0].reviewedCapture : nil }
+        let indices = groups.indices.filter { groups[$0].reviewedCapture != nil && !groups[$0].transformsMetadata }
+        let transformed = groups.compactMap { $0.transformsMetadata ? $0.reviewedCapture : nil }
         if let changed = try PhotoLibrary.firstChangedReviewedCapture(transformed) {
             throw FileOperationError.changedCopySelection(changed.primary.url)
         }
@@ -38,12 +38,8 @@ extension FileOperations {
             guard let reviewed = group.reviewedCapture, Set(reviewed.files) != Set(capture.files) else { continue }
             // A component choice follows the current photo. An explicit list stays literal.
             guard let fileTypes else { continue }
-            let members = capture.files(matching: fileTypes)
-            resolved[index] = PhotoCopyGroup(
-                files: members.map(\.url), outputStem: group.outputStem,
-                expectedNoSidecar: fileTypes.contains(.xmp) && !members.contains(where: { $0.kind == .xmp }) ? capture.reviewSidecar : nil,
-                reviewedCapture: capture
-            )
+            resolved[index] = PhotoCopyGroup(capture: capture, fileTypes: fileTypes, outputStem: group.outputStem,
+                                             embedSavedJPEG: group.requestsSavedJPEG)
         }
         return resolved
     }
@@ -52,8 +48,8 @@ extension FileOperations {
         groups: [PhotoCopyGroup], destination: URL, subfolder: String? = nil, conflicts: PhotoCopyCollisionPolicy,
         jobID: UUID = UUID(), fileTypes: Set<ExportFileType>? = nil
     ) throws -> PhotoCopyPreview {
-        let metadataGroups = Set(groups.indices.filter { groups[$0].metadata != nil || groups[$0].embedSavedJPEG })
-        let groups = try resolvePhotoCopyInputs(groups, fileTypes: fileTypes, metadataGroups: metadataGroups)
+        let groups = try resolvePhotoCopyInputs(groups, fileTypes: fileTypes)
+        let metadataGroups = Set(groups.indices.filter { groups[$0].transformsMetadata })
         let templateDate = copyTemplateDate()
         let root = try JobDirectory(url: destination, writable: true)
         let output: JobDirectory?
@@ -213,7 +209,7 @@ extension FileOperations {
                 try Task.checkCancellation()
                 guard !capture.hasAmbiguousCompanions else { throw FileOperationError.changed(capture.primary.url) }
                 return try capture.files.map { file in
-                    let source = resolveCopyPath(file.url)
+                    let source = PhotoLibrary.resolvedMemberURL(file.url)
                     guard sources.insert(source).inserted else { throw FileOperationError.duplicateSource(file.url) }
                     reviewed[source] = file
                     return source
@@ -347,7 +343,7 @@ extension FileOperations {
             // Grouping sets one Keep Both stem. Execution keeps the original pasteboard order,
             // even when another file appears between the JPEG and its sidecar.
             var remaining = Dictionary(uniqueKeysWithValues: job.items.map { ($0.source, $0) })
-            job.items = finderOrder.compactMap { remaining.removeValue(forKey: resolveCopyPath($0)) }
+            job.items = finderOrder.compactMap { remaining.removeValue(forKey: PhotoLibrary.resolvedMemberURL($0)) }
             guard remaining.isEmpty else { throw FileOperationError.invalidRecipe }
         }
         return try await commitPhotoTransfer(job, beforeCommit: beforeCommit)
@@ -975,8 +971,7 @@ extension FileOperations {
               !original.lastPathComponent.utf8.contains(0) else {
             throw FileOperationError.unavailable(original, "Choose a local file.")
         }
-        let parent = original.deletingLastPathComponent().resolvingSymlinksInPath()
-        let source = parent.appendingPathComponent(original.lastPathComponent, isDirectory: false)
+        let source = PhotoLibrary.resolvedMemberURL(original)
         guard seen.insert(source).inserted else { throw FileOperationError.duplicateSource(source) }
         return (source, try FileVersion.read(source, matching: reviewed))
     }
@@ -1151,7 +1146,7 @@ extension FileOperations {
         func reviewedFile(at url: URL) -> PhotoFile? {
             group.reviewedCapture?.files.first { $0.url.path == url.path }
         }
-        if group.metadata == nil, !group.embedSavedJPEG, group.files.count == 1, let image = group.files.first,
+        if !group.transformsMetadata, group.files.count == 1, let image = group.files.first,
            PhotoFile.Kind.from(extension: image.pathExtension)?.isImage == true {
             let source = try readPlannedSource(image, seen: &seen, reviewed: reviewedFile(at: image))
             return CopyCaptureInput(sources: [source], members: [source.0],
@@ -1170,7 +1165,7 @@ extension FileOperations {
             strictEmbedding || group.metadata == nil || PhotoFile.Kind.from(extension: $0.pathExtension) != .xmp
         }
         if strictEmbedding, let sidecar = group.metadata?.sidecar, !originalFiles.contains(sidecar),
-           try FileVersion.readIfPresent(resolveCopyPath(sidecar)) != nil {
+           try FileVersion.readIfPresent(PhotoLibrary.resolvedMemberURL(sidecar)) != nil {
             originalFiles.append(sidecar)
         }
         guard !originalFiles.isEmpty else { return nil }
@@ -1189,7 +1184,7 @@ extension FileOperations {
         if group.embedSavedJPEG {
             guard let capture = group.reviewedCapture, let sidecar = capture.reviewSidecar,
                   let raster = capture.raster, MetadataEmbeddingFormat(image: raster) == .jpeg,
-                  let source = sources.first(where: { $0.0 == resolveCopyPath(raster.url) }) else {
+                  let source = sources.first(where: { $0.0 == PhotoLibrary.resolvedMemberURL(raster.url) }) else {
                 throw FileOperationError.invalidRecipe
             }
             deliveryJPEG = (raster, source.0, source.1, sidecar)
@@ -1198,8 +1193,8 @@ extension FileOperations {
         }
         if let metadata = group.metadata, let policy {
             let readOrder = group.reviewedCapture.map { metadata.readOrder.resolved(for: $0) } ?? metadata.readOrder
-            let metadataImage = resolveCopyPath(metadata.image)
-            let sidecar = resolveCopyPath(metadata.sidecar)
+            let metadataImage = PhotoLibrary.resolvedMemberURL(metadata.image)
+            let sidecar = PhotoLibrary.resolvedMemberURL(metadata.sidecar)
             guard metadata.image.isFileURL, metadata.sidecar.isFileURL,
                   metadataImage.deletingLastPathComponent() == image.deletingLastPathComponent(),
                   PhotoFile.Kind.from(extension: metadataImage.pathExtension)?.isImage == true,
@@ -1222,7 +1217,7 @@ extension FileOperations {
             let companion: CopyMetadataCompanion?
             if let raster = group.reviewedCapture?.raster,
                raster.url != metadata.image {
-                let path = resolveCopyPath(raster.url)
+                let path = PhotoLibrary.resolvedMemberURL(raster.url)
                 guard path.deletingLastPathComponent() == metadataImage.deletingLastPathComponent(),
                       CopyDestinations.captureID(for: path) == CopyDestinations.captureID(for: metadataImage) else {
                     throw FileOperationError.invalidRecipe
@@ -1335,7 +1330,7 @@ extension FileOperations {
             }
         }
         if let deliveryJPEG {
-            let sidecar = resolveCopyPath(deliveryJPEG.sidecar)
+            let sidecar = PhotoLibrary.resolvedMemberURL(deliveryJPEG.sidecar)
             let sidecarVersion: FileVersion?
             if let reviewed = reviewedFile(at: deliveryJPEG.sidecar) {
                 sidecarVersion = try FileVersion.read(sidecar, matching: reviewed)
@@ -1477,11 +1472,6 @@ extension FileOperations {
     private static func validCopyLeaf(_ name: String) -> Bool {
         !name.isEmpty && name != "." && name != ".." && !name.contains("/") && !name.contains(":")
             && !name.utf8.contains(0) && name.utf8.count <= Int(NAME_MAX)
-    }
-
-    private func resolveCopyPath(_ url: URL) -> URL {
-        url.deletingLastPathComponent().resolvingSymlinksInPath()
-            .appendingPathComponent(url.lastPathComponent, isDirectory: false)
     }
 }
 

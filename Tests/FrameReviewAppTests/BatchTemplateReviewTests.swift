@@ -1174,6 +1174,8 @@ struct BatchTemplateReviewTests {
             let original = try folderBytes(tab)
 
             workspace.editSelectionMetadata(.metadata(.caption), value: .text("Batch caption"), in: session.scope)
+            let save = workspace.metadataSaveAction(in: .grid)
+            #expect(!save.isEnabled && save.disabledReason?.contains(first.filename) == true)
             workspace.saveSelectionMetadata(in: session.scope)
             try await #require(session.saveTask).value
             #expect(session.isDirty && session.message?.contains(first.filename) == true)
@@ -1450,16 +1452,19 @@ struct BatchTemplateReviewTests {
             let layout = workspace.metadataLayout(for: .batch)
             let fields = BatchTemplateFields(layout: layout, template: editor.editing.draft,
                                              lookupAllowed: workspace.preferences.automaticLocationLookupEnabled)
-            #expect(!editor.canApply(fields, to: BatchTemplateSelection(tab: tab), in: workspace))
+            #expect(!editor.applyAction(fields, to: BatchTemplateSelection(tab: tab), in: workspace).isEnabled)
             tab.selection = [frames[0].id]
             let first = try #require(BatchTemplateSelection(tab: tab))
-            #expect(!editor.canApply(fields, to: first, in: workspace))
+            #expect(!editor.applyAction(fields, to: first, in: workspace).isEnabled)
             editor.accepted = editor.hidden(fields, for: first)
-            #expect(editor.canApply(fields, to: first, in: workspace))
+            let apply = editor.applyAction(fields, to: first, in: workspace)
+            #expect(apply.isEnabled)
             tab.selection = [frames[1].id]
-            editor.apply(fields, to: first, in: workspace)
+            let stale = editor.applyAction(fields, to: first, in: workspace)
+            #expect(!stale.isEnabled && stale.disabledReason != nil)
+            apply.perform()
             #expect(editor.preparation == nil)
-            #expect(!editor.canApply(fields, to: BatchTemplateSelection(tab: tab), in: workspace))
+            #expect(!editor.applyAction(fields, to: BatchTemplateSelection(tab: tab), in: workspace).isEnabled)
             tab.selection = [frames[0].id]
             editor.apply(fields, to: first, in: workspace)
             try await #require(editor.preparation).value
@@ -1496,10 +1501,10 @@ struct BatchTemplateReviewTests {
             let fields = BatchTemplateFields(layout: workspace.metadataLayout(for: .batch), template: template,
                                              lookupAllowed: workspace.preferences.automaticLocationLookupEnabled)
             let target = try #require(BatchTemplateSelection(tab: tab, mode: .preview))
-            #expect(editor.canApply(fields, to: target, in: workspace))
+            #expect(editor.applyAction(fields, to: target, in: workspace).isEnabled)
             let session = try await readySelection(in: workspace)
             workspace.editSelectionMetadata(.metadata(.headline), value: .text("Correction"), in: session.scope)
-            #expect(!editor.canApply(fields, to: target, in: workspace))
+            #expect(!editor.applyAction(fields, to: target, in: workspace).isEnabled)
             let before = try folderBytes(tab)
             #expect(throws: BatchTemplateReviewError.self) {
                 _ = try workspace.startBatchTemplate(template, matching: target)
@@ -1507,7 +1512,7 @@ struct BatchTemplateReviewTests {
             #expect(try folderBytes(tab) == before)
             #expect(session.isDirty)
             workspace.discardSelectionMetadataEdits(in: session.scope)
-            #expect(editor.canApply(fields, to: target, in: workspace))
+            #expect(editor.applyAction(fields, to: target, in: workspace).isEnabled)
         }
     }
 

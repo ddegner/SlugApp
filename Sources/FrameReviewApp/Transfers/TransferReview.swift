@@ -17,15 +17,24 @@ struct ReviewedCopy {
     let captures: [PhotoCapture]
     let root: FolderLease
     let options: CopyPhotoOptions
-    let embedsSavedXMP: Bool
     let template: ReviewedTemplate
     let gpsFields: Set<IPTCField>
     let locationWarning: String?
 
-    var canCommit: Bool {
-        !preview.items.isEmpty && preview.nameConflicts.isEmpty && preview.skippedGroups.isEmpty
-            && !preview.items.contains { $0.metadataIssue != nil }
+    var blockingIssue: (message: String, destination: URL)? {
+        if let conflict = preview.nameConflicts.first {
+            return (conflict.reason.localizedDescription, conflict.proposedDestinations.first ?? preview.destination)
+        }
+        if !preview.skippedGroups.isEmpty { return ("A filename conflicts with an existing file.", preview.destination) }
+        for item in preview.items {
+            if let failure = item.metadataIssue {
+                return ("\(item.source.lastPathComponent) · \(failure.reason)", preview.destination)
+            }
+        }
+        return preview.items.isEmpty ? ("No files to copy.", preview.destination) : nil
     }
+
+    var canCommit: Bool { blockingIssue == nil }
 
     @MainActor func matches(_ draft: CopyDraft) -> Bool {
         draft.copyDestinationRoot === root && draft.copyOptions == options && draft.enteredCopyPath == nil

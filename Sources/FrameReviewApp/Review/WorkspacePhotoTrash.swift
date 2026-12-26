@@ -6,13 +6,21 @@ extension Workspace {
         operations != nil && !isQuitting && !hasReviewModal && activeTab === tab
             && tab.canReviewPhotos && !tab.isLoading && !captures.isEmpty
             && dialog == nil && exports.applicationMoveTask == nil
-            && dropTransferTask == nil && reviewFileReplayID == nil
+            && (dropTransferTask == nil || !transferWorkflow.pendingTrash.isEmpty) && reviewFileReplayID == nil
             && captures.allSatisfy {
-                !$0.hasAmbiguousCompanions
-                    && exports.reservation?.conflicts(with: $0.primary.url) != true
+                !$0.hasAmbiguousCompanions && !tab.pendingTrashIDs.contains($0.id)
+                    && exports.reservation?.blocksMetadata(for: $0.primary.url) != true
                     && !reviewHistoryBlocksWrites(to: $0.id)
-                    && transferBlock(for: $0) == nil
+                    && transferBlock(for: $0, afterAcceptedCommands: true) == nil
             }
+    }
+
+    private func updateTrashPresentation(_ selection: PhotoFileSelection, restoring: Bool = false) {
+        for tab in tabs where tab.projectTrash(selection, restoring: restoring) {
+            tab.updateVisible(marks: marksStore.displaySnapshot, ratings: ratings, labels: portableLabels,
+                              knownLabelIDs: knownLabelIDs, afterMark: .removedSelection)
+            if tab === activeTab { loadFocusedMetadata() }
+        }
     }
 
     func requestPhotoTrash(
@@ -22,9 +30,9 @@ extension Workspace {
         guard let operations, canMovePhotosToTrash(captures, in: tab),
               captures.allSatisfy({ tab.byID[$0.id] == $0 }) else { return }
         let captureIDs = Set(captures.map(\.id))
-        if deferSelectionMetadataDeparture(matching: captureIDs.contains, window: window, resume: { [weak self] in
-            let current = captures.compactMap { tab.byID[$0.id] }
-            guard current.count == captures.count else { return }
+        if deferPhotoCommand(retaining: captures, in: tab, matching: captureIDs.contains, window: window,
+                             resume: { [weak self, weak tab] current in
+            guard let tab else { return }
             self?.requestPhotoTrash(current, in: tab, window: window, using: trashPhotos)
         }) { return }
 
@@ -32,37 +40,43 @@ extension Workspace {
         let selection = PhotoFileSelection(captures, lease: tab.lease)
         let rootIdentity = tab.scanRootIdentity
         let id = UUID()
-        for capture in captures { finishMetadataAutosave(for: capture.id) }
+        acceptFileCommand(selection)
         let history = beginReviewAction("Move to Trash", leases: [selection.lease], targets: captureIDs, id: id)
-        transferWorkflow.pendingTrash = selection
         let path = selection.lease.url.path
-        pendingTrashCaptureIDs = captureIDs
-        dropJobStatus = JobStatus(id: id, workflow: .application, phase: .preparing,
-                                  destination: path, titleOverride: "Moving Photos to Trash")
-        dropTransferTask = Task {
+        // Each request keeps its own receipts, Stop target and Undo position.
+        // Only the worker waits for its predecessor. Quit waits for the tail.
+        let previous = transferWorkflow.pendingTrash.last?.task
+        let task = Task {
+            await previous?.value
+            var affected: [ReviewTab] = []
+            var needsScan = false
             defer {
                 if !history.settled { reviewUndoHistory.finish(history, with: nil) }
-                transferWorkflow.pendingTrash = nil
-                pendingTrashCaptureIDs.removeAll()
-                dropJobStatus = nil
-                dropTransferTask = nil
+                transferWorkflow.pendingTrash.removeFirst()
+                finishFileCommand(selection)
+                if transferWorkflow.pendingTrash.isEmpty { dropTransferTask = nil }
+                // An unchanged failure can reappear now. A moved or uncertain
+                // member must wait for the scanner to identify any survivors.
+                if needsScan {
+                    for tab in tabs where !tab.pendingTrashIDs.isEmpty && !affected.contains(where: { $0 === tab }) {
+                        scan(tab)
+                    }
+                } else { updateTrashPresentation(selection, restoring: true) }
+                resumeReview(affected)
                 withExtendedLifetime(selection.lease) {}
             }
             do {
-                try await awaitMetadataForDelivery(selection.captures)
-                guard !isQuitting, !selection.captures.contains(where: {
-                    reviewHistoryBlocksWrites(to: $0.id) || marksStore.hasFailedWrite(for: $0.id)
-                }) else {
+                try Task.checkCancellation()
+                try await awaitEarlierMetadata(for: selection)
+                guard !isQuitting, !selection.captures.contains(where: { reviewHistoryBlocksWrites(to: $0.id) }) else {
                     throw HandoffAdmissionError(reason: "The photos changed. Review them and choose Move to Trash again.")
                 }
-                if let block = selection.captures.lazy.compactMap({ self.deliveryHandoffBlock(for: $0) }).first
+                if let block = selection.captures.lazy.compactMap({ self.executionHandoffBlock(for: $0) }).first
                     ?? newTransferPlanBlock(for: selection.captures.map(\.primary.url)) {
                     throw HandoffAdmissionError(reason: block)
                 }
-                transferWorkflow.pendingTrash = nil
-                dropJobStatus?.phase = .running
-                let affected = holdReviewForChanges(at: selection.captures.map(\.primary.url), origin: tab)
-                defer { resumeReview(affected) }
+                transferWorkflow.pendingTrash[0].status.phase = .running
+                affected = holdReviewForChanges(at: selection.captures.map(\.primary.url), origin: tab)
                 // The worker rechecks the folder identity and every companion on disk
                 // before moving the first file, independently of open tabs.
                 let result: PhotoTrashResult = if let trashPhotos {
@@ -72,6 +86,7 @@ extension Workspace {
                         selection.captures, under: selection.lease.url, expectedRoot: rootIdentity
                     )
                 }
+                needsScan = !result.receipts.isEmpty || result.outcome(at: 0) == .uncertain
                 for receipt in result.receipts {
                     recordJobLog(jobID: id, workflow: .application, step: "Moved to Trash",
                                  message: receipt.original.path, affectedPath: receipt.trash?.path)
@@ -116,5 +131,10 @@ extension Workspace {
                                          message: stopped ? "Stopped." : error.localizedDescription, titleOverride: "Move to Trash"))
             }
         }
+        let status = JobStatus(id: id, workflow: .application, phase: .preparing,
+                               destination: path, titleOverride: "Moving Photos to Trash")
+        transferWorkflow.pendingTrash.append(.init(selection: selection, status: status, task: task))
+        dropTransferTask = task
+        updateTrashPresentation(selection)
     }
 }

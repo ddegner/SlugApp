@@ -113,6 +113,28 @@ final class MetadataDraftStore {
     func existingSession(for id: String) -> MetadataEditSession? { sessions[id] }
     func draft(for id: String) -> MetadataDraft? { existingSession(for: id)?.draft }
 
+    /// A worker receipt has proved the move. Keep the same edit sessions,
+    /// including unsubmitted typing and writes accepted during the move.
+    func followRename(_ changes: [String: PhotoCapture]) {
+        let moving = changes.compactMap { id, photo -> (MetadataEditSession, MetadataAutosave?, PhotoCapture)? in
+            guard let session = sessions.removeValue(forKey: id) else { return nil }
+            return (session, autosaves.removeValue(forKey: id), photo)
+        }
+        for (session, request, photo) in moving {
+            session.captureID = photo.id
+            if var draft = session.draft {
+                draft.capture = photo
+                session.replaceDraft(draft)
+            }
+            sessions[photo.id] = session
+            if let request {
+                request.capture = photo
+                request.history.targets = [photo.id]
+                autosaves[photo.id] = request
+            }
+        }
+    }
+
     func followPhoto(from id: String, to photo: PhotoCapture) {
         guard let session = sessions[id], var draft = session.draft, draft.source == photo.primary else { return }
         sessions[id] = nil

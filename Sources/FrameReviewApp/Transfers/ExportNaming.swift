@@ -16,7 +16,7 @@ struct ExportValuePrompt: Error, Identifiable, Sendable {
     var keys: [String] { Array(Set(missing + mixed)).sorted() }
 }
 
-/// Immutable input for both the editor preview and the final metadata read after saves settle.
+/// Freeze the destination, naming choices and approved disclosures before waiting for saves.
 struct ExportNaming: Sendable, Equatable {
     static let common = ["folder", "parentfolder", "client", "jobid", "capturedate", "datesort",
                          "city", "state", "country", "event", "creator", "date"]
@@ -37,7 +37,6 @@ struct ExportNaming: Sendable, Equatable {
     var directDestination: String?
     var fileTypes = Set<ExportFileType>()
     var enabled = Set<ExportMetadataField>()
-    var accepted = Set<ExportFileKind>()
     var mixed: ExportMixedValues = .ask
     var resolution = ExportResolution()
     var readOrder: MetadataReadOrder = .default
@@ -63,8 +62,8 @@ struct ExportNaming: Sendable, Equatable {
 
     var usesClient: Bool { enabled.contains(.client) || (sharedPatterns + [filename]).contains { $0.contains("{client}") } }
 
-    private func fieldsRead(for tokens: Set<String>, disclosing approved: Set<ExportMetadataField>) -> Set<ExportMetadataField> {
-        var fields = approved.union(tokens.compactMap(ExportMetadataField.init(rawValue:)))
+    private func fieldsRead(for tokens: Set<String>) -> Set<ExportMetadataField> {
+        var fields = enabled.union(tokens.compactMap(ExportMetadataField.init(rawValue:)))
         if tokens.contains("datesort") { fields.insert(.capturedate) }
         return fields
     }
@@ -75,9 +74,8 @@ struct ExportNaming: Sendable, Equatable {
     }
 
     var filesOnly: Set<ExportFileType>? {
-        guard let tokens = try? Self.tokens(sharedPatterns + [filename], filename: true) else { return nil }
-        let fields = fieldsRead(for: tokens, disclosing: enabled)
-        return Self.needsPhotoMetadata(fields) ? nil : fileTypes
+        guard let inputs = try? validate() else { return nil }
+        return Self.needsPhotoMetadata(inputs.fields) ? nil : fileTypes
     }
 
     var canGroup: Bool {
@@ -97,9 +95,10 @@ struct ExportNaming: Sendable, Equatable {
         return names
     }
 
-    func validate() throws {
-        _ = try Self.tokens(sharedPatterns)
-        _ = try Self.tokens([filename], filename: true)
+    @discardableResult
+    func validate() throws -> (shared: Set<String>, perFile: Set<String>, fields: Set<ExportMetadataField>) {
+        let shared = try Self.tokens(sharedPatterns)
+        let perFile = try Self.tokens([filename], filename: true)
         if isCatalog { try Self.validateCatalog(target) }
         if !filename.isEmpty {
             try TransferNaming.validateComponent(TransferNaming.expand(filename) { _ in "x" })
@@ -110,6 +109,7 @@ struct ExportNaming: Sendable, Equatable {
         if let subfolderKey, case let .text(pattern) = options[subfolderKey] {
             _ = try Self.remoteFolder(pattern) { _ in "x" }
         }
+        return (shared, perFile, fieldsRead(for: shared.union(perFile)))
     }
 
     private static func remoteFolder(_ pattern: String, using value: (String) throws -> String?) throws -> String {
@@ -154,14 +154,10 @@ struct ExportNaming: Sendable, Equatable {
     }
 
     /// One snapshot per photo. Only requested output keys leave Frame Review.
-    @concurrent func groups(_ selection: [PhotoCapture], preview: Bool = false, history: FileTransferHistoryReader? = nil,
+    @concurrent func groups(_ selection: [PhotoCapture], history: FileTransferHistoryReader? = nil,
                             movingOriginals: Bool = false) async throws -> [ExportGroup] {
-        try validate()
-        let shared = try Self.tokens(sharedPatterns)
-        let perFile = try Self.tokens([filename], filename: true)
+        let (shared, perFile, fields) = try validate()
         let tokens = shared.union(perFile)
-        let approved = preview ? Set<ExportMetadataField>() : enabled
-        let fields = fieldsRead(for: tokens, disclosing: approved)
         // A plain move carries the current XMP. Metadata used to pick a folder stays pinned.
         let captures = movingOriginals && !ExportMetadataField.readsXMP(fields)
             ? try PhotoLibrary.currentCompanions(of: selection) : selection
@@ -170,11 +166,11 @@ struct ExportNaming: Sendable, Equatable {
                                      "parentfolder": source.deletingLastPathComponent().lastPathComponent,
                                      "folderPath": source.path, "client": client, "presetName": presetName,
                                      "date": TransferNaming.day(date, in: timeZone)]
-        let keys = Set(approved.map(\.rawValue))
+        let keys = Set(enabled.map(\.rawValue))
         var context = base.filter { keys.contains($0.key) && !$0.value.isEmpty }
-        if let history, !approved.isDisjoint(with: [.slug, .templateName]) {
+        if let history, !enabled.isDisjoint(with: [.slug, .templateName]) {
             // A missing history record is not a missing destination variable.
-            let available = try? await history.exportContext(for: captures, enabled: approved)
+            let available = try? await history.exportContext(for: captures, enabled: enabled)
             try Task.checkCancellation()
             if let available { context.merge(available) { existing, _ in existing } }
         }
@@ -186,7 +182,7 @@ struct ExportNaming: Sendable, Equatable {
         let checked = tokens.subtracting(["original", "sequence"])
         for capture in captures {
             try Task.checkCancellation()
-            var photo = try await ExportMetadataField.photoValues(fields, for: capture, accepted: accepted,
+            var photo = try await ExportMetadataField.photoValues(fields, for: capture,
                                                                    date: date, timeZone: timeZone, reader: reader,
                                                                    fileTypes: fileTypes, readOrder: readOrder)
             if let day = photo["capturedate"]?.first { photo["datesort"] = [day.replacingOccurrences(of: "-", with: "")] }
@@ -280,7 +276,7 @@ extension ExportDraft {
                             textKeys: Set(descriptor?.options.filter { $0.allowsVariables == true || $0.kind == .subfolder }.map(\.key) ?? []),
                             subfolderKey: descriptor?.options.first(where: { $0.kind == .subfolder })?.key,
                             directDestination: descriptor?.directDestination, fileTypes: fileTypes,
-                            enabled: enabledFields, accepted: Set(fileTypes.map(\.kind)),
+                            enabled: enabledFields,
                             mixed: selected?.mixedValues ?? .ask, resolution: resolution, readOrder: metadataReadOrder)
     }
 }

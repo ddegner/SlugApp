@@ -122,10 +122,19 @@ public enum PhotoPrintLayout {
             self.rollLength = rollLength
         }
 
-        public var canPrint: Bool {
-            !pages.isEmpty && issue?.blocksPrinting != true
-                && !pages.contains { $0.placements.contains { $0.issues.contains(where: \.blocksPrinting) } }
+        public var blockingIssue: (issue: Issue, sourceIndex: Int?)? {
+            if let issue, issue.blocksPrinting { return (issue, nil) }
+            for page in pages {
+                for placement in page.placements {
+                    if let issue = placement.issues.first(where: \.blocksPrinting) {
+                        return (issue, placement.sourceIndex)
+                    }
+                }
+            }
+            return nil
         }
+
+        public var canPrint: Bool { !pages.isEmpty && blockingIssue == nil }
     }
 
     public static func resolve(_ request: Request) -> Plan {

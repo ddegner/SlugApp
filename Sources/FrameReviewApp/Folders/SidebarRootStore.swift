@@ -42,7 +42,7 @@ final class SidebarRootStore {
             var paths: Set<String> = []
             roots = saved.roots.compactMap { item in
                 guard item.path.hasPrefix("/") else { return nil }
-                let reference = Self.normalized(item.reference)
+                let reference = item.reference.standardized
                 guard ids.insert(item.id).inserted, paths.insert(reference.path).inserted else { return nil }
                 return SidebarFolderRoot(id: item.id, reference: reference)
             }
@@ -57,7 +57,7 @@ final class SidebarRootStore {
 
     @discardableResult
     func add(_ reference: FolderReference) -> SidebarFolderRoot {
-        let reference = Self.normalized(reference)
+        let reference = reference.standardized
         if let existing = root(containing: reference.url) {
             if existing.path == reference.path, reference.bookmark != nil, existing.reference != reference {
                 replaceReference(id: existing.id, reference: reference)
@@ -93,11 +93,11 @@ final class SidebarRootStore {
 
     func replaceReference(id: UUID, reference: FolderReference) {
         guard let index = roots.firstIndex(where: { $0.id == id }) else { return }
-        let reference = Self.normalized(reference)
+        let reference = reference.standardized
         let previous = roots[index].reference
         guard previous != reference else { return }
         roots[index].reference = reference
-        if previous.path != reference.path { relocateDisclosure(from: previous.url, to: reference.url) }
+        if previous.path != reference.path { relocateDisclosure(FolderRelocation(from: previous.url, to: reference.url)) }
         persist()
     }
 
@@ -130,29 +130,29 @@ final class SidebarRootStore {
         persist()
     }
 
-    func relocate(from source: URL, to destination: URL) {
+    func relocate(_ move: FolderRelocation) {
         let before = roots
         for index in roots.indices {
             let reference = roots[index].reference
-            if let path = Self.relocated(reference.path, from: source, to: destination) {
+            if let path = move.folderPath(reference.path) {
                 roots[index].reference = FolderReference(path: path, bookmark: reference.bookmark)
             }
         }
-        let changedDisclosure = relocateDisclosure(from: source, to: destination)
+        let changedDisclosure = relocateDisclosure(move)
         if roots != before || changedDisclosure { persist() }
     }
 
     @discardableResult
-    private func relocateDisclosure(from source: URL, to destination: URL) -> Bool {
+    private func relocateDisclosure(_ move: FolderRelocation) -> Bool {
         var updated: [String: Set<String>] = [:]
         for (key, paths) in disclosure {
             let newKey: String
-            if key.hasPrefix("favorite:"), let path = Self.relocated(String(key.dropFirst("favorite:".count)), from: source, to: destination) {
+            if key.hasPrefix("favorite:"), let path = move.folderPath(String(key.dropFirst("favorite:".count))) {
                 newKey = "favorite:\(path)"
             } else {
                 newKey = key
             }
-            updated[newKey, default: []].formUnion(paths.map { Self.relocated($0, from: source, to: destination) ?? $0 })
+            updated[newKey, default: []].formUnion(paths.map { move.folderPath($0) ?? $0 })
         }
         guard updated != disclosure else { return false }
         disclosure = updated
@@ -166,16 +166,5 @@ final class SidebarRootStore {
         } catch {
             persistenceProblem = "Folder locations could not be saved. \(error.localizedDescription)"
         }
-    }
-
-    private static func normalized(_ reference: FolderReference) -> FolderReference {
-        FolderReference(path: reference.url.standardizedFileURL.path, bookmark: reference.bookmark)
-    }
-
-    private static func relocated(_ path: String, from source: URL, to destination: URL) -> String? {
-        let components = URL(filePath: path, directoryHint: .isDirectory).standardizedFileURL.pathComponents
-        let old = source.standardizedFileURL.pathComponents
-        guard components.starts(with: old) else { return nil }
-        return components.dropFirst(old.count).reduce(destination.standardizedFileURL) { $0.appending(path: $1, directoryHint: .isDirectory) }.path
     }
 }

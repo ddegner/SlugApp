@@ -109,7 +109,7 @@ struct ExportJobStagingTests {
                                                   [.raw, .xmp], [.jpeg, .raw, .xmp]]
             for selected in choices {
                 let paths = try await ExportMetadataField.photoValues([.originalPaths], for: capture,
-                    accepted: Set(descriptor.acceptedFileKinds), date: .now, timeZone: .current, reader: XMPStore(), fileTypes: selected)
+                    date: .now, timeZone: .current, reader: XMPStore(), fileTypes: selected)
                 let expected = capture.files.filter { selected.contains(ExportFileType($0)) }
                 #expect(paths["originalPaths"] == expected.map(\.url.path))
                 let disclosure = ExportDisclosure(enabled: [.originalPaths], photos: [capture.id: paths])
@@ -152,8 +152,8 @@ struct ExportJobStagingTests {
                 }
                 #expect(!FileManager.default.fileExists(atPath: jobs.appending(path: id.uuidString).path))
             }
-            let photo = try await ExportMetadataField.photoValues([.originalPaths], for: capture, accepted: [.raster],
-                                                                   date: .now, timeZone: .current, reader: XMPStore())
+            let photo = try await ExportMetadataField.photoValues([.originalPaths], for: capture, date: .now,
+                timeZone: .current, reader: XMPStore(), fileTypes: descriptor.defaultTypes)
             let approved = ExportDisclosure(enabled: [.originalPaths], photos: [capture.id: photo])
             let job = try await ExportJobStager.prepare(captures: captures, descriptor: descriptor, destination: "Samples",
                                                        options: [:], jobID: UUID(), jobsRoot: jobs, disclosure: approved)

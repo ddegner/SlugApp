@@ -87,9 +87,13 @@ public struct MetadataBatch: Sendable {
         public var isSuccessful: Bool { !stopped && preparationError == nil && !outcomes.contains { $0.status.needsAttention } }
 
         public static func rejected(_ error: any Error, jobID: UUID, captures: [PhotoCapture],
-                                    policy: MetadataWritePolicy, patch: XMPPatch? = nil) -> Self {
+                                    policy: MetadataWritePolicy, patch: XMPPatch? = nil,
+                                    reviewed: [MetadataBatchTarget]? = nil) -> Self {
             let edit = patch.map { MetadataProjectionRecipe(requesting: $0) }
-            let outcomes = captures.map { capture in
+            let outcomes = reviewed?.map { target in
+                Outcome(target.capture, .unwritten, error.localizedDescription,
+                        files: target.write.destinationURLs.map { ($0, .unattempted) }, edit: target.edit)
+            } ?? captures.map { capture in
                 Outcome(capture, .unwritten, error.localizedDescription,
                         files: policy.destinationURLs(for: capture).map { ($0, .unattempted) }, edit: edit)
             }

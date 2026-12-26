@@ -8,6 +8,47 @@ import Testing
 
 @MainActor
 struct ExportWorkflowTests {
+    @Test func savedJPEGEmbeddingRequiresOnlyTheMatchingPhotosSidecar() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let (workspace, tab, source) = try await openBatch(in: fixture, firstJPEG: tinyJPEG())
+        defer { workspace.close(tab) }
+        try FileManager.default.removeItem(at: source.appending(path: "Second.JPG"))
+        try Data("RAW".utf8).write(to: source.appending(path: "Second.ARW"))
+        workspace.scan(tab)
+        await tab.scanTask?.value
+        let raw = try #require(tab.captures.first { $0.primary.kind == .raw })
+        let jpeg = try #require(tab.captures.first { $0.primary.kind == .raster })
+        workspace.selectAll()
+        await workspace.focusedMetadataTask?.value
+        workspace.beginExport()
+        let draft = try #require(workspace.exports.draft)
+        draft.plugins = [try makeSetupPlugin(in: fixture, folderDestination: false, acceptedFileKinds: [.raster, .raw])]
+        draft.select(draft.plugins.first?.id)
+        draft.destinationText = "Selected"
+        draft.embedSavedXMP = true
+        workspace.exports.windowVisible = true
+        let failed = XMPPatch(rating: .set(4))
+        for photo in [raw, jpeg] {
+            workspace.marksStore.recordWrite(failed, for: photo.id, files: [(photo.sidecar, .failed)])
+        }
+        workspace.startExport(draft) { _, _, _, _ in Issue.record("Export ignored the JPEG sidecar failure.") }
+        try await waitForExport(workspace)
+        #expect(draft.error?.contains(jpeg.filename) == true)
+        workspace.marksStore.recordWrite(failed, for: jpeg.id, files: [(jpeg.sidecar, .verified)])
+        workspace.startExport(draft) { _, manifestURL, resultURL, verify in
+            try verify()
+            let job = try JSONDecoder().decode(ExportJobManifest.self, from: Data(contentsOf: manifestURL))
+            let receipt = ExportJobResult(protocolVersion: job.protocolVersion, jobID: job.jobID,
+                                          extensionIdentifier: job.extensionIdentifier,
+                                          captures: job.captures.map { .init(id: $0.id, status: .accepted) })
+            try JSONEncoder().encode(receipt).write(to: resultURL)
+        }
+        try await waitForExport(workspace)
+        #expect(workspace.exports.records.first?.accepted == 2)
+        #expect(workspace.marksStore.hasFailedWrite(for: raw.id))
+    }
+
     @Test(arguments: [false, true])
     func rawOnlyExportIgnoresUnrelatedJPEGFailure(_ jpegFailure: Bool) async throws {
         let fixture = try Fixture()
@@ -361,11 +402,13 @@ struct ExportWorkflowTests {
         #expect(draft.options == ["profile": .text("Studio"), "share": .flag(true)])
         #expect(draft.destination == "Client 1/Finals")
         #expect(draft.destinations.selected?.plugin?.folderName == "Finals")
-        #expect(try draft.exampleFilename() == "Client_0001.JPG")
+        let groups = try await draft.exportNaming().groups(draft.captures)
+        let group = try #require(groups.first)
         let first = try #require(draft.captures.first)
-        let job = try await ExportJobStager.prepare(captures: draft.captures, descriptor: plugin.descriptor,
-                                                    destination: draft.destination, options: draft.options, jobID: UUID(),
-                                                    jobsRoot: fixture.store.jobsRoot, filenameStem: draft.filenameStem)
+        #expect(group.stems[first.id] == "Client_0001")
+        let job = try await ExportJobStager.prepare(captures: group.captures, descriptor: plugin.descriptor,
+                                                    destination: group.destination, options: group.options, jobID: UUID(),
+                                                    jobsRoot: fixture.store.jobsRoot, filenameStem: group.filenameStem)
         let file = try #require(job.manifest.captures.first?.files.first)
         #expect(file.path.hasSuffix("/Client_0001.JPG"))
         let staged = fixture.store.jobDirectory(job.manifest.jobID).appending(path: file.path)
@@ -374,7 +417,8 @@ struct ExportWorkflowTests {
         draft.chooseDestination(clientTwo.id)
         #expect(draft.destination == "Client 2/Proofs")
         #expect(draft.options == ["profile": .text("Press"), "share": .flag(false)])
-        #expect(try draft.exampleFilename() == nil)
+        let second = try await draft.exportNaming().groups(draft.captures)
+        #expect(second.first?.stems.isEmpty == true)
         draft.plugins = []
         draft.chooseDestination(clientOne.id)
         #expect(!draft.canStart && draft.pluginID == nil && draft.error != nil)
@@ -915,7 +959,7 @@ struct ExportWorkflowTests {
                                               captures: [.init(id: capture.id, status: .accepted, outputIdentifier: "First.JPG")])
                 try JSONEncoder().encode(receipt).write(to: resultURL, options: .atomic)
             },
-            prepareMetadata: { _ in
+            prepareMetadata: { _, _, _ in
                 await withCheckedContinuation { continuation in
                     releasePreparation = continuation
                 }
@@ -962,7 +1006,7 @@ struct ExportWorkflowTests {
         workspace.exports.start(
             secondDraft,
             runPlugin: { _, _, _, _ in Issue.record("Canceled preparation should not launch") },
-            prepareMetadata: { _ in throw CancellationError() }
+            prepareMetadata: { _, _, _ in throw CancellationError() }
         )
         try await waitForExport(workspace)
         try await Task.sleep(for: .milliseconds(60))
@@ -1085,8 +1129,129 @@ struct ExportWorkflowTests {
         _ = await workspace.flushPendingSaves()?.value
     }
 
+    @Test(arguments: ["same photo", "other photo", "rename failure", "overlapping output"])
+    func exportFollowsAnEarlierRenameOnlyForItsAcceptedSource(_ route: String) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let gate = EmbeddingGate(pauses: 1, failingCalls: route == "rename failure" ? [1] : [])
+        defer { gate.resumeAll() }
+        let (workspace, tab, source) = try await openBatch(in: fixture, transferFault: { _, checkpoint in
+            if case .beforePublish = checkpoint { try gate.pause() }
+        })
+        defer { workspace.close(tab) }
+        let first = tab.captures[0], second = tab.captures[1]
+        workspace.select(first.id, surfaceMode: .grid)
+        try await #require(workspace.renamePhotoInline(first, stem: "Edited", in: tab)).value
+        try await gate.wait(for: 1)
+        let overlapping = route == "same photo" || route == "rename failure"
+        let outputConflict = route == "overlapping output"
+        if !overlapping { workspace.select(second.id, surfaceMode: .grid) }
+        workspace.beginExport()
+        let draft = try #require(workspace.exports.draft)
+        draft.plugins = [try makeSetupPlugin(in: fixture, folderDestination: outputConflict)]
+        draft.select(draft.plugins.first?.id)
+        if outputConflict { try draft.setDestinationFolder(source) }
+        else { draft.destinationText = "Delivery" }
+        workspace.exports.windowVisible = true
+        let expected = overlapping ? "Edited.JPG" : "Second.JPG"
+        workspace.startExport(draft) { _, manifestURL, resultURL, verify in
+            try verify()
+            let manifest = try JSONDecoder().decode(ExportJobManifest.self, from: Data(contentsOf: manifestURL))
+            let photo = try #require(manifest.captures.first)
+            #expect(manifest.captures.count == 1)
+            let file = try #require(photo.files.first)
+            #expect(file.path.hasSuffix("/" + expected))
+            let staged = manifestURL.deletingLastPathComponent().appending(path: file.path)
+            #expect(try Data(contentsOf: staged) == Data((overlapping ? "First.JPG" : "Second.JPG").utf8))
+            let result = ExportJobResult(jobID: manifest.jobID, extensionIdentifier: manifest.extensionIdentifier,
+                                         captures: [.init(id: photo.id, status: .accepted)])
+            try JSONEncoder().encode(result).write(to: resultURL)
+        }
+        try #require(workspace.exports.isPreparing)
+        workspace.select(overlapping ? second.id : first.id, surfaceMode: .grid)
+        if !overlapping {
+            try await waitForExport(workspace)
+            #expect(workspace.transferTask != nil)
+        }
+        gate.resume()
+        await workspace.transferTask?.value
+        try await waitForExport(workspace)
+        if route == "rename failure" || outputConflict {
+            #expect(workspace.exports.records.isEmpty)
+            #expect(draft.error != nil)
+            #expect(try await workspace.exports.store.recent().isEmpty)
+        } else {
+            #expect(workspace.exports.records.first?.accepted == 1)
+            #expect(draft.captures.map(\.filename) == [expected])
+        }
+        #expect(workspace.metadataSaves.fileCommands.isEmpty)
+        while let scan = tab.scanTask { await scan.value }
+    }
+
+    @Test(arguments: [false, true])
+    func exportStagesOnlyEarlierEditsAndReleasesTheSourceBeforeDelivery(embed: Bool) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let save = EmbeddingGate(pauses: 1)
+        defer { save.resumeAll() }
+        let (delivery, finishDelivery) = AsyncStream<Void>.makeStream()
+        defer { finishDelivery.finish() }
+        let (workspace, tab, _) = try await openBatch(in: fixture, firstJPEG: tinyJPEG(),
+                                                      writer: XMPStore(beforePublish: save.pause))
+        defer { workspace.close(tab) }
+        workspace.preferences.metadataWriteMode = .sidecar
+        let first = tab.captures[0]
+        workspace.select(first.id, surfaceMode: .grid)
+        await workspace.focusedMetadataTask?.value
+        workspace.beginExport()
+        let draft = try #require(workspace.exports.draft)
+        draft.plugins = [try makeSetupPlugin(in: fixture, folderDestination: false,
+                                             acceptedFileKinds: embed ? [.raster] : [.raster, .xmp])]
+        draft.select(draft.plugins.first?.id)
+        draft.destinationText = "Delivery"
+        draft.embedSavedXMP = embed
+        workspace.updateInspectorMetadata(first, in: tab, surfaceMode: .grid) { $0.caption = "Approved" }
+        workspace.startExport(draft) { _, manifestURL, resultURL, verify in
+            for await _ in delivery {}
+            try verify()
+            let manifest = try JSONDecoder().decode(ExportJobManifest.self, from: Data(contentsOf: manifestURL))
+            let photo = try #require(manifest.captures.first)
+            let member = try #require(photo.files.first { $0.kind == (embed ? .raster : .xmp) })
+            let file = manifestURL.deletingLastPathComponent().appending(path: member.path)
+            let reader = XMPStore()
+            let caption = if embed { try await reader.readEmbedded(file).caption }
+                else { try await reader.read(file).metadata.caption }
+            #expect(caption == "Approved")
+            let result = ExportJobResult(jobID: manifest.jobID, extensionIdentifier: manifest.extensionIdentifier,
+                                         captures: [.init(id: photo.id, status: .accepted)])
+            try JSONEncoder().encode(result).write(to: resultURL)
+        }
+        // No actor yield between the two instructions. The earlier draft must
+        // already have been submitted when Export returns to the photographer.
+        workspace.updateInspectorMetadata(first, in: tab, surfaceMode: .grid) { $0.caption = "Next edition" }
+        workspace.finishMetadataAutosave(for: first.id)
+        try #require(workspace.metadataSaves.acceptedEdits.count == 2)
+        #expect(workspace.drafts[first.id]?.value.caption == "Next edition")
+        try await save.wait(for: 1)
+        #expect(workspace.exports.isPreparing)
+        #expect(workspace.exports.records.isEmpty)
+        save.resume()
+        let deadline = ContinuousClock.now + .seconds(5)
+        while workspace.marksStore.isWriting(first.id), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(!workspace.marksStore.isWriting(first.id))
+        #expect(workspace.exports.isWorking)
+        #expect(try await workspace.metadata.read(first.sidecar).metadata.caption == "Next edition")
+        finishDelivery.finish()
+        try await waitForExport(workspace)
+        #expect(workspace.exports.records.first?.accepted == 1)
+        #expect(workspace.metadataSaves.fileCommands.isEmpty)
+        _ = await workspace.flushPendingSaves()?.value
+    }
+
     @Test(arguments: [true, false])
-    func exportRechecksMetadataAdmissionBeforeRegisteringTheJob(_ dirty: Bool) async throws {
+    func exportRefusesUnsubmittedEditsAndUnknownWritersAtAcceptance(_ dirty: Bool) async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let (workspace, tab, _) = try await openBatch(in: fixture)
@@ -1101,19 +1266,20 @@ struct ExportWorkflowTests {
         draft.destinationText = "/chosen/output"
         workspace.exports.windowVisible = true
 
-        workspace.startExport(draft, runPlugin: { _, _, _, _ in Issue.record("A rejected export launched its exporter.") })
-        guard case .preparing(let jobID, _, _) = workspace.exports.activity else {
-            Issue.record("Export was not preparing.")
-            return
-        }
         if dirty {
             workspace.updateMetadata(capture) { $0.caption = "A new caption draft" }
             try #require(workspace.drafts[capture.id]?.isDirty == true)
         } else {
             workspace.marksStore.beginWrite(capture.id)
         }
+        workspace.startExport(draft, runPlugin: { _, _, _, _ in Issue.record("A rejected export launched its exporter.") })
+        guard case .preparing(let jobID, _, _) = workspace.exports.activity else {
+            Issue.record("Export was not preparing.")
+            return
+        }
         try await waitForExport(workspace)
 
+        #expect(workspace.metadataSaves.fileCommands.isEmpty)
         #expect(workspace.exports.draft === draft)
         #expect(draft.error?.contains(dirty ? "Save the metadata draft for First.JPG" : "Wait for the metadata save for First.JPG") == true)
         #expect(try await workspace.exports.store.recent().isEmpty)
@@ -1249,13 +1415,11 @@ struct ExportWorkflowTests {
             try await Task.sleep(for: .milliseconds(5))
         }
         try #require(workspace.exports.isWorking && workspace.exports.draft == nil)
-        #expect(!workspace.canWriteMetadata(for: tab.captures[0], in: tab))
+        #expect(workspace.canWriteMetadata(for: tab.captures[0], in: tab))
         let companion = source.appending(path: "first.xmp")
         let nestedOutput = output.appending(path: "Set/New.JPG")
-        for file in [companion, nestedOutput] {
-            #expect(workspace.newTransferPlanBlock(for: [file])?.contains("Export") == true,
-                    "Unprotected \(file.path)")
-        }
+        #expect(workspace.newTransferPlanBlock(for: [companion]) == nil)
+        #expect(workspace.newTransferPlanBlock(for: [nestedOutput])?.contains("Export") == true)
         workspace.beginIngest()
         let draft = try #require(workspace.ingestDraft)
         draft.primary = FolderLease(incoming)
@@ -1542,13 +1706,14 @@ struct ExportWorkflowTests {
         #expect(events.entries.first?.affectedPath == previous.manifest.destination)
     }
 
-    private func openBatch(in fixture: Fixture, firstJPEG: Data? = nil) async throws -> (Workspace, ReviewTab, URL) {
+    private func openBatch(in fixture: Fixture, firstJPEG: Data? = nil, writer: XMPStore = XMPStore(),
+                           transferFault: @escaping FileOperations.FaultInjection = { _, _ in }) async throws -> (Workspace, ReviewTab, URL) {
         let source = fixture.root.appending(path: "Sources", directoryHint: .isDirectory)
         let support = fixture.root.appending(path: "Support", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
         try (firstJPEG ?? Data("First.JPG".utf8)).write(to: source.appending(path: "First.JPG"))
         try Data("Second.JPG".utf8).write(to: source.appending(path: "Second.JPG"))
-        let workspace = testWorkspace(supportDirectory: support)
+        let workspace = testWorkspace(supportDirectory: support, transferFault: transferFault, metadataWriter: writer)
         workspace.transferWorkflow.reservations = [:]
         let tab = ReviewTab(lease: FolderLease(source))
         workspace.folderTabs.append(tab)

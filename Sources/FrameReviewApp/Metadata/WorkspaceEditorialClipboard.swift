@@ -116,9 +116,8 @@ extension Workspace {
             guard editorialCopyRequest == nil else { return "Wait for Copy Metadata to finish." }
             guard let first = targets.first else { return "Choose a photo to receive metadata." }
             for photo in targets {
-                guard tab.byID[photo.id] == photo, canWriteMetadata(for: photo, in: tab) else {
-                    return transferBlock(for: photo) ?? sidecarWriteProblem(for: photo) ?? "Metadata is unavailable for \(photo.filename)."
-                }
+                guard tab.byID[photo.id] == photo else { return XMPStoreError.sourceChanged.localizedDescription }
+                if let problem = metadataWriteProblem(for: photo, in: tab) { return "\(photo.filename). \(problem)" }
                 if marksStore.isWriting(photo.id) { return "Wait for \(photo.filename) to finish saving." }
                 if editorialPastes[photo.id] != nil || draftStore.draft(for: photo.id)?.isDirty == true {
                     return "Finish editing \(photo.filename) first."
@@ -181,7 +180,7 @@ extension Workspace {
     }
 
     private func stageEditorialPaste(_ clipboard: EditorialClipboard, in mode: ReviewMode, tab: ReviewTab) {
-        let role: ReviewWindow = mode == .grid ? .contactSheet : .preview
+        let role = mode.window
         let staged: EditorialMetadataDraft
         if let scope = selectionMetadataScope(in: mode) {
             refreshSelectionMetadata(in: mode)
@@ -208,7 +207,7 @@ extension Workspace {
 
     // Return can follow Paste before SwiftUI mounts the focused Apply button.
     func awaitingPasteFocus(in mode: ReviewMode) -> Bool {
-        let role: ReviewWindow = mode == .grid ? .contactSheet : .preview
+        let role = mode.window
         guard let draft = focusCoordinator(for: role).pendingPasteApply else { return false }
         if let scope = selectionMetadataScope(in: mode) {
             return selectionMetadataSession(for: scope)?.draft === draft

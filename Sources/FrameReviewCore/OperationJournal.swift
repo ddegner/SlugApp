@@ -46,6 +46,18 @@ final class OperationJournal {
         leaseURL = url.appendingPathExtension("lock")
         isReadOnly = readOnly
         do {
+            // Keep filtering inside SQLite without decoding every historical file.
+            try check(sqlite3_create_function_v2(connection, "slug_is_ingest", 6, SQLITE_UTF8 | SQLITE_DETERMINISTIC,
+                nil, { context, _, columns in
+                    guard let columns else { return }
+                    let purpose = FileJobPurpose(
+                        kind: sqlite3_value_int(columns[0]) != 0 ? .copy : .rename,
+                        photoCopy: sqlite3_value_int(columns[1]) != 0, copyFinish: sqlite3_value_type(columns[2]) != SQLITE_NULL,
+                        manualIngest: sqlite3_value_int(columns[3]) != 0, ingestFinish: sqlite3_value_type(columns[4]) != SQLITE_NULL,
+                        automatic: sqlite3_value_type(columns[5]) != SQLITE_NULL
+                    )
+                    sqlite3_result_int(context, purpose.isIngest ? 1 : 0)
+                }, nil, nil, nil))
             if readOnly {
                 try execute("PRAGMA query_only = ON")
                 try configureCancellableReads()
@@ -151,13 +163,17 @@ final class OperationJournal {
         return try list("SELECT id, kind, created, \(marker) FROM file_jobs ORDER BY created DESC, rowid")
     }
 
+    private static let ingestPredicate = """
+        slug_is_ingest(j.kind = 'copy', s.manual_photo_copy, s.copy_finish_action,
+                       s.manual_ingest, s.ingest_finish_action, s.auto_ingest_rule_id)
+        """
+
     func ingestJobs() throws -> [FileJob] {
         // Old journals can lack the summary projection. Keep their original classification.
         guard try summaryProjectionExists() else { return try list().filter(\.isIngest) }
         return try list("""
             SELECT j.id, j.kind, j.created, s.manual_ingest FROM file_job_summaries AS s JOIN file_jobs AS j ON j.id = s.job_id
-            WHERE j.kind = 'copy' AND s.manual_photo_copy = 0 AND s.copy_finish_action IS NULL
-              AND (s.manual_ingest = 1 OR s.ingest_finish_action IS NOT NULL OR s.auto_ingest_rule_id IS NOT NULL)
+            WHERE \(Self.ingestPredicate)
             ORDER BY j.created DESC, j.rowid
             """)
     }
@@ -192,9 +208,9 @@ final class OperationJournal {
     }
 
     private static let summaryColumns = """
-        j.id, j.kind, j.created, p.total_count, p.completed_count, p.failed_count,
-        p.primary_destination, p.backup_destination, p.manual_photo_copy, p.copy_finish_action,
-        p.ingest_finish_action, p.auto_ingest_rule_id, p.manual_ingest
+        j.id, j.kind, j.created, s.total_count, s.completed_count, s.failed_count,
+        s.primary_destination, s.backup_destination, s.manual_photo_copy, s.copy_finish_action,
+        s.ingest_finish_action, s.auto_ingest_rule_id, s.manual_ingest
         """
 
     /// Select the latest accepted Ingest first. Even a completed successor retires
@@ -203,17 +219,17 @@ final class OperationJournal {
         try ensureSummaryProjection()
         return try statement("""
             SELECT \(Self.summaryColumns),
-                   json_extract(CAST(i.payload AS TEXT), '$.ingestEnding') = 'stopped'
-            FROM file_jobs j JOIN file_job_summaries p ON p.job_id = j.id
+                   json_extract(CAST(i.payload AS TEXT), '$.ingestEnding')
+            FROM file_jobs j JOIN file_job_summaries s ON s.job_id = j.id
               JOIN file_job_items i ON i.job_id = j.id AND i.ordinal = 0
-            WHERE j.kind = 'copy' AND p.manual_photo_copy = 0 AND p.copy_finish_action IS NULL
-              AND (p.manual_ingest = 1 OR p.ingest_finish_action IS NOT NULL OR p.auto_ingest_rule_id IS NOT NULL)
+            WHERE \(Self.ingestPredicate)
               AND COALESCE(json_extract(CAST(i.payload AS TEXT), '$.reviewHistoryReplay'), 0) = 0
             ORDER BY j.rowid DESC LIMIT 1
             """) { stmt in
-            guard try next(stmt), sqlite3_column_int(stmt, 13) == 1 else { return nil }
+            guard try next(stmt) else { return nil }
             let latest = try summary(stmt)
-            return latest.isComplete || latest.failedCount > 0 ? nil : latest
+            let ending = try optionalColumn(stmt, 13, IngestEnding.init(rawValue:))
+            return latest.canContinueIngest(ending: ending) ? latest : nil
         }
     }
 
@@ -301,8 +317,7 @@ final class OperationJournal {
                 SELECT DISTINCT i.job_id, json_extract(CAST(i.payload AS TEXT), '$.group') AS capture_group
                 FROM \(projection) AS s JOIN file_jobs AS j ON j.id = s.job_id
                 JOIN file_job_items AS i ON i.job_id = j.id
-                WHERE j.kind = 'copy' AND s.manual_photo_copy = 0 AND s.copy_finish_action IS NULL
-                  AND (s.manual_ingest = 1 OR s.ingest_finish_action IS NOT NULL OR s.auto_ingest_rule_id IS NOT NULL)
+                WHERE \(Self.ingestPredicate)
                   AND json_extract(CAST(i.payload AS TEXT), '$.source') IN (SELECT value FROM json_each(?))
                   \(excludesTracked)
             )
@@ -344,7 +359,7 @@ final class OperationJournal {
         let publication = batchesOnly ? "IN ('applying','reversing')" : "NOT IN ('reversed','retained')"
         // A late Stop can leave all files verified and the terminal Log event pending.
         let pending = includePendingReports ? """
-            OR ((s.manual_ingest = 1 OR s.ingest_finish_action IS NOT NULL OR s.auto_ingest_rule_id IS NOT NULL)
+            OR (\(Self.ingestPredicate)
                 AND (SELECT json_extract(CAST(i.payload AS TEXT), '$.ingestReportPending')
                      FROM file_job_items AS i WHERE i.job_id = j.id AND i.ordinal = 0) = 1)
             """ : ""
@@ -413,7 +428,7 @@ final class OperationJournal {
         let projection = try summaryProjectionExists() ? "file_job_summaries" : "(\(Self.summaryBackfillSQL))"
         return try statement("""
             SELECT \(Self.summaryColumns)
-            FROM file_jobs AS j JOIN \(projection) AS p ON j.id = p.job_id
+            FROM file_jobs AS j JOIN \(projection) AS s ON j.id = s.job_id
             WHERE COALESCE((SELECT json_extract(CAST(i.payload AS TEXT), '$.reviewHistoryReplay')
                     FROM file_job_items AS i WHERE i.job_id = j.id AND i.ordinal = 0), 0) = 0
             ORDER BY j.created DESC, j.rowid
@@ -721,9 +736,10 @@ final class OperationJournal {
         return FileJobSummary(id: header.id, kind: header.kind, createdAt: header.createdAt,
                               completedCount: completed, failedCount: failed, totalCount: total,
                               primaryDirectory: primary, backupDirectory: backup,
-                              isPhotoCopy: sqlite3_column_int(stmt, 8) != 0 || copyFinish != nil,
-                              copyFinishAction: copyFinish, ingestFinishAction: ingestFinish, autoIngestRuleID: ruleID,
-                              manualIngest: sqlite3_column_int(stmt, 12) != 0)
+                              purpose: FileJobPurpose(kind: header.kind, photoCopy: sqlite3_column_int(stmt, 8) != 0,
+                                                      copyFinish: copyFinish != nil, manualIngest: sqlite3_column_int(stmt, 12) != 0,
+                                                      ingestFinish: ingestFinish != nil, automatic: ruleID != nil),
+                              copyFinishAction: copyFinish, ingestFinishAction: ingestFinish, autoIngestRuleID: ruleID)
     }
 
     private func optionalColumn<Value>(_ stmt: OpaquePointer, _ column: Int32, _ parse: (String) -> Value?) throws -> Value? {

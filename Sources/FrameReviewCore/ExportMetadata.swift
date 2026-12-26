@@ -108,9 +108,8 @@ public extension ExportMetadataField {
     }
 
     /// Read only data used by the approved fields or by a name template.
-    static func photoValues(_ fields: Set<Self>, for capture: PhotoCapture, accepted: Set<ExportFileKind>,
-                            date: Date, timeZone: TimeZone, reader: XMPStore,
-                            fileTypes: Set<ExportFileType>? = nil,
+    static func photoValues(_ fields: Set<Self>, for capture: PhotoCapture, date: Date,
+                            timeZone: TimeZone, reader: XMPStore, fileTypes: Set<ExportFileType>,
                             readOrder: MetadataReadOrder = .default) async throws -> [String: [String]] {
         var values: [String: [String]] = [:]
         func put(_ field: Self, _ value: String?) {
@@ -118,9 +117,7 @@ public extension ExportMetadataField {
         }
         if fields.contains(.original) { put(.original, capture.storageStem) }
         if fields.contains(.originalPaths) {
-            values[Self.originalPaths.rawValue] = capture.files.filter {
-                accepted.contains(ExportFileKind($0.kind)) && fileTypes?.contains(ExportFileType($0)) != false
-            }.map(\.url.path)
+            values[Self.originalPaths.rawValue] = capture.files(matching: fileTypes).map(\.url.path)
         }
         if fields.contains(.capturedate) { put(.capturedate, CaptureTemplateDate(capture).day(on: date, timeZone: timeZone)) }
         if !fields.isDisjoint(with: locations) {

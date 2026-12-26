@@ -15,14 +15,14 @@ final class ReviewTab: Identifiable {
     private(set) var lease: FolderLease
     private(set) var canWrite: Bool
     private(set) var includesSubfolders: Bool
-    private(set) var captures: [PhotoCapture] = []
-    private(set) var arrivals: [String] = []
-    var visibleArrivals: [String] { arrivals.filter { position[$0] != nil && isCandidateID($0) } }
-
-    private func isCandidateID(_ id: String) -> Bool {
-        guard let photo = byID[id] else { return false }
-        return isCandidate(photo, in: mode)
+    private(set) var scannedCaptures: [PhotoCapture] = []
+    private(set) var pendingTrashIDs: Set<String> = []
+    var captures: [PhotoCapture] {
+        let hidden = pendingTrashIDs
+        return hidden.isEmpty ? scannedCaptures : scannedCaptures.filter { !hidden.contains($0.id) }
     }
+    private(set) var arrivals: [String] = []
+    var visibleArrivals: [String] { arrivals.filter { position[$0] != nil && isCandidateID($0, in: mode) } }
 
     func revealArrivals(_ ids: [String]) {
         guard let id = ids.last, position[id] != nil, focus == id else { return }
@@ -50,7 +50,7 @@ final class ReviewTab: Identifiable {
     func setIngestGridSlots(_ slots: [IngestGridSlot]) {
         // Slots are scoped to this flat directory. Only a verified image with the
         // planned filename retires its slot, even if the scanner changes its ID.
-        let published = slots.isEmpty ? [] : Set(captures.lazy.flatMap(\.files)
+        let published = slots.isEmpty ? [] : Set(scannedCaptures.lazy.flatMap(\.files)
             .filter { $0.kind.isImage }.map(\.url.lastPathComponent))
         let pending = slots.filter { slot in
             if published.contains(slot.filename) { retiredIngestSlotIDs.insert(slot.id) }
@@ -117,7 +117,7 @@ final class ReviewTab: Identifiable {
     func removeFromSelection(_ removed: Set<String>, clearingAnchorIn surface: ReviewMode? = nil) {
         if !selection.isDisjoint(with: removed) { selection.subtract(removed) }
         guard let anchor else { return }
-        if removed.contains(anchor) || surface.map({ positions(in: $0)[anchor] != nil }) == true { self.anchor = nil }
+        if removed.contains(anchor) || surface.map({ hasAnchor(in: $0) }) == true { self.anchor = nil }
     }
 
     var focus: String? {
@@ -170,15 +170,19 @@ final class ReviewTab: Identifiable {
         default: return nil
         }
     }
-    var previewFrames: [PhotoCapture] { mode == .survey ? survey.frames : visible }
-    var previewPosition: [String: Int] { mode == .survey ? survey.position : position }
+    var previewFrames: [PhotoCapture] { results(in: previewMode) }
+    var previewPosition: [String: Int] { positions(in: previewMode) }
     var previewFocus: String? { mode == .survey ? survey.focus : focus }
 
     /// Both windows share IDs. Each command uses the results in its own window.
-    private func positions(in surface: ReviewMode) -> [String: Int] {
+    func positions(in surface: ReviewMode) -> [String: Int] {
         if surface == .survey { return mode == .survey ? survey.position : [:] }
         _ = layoutGeneration // The sheet rebuilds its unobserved index with the layout.
         return position
+    }
+
+    func hasAnchor(in surface: ReviewMode) -> Bool {
+        anchor.map { positions(in: surface)[$0] != nil } == true
     }
 
     func selectedIDs(in surface: ReviewMode) -> Set<String> {
@@ -224,17 +228,9 @@ final class ReviewTab: Identifiable {
     }
 
     func chooseSurvey(_ id: String, modifiers: NSEvent.ModifierFlags = []) {
-        guard let i = survey.position[id] else { return }
+        guard survey.position[id] != nil else { return }
         cancelPendingReviewPosition()
-        if modifiers.contains(.shift), let start = anchor.flatMap({ survey.position[$0] }) ?? survey.focus.flatMap({ survey.position[$0] }) {
-            anchor = survey.frames[start].id
-            let base = selectionBeforeRange ?? selection
-            selection = base.union(survey.frames[min(start, i)...max(start, i)].map(\.id))
-            selectionBeforeRange = base
-        } else {
-            anchor = id
-            selection = modifiers.contains(.command) ? selection.symmetricDifference([id]) : [id]
-        }
+        applySelectionChoice(id, in: .survey, extending: modifiers.contains(.shift), toggling: modifiers.contains(.command))
         survey.focus = selection.contains(id) ? id : survey.frames.first { selection.contains($0.id) }?.id ?? id
         if let active = survey.focus, position[active] != nil { focus = active }
     }
@@ -382,7 +378,7 @@ final class ReviewTab: Identifiable {
     }
     var pinned: PhotoCapture? {
         guard canReviewPhotos, let reference else { return nil }
-        _ = captures // A filtered-out reference still needs to update after a scan.
+        _ = scannedCaptures // A filtered-out reference still needs to update after a scan.
         return byID[reference]
     }
 
@@ -562,13 +558,33 @@ final class ReviewTab: Identifiable {
         !restoringImages.isEmpty && restoringImages[id] == ReviewImageReference(photo.primary)
     }
 
+    /// Earlier accepted edits still need the scanned captures. Withdraw the
+    /// targets from both windows, including a pin outside the sheet filter.
+    @discardableResult
+    func projectTrash(_ selection: PhotoFileSelection, restoring: Bool = false) -> Bool {
+        let targets = Set(selection.captures.compactMap { photo in
+            byID[photo.id]?.primary == photo.primary ? photo.id : nil
+        })
+        // A previous move may have completed before its refresh can publish.
+        let ids = restoring ? pendingTrashIDs.subtracting(targets) : pendingTrashIDs.union(targets)
+        guard ids != pendingTrashIDs else { return false }
+        pendingTrashIDs = ids
+        searchableFilenames = nil
+        exactSearchableFilenames = nil
+        hasIndexedFrameNumbers = false
+        if let heldFrame, ids.contains(heldFrame.id) { self.heldFrame = nil }
+        if let reference, ids.contains(reference) { self.reference = nil }
+        removeFromSelection(ids)
+        return true
+    }
+
     @discardableResult
     func replaceCaptures(
         _ captures: [PhotoCapture], complete: Bool, marks: [String: LocalMark], ratings: [String: Int],
         labels: [String: String] = [:], knownLabelIDs: Set<String> = [], reviewMarks: [String: LocalMark]? = nil,
-        matches: PhotoLibrary.ReviewMatches = .init()
+        matches: PhotoLibrary.ReviewMatches = .init(), pendingTrash: [PhotoFileSelection] = []
     ) -> [String: LocalMark]? {
-        if let searchableFilenames, !filenameQuery.isEmpty {
+        if let searchableFilenames, !filenameQuery.isEmpty, pendingTrashIDs.isEmpty {
             self.searchableFilenames = FilenameFindNames.retaining(
                 searchableFilenames, from: self.captures, in: captures
             )
@@ -577,7 +593,7 @@ final class ReviewTab: Identifiable {
         }
         exactSearchableFilenames = nil
         hasIndexedFrameNumbers = false
-        self.captures = captures
+        scannedCaptures = captures
         captureGeneration &+= 1
         var capturesByID = [String: PhotoCapture](minimumCapacity: captures.count)
         var positions = [String: Int](minimumCapacity: captures.count)
@@ -602,6 +618,8 @@ final class ReviewTab: Identifiable {
             }
         }
         byID = capturesByID
+        if !pendingTrashIDs.isEmpty { pendingTrashIDs.removeAll() }
+        for selection in pendingTrash { projectTrash(selection) }
         if complete {
             restoringImages.removeAll()
             verifiedPhotos = nil
@@ -629,7 +647,7 @@ final class ReviewTab: Identifiable {
         guard let previous = byID[captureID], let index = capturePosition[captureID] else { return }
         let revised = update(previous)
         guard revised != previous else { return }
-        captures[index] = revised
+        scannedCaptures[index] = revised
         byID[captureID] = revised
         if let visibleIndex = position[captureID] { visible[visibleIndex] = revised }
         if mode == .survey { survey.update(revised) }
@@ -639,7 +657,7 @@ final class ReviewTab: Identifiable {
         guard !marks.isEmpty else { return nil }
         var updated = marks
         var changed = false
-        for capture in captures where capture.usesFilenameID {
+        for capture in scannedCaptures where capture.usesFilenameID {
             let legacyID = capture.primary.url.path
             guard let legacy = updated[legacyID], legacy.usesStemID == nil else { continue }
             if byID[legacyID] != nil {
@@ -762,17 +780,18 @@ final class ReviewTab: Identifiable {
     }
 
     func isCandidate(_ capture: PhotoCapture, in mode: ReviewMode) -> Bool {
-        mode != .compare || capture.id != reference
+        isCandidateID(capture.id, in: mode)
+    }
+
+    func isCandidateID(_ id: String, in mode: ReviewMode) -> Bool {
+        mode != .compare || id != reference
     }
 
     func choose(_ id: String, extending: Bool, toggling: Bool, focusTarget: Bool = true) {
         guard position[id] != nil else { return }
         navigationGeneration &+= 1
         cancelPendingReviewPosition()
-        let choice = selectionChoice(id, extending: extending, toggling: toggling)
-        anchor = choice.anchor
-        selection = choice.ids
-        selectionBeforeRange = choice.rangeBase
+        applySelectionChoice(id, in: .grid, extending: extending, toggling: toggling)
         if focusTarget {
             if toggling, !selection.contains(id), selection.count == 1,
                let remaining = selection.first, position[remaining] != nil {
@@ -785,13 +804,22 @@ final class ReviewTab: Identifiable {
     }
 
     func selectionAfterChoosing(_ id: String, extending: Bool, toggling: Bool) -> Set<String> {
-        selectionChoice(id, extending: extending, toggling: toggling).ids
+        selectionChoice(id, in: .grid, extending: extending, toggling: toggling).ids
     }
 
-    private func selectionChoice(_ id: String, extending: Bool, toggling: Bool)
+    private func applySelectionChoice(_ id: String, in mode: ReviewMode, extending: Bool, toggling: Bool) {
+        let choice = selectionChoice(id, in: mode, extending: extending, toggling: toggling)
+        anchor = choice.anchor
+        selection = choice.ids
+        selectionBeforeRange = choice.rangeBase
+    }
+
+    private func selectionChoice(_ id: String, in mode: ReviewMode, extending: Bool, toggling: Bool)
         -> (ids: Set<String>, anchor: String?, rangeBase: Set<String>?) {
+        let position = positions(in: mode)
         guard let index = position[id] else { return (selection, anchor, selectionBeforeRange) }
-        if extending, let focus, let start = anchor.flatMap({ position[$0] }) ?? position[focus] {
+        if extending, let start = anchor.flatMap({ position[$0] }) ?? focused(in: mode).flatMap({ position[$0.id] }) {
+            let visible = results(in: mode)
             let range = min(index, start)...max(index, start)
             // Moving the endpoint can shrink the range while retaining separate Command-click picks.
             let base = selectionBeforeRange ?? selection

@@ -164,10 +164,16 @@ extension Workspace {
                 throw HandoffAdmissionError(reason: "Reopen Export from the original writable folder.")
             }
         }
-        let inputs = exports.reserve(draft, excluding: excluded, destination: move?.folder.url)
+        // Only in-place Open ends its read at the macOS acknowledgement.
+        // Move retires originals and a catalog may keep using them after dispatch.
+        let opensInPlace = move == nil && plugin == .openInApplication
+        let inputs = exports.reserve(draft, excluding: excluded, destination: move?.folder.url,
+                                     beginRead: opensInPlace ? beginExportRead : nil)
         defer { exports.release(inputs) }
         @MainActor func execute() async throws {
-            if needsDeliveryMetadataWait(for: inputs.captures) {
+            if opensInPlace {
+                try await awaitEarlierMetadata(for: inputs)
+            } else if needsDeliveryMetadataWait(for: inputs.captures) {
                 try await awaitMetadataForDelivery(inputs.captures)
             }
             try Task.checkCancellation()
@@ -206,7 +212,7 @@ extension Workspace {
                              message: "macOS accepted all \(paths.count) files for \(item.name).", affectedPath: folder.url.path)
             }
             try Task.checkCancellation()
-            try checkOriginalsHandoff(captures, originalsOnly: originalsOnly)
+            try checkOriginalsHandoff(captures, originalsOnly: originalsOnly, accepted: opensInPlace)
             if let move {
                 try await moveForApplication(jobID: jobID, selection: captures, originals: originals, naming: naming,
                                              source: source, sourceRoot: move.source, folder: move.folder, root: move.root, open: open)

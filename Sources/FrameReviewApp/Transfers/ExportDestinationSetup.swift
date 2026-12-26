@@ -224,7 +224,7 @@ struct ExportDestinationSetup: View {
             ))
         }
         fileTypeOptions(descriptor.availableTypes)
-        if form.fileTypes.contains(.jpeg), !form.fileTypes.contains(.xmp) {
+        if form.fileTypes.offersSavedJPEGEmbedding {
             Toggle("Embed saved XMP in JPEGs", isOn: $options.embedSavedXMP)
         }
         optionalPattern("Rename files", text: $options.filenamePattern, filename: true)

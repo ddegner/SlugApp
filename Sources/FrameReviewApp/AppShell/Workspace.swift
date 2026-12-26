@@ -229,10 +229,12 @@ final class Workspace {
     var dropJobStatus: JobStatus?
     var photoTransferConflictAlert: NSAlert?
     var folderActionPrompt: FolderActionPrompt?
-    // One reservation covers both phases. Earlier edits may finish only while Trash is waiting.
-    var pendingTrashCaptureIDs: Set<PhotoCapture.ID> = []
+    var pendingTrashCaptureIDs: Set<PhotoCapture.ID> {
+        Set(transferWorkflow.pendingTrash.flatMap { $0.selection.captures.map(\.id) })
+    }
     var trashingPhotoIDs: Set<PhotoCapture.ID> {
-        transferWorkflow.pendingTrash == nil ? pendingTrashCaptureIDs : []
+        guard let head = transferWorkflow.pendingTrash.first, head.status.phase != .preparing else { return [] }
+        return Set(head.selection.captures.map(\.id))
     }
     @ObservationIgnored var dropTransferTask: Task<Void, Never>?
     var folderRenameInProgress = false
@@ -253,7 +255,7 @@ final class Workspace {
     var hasReviewModal: Bool {
         let hasReviewPicker = folderPicker.map { $0.draftID == nil || $0.draftID != dialog?.id } ?? false
         return selectionMetadataState.departure != nil
-            || folderRenameInProgress || dialog?.purpose == .rename || hasReviewPicker
+            || folderRenameInProgress || presentedRenameDraft != nil || hasReviewPicker
             || captureOneCatalogRequest != nil || pairedJPEGImport != nil
             || photoTransferConflictAlert != nil || folderActionPrompt != nil
     }
@@ -515,7 +517,8 @@ final class Workspace {
             }
             quitPhase = .stopping
             cancelPhotoTransferConflict()
-            dropTransferTask?.cancel()
+            if transferWorkflow.pendingTrash.isEmpty { dropTransferTask?.cancel() }
+            else { for request in transferWorkflow.pendingTrash { request.task.cancel() } }
             reviewUndoTask?.cancel()
             printTask?.cancel()
             await endCaptureOneWaitForQuit()
@@ -621,28 +624,19 @@ final class Workspace {
             && !exports.isWorking && captureOneCatalogTask == nil && dialog == nil
     }
 
-    func relocateReviewFolder(from source: URL, into newLease: FolderLease,
-                              canonicalSource: URL, caseSensitive oldCase: Bool,
-                              scanned: [String: PhotoCapture] = [:]) {
+    func relocateReviewFolder(_ move: FolderRelocation, into newLease: FolderLease,
+                              caseSensitive oldCase: Bool, scanned: [String: PhotoCapture] = [:]) {
         let destination = newLease.url
+        let canonicalSource = move.canonicalSource
+        let canonicalDestination = move.canonicalDestination
         let oldRoot = canonicalSource.path
-        let canonicalDestination = reviewDirectory(for: destination)
-        access.relocateReferences(from: source, into: newLease)
-        if canonicalSource.path != source.path { access.relocateReferences(from: canonicalSource, into: newLease) }
+        access.relocateReferences(move, into: newLease)
         access.remember(newLease, asRecent: true)
-        func relocatedPath(_ path: String, from old: String, to new: String) -> String? {
-            if path == old { return new }
-            return path.hasPrefix(old + "/") ? new + path.dropFirst(old.count) : nil
-        }
-        func relocatedFolderPath(_ path: String) -> String? {
-            relocatedPath(path, from: source.path, to: destination.path)
-                ?? relocatedPath(path, from: canonicalSource.path, to: destination.path)
-        }
         let oldIDRoot = PhotoLibrary.identifierComponent(canonicalSource.path, caseSensitive: oldCase)
         let newIDRoot = PhotoLibrary.identifierComponent(canonicalDestination.path, caseSensitive: oldCase)
         func relocatedFilenameID(_ filePath: String) -> String? {
             let fileComponents = URL(fileURLWithPath: filePath).standardizedFileURL.pathComponents
-            for (oldRootURL, newRootURL) in [(canonicalSource, canonicalDestination), (source, destination)] {
+            for (oldRootURL, newRootURL) in [(canonicalSource, canonicalDestination), (move.source, canonicalDestination)] {
                 let oldComponents = oldRootURL.standardizedFileURL.pathComponents
                 guard fileComponents.count > oldComponents.count else { continue }
                 let matches = zip(fileComponents, oldComponents).allSatisfy { lhs, rhs in
@@ -667,7 +661,7 @@ final class Workspace {
             if let filePath = PhotoCapture.filenamePath(for: id) {
                 moved = relocatedFilenameID(filePath)
             } else {
-                moved = relocatedPath(id, from: oldIDRoot, to: newIDRoot)
+                moved = FolderRelocation.replacingRoot(of: id, from: oldIDRoot, to: newIDRoot)
             }
             guard let moved else { return id }
             return claimed.contains(moved) ? nil : moved
@@ -675,12 +669,12 @@ final class Workspace {
         let markKeys = Set(marksStore.localSnapshot.keys).union(marksStore.tagSnapshot.keys)
         let movedMarks = moveReviewValues(markKeys, scanned: scanned, using: relocatedID)
         if let folders = saved.foldersIncludingSubfolders {
-            saved.foldersIncludingSubfolders = Set(folders.map { relocatedFolderPath($0) ?? $0 })
+            saved.foldersIncludingSubfolders = Set(folders.map { move.folderPath($0) ?? $0 })
         }
-        reviewSessions.relocate(folderPath: relocatedFolderPath) { _, id in relocatedID(id) }
+        reviewSessions.relocate(move: move) { _, id in relocatedID(id) }
         var directories: [URL: URL] = [:]
         for opened in tabs {
-            let path = relocatedFolderPath(opened.lease.url.path)
+            let path = move.folderPath(opened.lease.url.path)
             if path == nil {
                 guard opened.includesSubfolders else { continue }
                 let prefix = reviewDirectory(for: opened.lease.url).path + "/"
@@ -690,7 +684,7 @@ final class Workspace {
             var moved: [String: PhotoCapture] = [:]
             for (id, photo) in opened.reviewPhotos {
                 if directories[photo.directory] == nil {
-                    guard let next = relocatedPath(photo.directory.path, from: oldRoot, to: canonicalDestination.path) else { continue }
+                    guard let next = move.imagePath(photo.directory.path) else { continue }
                     directories[photo.directory] = URL(fileURLWithPath: next, isDirectory: true)
                 }
                 guard let directory = directories[photo.directory], let updated = relocatedID(id) else { continue }
@@ -712,8 +706,8 @@ final class Workspace {
                 stale.cancel()
             } else { scan(opened) }
         }
-        sidebarRoots.relocate(from: source, to: destination)
-        browser.relocate(from: source, to: destination, remapID: relocatedID)
+        sidebarRoots.relocate(move)
+        browser.relocate(move, remapID: relocatedID)
         if movedMarks { saveTagChanges() } else { saveWorkspace() }
         browseFolderRevision += 1
     }
@@ -1089,7 +1083,7 @@ final class Workspace {
         let profile = tab.folderOpenProfile
         let ingestGridFinalRefresh = tab.ingestGridFinalRefresh
         let observer = profile?.observeScan()
-        let previousCaptures = tab.completedOnce && !recovering ? tab.captures : nil
+        let previousCaptures = tab.completedOnce && !recovering ? tab.scannedCaptures : nil
         tab.scanTask = Task { [weak self, weak tab, folderScanner] in
             defer {
                 withExtendedLifetime(lease) {}
@@ -1122,9 +1116,9 @@ final class Workspace {
                     let held = recovering || result.isUnchanged ? nil : retainingStagedMetadataFile(in: result.captures, for: tab)
                     let reviewable = reviewableIngestCaptures(held ?? result.captures, in: tab)
                     let captures = reviewable ?? held ?? result.captures
-                    let changed = if tab.hasVerifiedChanges { true }
+                    let changed = if tab.hasVerifiedChanges || (!tab.pendingTrashIDs.isEmpty && !tab.pendingTrashIDs.isSubset(of: pendingTrashCaptureIDs)) { true }
                     else if reviewable != nil || held != nil {
-                        !tab.completedOnce || captures != tab.captures
+                        !tab.completedOnce || captures != tab.scannedCaptures
                     } else {
                         !result.isUnchanged
                     }
@@ -1152,7 +1146,7 @@ final class Workspace {
                     if changed, let marks = tab.replaceCaptures(
                         captures, complete: result.isComplete, marks: marksStore.localSnapshot, ratings: ratings,
                         labels: portableLabels, knownLabelIDs: knownLabelIDs, reviewMarks: marksStore.displaySnapshot,
-                        matches: matches
+                        matches: matches, pendingTrash: transferWorkflow.pendingTrash.map(\.selection)
                     ) {
                         marksStore.replaceLocalMarks(marks)
                         tab.updateVisible(marks: marksStore.displaySnapshot, ratings: ratings, labels: portableLabels,
@@ -1203,7 +1197,7 @@ final class Workspace {
         }
     }
 
-    func followRegroupedPhotos(_ changes: [String: PhotoCapture], in tab: ReviewTab? = nil) throws -> Bool {
+    func followRegroupedPhotos(_ changes: [String: PhotoCapture], in tab: ReviewTab? = nil, rename: PhotoFileSelection? = nil) throws -> Bool {
         guard !changes.isEmpty else { return false }
         // A tab can see an Ingest arrival before its receipt, or a parent
         // folder before a child. Move shared state just once for that revision.
@@ -1218,17 +1212,30 @@ final class Workspace {
             draftStore.draft(for: key)?.isDirty == true || hasPendingEditorialPaste(for: key)
                 || marksStore.hasFailedWrite(for: key) || metadataSaves.interruptedSidecars[key] != nil
         }
+        let renamed = Set(rename?.captures.map(\.id) ?? [])
+        let moves = pending.filter { renamed.contains($0.key) }
         for (id, photo) in pending {
             // Never replace an unresolved edit on a departed sibling, or move one
             // to a sidecar that has changed owners.
             if (pending[photo.id] == nil && hasEdit(photo.id)) ||
-                (hasEdit(id) && original(id)?.reviewSidecar != photo.reviewSidecar) {
+                (moves[id] == nil && hasEdit(id) && original(id)?.reviewSidecar != photo.reviewSidecar) {
                 throw XMPStoreError.sourceChanged
             }
         }
         let movedMarks = moveReviewValues(pending.keys, scanned: pending) { pending[$0]?.id }
         reviewUndoHistory.followRegroupedPhotos(pending)
-        for (id, photo) in pending where original(id)?.primary != photo.primary {
+        if let rename, !moves.isEmpty {
+            draftStore.followRename(moves)
+            metadataSaves.followRename(moves, from: rename, marks: marksStore)
+            exports.followRename(moves, from: rename)
+            for (id, photo) in moves {
+                if let paste = editorialPastes.removeValue(forKey: id) {
+                    paste.capture = photo
+                    editorialPastes[photo.id] = paste
+                }
+            }
+        }
+        for (id, photo) in pending where moves[id] == nil && original(id)?.primary != photo.primary {
             setMetadataDraft(nil, for: id)
         }
         for (id, photo) in pending where original(id)?.primary == photo.primary {
@@ -1277,7 +1284,7 @@ final class Workspace {
             }
             guard !relevant.isEmpty else { continue }
             let translate = mapping(relevant)
-            selectionMetadataState.followRegroupedPhotos(relevant, in: context, mapping: translate)
+            selectionMetadataState.followRegroupedPhotos(relevant, in: context, renamed: renamed, mapping: translate)
             context.followPhotos(translate)
             if context !== tab { context.followVerifiedChanges(relevant) }
         }
@@ -1353,13 +1360,18 @@ final class Workspace {
             self?.clearReviewFilters(in: tab)
         }) { return }
         let closedFind = tab.showsFilenameFind
+        resetReviewFilters(in: tab)
+        if closedFind { revealRetainedFindSelection(in: tab) }
+    }
+
+    // Finder supplies its own selection and reveal target after resetting the filters.
+    func resetReviewFilters(in tab: ReviewTab) {
         tab.scope = .all
         tab.enabledRatings = ReviewTab.allRatings
         tab.enabledColors = ReviewTab.allColors
         tab.filenameQuery = ""
         tab.showsFilenameFind = false
         changeFilters()
-        if closedFind { revealRetainedFindSelection(in: tab) }
     }
 
     func closeFilenameFind(in tab: ReviewTab) {
@@ -1444,16 +1456,16 @@ final class Workspace {
             chooseSurvey(id, modifiers: modifiers, afterSelection: afterSelection)
             return
         }
-        guard let tab = activeTab, tab.canReviewPhotos, tab.position[id] != nil else { return }
-        let canFocus = (surfaceMode ?? tab.mode) != .compare || id != tab.reference
+        guard let tab = activeTab, tab.canReviewPhotos, tab.position[id] != nil, let capture = tab.byID[id] else { return }
+        let canFocus = tab.isCandidateID(id, in: surfaceMode ?? tab.mode)
         let extending = modifiers.contains(.shift)
         let toggling = modifiers.contains(.command)
         guard canFocus || extending || toggling else { return }
-        if deferSelectionMetadataDeparture(when: id != tab.focus || afterSelection != nil || selectionMetadataScopeChanges(
+        if deferPhotoCommand(retaining: [capture], in: tab,
+                             when: id != tab.focus || afterSelection != nil || selectionMetadataScopeChanges(
             in: tab, selectedIDs: tab.selectionAfterChoosing(id, extending: extending, toggling: toggling)
-        ), resume: { [weak self, weak tab] in
-            guard self?.activeTab === tab else { return }
-            self?.select(id, modifiers: modifiers, surfaceMode: surfaceMode, afterSelection: afterSelection)
+        ), resume: { [weak self] photos in
+            self?.select(photos[0].id, modifiers: modifiers, surfaceMode: surfaceMode, afterSelection: afterSelection)
         }) { return }
         tab.choose(id, extending: extending, toggling: toggling, focusTarget: canFocus)
         if tab.scope == .selected {
@@ -1464,11 +1476,12 @@ final class Workspace {
     }
 
     func toggleFocusedSelection(_ id: String, in tab: ReviewTab, mode: ReviewMode) {
-        guard activeTab === tab, tab.thumbnailFocus(in: mode) == id else { return }
+        guard activeTab === tab, tab.thumbnailFocus(in: mode) == id, let capture = tab.byID[id] else { return }
         let selection = tab.selection.symmetricDifference([id])
-        if deferSelectionMetadataDeparture(when: selectionMetadataScopeChanges(in: tab, selectedIDs: selection),
-                                            resume: { [weak self, weak tab] in
-            if let tab { self?.toggleFocusedSelection(id, in: tab, mode: mode) }
+        if deferPhotoCommand(retaining: [capture], in: tab,
+                             when: selectionMetadataScopeChanges(in: tab, selectedIDs: selection),
+                             resume: { [weak self, weak tab] photos in
+            if let tab { self?.toggleFocusedSelection(photos[0].id, in: tab, mode: mode) }
         }) { return }
         tab.cancelPendingReviewPosition()
         tab.selection = selection
@@ -1488,11 +1501,11 @@ final class Workspace {
             return
         }
         let selection = tab.selection.subtracting(tab.visibleSelectionIDs).union(ids)
-        let lease = tab.lease
-        if deferSelectionMetadataDeparture(when: selectionMetadataScopeChanges(in: tab, selectedIDs: selection),
-            resume: { [weak self, weak tab] in
-                if let tab, tab.lease === lease { self?.applySheetSelection(ids, in: tab) }
-            }) { return }
+        if deferPhotoCommand(retaining: ids.compactMap { tab.byID[$0] }, in: tab,
+                             when: selectionMetadataScopeChanges(in: tab, selectedIDs: selection),
+                             resume: { [weak self, weak tab] photos in
+            if let tab { self?.applySheetSelection(Set(photos.map(\.id)), in: tab) }
+        }) { return }
         let added = ids.subtracting(tab.selection)
         let target = tab.visible.first { added.contains($0.id) }?.id
             ?? tab.focus.flatMap { ids.contains($0) ? $0 : nil }
@@ -1509,9 +1522,11 @@ final class Workspace {
         guard let tab = activeTab, tab.canReviewPhotos else { return }
         let mode = surfaceMode ?? tab.mode
         let targets = ids ?? tab.selectedIDs(in: mode)
-        if deferSelectionMetadataDeparture(resume: { [weak self, weak tab, selection = tab.selection] in
-            guard let tab, self?.activeTab === tab, tab.selection == selection else { return }
-            self?.clearSelection(surfaceMode: mode, keepingFocus: keepingFocus, removing: targets)
+        if deferPhotoCommand(retaining: targets.compactMap { tab.byID[$0] }, in: tab,
+                             when: !targets.isEmpty || !keepingFocus,
+                             resume: { [weak self, weak tab, selection = tab.selection, anchor = tab.anchor] photos in
+            guard let tab, tab.selection == selection, tab.anchor == anchor, photos.count == targets.count else { return }
+            self?.clearSelection(surfaceMode: mode, keepingFocus: keepingFocus, removing: Set(photos.map(\.id)))
         }) { return }
         tab.cancelPendingReviewPosition()
         tab.removeFromSelection(targets, clearingAnchorIn: mode)
@@ -1531,12 +1546,13 @@ final class Workspace {
     func selectAll(_ photos: [PhotoCapture], in tab: ReviewTab, surfaceMode: ReviewMode) {
         let survey = surfaceMode == .survey
         guard activeTab === tab, tab.canReviewPhotos, !survey || tab.mode == .survey else { return }
-        let positions = survey ? tab.survey.position : tab.position
+        let positions = tab.positions(in: surfaceMode)
         guard photos.allSatisfy({ positions[$0.id] != nil && tab.byID[$0.id] == $0 }) else { return }
         let selection = Set(photos.lazy.map(\.id))
-        if deferSelectionMetadataDeparture(when: survey || selectionMetadataScopeChanges(in: tab, selectedIDs: selection),
-                                           resume: { [weak self, weak tab] in
-            if let tab { self?.selectAll(photos, in: tab, surfaceMode: surfaceMode) }
+        if deferPhotoCommand(retaining: photos, in: tab,
+                             when: survey || selectionMetadataScopeChanges(in: tab, selectedIDs: selection),
+                             resume: { [weak self, weak tab] current in
+            if let tab { self?.selectAll(current, in: tab, surfaceMode: surfaceMode) }
         }) { return }
         tab.cancelPendingReviewPosition()
         tab.selection = selection
@@ -1556,10 +1572,11 @@ final class Workspace {
 
     /// A save can affect the sort order. Keep the photo requested at the keystroke.
     func browsePhoto(_ id: String, in tab: ReviewTab, mode: ReviewMode, extend: Bool = false) {
-        guard activeTab === tab, tab.canReviewPhotos else { return }
-        if deferSelectionMetadataDeparture(in: tab.id, when: extend || tab.focused(in: mode)?.id != id,
-                                            resume: { [weak self, weak tab] in
-            if let tab { self?.browsePhoto(id, in: tab, mode: mode, extend: extend) }
+        guard activeTab === tab, tab.canReviewPhotos, let capture = tab.byID[id] else { return }
+        if deferPhotoCommand(retaining: [capture], in: tab,
+                             when: extend || tab.focused(in: mode)?.id != id,
+                             resume: { [weak self, weak tab] photos in
+            if let tab { self?.browsePhoto(photos[0].id, in: tab, mode: mode, extend: extend) }
         }) { return }
         if extend && mode == .grid { tab.choose(id, extending: true, toggling: false) }
         else { tab.inspect(id, in: mode) }
@@ -1681,9 +1698,9 @@ final class Workspace {
     func presentOnePhoto(_ capture: PhotoCapture, in tab: ReviewTab) {
         let id = capture.id
         guard activeTab === tab, tab.canReviewPhotos, tab.position[id] != nil,
-              tab.byID[id]?.primary.url == capture.primary.url else { return }
-        if deferSelectionMetadataDeparture(in: tab.id, resume: { [weak self, weak tab] in
-            if let tab { self?.presentOnePhoto(capture, in: tab) }
+              tab.byID[id] == capture else { return }
+        if deferPhotoCommand(retaining: [capture], in: tab, resume: { [weak self, weak tab] photos in
+            if let tab { self?.presentOnePhoto(photos[0], in: tab) }
         }) { return }
         restoreSurvey()
         let focusChanged = tab.focus != id
@@ -1694,54 +1711,42 @@ final class Workspace {
         presentReviewWindow?(.preview)
     }
 
-    var canOpenComparison: Bool { activeTab?.comparisonFrames() != nil }
-    var canPinComparisonReference: Bool { activeTab?.comparisonFrames(usingCurrentAsReference: true) != nil }
-
     func setPreviewLayout(_ layout: ReviewPreviewLayout, from window: ReviewWindow = .preview) {
+        guard layout == .single else {
+            comparisonAction(layout, from: window).perform()
+            return
+        }
         guard let tab = activeTab, tab.canReviewPhotos else { return }
-        if layout == .survey { showSurvey(); return }
-        if layout == .single {
-            if deferSelectionMetadataDeparture(when: tab.mode != .preview, resume: { [weak self] in
-                self?.setPreviewLayout(layout, from: window)
-            }) { return }
-            restoreSurvey()
-            tab.mode = .preview
-            if tab.focused == nil, let frame = tab.visibleSelectionOrFirst {
-                tab.cancelPendingReviewPosition()
-                tab.inspect(frame.id)
-                loadFocusedMetadata()
-            }
-        } else if window == .preview && tab.mode == .compare {
-            tab.comparisonIsVertical = layout == .vertical
-        } else {
-            showComparison(layout: layout, presentWindow: window == .contactSheet)
+        if deferSelectionMetadataDeparture(in: tab.id, when: tab.mode != .preview, resume: { [weak self, weak tab] in
+            guard self?.activeTab === tab else { return }
+            self?.setPreviewLayout(.single)
+        }) { return }
+        restoreSurvey()
+        tab.mode = .preview
+        if tab.focused == nil, let frame = tab.visibleSelectionOrFirst {
+            tab.cancelPendingReviewPosition()
+            tab.inspect(frame.id)
+            loadFocusedMetadata()
         }
     }
 
-    func pinReference() {
-        showComparison(usingCurrentAsReference: true, presentWindow: false)
-    }
-
-    func compareFromCurrentFrame() {
-        showComparison(usingCurrentAsReference: true)
-    }
-
-    private func showComparison(layout: ReviewPreviewLayout? = nil, usingCurrentAsReference: Bool = false,
-                                presentWindow: Bool = true) {
-        guard let tab = activeTab, let frames = tab.comparisonFrames(usingCurrentAsReference: usingCurrentAsReference) else { return }
-        if deferSelectionMetadataDeparture(in: tab.id, resume: { [weak self, weak tab] in
-            guard self?.activeTab === tab else { return }
-            self?.showComparison(layout: layout, usingCurrentAsReference: usingCurrentAsReference, presentWindow: presentWindow)
+    func showComparison(reference: PhotoCapture, candidate: PhotoCapture, in tab: ReviewTab,
+                        layout: ReviewPreviewLayout, from window: ReviewWindow) {
+        guard activeTab === tab, tab.canReviewPhotos, tab.byID[reference.id] == reference,
+              tab.byID[candidate.id] == candidate, tab.position[candidate.id] != nil else { return }
+        if deferPhotoCommand(retaining: [reference, candidate], in: tab, window: window, resume: { [weak self, weak tab] photos in
+            guard let tab else { return }
+            self?.showComparison(reference: photos[0], candidate: photos[1], in: tab, layout: layout, from: window)
         }) { return }
         restoreSurvey()
-        let focusChanged = tab.focus != frames.candidate.id
+        let focusChanged = tab.focus != candidate.id
         tab.cancelPendingReviewPosition()
-        tab.reference = frames.reference.id
-        tab.inspect(frames.candidate.id)
-        if let layout { tab.comparisonIsVertical = layout == .vertical }
+        tab.reference = reference.id
+        tab.inspect(candidate.id)
+        tab.comparisonIsVertical = layout == .vertical
         tab.mode = .compare
         if focusChanged { loadFocusedMetadata() }
-        if presentWindow { presentReviewWindow?(.preview) }
+        if window == .contactSheet { presentReviewWindow?(.preview) }
     }
 
     private var activeContactSheetGrid: GridController? {
@@ -1814,14 +1819,14 @@ final class Workspace {
     }
 
     func permitsReviewShortcuts(in window: NSWindow, surfaceMode: ReviewMode) -> Bool {
-        let owningWindow = surfaceMode == .grid ? contactSheetWindow : previewWindow
+        let owningWindow = windowRouter.window(for: surfaceMode.window)
         return window === owningWindow && permitsReviewInteraction(in: window)
             && !(window.firstResponder is NSTextView) && !(window.firstResponder is NSControl)
     }
 
     func handleReviewShortcut(_ event: NSEvent, verticalGridStep: Int? = nil, surfaceMode: ReviewMode) -> Bool {
         guard let chord = ShortcutChord(event: event) else { return false }
-        let role: ReviewWindow = surfaceMode == .grid ? .contactSheet : .preview
+        let role = surfaceMode.window
         let window = role == .contactSheet ? contactSheetWindow : previewWindow
         let owner = window.flatMap { focusCoordinator(for: role).actualTarget(in: $0) }
         let surface: ReviewKeySurface = switch owner {

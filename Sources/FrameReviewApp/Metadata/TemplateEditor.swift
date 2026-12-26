@@ -52,7 +52,7 @@ struct TemplateEditor: View {
     @State private var fileDialogs = TemplateEditorFileDialogs()
     @State private var fileReadTask: Task<Void, Never>?
 
-    private var window: ReviewWindow { mode == .grid ? .contactSheet : .preview }
+    private var window: ReviewWindow { mode.window }
     private var isFileOperationActive: Bool { fileDialogs.isActive || fileReadTask != nil }
 
     init(workspace: Workspace, mode: ReviewMode = .grid, direct: EditorialMetadataDraft? = nil) {
@@ -118,10 +118,8 @@ struct TemplateEditor: View {
                                          lookupAllowed: workspace.preferences.automaticLocationLookupEnabled)
         let hidden = session.hidden(fields, for: selection)
         let count = (session.applyingTo ?? selection)?.scope.count ?? 0
-        let enabled = session.canApply(fields, to: selection, in: workspace) && !isFileOperationActive && !editingFields && prompt == nil
-        let apply = ReviewCommandAction(isEnabled: enabled) {
-            session.apply(fields, to: selection, in: workspace)
-        }
+        let apply = session.applyAction(fields, to: selection, in: workspace,
+                                        enabled: !isFileOperationActive && !editingFields && prompt == nil)
         return VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
@@ -168,12 +166,8 @@ struct TemplateEditor: View {
             }
             Divider()
             VStack(alignment: .leading, spacing: 5) {
-                if let message = fields.templateToApply.validationError?.localizedDescription
-                    ?? fields.preparation.inputIssue(slug: session.slug)
-                    ?? workspace.batchTemplateConflict(for: selection) {
+                if let message = apply.disabledReason {
                     Text(message).font(.caption).foregroundStyle(.red)
-                } else if fields.preparation.requiredVariables.contains("sequence"), session.sequenceStart == nil {
-                    Text("Enter a valid starting sequence.").font(.caption).foregroundStyle(.red)
                 } else if let warning = session.locationWarning {
                     Text(warning).font(.caption).foregroundStyle(.orange)
                 } else if let status = session.status {
@@ -191,7 +185,7 @@ struct TemplateEditor: View {
                     Button(count == 0 ? "Apply" : "Apply to \(count.formatted()) \(count == 1 ? "Photo" : "Photos")",
                            action: apply.perform)
                         .buttonStyle(.borderedProminent)
-                        .disabled(!enabled)
+                        .disabled(!apply.isEnabled)
                         .help(selection?.folder.path ?? "Select photos to apply this template")
                 }.controlSize(.small)
             }.padding(8)

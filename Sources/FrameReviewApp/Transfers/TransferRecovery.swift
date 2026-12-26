@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 @MainActor
 struct TransferReconnectRequest: Identifiable {
     let id = UUID()
-    let job: FileJob
+    let recovery: TransferRecoverySnapshot
     let folder: URL
     let isSelected: @MainActor () -> Bool
     let report: @MainActor (String) -> Void
@@ -65,14 +65,21 @@ extension Workspace {
         return nil
     }
 
+    func reconnectFolders(for recovery: TransferRecoverySnapshot) -> [URL] {
+        let id = recovery.job.id
+        if recovery.summary.isIngest, transferWorkflow.stoppedIngest?.id != id { return [] }
+        if currentJobSummary?.id == id, currentJobSummary?.isComplete == true { return [] }
+        return recovery.reconnectFolders
+    }
+
     @discardableResult
     func beginTransferReconnect(
-        _ folder: URL, for job: FileJob,
+        _ folder: URL, for recovery: TransferRecoverySnapshot,
         isSelected: @escaping @MainActor () -> Bool, report: @escaping @MainActor (String) -> Void
     ) -> TransferReconnectRequest? {
-        guard canReconnectTransferFolders, isSelected(), job.canReconnectTransferFolder(folder),
+        guard canReconnectTransferFolders, isSelected(), reconnectFolders(for: recovery).contains(where: { $0.path == folder.path }),
               jobLogWindow?.attachedSheet == nil else { return nil }
-        let request = TransferReconnectRequest(job: job, folder: folder, isSelected: isSelected, report: report)
+        let request = TransferReconnectRequest(recovery: recovery, folder: folder, isSelected: isSelected, report: report)
         transferReconnectRequest = request
         return request
     }
@@ -83,19 +90,18 @@ extension Workspace {
         guard !isQuitting, jobLogWindow?.isVisible != false,
               let chosen = try? result.get().first,
               let message = recordTransferReconnectSelection(
-                  chosen, covering: request.folder, for: request.job, isSelected: request.isSelected
+                  chosen, covering: request.folder, for: request.recovery, isSelected: request.isSelected
               )
         else { return }
         request.report(message)
     }
 
     func recordTransferReconnectSelection(
-        _ chosen: URL, covering folder: URL, for job: FileJob, isSelected: @MainActor () -> Bool
+        _ chosen: URL, covering folder: URL, for recovery: TransferRecoverySnapshot, isSelected: @MainActor () -> Bool
     ) -> String? {
         // Recording access does not start the transfer and can proceed while another workflow is open.
-        guard !isQuitting, isSelected(), job.canReconnectTransferFolder(folder),
-              currentJob?.id != job.id || currentJob?.isComplete == false else { return nil }
-        return reconnectTransferGrant(chosen, covering: folder, jobID: job.id)
+        guard !isQuitting, isSelected(), reconnectFolders(for: recovery).contains(where: { $0.path == folder.path }) else { return nil }
+        return reconnectTransferGrant(chosen, covering: folder, jobID: recovery.job.id)
     }
 
     func cancelTransferReconnect(_ request: TransferReconnectRequest? = nil) {

@@ -420,6 +420,7 @@ struct CaptureMetadataWritingTests {
             let store = XMPStore()
             let plan = try await store.planCaptureWrite(XMPPatch(), to: capture, policy: .rawAndJPEG)
             #expect(plan.mode == .verifyImageOnly)
+            #expect(plan.destinationURLs.isEmpty)
             await #expect(throws: XMPStoreError.requiresAuthoritativeEmbedding(capture.primary.url.pathExtension)) {
                 try await store.applyCaptureSidecar(plan)
             }

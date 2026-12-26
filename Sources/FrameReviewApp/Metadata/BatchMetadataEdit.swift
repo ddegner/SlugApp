@@ -27,7 +27,7 @@ extension MetadataBatch.Outcome.Status {
         case .failed: "Failed"
         case .unwritten: "Unwritten"
         case .uncertain: "Check Manually"
-        case .partial: "Sidecar Saved"
+        case .partial: "Partially Saved"
         }
     }
 }

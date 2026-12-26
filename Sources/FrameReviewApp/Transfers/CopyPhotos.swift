@@ -145,7 +145,6 @@ extension Workspace {
         let options = draft.copyOptions
         let writePolicy = preferences.metadataWriteMode
         let order = preferences.metadataReadOrder
-        let embedsSavedXMP = options.embedSavedXMP ?? writePolicy.embedsDevelopedImage
         let run = MetadataTemplateRun(date: draft.namingDate, timeZone: draft.namingTimeZone, slug: options.slug)
         let templateName: String?
         let metadata: MetadataTemplatePreparation?
@@ -173,13 +172,14 @@ extension Workspace {
         return draft.preparePreview { [self] request in
             defer { withExtendedLifetime([source, root]) {} }
             var captures = draft.matchingCopyCaptures
-            if needsDeliveryMetadataWait(for: captures) {
+            if draft.acceptedInputs != nil || needsDeliveryMetadataWait(for: captures) {
                 draft.waitingForCopyMetadata = true
                 defer { if draft.isCurrentPreview(request) { draft.waitingForCopyMetadata = false } }
-                try await awaitMetadataForDelivery(captures)
+                if let inputs = draft.acceptedInputs { try await awaitEarlierMetadata(for: inputs) }
+                else { try await awaitMetadataForDelivery(captures) }
                 captures = draft.matchingCopyCaptures
             }
-            if let block = copyDeliveryBlock(captures, options: options, embedsSavedXMP: embedsSavedXMP) {
+            if let block = copyDeliveryBlock(captures, options: options, accepted: draft.acceptedInputs != nil) {
                 throw HandoffAdmissionError(reason: block)
             }
             let subfolder = try options.destinationSubfolder(on: run.date, timeZone: run.timeZone)
@@ -199,7 +199,7 @@ extension Workspace {
             guard draft.isCurrentPreview(request), self.dialog === draft, draft.copyOptions == options,
                   draft.copyDestinationRoot === root else { return }
             draft.review = ReviewedCopy(
-                preview: preview, captures: captures, root: root, options: options, embedsSavedXMP: embedsSavedXMP,
+                preview: preview, captures: captures, root: root, options: options,
                 template: .init(name: templateName, hasChanges: groups.contains { $0.metadata != nil }),
                 gpsFields: metadata?.requestedGPSFields ?? [], locationWarning: locationWarning
             )
@@ -219,6 +219,7 @@ extension Workspace {
         let preview = review.preview
         let captures = review.captures
         let options = review.options
+        guard let inputs = acceptTransferInputs(draft, captures: captures, jobID: preview.jobID) else { return nil }
         let storedOptions = draft.storedCopyOptions
         draft.committing = true
         draft.error = nil
@@ -230,6 +231,7 @@ extension Workspace {
         }
         let task = Task {
             defer {
+                releaseUnstartedInputs(draft)
                 let admitted = !handoffAdmissionCaptureIDs.isEmpty
                 releaseHandoffAdmission()
                 draft.committing = false
@@ -237,10 +239,10 @@ extension Workspace {
                 if admitted && transferTask == nil { refreshHistory() }
             }
             do {
-                if draft.waitingForCopyMetadata {
+                do {
                     defer { draft.waitingForCopyMetadata = false }
-                    try await awaitMetadataForDelivery(captures)
-                    guard !isQuitting, dialog === draft, draft.review != nil else { return }
+                    try await awaitEarlierMetadata(for: inputs)
+                    guard dialog === draft, draft.review != nil else { return }
                 }
                 let job = try await operations.confirmPhotoCopy(preview, after: action) { @MainActor in
                     // Consume an in-flight history refresh before freezing the projection through launch.
@@ -255,7 +257,7 @@ extension Workspace {
                         draft.invalidatePlan()
                         throw HandoffAdmissionError(reason: Self.copyMetadataChanged)
                     }
-                    if let block = self.copyDeliveryBlock(captures, options: options, embedsSavedXMP: review.embedsSavedXMP) {
+                    if let block = self.copyDeliveryBlock(captures, options: options, accepted: draft.acceptedInputs != nil) {
                         throw HandoffAdmissionError(reason: block)
                     }
                     if let block = self.copyPlanBlock(for: preview) { throw HandoffAdmissionError(reason: block) }
@@ -287,12 +289,11 @@ extension Workspace {
         }
     }
 
-    private func copyDeliveryBlock(_ captures: [PhotoCapture], options: CopyPhotoOptions, embedsSavedXMP: Bool) -> String? {
+    private func copyDeliveryBlock(_ captures: [PhotoCapture], options: CopyPhotoOptions, accepted: Bool = false) -> String? {
+        // A saved JPEG projection reads the selected JPEG and XMP. Only a template can also read omitted images.
         let filesOnly = options.applyTemplate ? nil : options.fileTypes
-        return captures.lazy.compactMap { capture in
-            let embeds = embedsSavedXMP && options.deliversJPEG(capture)
-            return self.deliveryHandoffBlock(for: capture, filesOnly: embeds ? nil : filesOnly)
-        }.first
+        return captures.lazy.compactMap { accepted ? self.executionHandoffBlock(for: $0, filesOnly: filesOnly)
+            : self.deliveryHandoffBlock(for: $0, filesOnly: filesOnly) }.first
     }
 
     @concurrent nonisolated private static func copyPhotoGroups(
@@ -301,6 +302,7 @@ extension Workspace {
     ) async throws -> ([PhotoCopyGroup], String?) {
         let usesSequence = metadata?.requiredVariables.contains("sequence") == true
         let types = options.fileTypes
+        let embedsSavedXMP = options.embedSavedXMP ?? writePolicy.embedsDevelopedImage
         var summary = IngestLocationSummary()
         var warnings = TemplateLocationWarnings()
         let groups = try captures.enumerated().map { offset, capture in
@@ -309,21 +311,11 @@ extension Workspace {
             let prepared = try metadata?.prepare(capture, run: run, sequence: sequence, report: places?.reports[capture.id],
                                                  locations: places?.results, summary: &summary)
             if let prepared { warnings.record(prepared.unresolved) }
-            let patch = prepared?.patch
-            let members = capture.files(matching: patch == nil ? types : types.subtracting([.xmp]))
-            let urls = members.map(\.url)
-            let metadata = patch.map { patch in
-                return PhotoCopyMetadata(image: capture.primary.url, sidecar: capture.sidecar, patch: patch,
-                                         writePolicy: writePolicy, readOrder: metadata?.readOrder ?? .default)
-            }
-            let hasOutputXMP = metadata != nil || members.contains { $0.kind == .xmp }
             return PhotoCopyGroup(
-                files: urls,
+                capture: capture, fileTypes: types,
                 outputStem: try options.outputStem(original: capture.storageStem, on: run.date, offset: offset, timeZone: run.timeZone),
-                metadata: metadata,
-                expectedNoSidecar: hasOutputXMP ? nil : capture.reviewSidecar,
-                reviewedCapture: capture,
-                embedSavedJPEG: hasOutputXMP && options.deliversJPEG(capture) && (options.embedSavedXMP ?? writePolicy.embedsDevelopedImage)
+                patch: prepared?.patch, writePolicy: writePolicy, readOrder: metadata?.readOrder ?? .default,
+                embedSavedJPEG: embedsSavedXMP && options.deliversJPEG(capture)
             )
         }
         return (groups, warnings.message(lookupAllowed: places?.lookupAllowed == true, results: places?.results))

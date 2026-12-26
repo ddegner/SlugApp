@@ -32,19 +32,23 @@ final class PendingMetadataEdit {
     }
 
     var id: UUID { operation.id }
-    let positions: [String: Int]
+    private(set) var positions: [String: Int]
     private(set) var captures: [PhotoCapture]
     let operation: Operation
+    private let reviewed: [MetadataBatchTarget]?
     @MainActor @Observable final class Completion {
         @ObservationIgnored fileprivate(set) var task: Task<Void, Never>?
         fileprivate(set) var result: MetadataBatch.Result?
     }
 
     let completion: Completion
+    fileprivate var waitingForSource = false
+    fileprivate var ready: CheckedContinuation<Void, Never>?
     var task: Task<Void, Never>? { completion.task }
     var result: MetadataBatch.Result? { completion.result }
 
-    init(_ operation: Operation, captures: [PhotoCapture]) {
+    init(_ operation: Operation, captures: [PhotoCapture], reviewed: [MetadataBatchTarget]? = nil) {
+        self.reviewed = reviewed
         if case let .batch(execution, _) = operation { completion = execution.completion }
         else { completion = Completion() }
         self.operation = operation
@@ -62,8 +66,15 @@ final class PendingMetadataEdit {
         }
     }
 
+    func readsImportSource(_ image: PhotoFile, in capture: PhotoCapture) -> Bool {
+        guard let index = positions[capture.id], reviewed?[index].jpegImport != nil else { return false }
+        return image == capture.pairedJPEGMetadataSource
+    }
+
     func writes(_ image: PhotoFile, in capture: PhotoCapture) -> Bool {
-        guard positions[capture.id] != nil else { return false }
+        guard let index = positions[capture.id] else { return false }
+        // A paired JPEG can supply the import without being a write destination.
+        if let reviewed { return reviewed[index].write.destinationURLs.contains(image.url) }
         switch operation {
         case let .save(_, policy), let .batch(_, policy):
             return policy.requestsProjection(of: image, in: capture)
@@ -72,6 +83,13 @@ final class PendingMetadataEdit {
         case let .embed(progress):
             return progress.format.member(of: capture) == image
         }
+    }
+
+    func followRename(_ moves: [String: PhotoCapture]) {
+        for (id, photo) in moves {
+            if let index = positions[id] { captures[index] = photo }
+        }
+        positions = Dictionary(uniqueKeysWithValues: captures.enumerated().map { ($1.id, $0) })
     }
 
     func advance(_ id: String, updating update: (PhotoCapture) -> PhotoCapture) {
@@ -85,9 +103,45 @@ final class MetadataSaveCoordinator {
     @ObservationIgnored var generations: [String: Int] = [:]
     // Read-only checks of interrupted saves can finish independently of the edit queue.
     @ObservationIgnored var sidecarChecks: [String: Task<Void, Never>] = [:]
-    // FIFO positions stay contiguous. A completed job can release its captures
-    // immediately, even if a later job is blocked on a slow volume.
-    @ObservationIgnored private var first = 0
+    // An accepted file command waits only for work that preceded it.
+    // Later edits wait outside the writer so other photos can still be saved.
+    @MainActor final class FileCommand {
+        let selection: PhotoFileSelection
+        let transferID: UUID?
+        let earlier: [Task<Void, Never>]
+        let files: [FileCommand]
+        var failedRenames: Set<String> = []
+        let edits: [PendingMetadataEdit]
+        let problem: String?
+        private var waiters: [CheckedContinuation<Void, Never>]?
+        var ids: Set<String> { Set(selection.captureIDs) }
+
+        init(_ selection: PhotoFileSelection, transferID: UUID?, earlier: [Task<Void, Never>],
+             files: [FileCommand], edits: [PendingMetadataEdit], problem: String?) {
+            self.selection = selection
+            self.transferID = transferID
+            self.earlier = earlier
+            self.files = files
+            self.edits = edits
+            self.problem = problem
+            waiters = []
+        }
+
+        func wait() async {
+            guard waiters != nil else { return }
+            await withCheckedContinuation { waiters?.append($0) }
+        }
+
+        func finish() {
+            let waiting = waiters
+            waiters = nil
+            waiting?.forEach { $0.resume() }
+        }
+    }
+
+    var fileCommands: [ObjectIdentifier: FileCommand] = [:]
+    @ObservationIgnored private var next = 0
+    private(set) var executing: UUID?
     @ObservationIgnored private var lastByPhoto: [String: Int] = [:]
     @ObservationIgnored private var admissions: [Int: PendingMetadataEdit] = [:] {
         didSet { progressRevision &+= 1 }
@@ -125,7 +179,7 @@ final class MetadataSaveCoordinator {
 
     var acceptedEdits: [PendingMetadataEdit] {
         _ = progressRevision
-        return (first..<(first + admissions.count)).compactMap { admissions[$0] }
+        return admissions.keys.sorted().compactMap { admissions[$0] }
     }
 
     func hasAdmission(for id: String) -> Bool {
@@ -133,23 +187,67 @@ final class MetadataSaveCoordinator {
     }
 
     func advanceAcceptedCapture(_ id: String, updating update: (PhotoCapture) -> PhotoCapture) {
-        guard let last = lastByPhoto[id], last > first else { return }
-        for index in (first + 1)...last { admissions[index]?.advance(id, updating: update) }
+        guard lastByPhoto[id] != nil else { return }
+        for edit in admissions.values where edit.id != executing { edit.advance(id, updating: update) }
+    }
+
+    func followRename(_ moves: [String: PhotoCapture], from source: PhotoFileSelection, marks: ReviewMarksStore) {
+        guard !moves.isEmpty else { return }
+        for file in fileCommands.values where file.selection !== source {
+            file.selection.followRename(moves, from: source)
+        }
+        let edits = admissions.values.filter { edit in edit.positions.keys.contains { moves[$0] != nil } }
+        let previous = lastByPhoto
+        for id in moves.keys { lastByPhoto[id] = nil }
+        for (id, photo) in moves {
+            if let index = previous[id] { lastByPhoto[photo.id] = index }
+        }
+        for edit in edits { edit.followRename(moves) }
+        marks.followQueuedEdits(moves)
+    }
+
+    // Keep FIFO order among ready edits. A file reader can park an edit,
+    // including every later operation that overlaps any of its photos.
+    private func runNext() {
+        guard executing == nil else { return }
+        var blocked = Set<String>()
+        for edit in acceptedEdits {
+            if edit.waitingForSource || !blocked.isDisjoint(with: edit.positions.keys) {
+                blocked.formUnion(edit.positions.keys)
+                continue
+            }
+            executing = edit.id
+            edit.ready?.resume()
+            edit.ready = nil
+            return
+        }
     }
 
     /// Reserve before the first suspension, including tag reads, template preparation
     /// and preflight. Each job owns the writer through verification and Undo recording.
     @discardableResult
     func enqueue(
-        _ edit: PendingMetadataEdit, marks: ReviewMarksStore,
+        _ edit: PendingMetadataEdit, marks: ReviewMarksStore, after copy: Task<Void, Never>? = nil,
         perform: @escaping @MainActor ([PhotoCapture]) async -> MetadataBatch.Result,
         complete: @escaping @MainActor (MetadataBatch.Result) -> Void,
         finished: @escaping @MainActor (Set<String>) -> Void
     ) -> Task<Void, Never> {
-        let index = first + admissions.count
-        let previous = admissions[index - 1]?.task
+        let index = next
+        next += 1
+        let files = fileCommands.values.filter { file in
+            edit.positions.keys.contains { file.selection.captureIDs.contains($0) }
+        }
+        edit.waitingForSource = !files.isEmpty || copy != nil
         let task = Task {
-            await previous?.value
+            for file in files { await file.wait() }
+            await copy?.value
+            if executing != edit.id {
+                await withCheckedContinuation { ready in
+                    edit.waitingForSource = false
+                    edit.ready = ready
+                    runNext()
+                }
+            }
             let result = await perform(edit.captures)
             let embeddedSavedMetadata = if case .embed = edit.operation { true } else { false }
             settleWrites(result, marks: marks, embeddedSavedMetadata: embeddedSavedMetadata)
@@ -158,7 +256,8 @@ final class MetadataSaveCoordinator {
             let released = Set(edit.positions.keys.filter { lastByPhoto[$0] == index })
             for id in released { lastByPhoto.removeValue(forKey: id) }
             admissions.removeValue(forKey: index)
-            first += 1
+            executing = nil
+            runNext()
             marks.endWrites(released)
             finished(released)
         }
@@ -169,6 +268,7 @@ final class MetadataSaveCoordinator {
         edit.completion.task = task
         admissions[index] = edit
         marks.beginWrites(edit.positions.keys)
+        runNext()
         return task
     }
 
@@ -203,7 +303,7 @@ final class MetadataSaveCoordinator {
 
     func drainWrites() async {
         while hasWork {
-            if let entry = admissions[first + admissions.count - 1] { await entry.task?.value }
+            if let entry = admissions.values.first { await entry.task?.value }
             else if let write = sidecarChecks.values.first { await write.value }
         }
     }
@@ -260,7 +360,13 @@ extension Workspace {
         _ edit: PendingMetadataEdit, history: ReviewHistoryAction? = nil, advancing: Bool = false,
         perform: @escaping @MainActor ([PhotoCapture]) async -> MetadataBatch.Result
     ) -> Task<Void, Never> {
-        metadataSaves.enqueue(edit, marks: marksStore, perform: perform, complete: { result in
+        // Copy owns a versioned read of its source. No later command may change
+        // that source first, and copying another photo must never delay this save.
+        let pendingCopy = editorialCopySource.flatMap { source -> Task<Void, Never>? in
+            guard let index = edit.positions[source.id], edit.captures[index] == source else { return nil }
+            return editorialCopyTask
+        }
+        return metadataSaves.enqueue(edit, marks: marksStore, after: pendingCopy, perform: perform, complete: { result in
             guard let history else { return }
             self.finishMetadataReviewAction(history, succeeded: result.isSuccessful)
             ReviewTrace.record("metadata_history_finished")
