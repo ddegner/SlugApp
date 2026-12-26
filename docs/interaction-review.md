@@ -2,21 +2,21 @@
 
 **Review and proposals.** Each completed change is marked **implemented**. The remaining suggestions are proposals. The [design reference](design-reference.md#targets) specifies current command targets.
 
-**Can I tell what my next key will change?** That is the test for the [interaction philosophy](design-philosophy.md#a-philosophy-of-interaction). The Contact Sheet already gives two good answers. Corners show where I am. Gray shows what I chose. The biggest surprises come when a command uses a third rule that I cannot see.
+**Can I tell what my next key will change?** That is the test for the [interaction philosophy](design-philosophy.md#a-philosophy-of-interaction). The Contact Sheet already gives two good answers. Corners identify the focused image. Gray backgrounds show what I chose. The biggest surprises come when a command uses a third rule that I cannot see.
 
 This review compares the [design reference](design-reference.md#one-meaning-for-each-cue), application source, tests and guide. I also checked the open Contact Sheet visually and through macOS accessibility information. The other views still need a hands-on walkthrough.
 
 ## What the open Contact Sheet showed
 
-The grid had keyboard focus. The fourth photo had white corners. All six photos were unselected. That distinction worked. Three things were harder to read.
+The grid had keyboard focus. The fourth photo was the focused image. All six photos were unselected. That distinction worked. Three things were harder to read.
 
 - **Which version is this?** An adjacent JPEG and TIFF showed the same name because the [caption drops the extension first](../Sources/FrameReviewApp/Review/ReviewPhotoTileOverlay.swift#L20). When names would collide, shorten the middle and keep the unique suffix and extension, such as `…0218_AtEdge.jpg` and `…0218_AtEdge.tif`. Keep the full file list on hover.
-- **What is the rating?** All six photos had three stars. The sheet mixed ★★★ and 3★ [according to filename length](../Sources/FrameReviewApp/Review/ReviewPhotoTileOverlay.swift#L197). Five filled stars above them meant every rating was visible. Choose one rating style per thumbnail size and give the toolbar filters a visible **Show** label.
+- **What is the rating?** All six photos had three stars. The sheet mixed ★★★ and 3★ [according to filename length](../Sources/FrameReviewApp/Review/ReviewPhotoTileOverlay.swift#L197). Choose one rating style per thumbnail size. In the [toolbar](design-reference.md#one-meaning-for-each-cue), five filled stars mean all five ratings are included.
 - **Why is Find Commands unavailable?** Its toolbar help said “Select a photo in this view.” The [availability check](../Sources/FrameReviewApp/AppShell/ReviewCommandActions.swift#L349) depends on the active window and command palette. A [generic fallback](../Sources/FrameReviewApp/AppShell/ReviewCommandActions.swift#L329) can suggest selection. Explain the actual condition. Reserve selection advice for actions that require it.
 
 ## One sequence exposes the problem
 
-Select A and B. Move the corners to C. Open C in Preview, then browse back to B. Leave filters and Auto-advance off. Use the main commands with the photos active.
+Select A and B. Focus on C. Open C in Preview, then browse back to B. Leave filters and Auto-advance off. Use the main commands with the photos active.
 
 | Command at the time of review | Contact Sheet on C | Preview on C | Preview on B |
 | --- | --- | --- | --- |
@@ -34,7 +34,7 @@ Select A and B. Move the corners to C. Open C in Preview, then browse back to B.
 
 ### 1. Return follows focus (implemented)
 
-With A and B selected and C current, Return requests inspection of C. If A and B have pending edits, the [dialog](../Sources/FrameReviewApp/Metadata/MetadataDeparturePrompt.swift) offers two choices. A second Return confirms **Apply to 2 Photos** and opens C after the save succeeds. **Discard** opens C without writing. In Caption, Return still starts a new line.
+With A and B selected and C as the focused image, Return requests inspection of C. If A and B have pending edits, the [dialog](../Sources/FrameReviewApp/Metadata/MetadataDeparturePrompt.swift) offers two choices. A second Return confirms **Apply to 2 Photos** and opens C after the save succeeds. **Discard** opens C without writing. In Caption, Return still starts a new line.
 
 The [edit tests](../Tests/FrameReviewAppTests/BatchTemplateReviewTests.swift) verify the default button, the original files and the destination after each choice. Invalid input blocks Apply. The [window tests](../Tests/FrameReviewAppTests/ReviewWindowTests.swift) cover both visible and collapsed Details.
 
@@ -42,9 +42,9 @@ The [edit tests](../Tests/FrameReviewAppTests/BatchTemplateReviewTests.swift) ve
 
 In Preview and Compare, [Details](../Sources/FrameReviewApp/Metadata/WorkspaceSelectionMetadata.swift) follows the same candidate as the mark shortcuts. Select two or more photos on the Contact Sheet or Light Table to edit a group.
 
-On the sheet, with just A selected and C current, [Details disables C’s mark buttons](../Sources/FrameReviewApp/Metadata/InspectorSections.swift#L50) while T still targets A.
+On the sheet, with just A selected and C as the focused image, [Details disables C’s mark buttons](../Sources/FrameReviewApp/Metadata/InspectorSections.swift#L50) while T still targets A.
 
-**Remaining question.** How should Details reflect the target when A is selected and C is current on the sheet?
+**Remaining question.** How should Details reflect the target when A is selected and C is the focused image on the sheet?
 
 ### 3. Copy and Print follow inspection in Preview and Compare (implemented)
 
@@ -52,21 +52,19 @@ The [file command rules](../Sources/FrameReviewApp/Review/ReviewPhotoDrag.swift)
 
 **Remaining proposal.** Review the targets of Copy, Print and Reveal during single-photo Light Table inspection.
 
-### 4. Filtering can undo a choice
+### 4. Filtering narrows the selection (implemented)
 
-[Filtering B out](../Sources/FrameReviewApp/Review/ReviewTab.swift#L614) can remove it from the shared selection even while B is still visible on the Light Table. [A test requires this](../Tests/FrameReviewAppTests/SurveyTests.swift#L108). The safeguard is valuable. A photographer should never unknowingly deliver hidden photos.
-
-**Proposed rule.** Remember the chosen photos across filters. Show **1 selected here · 1 hidden** when needed. Commands use only selected photos in the active results, including photos scrolled offscreen. Clearing the filter restores B to the visible selection. An already opened Export keeps its original list. Keep **Show Selected** reversible with a second Space before moving away.
+Select A and B. Scrolling past B keeps it selected. [Filtering B out of the Contact Sheet](../Sources/FrameReviewApp/Review/ReviewTab.swift#L715) removes it from the shared selection, even if it remains visible on the Light Table. The [regression test](../Tests/FrameReviewAppTests/SurveyTests.swift#L684) verifies that rating affects only the remaining selection and clearing the filter leaves B unselected. An already opened Export keeps its original list.
 
 ## Make movement predictable
 
 ### 5. Preview has two starting points
 
-With only A selected and C current, [Return opens C while the Preview menu can open A](../Tests/FrameReviewAppTests/ReviewWindowTests.swift#L917). [An existing Preview window](../Sources/FrameReviewApp/AppShell/Workspace.swift#L1549) can instead come forward in Compare.
+With only A selected and C as the focused image, [Return opens C while the Preview menu can open A](../Tests/FrameReviewAppTests/ReviewWindowTests.swift#L917). [An existing Preview window](../Sources/FrameReviewApp/AppShell/Workspace.swift#L1549) can instead come forward in Compare.
 
 **Double-click (implemented).** [Double-clicking a thumbnail](design-reference.md#keep-the-keyboard-with-the-work) inspects that photo without changing the selection. A single click chooses it. The [pointer tests](../Tests/FrameReviewAppTests/ThumbnailClickTests.swift) cover the sheet, arrangements and the Light Table.
 
-**Remaining proposal.** Make **Inspect Current Photo** consistent across Return, the toolbar and Find Commands. Reserve **Show Preview Window** for raising a window with its layout intact. Keep **Open in macOS Preview** distinct.
+**Remaining proposal.** Make **Inspect Focused Image** consistent across Return, the toolbar and Find Commands. Reserve **Show Preview Window** for raising a window with its layout intact. Keep **Open in macOS Preview** distinct.
 
 ### 6. The keyboard can be hard to locate
 
@@ -80,11 +78,11 @@ With only A selected and C current, [Return opens C while the Preview menu can o
 
 The [Light Table](../Sources/FrameReviewApp/Preview/SurveyCanvas.swift) now uses corners and gray like the sheet. Arrows browse, Space toggles one choice, Return inspects it and Escape returns to the arrangement. The [keyboard tests](../Tests/FrameReviewAppTests/SurveyTests.swift) check that inspection waits for a decision on a pending edit to two other photos.
 
-**Filmstrip (implemented).** The [filmstrip](../Sources/FrameReviewApp/Preview/PreviewFilmstrip.swift) shows the current photo and saved marks. Selection stays visible on the sheet.
+**Filmstrip (implemented).** The [filmstrip](../Sources/FrameReviewApp/Preview/PreviewFilmstrip.swift) shows the focused image and saved marks. Selection stays visible on the sheet.
 
-### 8. Current photo and zoom target (implemented)
+### 8. Focused image and zoom target (implemented)
 
-With A and B selected and B current, [⌘-clicking B and pressing Space](../Tests/FrameReviewAppTests/SurveyTests.swift) both leave the corners on B. During zoom the [temporary blue corners](design-reference.md#one-meaning-for-each-cue) identify the zoom target. The [zoom tests](../Tests/FrameReviewAppTests/ReviewWindowTests.swift) check that B stays current and the neutral corners return when zoom ends.
+With A and B selected and B as the focused image, [⌘-clicking B and pressing Space](../Tests/FrameReviewAppTests/SurveyTests.swift) both leave the corners on B. During zoom the [temporary blue corners](design-reference.md#one-meaning-for-each-cue) identify the zoom target. The [zoom tests](../Tests/FrameReviewAppTests/ReviewWindowTests.swift) check that B remains the focused image and the neutral corners return when zoom ends.
 
 ## Make the controls teach the rules
 
@@ -105,4 +103,4 @@ With A and B selected and B current, [⌘-clicking B and pressing Space](../Test
 
 ## How to check the next design
 
-Start with the [A, B and C sequence](design-reference.md#one-meaning-for-each-cue). Repeat with no selection, a pinned reference, two windows, a pending paste and a filter hiding B. Before each shortcut or click, name the active pane, current photo, chosen group and expected target. Compare that prediction with the actual photos and files affected. Repeat with a delayed or failed save. A result arriving later must leave the photographer’s new place and draft intact.
+Start with the [A, B and C sequence](design-reference.md#one-meaning-for-each-cue). Repeat with no selection, a pinned reference, two windows, a pending paste and a filter hiding B. Before each shortcut or click, name the active pane, focused image, chosen group and expected target. Compare that prediction with the actual photos and files affected. Repeat with a delayed or failed save. A result arriving later must leave the photographer’s new place and draft intact.

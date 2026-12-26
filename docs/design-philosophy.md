@@ -8,11 +8,13 @@ The photographer using Slug: is usually on deadline and concentrating hard, maki
 
 Each square on the Contact Sheet represents **one photograph**. It can be a RAW or a Developed Image, with any Sidecars that belong to it. A known RAW and JPEG pair shares a square. A separately developed TIFF has its own square, even if the names match. The same photo keeps its identity in every view.
 
+**Each visual cue keeps its meaning across views.**
+
 | What I want to know | What tells me |
 | --- | --- |
 | Which window am I working in? | **Contrast** brings the active window forward. The quieter window keeps my place. |
-| Where will my next keystroke go? | **Keyboard focus** identifies the active pane or field. |
-| Which photo am I looking at? | The corners identify **the current photo**. It stays current while I type a caption. |
+| Where will my next keystroke go? | The pane or field with **keyboard focus** receives it. |
+| Which photo am I looking at? | Corners frame the **focused image** among the thumbnails. |
 | Which photos have I chosen to work on? | Gray backgrounds show **selection**, my temporary working set. It can be empty. |
 | Which tags, ratings and colors am I seeing? | The toolbar shows the state of those **filters**. |
 | Which photos do I want to consider together? | **Tags** put candidates on the Light Table. |
@@ -23,7 +25,13 @@ Each square on the Contact Sheet represents **one photograph**. It can be a RAW 
 
 **Filters control what I see. Marks record what I’ve decided about a photograph.** Each toolbar filter toggles with one click. Fill alone shows its state. A solid symbol means included. An outline means excluded. Clicking a tag, star or color in the toolbar never changes a photograph’s marks. I can edit those marks in Details or directly on the photograph.
 
-**Focus determines what receives my keystrokes.** Among thumbnails, arrows let me look, Space lets me choose and Return lets me inspect. In a caption, Return starts a new line. Escape leaves the current task first. On the Contact Sheet with nothing to close, it clears my selection and keeps my place.
+**Scrolling preserves selection. Filtering narrows it.** When a photograph is filtered out, it leaves the selection. Clearing the filter brings the photograph back without selecting it again.
+
+**Keyboard focus determines where my keystrokes go.** In the grid, the arrows change the focused image. When I move into Caption, the field takes keyboard focus and the focused image stays the same. Return starts a new line. Escape leaves the current task first. On the Contact Sheet with nothing to close, it clears my selection and keeps my place.
+
+**Equivalent gestures produce the same result.** In a thumbnail grid, Space and ⌘-click both toggle selection on the focused image. Return and a double-click both open it for inspection.
+
+**Navigation and inspection preserve selection.** I can browse, zoom in or inspect a photograph outside the selected group. When I return, my selection is exactly as I left it, even if it was empty.
 
 **Finish the edit before moving on.** Direct edits to one photo save automatically. I can move freely between fields in a batch edit or paste. When I leave, I see how many photos will change and have two choices. **Apply** is the default. Return confirms it and I continue once the save succeeds. **Discard** continues without saving. If a save fails, I stay with the photos and the work I need to fix.
 
@@ -43,15 +51,13 @@ Every command has two steps.
 
 Keep the photographs, files, fields, order and destination the photographer chose. Remember decisions already made. Ask only for a choice or value the command needs.
 
-**Navigation preserves selection.** Moving between panes changes keyboard focus. Browsing changes the current photo. Neither action chooses photographs for the photographer.
-
 **Export always uses the selection.** Every destination requires at least one selected photograph.
 
-**On the Contact Sheet, I can judge a photo without choosing it.** With nothing selected, I can tag, rate, label or caption the photo inside the corners. My selection stays empty. When I select photos, marks apply to that selection, even if I move the corners elsewhere.
+**On the Contact Sheet, I can judge a photo without choosing it.** With nothing selected, I can tag, rate, label or caption the focused image. My selection stays empty. When I select photos, marks apply to that selection, even if I focus on another image.
 
 On the Light Table, marks act on the selection among thumbnails. Rename and Move to Trash require a selection in both thumbnail views. When inspecting a single photograph in Preview, Compare or Light Table, marks, Rename and Move to Trash act on that photograph alone. A menu opened on a specific photo names the photo or group it will affect.
 
-Suppose A and B are selected and the corners are on C. Rating from the Contact Sheet applies to A and B. Open C in Preview and rate it there. Only C receives that rating. Tagging C in Preview puts it on the Light Table. Export still uses A and B.
+Suppose A and B are selected and C is the focused image. Rating from the Contact Sheet applies to A and B. Open C in Preview and rate it there. Only C receives that rating. Tagging C in Preview puts it on the Light Table. Export still uses A and B.
 
 Where a drag begins determines what was selected.
 
@@ -153,7 +159,7 @@ After a failed or stopped job, offer one Undo for the completed changes that can
 
 ## 4. Protect attention and place
 
-Concentration is the photographer's scarcest resource, and their hands often run a keystroke ahead of their eyes. Background work, new photos, finished jobs and errors never change the current photo, selection, focus, scroll position or unfinished text.
+Concentration is the photographer's scarcest resource, and their hands often run a keystroke ahead of their eyes. Background work, new photos, finished jobs and errors never change the focused image, selection, keyboard focus, scroll position or unfinished text.
 
 Report an error in Activity as soon as it is known. Keep it visible until acknowledged. A single failed command calls for one acknowledgment, with the individual file results available for inspection. Interrupt only when the photographer needs to make a decision, such as whether to share a link to an incomplete gallery.
 
