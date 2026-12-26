@@ -25,23 +25,27 @@ enum TransferWindow: String {
 struct TransferReservation: Sendable {
     var captureIDs: Set<String>
     let kind: FileJobKind
-    let ingestReviewDirectories: Set<Substring>
+    // A write locks a stem. Review holds only the images still being published.
+    var ingestImages: Set<String>
+    let ingestReviewDirectories: Set<String>
 
     init?(job: FileJob) {
-        let ids = switch job.kind {
-        case .copy: job.copyDestinations.waitingCaptureIDs
-        case .rename: job.renameReservations
+        switch job.kind {
+        case .copy:
+            let destinations = job.copyDestinations
+            self.init(captureIDs: destinations.waitingCaptureIDs, kind: .copy,
+                      ingestImages: job.isIngest ? destinations.waitingImages : [])
+        case .rename:
+            self.init(captureIDs: job.renameReservations, kind: .rename)
         }
-        self.init(captureIDs: ids, kind: job.kind, holdsIngestReview: job.isIngest)
     }
 
-    init?(captureIDs: Set<String>, kind: FileJobKind, holdsIngestReview: Bool = false) {
+    init?(captureIDs: Set<String>, kind: FileJobKind, ingestImages: Set<URL> = []) {
         guard !captureIDs.isEmpty else { return nil }
         self.captureIDs = captureIDs
         self.kind = kind
-        ingestReviewDirectories = holdsIngestReview ? Set(captureIDs.compactMap { id in
-            id.lastIndex(of: "/").map { id[...$0] }
-        }) : []
+        self.ingestImages = Set(ingestImages.map(\.path))
+        ingestReviewDirectories = Set(ingestImages.map { $0.deletingLastPathComponent().path })
     }
 
     var message: String {
@@ -56,6 +60,7 @@ final class TransferProgressMailbox: Sendable {
     struct Batch: Sendable {
         var progress: TransferProgressUpdate?
         var releasedCaptureIDs: Set<String> = []
+        var releasedImages: Set<URL> = []
         var itemsByID: [UUID: FileJobItem] = [:]
         var firstVerifiedPrimaryDirectory: URL?
         var newlyVerifiedPrimaryDirectories: [URL] = []
@@ -67,6 +72,7 @@ final class TransferProgressMailbox: Sendable {
         pending.withLock { batch in
             batch.progress = update
             batch.releasedCaptureIDs.formUnion(update.releasedCaptureIDs)
+            batch.releasedImages.formUnion(update.releasedImages)
             batch.newlyVerifiedPrimaryDirectories.append(contentsOf: update.newlyVerifiedPrimaryDirectories)
             for item in update.updatedItems { batch.itemsByID[item.id] = item }
             if batch.firstVerifiedPrimaryDirectory == nil {
@@ -355,7 +361,30 @@ extension Workspace {
         return task
     }
 
-    private func holdReviewForRename(_ tab: ReviewTab) {
+    func holdReviewForChanges(to items: [FileJobItem], origin: ReviewTab? = nil) -> [ReviewTab] {
+        holdReviewForChanges(at: items.flatMap { [$0.source, $0.destination] }, origin: origin)
+    }
+
+    func holdReviewForChanges(at paths: [URL], origin: ReviewTab? = nil) -> [ReviewTab] {
+        let parents = Set(paths.map { $0.deletingLastPathComponent() })
+        let directories = Set(parents.map { reviewDirectory(for: $0).pathComponents })
+        let affected = tabs.filter { tab in
+            if tab === origin { return true }
+            let root = reviewDirectory(for: tab.lease.url).pathComponents
+            return directories.contains { Self.includesDirectory($0, under: root, includingSubfolders: tab.includesSubfolders) }
+        }
+        for tab in affected { holdReviewForRename(tab) }
+        return affected
+    }
+
+    func resumeReview(_ affected: [ReviewTab]) {
+        for tab in affected {
+            tab.isRenaming = false
+            scan(tab)
+        }
+    }
+
+    func holdReviewForRename(_ tab: ReviewTab) {
         // Keep the last complete snapshot until all companions have settled.
         tab.isRenaming = true
         tab.pendingFolderRefresh = nil
@@ -453,75 +482,107 @@ extension Workspace {
         beginIngestGrid(for: job, primary: primary, activationRevision: activationRevision)
     }
 
-    func updateMarksAfterRename(_ job: FileJob, tabs: [ReviewTab], movedGroups: Set<Int>? = nil) {
-        let groups = Dictionary(grouping: job.items.filter { movedGroups?.contains($0.group) ?? true }, by: \.group).values
-        let moves: [(URL, URL)] = groups.compactMap { entries in
-            guard let item = entries.first, entries.allSatisfy({ $0.outcome == .verified }) else { return nil }
-            return (item.source, item.destination)
-        }
-        remapMovedCaptures(moves, tabs: tabs)
+    /// Ingest, Copy Photos and drops all undo the outputs that were actually
+    /// published. The reservation's folded stem can cover several photos.
+    func verifiedCopyHistory(_ job: FileJob, for action: ReviewHistoryAction) async -> ReviewHistoryEffect? {
+        let reversible = job.items.filter(\.canUndoCopy)
+        guard !reversible.isEmpty else { return nil }
+        await followFileHistory(.copies(reversible), action: action,
+                                recordMarks: reversible.contains(where: \.restoredByLocation))
+        if !job.isComplete || reversible.contains(where: { $0.trashLocation != nil }) { action.name = "Completed Changes" }
+        return .copies(job.id)
     }
 
-    func remapMovedCaptures(_ moves: [(source: URL, destination: URL)], tabs: [ReviewTab]) {
-        var directories: [URL: (url: URL, caseSensitive: Bool)] = [:]
-        func directory(for parent: URL) -> (url: URL, caseSensitive: Bool) {
-            if let known = directories[parent] { return known }
-            let url = reviewDirectory(for: parent)
-            let entry = (url, PhotoLibrary.caseSensitiveNames(at: url))
-            directories[parent] = entry
-            return entry
-        }
-        var remappedMarks = false
-        for item in moves {
-            let input = directory(for: item.source.deletingLastPathComponent())
-            let output = directory(for: item.destination.deletingLastPathComponent())
-            let source = PhotoLibrary.captureID(
-                for: input.url.appendingPathComponent(item.source.lastPathComponent), caseSensitive: input.caseSensitive
-            )
-            let id = PhotoLibrary.captureID(
-                for: output.url.appendingPathComponent(item.destination.lastPathComponent), caseSensitive: output.caseSensitive
-            )
-            guard id != source else { continue }
-            if var mark = marksStore.removeLocalMark(for: source) {
-                mark.usesStemID = true
-                marksStore.setLocalMark(mark, for: id)
-                remappedMarks = true
+    /// The file worker has already finished. Even a cancelled command must
+    /// publish its verified groups before the next scan or a final save.
+    @discardableResult
+    func followFileHistory(_ files: PhotoLibrary.FileChanges, action: ReviewHistoryAction,
+                           recordMarks: Bool = false) async -> [String: LocalMark?] {
+        do {
+            let resolved = try await action.resolveFileTargets(files)
+            let changes = resolved.moves
+            guard !changes.isEmpty || recordMarks else { return [:] }
+            let destinations = Set(changes.values.map(\.id))
+            var archived: [URL: (id: String, mark: LocalMark)] = [:]
+            if recordMarks {
+                for (id, images) in resolved.disappeared {
+                    guard let mark = marksStore.entry(for: id).localMark else { continue }
+                    for image in images { archived[image] = (id, mark) }
+                }
             }
-            for tab in tabs {
-                if tab.selection.remove(source) != nil { tab.selection.insert(id) }
-                tab.remapPendingReviewPosition(from: source, to: id)
-                if tab.focus == source { tab.focus = id }
-                if tab.anchor == source { tab.anchor = id }
-                if tab.reference == source { tab.reference = id }
+
+            let movedMarks = try followRegroupedPhotos(changes)
+            action.publishedIDs.removeAll(keepingCapacity: true)
+            for photo in changes.values where marksStore.entry(for: photo.id).localMark != nil {
+                action.publishedIDs[photo.primary] = photo.id
             }
-            setMetadataDraft(nil, for: source)
-            if let rating = marksStore.removeRating(for: source) { marksStore.setRating(rating, for: id) }
-            if let label = marksStore.removeLabel(for: source) { marksStore.setPortableLabel(label, for: id) }
-            if let tag = marksStore.removePortableTag(for: source) { marksStore.setPortableTag(tag, for: id) }
-            if knownLabelIDs.remove(source) != nil { knownLabelIDs.insert(id) }
+            // An inverse command consumes only its verified receipts. A sidecar
+            // alone never clears the mark of an image that stayed behind.
+            if recordMarks {
+                var updates: [String: LocalMark?] = [:]
+                for id in resolved.disappeared.keys where changes[id] == nil && !destinations.contains(id) {
+                    marksStore.removePortableTag(for: id)
+                    if marksStore.entry(for: id).localMark != nil { updates.updateValue(nil, forKey: id) }
+                }
+                for (id, photo) in resolved.appeared {
+                    guard let saved = photo.files.lazy.compactMap({ action.archivedMarks[$0.url] }).first else { continue }
+                    updates[id] = saved.id == id ? saved.mark : saved.mark.followingGrouping(of: photo)
+                    // Restoration has no surviving source in moves. Remember its
+                    // revision before a later sibling can take the restored ID.
+                    action.publishedIDs[photo.primary] = id
+                }
+                action.archivedMarks = archived
+                action.expectedMarks = updates
+                for id in destinations.union(changes.keys) where updates[id] == nil {
+                    action.expectedMarks.updateValue(marksStore.entry(for: id).localMark, forKey: id)
+                }
+                if action.settled { return action.expectedMarks }
+                for (id, mark) in updates { marksStore.setLocalMark(mark, for: id) }
+                if !updates.isEmpty { saveTagChanges(); return [:] }
+            }
+            if movedMarks { saveTagChanges() } else if !changes.isEmpty { saveWorkspace() }
+        } catch {
+            recordJobLog(jobID: action.id, workflow: .application, severity: .warning,
+                         step: "Review marks could not follow the files", message: error.localizedDescription,
+                         attention: .untilAcknowledged)
         }
-        if remappedMarks { saveTagChanges() } else { saveWorkspace() }
+        return [:]
+    }
+
+    func moveReviewValues(_ ids: some Sequence<String>, scanned: [String: PhotoCapture],
+                          using destination: (String) -> String?) -> Bool {
+        // Detach every source before filling any destination. Undoing a rename
+        // can give one photo the ID another has just relinquished.
+        var changed = false
+        let values = ids.compactMap { source -> (String, LocalMark?, Int?, String?, Bool?, Bool)? in
+            let id = destination(source)
+            guard id != source else { return nil }
+            var mark = marksStore.removeLocalMark(for: source)
+            if mark != nil { changed = true }
+            if let photo = scanned[source] { mark = mark?.followingGrouping(of: photo) }
+            let rating = marksStore.removeRating(for: source)
+            let label = marksStore.removeLabel(for: source)
+            let tag = marksStore.removePortableTag(for: source)
+            let known = knownLabelIDs.remove(source) != nil
+            guard let id else { return nil }
+            return (id, mark, rating, label, tag, known)
+        }
+        for (id, mark, rating, label, tag, known) in values {
+            if marksStore.entry(for: id).localMark != nil { changed = true }
+            marksStore.setLocalMark(mark, for: id)
+            marksStore.setRating(rating, for: id)
+            marksStore.setPortableLabel(label, for: id)
+            marksStore.setPortableTag(tag, for: id)
+            if known { knownLabelIDs.insert(id) } else { knownLabelIDs.remove(id) }
+        }
+        return changed
     }
 
     static func includesDirectory(_ directory: [String], under root: [String], includingSubfolders: Bool) -> Bool {
         root == directory || (includingSubfolders && directory.starts(with: root))
     }
 
-    func reviewDirectory(for directory: URL) -> URL {
-        // Folder enumeration uses the on-disk path, including aliases such as /private/tmp.
-        let fd = directory.withUnsafeFileSystemRepresentation { path in
-            path.map { Darwin.open($0, O_RDONLY | O_DIRECTORY | O_CLOEXEC) } ?? -1
-        }
-        guard fd >= 0 else { return directory }
-        defer { Darwin.close(fd) }
-        var path = [CChar](repeating: 0, count: Int(PATH_MAX))
-        guard fcntl(fd, F_GETPATH, &path) == 0 else { return directory }
-        return path.withUnsafeBufferPointer { buffer in
-            buffer.baseAddress.map {
-                URL(fileURLWithFileSystemRepresentation: $0, isDirectory: true, relativeTo: nil)
-            } ?? directory
-        }
-    }
+    func reviewDirectory(for directory: URL) -> URL { PhotoLibrary.reviewDirectory(for: directory) }
 
     private func finishIngestReport(_ event: JobLogEvent, using operations: FileOperations, ending: IngestEnding?) async {
         guard let ending, let id = event.jobID, await jobLog.recorded(event) else { return }
@@ -668,9 +729,7 @@ extension Workspace {
         let pending = reservedMetadataPhotoIDs
         let export = forAcceptedExport ? nil : exports.reservation
         guard !transferReservations.isEmpty || !pending.isEmpty || export != nil else { return nil }
-        // A capture ID already contains the path without the extension. Match the
-        // same case-insensitive group as CopyDestinations, even after tab closure.
-        let occupied = Set(pending.map { PhotoLibrary.identifierComponent($0, caseSensitive: false) })
+        let occupied = metadataTransferReservations(pending)
         for path in paths {
             if export?.conflicts(with: path) == true {
                 return "Wait for Export to finish using \(path.lastPathComponent)."
@@ -683,6 +742,30 @@ extension Workspace {
             }
         }
         return nil
+    }
+
+    /// The queue retains the original files even after a tab closes. A display ID
+    /// can change when a sibling arrives, so reserve the same paths as the file worker.
+    private func metadataTransferReservations(_ pending: Set<String>) -> Set<String> {
+        guard !pending.isEmpty else { return [] }
+        var parents: [URL: URL] = [:]
+        var occupied = Set<String>()
+        func reserve(_ image: PhotoFile) {
+            let directory = image.url.deletingLastPathComponent()
+            let resolved = parents[directory] ?? directory.resolvingSymlinksInPath()
+            parents[directory] = resolved
+            occupied.insert(CopyDestinations.captureID(for: image.url))
+            occupied.insert(CopyDestinations.captureID(for: resolved.appending(path: image.url.lastPathComponent)))
+        }
+        var remaining = pending
+        for edit in metadataSaves.acceptedEdits {
+            for photo in edit.captures where remaining.remove(photo.id) != nil { reserve(photo.primary) }
+        }
+        for id in remaining {
+            if let image = draftStore.autosaves[id]?.capture.primary ?? draftStore.draft(for: id)?.source { reserve(image) }
+            else { occupied.insert(PhotoLibrary.identifierComponent(id, caseSensitive: false)) }
+        }
+        return occupied
     }
 
     func canWriteMetadata(for capture: PhotoCapture, in tab: ReviewTab,
@@ -705,19 +788,11 @@ extension Workspace {
         onCompletion: @escaping @MainActor (FileJob) -> Void = { _ in }
     ) -> Task<Void, Never>? {
         guard let operations, reviewFileReplayID == nil else { return nil }
-        let renameTabs: [ReviewTab]
-        if job.kind == .rename {
-            let parents = Set(job.items.lazy.map { $0.source.deletingLastPathComponent() })
-            let directories = Set(parents.map { reviewDirectory(for: $0).pathComponents })
-            renameTabs = tabs.filter { tab in
-                if tab === renameOrigin { return true }
-                let path = reviewDirectory(for: tab.lease.url).pathComponents
-                return directories.contains { Self.includesDirectory($0, under: path, includingSubfolders: tab.includesSubfolders) }
-            }
-        } else {
-            renameTabs = []
-        }
-        for tab in renameTabs { holdReviewForRename(tab) }
+        // Ingest publishes its reviewable groups incrementally.
+        let affected: [ReviewTab]
+        if job.kind == .rename { affected = holdReviewForChanges(to: job.items, origin: renameOrigin) }
+        else if job.isPhotoCopy { affected = holdReviewForChanges(at: job.items.map(\.destination)) }
+        else { affected = [] }
         historyTask?.cancel()
         historyTask = nil
         transferWorkflow.reservations?[job.id] = TransferReservation(job: job)
@@ -736,20 +811,15 @@ extension Workspace {
         }
         // Only new jobs enter this worker. A reversal has its own journaled plan.
         let rename = job.kind == .rename
-        let targets = rename ? reviewFileTargets(job.items)
-            : Set(job.items.map { CopyDestinations.captureID(for: $0.destination) })
         let name = rename ? (job.items.map(\.group).max() == 0 ? "rename" : "photo renames")
             : (isIngest ? "Ingest" : "Copy Photos")
-        let action = acceptedAction ?? beginReviewAction(name, leases: leases, targets: targets, id: job.id)
-        action.targets = targets
+        let action = acceptedAction ?? beginReviewAction(name, leases: leases, targets: [], id: job.id)
         action.name = name
         let task = Task {
             var ingestSucceeded = false
+            var copyHistory: ReviewHistoryEffect?
             defer {
-                if !action.settled {
-                    let kept = !rename && currentJob?.id == job.id && currentJob?.items.contains(where: \.canUndoCopy) == true
-                    reviewUndoHistory.finish(action, with: kept ? .copies(job.id) : nil)
-                }
+                if !action.settled { reviewUndoHistory.finish(action, with: copyHistory) }
                 withExtendedLifetime(leases) {}
             }
             defer {
@@ -757,10 +827,7 @@ extension Workspace {
                 transferWorkflow.liveProgress = nil
                 transferWorkflow.stopRequested = false
                 transferWorkflow.runningItems.removeAll()
-                for tab in renameTabs {
-                    tab.isRenaming = false
-                    scan(tab)
-                }
+                resumeReview(affected)
                 transferWorkflow.task = nil
                 refreshHistory()
             }
@@ -778,13 +845,15 @@ extension Workspace {
                 for await _ in updates {
                     let batch = mailbox.take()
                     guard let progress = batch.progress else { continue }
-                    if isIngest, !batch.releasedCaptureIDs.isEmpty {
+                    if isIngest, !batch.releasedCaptureIDs.isEmpty || !batch.releasedImages.isEmpty {
                         self.transferWorkflow.reservations?[job.id]?.captureIDs.subtract(batch.releasedCaptureIDs)
+                        let paths = Set(batch.releasedImages.map(\.path))
+                        self.transferWorkflow.reservations?[job.id]?.ingestImages.subtract(paths)
                         if self.transferWorkflow.reservations?[job.id]?.captureIDs.isEmpty == true {
                             self.transferWorkflow.reservations?[job.id] = nil
                         }
-                        let refreshedTabs = refreshReleasedIngestGridSlots(batch.releasedCaptureIDs, jobID: job.id)
-                        refreshReleasedIngestCaptures(batch.releasedCaptureIDs, excluding: refreshedTabs)
+                        let refreshedTabs = refreshReleasedIngestGridSlots(batch.releasedImages, jobID: job.id)
+                        refreshReleasedIngestCaptures(paths, excluding: refreshedTabs)
                     }
                     if !batch.itemsByID.isEmpty {
                         self.transferWorkflow.runningItems.merge(batch.itemsByID) { _, latest in latest }
@@ -819,9 +888,12 @@ extension Workspace {
                 }
             }
             var originalFiles: [URL: PhotoFile]?
-            @MainActor func settleRename(_ latest: FileJob) async {
-                guard latest.kind == .rename, latest.items.contains(where: { $0.outcome == .verified }) else { return }
-                updateMarksAfterRename(latest, tabs: renameTabs)
+            @MainActor func settleFileChanges(_ latest: FileJob) async {
+                if latest.kind == .copy {
+                    copyHistory = await verifiedCopyHistory(latest, for: action)
+                    return
+                }
+                guard latest.items.contains(where: { $0.outcome == .verified }) else { return }
                 if let originalFiles {
                     do {
                         try await registerFileHistory(latest, action: action, renameSources: originalFiles)
@@ -857,7 +929,7 @@ extension Workspace {
                 transferWorkflow.currentJob = latest
                 ingestSucceeded = isIngest && latest.isComplete
                 reconcileTransferReservation(for: latest)
-                await settleRename(latest)
+                await settleFileChanges(latest)
                 onCompletion(latest)
                 let issue = latest.items.first { $0.error != nil }.flatMap { item in
                     let path = (item.destination.path as NSString).abbreviatingWithTildeInPath
@@ -890,7 +962,7 @@ extension Workspace {
                 let latestJob = try? await operations.job(id: job.id)
                 if let latest = latestJob {
                     transferWorkflow.currentJob = latest
-                    await settleRename(latest)
+                    await settleFileChanges(latest)
                 }
                 reconcileTransferReservation(for: latestJob ?? job,
                                               keepRenameReservation: latestJob != nil || !firstRun || currentJob?.id == job.id)
@@ -922,7 +994,7 @@ extension Workspace {
         transferWorkflow.reservations?[job.id] = remaining
         if remaining == nil { jobLeases.removeValue(forKey: job.id) }
         if job.isIngest, let previous {
-            refreshReleasedIngestCaptures(previous.captureIDs.subtracting(remaining?.captureIDs ?? []))
+            refreshReleasedIngestCaptures(previous.ingestImages)
         }
     }
 
@@ -934,42 +1006,37 @@ extension Workspace {
         // Resolve each listed parent once. Folder scans and confirmed destinations can spell
         // the same path differently, such as /private/tmp and /tmp.
         var resolvedDirectories: [URL: URL] = [:]
-        func reservationID(for capture: PhotoCapture) -> String {
-            let directory = capture.directory
-            if resolvedDirectories[directory] == nil {
-                resolvedDirectories[directory] = directory.resolvingSymlinksInPath()
-            }
-            let resolved = resolvedDirectories[directory] ?? directory
-            let file = resolved == directory ? capture.primary.url : resolved.appending(path: capture.filename)
-            return CopyDestinations.captureID(for: file)
+        func canonical(_ directory: URL) -> URL {
+            if let known = resolvedDirectories[directory] { return known }
+            let resolved = directory.resolvingSymlinksInPath()
+            resolvedDirectories[directory] = resolved
+            return resolved
         }
-
-        let reservations: [TransferReservation]
-        let firstID = reservationID(for: first)
-        if !tab.includesSubfolders, let slash = firstID.lastIndex(of: "/") {
-            let directory = firstID[...slash]
-            reservations = waiting.filter { $0.ingestReviewDirectories.contains(directory) }
-        } else {
-            reservations = waiting
+        if !tab.includesSubfolders {
+            let directory = canonical(first.directory).path
+            guard waiting.contains(where: { $0.ingestReviewDirectories.contains(directory) }) else { return nil }
         }
-        guard !reservations.isEmpty else { return nil }
-
         var withheld: Set<String> = []
         let reviewable = captures.filter { capture in
-            let id = reservationID(for: capture)
-            guard reservations.contains(where: { $0.captureIDs.contains(id) }) else { return true }
-            withheld.insert(id)
-            return false
+            let directory = canonical(capture.directory)
+            for file in capture.files where file.kind.isImage {
+                let image = directory == capture.directory ? file.url : directory.appendingPathComponent(file.url.lastPathComponent)
+                if waiting.contains(where: { $0.ingestImages.contains(image.path) }) {
+                    withheld.insert(image.path)
+                    return false
+                }
+            }
+            return true
         }
         guard !withheld.isEmpty else { return nil }
-        tab.withheldIngestCaptureIDs.formUnion(withheld)
+        tab.withheldIngestImages.formUnion(withheld)
         return reviewable
     }
 
     private func refreshReleasedIngestCaptures(_ released: Set<String>, excluding refreshedTabs: Set<UUID> = []) {
         guard !released.isEmpty else { return }
-        for tab in tabs where !tab.withheldIngestCaptureIDs.isDisjoint(with: released) {
-            tab.withheldIngestCaptureIDs.subtract(released)
+        for tab in tabs where !tab.withheldIngestImages.isDisjoint(with: released) {
+            tab.withheldIngestImages.subtract(released)
             // A scan may already have seen the file's final name before the whole group verified.
             if !refreshedTabs.contains(tab.id) { scan(tab) }
         }

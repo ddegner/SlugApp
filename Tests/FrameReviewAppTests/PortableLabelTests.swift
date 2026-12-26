@@ -152,7 +152,7 @@ struct PortableLabelTests {
     }
 
     @Test(arguments: ReviewMode.allCases, LabelSelection.allCases)
-    func clearingASelectedLabelKeepsFocusOrAdvancesWhenHidden(mode: ReviewMode, selection: LabelSelection) async throws {
+    func clearingASelectedLabelAppliesTheFilterWhenInspectionEnds(mode: ReviewMode, selection: LabelSelection) async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         for name in ["A", "B", "C", "D"] {
@@ -186,9 +186,18 @@ struct PortableLabelTests {
             tab.choose(current, extending: false, toggling: true)
         }
 
+        let originalSelection = tab.selection
+        let originalAnchor = tab.anchor
         let clear = try #require(workspace.setLabel(.none, surfaceMode: mode))
         await clear.value
         let individual = mode == .preview || mode == .compare
+        if individual {
+            #expect(tab.focus == current)
+            #expect(tab.visible.count == 4)
+            #expect(tab.selection == originalSelection)
+            #expect(tab.anchor == originalAnchor)
+            tab.advance(by: 1, surfaceMode: mode)
+        }
         let hidesCurrent = individual || selection != .anotherFrame
         let hidesFirst = !individual && selection != .focused
         let retained: Set<String> = individual && selection != .focused ? [first] : []

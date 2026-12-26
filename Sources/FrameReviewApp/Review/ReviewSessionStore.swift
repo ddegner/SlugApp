@@ -1,4 +1,5 @@
 import Foundation
+import FrameReviewCore
 import Observation
 import OSLog
 
@@ -33,7 +34,8 @@ final class ReviewSessionStore {
     func observe(_ tab: ReviewTab) {
         // Register synchronously so navigation in the same turn as opening a tab is tracked.
         withObservationTracking {
-            _ = tab.reviewSession
+            // Collect referenced image revisions only when saving, not on each keystroke.
+            _ = tab.reviewSettings
             _ = tab.layoutGeneration
         } onChange: { [weak self, weak tab] in
             Task { @MainActor in
@@ -66,11 +68,14 @@ final class ReviewSessionStore {
         _ = writeIfNeeded()
     }
 
-    func relocate(folderPath: (String) -> String?, captureID: (String) -> String) {
-        sessions = sessions.map { session in
+    func relocate(folderPath: (String) -> String? = { _ in nil }, verified: [String: PhotoCapture] = [:],
+                  captureID: (String, String) -> String?) {
+        let updated = sessions.map { session in
             let path = folderPath(session.folderPath) ?? session.folderPath
-            return session.relocated(to: path, remapID: captureID)
+            return session.relocated(to: path, verified: verified, remapPath: folderPath) { captureID(path, $0) }
         }
+        guard updated != sessions else { return }
+        sessions = updated
         isDirty = true
         _ = writeIfNeeded()
     }

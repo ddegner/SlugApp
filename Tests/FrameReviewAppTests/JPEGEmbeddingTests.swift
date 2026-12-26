@@ -841,11 +841,16 @@ struct JPEGEmbeddingTests {
             #expect(workspace.drafts[capture.id]?.isDirty == false)
         }
 
-        let ordinary = try #require(tab.captures.first { $0.primary.url == nested })
-        workspace.select(ordinary.id)
+        let raw = try #require(tab.captures.first { $0.primary.url == nested })
+        workspace.select(raw.id)
         await workspace.focusedMetadataTask?.value
-        #expect(workspace.drafts[ordinary.id]?.value.caption == "Nested stem")
-        #expect(workspace.drafts[ordinary.id]?.value.rating == 3)
+        // Frame.jpg.xmp remains reserved for Frame.jpg even when the two
+        // JPEG extensions make their companion assignments ambiguous.
+        #expect(raw.reviewSidecar == nil)
+        let draft = try #require(workspace.drafts[raw.id])
+        #expect(!draft.snapshot.version.exists)
+        #expect(draft.value.caption == nil)
+        #expect(draft.value.rating == nil)
         #expect(try sources.map { try Data(contentsOf: $0) } == before)
     }
 

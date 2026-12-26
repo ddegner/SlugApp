@@ -19,10 +19,10 @@ struct MetadataDraftRevision: Equatable {
 struct InterruptedSidecarWrite {
     let id: UUID
     let folder: URL
-    let capture: PhotoCapture
+    var capture: PhotoCapture
     let intendedVersion: XMPVersion
     let writtenDraftValue: XMPMetadata?
-    let patch: XMPPatch
+    let fields: Set<MetadataTemplateField>
     var batch = false
     var images: [URL] = []
 
@@ -100,7 +100,7 @@ extension Workspace {
                 else { reportMetadataSaveIssue(reason, at: capture.primary.url) }
                 return nil
             }
-            if let draft = draftStore.draft(for: capture.id), draft.isDirty, draft.source != capture.primary {
+            if let draft = draftStore.draft(for: capture.id), draft.isDirty, !draft.matches(capture) {
                 marksStore.setError(XMPStoreError.sourceChanged.localizedDescription, for: capture.id)
                 return nil
             }
@@ -109,12 +109,11 @@ extension Workspace {
         let lease = tab.lease
         let inspecting = targets.count == 1 && activeTab === tab && tab.focus == first.id
             && (mode == .preview || mode == .compare)
+        let holdFrame = inspecting && !clearingFolder && !preferences.autoAdvance
         func changesSelection() -> Bool {
-            if inspecting && (visible.rating != nil || visible.tag != nil) {
-                // Preview holds a newly filtered photo until the photographer moves on.
-                if !preferences.autoAdvance && hasPendingEditorialPaste(for: first.id) { return false }
-                if preferences.autoAdvance && tab.navigationTarget(by: 1, surfaceMode: mode) != nil { return true }
-            }
+            if holdFrame { return false }
+            if inspecting, preferences.autoAdvance, visible.rating != nil || visible.tag != nil,
+               tab.navigationTarget(by: 1, surfaceMode: mode) != nil { return true }
             if let picked = visible.tag, tab.mode == .survey || tab.scope.filtersByTag {
                 var projected = marksStore.displaySnapshot
                 for capture in targets { projected[capture.id, default: LocalMark()].picked = picked }
@@ -193,8 +192,7 @@ extension Workspace {
                 let message = error.localizedDescription
                 let path = policy.writesSidecar(for: affected) ? affected.sidecar : policy.projectionTargets(in: affected).first?.url ?? affected.primary.url
                 if !(error is CancellationError) {
-                    marksStore.setError(message, for: affected.id)
-                    marksStore.recordFailure(visible.patch, for: affected.id, files: policy.destinationURLs(for: affected))
+                    marksStore.recordRejectedEdit(visible.patch, for: affected, policy: policy, reason: message)
                 }
                 if photos.count == 1, !(error is CancellationError) {
                     reportMetadataSaveIssue(message, at: path, jobID: jobID)
@@ -207,6 +205,7 @@ extension Workspace {
         for photo in targets { marksStore.showQueuedMark(visible, command: history.id, for: photo.id) }
         let advance: MarkAdvance = inspecting ? .focusedFrame : .removedSelection
         if inspecting { tab.cancelPendingReviewPosition() }
+        if holdFrame { tab.holdFocusedFrame() }
         switch visible {
         case .tag(let picked):
             if mode == .survey, !clearingFolder, !picked { tab.selection.subtract(targets.map(\.id)) }
@@ -226,8 +225,9 @@ extension Workspace {
         let results = try await readReviewMarkBatch(captures, forEditWith: order)
         guard results.count == captures.count else { throw XMPStoreError.sourceChanged }
         return try zip(captures, results).map { photo, marks in
-            guard let marks else {
-                throw HandoffAdmissionError(reason: "Couldn’t read the tag on \(photo.filename). Refresh the folder and try again.")
+            guard let marks, !marks.unreadable.contains(.tag) else {
+                let reason = "Couldn’t read the tag on \(photo.filename). Refresh the folder and try again."
+                throw XMPStore.PlanningFailure(capture: photo, cause: HandoffAdmissionError(reason: reason))
             }
             if order == preferences.metadataReadOrder { marksStore.setPortableTag(marks.tagged, for: photo.id) }
             return marks.tagged ?? marksStore.entry(for: photo.id).localMark?.picked ?? false
@@ -245,16 +245,19 @@ extension Workspace {
         }
         let version = metadataSignature(capture)
         let order = preferences.metadataReadOrder
-        if let draft = draftStore.draft(for: capture.id), draft.isDirty {
-            if draft.source != capture.primary {
+        // Rapid browsing can cancel this read before an editor ever needs a session.
+        let session = draftStore.existingSession(for: capture.id)
+        if let draft = session?.draft, draft.isDirty {
+            if !draft.matches(capture) {
                 marksStore.setError(XMPStoreError.sourceChanged.localizedDescription, for: capture.id)
             }
             cancelFocusedMetadata()
             return
-        } else if !force, draftStore.draft(for: capture.id) != nil, let revision = draftStore.session(for: capture.id).revision, revision.matches(version),
+        } else if !force, let session, session.readableDraft(for: capture) != nil,
+                  let revision = session.revision, revision.matches(version),
                   marksStore.error(for: capture.id) == nil {
             if revision.verified == version, revision.awaitingScanFrom != nil {
-                draftStore.session(for: capture.id).revision = MetadataDraftRevision(verified: version)
+                session.revision = MetadataDraftRevision(verified: version)
             }
             cancelFocusedMetadata()
             return
@@ -311,26 +314,12 @@ extension Workspace {
                 let snapshot = review.snapshot
                 let values = review.values
                 let id = capture.id
-                let writeProblem = recordSidecarWriteProblem(from: review, for: id)
+                _ = recordSidecarWriteProblem(from: review, for: id)
                 guard draftStore.draft(for: id)?.isDirty != true else { return }
-                draftStore.setDraft(MetadataDraft(source: capture.primary, snapshot: snapshot, baseline: values, value: values), for: id)
+                draftStore.setDraft(MetadataDraft(capture: capture, snapshot: snapshot, baseline: values, value: values), for: id)
                 draftStore.session(for: id).revision = MetadataDraftRevision(verified: version)
                 marksStore.removeError(for: id)
-                // A malformed sidecar blocks edits. Keep the last known marks until it can be read again.
-                guard writeProblem == nil else { return }
-                let rating = values.rating ?? 0
-                let previousRating = marksStore.entry(for: id).rating
-                if marksStore.entry(for: id).rating != rating { marksStore.setRating(rating, for: id) }
-                let label = review.portableLabel
-                let previousLabel = marksStore.entry(for: id).portableLabel
-                let wasKnown = !knownLabelIDs.insert(id).inserted
-                if previousLabel != label { marksStore.setPortableLabel(label, for: id) }
-                let tagChanged = marksStore.setPortableTag(review.tagged, for: id)
-                ratingVersions[id] = version
-                if let tab = activeTab,
-                   (tagChanged && (tab.scope.filtersByTag || tab.mode == .survey))
-                    || ratingChangesProjection(from: previousRating, to: rating, in: tab)
-                    || colorChangesProjection(from: previousLabel, wasKnown: wasKnown, to: label, id: id, in: tab) {
+                if let tab = activeTab, publishReviewMarks(review.marks, for: id, version: version, in: tab) {
                     updateAfterMark(in: tab, refresh: true, advance: nil)
                 }
             } catch is CancellationError {
@@ -467,12 +456,32 @@ extension Workspace {
         if isCurrent(), !ready.isEmpty { publishReviewMarks(ready, in: tab) }
     }
 
+    /// The grid and inspector publish the same independently readable fields.
+    /// Leave an unknown value untouched and keep the revision eligible for a later read.
+    @discardableResult
+    private func publishReviewMarks(_ read: ReviewMarkRead, for id: String, version: String, in tab: ReviewTab? = nil) -> Bool {
+        let entry = marksStore.entry(for: id)
+        let previousRating = entry.rating
+        let previousLabel = entry.portableLabel
+        let wasKnown = knownLabelIDs.contains(id)
+        if !read.unreadable.contains(.rating) { marksStore.setRating(read.rating ?? 0, for: id) }
+        if !read.unreadable.contains(.label) {
+            knownLabelIDs.insert(id)
+            marksStore.setPortableLabel(read.label, for: id)
+        }
+        let tagChanged = !read.unreadable.contains(.tag) && marksStore.setPortableTag(read.tagged, for: id)
+        ratingVersions[id] = read.unreadable.isEmpty ? version : nil
+        guard let tab else { return false }
+        return (tagChanged && (tab.scope.filtersByTag || tab.mode == .survey))
+            || ratingChangesProjection(from: previousRating, to: entry.rating, in: tab)
+            || (!read.unreadable.contains(.label)
+                && colorChangesProjection(from: previousLabel, wasKnown: wasKnown, to: entry.portableLabel, id: id, in: tab))
+    }
+
     private func publishReviewMarks(_ pending: [PendingReviewMark], in tab: ReviewTab) {
         #if FRAME_REVIEW_PROFILE_PREVIEW
         let started = DispatchTime.now().uptimeNanoseconds
         #endif
-        var changes: [String: Int] = [:]
-        var changedLabels: [String: String?] = [:]
         var needsProjection = false
         for result in pending {
             let request = result.request
@@ -483,28 +492,7 @@ extension Workspace {
                 if tab.allRatingsTask != nil { tab.needsReviewMarkRefresh = true }
                 continue
             }
-            ratingVersions[id] = request.signature
-            let rating = result.mark.rating ?? 0
-            if marksStore.entry(for: id).rating != rating {
-                changes[id] = rating
-                needsProjection = needsProjection || ratingChangesProjection(from: marksStore.entry(for: id).rating, to: rating, in: tab)
-            }
-            let label = result.mark.label
-            let previousLabel = marksStore.entry(for: id).portableLabel
-            let wasKnown = !knownLabelIDs.insert(id).inserted
-            if previousLabel != label { changedLabels.updateValue(label, forKey: id) }
-            let tagChanged = marksStore.setPortableTag(result.mark.tagged, for: id)
-            needsProjection = needsProjection
-                || (tagChanged && (tab.scope.filtersByTag || tab.mode == .survey))
-                || colorChangesProjection(from: previousLabel, wasKnown: wasKnown, to: label, id: id, in: tab)
-        }
-        if !changes.isEmpty {
-            marksStore.mergeRatings(changes)
-        }
-        if !changedLabels.isEmpty {
-            var labels = portableLabels
-            for (id, label) in changedLabels { labels[id] = label }
-            marksStore.replaceLabels(labels)
+            if publishReviewMarks(result.mark, for: id, version: request.signature, in: tab) { needsProjection = true }
         }
         if needsProjection {
             let previousFocus = tab.focus
@@ -558,8 +546,8 @@ extension Workspace {
         _ = session.isDirty
         _ = session.baseline
         _ = session.invalidKeywordInput
-        guard session.source == capture.primary, let draft = session.draft else { return nil }
-        guard draft.isDirty || draftStore.session(for: capture.id).revision?.matches(metadataSignature(capture)) == true else { return nil }
+        guard let draft = session.readableDraft(for: capture) else { return nil }
+        guard draft.isDirty || session.revision?.matches(metadataSignature(capture)) == true else { return nil }
         return draft
     }
 
@@ -587,12 +575,7 @@ extension Workspace {
 
     func publishMetadataImageRevision(_ updated: PhotoFile, replacing original: PhotoFile, for id: String, in origin: ReviewTab? = nil) {
         let update: (PhotoCapture) -> PhotoCapture = { $0.replacingFile(original, with: updated) }
-        advanceHandoffMetadataCapture(id, updating: update)
-        // These commands discover XMPs on disk and follow only verified changes to the images.
-        transferWorkflow.pendingClipboard?.advance(id, updating: update)
-        transferWorkflow.pendingDrop?.advance(id, updating: update)
-        transferWorkflow.pendingInlineRename?.advance(id, updating: update)
-        renameDraft?.selection?.advance(id, updating: update)
+        advanceHandoffPhoto(id, updating: update)
         if let paste = editorialPastes[id] { paste.capture = update(paste.capture) }
         let request = draftStore.autosaves[id]
         if let request { request.capture = update(request.capture) }
@@ -601,10 +584,9 @@ extension Workspace {
             guard let previous = tab.byID[id], previous.files.contains(original) else { continue }
             tab.publishMetadataImage(updated, replacing: original, captureID: id)
             guard let current = tab.byID[id] else { continue }
-            if let draft = draftStore.draft(for: id), draft.source == previous.primary {
-                setMetadataDraft(MetadataDraft(source: current.primary, snapshot: draft.snapshot,
-                                               baseline: draft.baseline, value: draft.value,
-                                               invalidKeywordInput: draft.invalidKeywordInput), for: id)
+            if var draft = draftStore.draft(for: id), draft.matches(previous) {
+                draft.capture = current
+                setMetadataDraft(draft, for: id)
                 let oldSignature = metadataSignature(previous)
                 if let version = draftStore.session(for: id).revision, version.matches(oldSignature) {
                     let oldPrefix = metadataSignature(previous, sidecarRevision: nil)
@@ -650,7 +632,7 @@ extension Workspace {
                                                                         readOrder: preferences.metadataReadOrder)
                 guard metadataSaves.interruptedSidecars[id]?.id == write.id, tab.lease === lease,
                       tabs.contains(where: { $0 === tab }), let current = tab.byID[id],
-                      MetadataAutosave.matches(capture, current) else { throw XMPStoreError.sourceChanged }
+                      capture.matchesEditTarget(current) else { throw XMPStoreError.sourceChanged }
                 let currentSidecar = current.files.first { $0.kind == .xmp }
                 let update: (PhotoCapture) -> PhotoCapture = { $0.publishingSidecar(proof.sidecar, replacing: currentSidecar) }
                 for affectedTab in tabs { affectedTab.publishMetadataCapture(id, updating: update) }
@@ -665,28 +647,20 @@ extension Workspace {
                 let paste = editorialPastes[id]
                 paste?.capture = update(current)
                 paste?.expectedSidecarVersion = review.snapshot.version
-                setMetadataDraft(MetadataDraft(source: current.primary, snapshot: review.snapshot, baseline: review.values,
+                setMetadataDraft(MetadataDraft(capture: current, snapshot: review.snapshot, baseline: review.values,
                                                value: paste == nil ? retained ?? review.values : review.values,
                                                invalidKeywordInput: latest?.invalidKeywordInput), for: id)
                 let signature = metadataSignature(update(current))
                 draftStore.session(for: id).revision = MetadataDraftRevision(verified: signature)
-                ratingVersions[id] = signature
-                let previousRating = marksStore.entry(for: id).rating
-                marksStore.setRating(review.values.rating ?? 0, for: id)
-                let previousLabel = marksStore.entry(for: id).portableLabel
-                let wasKnown = !knownLabelIDs.insert(id).inserted
-                marksStore.setPortableLabel(review.portableLabel, for: id)
+                let needsProjection = publishReviewMarks(review.marks, for: id, version: signature, in: tab)
                 if review.snapshot.hasExplicitLabel, retireLocalLabel(for: id) { saveWorkspace() }
-                if ratingChangesProjection(from: previousRating, to: marksStore.entry(for: id).rating, in: tab)
-                    || colorChangesProjection(from: previousLabel, wasKnown: wasKnown, to: review.portableLabel, id: id, in: tab) {
-                    updateAfterMark(in: tab, refresh: true, advance: nil)
-                }
+                if needsProjection { updateAfterMark(in: tab, refresh: true, advance: nil) }
                 metadataSaves.interruptedSidecars.removeValue(forKey: id)
-                marksStore.verified(write.patch, for: id, files: [capture.sidecar])
+                marksStore.recordWrite(fields: write.fields, for: id, files: [(capture.sidecar, .verified)] +
+                                      write.images.map { ($0, .unattempted) }, sidecarJob: write.id)
                 marksStore.removeError(for: id)
                 if !write.images.isEmpty {
                     let message = "XMP sidecar saved. Embedding was not attempted."
-                    marksStore.recordFailure(write.patch, for: id, files: write.images, message: message, sidecarJob: write.id)
                     reportMetadataSaveIssue(message, at: write.images[0], jobID: write.id)
                 } else if write.batch {
                     recordJobLog(jobID: write.id, workflow: .batchMetadata, step: "Sidecar saved",
@@ -712,8 +686,7 @@ extension Workspace {
               let draft = draftStore.draft(for: id), draft.isDirty,
               !marksStore.isWriting(id) else { return nil }
         let lease = tab.lease
-        let source = draft.source
-        guard source == capture.primary else {
+        guard draft.matches(capture) else {
             marksStore.setError(XMPStoreError.sourceChanged.localizedDescription, for: id)
             return nil
         }
@@ -728,8 +701,8 @@ extension Workspace {
                 let review = try await metadata.readReviewMetadata(for: capture, requiresExistingSidecar: false,
                                                                   readOrder: preferences.metadataReadOrder)
                 guard isCurrentRecheck(), let draft = draftStore.draft(for: id) else { return }
-                guard let current = tab.byID[id], !current.hasAmbiguousCompanions,
-                      current.primary == source, current.sidecar == capture.sidecar, source.isCurrent() else {
+                guard let current = tab.byID[id], draft.matches(current), capture.matchesEditTarget(current),
+                      current.files.allSatisfy({ !$0.kind.isImage || $0.isCurrent() }) else {
                     marksStore.setError(XMPStoreError.sourceChanged.localizedDescription, for: id)
                     return
                 }
@@ -740,22 +713,13 @@ extension Workspace {
                 let newBaseline = review.values
                 let rebased = draft.edits.applying(to: newBaseline)
                 draftStore.setDraft(
-                    MetadataDraft(source: source, snapshot: review.snapshot, baseline: newBaseline, value: rebased,
+                    MetadataDraft(capture: current, snapshot: review.snapshot, baseline: newBaseline, value: rebased,
                                   invalidKeywordInput: draft.invalidKeywordInput), for: id
                 )
                 let version = metadataSignature(current)
                 draftStore.session(for: id).revision = MetadataDraftRevision(verified: version)
-                ratingVersions[id] = version
                 marksStore.removeError(for: id)
-                let rating = newBaseline.rating ?? 0
-                let label = review.portableLabel
-                let previousRating = marksStore.entry(for: id).rating
-                let previousLabel = marksStore.entry(for: id).portableLabel
-                let wasKnown = !knownLabelIDs.insert(id).inserted
-                if previousRating != rating { marksStore.setRating(rating, for: id) }
-                if previousLabel != label { marksStore.setPortableLabel(label, for: id) }
-                if ratingChangesProjection(from: previousRating, to: rating, in: tab)
-                    || colorChangesProjection(from: previousLabel, wasKnown: wasKnown, to: label, id: id, in: tab) {
+                if publishReviewMarks(review.marks, for: id, version: version, in: tab) {
                     updateAfterMark(in: tab, refresh: true, advance: nil)
                 }
             } catch {
@@ -782,7 +746,7 @@ extension Workspace {
         guard canWriteMetadata(for: capture, in: tab, finishingAcceptedEdit: hasScheduledMetadataAutosave(for: capture)),
               let draft = draftStore.draft(for: capture.id),
               draft.invalidKeywordInput == nil, paste?.draft.canApply != false, paste.map({ !needsHiddenReview($0.draft) }) != false else { return }
-        guard draft.source == capture.primary else {
+        guard draft.matches(capture) else {
             marksStore.setError(XMPStoreError.sourceChanged.localizedDescription, for: capture.id)
             return
         }
@@ -815,7 +779,6 @@ extension Workspace {
         guard !marksStore.isWriting(id) || (followsWrite && (paste?.canFollowMark(in: marksStore) ?? !session.unsent.isEmpty)) else { return }
         let lease = tab.lease
         let patch = edits.patch
-        if let paste { rememberMetadataPaste(paste.draft) }
         let historyName = patch.caption == .unchanged || paste != nil ? "metadata edit" : "caption edit"
         let scheduled = takeMetadataAutosaveHistory(for: capture, in: tab)
         let history = scheduled ?? beginReviewAction(historyName, leases: [lease], targets: [id])
@@ -850,7 +813,7 @@ extension Workspace {
                 // Carry forward only Slug:'s own verified draft revision, retaining
                 // the exact field patch submitted before the preceding write finished.
                 let source = followsWrite ? draftStore.draft(for: id) ?? draft : draft
-                guard source.source == capture.primary else { throw XMPStoreError.sourceChanged }
+                guard source.matches(capture) else { throw XMPStoreError.sourceChanged }
                 try requireMetadataDestinations(for: capture, policy: policy)
                 let expected = edits.applying(to: source.baseline)
                 let plan: CaptureMetadataWritePlan
@@ -882,14 +845,16 @@ extension Workspace {
                     case .checked, .writing, .verified: break
                     }
                 })
-                if result.isSuccessful, let paste, editorialPastes[id] === paste {
-                    editorialPastes[id] = nil
-                    moveToDestination()
+                if result.isSuccessful, let paste {
+                    rememberMetadataPaste(paste.clipboard, edits: edits)
+                    if editorialPastes[id] === paste {
+                        editorialPastes[id] = nil
+                        moveToDestination()
+                    }
                 }
                 return result
             } catch {
-                marksStore.setError(error.localizedDescription, for: id)
-                marksStore.recordFailure(patch, for: id, files: policy.destinationURLs(for: capture))
+                marksStore.recordRejectedEdit(patch, for: capture, policy: policy, reason: error.localizedDescription)
                 reportMetadataSaveIssue(error.localizedDescription,
                                         at: policy.writesSidecar(for: capture) ? capture.sidecar : capture.primary.url,
                                         jobID: history.id)
@@ -912,7 +877,7 @@ extension Workspace {
         paste?.expectedSidecarVersion = result.version
         let latest = paste == nil ? draftStore.draft(for: id) : nil
         let pending = latest.map { InspectorEdits(from: expected, to: $0.value) } ?? [:]
-        let updated = MetadataDraft(source: savedCapture.primary, snapshot: result, baseline: expected,
+        let updated = MetadataDraft(capture: savedCapture, snapshot: result, baseline: expected,
                                     value: pending.applying(to: expected), invalidKeywordInput: latest?.invalidKeywordInput)
         certifyDraftWrite(for: savedCapture, sidecarRevision: write.sidecarRevision)
         draftStore.setDraft(updated, for: id)
@@ -998,16 +963,12 @@ extension Workspace {
         let problem = recordSidecarWriteProblem(from: review, for: id)
         if draftStore.draft(for: id)?.isDirty != true {
             let values = review.values
-            setMetadataDraft(MetadataDraft(source: capture.primary, snapshot: review.snapshot, baseline: values, value: values), for: id)
+            setMetadataDraft(MetadataDraft(capture: capture, snapshot: review.snapshot, baseline: values, value: values), for: id)
             draftStore.session(for: id).revision = MetadataDraftRevision(verified: version)
         }
         if let problem { marksStore.setError(problem, for: id) }
         else { marksStore.removeError(for: id) }
-        marksStore.setRating(review.values.rating ?? 0, for: id)
-        marksStore.setPortableLabel(review.portableLabel, for: id)
-        marksStore.setPortableTag(review.tagged, for: id)
-        knownLabelIDs.insert(id)
-        ratingVersions[id] = version
+        publishReviewMarks(review.marks, for: id, version: version)
         invalidateReadSelectionMetadata(for: id)
     }
 
@@ -1020,7 +981,7 @@ extension Workspace {
             if retireLocalLabel(for: id) { saveWorkspace() }
         case .tag(let tag): marksStore.setPortableTag(tag, for: id)
         }
-        guard var draft = draftStore.draft(for: id), draft.source == capture.primary else { return }
+        guard var draft = draftStore.draft(for: id), draft.matches(capture) else { return }
         draft.snapshot = snapshot
         switch mark {
         case .rating:
@@ -1065,9 +1026,10 @@ extension Workspace {
     }
 
     func recordBatchTemplateMetadata(
-        _ snapshot: XMPSnapshot, applying patch: XMPPatch, to capture: PhotoCapture, effects: inout BatchTemplateMetadataEffects
+        _ snapshot: XMPSnapshot, applying edit: MetadataProjectionRecipe, to capture: PhotoCapture, effects: inout BatchTemplateMetadataEffects
     ) async {
-        if patch.rating != .unchanged { effects.ratings[capture.id] = snapshot.metadata.rating ?? 0 }
+        let patch = edit.patch
+        if patch.rating != .unchanged || edit.fractionalRating != nil { effects.ratings[capture.id] = snapshot.metadata.rating ?? 0 }
         if patch.label != .unchanged || patch.iptc[.photoMechanicColorClass] != nil,
            let label = await writtenReviewLabel(snapshot, applying: patch, to: capture) {
             effects.labels[capture.id] = label

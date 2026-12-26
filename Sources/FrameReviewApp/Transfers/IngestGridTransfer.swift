@@ -118,12 +118,11 @@ extension Workspace {
         tab.clearIngestGridSlots()
     }
 
-    func refreshReleasedIngestGridSlots(_ released: Set<String>, jobID: UUID) -> Set<UUID> {
-        guard let grid = transferWorkflow.ingestGrid, grid.jobID == jobID,
-              let plan = grid.plan else { return [] }
+    func refreshReleasedIngestGridSlots(_ released: Set<URL>, jobID: UUID) -> Set<UUID> {
+        guard let grid = transferWorkflow.ingestGrid, grid.jobID == jobID, grid.plan != nil else { return [] }
         var changed: [String: Set<String>] = [:]
-        for slot in plan.slots(released: released) {
-            changed[slot.directory.path, default: []].formUnion(slot.imageURLs.map(\.lastPathComponent))
+        for image in released {
+            changed[image.deletingLastPathComponent().path, default: []].insert(image.lastPathComponent)
         }
         guard !changed.isEmpty else { return [] }
         var refreshed: Set<UUID> = []

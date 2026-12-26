@@ -509,10 +509,25 @@ public struct ReviewFileHistoryReceipt: Sendable {
         let destinationAlreadyExisted: Bool
         let digest: String?
         var rejoining: [PhotoFile]?
+
+        public func replayFiles(_ direction: ReviewHistoryDirection) -> (source: PhotoFile, destination: PhotoFile) {
+            direction == .undo ? (moved, original) : (original, moved)
+        }
     }
 
     public internal(set) var members: [Member]
     let isRename: Bool
+    let reviewDirectories: [URL: URL]
+
+    /// Earlier metadata may use the scanner's directory spelling while a
+    /// transfer used Foundation's resolved path (e.g. /private/var and /var).
+    public func restorations(from before: PhotoFile, to after: PhotoFile) -> [FileLocationReceipt.Restoration] {
+        guard !reviewDirectories.isEmpty, let folder = reviewDirectories[before.url.deletingLastPathComponent()] else {
+            return [(before, after)]
+        }
+        let url = folder.appendingPathComponent(before.url.lastPathComponent, isDirectory: false)
+        return [(before, after), (before.usingPath(url), after.usingPath(url))]
+    }
 
     /// Redo may repeat a complete change, but must never recreate a split photograph.
     public mutating func excludeRepairedGroups() {
@@ -554,6 +569,8 @@ public struct FileHistoryReplayFailure: LocalizedError, Sendable {
     public let stopped: Bool
     public let verifiedRenames: ReviewFileHistoryReceipt?
     public let verifiedLocations: [FileLocationReceipt]
+    /// A Move replay writes new copies, even when only part of the job finishes.
+    public let verifiedCopies: [FileLocationReceipt.Restoration]
 
     public var errorDescription: String? { reason }
 }
@@ -609,27 +626,7 @@ public struct FileJob: Identifiable, Sendable {
     }
 
     public var copyDestinations: CopyDestinations {
-        guard kind == .copy else { return .empty }
-        var waitingGroups: [FileJobRole: Set<Int>] = [:]
-        var total: [FileJobRole: Int] = [:]
-        var completed: [FileJobRole: Int] = [:]
-        for item in items {
-            total[item.role, default: 0] += 1
-            if item.status == .complete { completed[item.role, default: 0] += 1 }
-            else { waitingGroups[item.role, default: []].insert(item.group) }
-        }
-        var waitingCaptureIDs: Set<String> = []
-        var verifiedPrimaryDirectory: URL?
-        for item in items {
-            if waitingGroups[item.role]?.contains(item.group) == true {
-                waitingCaptureIDs.insert(CopyDestinations.captureID(for: item.destination))
-            } else if item.role == .primary, verifiedPrimaryDirectory == nil {
-                verifiedPrimaryDirectory = item.destination.deletingLastPathComponent()
-            }
-        }
-        return CopyDestinations(waitingCaptureIDs: waitingCaptureIDs, verifiedPrimaryDirectory: verifiedPrimaryDirectory,
-                                primary: TransferFileProgress(completed: completed[.primary, default: 0], total: total[.primary, default: 0]),
-                                backup: TransferFileProgress(completed: completed[.backup, default: 0], total: total[.backup, default: 0]))
+        kind == .copy ? CopyDestinationIndex(job: self).destinations : .empty
     }
 
     public var isManagedBatch: Bool { items.first?.batchPublication != nil }
@@ -702,12 +699,14 @@ public actor FileTransferHistoryReader {
 
 public struct CopyDestinations: Sendable {
     public let waitingCaptureIDs: Set<String>
+    /// Review waits for the exact image files in each unfinished group.
+    public let waitingImages: Set<URL>
     public let verifiedPrimaryDirectory: URL?
     public let primary: TransferFileProgress
     public let backup: TransferFileProgress
     public var hasVerifiedPrimaryCapture: Bool { verifiedPrimaryDirectory != nil }
 
-    static let empty = Self(waitingCaptureIDs: [], verifiedPrimaryDirectory: nil, primary: .empty, backup: .empty)
+    static let empty = Self(waitingCaptureIDs: [], waitingImages: [], verifiedPrimaryDirectory: nil, primary: .empty, backup: .empty)
 
     /// Mutations use a conservative match across case aliases. Supply a path with a resolved parent directory.
     public static func captureID(for file: URL) -> String {
@@ -732,12 +731,14 @@ public struct TransferProgressUpdate: Sendable {
     public let totalCount: Int
     public let verifiedPrimaryDirectory: URL?
 
-    /// Primary folders whose first image capture cleared all companion reservations, in readiness order.
+    /// Primary folders ready for review, in order. Ingest releases each image group independently.
     /// Each folder is reported once per run.
     public let newlyVerifiedPrimaryDirectories: [URL]
 
     /// Reservations whose last waiting group verified since the previous update.
     public let releasedCaptureIDs: Set<String>
+    /// A verified photo may still share a write reservation with another photo.
+    public let releasedImages: [URL]
     /// The latest durable status for each item that changed since the previous update.
     public let updatedItems: [FileJobItem]
 }
@@ -829,6 +830,8 @@ public struct PhotoCopyPreview: Sendable {
     let subfolder: String?
     let destinationIdentity: FileIdentity?
     let reviewedCaptures: [PhotoCapture]
+    let metadataCaptures: [PhotoCapture]
+    let fileTypes: Set<ExportFileType>?
     let metadataGroups: Set<Int>
 }
 

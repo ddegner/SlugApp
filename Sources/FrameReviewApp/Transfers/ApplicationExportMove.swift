@@ -64,11 +64,11 @@ extension Workspace {
     private func performApplicationMove(_ plan: FileJob, operations: FileOperations,
                                         source: FolderLease, folder: FolderLease) async throws {
         let id = plan.id
-        let history = beginReviewAction("photo move", leases: [source, folder], targets: reviewFileTargets(plan.items), id: id)
+        let history = beginReviewAction("photo move", leases: [source, folder], targets: [], id: id)
+        let affected = holdReviewForChanges(to: plan.items)
         defer {
             reviewUndoHistory.finish(history, with: nil)
-            let touched = Set(plan.items.flatMap { [$0.source.deletingLastPathComponent(), $0.destination.deletingLastPathComponent()] })
-            refreshMovedPhotoFolders(touched)
+            resumeReview(affected)
         }
         dropJobStatus = JobStatus(id: id, workflow: .application, phase: .running,
                                   progress: .init(completed: 0, total: plan.items.count),
@@ -101,51 +101,41 @@ extension Workspace {
                     self?.dropJobStatus?.progress = .init(completed: result.completedCount, total: result.totalCount)
                 }
             }.job
-            if !copy.isComplete { retainVerifiedCopies(copy, history: history) }
+            if !copy.isComplete { await retainVerifiedCopies(copy, history: history) }
             return copy
         } catch {
-            if let saved = try? await operations.job(id: plan.id) { retainVerifiedCopies(saved, history: history) }
+            if let saved = try? await operations.job(id: plan.id) { await retainVerifiedCopies(saved, history: history) }
             throw error
         }
     }
 
-    func retainVerifiedCopies(_ job: FileJob, history: ReviewHistoryAction) {
-        let reversible = job.items.filter(\.canUndoCopy)
-        guard !reversible.isEmpty else { return }
-        history.targets = Set(reversible.flatMap { item in
-            ([item.destination] + (item.trashLocation == nil ? [] : [item.source])).map { CopyDestinations.captureID(for: $0) }
-        })
-        if !job.isComplete || reversible.contains(where: { $0.trashLocation != nil }) { history.name = "Completed Changes" }
-        reviewUndoHistory.finish(history, with: .copies(job.id))
+    func retainVerifiedCopies(_ job: FileJob, history: ReviewHistoryAction) async {
+        let effect = await verifiedCopyHistory(job, for: history)
+        reviewUndoHistory.finish(history, with: effect)
     }
 
     func finishPhotoMove(_ copy: FileJob, operations: FileOperations, history: ReviewHistoryAction,
                          statusID: UUID, groups: Set<Int>? = nil) async throws {
         do {
-            let receipt = copy.isFileDrop ? nil : try await operations.fileHistoryReceipt(for: copy, groups: groups)
+            let replacing = copy.items.contains(where: \.restoredByLocation)
+            let receipt = copy.isFileDrop || replacing ? nil : try await operations.fileHistoryReceipt(for: copy, groups: groups)
             let log = jobLog
             try await operations.trashVerifiedCopySources(copy, groups: groups) { member in
                 log.record(.init(jobID: statusID, workflow: .application, severity: .info, step: "Original moved to Trash",
                                  message: member.source.path, affectedPath: member.trashLocation?.path ?? member.source.path))
             }
-            // Finder may have moved just the JPEG, leaving a RAW and its marks in place.
-            // Replay only the exact files and Trash locations recorded by the worker.
+            // The copy plan predates retirement. Use the exact locations from
+            // the journal so closed source folders are regrouped as well.
             guard let receipt else {
+                let locations = try await operations.copyLocations(for: copy.id)
+                await followFileHistory(.locations(locations), action: history, recordMarks: replacing)
                 reviewUndoHistory.finish(history, with: .copies(copy.id))
                 return
             }
-            // Replaying a replacement uses the locations journal, so preserve
-            // the changed local marks alongside the displaced file receipts.
-            let replacing = copy.items.contains(where: \.restoredByLocation)
-            let before = replacing ? history.targets.map { ($0, marksStore.entry(for: $0).localMark) } : []
-            updateMarksAfterRename(copy, tabs: tabs, movedGroups: receipt.relocatedCaptureGroups)
-            for (id, old) in before {
-                let new = marksStore.entry(for: id).localMark
-                if old != new { history.locationMarks[id] = (old, new) }
-            }
-            reviewUndoHistory.finish(history, with: replacing ? .copies(copy.id) : .files(ReviewFileHistory(receipt)))
+            await followFileHistory(.transfer(receipt, .redo), action: history)
+            reviewUndoHistory.finish(history, with: .files(ReviewFileHistory(receipt)))
         } catch {
-            if let saved = try? await operations.job(id: copy.id) { retainVerifiedCopies(saved, history: history) }
+            if let saved = try? await operations.job(id: copy.id) { await retainVerifiedCopies(saved, history: history) }
             throw error
         }
     }

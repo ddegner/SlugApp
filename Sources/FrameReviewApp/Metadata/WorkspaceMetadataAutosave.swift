@@ -33,13 +33,7 @@ final class MetadataAutosave {
     }
 
     func matches(_ current: PhotoCapture) -> Bool {
-        Self.matches(capture, current)
-    }
-
-    static func matches(_ original: PhotoCapture, _ current: PhotoCapture) -> Bool {
-        guard !current.hasAmbiguousCompanions, current.id == original.id, current.sidecar == original.sidecar else { return false }
-        return current == original
-            || Set(current.files.filter { $0.kind != .xmp }) == Set(original.files.filter { $0.kind != .xmp })
+        capture.matchesEditTarget(current)
     }
 }
 
@@ -70,7 +64,7 @@ extension Workspace {
 
     func editableInspectorCapture(_ capture: PhotoCapture, in tab: ReviewTab, surfaceMode: ReviewMode? = nil) -> PhotoCapture? {
         guard !isQuitting, activeTab === tab, let current = tab.focused(in: surfaceMode ?? activeReviewMode),
-              MetadataAutosave.matches(capture, current),
+              capture.matchesEditTarget(current),
               editorialPastes[capture.id] == nil,
               canWriteMetadata(for: current, in: tab) else { return nil }
         return current
@@ -95,8 +89,8 @@ extension Workspace {
             draftStore.setAutosave(request, for: id)
         }
         request.schedule(on: draftStore.clock) { [weak self, weak request] in
-            guard let self, let request, draftStore.autosaves[id] === request else { return }
-            finishMetadataAutosave(for: id)
+            guard let self, let request, draftStore.autosaves[request.capture.id] === request else { return }
+            finishMetadataAutosave(for: request.capture.id)
         }
     }
 
@@ -131,7 +125,7 @@ extension Workspace {
         }
         let tab = request.tab
         guard request.lease === tab.lease, let capture = tab.byID[id], request.matches(capture),
-              draft.source == capture.primary else {
+              draft.matches(capture) else {
             failMetadataAutosave(request, reason: XMPStoreError.sourceChanged.localizedDescription)
             return
         }
@@ -147,9 +141,8 @@ extension Workspace {
     private func failMetadataAutosave(_ request: MetadataAutosave, reason: String) {
         cancelMetadataAutosave(for: request.capture.id)
         let id = request.capture.id
-        marksStore.setError(reason, for: id)
-        marksStore.recordFailure(draftStore.session(for: id).unsent.patch, for: id,
-                                 files: preferences.metadataWriteMode.destinationURLs(for: request.capture))
+        marksStore.recordRejectedEdit(draftStore.session(for: id).unsent.patch, for: request.capture,
+                                      policy: preferences.metadataWriteMode, reason: reason)
         reportMetadataSaveIssue(reason, at: request.capture.sidecar)
     }
 

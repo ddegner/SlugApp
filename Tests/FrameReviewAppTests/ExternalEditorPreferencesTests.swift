@@ -407,18 +407,18 @@ struct ExternalEditorPreferencesTests {
         let launch: Workspace.ExportApplicationLauncher = { _, _, _ in launches += 1 }
         if repeated {
             workspace.marksStore.setError("Unverified metadata", for: capture.id)
-            workspace.marksStore.recordFailure(XMPPatch(rating: .set(4)), for: capture.id, files: [capture.primary.url])
+            workspace.marksStore.recordWrite(XMPPatch(rating: .set(4)), for: capture.id, files: [(capture.primary.url, .failed)])
             workspace.marksStore.beginWrite(capture.id)
         }
         workspace.beginExport(selecting: .primary)
         let draft = try #require(workspace.exports.draft)
         workspace.marksStore.setError("Unverified metadata", for: capture.id)
-        workspace.marksStore.recordFailure(XMPPatch(rating: .set(4)), for: capture.id, files: [capture.primary.url])
+        workspace.marksStore.recordWrite(XMPPatch(rating: .set(4)), for: capture.id, files: [(capture.primary.url, .failed)])
         if repeated { workspace.marksStore.endWrite(capture.id) }
         workspace.marksStore.removeError(for: capture.id)
         await #expect(throws: HandoffAdmissionError.self) { try await workspace.sendToApplication(draft, launch: launch) }
         #expect(launches == 0)
-        workspace.marksStore.verified(XMPPatch(caption: .set("Caption")), for: capture.id, files: [capture.primary.url])
+        workspace.marksStore.recordWrite(XMPPatch(caption: .set("Caption")), for: capture.id, files: [(capture.primary.url, .verified)])
         await #expect(throws: HandoffAdmissionError.self) { try await workspace.sendToApplication(draft, launch: launch) }
         let other = try #require(tab.visible.last)
         workspace.marksStore.setError("Other photo", for: other.id)
@@ -439,7 +439,7 @@ struct ExternalEditorPreferencesTests {
         let preset = try ExportDestination.application(fixture.makeEditor())
         workspace.saved.exportDestinations = .init(items: [preset], selection: preset.id)
         workspace.marksStore.setError("Unverified metadata", for: capture.id)
-        workspace.marksStore.recordFailure(XMPPatch(rating: .set(4)), for: capture.id, files: [capture.primary.url])
+        workspace.marksStore.recordWrite(XMPPatch(rating: .set(4)), for: capture.id, files: [(capture.primary.url, .failed)])
         workspace.beginExport(selecting: .primary)
         let draft = try #require(workspace.exports.draft)
         var launches = 0
@@ -451,6 +451,39 @@ struct ExternalEditorPreferencesTests {
         #expect(try await workspace.metadata.readEmbedded(capture.primary.url).rating == 4)
         try await workspace.sendToApplication(draft, launch: launch)
         #expect(launches == 1)
+    }
+
+    @Test func applicationHandoffChecksOnlyTheOriginalsItOpens() async throws {
+        let fixture = try Fixture(["A.ARW", "A.JPG", "B.JPG"])
+        defer { fixture.remove() }
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        let pair = try #require(tab.visible.first { $0.filename == "A.ARW" })
+        let jpeg = try #require(pair.raster?.url)
+        workspace.selectAll()
+        workspace.beginExport()
+        let draft = try #require(workspace.exports.draft)
+        var item = try ExportDestination.application(fixture.makeEditor())
+        workspace.marksStore.setError("JPEG save failed", for: pair.id)
+        workspace.marksStore.recordWrite(XMPPatch(rating: .set(4)), for: pair.id, files: [(jpeg, .failed)])
+        var opened: [[String]] = []
+        let launch: Workspace.ExportApplicationLauncher = { urls, _, _ in
+            opened.append(urls.map(\.lastPathComponent))
+        }
+        for choice in [ExternalEditorFiles.rawOnly, .primaryOriginal, .jpegOnly, .allImageOriginals] {
+            item.files = choice
+            draft.destinations = .init(items: [item], selection: item.id)
+            draft.chooseDestination(item.id)
+            if choice == .rawOnly || choice == .primaryOriginal {
+                try await workspace.sendToApplication(draft, excluding: draft.excludedIDs, launch: launch)
+            } else {
+                await #expect(throws: HandoffAdmissionError.self) {
+                    try await workspace.sendToApplication(draft, launch: launch)
+                }
+            }
+        }
+        #expect(opened == [["A.ARW"], ["A.ARW", "B.JPG"]])
+        #expect(workspace.marksStore.entry(for: pair.id).failedWrites[jpeg]?.message == "JPEG save failed")
     }
 
     @Test(arguments: [false, true])

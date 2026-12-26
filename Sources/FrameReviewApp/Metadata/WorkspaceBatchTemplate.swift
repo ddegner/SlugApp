@@ -242,7 +242,7 @@ extension Workspace {
             JobLogEvent(jobID: result.jobID, workflow: workflow, step: "Metadata · unattempted",
                         message: $0.url.lastPathComponent, affectedPath: $0.url.path)
         }
-        try? await jobLog.recordRecovery(events)
+        try? await jobLog.recordReport(events)
         showJobOutcome(JobStatus(id: result.jobID, workflow: workflow, phase: result.stopped ? .stopped : .failed,
                                  destination: destination.path, message: result.preparationError))
     }
@@ -262,7 +262,7 @@ extension Workspace {
         case .verified(let index, let write):
             let target = review.targets[index]
             var effects = execution.effects
-            await recordBatchTemplateMetadata(write.snapshot, applying: target.patch,
+            await recordBatchTemplateMetadata(write.snapshot, applying: target.edit,
                                               to: write.imageOnlyCapture ?? target.capture, effects: &effects)
             execution.verified += 1
             if execution.verified.isMultiple(of: 16) {
@@ -280,15 +280,15 @@ extension Workspace {
         let capture = target.capture
         let message: String
         if let failure = error as? MetadataProjectionFailure {
-            retainFailedEmbedding(failure, directEdit: writtenDraftValue != nil)
-            message = failure.localizedDescription
+            if writtenDraftValue != nil { metadataSaves.retainRetry(failure) }
+            message = failure.detail
             if failure.record.imageOnly { marksStore.setError(message, for: capture.id) }
         } else {
             if let failure = error as? XMPSidecarWriteFailure, let intended = failure.intendedVersion,
                outcome.status == .uncertain {
                 metadataSaves.interruptedSidecars[capture.id] = InterruptedSidecarWrite(
                     id: id, folder: lease.url, capture: capture, intendedVersion: intended,
-                    writtenDraftValue: writtenDraftValue, patch: target.patch, batch: batch,
+                    writtenDraftValue: writtenDraftValue, fields: target.edit.writtenTemplateFields, batch: batch,
                     images: outcome.files.dropFirst().map(\.url)
                 )
                 message = InterruptedSidecarWrite.message
@@ -296,7 +296,6 @@ extension Workspace {
                 message = error.localizedDescription
             }
             marksStore.setError(message, for: capture.id)
-            marksStore.recordFailure(target.patch, for: capture.id, files: outcome.files.map(\.url))
         }
         if !batch { reportMetadataSaveIssue(message, at: outcome.affectedFile ?? capture.primary.url, jobID: id) }
     }
@@ -337,7 +336,7 @@ extension Workspace {
             summary = "\(name). \(issue.detail ?? issue.status.title)\n" + summary
         }
         if !events.isEmpty {
-            do { try await jobLog.recordRecovery(events) }
+            do { try await jobLog.recordReport(events) }
             catch { summary += "\nCould not record file results. " + error.localizedDescription }
         }
         let status = JobStatus(id: result.jobID, workflow: workflow,
@@ -360,7 +359,7 @@ extension Workspace {
         }
         for capture in captures {
             // The writer checks the sidecar against this edit's baseline.
-            guard let current = tab.byID[capture.id], MetadataAutosave.matches(capture, current) else {
+            guard let current = tab.byID[capture.id], capture.matchesEditTarget(current) else {
                 return BatchTemplateReviewError("\(capture.filename) changed. Refresh the folder and try again.")
             }
             if metadataSaves.interruptedSidecars[capture.id] != nil {

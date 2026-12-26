@@ -41,11 +41,11 @@ public enum MetadataWritePolicy: String, Codable, CaseIterable, Sendable {
     }
 
     public func requestsProjection(of kind: MediaFileKind, extension fileExtension: String) -> Bool {
-        if kind == .raw {
+        if kind.role == .raw {
             // With XMP selected, also embed in supported RAW formats. Without XMP the RAW write is required.
             return embedsRAW && (!writesSidecar || MetadataEmbeddingFormat(fileExtension: fileExtension, kind: kind) != nil)
         }
-        return embedsDevelopedImage && kind == .raster && MetadataEmbeddingFormat(fileExtension: fileExtension, kind: kind) != nil
+        return embedsDevelopedImage && kind.role == .developedImage && MetadataEmbeddingFormat(fileExtension: fileExtension, kind: kind) != nil
     }
 
 }
@@ -91,19 +91,25 @@ public enum MetadataEmbeddingFormat: String, Codable, CaseIterable, Sendable {
     }
 
     package init?(fileExtension: String, kind: MediaFileKind) {
-        switch (kind, fileExtension.lowercased()) {
-        case (.raster, let ext) where MediaFileKind.isJPEGExtension(ext): self = .jpeg
-        case (.raster, let ext) where MediaFileKind.isTIFFExtension(ext): self = .tiff
-        case (.raw, "dng"): self = .dng
-        case (.raw, "arw"): self = .arw
-        case (.raw, "cr3"): self = .cr3
-        case (.raw, "nef"): self = .nef
-        case (.raw, "cr2"): self = .cr2
-        case (.raw, "orf"): self = .orf
-        case (.raw, "pef"): self = .pef
+        self.init(recognizedExtension: fileExtension)
+        guard isAvailable, MetadataImageKind(self).imageKind == kind else { return nil }
+    }
+
+    /// A saved write or Undo record must still match its original format,
+    /// even when that format is unavailable for new writes in this build.
+    init?(recognizedExtension suffix: String) {
+        switch suffix.lowercased() {
+        case let ext where MediaFileKind.isJPEGExtension(ext): self = .jpeg
+        case let ext where MediaFileKind.isTIFFExtension(ext): self = .tiff
+        case "dng": self = .dng
+        case "arw": self = .arw
+        case "cr3": self = .cr3
+        case "nef": self = .nef
+        case "cr2": self = .cr2
+        case "orf": self = .orf
+        case "pef": self = .pef
         default: return nil
         }
-        guard isAvailable else { return nil }
     }
 
 }

@@ -32,8 +32,27 @@ extension Workspace {
 }
 
 struct JobLogCatalog: Sendable {
+    struct ExportIndex: Sendable {
+        var jobs: [JobLogSnapshot.Job] = []
+        var receiptIDs: Set<UUID> = []
+    }
+
     var transfers: [JobLogSnapshot.Job] = []
-    var exports: [JobLogSnapshot.Job] = []
+    var exports = ExportIndex()
+
+    /// The filter identifies the command. A group row identifies a separate
+    /// receipt, except when the exporter never received that group.
+    func exportReceiptID(for jobID: UUID, entry: JobLogEvent?, current: [ExportJobRecord], sending: UUID? = nil) -> UUID? {
+        func registered(_ id: UUID) -> Bool { exports.receiptIDs.contains(id) || current.contains { $0.id == id } }
+        if let entry, entry.jobID == jobID {
+            if entry.step == OperationOutcome.unattempted.deliveryStep { return nil }
+            if registered(entry.id) { return entry.id }
+        }
+        if registered(jobID) { return jobID }
+        // Show in Log during delivery still offers Stop on the running command.
+        guard entry == nil, let sending else { return nil }
+        return current.first { $0.id == sending && $0.batchID == jobID }?.id
+    }
 
     static func transfer(_ summary: FileJobSummary) -> JobLogSnapshot.Job {
         .init(id: summary.id, workflow: JobLogWorkflow(summary), date: summary.createdAt,
@@ -45,7 +64,7 @@ struct JobLogCatalog: Sendable {
         var byID: [UUID: JobLogSnapshot.Job] = [:]
         for job in snapshot?.jobs ?? [] { byID[job.id] = job }
         for job in transfers { byID[job.id] = job }
-        for job in exports { byID[job.id] = job }
+        for job in exports.jobs { byID[job.id] = job }
         if let currentTransfer { byID[currentTransfer.id] = Self.transfer(currentTransfer) }
         for record in currentExports { byID[record.id] = record.logJob }
         for receipt in captureOne { byID[receipt.id] = receipt }
@@ -232,7 +251,9 @@ struct JobLogView: View {
                 transferIndexError = error.localizedDescription
             }
         }
-        .task(id: workspace.exports.records.first?.id, priority: .utility) {
+        // Current receipts are merged in memory. Read older jobs when the
+        // Log opens or changes focus, once for the whole export.
+        .task(id: workspace.jobLogRequest, priority: .utility) {
             do {
                 let jobs = try await workspace.exports.store.jobsForLog()
                 try Task.checkCancellation()
@@ -358,13 +379,24 @@ struct JobLogView: View {
         return jobs.first(where: { $0.id == selectedJobID })
     }
 
+    private func exportReceiptID(for jobID: UUID) -> UUID? {
+        let entry = displayedRequest?.sharesScope(with: request) == true && selection.count == 1
+            ? snapshot?.entries.first { selection.contains($0.id) } : nil
+        return catalog.exportReceiptID(for: jobID, entry: entry, current: workspace.exports.records,
+                                       sending: workspace.exports.activity?.jobID)
+    }
+
     @ViewBuilder private func jobActions(_ job: JobLogSnapshot.Job) -> some View {
         let focus = workspace.jobLogRequest
         switch job.workflow {
         case .export:
-            Divider()
-            JobLogExportDetails(workspace: workspace, jobID: job.id) { isSelected(job.id, focus: focus) }
-                .id(job.id)
+            if let receiptID = exportReceiptID(for: job.id) {
+                Divider()
+                JobLogExportDetails(workspace: workspace, jobID: receiptID) {
+                    isSelected(job.id, focus: focus) && exportReceiptID(for: job.id) == receiptID
+                }
+                .id(receiptID)
+            }
         case .ingest, .copyPhotos, .rename, .autoIngest:
             if job.workflow != .autoIngest || catalog.transfers.contains(where: { $0.id == job.id })
                 || workspace.currentJobSummary?.id == job.id {
@@ -412,7 +444,9 @@ struct JobLogView: View {
                 HStack {
                     Text(verbatim: target.image.url.path).lineLimit(1).truncationMode(.middle).help(target.image.url.path)
                     Spacer()
-                    Text("Use Save to retry the edit").foregroundStyle(.secondary)
+                    if workspace.saveWouldRetry(interrupted) {
+                        Text("Use Save Metadata to retry the edit").foregroundStyle(.secondary)
+                    }
                 }
                 .padding(10)
             }

@@ -113,10 +113,10 @@ private extension PhotoFile.Kind {
 
 private extension PhotoFile {
     var photoFormat: String {
-        switch kind {
+        switch role {
         case .raw: "RAW"
-        case .raster: MetadataEmbeddingFormat(image: self)?.rawValue ?? url.pathExtension.uppercased()
-        case .xmp, .adjustment, .audio: url.pathExtension.uppercased()
+        case .developedImage: MetadataEmbeddingFormat(image: self)?.rawValue ?? url.pathExtension.uppercased()
+        case .sidecar, .audio: url.pathExtension.uppercased()
         }
     }
 }
@@ -175,12 +175,7 @@ struct PhotoToolTipView: View {
     }
 
     private func filename(_ name: String) -> Text {
-        let leaf = name as NSString
-        var stem = leaf.deletingPathExtension
-        if leaf.pathExtension.lowercased() == "xmp",
-           PhotoFile.Kind.from(extension: (stem as NSString).pathExtension) == .raster {
-            stem = (stem as NSString).deletingPathExtension
-        }
+        let stem = PhotoFile.Kind.captureStem(name as NSString)
         let suffix = Text(verbatim: String(name.dropFirst(stem.count))).fontWeight(.semibold)
         return Text("\(stem)\(suffix)")
     }

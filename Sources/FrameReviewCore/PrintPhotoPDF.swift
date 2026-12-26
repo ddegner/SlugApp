@@ -33,7 +33,7 @@ public struct PrintPhoto: Sendable {
         let unavailable = PhotoPrintLayout.Source(pixels: nil, filename: filename)
         guard file.isCurrent(), !Task.isCancelled else { return unavailable }
         let header = headerSize()
-        if file.kind == .raster { return file.isCurrent() ? .init(pixels: header, filename: filename) : unavailable }
+        if file.role == .developedImage { return file.isCurrent() ? .init(pixels: header, filename: filename) : unavailable }
 
         // RAW sensor dimensions can include pixels outside the developed image. Measure its
         // aspect from the same non-draft decode used for output.

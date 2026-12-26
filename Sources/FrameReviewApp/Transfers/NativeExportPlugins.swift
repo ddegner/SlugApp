@@ -172,11 +172,10 @@ extension Workspace {
             }
             try Task.checkCancellation()
             let captures = inputs.captures
+            let originalsOnly = move == nil && naming.filesOnly != nil ? files : nil
             if plugin == .captureOneCatalog {
                 guard let catalogRoot else { throw XMPStoreError.sourceChanged }
-                if let block = captures.lazy.compactMap({ self.deliveryHandoffBlock(for: $0) }).first {
-                    throw HandoffAdmissionError(reason: block)
-                }
+                try checkOriginalsHandoff(captures, originalsOnly: originalsOnly)
                 if let behavior = item.catalogBehavior, let pattern = item.catalogName, !pattern.isEmpty {
                     let groups = try await naming.groups(captures)
                     let plan = try await catalogPlan(groups, source: source, root: catalogRoot, window: window,
@@ -200,13 +199,6 @@ extension Workspace {
             let originals = try files.originals(for: captures)
             // The move worker already checks the complete group, including the chosen originals.
             let url = try await Self.validatedApplication(item, for: move == nil ? originals : [])
-            for capture in captures where files.files(for: capture).contains(where: {
-                $0.kind == .raster && PhotoFile.Kind.isJPEGExtension($0.url.pathExtension)
-            }) {
-                if let reason = jpegDeliveryBlock(for: capture, embedsSavedXMP: false) {
-                    throw HandoffAdmissionError(reason: reason)
-                }
-            }
             @MainActor func open(_ paths: [URL], in folder: FolderLease) async throws {
                 if let launch { try await launch(paths, url, folder) }
                 else { try await openExternalFiles(paths, url, folder, afterMove: move != nil) }
@@ -214,13 +206,11 @@ extension Workspace {
                              message: "macOS accepted all \(paths.count) files for \(item.name).", affectedPath: folder.url.path)
             }
             try Task.checkCancellation()
+            try checkOriginalsHandoff(captures, originalsOnly: originalsOnly)
             if let move {
                 try await moveForApplication(jobID: jobID, selection: captures, originals: originals, naming: naming,
                                              source: source, sourceRoot: move.source, folder: move.folder, root: move.root, open: open)
             } else {
-                if let block = captures.lazy.compactMap({ self.deliveryHandoffBlock(for: $0) }).first {
-                    throw HandoffAdmissionError(reason: block)
-                }
                 try await open(originals.map(\.url), in: source)
             }
         }

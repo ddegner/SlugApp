@@ -3,6 +3,34 @@ import Foundation
 
 /// Walk only descendants of the chosen folder. Never follow links supplied in a client folder.
 public enum ExportSubfolder {
+    /// Keep the host's photo boundaries when Local Folder flattens the per-photo staging directories.
+    static func checkPhotoNames(_ captures: [ExportPreparedCapture], in url: URL) throws {
+        let output = try JobDirectory(url: url, writable: false, resolvingLinks: false)
+        var planned: [String: [PlannedPhotoMember]] = [:]
+        for (group, capture) in captures.enumerated() {
+            try Task.checkCancellation()
+            var photoStem: String?
+            for file in capture.files {
+                let name = (file.path as NSString).lastPathComponent
+                guard let stem = output.captureStem(name), let member = PlannedPhotoMember(name, group: group),
+                      photoStem == nil || photoStem == stem else {
+                    throw ExportProtocolError.invalidManifest("Choose one filename stem for the photo and its companions.")
+                }
+                photoStem = stem
+                planned[stem, default: []].append(member)
+            }
+        }
+        let names = try output.photoNames(for: Set(planned.keys))
+        for (stem, incoming) in planned {
+            try Task.checkCancellation()
+            let existing = names[stem, default: []].compactMap { PlannedPhotoMember($0, group: -1) }
+            guard PlannedPhotoMember.keepsSeparate(incoming, from: existing) else {
+                let filename = incoming.first?.name ?? stem
+                throw ExportProtocolError.invalidManifest("Exporting \(filename) would change which files belong to a photo. Choose a different name or folder.")
+            }
+        }
+    }
+
     @concurrent public static func prepare(_ destination: String, in root: IngestDirectorySnapshot,
                                     excluding privateDirectory: URL) async throws -> IngestDirectorySnapshot {
         let target = URL(filePath: destination, directoryHint: .isDirectory)

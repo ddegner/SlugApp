@@ -1112,7 +1112,8 @@ extension Workspace {
             }
             do {
                 let context = ExportIngestContext(slug: review.options.slug, templateName: review.template.name)
-                try await Self.recheckIngestSources(sources, captures: preview.skippedCaptureCount > 0)
+                // Byte-for-byte copies also depend on the reviewed companion ownership.
+                try await Self.recheckIngestSources(sources, captures: true)
                 guard self.dialog === draft, draft.ingestPreview != nil else { throw CancellationError() }
                 if let block = newTransferPlanBlock(for: preview.items.lazy.flatMap({ [$0.source, $0.destination] })) {
                     throw HandoffAdmissionError(reason: block)
@@ -1165,6 +1166,7 @@ extension Workspace {
                 return
             } catch IngestInputError.changedSource(let id) {
                 invalidateChangedIngestSource(id, in: draft)
+                draft.error = IngestInputError.changedSource(id).localizedDescription
             } catch {
                 draft.error = error.localizedDescription
             }
@@ -1243,10 +1245,7 @@ extension Workspace {
                 )
                 let capturePatch = prepared.patch
                 warnings.record(prepared.unresolved)
-                var files = capture.files.filter { capturePatch == nil || $0.kind != .xmp }.map(\.url)
-                if capturePatch == nil, let sidecar = capture.reviewSidecar, !files.contains(sidecar), FileManager.default.fileExists(atPath: sidecar.path) {
-                    files.append(sidecar)
-                }
+                let files = capture.files.filter { capturePatch == nil || $0.kind != .xmp }.map(\.url)
                 groups.append(IngestGroup(
                     files: files, relativeDirectory: folder, outputStem: outputStem,
                     metadata: capturePatch.map {

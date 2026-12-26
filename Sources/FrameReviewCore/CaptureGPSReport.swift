@@ -68,15 +68,12 @@ public struct CaptureGPSReport: Sendable, Equatable {
         let images = [primary, paired].compactMap { $0 }
         let readings = images.map(\.gps) + [sidecar?.gps ?? .missing]
         let embedded = images.compactMap { $0.gps.coordinate }.first
-        let developedPrimary = capture.primary.kind == .raster
+        let role = capture.primary.role
+        let sources = readOrder.resolved(for: capture).sources
         func layer(_ source: MetadataReadOrder.Source) -> GPSMetadata? {
-            switch source {
-            case .sidecar: sidecar
-            case .developedImage: developedPrimary ? primary : paired
-            case .raw: developedPrimary ? nil : primary
-            }
+            source.value(primary: primary, role: role, paired: paired, sidecar: sidecar)
         }
-        let ordered = readOrder.resolved(for: capture).sources.compactMap(layer)
+        let ordered = sources.compactMap(layer)
         let coordinate = ordered.lazy.compactMap { $0.gps.coordinate }.first
         let availability: CaptureGPSAvailability
         if readings.contains(.conflict) || coordinate.map({ first in
@@ -93,7 +90,7 @@ public struct CaptureGPSReport: Sendable, Equatable {
 
         // Choose the displayed record independently of edit safety. Conflicting
         // embedded records still preclude automatic enrichment.
-        let owner = readOrder.sources.first { layer($0)?.locationCreated != nil }
+        let owner = sources.first { layer($0)?.locationCreated != nil }
         let place = existingPlace(in: capture, images: images, ordered: ordered, sidecarWins: owner == .sidecar)
         var legacy: [IPTCField: String] = [:]
         for source in ordered {

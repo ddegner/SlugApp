@@ -315,6 +315,10 @@ struct MetadataBackgroundWritesTests {
             #expect(workspace.metadataSaves.pendingEmbeddings.isEmpty)
 
             let failed = try #require(tab.byID[frames[1].id])
+            let issues = workspace.marksStore.unresolvedFiles
+            #expect(Set(issues.keys) == [failed.id])
+            #expect(issues[failed.id]?.count == 1)
+            #expect(issues[failed.id]?[failed.raster!.url]?.fields == [.common(.caption)])
             #expect(workspace.deliveryHandoffBlock(for: failed) != nil)
             #expect(result.outcomes[1].affectedFile == failed.raster!.url)
             let log = await workspace.jobLog.snapshot(matching: .init(jobID: batch.jobID, order: .oldestFirst))
@@ -488,8 +492,13 @@ struct MetadataBackgroundWritesTests {
             workspace.updateMetadata(capture) { $0.caption = "Pending caption" }
             workspace.saveMetadata(capture)
             await workspace.metadataSaves.drainWrites()
+            let caption = try #require(workspace.retryableInspectorWrite(for: capture))
+            #expect(workspace.saveWouldRetry(caption))
             workspace.rate(5, surfaceMode: .grid)
             await workspace.metadataSaves.drainWrites()
+            // The Log still identifies the failed image, but Save cannot replay the older XMP.
+            #expect(workspace.metadataSaves.pendingEmbeddings[caption.id] != nil)
+            #expect(!workspace.saveWouldRetry(caption))
             #expect(try await workspace.metadata.read(capture.sidecar).metadata.caption == "Pending caption")
             #expect(try await workspace.metadata.readEmbedded(capture.raster!.url).caption == nil)
             #expect(workspace.marksStore.entry(for: capture.id).failedFields == [.common(.caption), .rating])
@@ -502,6 +511,25 @@ struct MetadataBackgroundWritesTests {
             #expect(!workspace.marksStore.hasFailedWrite(for: capture.id))
             #expect(workspace.retryableInspectorWrite(for: capture) == nil)
             #expect(gate.calls == 3)
+        }
+    }
+
+    @Test func uncertainImagePublicationSuppressesRetryAdvice() async throws {
+        let gate = EmbeddingGate(failingCalls: [1])
+        try await withFrames(count: 1, writer: XMPStore(beforePublish: gate.pause)) { workspace, tab, frames in
+            let photo = frames[0]
+            tab.choose(photo.id, extending: false, toggling: false)
+            workspace.loadFocusedMetadata()
+            await workspace.focusedMetadataTask?.value
+            workspace.updateMetadata(photo) { $0.caption = "Pending caption" }
+            workspace.saveMetadata(photo)
+            await workspace.metadataSaves.drainWrites()
+            let pending = try #require(workspace.retryableInspectorWrite(for: photo))
+            let image = try #require(photo.raster)
+            workspace.marksStore.recordWrite(XMPPatch(rating: .set(4)), for: photo.id, files: [(image.url, .uncertain)])
+            #expect(workspace.retryableInspectorWrite(for: photo) == nil)
+            #expect(!workspace.saveWouldRetry(pending))
+            #expect(!workspace.metadataSaveAction(in: .grid).isEnabled)
         }
     }
 

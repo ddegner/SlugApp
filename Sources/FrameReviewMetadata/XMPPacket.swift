@@ -403,13 +403,7 @@ package struct XMPPacket {
             try validateReplaceableArray(keywords, key: .keywords, kind: .unorderedList, listUsesResources: false)
             values.keywords = try self.values(.keywords, as: "Bag").filter { !$0.isEmpty }
         }
-        let creators: [String]
-        if let creator = try property(.creator) {
-            try validateReplaceableArray(creator, key: .creator, kind: .orderedList, listUsesResources: false)
-            creators = try creatorNames()
-        } else {
-            creators = fallback.creators
-        }
+        let creators = try editorialCreators() ?? fallback.creators
         for field in EditorialMetadataSnapshot.fields where ownsEditorialField(field) {
             values.iptc[field] = try editorialValue(field, forEmbedding: true)
         }
@@ -1593,11 +1587,16 @@ package struct XMPPacket {
         try values(.creator, as: "Seq")
     }
 
-    package func creatorSequenceForEmbedding() throws -> [String]? {
+    /// Only an absent byline inherits from a lower-priority source.
+    package func editorialCreators() throws -> [String]? {
         guard let node = try property(.creator) else { return nil }
-        let names = try creatorNames()
         try validateReplaceableArray(node, key: .creator, kind: .orderedList, listUsesResources: false)
-        guard names.count != 1 else { return nil }
+        return try creatorNames()
+    }
+
+    package func creatorSequenceForEmbedding() throws -> [String]? {
+        // A single name edits the first entry without replacing later authors.
+        guard let names = try editorialCreators(), names.count != 1 else { return nil }
         guard names.allSatisfy({ !$0.isEmpty }) else { throw XMPProperty.creator.unsupported }
         return names
     }

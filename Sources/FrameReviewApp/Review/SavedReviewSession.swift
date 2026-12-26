@@ -8,6 +8,10 @@ import OSLog
 struct ReviewPosition: Codable, Equatable {
     var captureID: String
     let index: Int
+
+    func following(_ remapID: (String) -> String?) -> Self? {
+        remapID(captureID).map { Self(captureID: $0, index: index) }
+    }
 }
 
 struct SavedReviewSession: Codable, Equatable {
@@ -24,10 +28,11 @@ struct SavedReviewSession: Codable, Equatable {
     let findSelectsMatches: Bool
     let referenceID: String?
     let viewportY: Double?
+    var images: [String: ReviewImageReference] = [:]
 
     private enum CodingKeys: String, CodingKey {
         case folderPath, scope, sort, reverse, enabledRatings, enabledColors, query, position, selectedIDs, customSortSlot
-        case minimumRating, label, findSelectsMatches, referenceID, viewportY
+        case minimumRating, label, findSelectsMatches, referenceID, viewportY, images
     }
 
     init(
@@ -82,6 +87,7 @@ struct SavedReviewSession: Codable, Equatable {
             referenceID: values.decodeIfPresent(String.self, forKey: .referenceID),
             viewportY: values.decodeIfPresent(Double.self, forKey: .viewportY)
         )
+        images = try values.decodeIfPresent([String: ReviewImageReference].self, forKey: .images) ?? [:]
     }
 
     func encode(to encoder: Encoder) throws {
@@ -99,5 +105,6 @@ struct SavedReviewSession: Codable, Equatable {
         if findSelectsMatches { try values.encode(true, forKey: .findSelectsMatches) }
         try values.encodeIfPresent(referenceID, forKey: .referenceID)
         try values.encodeIfPresent(viewportY, forKey: .viewportY)
+        if !images.isEmpty { try values.encode(images, forKey: .images) }
     }
 }

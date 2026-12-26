@@ -6,8 +6,44 @@ struct MetadataWriteIssue: Equatable {
     var message: String
     var publicationUncertain: Bool
     var fields: Set<MetadataTemplateField> = []
+    var needsSavedEmbedding = false
     // Only a verified embed or Undo of this XMP change settles a companion failure.
     var sidecarEdits: [MetadataTemplateField: UUID] = [:]
+}
+
+/// Restoring an XMP can also restore a failed companion write. A subsequent
+/// repair has its own receipt on the image that it actually changed.
+struct MetadataIssueChange {
+    let file: URL
+    let before: MetadataWriteIssue?
+    let after: MetadataWriteIssue?
+
+    var byteCost: Int {
+        [before, after].compactMap { $0 }.reduce(384) {
+            $0 + $1.message.utf8.count + $1.fields.count * 128
+        }
+    }
+
+    func restoring(_ direction: ReviewHistoryDirection, over current: MetadataWriteIssue?) -> MetadataWriteIssue? {
+        let source = direction == .undo ? after : before
+        let destination = direction == .undo ? before : after
+        if current == source { return destination }
+        // Unrelated failures can occur without creating a new history step.
+        // Keep their fields and any uncertainty, even on the same image.
+        guard var merged = current ?? destination, !merged.publicationUncertain else { return current }
+        for (field, job) in source?.sidecarEdits ?? [:] where merged.sidecarEdits[field] == job {
+            merged.fields.remove(field)
+            merged.sidecarEdits[field] = nil
+        }
+        if let destination {
+            for field in destination.fields where !merged.fields.contains(field) {
+                merged.fields.insert(field)
+                merged.sidecarEdits[field] = destination.sidecarEdits[field]
+            }
+            merged.needsSavedEmbedding = merged.needsSavedEmbedding || destination.needsSavedEmbedding
+        }
+        return merged.fields.isEmpty && !merged.needsSavedEmbedding ? nil : merged
+    }
 }
 
 @MainActor @Observable
@@ -86,19 +122,52 @@ final class ReviewMarksStore {
 
     func hasFailedWrite(for id: String) -> Bool { entries[id]?.failedWrites.isEmpty == false }
 
-    func verified(_ patch: XMPPatch, for id: String, files: [URL]) {
-        guard hasFailedWrite(for: id) else { return }
-        verifiedFields(patch.writtenTemplateFields, for: id, files: files)
+    func recordWrite(_ patch: XMPPatch, for id: String, files: [(url: URL, outcome: OperationOutcome)],
+                     message: String? = nil) {
+        recordWrite(fields: patch.writtenTemplateFields, for: id, files: files, message: message)
     }
 
-    func verifiedFields(_ fields: Set<MetadataTemplateField>, for id: String, files: [URL]) {
-        guard let entry = entries[id], !entry.failedWrites.isEmpty else { return }
-        for file in files where entry.failedWrites[file] != nil {
-            entry.failedWrites[file]?.fields.subtract(fields)
-            for field in fields { entry.failedWrites[file]?.sidecarEdits.removeValue(forKey: field) }
-            if entry.failedWrites[file]?.fields.isEmpty == true { entry.failedWrites[file] = nil }
+    /// Only the fields verified in a given file can resolve its previous failures.
+    /// A partial save can clear a sidecar issue and add an image issue in one result.
+    func recordWrite(fields: Set<MetadataTemplateField>, for id: String, files: [(url: URL, outcome: OperationOutcome)],
+                     message: String? = nil, sidecarJob: UUID? = nil, embeddedSavedMetadata: Bool = false) {
+        guard !files.isEmpty else { return }
+        let entry = entry(for: id)
+        let hadFailures = !entry.failedWrites.isEmpty
+        for (file, outcome) in files {
+            let sidecar = PhotoFile.Kind.from(extension: file.pathExtension) == .xmp
+            switch outcome {
+            case .verified:
+                guard var issue = entry.failedWrites[file] else { continue }
+                if sidecar { issue.publicationUncertain = false }
+                issue.fields.subtract(fields)
+                for field in fields { issue.sidecarEdits[field] = nil }
+                if embeddedSavedMetadata { issue.needsSavedEmbedding = false }
+                entry.failedWrites[file] = issue.fields.isEmpty && !issue.needsSavedEmbedding ? nil : issue
+            case .failed, .uncertain, .unattempted:
+                var issue = entry.failedWrites[file] ?? MetadataWriteIssue(message: "", publicationUncertain: false)
+                if !issue.publicationUncertain {
+                    // Check Result has its own warning. Keep the earlier reason for
+                    // fields that may still be unresolved after the sidecar is verified.
+                    if !sidecar || outcome != .uncertain || issue.message.isEmpty {
+                        issue.message = outcome == .unattempted && sidecarJob != nil
+                            ? "Embedding was not attempted." : (message ?? entry.error ?? "Couldn’t save metadata.")
+                    }
+                    issue.publicationUncertain = outcome == .uncertain
+                }
+                issue.fields.formUnion(fields)
+                // The fields for a failed Embed Saved Metadata can be unknown.
+                if embeddedSavedMetadata && fields.isEmpty { issue.needsSavedEmbedding = true }
+                for field in fields { issue.sidecarEdits[field] = sidecarJob }
+                entry.failedWrites[file] = issue
+            }
         }
-        if entry.failedWrites.isEmpty { removeError(for: id) }
+        if hadFailures && entry.failedWrites.isEmpty { removeError(for: id) }
+    }
+
+    func recordRejectedEdit(_ patch: XMPPatch, for capture: PhotoCapture, policy: MetadataWritePolicy, reason: String) {
+        setError(reason, for: capture.id)
+        recordWrite(patch, for: capture.id, files: policy.destinationURLs(for: capture).map { ($0, .unattempted) }, message: reason)
     }
 
     func entry(for id: String) -> ReviewMarksEntry {
@@ -165,22 +234,6 @@ final class ReviewMarksStore {
         let changed = wasTagged != entry.isTagged
         if changed { tagRevision &+= 1 }
         return changed
-    }
-
-    func recordFailure(_ patch: XMPPatch, for id: String, files: [URL], message: String? = nil,
-                       uncertain: Bool = false, sidecarJob: UUID? = nil) {
-        let fields = patch.writtenTemplateFields
-        let entry = entry(for: id)
-        for file in files {
-            var issue = entry.failedWrites[file] ?? MetadataWriteIssue(message: "", publicationUncertain: false)
-            if !issue.publicationUncertain {
-                issue.message = message ?? entry.error ?? "Couldn’t save metadata."
-                issue.publicationUncertain = uncertain
-            }
-            issue.fields.formUnion(fields)
-            for field in fields { issue.sidecarEdits[field] = sidecarJob }
-            entry.failedWrites[file] = issue
-        }
     }
 
     func setError(_ value: String?, for id: String) {

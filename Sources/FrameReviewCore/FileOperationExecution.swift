@@ -278,7 +278,7 @@ extension FileOperations {
                 if from != to, checkedSourceStems.insert(
                     PhotoLibrary.captureID(for: item.source, caseSensitive: folder.caseSensitive)
                 ).inserted {
-                    try checkRenameSource(item, indexes: indexes, in: job, folder: folder)
+                    try checkPhotoSource(item, indexes: indexes, in: job, folder: folder)
                 }
                 if checkedStems.insert(stem).inserted {
                     try captures.check(index, in: folder, job: job)
@@ -315,7 +315,7 @@ extension FileOperations {
                 guard try folder.version(from, distinctFrom: to) == item.sourceVersion else {
                     throw FileOperationError.changed(item.source)
                 }
-                try checkRenameSource(item, indexes: indexes, in: job, folder: folder)
+                try checkPhotoSource(item, indexes: indexes, in: job, folder: folder)
                 try captures.check(index, in: folder, job: job)
                 try Task.checkCancellation()
                 try folder.move(from, to: to, expectedSource: item.sourceVersion.identity)
@@ -338,20 +338,18 @@ extension FileOperations {
         }
     }
 
-    func checkRenameSource(_ item: FileJobItem, indexes: [Int], in job: FileJob, folder: JobDirectory) throws {
+    func checkPhotoSource(_ item: FileJobItem, indexes: [Int], in job: FileJob, folder: JobDirectory) throws {
         let leaf = item.source.lastPathComponent
         guard let stem = folder.captureStem(leaf) else { return }
 
-        func checkCandidate(_ candidate: String) throws {
-            guard let state = try folder.regularState(candidate) else { return }
+        let members = indexes.map { job.items[$0] }.filter {
+            $0.source.deletingLastPathComponent().path == folder.url.path &&
+                folder.captureStem($0.source.lastPathComponent) == stem
+        }
+        let names = members.map { $0.source.lastPathComponent }
+        let conflict = try folder.conflictingCompanion(of: leaf, stem: stem, planned: names, removing: true) { candidate, state in
             let url = folder.url.appendingPathComponent(candidate)
-            guard let planned = indexes.lazy.map({ job.items[$0] }).first(where: {
-                $0.source.deletingLastPathComponent().path == folder.url.path &&
-                    folder.matches(candidate, $0.source.lastPathComponent)
-            }) else {
-                if try indexes.allSatisfy({ try folder.isIndependentNeighbor(candidate, of: job.items[$0].source.lastPathComponent) }) {
-                    return
-                }
+            guard let planned = members.first(where: { folder.matches(candidate, $0.source.lastPathComponent) }) else {
                 throw FileOperationError.unplannedSourceCompanion(source: item.source, existing: url)
             }
             let from = planned.source.lastPathComponent
@@ -364,9 +362,11 @@ extension FileOperations {
             }
             throw FileOperationError.changed(planned.source)
         }
-
-        try checkCandidate(leaf)
-        try folder.forEachOtherCompanion(of: leaf, stem: stem, checkCandidate)
+        if let conflict {
+            throw FileOperationError.unplannedSourceCompanion(
+                source: item.source, existing: folder.url.appendingPathComponent(conflict)
+            )
+        }
     }
 
     func validatedDirectory(for item: FileJobItem) throws -> JobDirectory {
@@ -434,7 +434,6 @@ struct ProgressReporter {
     private var lastReport: ContinuousClock.Instant?
     private var completedCount = 0
     private var failedCount = 0
-    private var releasedCaptureIDs: Set<String> = []
     private var updatedItems: [Int: FileJobItem] = [:]
 
     var hasVerifiedPrimaryCapture: Bool { destinationIndex?.verifiedPrimaryDirectory != nil }
@@ -451,17 +450,18 @@ struct ProgressReporter {
     mutating func report(_ job: FileJob, force: Bool = false) {
         let now = ContinuousClock.now
         guard force || (lastReport?.duration(to: now) ?? .zero) >= .milliseconds(150) else { return }
+        let released = destinationIndex?.takeReleases()
         progress(TransferProgressUpdate(
             jobID: job.id,
             primary: destinationIndex?.primary ?? .empty,
             backup: destinationIndex?.backup ?? .empty,
             completedCount: completedCount, failedCount: failedCount, totalCount: job.items.count,
             verifiedPrimaryDirectory: destinationIndex?.verifiedPrimaryDirectory,
-            newlyVerifiedPrimaryDirectories: destinationIndex?.takeNewlyVerifiedPrimaryDirectories() ?? [],
-            releasedCaptureIDs: releasedCaptureIDs, updatedItems: Array(updatedItems.values)
+            newlyVerifiedPrimaryDirectories: released?.directories ?? [],
+            releasedCaptureIDs: released?.reservations ?? [], releasedImages: released?.images ?? [],
+            updatedItems: Array(updatedItems.values)
         ))
         updatedItems.removeAll(keepingCapacity: true)
-        releasedCaptureIDs = []
         lastReport = now
     }
 
@@ -471,7 +471,7 @@ struct ProgressReporter {
         if item.status != previousStatus {
             if item.status == .complete {
                 completedCount += 1
-                primaryBecameReady = destinationIndex?.complete(index, releases: &releasedCaptureIDs) == true
+                primaryBecameReady = destinationIndex?.complete(index) == true
             }
             if item.status == .failed { failedCount += 1 }
             if previousStatus == .failed { failedCount -= 1 }

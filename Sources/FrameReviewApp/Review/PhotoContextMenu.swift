@@ -108,7 +108,12 @@ struct PhotoContextActions {
         let count = captures.count
         let subject = count == 1 ? "Photo" : "\(count) Photos"
         let editSubject = markingTargets.count == 1 ? "Photo" : subject
-        let tag = command(for: .toggleTag)
+        let mark: (ShortcutCommand) -> ReviewCommandAction = markTargetReady && canSelect
+            ? workspace.markCommands(targets: markingTargets, tab: tab, mode: mode) : { _ in .unavailable }
+        let tag = mark(.toggleTag)
+        func markItem(_ command: ShortcutCommand) -> Item {
+            Item(title: command.title, action: command, command: mark(command))
+        }
         let export = command(for: .exportPhotos)
         let tagTitle = "\(tag.isChecked ? "Untag" : "Tag") \(editSubject)"
         func item(_ title: String, _ action: ShortcutCommand) -> Item {
@@ -131,16 +136,17 @@ struct PhotoContextActions {
             .item(item("Batch Template…", .batchTemplate)),
             .separator,
             .item(Item(title: tagTitle, action: .toggleTag, command: tag)),
-            .submenu("Set Rating", ShortcutCommand.ratingCommands.map { item($0.title, $0) }),
-            .submenu("Set Color Label", ShortcutCommand.colorCommands.map { item($0.title, $0) }),
+            .submenu("Set Rating", ShortcutCommand.ratingCommands.map(markItem)),
+            .submenu("Set Color Label", ShortcutCommand.colorCommands.map(markItem)),
             .separator,
             .item(item(markingTargets.count == 1 ? "Move to Trash" : "Move \(subject) to Trash", .moveToTrash)),
         ]
     }
 
+    private var canSelect: Bool { (window == .preview ? tab.previewPosition : tab.position)[capture.id] != nil }
+
     // Resolve the clicked group without changing the live selection just to validate the menu.
     private func command(for action: ShortcutCommand) -> ReviewCommandAction {
-        let canSelect = (window == .preview ? tab.previewPosition : tab.position)[capture.id] != nil
         switch action {
         case .survey, .resetLightTable: return workspace.reviewCommandAction(action, surfaceMode: mode)
         case .exportPhotos: return canSelect ? workspace.exportAction(in: mode, clicked: capture) : .unavailable
@@ -152,35 +158,34 @@ struct PhotoContextActions {
             return .init(isEnabled: !revealTargets.isEmpty) { workspace.revealPhotos(revealTargets) }
         case .showPreview:
             return .init(isEnabled: canSelect) {
-                frozen.choosePreviewFrame(opensReference: true) {
-                    if mode == .survey { workspace.inspectSurvey() } else { workspace.openPreview() }
-                }
+                if mode == .survey { frozen.choosePreviewFrame { workspace.inspectSurvey() } }
+                else { workspace.presentOnePhoto(capture, in: tab) }
             }
         case .pasteMetadata:
-            let canPaste = canSelect && workspace.editorialClipboard != nil
-                && captures.allSatisfy { workspace.canWriteMetadata(for: $0, in: tab) }
-            return .init(isEnabled: canPaste, reason: workspace.editorialClipboard == nil
-                         ? "Copy metadata first." : "Select writable photos.") {
-                withEditorSelection(pasteMetadata)
+            guard canSelect else { return .unavailable }
+            return workspace.pasteMetadataAction(in: mode, clicked: captures) { clipboard in
+                let current = tab.selectedIDs(in: mode)
+                let keepSelection = mode == .grid && current.isEmpty || !marksSelection && current.count < 2
+                let selection: Set<String> = keepSelection ? current : [capture.id]
+                withEditorSelection(selection) { editor in
+                    pasteMetadata(clipboard, selection: selection, in: editor)
+                }
             }
         case .batchTemplate:
             let canEdit = canSelect && tab.canWrite && workspace.windowCommands(for: window)?.revealDetails != nil
             return .init(isEnabled: canEdit, reason: "Select writable photos.") {
-                withEditorSelection { workspace.showBatchTemplate(in: window) }
+                withEditorSelection(Set(captures.map(\.id))) { _ in workspace.showBatchTemplate(in: window) }
             }
-        default:
-            guard action == .toggleTag || action.rating != nil || action.color != nil,
-                  markTargetReady, canSelect else { return .unavailable }
-            return workspace.markCommand(action, targets: markingTargets, tab: tab, mode: mode)
+        default: return .unavailable
         }
     }
 
     func perform(_ item: Item) {
-        guard targetsAreCurrent else { return }
+        guard targetsAreCurrent(in: mode) else { return }
         item.command.perform()
     }
 
-    private var targetsAreCurrent: Bool {
+    private func targetsAreCurrent(in mode: ReviewMode) -> Bool {
         guard !workspace.hasReviewModal, !workspace.isQuitting, workspace.activeTab === tab,
               tab.lease === frozen.lease, tab.canReviewPhotos, !captures.isEmpty else { return false }
         guard window != .preview || tab.previewMode == mode else { return false }
@@ -195,40 +200,39 @@ struct PhotoContextActions {
         return true
     }
 
-    private func withEditorSelection(_ perform: @escaping @MainActor () -> Void) {
+    private func withEditorSelection(_ selection: Set<String>, perform: @escaping @MainActor (ReviewMode) -> Void) {
         let inSurvey = window == .preview && tab.mode == .survey
         guard (inSurvey ? tab.survey.position : tab.position)[capture.id] != nil else { return }
-        if workspace.deferSelectionMetadataDeparture(in: tab.id, resume: { withEditorSelection(perform) }) { return }
+        if workspace.deferSelectionMetadataDeparture(in: tab.id, resume: { withEditorSelection(selection, perform: perform) }) { return }
         let opensPin = window == .preview && tab.mode == .compare && tab.reference == capture.id
         let complete: @MainActor () -> Void = {
-            guard self.targetsAreCurrent, self.marksSelection == self.tab.marksSelection(in: self.mode),
+            guard self.targetsAreCurrent(in: self.mode), self.marksSelection == self.tab.marksSelection(in: self.mode),
                   self.frozen.isStillFocused(self.capture, in: self.window),
-                  self.tab.selectedIDs(in: self.mode) == Set(self.captures.map(\.id)) else { return }
+                  self.tab.selectedIDs(in: self.mode) == selection else { return }
             if opensPin { self.workspace.setPreviewLayout(.single) }
-            perform()
+            perform(opensPin ? .preview : self.mode)
         }
-        if tab.selectedIDs(in: mode) == Set(captures.map(\.id)) {
+        if tab.selectedIDs(in: mode) == selection {
             tab.cancelPendingReviewPosition()
             if inSurvey { tab.survey.focus = capture.id }
             if tab.position[capture.id] != nil { tab.focus = capture.id }
             workspace.loadFocusedMetadata()
             complete()
-        } else {
+        } else if selection == [capture.id] {
             workspace.select(capture.id, modifiers: [], surfaceMode: inSurvey ? .survey : .grid, afterSelection: complete)
         }
     }
 
-    private func pasteMetadata() {
-        workspace.windowCommands(for: window)?.revealDetails?()
+    private func pasteMetadata(_ clipboard: EditorialClipboard, selection: Set<String>, in mode: ReviewMode) {
+        let generation = tab.navigationGeneration
         Task { @MainActor in
-            if captures.count == 1 { await workspace.focusedMetadataTask?.value }
-            guard targetsAreCurrent, frozen.isStillFocused(capture, in: window),
-                  tab.selectedIDs(in: mode) == Set(captures.map(\.id)) else { return }
-            if workspace.canPasteEditorialMetadata(in: mode) {
-                workspace.pasteEditorialMetadata(surface: mode)
-            } else {
-                workspace.notice = "The selected photos aren’t ready to receive metadata. Check their metadata in Details."
-            }
+            await workspace.focusedMetadataTask?.value
+            guard targetsAreCurrent(in: mode), tab.navigationGeneration == generation,
+                  frozen.isStillFocused(capture, in: window),
+                  tab.selectedIDs(in: mode) == selection, workspace.editorialClipboard === clipboard else { return }
+            let paste = workspace.pasteMetadataAction(in: mode)
+            if paste.isEnabled { paste.perform() }
+            else { workspace.notice = paste.disabledReason }
         }
     }
 }

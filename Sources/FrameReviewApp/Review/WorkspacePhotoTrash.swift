@@ -22,9 +22,7 @@ extension Workspace {
         guard let operations, canMovePhotosToTrash(captures, in: tab),
               captures.allSatisfy({ tab.byID[$0.id] == $0 }) else { return }
         let captureIDs = Set(captures.map(\.id))
-        let affectsDraft = selectionMetadataScope?.captureIDs.isDisjoint(with: captureIDs) == false
-            || captureIDs.contains(where: { hasPendingEditorialPaste(for: $0) })
-        if deferSelectionMetadataDeparture(in: tab.id, when: affectsDraft, window: window, resume: { [weak self] in
+        if deferSelectionMetadataDeparture(matching: captureIDs.contains, window: window, resume: { [weak self] in
             let current = captures.compactMap { tab.byID[$0.id] }
             guard current.count == captures.count else { return }
             self?.requestPhotoTrash(current, in: tab, window: window, using: trashPhotos)
@@ -63,6 +61,8 @@ extension Workspace {
                 }
                 transferWorkflow.pendingTrash = nil
                 dropJobStatus?.phase = .running
+                let affected = holdReviewForChanges(at: selection.captures.map(\.primary.url), origin: tab)
+                defer { resumeReview(affected) }
                 // The worker rechecks the folder identity and every companion on disk
                 // before moving the first file, independently of open tabs.
                 let result: PhotoTrashResult = if let trashPhotos {
@@ -76,21 +76,8 @@ extension Workspace {
                     recordJobLog(jobID: id, workflow: .application, step: "Moved to Trash",
                                  message: receipt.original.path, affectedPath: receipt.trash?.path)
                 }
-                // The worker trashes files in capture order and stops at the first failure.
-                var remaining = result.movedFileCount
-                for capture in result.captures {
-                    guard remaining > 0 else { break }
-                    let moved = min(remaining, capture.files.count)
-                    remaining -= moved
-                    if !capture.files.dropFirst(moved).contains(where: { $0.kind.isImage }) {
-                        if let mark = marksStore.removeLocalMark(for: capture.id) {
-                            history.locationMarks[capture.id] = (mark, nil)
-                        }
-                        marksStore.removePortableTag(for: capture.id)
-                    }
-                }
-                if !history.locationMarks.isEmpty { saveTagChanges() }
                 if !result.receipts.isEmpty {
+                    await followFileHistory(.locations(result.receipts), action: history, recordMarks: true)
                     if result.failure != nil { history.name = "Completed Changes" }
                     reviewUndoHistory.finish(history, with: .locations(result.receipts))
                 }
@@ -127,9 +114,6 @@ extension Workspace {
                 }
                 showJobOutcome(JobStatus(id: id, workflow: .application, phase: stopped ? .stopped : .failed, destination: path,
                                          message: stopped ? "Stopped." : error.localizedDescription, titleOverride: "Move to Trash"))
-            }
-            for openTab in tabs where openTab === tab || selection.captures.contains(where: { openTab.byID[$0.id] != nil }) {
-                scan(openTab)
             }
         }
     }

@@ -1719,6 +1719,42 @@ final class JPEGXMPStoreTests: XCTestCase {
         return result
     }
 
+    func testCaptureBylinePreservesJPEGAuthorsWithDedicatedAndLegacySidecars() async throws {
+        let byline = try JPEGTestFixture.xmpSegment(bylinePacket(["Ada", "Bea"]))
+        for legacy in [false, true] {
+            try await withJPEG(segments: [byline]) { image in
+                let store = XMPStore()
+                let original = try Data(contentsOf: image.url)
+                let sidecar = (legacy ? image.url.deletingPathExtension() : image.url).appendingPathExtension("xmp")
+                if legacy {
+                    _ = try await store.apply(XMPPatch(rating: .set(3)), to: sidecar, expected: .missing)
+                }
+                var photos: [PhotoCapture] = []
+                for try await scan in PhotoLibrary.scan(image.url.deletingLastPathComponent()) where scan.isComplete {
+                    photos = scan.captures
+                }
+                let capture = try XCTUnwrap(photos.first)
+                XCTAssertEqual(capture.reviewSidecar, sidecar)
+                // Use both deferred and prepared sidecar writes.
+                let order: MetadataReadOrder = legacy ? .rawSidecarJPEG : .default
+                do {
+                    let clear = try await store.planCaptureWrite(XMPPatch(creator: .clear), to: capture,
+                                                                 policy: .sidecar, readOrder: order)
+                    _ = try await store.applyCaptureSidecar(clear)
+                    XCTFail("A primary byline clear must protect the second author.")
+                } catch {
+                    let cause = (error as? XMPSidecarWriteFailure)?.underlyingError ?? error
+                    XCTAssertEqual(cause as? XMPStoreError, .unsupportedLegacyIPTC("creator"))
+                }
+                let edit = try await store.planCaptureWrite(XMPPatch(creator: .set("Edited")), to: capture,
+                                                            policy: .sidecar, readOrder: order)
+                _ = try await store.applyCaptureSidecar(edit)
+                XCTAssertEqual(try authorNames(in: Data(contentsOf: sidecar)), ["Edited", "Bea"])
+                XCTAssertEqual(try Data(contentsOf: image.url), original)
+            }
+        }
+    }
+
     func testInspectorAndEmbedKeepLegacyJPEGCoauthorAndTitles() async throws {
         let newFirst = "Edited First Author"
         let authors = [newFirst, "Second Author"]

@@ -92,7 +92,7 @@ struct TIFFCaptureMetadata: Equatable {
     static func mayContainClassicTIFF(_ image: URL) -> Bool {
         let ext = image.pathExtension.lowercased()
         if ext == "crw" || ext == "x3f" { return false }
-        return PhotoFile.Kind.from(extension: ext) == .raw || ext == "tif" || ext == "tiff"
+        return PhotoFile.Kind.from(extension: ext)?.role == .raw || PhotoFile.Kind.isTIFFExtension(ext)
     }
 
     static func allowsOlympusMagic(for image: URL) -> Bool {

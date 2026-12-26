@@ -62,11 +62,14 @@ struct ReviewCommandAction {
 
 @MainActor @Observable
 final class ReviewShortcutSurfaces {
+    typealias AdvanceAction = @MainActor (ReviewMode, Int) -> ReviewCommandAction
+
     // Each window has one metadata editor. Its shortcuts take precedence over the scene's commands.
     private struct Registration {
         let owner: UUID
         let actions: [ShortcutCommand: ReviewCommandAction]
         let acceptsTextEditingShortcuts: Bool
+        let advance: AdvanceAction?
     }
 
     @ObservationIgnored private var registrations: [ReviewWindow: Registration] = [:]
@@ -74,12 +77,13 @@ final class ReviewShortcutSurfaces {
     private var revision = 0
 
     func update(window: ReviewWindow, owner: UUID, actions: [ShortcutCommand: ReviewCommandAction],
-                acceptsTextEditingShortcuts: Bool) {
+                acceptsTextEditingShortcuts: Bool, advance: AdvanceAction? = nil) {
         let previous = registrations[window]
         registrations[window] = Registration(
-            owner: owner, actions: actions, acceptsTextEditingShortcuts: acceptsTextEditingShortcuts
+            owner: owner, actions: actions, acceptsTextEditingShortcuts: acceptsTextEditingShortcuts, advance: advance
         )
         if previous?.actions.mapValues(\.presentation) != actions.mapValues(\.presentation)
+            || (previous?.advance == nil) != (advance == nil)
             || previous?.acceptsTextEditingShortcuts != acceptsTextEditingShortcuts {
             scheduleRefresh()
         }
@@ -91,9 +95,15 @@ final class ReviewShortcutSurfaces {
         scheduleRefresh()
     }
 
-    func action(_ command: ShortcutCommand, in window: ReviewWindow) -> ReviewCommandAction? {
+    func action(_ command: ShortcutCommand, in window: ReviewWindow, mode: ReviewMode) -> ReviewCommandAction? {
         _ = revision
-        return registrations[window]?.actions[command]
+        guard let editor = registrations[window] else { return nil }
+        if let action = editor.actions[command] { return action }
+        switch command {
+        case .saveAndNext: return editor.advance?(mode, 1)
+        case .saveAndPrevious: return editor.advance?(mode, -1)
+        default: return nil
+        }
     }
 
     func acceptsMetadataTextShortcuts(in window: ReviewWindow, owner: UUID? = nil) -> Bool {
@@ -120,6 +130,7 @@ struct ReviewShortcutRegistration: NSViewRepresentable {
     let window: ReviewWindow
     let actions: [ShortcutCommand: ReviewCommandAction]
     let acceptsTextEditingShortcuts: Bool
+    var advance: ReviewShortcutSurfaces.AdvanceAction? = nil
 
     func makeNSView(context: Context) -> RegistrationView {
         RegistrationView(workspace: workspace, role: window)
@@ -128,6 +139,7 @@ struct ReviewShortcutRegistration: NSViewRepresentable {
     func updateNSView(_ view: RegistrationView, context: Context) {
         view.actions = actions
         view.acceptsTextEditingShortcuts = acceptsTextEditingShortcuts
+        view.advance = advance
         view.registerIfAttached()
     }
 
@@ -142,6 +154,7 @@ struct ReviewShortcutRegistration: NSViewRepresentable {
         private var keyMonitor: Any?
         var actions: [ShortcutCommand: ReviewCommandAction] = [:]
         var acceptsTextEditingShortcuts = false
+        var advance: ReviewShortcutSurfaces.AdvanceAction?
 
         init(workspace: Workspace, role: ReviewWindow) {
             self.workspace = workspace
@@ -161,7 +174,8 @@ struct ReviewShortcutRegistration: NSViewRepresentable {
         func registerIfAttached() {
             guard window != nil else { return }
             workspace?.reviewShortcutSurfaces.update(
-                window: role, owner: owner, actions: actions, acceptsTextEditingShortcuts: acceptsTextEditingShortcuts
+                window: role, owner: owner, actions: actions, acceptsTextEditingShortcuts: acceptsTextEditingShortcuts,
+                advance: advance
             )
             if keyMonitor == nil {
                 keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
@@ -319,7 +333,6 @@ extension Workspace {
             else if command == .rename { result.disabledReason = renameSelectionProblem(in: surfaceMode) }
             else if tab == nil { result.disabledReason = "Open a folder first." }
             else if command == .pinReference { result.disabledReason = "Open Compare and choose a candidate." }
-            else if command == .pasteMetadata && editorialClipboard == nil { result.disabledReason = "Copy metadata first." }
             else if command == .importPairedJPEG { result.disabledReason = "Select a writable RAW and JPEG pair." }
             else if let format = command.embed { result.disabledReason = "Select writable \(format.rawValue) files with saved metadata." }
             else if command.scope == .preview && surfaceMode == .grid { result.disabledReason = "Open Preview first." }
@@ -355,7 +368,7 @@ extension Workspace {
            windowRouter.previewFocus.target == .filmstrip { return .unavailable }
         if command.scope == .preview, window != .preview { return .unavailable }
         if command.scope == .contactSheet, window != .contactSheet { return .unavailable }
-        if let override = reviewShortcutSurfaces.action(command, in: window) { return override }
+        if let override = reviewShortcutSurfaces.action(command, in: window, mode: surfaceMode) { return override }
         if let override = windowCommands(for: window)?.action(command) { return override }
 
         let tab = activeTab
@@ -470,10 +483,12 @@ extension Workspace {
                 self.presentSettings?()
             }
         case .deselectPhotos:
-            guard let tab, tab.hasSelection(in: surfaceMode) else { return .unavailable }
+            guard let tab else { return .unavailable }
+            let targets = tab.selectedIDs(in: surfaceMode)
+            guard !targets.isEmpty else { return .unavailable }
             return action { [selection = tab.selection] in
                 guard self.activeTab === tab, tab.selection == selection else { return }
-                self.clearSelection(surfaceMode: surfaceMode, keepingFocus: true)
+                self.clearSelection(surfaceMode: surfaceMode, keepingFocus: true, removing: targets)
             }
         case .findByFilename: return action(canReview) { self.findFilename() }
         case .survey: return comparisonAction(.survey, from: window)
@@ -534,11 +549,7 @@ extension Workspace {
             guard let capture else { return .unavailable }
             return copyMetadataAction(for: capture)
         case .pasteMetadata:
-            guard let revealDetails = windowCommands(for: window)?.revealDetails else { return .unavailable }
-            return action(canPasteEditorialMetadata(in: surfaceMode)) {
-                revealDetails()
-                self.pasteEditorialMetadata(surface: surfaceMode)
-            }
+            return pasteMetadataAction(in: surfaceMode)
         case .saveMetadata:
             return metadataSaveAction(in: surfaceMode)
         case .batchTemplate:
@@ -646,15 +657,25 @@ extension Workspace {
 
     func markCommand(_ command: ShortcutCommand, targets: [PhotoCapture], tab: ReviewTab,
                      mode: ReviewMode) -> ReviewCommandAction {
+        markCommands(targets: targets, tab: tab, mode: mode)(command)
+    }
+
+    /// One eligibility check per target set. Each command still has its own checkmark.
+    func markCommands(targets: [PhotoCapture], tab: ReviewTab, mode: ReviewMode) -> (ShortcutCommand) -> ReviewCommandAction {
         guard !targets.isEmpty else {
             let reason = mode == .grid ? "Use the arrow keys to focus a photo." : "Select a photo in this view."
-            return .init(isEnabled: false, reason: reason) {}
+            return { _ in .init(isEnabled: false, reason: reason) {} }
         }
         if let blocked = targets.first(where: { !canWriteMetadata(for: $0, in: tab) }) {
             let reason = transferBlock(for: blocked) ?? sidecarWriteProblem(for: blocked)
                 ?? (blocked.hasAmbiguousCompanions ? "Check ambiguous companion files." : "Metadata is unavailable for \(blocked.filename).")
-            return .init(isEnabled: false, reason: reason) {}
+            return { _ in .init(isEnabled: false, reason: reason) {} }
         }
+        return { command in self.availableMark(command, targets: targets, tab: tab, mode: mode) }
+    }
+
+    private func availableMark(_ command: ShortcutCommand, targets: [PhotoCapture], tab: ReviewTab,
+                               mode: ReviewMode) -> ReviewCommandAction {
         let checked: Bool
         let value: ReviewMarkValue?
         if let rating = command.rating {
@@ -738,6 +759,7 @@ extension Workspace {
         let canAdvance = advance != nil && paste == nil && draft != nil && (marks.error == nil || !session.unsent.isEmpty)
         let problem: String?
         if let paste, needsHiddenReview(paste.draft) { problem = "Review hidden changes." }
+        else if session.isDirty && draft == nil { problem = XMPStoreError.sourceChanged.localizedDescription }
         else if draft?.invalidKeywordInput != nil { problem = "Check keyword quotes." }
         else if photo.hasAmbiguousCompanions { problem = "Check ambiguous companion files." }
         else if !canWriteMetadata(for: photo, in: tab) {

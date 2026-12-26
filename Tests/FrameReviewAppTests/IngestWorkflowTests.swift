@@ -1261,7 +1261,7 @@ struct IngestWorkflowTests {
                 backup: TransferFileProgress(completed: 0, total: 0), completedCount: completed,
                 failedCount: 0, totalCount: 2, verifiedPrimaryDirectory: folder,
                 newlyVerifiedPrimaryDirectories: folder.map { [$0] } ?? [],
-                releasedCaptureIDs: Set(released), updatedItems: updated
+                releasedCaptureIDs: Set(released), releasedImages: updated.map(\.destination), updatedItems: updated
             ))
         }
 
@@ -1269,12 +1269,14 @@ struct IngestWorkflowTests {
         #expect(batch.progress?.jobID == job.id)
         #expect(batch.progress?.completedCount == 2)
         #expect(batch.releasedCaptureIDs == waiting)
+        #expect(batch.releasedImages == Set(items.map(\.destination)))
         #expect(Set(batch.itemsByID.keys) == Set(items.map(\.id)))
         #expect(batch.firstVerifiedPrimaryDirectory == firstVerifiedDirectory)
         #expect(batch.newlyVerifiedPrimaryDirectories == [firstVerifiedDirectory, originalDirectory])
         let drained = mailbox.take()
         #expect(drained.progress == nil)
         #expect(drained.releasedCaptureIDs.isEmpty)
+        #expect(drained.releasedImages.isEmpty)
         #expect(drained.itemsByID.isEmpty)
         #expect(drained.firstVerifiedPrimaryDirectory == nil)
         #expect(drained.newlyVerifiedPrimaryDirectories.isEmpty)
@@ -1509,6 +1511,101 @@ struct IngestWorkflowTests {
         if let flush = workspace.flushPendingSaves() { #expect(await flush.value) }
     }
 
+    @Test func pendingRAWDoesNotHideAnExistingTIFFOrTakeItsSelection() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let card = try fixture.folder("Card")
+        let raw = try fixture.write("Frame.NEF", under: card, contents: "new RAW")
+        let xmp = try fixture.write("Frame.xmp", under: card, contents: Self.sourceXMP)
+        let tiff = try fixture.write("Frame.TIFF", under: fixture.review, contents: "existing edit")
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        tab.watcher = nil
+        let photo = try #require(tab.captures.first)
+        tab.selection = [photo.id]
+        tab.reference = photo.id
+        let operations = try #require(workspace.operations)
+        var job = try await operations.previewCopy(groups: [[raw, xmp]], primary: fixture.review)
+        job.recordedManualIngest = true
+        let incoming = job.items[0].destination
+        let reservation = try #require(TransferReservation(job: job))
+        workspace.transferWorkflow.reservations = [job.id: reservation]
+        #expect(reservation.captureIDs.contains(CopyDestinations.captureID(for: tiff)))
+        #expect(workspace.reviewableIngestCaptures(tab.captures, in: tab) == nil)
+        try FileManager.default.copyItem(at: raw, to: incoming)
+        job.items[0].status = .complete
+        #expect(job.copyDestinations.waitingImages == [incoming])
+        workspace.refresh()
+        while let scan = tab.scanTask { await scan.value }
+        #expect(tab.withheldIngestImages.contains(incoming.path))
+        #expect(tab.captures.map(\.primary.url) == [tiff])
+        #expect(tab.pinned?.primary.url == tiff)
+        #expect(tab.selection == Set(tab.pinned.map { [$0.id] } ?? []))
+        try FileManager.default.copyItem(at: xmp, to: job.items[1].destination)
+        workspace.transferWorkflow.reservations = [:]
+        workspace.refresh()
+        while let scan = tab.scanTask { await scan.value }
+        #expect(tab.captures.count == 2)
+        #expect(tab.pinned?.primary.url == tiff)
+        #expect(tab.selection == Set(tab.pinned.map { [$0.id] } ?? []))
+        #expect(tab.focused?.primary.url == tiff)
+    }
+
+    @Test func sameStemIngestSlotsHaveUniqueIdentities() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let card = try fixture.folder("Card")
+        let jpg = card.appending(path: "Alpha.JPG")
+        try writeDatedJPEG(to: jpg)
+        let source = try #require(CGImageSourceCreateWithURL(jpg as CFURL, nil))
+        let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        let tif = card.appending(path: "Alpha.tif")
+        let output = try #require(CGImageDestinationCreateWithURL(tif as CFURL, UTType.tiff.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(output, image, nil)
+        try #require(CGImageDestinationFinalize(output))
+        let names = ["Alpha.JPG", "Alpha.tif"]
+        let reached = OSAllocatedUnfairLock(initialState: Set<String>())
+        let gates = Dictionary(uniqueKeysWithValues: names.map { ($0, DispatchSemaphore(value: 0)) })
+        let (workspace, _) = try await fixture.open(transferFault: { item, checkpoint in
+            let name = item.source.lastPathComponent
+            guard item.role == .primary, let gate = gates[name], case .beforePublish = checkpoint else { return }
+            reached.withLock { _ = $0.insert(name) }
+            guard gate.wait(timeout: .now() + .seconds(20)) == .success else {
+                throw FileOperationError.journal("The ingest test did not release \(name).")
+            }
+        })
+        defer {
+            for gate in gates.values { gate.signal() }
+            workspace.tabs.forEach(workspace.close)
+        }
+        workspace.beginIngest()
+        let draft = try #require(workspace.ingestDraft)
+        draft.primary = FolderLease(fixture.destination)
+        draft.ingestOptions = IngestOptions(folderPattern: "Assignment", filenamePattern: "{original}")
+        workspace.addIngestFolders([FolderLease(card)], to: draft)
+        for task in draft.ingestScans.values { await task.value }
+        await (try #require(workspace.previewTransfer(draft))).value
+        let preview = try #require(draft.ingestPreview, Comment(rawValue: draft.error ?? "Ingest preview unavailable"))
+        let firstFolder = preview.primary.appending(path: "Assignment", directoryHint: .isDirectory)
+        #expect(!FileManager.default.fileExists(atPath: firstFolder.path))
+
+        await (try #require(workspace.commitTransfer(draft))).value
+        let transfer = try #require(workspace.transferTask)
+        try await waitForIngest("before first publish") {
+            reached.withLock { !$0.isEmpty } && workspace.activeTab?.lease.url.path == firstFolder.path
+        }
+        let opened = try #require(workspace.activeTab)
+        let slots = opened.plannedIngestSlots
+        #expect(opened.showsPlannedIngestSlots)
+        #expect(Set(slots.map(\.filename)) == ["Alpha.JPG", "Alpha.tif"])
+        #expect(Set(slots.map(\.id)).count == 2)
+        for gate in gates.values { gate.signal() }
+        await transfer.value
+        let photos = try await scanTestCaptures(in: firstFolder)
+        #expect(photos.count == 2)
+        #expect(Set(photos.map(\.id)).count == 2)
+    }
+
     @Test func manualIngestWaitsForCompanionsAndReusesTheFirstOutputTab() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
@@ -1598,7 +1695,7 @@ struct IngestWorkflowTests {
             workspace.refresh()
             while let scan = openedTab.scanTask { await scan.value }
             try await waitForIngest("the scan to withhold the published JPEG") {
-                openedTab.withheldIngestCaptureIDs.contains(heldID)
+                openedTab.withheldIngestImages.contains(firstPhoto.path)
             }
             #expect(openedTab.captures.isEmpty)
             #expect(openedTab.visible.isEmpty)
@@ -1612,7 +1709,8 @@ struct IngestWorkflowTests {
                 reached.withLock { $0.contains("Zulu.JPG") } && openedTab.captures.first?.filename == firstPhoto.lastPathComponent
             }
             let capture = try #require(openedTab.captures.first)
-            #expect(capture.id == firstSlot.id)
+            #expect(capture.filename == firstSlot.filename)
+            #expect(!openedTab.plannedIngestSlots.contains(firstSlot))
             #expect(capture.primary.url.resolvingSymlinksInPath().path == firstPhoto.path)
             #expect(Set(capture.files.map(\.url.lastPathComponent)) == ["Copy-Alpha.ARW", "Copy-Alpha.JPG", "Copy-Alpha.xmp"])
             #expect(workspace.activeID == openedTab.id)
@@ -1897,6 +1995,33 @@ struct IngestWorkflowTests {
         #expect(outputTab.selection == [selected.id])
         #expect(outputTab.mode == .preview)
         #expect(presentations == [.contactSheet])
+    }
+
+    @Test func plainManualIngestRefusesASidecarReassignedAfterReview() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let card = try fixture.folder("Card")
+        _ = try fixture.write("Frame.tif", under: card, contents: "developed")
+        _ = try fixture.write("Frame.xmp", under: card, contents: Self.sourceXMP)
+        let (workspace, _) = try await fixture.open()
+        defer { workspace.tabs.forEach(workspace.close) }
+        workspace.preferences.automaticLocationLookupEnabled = false
+        workspace.beginIngest()
+        let draft = try #require(workspace.ingestDraft)
+        draft.primary = FolderLease(fixture.destination)
+        draft.ingestOptions = IngestOptions(folderPattern: "Assignment", incremental: false)
+        workspace.addIngestFolders([FolderLease(card)], to: draft)
+        for scan in draft.ingestScans.values { await scan.value }
+        await (try #require(workspace.previewTransfer(draft))).value
+        let preview = try #require(draft.ingestPreview)
+        try #require(preview.skippedCaptureCount == 0 && preview.items.count == 2)
+        _ = try fixture.write("Frame.ARW", under: card, contents: "camera")
+
+        await (try #require(workspace.commitTransfer(draft))).value
+        #expect(workspace.dialog === draft)
+        #expect(draft.ingestSources.first?.problem == "Source changed. Read it again.")
+        #expect(workspace.currentJob == nil)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.destination.path).isEmpty)
     }
 
     @Test func failedManualIngestConfirmationKeepsSetupAndTheExistingContactSheet() async throws {

@@ -78,6 +78,14 @@ enum ReviewHistoryEffect {
     }
 }
 
+extension LocalMark {
+    func followingGrouping(of photo: PhotoCapture) -> Self {
+        var mark = self
+        mark.usesStemID = !photo.usesFilenameID
+        return mark
+    }
+}
+
 @MainActor @Observable
 final class ReviewHistoryAction {
     let id: UUID
@@ -89,9 +97,17 @@ final class ReviewHistoryAction {
     var effect: ReviewHistoryEffect?
     private(set) var settled = false
     @ObservationIgnored private var waiters: [CheckedContinuation<Bool, Never>] = []
-    @ObservationIgnored var locationMarks: [String: (before: LocalMark?, after: LocalMark?)] = [:]
+    @ObservationIgnored var publishedIDs: [PhotoFile: String] = [:]
+    @ObservationIgnored private(set) var unresolvedFiles: PhotoLibrary.FileChanges?
+    // A partially restored TIFF can take the stem formerly held by a RAW.
+    // Use the receipt’s image paths to return marks and the current IDs only to check for later edits.
+    @ObservationIgnored var archivedMarks: [URL: (id: String, mark: LocalMark)] = [:]
+    @ObservationIgnored var expectedMarks: [String: LocalMark?] = [:]
     @ObservationIgnored var restoredFiles: [URL: FileLocationReceipt.Restoration] = [:]
     @ObservationIgnored var previousLabels: [String: LocalLabel] = [:]
+    @ObservationIgnored var previousWriteIssues: [String: [URL: MetadataWriteIssue]] = [:]
+    @ObservationIgnored var issueChanges: [URL: [MetadataIssueChange]] = [:]
+    @ObservationIgnored var metadataRetries: [UUID: PendingMetadataEmbedding] = [:]
     @ObservationIgnored var metadataCaptures: [PhotoCapture] = []
     @ObservationIgnored var overhead: MetadataHistoryBudget.Reservation?
 
@@ -104,13 +120,50 @@ final class ReviewHistoryAction {
     }
 
     var captureByteCount: Int {
-        metadataCaptures.reduce(locationMarks.count * 256) { $0 + 384 + $1.files.count * 384 }
+        let retries = metadataRetries.values.reduce(0) { bytes, record in
+            bytes + 384 + record.expectedImages.count * 384 + ((try? JSONEncoder().encode(record.remaining).count) ?? 0)
+                + ((try? JSONEncoder().encode(record.requestedEdit).count) ?? 0)
+        }
+        let issues = issueChanges.values.reduce(retries) { total, changes in
+            changes.reduce(total) { $0 + $1.byteCost }
+        }
+        let publications = publishedIDs.reduce(0) { $0 + 192 + $1.key.url.path.utf8.count + $1.value.utf8.count }
+        return metadataCaptures.reduce((archivedMarks.count + expectedMarks.count) * 256 + issues + publications) { $0 + 384 + $1.files.count * 384 }
     }
 
     /// Provider URLs arrive after acceptance but before the worker gets its targets.
     func retainDropSources(_ sources: [FolderLease]) {
         guard !settled, targets.isEmpty else { return }
         leases.append(contentsOf: sources)
+    }
+
+    /// Keep the receipt only if the folder became unavailable. An unsuccessful
+    /// scan must never make an Undo look like it has no photos to protect.
+    func resolveFileTargets(_ files: PhotoLibrary.FileChanges) async throws -> PhotoLibrary.PhotoRelocations {
+        let previous = publishedIDs
+        unresolvedFiles = files
+        let result = try await Task.detached {
+            try PhotoLibrary.relocatedPhotos(files, previousIDs: previous)
+        }.value
+        targets = result.targets
+        unresolvedFiles = nil
+        return result
+    }
+
+    /// Follow only a revision this action published. Keep the expected value
+    /// from the receipt so an intervening mark still prevents replay.
+    fileprivate func followPublishedMarks(_ changes: [String: PhotoCapture]) {
+        guard !publishedIDs.isEmpty else { return }
+        var moved: [String: LocalMark?] = [:]
+        for (revision, old) in publishedIDs {
+            guard let photo = changes[old], photo.primary == revision else { continue }
+            publishedIDs[revision] = photo.id
+            if let expected = expectedMarks.removeValue(forKey: old) {
+                moved.updateValue(expected?.followingGrouping(of: photo), forKey: photo.id)
+            }
+        }
+        // Vacate all old keys before reusing any of them.
+        expectedMarks.merge(moved) { _, destination in destination }
     }
 
     func finish(_ effect: ReviewHistoryEffect?) {
@@ -129,6 +182,7 @@ final class ReviewHistoryAction {
     func discard() {
         finish(nil)
         effect = nil
+        unresolvedFiles = nil
         overhead = nil
     }
 }
@@ -273,6 +327,55 @@ final class ReviewUndoHistory {
         for entry in discarded where entry !== replaying || entry === action { entry.discard() }
     }
 
+    /// On the first scan of a previously closed destination, a receipt
+    /// supplies the last known owner of a local mark.
+    var publishedReviewImages: [ReviewImageReference: String] {
+        var owners: [ReviewImageReference: String] = [:]
+        for action in retainedActions {
+            for (file, id) in action.publishedIDs { owners[ReviewImageReference(file)] = id }
+        }
+        return owners
+    }
+
+    func followRegroupedPhotos(_ changes: [String: PhotoCapture]) {
+        for action in retainedActions {
+            action.followPublishedMarks(changes)
+            guard !action.targets.isDisjoint(with: changes.keys) else { continue }
+            // A new RAW can claim the old stem of a copied TIFF. The copy
+            // follows the TIFF. Moves and Trash also need their restore paths.
+            switch action.effect {
+            case .copies, .locations, .files:
+                let affected = action.targets.intersection(changes.keys)
+                if case .copies = action.effect { action.targets.subtract(affected) }
+                for old in affected {
+                    guard let photo = changes[old] else { continue }
+                    action.targets.insert(photo.id)
+                }
+                continue
+            default: break
+            }
+            guard case .metadata(let files, let labels) = action.effect else { continue }
+            var moves: [String: String] = [:]
+            for index in action.metadataCaptures.indices {
+                let old = action.metadataCaptures[index]
+                guard let photo = changes[old.id] else { continue }
+                let updated = old.followingGrouping(of: photo)
+                if updated.id == old.id { continue }
+                moves[old.id] = updated.id
+                action.metadataCaptures[index] = updated
+                for (job, retry) in action.metadataRetries where retry.captureID == old.id {
+                    action.metadataRetries[job]?.followRegroupedPhoto(updated)
+                }
+            }
+            guard !moves.isEmpty else { continue }
+            action.targets.subtract(moves.keys)
+            action.targets.formUnion(moves.values)
+            action.effect = .metadata(files: files, labels: labels.map {
+                ReviewLocalLabelChange(id: moves[$0.id] ?? $0.id, before: $0.before, after: $0.after)
+            })
+        }
+    }
+
     func rebind(_ expected: PhotoFile, to actual: PhotoFile) {
         for action in retainedActions {
             if case .metadata(var files, let labels) = action.effect,
@@ -287,9 +390,11 @@ final class ReviewUndoHistory {
     }
 
     private func rebindCaptureFiles(_ action: ReviewHistoryAction, from expected: PhotoFile, to actual: PhotoFile) {
+        for job in action.metadataRetries.keys { action.metadataRetries[job]?.rebind(expected, to: actual) }
         for index in action.metadataCaptures.indices where action.metadataCaptures[index].files.contains(expected) {
             action.metadataCaptures[index] = action.metadataCaptures[index].replacingFile(expected, with: actual)
         }
+        if let owner = action.publishedIDs.removeValue(forKey: expected) { action.publishedIDs[actual] = owner }
         switch action.effect {
         case .files(let files): files.rebind(expected, to: actual)
         case .copies, .locations:
@@ -297,7 +402,8 @@ final class ReviewUndoHistory {
             // itself restored between publication and a later Undo or Redo.
             let url = expected.url
             guard action !== replaying, url == actual.url,
-                  action.targets.contains(CopyDestinations.captureID(for: url))
+                  action.targets.contains(PhotoCapture.fileID(url))
+                    || action.targets.contains(CopyDestinations.captureID(for: url))
                     || action.targets.contains(PhotoLibrary.captureID(for: url, caseSensitive: true)) else { return }
             let first = action.restoredFiles[url].flatMap { $0.after == expected ? $0.before : nil }
             action.restoredFiles[url] = (first ?? expected, actual)

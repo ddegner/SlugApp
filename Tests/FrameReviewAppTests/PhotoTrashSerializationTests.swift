@@ -6,6 +6,281 @@ import Testing
 
 @MainActor
 struct PhotoTrashSerializationTests {
+    @Test(arguments: [nil, LocalMark(label: .blue, usesStemID: false), LocalMark(picked: true, usesStemID: false)])
+    func trashReplayKeepsRAWAndTIFFMarksSeparate(tiffMark: LocalMark?) async throws {
+        let fixture = try TrashFixture(names: ["Frame.NEF", "Frame.tif"])
+        defer { fixture.remove() }
+        let (workspace, tab) = await fixture.open()
+        await tab.allRatingsTask?.value
+        let raw = try #require(tab.captures.first { $0.filename == "Frame.NEF" })
+        let tiff = try #require(tab.captures.first { $0.filename == "Frame.tif" })
+        let rawMark = LocalMark(picked: true, usesStemID: true)
+        workspace.marksStore.setLocalMark(rawMark, for: raw.id)
+        workspace.marksStore.setLocalMark(tiffMark, for: tiff.id)
+
+        func checkPhotos(rawPresent: Bool) async throws {
+            while let scan = tab.scanTask { await scan.value }
+            await tab.allRatingsTask?.value
+            let current = try #require(tab.captures.first { $0.filename == tiff.filename })
+            let mark = workspace.marksStore.entry(for: current.id).localMark
+            var expected = tiffMark
+            expected?.usesStemID = !rawPresent
+            #expect(mark == expected)
+            try #require(tab.captures.count == (rawPresent ? 2 : 1))
+            if rawPresent {
+                let restored = try #require(tab.captures.first { $0.filename == raw.filename })
+                #expect(workspace.marksStore.entry(for: restored.id).localMark == rawMark)
+            }
+        }
+
+        workspace.requestPhotoTrash([raw], in: tab, window: .contactSheet)
+        await workspace.dropTransferTask?.value
+        try await checkPhotos(rawPresent: false)
+        for direction in [ReviewHistoryDirection.undo, .redo, .undo] {
+            workspace.runReviewHistory(direction)
+            await workspace.reviewUndoTask?.value
+            try await checkPhotos(rawPresent: direction == .undo)
+        }
+    }
+
+    enum RestoredTIFFScenario: CaseIterable { case open, reopened, newerMark }
+
+    @Test(arguments: RestoredTIFFScenario.allCases)
+    func redoTrashFollowsRestoredTIFFsWhenRAWsArrive(_ scenario: RestoredTIFFScenario) async throws {
+        let fixture = try TrashFixture(names: ["First.tif", "Second.tif"])
+        defer { fixture.remove() }
+        let (workspace, original) = await fixture.open()
+        await original.allRatingsTask?.value
+        let photos = original.captures
+        try #require(photos.count == 2)
+        var marks = [LocalMark(label: .blue, usesStemID: true), LocalMark(picked: true, label: .green, usesStemID: true)]
+        for (photo, mark) in zip(photos, marks) { workspace.marksStore.setLocalMark(mark, for: photo.id) }
+        workspace.requestPhotoTrash(photos, in: original, window: .contactSheet)
+        await workspace.dropTransferTask?.value
+        while let scan = original.scanTask { await scan.value }
+        workspace.runReviewHistory(.undo)
+        await workspace.reviewUndoTask?.value
+        while let scan = original.scanTask { await scan.value }
+        try #require(workspace.reviewUndoHistory.next(.redo) != nil)
+
+        if scenario == .newerMark {
+            marks[0].label = .red
+            workspace.marksStore.setLocalMark(marks[0], for: photos[0].id)
+        }
+        if scenario == .reopened { workspace.close(original) }
+        for photo in photos {
+            try Data([1]).write(to: photo.primary.url.deletingPathExtension().appendingPathExtension("NEF"))
+        }
+        let tab: ReviewTab
+        if scenario == .reopened {
+            (_, tab) = await fixture.open()
+        } else {
+            tab = original
+            workspace.scan(tab)
+        }
+        while let scan = tab.scanTask { await scan.value }
+        await tab.allRatingsTask?.value
+        let rawMark = LocalMark(label: .green, usesStemID: true)
+        for index in photos.indices {
+            let photo = photos[index]
+            let tiff = try #require(tab.captures.first { $0.filename == photo.filename })
+            try #require(tiff.usesFilenameID && tab.byID[photo.id]?.primary.kind == .raw)
+            marks[index].usesStemID = false
+            #expect(workspace.marksStore.entry(for: tiff.id).localMark == marks[index])
+            #expect(workspace.marksStore.entry(for: photo.id).localMark == nil)
+            workspace.marksStore.setLocalMark(rawMark, for: photo.id)
+        }
+
+        for direction in [ReviewHistoryDirection.redo, .undo] {
+            workspace.runReviewHistory(direction)
+            await workspace.reviewUndoTask?.value
+            while let scan = tab.scanTask { await scan.value }
+            let present = direction == .undo || scenario == .newerMark
+            for (photo, mark) in zip(photos, marks) {
+                let id = PhotoCapture.fileID(photo.primary.url)
+                #expect(FileManager.default.fileExists(atPath: photo.primary.url.path) == present)
+                #expect(workspace.marksStore.entry(for: id).localMark == (present ? mark : nil))
+                #expect(workspace.marksStore.entry(for: photo.id).localMark == rawMark)
+            }
+            if scenario == .newerMark { break }
+        }
+    }
+
+    @Test func undoBeforeTheNextScanKeepsThePinnedTIFF() async throws {
+        let fixture = try TrashFixture(names: ["Frame.tif"])
+        defer { fixture.remove() }
+        let (workspace, tab) = await fixture.open()
+        let tiff = try #require(tab.captures.first)
+        tab.choose(tiff.id, extending: false, toggling: false)
+        tab.reference = tiff.id
+        workspace.suspendFolderBrowserContext(tab)
+        let source = fixture.root.appending(path: "Frame.NEF")
+        try Data([1]).write(to: source)
+        let photo = try #require(try PhotoLibrary.currentCapture(containing: source))
+        let selection = PhotoFileSelection([photo], lease: FolderLease(fixture.root))
+        let destination = PhotoDropDestination(fixture.photos, workspace: workspace)
+        try #require(workspace.receivePhotoDrop(selection, into: destination, move: false))
+        await workspace.dropTransferTask?.value
+        try #require(tab.reference == PhotoCapture.fileID(tiff.primary.url))
+        workspace.runReviewHistory(.undo)
+        await workspace.reviewUndoTask?.value
+        workspace.resumeFolderBrowserContext(tab)
+        while let scan = tab.scanTask { await scan.value }
+        #expect(tab.selection == [tiff.id])
+        #expect(tab.pinned?.primary == tiff.primary)
+        #expect(tab.visibleArrivals.isEmpty)
+        #expect(!tab.hasVerifiedChanges)
+    }
+
+    enum CopyScenario: CaseIterable { case existingRAW, laterRAW, ingestTogether }
+
+    @Test(arguments: CopyScenario.allCases)
+    func undoCopyWaitsForPendingPasteOnIndependentTIFF(_ scenario: CopyScenario) async throws {
+        let fixture = try TrashFixture(names: scenario == .existingRAW ? ["Frame.NEF"] : [])
+        defer { fixture.remove() }
+        let (workspace, tab) = await fixture.open()
+        let card = fixture.root.appending(path: "Card", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: card, withIntermediateDirectories: true)
+        let source = card.appending(path: "Frame.tif")
+        let bytes = Data("TIFF".utf8)
+        try bytes.write(to: source)
+        if scenario == .ingestTogether {
+            let raw = card.appending(path: "Frame.NEF")
+            try Data("Frame.NEF".utf8).write(to: raw)
+            let operations = try #require(workspace.operations)
+            let plan = try await operations.previewIngest(groups: [IngestGroup(files: [raw]), IngestGroup(files: [source])],
+                                                          primary: fixture.photos)
+            let job = try await operations.confirmIngest(plan, after: .openFirst)
+            try workspace.launchConfirmedIngest(job, sources: [FolderLease(card)], primary: tab.lease, backup: nil,
+                                                activationRevision: workspace.ingestTabActivationRevision)
+            await workspace.transferTask?.value
+        } else {
+            let photo = try #require(try PhotoLibrary.currentCapture(containing: source))
+            let selection = PhotoFileSelection([photo], lease: FolderLease(card))
+            let destination = PhotoDropDestination(fixture.photos, workspace: workspace)
+            try #require(workspace.receivePhotoDrop(selection, into: destination, move: false))
+            await workspace.dropTransferTask?.value
+        }
+        while let scan = tab.scanTask { await scan.value }
+        if scenario == .laterRAW {
+            try Data("Frame.NEF".utf8).write(to: fixture.photos.appending(path: "Frame.NEF"))
+            workspace.scan(tab)
+            while let scan = tab.scanTask { await scan.value }
+        }
+        let copy = try #require(tab.captures.first { $0.filename == source.lastPathComponent })
+        let action = try #require(workspace.reviewUndoHistory.next(.undo))
+        if scenario == .ingestTogether {
+            #expect(action.name == "Ingest")
+            #expect(action.targets == Set(tab.captures.map(\.id)))
+        } else {
+            #expect(action.targets == [copy.id])
+        }
+        let snapshot = EditorialMetadataSnapshot(values: XMPMetadata(caption: "Proposed caption"), creators: [])
+        let paste = SingleEditorialPaste(tabID: tab.id, capture: copy, expectedSidecarVersion: .missing,
+                                        clipboard: EditorialClipboard(sourceName: "Other.jpg", snapshot: snapshot),
+                                        fields: [.metadata(.caption)])
+        workspace.editorialPastes[copy.id] = paste
+        try #require(workspace.hasPendingEditorialPaste(for: copy.id))
+
+        workspace.runReviewHistory(.undo)
+        await workspace.reviewUndoTask?.value
+        #expect(workspace.reviewUndoHistory.next(.undo) === action)
+        #expect(workspace.editorialPastes[copy.id] === paste)
+        #expect((try? Data(contentsOf: copy.primary.url)) == bytes)
+
+        workspace.discardEditorialPaste(for: copy)
+        workspace.runReviewHistory(.undo)
+        await workspace.reviewUndoTask?.value
+        while let scan = tab.scanTask { await scan.value }
+        #expect(!FileManager.default.fileExists(atPath: copy.primary.url.path))
+        #expect(try Data(contentsOf: source) == bytes)
+        let rawCopy = fixture.photos.appending(path: "Frame.NEF")
+        #expect(FileManager.default.fileExists(atPath: rawCopy.path) == (scenario != .ingestTogether))
+        workspace.runReviewHistory(.redo)
+        await workspace.reviewUndoTask?.value
+        while let scan = tab.scanTask { await scan.value }
+        #expect(try Data(contentsOf: copy.primary.url) == bytes)
+        #expect(try Data(contentsOf: rawCopy) == Data("Frame.NEF".utf8))
+    }
+
+    @Test func unavailableDestinationKeepsUndoUntilItsPhotosCanBeIdentified() async throws {
+        let fixture = try TrashFixture(names: ["Frame.NEF"])
+        defer { fixture.remove() }
+        let (workspace, tab) = await fixture.open()
+        let operations = try #require(workspace.operations)
+        let card = fixture.root.appending(path: "Card", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: card, withIntermediateDirectories: true)
+        let source = card.appending(path: "Frame.tif")
+        try Data([1]).write(to: source)
+        let plan = try await operations.previewIngest(groups: [IngestGroup(files: [source])], primary: fixture.photos)
+        let job = try await operations.confirmIngest(plan, after: .openFirst)
+        let copied = try await operations.run(jobID: job.id)
+        try #require(copied.isComplete)
+        let action = workspace.beginReviewAction("Ingest", leases: [tab.lease], targets: [], id: job.id)
+        let away = fixture.root.appending(path: "Disconnected", directoryHint: .isDirectory)
+        try FileManager.default.moveItem(at: fixture.photos, to: away)
+        await workspace.retainVerifiedCopies(copied, history: action)
+        try #require(action.unresolvedFiles != nil)
+        workspace.runReviewHistory(.undo)
+        await workspace.reviewUndoTask?.value
+        #expect(workspace.reviewUndoHistory.next(.undo) === action)
+        try FileManager.default.moveItem(at: away, to: fixture.photos)
+        workspace.scan(tab)
+        while let scan = tab.scanTask { await scan.value }
+        let tiff = try #require(tab.captures.first { $0.filename == source.lastPathComponent })
+        workspace.runReviewHistory(.undo)
+        await workspace.reviewUndoTask?.value
+        #expect(action.unresolvedFiles == nil)
+        #expect(workspace.reviewUndoHistory.next(.redo) === action)
+        #expect(!FileManager.default.fileExists(atPath: tiff.primary.url.path))
+        workspace.runReviewHistory(.redo)
+        await workspace.reviewUndoTask?.value
+        #expect(try Data(contentsOf: tiff.primary.url) == Data([1]))
+    }
+
+    @Test(arguments: [0, 1, 2])
+    func undoCopyProtectsOnlyOverlappingBatchPastes(_ overlap: Int) async throws {
+        let fixture = try TrashFixture(names: ["Frame.NEF", "Other.NEF"])
+        defer { fixture.remove() }
+        let (workspace, tab) = await fixture.open()
+        let originals = tab.captures
+        let sources = try ["Frame.tif", "Other.tif"].map { name in
+            let url = fixture.root.appending(path: name)
+            try Data(name.utf8).write(to: url)
+            return try #require(try PhotoLibrary.currentCapture(containing: url))
+        }
+        let input = PhotoFileSelection(sources, lease: FolderLease(fixture.root))
+        let destination = PhotoDropDestination(fixture.photos, workspace: workspace)
+        try #require(workspace.receivePhotoDrop(input, into: destination, move: false))
+        await workspace.dropTransferTask?.value
+        while let scan = tab.scanTask { await scan.value }
+        let copies = tab.captures.filter { $0.filename.hasSuffix(".tif") }
+        try #require(copies.count == 2)
+        let action = try #require(workspace.reviewUndoHistory.next(.undo))
+        tab.selection = Set(copies.prefix(overlap).map(\.id) + originals.prefix(2 - overlap).map(\.id))
+        workspace.refreshSelectionMetadata(in: .grid)
+        workspace.rememberMetadataPasteFields([.metadata(.caption)])
+        let snapshot = EditorialMetadataSnapshot(values: XMPMetadata(caption: "Pending"), creators: [])
+        try #require(workspace.stageSelectionMetadataPaste(.init(sourceName: "Other.jpg", snapshot: snapshot)))
+        defer { workspace.discardSelectionMetadataEdits() }
+        let session = try #require(workspace.selectionMetadataSession)
+        try #require(session.isDirty)
+
+        workspace.runReviewHistory(.undo)
+        await workspace.reviewUndoTask?.value
+        #expect(workspace.reviewUndoHistory.next(overlap == 0 ? .redo : .undo) === action)
+        #expect(session.isDirty)
+        for copy in copies {
+            #expect(FileManager.default.fileExists(atPath: copy.primary.url.path) == (overlap > 0))
+        }
+        for raw in originals { #expect(try Data(contentsOf: raw.primary.url) == Data(raw.filename.utf8)) }
+        if overlap == 0 {
+            workspace.discardSelectionMetadataEdits()
+            workspace.runReviewHistory(.redo)
+            await workspace.reviewUndoTask?.value
+        }
+    }
+
     @Test func trashStartsImmediatelyAndUndoRestoresCurrentSidecars() async throws {
         let fixture = try TrashFixture(names: ["Pair.NEF", "Pair.JPG", "Pair.acr", "Other.JPG"])
         defer { fixture.remove() }
@@ -308,6 +583,61 @@ struct PhotoTrashSerializationTests {
         #expect(survivor.filename == remaining.lastPathComponent)
         #expect(workspace.marksStore.entry(for: survivor.id).isTagged)
         #expect(workspace.canMovePhotosToTrash([survivor], in: tab))
+    }
+
+    @Test(arguments: [1, 2], [false, true])
+    func stoppedUndoTrashKeepsMarksOnlyForRestoredPhotos(_ count: Int, sameStem: Bool) async throws {
+        let names = sameStem ? ["Frame.tif", "Frame.NEF"] : ["First.JPG", "Second.JPG"]
+        let fixture = try TrashFixture(names: names)
+        defer { fixture.remove() }
+        let (workspace, tab) = await fixture.open()
+        let worker = try #require(workspace.operations)
+        let photos = try names.map { name in try #require(tab.captures.first { $0.filename == name }) }
+        let marks = [LocalMark(label: .blue, usesStemID: !sameStem), LocalMark(picked: true, label: .green, usesStemID: true)]
+        for (photo, mark) in zip(photos, marks) { workspace.marksStore.setLocalMark(mark, for: photo.id) }
+        workspace.requestPhotoTrash(photos, in: tab, window: .contactSheet)
+        await workspace.dropTransferTask?.value
+        while let scan = tab.scanTask { await scan.value }
+        let action = try #require(workspace.reviewUndoHistory.next(.undo))
+        guard case .locations(let locations) = action.effect else { Issue.record("Missing Trash receipts"); return }
+        try #require(locations.count == 2)
+        let stopAt = locations[count - 1].original
+        let generation = workspace.reviewUndoHistory.generation
+        let undo = Task {
+            try await workspace.replayLocations(locations, using: worker, action: action, jobID: UUID()) { receipt in
+                if receipt.original == stopAt { withUnsafeCurrentTask { $0?.cancel() } }
+            }
+        }
+        do {
+            try await undo.value
+            Issue.record("The stop was not reported.")
+        } catch let failure as LocationReplayFailure {
+            #expect(failure.stopped)
+            #expect(failure.verified.count == count)
+        }
+        workspace.reviewUndoHistory.complete(action, direction: .undo, started: generation)
+        func checkRestored(_ restored: Int) throws {
+            var expected: [String: LocalMark] = [:]
+            for (index, photo) in photos.enumerated() {
+                #expect(FileManager.default.fileExists(atPath: photo.primary.url.path) == (index < restored))
+                guard index < restored else { continue }
+                let current = try #require(try PhotoLibrary.currentCapture(containing: photo.primary.url))
+                var mark = marks[index]
+                mark.usesStemID = !current.usesFilenameID
+                expected[current.id] = mark
+            }
+            #expect(workspace.marksStore.localSnapshot == expected)
+        }
+        try checkRestored(count)
+        for direction in [ReviewHistoryDirection.redo, .undo] {
+            workspace.runReviewHistory(direction)
+            await workspace.reviewUndoTask?.value
+            while let scan = tab.scanTask { await scan.value }
+            try checkRestored(direction == .undo ? count : 0)
+        }
+        if count < locations.count {
+            _ = try await worker.reverseLocations(Array(locations.dropFirst(count))) { _ in }
+        }
     }
 
     @Test func undoAndRedoTrashRestoreOnlyTheLocalMarksThatMoved() async throws {

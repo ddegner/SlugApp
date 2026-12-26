@@ -76,14 +76,14 @@ final class ReviewPhotoDrag: NSObject, NSDraggingSource {
         var rasterCounts: [String: Int] = [:]
         var companions: [String: Int] = [:]
         for file in files {
-            switch file.kind {
+            switch file.role {
             case .raw:
                 rawCounts[file.url.pathExtension.uppercased(), default: 0] += 1
-            case .raster:
+            case .developedImage:
                 let suffix = file.url.pathExtension
                 let format = PhotoFile.Kind.isJPEGExtension(suffix) ? "JPG" : suffix.uppercased()
                 rasterCounts[format, default: 0] += 1
-            case .xmp, .adjustment, .audio:
+            case .sidecar, .audio:
                 companions[file.url.pathExtension.uppercased(), default: 0] += 1
             }
         }
@@ -468,9 +468,12 @@ extension Workspace {
         }
     }
 
-    private func reserveDrop(_ plan: FileJob) throws {
+    func reserveDrop(_ plan: FileJob, for drop: PhotoDropPlan) throws {
         let paths = plan.items.flatMap { [$0.source, $0.destination] }
         if let reason = newTransferPlanBlock(for: paths) { throw HandoffAdmissionError(reason: reason) }
+        if hasUnfinishedMetadataEdit(removing: drop.filesToRemove(in: plan)) {
+            throw HandoffAdmissionError(reason: "Finish the metadata edits before moving or replacing these files.")
+        }
         transferWorkflow.reservations?[plan.id] = TransferReservation(
             captureIDs: Set(paths.map { CopyDestinations.captureID(for: $0) }), kind: .copy)
     }
@@ -513,9 +516,12 @@ extension Workspace {
                 }
             }
             defer { withExtendedLifetime((received, selection, lease)) {} }
+            let reserve: @Sendable (FileJob) async throws -> Void = { [self] plan in
+                try await reserveDrop(plan, for: drop)
+            }
             let plan: FileJob
             if selection?.duplicateInPlace == true {
-                plan = try await operations.planDuplicates(groups, jobID: id, beforeCommit: reserveDrop)
+                plan = try await operations.planDuplicates(groups, jobID: id, beforeCommit: reserve)
             } else {
                 let preview = try await operations.previewPhotoTransfer(groups: groups, destination: lease.url, jobID: id)
                 let duplicate = !preview.conflicts.isEmpty && drop.copyInPlace
@@ -525,7 +531,7 @@ extension Workspace {
                 guard let choices else { throw CancellationError() }
                 let order = selection == nil ? sources + received.stagedFiles.map(\.url) : []
                 guard let accepted = try await operations.confirmPhotoTransfer(
-                    preview, choices: choices, finderOrder: order, beforeCommit: reserveDrop
+                    preview, choices: choices, finderOrder: order, beforeCommit: reserve
                 ) else {
                     throw FileOperationError.noFiles
                 }
@@ -534,14 +540,12 @@ extension Workspace {
             diagnostic.transferID = plan.id
             recordJobLog(jobID: id, workflow: .application, step: "Start",
                          message: "\(plan.items.count) files", affectedPath: lease.url.path, context: diagnostic)
-            let members = move ? plan.items.filter { $0.group < drop.originalGroupCount } : []
+            let members = plan.items.filter { drop.movingGroups.contains($0.group) }
             let movedGroups = Set(members.lazy.map(\.group))
-            let parents = Set(members.lazy.map { $0.source.deletingLastPathComponent() })
+            let affected = holdReviewForChanges(at: members.map(\.source) + plan.items.map(\.destination))
+            defer { resumeReview(affected) }
             if !movedGroups.isEmpty {
                 history.name = plan.isFileDrop ? "Move Files" : (movedGroups.count == 1 ? "photo move" : "move of \(movedGroups.count) photos")
-                history.targets = reviewFileTargets(members)
-            } else {
-                history.targets = Set(plan.items.map { CopyDestinations.captureID(for: $0.destination) })
             }
             dropJobStatus = JobStatus(id: id, workflow: .application, phase: .running,
                                       progress: .init(completed: 0, total: plan.items.count),
@@ -559,7 +563,7 @@ extension Workspace {
                 throw HandoffAdmissionError(reason: failed?.error ?? "Some files could not be copied.")
             }
             if movedGroups.isEmpty {
-                retainVerifiedCopies(copy, history: history)
+                await retainVerifiedCopies(copy, history: history)
             } else {
                 failureStage = .retireSource
                 try await finishPhotoMove(copy, operations: operations, history: history, statusID: id, groups: movedGroups)
@@ -568,19 +572,9 @@ extension Workspace {
             showJobOutcome(JobStatus(id: id, workflow: .application, phase: .done,
                                      destination: lease.url.path, message: "\(copy.completedCount) files done.",
                                      titleOverride: finished), context: diagnostic)
-            refreshMovedPhotoFolders(parents.union(copy.items.lazy.map { $0.destination.deletingLastPathComponent() }))
         } catch {
             if diagnostic.failure == nil { diagnostic.failure = .init(stage: failureStage, error: error) }
             reportDropFailure(error, at: destination.requestedURL, title: title, id: id, context: diagnostic)
-        }
-    }
-
-    func refreshMovedPhotoFolders(_ touched: Set<URL>) {
-        for tab in tabs where !tab.isLoading {
-            let folder = tab.lease.url.resolvingSymlinksInPath()
-            if touched.contains(where: {
-                Self.includesDirectory($0.pathComponents, under: folder.pathComponents, includingSubfolders: tab.includesSubfolders)
-            }) { scan(tab) }
         }
     }
 

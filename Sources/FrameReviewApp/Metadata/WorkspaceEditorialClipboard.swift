@@ -64,45 +64,89 @@ extension Workspace {
     }
 
     func canCopyEditorialMetadata(from capture: PhotoCapture) -> Bool {
+        editorialCopyInput(for: capture) != nil
+    }
+
+    private func editorialCopyInput(for capture: PhotoCapture) -> (patch: XMPPatch?, version: XMPVersion?)? {
         guard !isQuitting, !hasReviewModal, let tab = activeTab, tab.canReviewPhotos,
               tab.byID[capture.id] == capture, !capture.hasAmbiguousCompanions,
-              !marksStore.isWriting(capture.id), editorialPastes[capture.id] == nil else { return false }
-        guard let draft = draftStore.draft(for: capture.id), draft.isDirty else { return true }
-        return draft.source == capture.primary && draft.invalidKeywordInput == nil && marksStore.error(for: capture.id) == nil
-            && sidecarWriteProblem(for: capture) == nil
+              !marksStore.isWriting(capture.id), editorialPastes[capture.id] == nil else { return nil }
+        // Only checked corrections to this source belong in the snapshot. The remaining
+        // values come from this photo, including fields that differ across the group.
+        if let session = selectionMetadataSession(editing: capture), !session.draft.checked.isEmpty {
+            guard !session.draft.isPaste, session.canSave, !needsHiddenReview(session.draft),
+                  let version = session.copyBaseline(for: capture) else { return nil }
+            return (session.draft.patch, version)
+        }
+        guard let draft = draftStore.draft(for: capture.id), draft.isDirty else { return (nil, nil) }
+        guard draft.matches(capture), draft.invalidKeywordInput == nil, marksStore.error(for: capture.id) == nil,
+              sidecarWriteProblem(for: capture) == nil else { return nil }
+        return (draft.edits.patch, draft.snapshot.version)
     }
 
     var canPasteEditorialMetadata: Bool { canPasteEditorialMetadata(in: activeReviewMode) }
 
     func canPasteEditorialMetadata(in mode: ReviewMode) -> Bool {
-        guard editorialClipboard != nil else { return false }
-        let scope = selectionMetadataScope(in: mode)
-        return canPasteEditorialMetadata(editingSelection: scope != nil,
-                                         session: selectionMetadataSession(for: scope), surface: mode)
+        pasteMetadataAction(in: mode).isEnabled
     }
 
-    func canPasteEditorialMetadata(editingSelection: Bool, session: SelectionMetadataSession?, surface: ReviewMode? = nil) -> Bool {
-        guard !isQuitting, !hasReviewModal, editorialCopyRequest == nil,
-              editorialClipboard != nil, let tab = activeTab else { return false }
-        if editingSelection {
-            guard tab.canWrite else { return false }
-            guard let session else { return true }
-            return session.canStagePaste
+    /// Details edits a visible group, or the current candidate when there is no group.
+    /// A context click can explicitly name a different photo and load it first.
+    private func editorialPasteTargets(in mode: ReviewMode, tab: ReviewTab) -> [PhotoCapture] {
+        if tab.selectionSize == .multiple {
+            let selected = tab.selectedCaptures(in: mode)
+            if selected.count > 1 { return selected }
         }
-        let mode = surface ?? activeReviewMode
-        guard let capture = tab.focused(in: mode), tab.markingTargets(in: mode).first == capture,
-              canWriteMetadata(for: capture, in: tab),
-              !marksStore.isWriting(capture.id), editorialPastes[capture.id] == nil,
-              let draft = inspectorDraft(for: capture) else { return false }
-        return !draft.isDirty
+        guard let photo = tab.focused(in: mode), tab.markingTargets(in: mode).first == photo else { return [] }
+        return [photo]
+    }
+
+    func pasteMetadataAction(
+        in mode: ReviewMode, clicked: [PhotoCapture]? = nil, choose: ((EditorialClipboard) -> Void)? = nil
+    ) -> ReviewCommandAction {
+        guard let clipboard = editorialClipboard else { return .init(isEnabled: false, reason: "Copy metadata first.") {} }
+        guard let tab = activeTab else { return .unavailable }
+        let current = editorialPasteTargets(in: mode, tab: tab)
+        let targets = clicked ?? current
+        let needsFocus = targets != current
+        guard !needsFocus || (targets.count == 1 && choose != nil) else { return .unavailable }
+        let lease = tab.lease
+        func problem() -> String? {
+            guard !isQuitting, !hasReviewModal, !transferReconnectIsKey else { return "Finish the open dialog first." }
+            guard editorialCopyRequest == nil else { return "Wait for Copy Metadata to finish." }
+            guard let first = targets.first else { return "Choose a photo to receive metadata." }
+            for photo in targets {
+                guard tab.byID[photo.id] == photo, canWriteMetadata(for: photo, in: tab) else {
+                    return transferBlock(for: photo) ?? sidecarWriteProblem(for: photo) ?? "Metadata is unavailable for \(photo.filename)."
+                }
+                if marksStore.isWriting(photo.id) { return "Wait for \(photo.filename) to finish saving." }
+                if editorialPastes[photo.id] != nil || draftStore.draft(for: photo.id)?.isDirty == true {
+                    return "Finish editing \(photo.filename) first."
+                }
+            }
+            if targets.count > 1 {
+                guard let scope = selectionMetadataScope(in: mode) else { return "Check the selected photos." }
+                if let session = selectionMetadataSession(for: scope), !session.canStagePaste {
+                    return session.message ?? "Finish editing the selected photos first."
+                }
+            } else if !needsFocus && inspectorDraft(for: first) == nil {
+                return "Wait for the photo’s metadata to load."
+            }
+            return nil
+        }
+        let reason = problem()
+        return .init(isEnabled: reason == nil, reason: reason) {
+            guard self.activeTab === tab, tab.lease === lease, self.editorialClipboard === clipboard,
+                  self.editorialPasteTargets(in: mode, tab: tab) == current, problem() == nil else { return }
+            if needsFocus { choose?(clipboard) }
+            else { self.stageEditorialPaste(clipboard, in: mode, tab: tab) }
+        }
     }
 
     @discardableResult
     func copyEditorialMetadata(from source: PhotoCapture? = nil) -> Task<Void, Never>? {
-        guard let capture = source ?? focusedCapture, canCopyEditorialMetadata(from: capture),
+        guard let capture = source ?? focusedCapture, let input = editorialCopyInput(for: capture),
               let lease = activeTab?.lease else { return nil }
-        let draft = draftStore.draft(for: capture.id).flatMap { $0.isDirty ? $0 : nil }
-        let patch = draft?.edits.patch
         let order = preferences.metadataReadOrder
         editorialCopyTask?.cancel()
         let request = UUID()
@@ -120,7 +164,7 @@ extension Workspace {
             }
             do {
                 let snapshot = try await metadata.readEditorialMetadataSnapshot(
-                    for: capture, applying: patch, expectedSidecarVersion: draft?.snapshot.version, readOrder: order
+                    for: capture, applying: input.patch, expectedSidecarVersion: input.version, readOrder: order
                 )
                 guard !Task.isCancelled, editorialCopyRequest == request else { return }
                 editorialClipboard = EditorialClipboard(sourceName: capture.filename, snapshot: snapshot)
@@ -133,8 +177,10 @@ extension Workspace {
     }
 
     func pasteEditorialMetadata(surface: ReviewMode? = nil) {
-        let mode = surface ?? activeReviewMode
-        guard canPasteEditorialMetadata(in: mode), let clipboard = editorialClipboard, let tab = activeTab else { return }
+        pasteMetadataAction(in: surface ?? activeReviewMode).perform()
+    }
+
+    private func stageEditorialPaste(_ clipboard: EditorialClipboard, in mode: ReviewMode, tab: ReviewTab) {
         let role: ReviewWindow = mode == .grid ? .contactSheet : .preview
         let staged: EditorialMetadataDraft
         if let scope = selectionMetadataScope(in: mode) {
@@ -150,6 +196,7 @@ extension Workspace {
             editorialPastes[capture.id] = paste
             staged = paste.draft
         } else { return }
+        windowCommands(for: role)?.revealDetails?()
         captionFocusRequest = nil
         if batchEditor.window == role { batchEditor.window = nil }
         let focus = focusCoordinator(for: role)
@@ -170,10 +217,9 @@ extension Workspace {
         return editorialPastes[capture.id]?.draft === draft
     }
 
-    func rememberMetadataPaste(_ draft: EditorialMetadataDraft) {
-        guard let clipboard = draft.clipboard else { return }
-        clipboard.appliedClears = draft.checked.filter { draft.value(for: $0) == .empty }
-        rememberMetadataPasteFields(draft.checked)
+    func rememberMetadataPaste(_ clipboard: EditorialClipboard, edits: InspectorEdits) {
+        clipboard.appliedClears = Set(edits.compactMap { $0.value == .clear ? $0.key : nil })
+        rememberMetadataPasteFields(Set(edits.keys))
     }
 
     func rememberMetadataPasteFields(_ fields: Set<InspectorField>) {

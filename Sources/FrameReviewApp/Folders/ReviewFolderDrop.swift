@@ -41,7 +41,7 @@ extension Workspace {
         }
         guard !reservedMetadataPhotoIDs.contains(where: overlaps),
               !drafts.contains(where: { overlaps($0.key) && $0.value.isDirty }),
-              !editorialPastes.contains(where: { $0.value.draft.hasPendingChanges && overlaps($0.key) }),
+              pendingMetadataEdit(matching: overlaps) == nil,
               !metadataSaves.interruptedSidecars.keys.contains(where: overlaps),
               !marksStore.unresolvedFiles.keys.contains(where: overlaps) else {
             throw HandoffAdmissionError(reason: "Resolve unfinished metadata edits before copying this folder.")
@@ -76,7 +76,7 @@ extension Workspace {
             return "Save the metadata drafts in this folder before moving it."
         }
         if reservedMetadataPhotoIDs.contains(where: includesCapture)
-            || editorialPastes.contains(where: { $0.value.draft.hasPendingChanges && includesCapture($0.key) })
+            || pendingMetadataEdit(matching: includesCapture) != nil
             || pendingTrashCaptureIDs.contains(where: includesCapture) {
             return "Finish saving metadata in this folder before moving it."
         }

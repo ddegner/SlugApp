@@ -48,8 +48,12 @@ final class ReviewTab: Identifiable {
     }
 
     func setIngestGridSlots(_ slots: [IngestGridSlot]) {
+        // Slots are scoped to this flat directory. Only a verified image with the
+        // planned filename retires its slot, even if the scanner changes its ID.
+        let published = slots.isEmpty ? [] : Set(captures.lazy.flatMap(\.files)
+            .filter { $0.kind.isImage }.map(\.url.lastPathComponent))
         let pending = slots.filter { slot in
-            if byID[slot.id] != nil { retiredIngestSlotIDs.insert(slot.id) }
+            if published.contains(slot.filename) { retiredIngestSlotIDs.insert(slot.id) }
             return !retiredIngestSlotIDs.contains(slot.id)
         }
         guard plannedIngestSlots != pending else { return }
@@ -105,13 +109,15 @@ final class ReviewTab: Identifiable {
         visible.remove(at: index)
         for offset in index..<visible.count { position[visible[offset].id] = offset }
         layoutGeneration += 1
-        removeFromSheetSelection([held.id])
+        removeFromSelection([held.id])
     }
 
-    private func removeFromSheetSelection(_ removed: Set<String>) {
-        guard !removed.isEmpty else { return }
+    /// Space may leave the range anchor on an unselected photo. A removal
+    /// clears that anchor too, without disturbing picks in another view.
+    func removeFromSelection(_ removed: Set<String>, clearingAnchorIn surface: ReviewMode? = nil) {
         if !selection.isDisjoint(with: removed) { selection.subtract(removed) }
-        if let anchor, removed.contains(anchor) { self.anchor = nil }
+        guard let anchor else { return }
+        if removed.contains(anchor) || surface.map({ positions(in: $0)[anchor] != nil }) == true { self.anchor = nil }
     }
 
     var focus: String? {
@@ -248,6 +254,7 @@ final class ReviewTab: Identifiable {
     }
     @ObservationIgnored var pendingFinderPhotos: [URL] = []
     private var pendingReviewPosition: ReviewPosition?
+    @ObservationIgnored private var restoringImages: [String: ReviewImageReference] = [:]
     var isLoading = true
     var scanError: String?
     private(set) var isDriveDisconnected = false
@@ -275,11 +282,16 @@ final class ReviewTab: Identifiable {
     @ObservationIgnored private(set) var folderScopeGeneration = 0
     @ObservationIgnored var publishedFolderScopeGeneration = 0
     @ObservationIgnored var pendingFolderRefresh: FolderEvents.Change?
-    @ObservationIgnored var withheldIngestCaptureIDs: Set<String> = []
+    @ObservationIgnored var withheldIngestImages: Set<String> = []
     @ObservationIgnored var scanRootIdentity: FolderScanRootIdentity?
     @ObservationIgnored var scanDirectoryRevision: FolderDirectoryRevision?
     @ObservationIgnored var debounce: Task<Void, Never>?
     @ObservationIgnored var isRenaming = false
+    /// A tab may be suspended across several completed commands. Resolve the
+    /// next one against the last publication, even before a new scan arrives.
+    @ObservationIgnored private var verifiedPhotos: [String: PhotoCapture]?
+    var reviewPhotos: [String: PhotoCapture] { verifiedPhotos ?? byID }
+    var hasVerifiedChanges: Bool { verifiedPhotos != nil }
     @ObservationIgnored var dateTask: Task<Void, Never>?
     @ObservationIgnored var allRatingsTask: Task<Void, Never>?
     @ObservationIgnored var needsReviewMarkRefresh = false
@@ -413,12 +425,13 @@ final class ReviewTab: Identifiable {
             reference = session.referenceID
             contactSheetViewportY = session.viewportY.map { CGFloat($0) }
             pendingReviewPosition = session.position
+            restoringImages = session.images
         }
     }
 
     isolated deinit { watcher?.cancel() }
 
-    var reviewSession: SavedReviewSession {
+    var reviewSettings: SavedReviewSession {
         let current = focus.flatMap { id in position[id].map { ReviewPosition(captureID: id, index: $0) } }
         return SavedReviewSession(
             folderPath: lease.url.path, scope: scope, sort: sort, reverse: reverse,
@@ -426,6 +439,24 @@ final class ReviewTab: Identifiable {
             position: pendingReviewPosition ?? current, selectedIDs: scope == .selected ? selection : nil,
             customSortSlot: customSortSlot, referenceID: reference, viewportY: contactSheetViewportY.map { Double($0) }
         )
+    }
+
+    var reviewSession: SavedReviewSession { savedReview(includingBrowserSelection: false) }
+
+    func savedReview(includingBrowserSelection: Bool) -> SavedReviewSession {
+        var session = reviewSettings
+        let photos = reviewPhotos
+        func remember(_ id: String?) {
+            guard let id else { return }
+            session.images[id] = photos[id].map { ReviewImageReference($0.primary) } ?? restoringImages[id]
+        }
+        remember(session.position?.captureID)
+        remember(reference)
+        if includingBrowserSelection { remember(anchor) }
+        if includingBrowserSelection || scope == .selected {
+            for id in selection { remember(id) }
+        }
+        return session
     }
 
     @discardableResult
@@ -452,13 +483,25 @@ final class ReviewTab: Identifiable {
         return changed
     }
 
-    func remapPendingReviewPosition(from source: String, to destination: String) {
-        if pendingReviewPosition?.captureID == source {
-            pendingReviewPosition?.captureID = destination
-        } else if pendingReviewPosition == nil, focus == source, let index = position[source] {
-            // The renamed ID enters the visible index on the next scan.
+    /// A new RAW can take a stem just vacated by a TIFF. Translate all the
+    /// old IDs together so neither photo can take the other's selection.
+    func followPhotos(_ mapped: (String) -> String?) {
+        let range = selectionBeforeRange
+        selection = Set(selection.compactMap(mapped))
+        selectionBeforeRange = range.map { Set($0.compactMap(mapped)) }
+        if let pending = pendingReviewPosition {
+            pendingReviewPosition = pending.following(mapped)
+        } else if let focus, let destination = mapped(focus), destination != focus, let index = position[focus] {
             pendingReviewPosition = ReviewPosition(captureID: destination, index: index)
         }
+        let held = heldFrame
+        heldFrame = nil
+        focus = focus.flatMap(mapped)
+        heldFrame = held.flatMap { frame in mapped(frame.id).map { ($0, frame.excluded) } }
+        anchor = anchor.flatMap(mapped)
+        reference = reference.flatMap(mapped)
+        survey.focus = survey.focus.flatMap(mapped)
+        arrivals = arrivals.compactMap(mapped)
     }
 
     func replaceLease(_ lease: FolderLease) {
@@ -501,10 +544,29 @@ final class ReviewTab: Identifiable {
         return lease.currentVolumeUUID == authorizedVolumeUUID
     }
 
+    func followVerifiedChanges(_ changes: [String: PhotoCapture]) {
+        guard !changes.isEmpty else { return }
+        // Vacate all the old keys first. Undo can immediately return one of
+        // them to its previous owner without a scan in between.
+        if verifiedPhotos == nil { verifiedPhotos = byID }
+        for id in changes.keys { verifiedPhotos?[id] = nil }
+        for photo in changes.values { verifiedPhotos?[photo.id] = photo }
+    }
+
+    func reviewMatches(in incoming: [PhotoCapture], published: [ReviewImageReference: String]) -> PhotoLibrary.ReviewMatches {
+        PhotoLibrary.matchReviewPhotos(in: incoming, previous: completedOnce ? reviewPhotos : [:],
+                                       saved: restoringImages, published: published)
+    }
+
+    func isRestoring(_ id: String, as photo: PhotoCapture) -> Bool {
+        !restoringImages.isEmpty && restoringImages[id] == ReviewImageReference(photo.primary)
+    }
+
     @discardableResult
     func replaceCaptures(
         _ captures: [PhotoCapture], complete: Bool, marks: [String: LocalMark], ratings: [String: Int],
-        labels: [String: String] = [:], knownLabelIDs: Set<String> = [], reviewMarks: [String: LocalMark]? = nil
+        labels: [String: String] = [:], knownLabelIDs: Set<String> = [], reviewMarks: [String: LocalMark]? = nil,
+        matches: PhotoLibrary.ReviewMatches = .init()
     ) -> [String: LocalMark]? {
         if let searchableFilenames, !filenameQuery.isEmpty {
             self.searchableFilenames = FilenameFindNames.retaining(
@@ -524,11 +586,15 @@ final class ReviewTab: Identifiable {
             precondition(previous == nil, "Duplicate capture ID")
             positions[capture.id] = index
         }
+        let regrouped = matches.moves
+        if !matches.replaced.isEmpty { followPhotos { matches.replaced.contains($0) ? nil : $0 } }
         if complete, completedOnce {
             // Initial enumeration and revisions to known photos are not arrivals.
-            let additions = captures.filter { byID[$0.id] == nil }
+            let previous = reviewPhotos
+            let surviving = Set(regrouped.values.map(\.id))
+            let additions = captures.filter { (previous[$0.id] == nil || regrouped[$0.id] != nil) && !surviving.contains($0.id) }
             if !arrivals.isEmpty || !additions.isEmpty {
-                let departed = Set(self.byID.values.lazy.filter { capturesByID[$0.id] == nil }.compactMap(\.primary.physicalIdentity))
+                let departed = Set(previous.values.lazy.filter { capturesByID[$0.id] == nil }.compactMap(\.primary.physicalIdentity))
                 arrivals = arrivals.filter { capturesByID[$0] != nil } + additions.compactMap { capture in
                     if let identity = capture.primary.physicalIdentity, departed.contains(identity) { return nil }
                     return capture.id
@@ -536,6 +602,13 @@ final class ReviewTab: Identifiable {
             }
         }
         byID = capturesByID
+        if complete {
+            restoringImages.removeAll()
+            verifiedPhotos = nil
+        } else if !restoringImages.isEmpty {
+            // Progressive batches contain whole groups. Consume each reference once.
+            restoringImages = restoringImages.filter { byID[$0.key] == nil && regrouped[$0.key] == nil }
+        }
         if !plannedIngestSlots.isEmpty { setIngestGridSlots(plannedIngestSlots) }
         capturePosition = positions
         if complete {
@@ -624,10 +697,12 @@ final class ReviewTab: Identifiable {
             }
             // Drop photos that just left the sheet. A separate pick made on the
             // Light Table outside this filter survives unrelated refreshes.
-            let removed = selection.filter { position[$0] != nil && positions[$0] == nil && byID[$0] != nil }
+            func leftSheet(_ id: String) -> Bool { position[id] != nil && positions[id] == nil && byID[id] != nil }
+            var removed = selection.filter(leftSheet)
+            if let anchor, leftSheet(anchor) { removed.insert(anchor) }
             position = positions
             layoutGeneration += 1
-            removeFromSheetSelection(removed)
+            removeFromSelection(removed)
         }
         if let afterMark, let previousIndex {
             advanceAfterMark(afterMark, from: previousIndex, in: previousOrder, mode: focusMode)

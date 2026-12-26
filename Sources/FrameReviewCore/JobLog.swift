@@ -459,23 +459,28 @@ public final class JobLog: @unchecked Sendable {
         }
     }
 
-    /// Recovery may account for more files than the live progress buffer holds.
-    /// Append them together, with the terminal event last, before retiring the journal.
-    public func recordRecovery(_ events: [JobLogEvent]) async throws {
+    /// A complete report can exceed the progress mailbox. Queue it as one
+    /// write so an immediate snapshot or quit also waits for the whole report.
+    public func recordReport(_ events: [JobLogEvent], completion: @escaping @Sendable (Result<Void, Error>) -> Void) {
+        queue.async {
+            self.drain()
+            do {
+                try self.file.appendReport(events)
+                self.writingError = nil
+                completion(.success(()))
+            } catch {
+                self.writingError = error.localizedDescription
+                completion(.failure(error))
+            }
+            for observer in self.observers.values { observer.yield(()) }
+        }
+    }
+
+    /// Append the terminal event last and wait for the write before retiring the journal.
+    public func recordReport(_ events: [JobLogEvent]) async throws {
         guard !events.isEmpty else { return }
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            queue.async {
-                self.drain()
-                do {
-                    try self.file.append(events)
-                    self.writingError = nil
-                    continuation.resume()
-                } catch {
-                    self.writingError = error.localizedDescription
-                    continuation.resume(throwing: error)
-                }
-                for observer in self.observers.values { observer.yield(()) }
-            }
+            recordReport(events) { continuation.resume(with: $0) }
         }
     }
 
@@ -484,7 +489,7 @@ public final class JobLog: @unchecked Sendable {
         await withCheckedContinuation { continuation in
             queue.async {
                 self.drain()
-                continuation.resume(returning: self.writingError == nil && self.file.entries.contains { $0.event.id == event.id })
+                continuation.resume(returning: self.writingError == nil && self.file.contains(event.id))
             }
         }
     }
@@ -619,6 +624,34 @@ public final class JobLog: @unchecked Sendable {
             needsRewrite = start > 0 || entries.count != lines.count || (data.last.map { $0 != 0x0a } ?? false)
             diskBytes = Int(clamping: size)
             loaded = true
+        }
+
+        func contains(_ id: UUID) -> Bool {
+            entries.contains { $0.event.id == id } || pending.contains { $0.id == id }
+        }
+
+        /// A process may exit after writing only part of a report. Compare
+        /// stable occurrence IDs on the same queue that appends the remainder.
+        mutating func appendReport(_ events: [JobLogEvent]) throws {
+            try loadIfNeeded()
+            var seen = Set(entries.map(\.event.id))
+            seen.formUnion(pending.map(\.id))
+            // Older exports used a random terminal ID. An archived failure
+            // also settles the command, but a group's informational “Failed”
+            // detail does not. Still fill in any missing group rows.
+            if let terminal = events.last, terminal.workflow == .export, terminal.id == terminal.jobID,
+               !seen.contains(terminal.id) {
+                func settled(_ event: JobLogEvent) -> Bool {
+                    event.workflow == .export && event.jobID == terminal.id
+                        && ((event.step == "Failed" && event.severity == .error)
+                            || event.step == "Stopped" || event.step == "Done")
+                }
+                if entries.contains(where: { settled($0.event) }) || pending.contains(where: settled) {
+                    seen.insert(terminal.id)
+                }
+            }
+            let missing = events.filter { seen.insert($0.id).inserted }
+            if !missing.isEmpty { try append(missing) }
         }
 
         mutating func append(_ events: [JobLogEvent]) throws {

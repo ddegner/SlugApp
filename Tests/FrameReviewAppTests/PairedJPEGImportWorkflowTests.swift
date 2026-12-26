@@ -10,6 +10,65 @@ import UniformTypeIdentifiers
 struct PairedJPEGImportWorkflowTests {
     nonisolated private static let nikonPath = ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_NIKON_NEF"]
 
+    @Test(arguments: [
+        (MetadataTemplateField.common(.caption), """
+            <dc:description><rdf:Alt><rdf:li xml:lang="x-default">Caption</rdf:li>
+              <rdf:li xml:lang="fr">Légende</rdf:li></rdf:Alt></dc:description>
+            """, "Légende"),
+        (MetadataTemplateField.common(.creator), """
+            <dc:creator><rdf:Seq><rdf:li>Reporter</rdf:li><rdf:li>Contributor</rdf:li></rdf:Seq></dc:creator>
+            """, "Contributor"),
+        (MetadataTemplateField.rating, "<xmp:Rating>4.5</xmp:Rating>", "4.5"),
+        (MetadataTemplateField.common(.headline), "<photoshop:Headline>News</photoshop:Headline>", "News")
+    ])
+    func retryingPairedImportSettlesOnlyItsVerifiedFields(field: MetadataTemplateField, property: String, expected: String) async throws {
+        let failure = EmbeddingGate(failingCalls: [1])
+        try await withMetadataFrames(count: 1, writer: XMPStore(), sidecars: XMPStore(beforePublish: failure.pause)) {
+            workspace, tab, frames, _ in
+            let jpeg = try #require(frames[0].raster?.url)
+            let packet = Data("http://ns.adobe.com/xap/1.0/\0".utf8) + Data("""
+                <x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                  <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+                                   xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" xmlns:dc="http://purl.org/dc/elements/1.1/">
+                    \(property)
+                  </rdf:Description>
+                </rdf:RDF></x:xmpmeta>
+                """.utf8)
+            let length = packet.count + 2
+            var original = try Data(contentsOf: jpeg)
+            original.insert(contentsOf: Data([0xff, 0xe1, UInt8(length >> 8), UInt8(length & 0xff)]) + packet, at: 2)
+            try original.write(to: jpeg)
+            let photos = try await scanTestCaptures(in: tab.lease.url)
+            tab.replaceCaptures(photos, complete: true, marks: [:], ratings: [:])
+            let photo = try #require(photos.first)
+            tab.choose(photo.id, extending: false, toggling: false)
+
+            let initial = try await workspace.preparePairedJPEGMetadataImport(.fillMissing)
+            let first = try workspace.applyBatchTemplate(initial)
+            await first.waitForCompletion()
+            let entry = workspace.marksStore.entry(for: photo.id)
+            try #require(entry.failedWrites[photo.sidecar]?.fields == [field])
+            #expect(entry.failedWrites[photo.sidecar]?.needsSavedEmbedding == false)
+            #expect(workspace.handoffBlock(for: photo) != nil)
+            #expect(!FileManager.default.fileExists(atPath: photo.sidecar.path))
+
+            let credit = XMPPatch(credit: .set("Agency"))
+            workspace.marksStore.recordWrite(credit, for: photo.id, files: [(photo.sidecar, .failed)])
+            let retry = try await workspace.preparePairedJPEGMetadataImport(.fillMissing)
+            let second = try workspace.applyBatchTemplate(retry)
+            await second.waitForCompletion()
+            try #require(second.result?.isSuccessful == true)
+            let xml = try String(contentsOf: photo.sidecar, encoding: .utf8)
+            #expect(xml.contains(expected))
+            #expect(try Data(contentsOf: jpeg) == original)
+            #expect(entry.failedWrites[photo.sidecar]?.fields == [.common(.credit)])
+            #expect(workspace.handoffBlock(for: photo) != nil)
+            workspace.marksStore.recordWrite(credit, for: photo.id, files: [(photo.sidecar, .verified)])
+            #expect(entry.failedWrites.isEmpty)
+            #expect(workspace.handoffBlock(for: photo) == nil)
+        }
+    }
+
     @Test(.enabled(if: nikonPath != nil))
     func liveNikonGridAndDetailsAgreeBeforeAndAfterReviewedImport() async throws {
         let root = FileManager.default.temporaryDirectory

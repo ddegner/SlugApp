@@ -331,6 +331,32 @@ struct JobLogTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    func recoveredGroupsKeepOneArchivedExportFailure(_ legacyID: Bool) async throws {
+        try await withLogPath { path in
+            let id = UUID()
+            let limits = JobLog.Limits(entries: 2)
+            let initial = JobLog(fileURL: path, limits: limits)
+            let prior = JobLogEvent(jobID: id, workflow: .export, severity: .error, step: "Failed",
+                                    message: "Refused.", id: legacyID ? UUID() : id)
+            initial.record(prior)
+            for _ in 0..<2 { initial.record(.init(jobID: nil, workflow: .ingest, step: "Start", message: "Copying.")) }
+            await initial.flush()
+
+            let log = JobLog(fileURL: path, limits: limits)
+            try #require(await log.snapshot(matching: .init(jobID: id)).entries.isEmpty)
+            let detail = JobLogEvent(jobID: id, workflow: .export, step: "Failed", message: "First group.")
+            let terminal = JobLogEvent(jobID: id, workflow: .export, severity: .error, step: "Failed", message: "Refused.", id: id)
+            for _ in 0..<2 {
+                try await log.recordReport([detail, terminal])
+                let entries = await log.snapshot(matching: .init(jobID: id)).entries
+                #expect(entries.map(\.id) == [detail.id])
+                let footer = await log.footerSummary(since: .distantPast)
+                #expect(footer.occurrences.map(\.id) == [prior.id])
+            }
+        }
+    }
+
     @Test func preservesAnOutsideFileIfTheLogPathIsASymbolicLink() async throws {
         try await withLogPath { path in
             let original = path.deletingLastPathComponent().appending(path: "Fixture.txt")

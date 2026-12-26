@@ -173,7 +173,7 @@ struct ExportQuitTests {
                     }
                     guard FileManager.default.fileExists(atPath: release.path) else { throw CocoaError(.fileReadNoSuchFile) }
                 }
-            }) {}
+            })
             try await ExportQuitTests.waitUntil {
                 guard let id = workflow.records.first?.id, id != previous else { return false }
                 return FileManager.default.fileExists(atPath: workflow.store.jobDirectory(id).appending(path: "result.json").path)

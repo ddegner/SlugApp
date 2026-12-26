@@ -5,6 +5,31 @@ import Testing
 
 @MainActor
 struct ReviewMarkPublicationTests {
+    @Test(arguments: [false, true], [false, true])
+    func tagReadFailureBelongsToTheUnreadablePhoto(unreadableFirst: Bool, clearingFolder: Bool) async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (workspace, tab, reader) = (fixture.workspace, fixture.tab, fixture.reader)
+        tab.enabledRatings = ReviewTab.allRatings
+        workspace.transferWorkflow.reservations = [:]
+        workspace.preferences.metadataWriteMode = .sidecar
+        let readable = tab.captures[0], unreadable = tab.captures[1]
+        let targets = unreadableFirst ? [unreadable, readable] : [readable, unreadable]
+        let task = try #require(workspace.registerReviewMark(
+            clearingFolder ? .tag(false) : nil, for: targets, in: tab, mode: .grid, clearingFolder: clearingFolder
+        ))
+        let batch = try await reader.batch(0)
+        reader.complete(0, values: batch.map { $0 == readable ? .init(rating: 4, label: nil, tagged: true) : nil })
+        await task.value
+        #expect(workspace.handoffBlock(for: readable) == nil)
+        #expect(workspace.marksStore.entry(for: readable.id).failedWrites.isEmpty)
+        #expect(workspace.marksStore.error(for: unreadable.id)?.contains(unreadable.filename) == true)
+        #expect(workspace.marksStore.entry(for: unreadable.id).failedWrites[unreadable.sidecar]?.publicationUncertain == false)
+        for photo in targets {
+            #expect(!FileManager.default.fileExists(atPath: photo.sidecar.path))
+        }
+    }
+
     @Test func discoveryRefreshesTheTagFilterEvenWhenNoWriteIsNeeded() async throws {
         let fixture = try await Fixture()
         defer { fixture.close() }

@@ -9,6 +9,51 @@ import UniformTypeIdentifiers
 import os
 
 struct PhotoLibraryTests {
+    @Test func photoRolesAreIndependentOfFormatAndStorageSupport() throws {
+        let roles: [(PhotoFile.Kind.Role, [String])] = [
+            (.raw, ["NEF", "cr3", "DNG"]),
+            (.developedImage, ["jpg", "JPEG", "jpe", "jfif", "tif", "TiFF", "HEIC", "PNG", "PSD", "avif"]),
+            (.sidecar, ["XMP", "acr"]),
+            (.audio, ["WAV"])
+        ]
+        for (role, suffixes) in roles {
+            for suffix in suffixes {
+                let kind = try #require(PhotoFile.Kind.from(extension: suffix))
+                #expect(kind.role == role)
+                #expect(kind.isImage == (role == .raw || role == .developedImage))
+                #expect(PhotoFile.Kind.sidecarKinds.contains(kind) == (role == .sidecar))
+            }
+        }
+        #expect(PhotoFile.Kind.from(extension: "txt") == nil)
+        #expect(MetadataEmbeddingFormat(fileExtension: "TiFF", kind: .raster) == .tiff)
+        #expect(MetadataEmbeddingFormat(fileExtension: "HEIC", kind: .raster) == nil)
+        #expect(!PhotoFile.Kind.isJPEGExtension("TiFF"))
+        #expect(MetadataEmbeddingFormat(fileExtension: "TIFF", kind: .raw) == nil)
+        #expect(MetadataImageKind.tiff.accepts(fileExtension: "Tif"))
+        #expect(!MetadataImageKind.jpeg.accepts(fileExtension: "TIFF"))
+        #expect(MetadataImageKind.sidecar.accepts(fileExtension: "XMP"))
+        #expect(!MetadataImageKind.sidecar.accepts(fileExtension: "acr"))
+        #expect(MetadataImageKind.qualifiedRAW(.cr2).accepts(fileExtension: "CR2"))
+        #expect((MetadataEmbeddingFormat(fileExtension: "CR2", kind: .raw) != nil) == MetadataEmbeddingFormat.cr2.isAvailable)
+    }
+
+    @Test func standaloneDevelopedImagesUseTheSamePolicyInEveryScan() async throws {
+        try await withLibrary { root in
+            for name in ["One.JPG", "Two.TiFF", "Three.HEIC", "Four.NEF", "Five.wav", "Six.acr"] {
+                try Data([1]).write(to: root.appendingPathComponent(name))
+            }
+            let flat = try await readAll(root, recursive: false)
+            #expect(flat.count == 4)
+            #expect(try await readAll(root, recursive: true) == flat)
+            for capture in flat {
+                let file = capture.primary
+                #expect(ExportFileType(file).mediaKind == file.kind)
+                #expect(capture.requiresImageSidecar == (file.name == "Three.HEIC"))
+                #expect(try PhotoLibrary.currentCapture(containing: file.url) == capture)
+            }
+        }
+    }
+
     @Test func batchCaptureDatesPreserveOffsetsLocalTimeAndModificationFallback() async throws {
         try await withLibrary { root in
             let cases: [(date: String?, offset: String?, fraction: String?)] = [
@@ -603,14 +648,31 @@ struct PhotoLibraryTests {
     }
 
     @Test func companionLookupsIncludeMixedCaseOnlyOnCaseSensitiveVolumes() {
-        let common = PhotoFile.Kind.companionExtensions(caseSensitive: false)
-        let exact = PhotoFile.Kind.companionExtensions(caseSensitive: true)
+        func candidates(caseSensitive: Bool) -> [String] {
+            var result: [String] = []
+            PhotoFile.Kind.forEachCompanion(of: "Frame", caseSensitive: caseSensitive) { name, _ in
+                result.append(String(name.dropFirst("Frame.".count)))
+                return false
+            }
+            return result
+        }
+        let common = candidates(caseSensitive: false)
+        let exact = candidates(caseSensitive: true)
         #expect(common == PhotoFile.Kind.extensions)
         #expect(Set(exact.map { $0.lowercased() }) == Set(common))
         #expect(Set(exact).count == exact.count)
         #expect(exact.contains("jPeG"))
         #expect(exact.contains("Cr3"))
         #expect(exact.contains("XmP"))
+        var dedicated: [String] = []
+        PhotoFile.Kind.forEachCompanion(of: "Frame", caseSensitive: true, planned: ["Frame.JPG"]) { name, kind in
+            if kind == .xmp { dedicated.append(name) }
+            return name == "Frame.TIFF"
+        }
+        #expect(dedicated.contains("Frame.jpg.xMp"))
+        #expect(dedicated.contains("Frame.TiFf.XMP"))
+        #expect(!dedicated.contains("Frame.HEIC.xmp"))
+        #expect(Set(dedicated).count == dedicated.count)
     }
 
     @Test func pairsMediaAndKeepsCompanionsWithinEachFolder() async throws {
@@ -1114,7 +1176,7 @@ struct PhotoLibraryTests {
             #expect(ambiguous.allSatisfy { $0.files.count == 1 })
             #expect(ambiguous.allSatisfy { $0.reviewSidecar == nil })
             #expect(initial.first { $0.id == normalID }?.primary.url == raw)
-            #expect(initial.first { $0.id == normalID }?.reviewSidecar == root.appendingPathComponent("shot.jpg.xmp"))
+            #expect(initial.first { $0.id == normalID }?.reviewSidecar == nil)
 
             try FileManager.default.removeItem(at: raw)
             let withoutRAW = try await readAll(root, recursive: recursive)

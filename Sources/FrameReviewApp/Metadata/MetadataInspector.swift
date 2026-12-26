@@ -13,17 +13,6 @@ private extension ReviewFieldIdentity {
     }
 }
 
-/// Keep live clipboard and shortcut eligibility independent of the deferred inspector content.
-private struct InspectorShortcuts: View {
-    let registration: () -> ReviewShortcutRegistration
-
-    var body: some View {
-        registration()
-            .accessibilityHidden(true)
-            .allowsHitTesting(false)
-    }
-}
-
 struct MetadataInspector: View {
     private static let chromeInset: CGFloat = 8
 
@@ -35,7 +24,7 @@ struct MetadataInspector: View {
 
     private struct KeywordEdit {
         let field: FieldFocus
-        let source: PhotoFile
+        let source: PhotoCapture
         let text: String
         let values: [String]
     }
@@ -217,13 +206,16 @@ struct MetadataInspector: View {
             let acceptsShortcuts = isPaneVisible && (editor != nil
                 ? focusedGroupField != nil || focusedGroupIPTC != nil
                 : currentEditingField != nil)
-            InspectorShortcuts {
-                ReviewShortcutRegistration(
-                    workspace: workspace, window: reviewWindow,
-                    actions: metadataShortcutActions(snapshot, editingSelection: editingSelection, session: session),
-                    acceptsTextEditingShortcuts: acceptsShortcuts
-                )
-            }
+            // Copy, Paste and Save resolve the current photo even before Details redraws.
+            // Only save-and-advance needs this inspector to restore the editing field.
+            ReviewShortcutRegistration(
+                workspace: workspace, window: reviewWindow,
+                actions: isPaneVisible && !editingSelection && deferredSnapshot != nil ? [.saveMetadata: .unavailable] : [:],
+                acceptsTextEditingShortcuts: acceptsShortcuts,
+                advance: isPaneVisible ? metadataAdvanceAction : nil
+            )
+            .accessibilityHidden(true)
+            .allowsHitTesting(false)
         }
         .sheet(item: $configuredSection) { section in
             if section == .metadata {
@@ -525,7 +517,7 @@ struct MetadataInspector: View {
                             guard permitsEditing(capture) else { return }
                             workspace.reloadMetadata(capture)
                         }
-                        if save.sidecarWriteProblem == nil, let draft = snapshot.draft, draft.isDirty, draft.source == capture.primary {
+                        if save.sidecarWriteProblem == nil, let draft = snapshot.draft, draft.isDirty, draft.matches(capture) {
                             Button("Keep Draft") {
                                 guard permitsEditing(capture), workspace.sidecarWriteProblem(for: capture) == nil else { return }
                                 workspace.recheckMetadataVersion(capture)
@@ -768,7 +760,7 @@ struct MetadataInspector: View {
                 guard let draft = displayedDraft(for: capture) else { return "" }
                 if let input = draft.invalidKeywordInput { return input }
                 let values = draft.value.keywords
-                if let keywordEdit, keywordEdit.field == field, keywordEdit.source == capture.primary,
+                if let keywordEdit, keywordEdit.field == field, keywordEdit.source.matchesEditTarget(capture),
                    keywordEdit.values == values { return keywordEdit.text }
                 return FlatKeywordInput.editorText(values)
             },
@@ -776,7 +768,7 @@ struct MetadataInspector: View {
                 guard editableMetadataDraft(for: capture) != nil else { return }
                 remember(field)
                 keywordEdit = workspace.updateInspectorKeywords(text, in: capture, tab: tab, surfaceMode: surfaceMode).map { values in
-                    KeywordEdit(field: field, source: capture.primary, text: text, values: values)
+                    KeywordEdit(field: field, source: capture, text: text, values: values)
                 }
             }
         )
@@ -839,36 +831,15 @@ struct MetadataInspector: View {
     }
 
     private func hasInvalidKeywords(_ capture: PhotoCapture, draft: MetadataDraft?) -> Bool {
-        draft?.source == capture.primary && draft?.invalidKeywordInput != nil
+        draft?.matches(capture) == true && draft?.invalidKeywordInput != nil
     }
 
-    private func metadataShortcutActions(
-        _ snapshot: InspectorPresentationSnapshot, editingSelection: Bool, session: SelectionMetadataSession?
-    ) -> [ShortcutCommand: ReviewCommandAction] {
-        guard isPaneVisible else { return [:] }
-        let mode = surfaceMode ?? workspace.activeReviewMode
-        let canCopy = snapshot.capture.map { workspace.canCopyEditorialMetadata(from: $0) } ?? false
-        // Leave Save Metadata to the live command resolver. A paste and ⌘S can
-        // arrive before SwiftUI refreshes the inspector's registered actions.
-        var actions: [ShortcutCommand: ReviewCommandAction] = [
-            .copyMetadata: .init(isEnabled: canCopy) {
-                if let capture = snapshot.capture { workspace.copyEditorialMetadata(from: capture) }
-            },
-            .pasteMetadata: .init(isEnabled: workspace.canPasteEditorialMetadata(
-                editingSelection: editingSelection, session: session, surface: mode
-            )) { workspace.pasteEditorialMetadata(surface: mode) }
-        ]
-        if editingSelection { return actions }
-        guard let capture = snapshot.capture, permitsEditing(capture) else {
-            actions[.saveMetadata] = .unavailable
-            return actions
+    private func metadataAdvanceAction(in mode: ReviewMode, direction: Int) -> ReviewCommandAction {
+        guard workspace.activeTab === tab, mode == (surfaceMode ?? workspace.activeReviewMode),
+              let capture = tab.focused(in: mode), permitsEditing(capture) else { return .unavailable }
+        return workspace.metadataSaveAction(in: mode, displayed: capture) {
+            saveAndNext(capture, direction: direction)
         }
-        for (command, direction) in [(ShortcutCommand.saveAndNext, 1), (.saveAndPrevious, -1)] {
-            actions[command] = workspace.metadataSaveAction(in: mode, displayed: capture) {
-                saveAndNext(capture, direction: direction)
-            }
-        }
-        return actions
     }
 
     private func saveCurrentMetadata(_ capture: PhotoCapture) {

@@ -82,8 +82,8 @@ extension Workspace {
     private func authorizeFolderMutation(_ mutation: FolderMutation, source: FolderLease, identity: FolderScanRootIdentity,
                                          destination: URL?, in window: ReviewWindow) {
         guard canAcceptFolderTransfer else { return }
-        if mutation.changesSource, let scope = uncommittedSelectionMetadataScope(in: source.url),
-           deferSelectionMetadataDeparture(in: scope.tabID, window: window, resume: { [weak self] in
+        if mutation.changesSource,
+           deferSelectionMetadataDeparture(matching: { PhotoLibrary.captureID($0, isWithin: source.url) }, window: window, resume: { [weak self] in
                self?.authorizeFolderMutation(mutation, source: source, identity: identity, destination: destination, in: window)
            }) { return }
 

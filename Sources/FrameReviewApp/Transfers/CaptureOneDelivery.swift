@@ -37,7 +37,22 @@ final class CaptureOneDelivery {
 
     var protectedSources: Set<URL>? { readError == nil ? Set(receipts.values.flatMap(\.originals)) : nil }
     var unverifiedOutcomes: [JobStatus] {
-        receipts.values.sorted { $0.startedAt > $1.startedAt }.compactMap(\.unverifiedStatus)
+        receipts.values.sorted { $0.startedAt > $1.startedAt }.compactMap { receipt in
+            receipt.unverifiedStatus.map { includingGroupTotals($0, total: receipt.groupCount) }
+        }
+    }
+
+    /// Check Result can confirm the outstanding catalog but cannot send later groups.
+    /// The group count survives retirement of the ordered report and predates it.
+    func includingGroupTotals(_ status: JobStatus, total: Int?) -> JobStatus {
+        guard let total else { return status }
+        var counts = DeliveryCounts(total: total)
+        for receipt in receipts.values where receipt.jobID == status.id { counts.include(receipt.groupOutcome) }
+        var result = status
+        if result.phase == .done && counts.accepted != total { result.phase = .failed }
+        result.progress = .init(completed: counts.accepted, total: total)
+        result.message = [status.message, counts.summary].compactMap { $0 }.joined(separator: "\n")
+        return result
     }
 
     func dismissRequest() {

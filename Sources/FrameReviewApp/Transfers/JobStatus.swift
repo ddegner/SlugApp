@@ -2,6 +2,38 @@ import Foundation
 import FrameReviewCore
 import Observation
 
+extension OperationOutcome {
+    var deliveryStep: String {
+        switch self {
+        case .verified: "Accepted"
+        case .failed: "Failed"
+        case .uncertain: "Unconfirmed"
+        case .unattempted: "Unsent"
+        }
+    }
+}
+
+/// Each requested destination contributes exactly once, including those with no receipt.
+struct DeliveryCounts {
+    let total: Int
+    private(set) var accepted = 0
+    private(set) var failed = 0
+    private(set) var unconfirmed = 0
+    var unsent: Int { total - accepted - failed - unconfirmed }
+    var summary: String {
+        "\(accepted) accepted · \(failed) failed · \(unconfirmed) unconfirmed · \(unsent) unsent"
+    }
+
+    mutating func include(_ outcome: OperationOutcome) {
+        switch outcome {
+        case .verified: accepted += 1
+        case .failed: failed += 1
+        case .uncertain: unconfirmed += 1
+        case .unattempted: break
+        }
+    }
+}
+
 extension JobLogWorkflow {
     init(_ summary: FileJobSummary) {
         if summary.kind == .rename { self = .rename }
@@ -68,6 +100,8 @@ struct JobStatus: Equatable, Identifiable {
     var canStop = false
     var isQueued = false
     var titleOverride: String?
+    /// A recoverable command can identify the same report across launches.
+    var reportID: UUID?
     // The provider receipt stays available for duplicate prevention and read-only verification.
     var terminalOutcome: JobStatus {
         guard workflow == .export || workflow == .captureOneCatalog,
@@ -75,6 +109,25 @@ struct JobStatus: Equatable, Identifiable {
         var result = self
         result.phase = .failed
         return result
+    }
+
+    func outcomeEvent(context: JobLogEvent.Context = .init(), logStep: String? = nil) -> JobLogEvent {
+        let severity: JobLogSeverity = switch phase {
+        case .failed, .needsAttention: .error
+        case .stopped, .awaitingResult, .awaitingVerification: .warning
+        default: .info
+        }
+        let awaitingResult = phase == .awaitingResult || phase == .awaitingVerification
+        var context = context
+        context.action = context.action ?? titleOverride
+        if let primary {
+            context.transfer = .init(primary: primary, backup: backup, backupPath: backupDestination)
+        }
+        return JobLogEvent(jobID: id, workflow: workflow, severity: severity,
+                           step: logStep ?? phase.title, message: message ?? progressLabel ?? headline,
+                           affectedPath: destination, id: reportID ?? UUID(),
+                           attention: awaitingResult ? .untilJobCompletes : nil,
+                           context: context == .init() ? nil : context)
     }
 
     var showsProgressImmediately: Bool {
@@ -97,7 +150,7 @@ struct JobStatus: Equatable, Identifiable {
         let singular = progress.total == 1
         let units = switch workflow {
         case .export where phase.active: singular ? "photo prepared" : "photos prepared"
-        case .export: singular ? "group accepted" : "groups accepted"
+        case .export, .captureOneCatalog: singular ? "group accepted" : "groups accepted"
         case .printPhotos: singular ? "print segment accepted" : "print segments accepted"
         case .ingest where phase == .preparing: singular ? "photo checked" : "photos checked"
         case .ingest, .autoIngest, .copyPhotos: "copied"
@@ -134,28 +187,32 @@ struct JobStatus: Equatable, Identifiable {
         )
     }
 
-    static func exportOutcome(_ record: ExportJobRecord) -> Self {
-        var phase: Phase
-        if record.hasConfirmedDelivery {
-            phase = .done
-        } else if record.refusedBeforeLaunch == true {
-            phase = .failed
-        } else if record.stoppedBeforeLaunch || record.interruptedOnQuit == true {
-            phase = .stopped
-        } else if record.failed > 0 || record.message != nil {
-            phase = .failed
-        } else if record.cooperativeStopRequested == true, record.runnerReturned {
-            phase = .stopped
-        } else {
-            phase = record.runnerReturned ? .failed : .awaitingResult
-        }
+    /// The worker stops at the first unsuccessful handoff. A real failure
+    /// survives Stop, but an outstanding confirmation alone is not a failure
+    /// when the user stopped the command.
+    static func exportPhase(_ record: ExportJobRecord?, command: ExportBatch.Result? = nil) -> Phase {
+        if command?.problem != nil { return .failed }
+        guard let record else { return command?.stopped == true ? .stopped : .failed }
+        if record.groupOutcome == .failed || (!record.stoppedBeforeLaunch && record.failureReason != nil) { return .failed }
+        if command?.stopped == true || record.stoppedBeforeLaunch || record.interruptedOnQuit == true
+            || (record.cooperativeStopRequested == true && record.runnerReturned) { return .stopped }
+        if command?.isSuccessful ?? record.hasConfirmedDelivery { return .done }
+        return record.runnerReturned ? .failed : .awaitingResult
+    }
+
+    static func exportOutcome(_ record: ExportJobRecord, command: ExportBatch.Result? = nil) -> Self {
+        let phase = exportPhase(record, command: command)
         let unattempted = record.stoppedBeforeLaunch ? record.pending : 0
         let count = "\(record.accepted) exported · \(record.failed) failed · \(record.pending - unattempted) uncertain · \(unattempted) unattempted"
-        let message = record.deliveryUnknown
-            ? ["The exporter did not confirm the complete job.", count, record.message].compactMap { $0 }.joined(separator: " ")
-            : record.message ?? count
-        return JobStatus(id: record.id, workflow: .export, phase: phase,
-                         destination: record.manifest.destination, message: message)
+        let message: String
+        if record.stoppedBeforeLaunch {
+            message = record.failureReason ?? count
+        } else {
+            let warning = record.deliveryUnknown ? "The exporter did not confirm the complete job." : nil
+            message = [warning, record.failureReason, count].compactMap { $0 }.joined(separator: " ")
+        }
+        return JobStatus(id: record.commandID, workflow: .export, phase: phase,
+                         destination: record.manifest.destination, message: message, reportID: record.commandID)
     }
 }
 
@@ -267,7 +324,7 @@ extension Workspace {
                                           destination: exports.draft?.destination, canStop: !stopping))
             case let .sending(id, stopRequested):
                 let record = exports.record(for: id)
-                statuses.append(JobStatus(id: record?.batchID ?? id, workflow: .export, phase: stopRequested ? .stopping : .running,
+                statuses.append(JobStatus(id: record?.commandID ?? id, workflow: .export, phase: stopRequested ? .stopping : .running,
                                           destination: record?.manifest.destination,
                                           message: exports.jobError(for: id), canStop: !stopRequested))
             }
@@ -292,22 +349,15 @@ extension Workspace {
 
     @discardableResult
     func showJobOutcome(_ status: JobStatus, context: JobLogEvent.Context = .init(), logStep: String? = nil) -> JobLogEvent {
+        let event = presentJobOutcome(status, context: context, logStep: logStep)
+        jobLog.record(event)
+        return event
+    }
+
+    /// A delivery publishes this event together with its destination rows.
+    func presentJobOutcome(_ status: JobStatus, context: JobLogEvent.Context = .init(), logStep: String? = nil) -> JobLogEvent {
         let status = status.terminalOutcome
-        let severity: JobLogSeverity = switch status.phase {
-        case .failed, .needsAttention: .error
-        case .stopped, .awaitingResult, .awaitingVerification: .warning
-        default: .info
-        }
-        let awaitingResult = status.phase == .awaitingResult || status.phase == .awaitingVerification
-        var context = context
-        context.action = context.action ?? status.titleOverride
-        if let primary = status.primary {
-            context.transfer = .init(primary: primary, backup: status.backup, backupPath: status.backupDestination)
-        }
-        let event = recordJobLog(jobID: status.id, workflow: status.workflow, severity: severity,
-                                 step: logStep ?? status.phase.title, message: status.message ?? status.progressLabel ?? status.headline,
-                                 affectedPath: status.destination, attention: awaitingResult ? .untilJobCompletes : nil,
-                                 context: context == .init() ? nil : context)
+        let event = status.outcomeEvent(context: context, logStep: logStep)
         if status.phase == .done, [.saveMetadata, .batchMetadata, .embedMetadata].contains(status.workflow) {
             // The edited value is the confirmation. Keep the verification receipt in the Log.
             dismissJobOutcome(status.id)

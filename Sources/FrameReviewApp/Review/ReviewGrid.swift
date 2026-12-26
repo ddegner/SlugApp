@@ -555,7 +555,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
 
     private func gridItemIDs() -> [String] {
         guard let ingestPresentation, !ingestSlotsByID.isEmpty else { return tab.visible.map(\.id) }
-        var waiting = tab.plannedIngestSlots.filter { tab.byID[$0.id] == nil }
+        var waiting = tab.plannedIngestSlots
         if ingestPresentation.reverse { waiting.reverse() }
         var nextSlot = waiting.startIndex
         var ids: [String] = []

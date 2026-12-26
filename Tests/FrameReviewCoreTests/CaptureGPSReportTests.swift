@@ -6,6 +6,21 @@ import UniformTypeIdentifiers
 @testable import FrameReviewMetadata
 
 struct CaptureGPSReportTests {
+    @Test func metadataSourcesIdentifyTheSameImagesForLocationsAndCaptions() {
+        func pair(_ source: MetadataReadOrder.Source) -> String? {
+            source.value(primary: "Frame.NEF", role: .raw, paired: "Frame.JPG", sidecar: "Frame.xmp")
+        }
+        func standalone(_ source: MetadataReadOrder.Source) -> String? {
+            source.value(primary: "Frame.TIFF", role: .developedImage, paired: nil, sidecar: "Frame.TIFF.xmp")
+        }
+        #expect(pair(.raw) == "Frame.NEF")
+        #expect(pair(.developedImage) == "Frame.JPG")
+        #expect(pair(.sidecar) == "Frame.xmp")
+        #expect(standalone(.raw) == nil)
+        #expect(standalone(.developedImage) == "Frame.TIFF")
+        #expect(standalone(.sidecar) == "Frame.TIFF.xmp")
+    }
+
     @Test(arguments: [UTType.jpeg, .heic])
     func readsImageIOCoordinatesInBothHemispheres(type: UTType) throws {
         try withFixture { root in

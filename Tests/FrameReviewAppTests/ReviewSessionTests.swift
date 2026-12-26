@@ -99,6 +99,69 @@ struct ReviewSessionTests {
         #expect(restored.focused?.id == last.id)
     }
 
+    enum SiblingChange: CaseIterable { case rawArrives, rawLeaves, replaced, replacedWithoutSibling }
+    enum ReviewSource: CaseIterable { case live, browser, session }
+
+    @Test(arguments: SiblingChange.allCases, ReviewSource.allCases)
+    func reviewFollowsTheSameImageAcrossScans(_ change: SiblingChange, source: ReviewSource) async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let support = root.appending(path: "Support", directoryHint: .isDirectory)
+        let name = change == .rawLeaves ? "Frame.jpg" : "Frame.tif"
+        let photos = try makePhotos(["A.jpg", name], in: root)
+        let raw = photos.appending(path: "Frame.NEF")
+        let initial = testWorkspace(supportDirectory: support)
+        if change == .rawLeaves {
+            try Data([1]).write(to: raw)
+            let sidecar = photos.appending(path: name + ".xmp")
+            let before = try await initial.metadata.read(sidecar)
+            _ = try await initial.metadata.apply(XMPPatch(rating: .set(3)), to: sidecar, expected: before.version)
+        }
+        let original = try open(photos, in: initial)
+        await original.scanTask?.value
+        original.watcher?.cancel()
+        let image = try #require(original.captures.first { $0.filename == name })
+        original.choose(image.id, extending: false, toggling: false)
+        original.reference = image.id
+        if source == .session { original.scope = .selected }
+        if source != .live {
+            initial.releaseFolderBrowserContext(original, clearsBrowserLocation: false)
+            await initial.flushReviewSessions()?.value
+        }
+
+        if change == .rawLeaves {
+            try FileManager.default.removeItem(at: raw)
+        } else if change != .replacedWithoutSibling {
+            try Data([1]).write(to: raw)
+        }
+        let replacement = change == .replaced || change == .replacedWithoutSibling
+        if replacement { try Data([9, 9]).write(to: image.primary.url, options: .atomic) }
+        let reopened = source == .session ? testWorkspace(supportDirectory: support) : initial
+        let restored: ReviewTab
+        if source == .live {
+            restored = original
+            reopened.scan(restored)
+        } else {
+            try #require((reopened.browser.snapshot(for: photos) != nil) == (source == .browser))
+            restored = try open(photos, in: reopened)
+        }
+        defer { reopened.close(restored) }
+        while let scan = restored.scanTask { await scan.value }
+        let current = try #require(restored.captures.first { $0.filename == name })
+        try #require((current.id == image.id) == (change == .replacedWithoutSibling))
+        if replacement {
+            #expect(restored.selection.isEmpty)
+            #expect(restored.reference == nil)
+            #expect(restored.anchor == nil)
+        } else {
+            #expect(restored.selection == [current.id])
+            #expect(restored.pinned == current)
+            #expect(restored.focused == current)
+            if source == .session { #expect(restored.visible == [current]) }
+            else { #expect(restored.anchor == current.id) }
+        }
+    }
+
     @Test func restoresFilenameFindFromASessionWithTheLegacyMetadataOption() async throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }

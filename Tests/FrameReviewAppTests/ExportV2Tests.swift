@@ -1,5 +1,5 @@
 import AppKit
-import FrameReviewCore
+@testable import FrameReviewCore
 import ImageIO
 import SwiftUI
 import Testing
@@ -8,6 +8,421 @@ import UniformTypeIdentifiers
 
 @MainActor
 struct ExportV2Tests {
+    @Test func auditStopMarkerFailureNeverSendsLaterGroups() async throws {
+        let shoot = try await Shoot()
+        defer { shoot.remove() }
+        let workspace = shoot.workspace
+        let draft = try shoot.configure(copyLink: true)
+        draft.resolution.separate = true
+        workspace.exports.clipboardChangeCount = { 0 }
+        var copied: [String] = []
+        workspace.exports.copyLinks = { copied.append($0); return true }
+        let groups = try await draft.exportNaming().groups(draft.captures)
+        try #require(groups.count == 2)
+        let first = groups[0].destination
+        workspace.startExport(draft) { _, manifestURL, resultURL, verify in
+            try verify()
+            let input = try JSONDecoder().decode(ExportJobManifest.self, from: Data(contentsOf: manifestURL))
+            let isFirst = input.destination == first
+            if isFirst {
+                // Block only the cooperative stop marker, keeping result and record writes available.
+                let marker = manifestURL.deletingLastPathComponent().appending(path: "stop", directoryHint: .isDirectory)
+                try FileManager.default.createDirectory(at: marker, withIntermediateDirectories: false)
+                let parent = try #require(input.batchID)
+                await workspace.exports.stop(jobID: parent)
+            }
+            let receipt = ExportJobResult(protocolVersion: 2, jobID: input.jobID, extensionIdentifier: input.extensionIdentifier,
+                                          captures: input.captures.map { .init(id: $0.id, status: .accepted) },
+                                          shareURL: "https://example.org/s/" + (isFirst ? "first" : "second"))
+            try JSONEncoder().encode(receipt).write(to: resultURL)
+        }
+        try await wait(workspace)
+        let sent = workspace.exports.records.map { $0.manifest.destination }
+        #expect(sent == [first])
+        #expect(copied.isEmpty)
+        let parent = try #require(workspace.exports.records.first?.batchID)
+        let result = try #require(workspace.jobOutcomes.first { $0.id == parent })
+        #expect(result.phase == .failed)
+        #expect(result.message?.contains("1 accepted · 0 failed · 0 unconfirmed · 1 unsent") == true)
+        #expect(workspace.exports.records.first?.accepted == 1)
+        #expect(try await workspace.exports.store.interruptedCommands(before: .distantFuture).isEmpty)
+        await workspace.jobLog.flush()
+        let log = await workspace.jobLog.snapshot(matching: .init(jobID: parent))
+        #expect(log.entries.contains { $0.step == "Stop Export" && $0.severity == .error })
+    }
+
+    @Test(arguments: [false, true])
+    func auditExportExitFailureKeepsCauseAfterFullReceipt(_ grouped: Bool) async throws {
+        let shoot = try await Shoot()
+        defer { shoot.remove() }
+        let workspace = shoot.workspace
+        let draft = try shoot.configure(grouped ? "{client}/{jobid}" : "{folder}")
+        draft.resolution.separate = true
+        let cause = "Exporter stopped while finalizing its delivery"
+        workspace.startExport(draft) { _, manifestURL, resultURL, verify in
+            try verify()
+            let input = try JSONDecoder().decode(ExportJobManifest.self, from: Data(contentsOf: manifestURL))
+            let receipt = ExportJobResult(protocolVersion: 2, jobID: input.jobID, extensionIdentifier: input.extensionIdentifier,
+                                          captures: input.captures.map { .init(id: $0.id, status: .accepted) })
+            try JSONEncoder().encode(receipt).write(to: resultURL)
+            throw NSError(domain: "TestExporter", code: 42, userInfo: [NSLocalizedDescriptionKey: cause])
+        }
+        try await wait(workspace)
+        let record = try #require(workspace.exports.records.first)
+        try #require(record.runnerIssue == cause && record.pending == 0 && record.failed == 0)
+        #expect(workspace.exports.records.count == 1)
+        let id = record.batchID ?? record.id
+        let summary = try #require(workspace.jobOutcomes.first { $0.id == id })
+        #expect(summary.phase == .failed)
+        #expect(summary.message?.contains(cause) == true, Comment(rawValue: summary.message ?? "No error detail"))
+        #expect(summary.message?.contains(grouped ? "1 unconfirmed · 1 unsent" : "2 exported · 0 failed") == true)
+        #expect(try await workspace.exports.store.record(record.id).failureReason == cause)
+        #expect(try await workspace.exports.store.interruptedCommands(before: .distantFuture).isEmpty)
+        await workspace.jobLog.flush()
+        let log = await workspace.jobLog.snapshot(matching: .init(jobID: id))
+        #expect(log.entries.contains { $0.message.contains(cause) })
+    }
+
+    @Test func groupedReportSurvivesASaturatedLogMailbox() async throws {
+        let shoot = try await Shoot(jobs: ["Alpha", "Beta", "Gamma"])
+        defer { shoot.remove() }
+        let draft = try shoot.configure()
+        draft.resolution.separate = true
+        let groups = try await draft.exportNaming().groups(draft.captures)
+        try #require(groups.count == 3)
+        let path = shoot.root.appending(path: "Pressure.log")
+        let log = JobLog(fileURL: path, limits: .init(pending: 2, coalescingMilliseconds: 10_000))
+        let workflow = ExportWorkflow(root: shoot.root.appending(path: "Pressure"), jobLog: log)
+        workflow.draft = draft
+        workflow.windowVisible = true
+        workflow.start(draft, runPlugin: { _, _, _, verify in
+            try verify()
+            throw ExportPluginRunner.BeforeLaunch(reason: "Refused.")
+        }, onStatus: { status in
+            // Ordinary progress can use the whole mailbox while a handoff finishes.
+            for _ in 0..<2 {
+                log.record(.init(jobID: nil, workflow: .ingest, step: "Progress", message: "Copying."))
+            }
+            return status.outcomeEvent()
+        })
+        try await wait(workflow)
+        let id = try #require(workflow.records.first?.commandID)
+        let entries = await JobLog(fileURL: path).snapshot(matching: .init(jobID: id)).entries
+        #expect(entries.count { $0.id == id && $0.step == "Failed" && $0.severity == .error } == 1)
+        let details = entries.filter { $0.id != id }
+        #expect(details.count == 3)
+        #expect(Set(details.compactMap(\.affectedPath)) == Set(groups.map(\.destination)))
+        #expect(details.count { $0.step == "Failed" && $0.severity == .info } == 1)
+        #expect(details.count { $0.step == "Unsent" } == 2)
+        #expect(try await workflow.store.pendingReports(before: .distantFuture).isEmpty)
+    }
+
+    @Test(arguments: ["done", "stopped", "refused", "signalFailed", "runnerFailed"], [false, true])
+    func groupedExportRecoversOneTerminalReport(_ ending: String, terminalLogged: Bool) async throws {
+        try await checkTerminalReport(ending, terminalLogged: terminalLogged, grouped: true)
+    }
+
+    @Test(arguments: ["done", "stopped", "refused", "signalFailed", "runnerFailed"], [false, true])
+    func singleExportRecoversOneTerminalReport(_ ending: String, terminalLogged: Bool) async throws {
+        try await checkTerminalReport(ending, terminalLogged: terminalLogged, grouped: false)
+    }
+
+    @Test(arguments: ["stopThenExitFailure", "quitThenPhotoFailure", "stopPending", "quitPending"], [false, true])
+    func exportStopKeepsTheSameSeverityAcrossDestinationsAndReopens(_ ending: String, grouped: Bool) async throws {
+        try await checkTerminalReport(ending, terminalLogged: false, grouped: grouped)
+    }
+
+    private func checkTerminalReport(_ ending: String, terminalLogged: Bool, grouped: Bool) async throws {
+        let shoot = try await Shoot(jobs: grouped ? ["Alpha", "Beta", "Gamma"] : ["Alpha"])
+        defer { shoot.remove() }
+        let workspace = shoot.workspace
+        let workflow = workspace.exports
+        let draft = try shoot.configure(copyLink: true)
+        draft.resolution.separate = true
+        let groups = try await draft.exportNaming().groups(draft.captures)
+        try #require(groups.count == (grouped ? 3 : 1))
+        let destinations = groups.map(\.destination)
+        let target = destinations[grouped ? 1 : 0]
+        let runnerFailure = NSError(domain: "TestExporter", code: 42,
+                                    userInfo: [NSLocalizedDescriptionKey: "Exporter failed while finalizing delivery"])
+        var observed: JobStatus?
+        var launches: [UUID] = []
+        workflow.clipboardChangeCount = { 0 }
+        workflow.copyLinks = { _ in Issue.record("Overwrote a newer clipboard item."); return false }
+        workflow.start(draft, runPlugin: { _, manifestURL, resultURL, verify in
+            try verify()
+            let input = try JSONDecoder().decode(ExportJobManifest.self, from: Data(contentsOf: manifestURL))
+            if input.destination == target {
+                switch ending {
+                case "stopThenExitFailure", "stopPending":
+                    await workflow.stop(jobID: input.batchID)
+                    if ending == "stopPending" { return }
+                    throw runnerFailure
+                case "quitThenPhotoFailure", "quitPending":
+                    await workflow.stopForQuit()
+                    if ending == "quitPending" { return }
+                    let receipt = ExportJobResult(protocolVersion: 2, jobID: input.jobID, extensionIdentifier: input.extensionIdentifier,
+                                                  captures: input.captures.map { .init(id: $0.id, status: .failed, message: "Rejected.") })
+                    try JSONEncoder().encode(receipt).write(to: resultURL)
+                    return
+                case "stopped", "signalFailed":
+                    if ending == "signalFailed" {
+                        let marker = manifestURL.deletingLastPathComponent().appending(path: "stop", directoryHint: .isDirectory)
+                        try FileManager.default.createDirectory(at: marker, withIntermediateDirectories: false)
+                    }
+                    await workflow.stop(jobID: input.batchID)
+                case "refused": throw ExportPluginRunner.BeforeLaunch(reason: "Destination refused the handoff.")
+                default: break
+                }
+            }
+            let receipt = ExportJobResult(protocolVersion: 2, jobID: input.jobID, extensionIdentifier: input.extensionIdentifier,
+                                          captures: input.captures.map { .init(id: $0.id, status: .accepted) },
+                                          shareURL: "https://example.org/s/" + input.jobID.uuidString)
+            try JSONEncoder().encode(receipt).write(to: resultURL)
+            if ending == "runnerFailed", input.destination == target {
+                throw runnerFailure
+            }
+        }, onAccepted: { record in
+            launches.append(record.id)
+            workspace.recordJobLog(jobID: record.commandID, workflow: .export, step: "Start", message: "Prepared.")
+        }, onStatus: { status in
+            observed = status
+            workflow.clipboardChangeCount = { 1 }
+            // Leave the durable plan at either boundary of the real terminal write.
+            if terminalLogged { _ = workspace.showJobOutcome(status) }
+            return nil
+        })
+        try await wait(workspace)
+        await workspace.jobLog.flush()
+        let live = try #require(observed)
+        let id = live.id
+        let stopped = ["stopped", "stopPending", "quitPending"].contains(ending)
+        let expectedStep = ending == "done" ? "Done" : stopped ? "Stopped" : "Failed"
+        let counts = switch ending {
+        case "done": "3 accepted · 0 failed · 0 unconfirmed · 0 unsent"
+        case "refused", "quitThenPhotoFailure": "1 accepted · 1 failed · 0 unconfirmed · 1 unsent"
+        case "runnerFailed", "stopThenExitFailure", "stopPending", "quitPending": "1 accepted · 0 failed · 1 unconfirmed · 1 unsent"
+        default: "2 accepted · 0 failed · 0 unconfirmed · 1 unsent"
+        }
+        let single = switch ending {
+        case "refused": "Destination refused the handoff."
+        case "stopThenExitFailure", "stopPending", "quitPending": "0 exported · 0 failed · 1 uncertain"
+        case "quitThenPhotoFailure": "0 exported · 1 failed · 0 uncertain"
+        default: "1 exported · 0 failed"
+        }
+        try #require(live.message?.contains(grouped ? counts : single) == true)
+        try #require(live.phase.title == expectedStep)
+        if ending == "runnerFailed" || ending == "stopThenExitFailure" {
+            #expect(live.message?.contains(runnerFailure.localizedDescription) == true)
+            if grouped { #expect(live.message == runnerFailure.localizedDescription + "\n" + counts) }
+        }
+        if ending == "signalFailed" { #expect(live.message?.contains("Could not signal") == true) }
+        try #require(launches.count == (grouped && ending != "done" ? 2 : groups.count))
+        let reports = try await workflow.store.pendingReports(before: .distantFuture)
+        try #require(reports.map(\.id) == [id])
+        let groupIDs = Set(reports.flatMap { $0.targets.map(\.id) })
+        let before = await workspace.jobLog.snapshot(matching: .init(jobID: id)).entries
+        #expect(before.count { $0.id == id } == (terminalLogged ? 1 : 0))
+
+        let support = shoot.root.appending(path: "Support", directoryHint: .isDirectory)
+        var previousIDs: [UUID]?
+        for _ in 0..<2 {
+            let reopened = testWorkspace(supportDirectory: support)
+            reopened.exports.copyLinks = { _ in Issue.record("Recovery copied a link."); return false }
+            await reopened.exports.inspectInterruptedExports().value
+            let entries = await reopened.jobLog.snapshot(matching: .init(jobID: id)).entries
+            let terminal = try #require(entries.first { $0.id == id })
+            #expect(terminal.step == expectedStep)
+            #expect(terminal.severity == (expectedStep == "Failed" ? .error : expectedStep == "Stopped" ? .warning : .info))
+            #expect(terminal.message == live.message)
+            #expect(terminal.affectedPath == live.destination)
+            #expect(entries.count { $0.id == id } == 1)
+            #expect(!entries.contains { $0.step == "Interrupted Export" })
+            let details = entries.filter { groupIDs.contains($0.id) && $0.id != id }
+            #expect(details.count == (grouped ? 3 : 0))
+            if grouped { #expect(Set(details.compactMap(\.affectedPath)) == Set(destinations)) }
+            let issues = await reopened.jobLog.footerSummary(since: .distantPast).errors
+            #expect(issues.compactMap(\.jobID) == (expectedStep == "Failed" ? [id] : []))
+            if let previousIDs { #expect(entries.map(\.id) == previousIDs) }
+            previousIDs = entries.map(\.id)
+            #expect(try await reopened.exports.store.pendingReports(before: .distantFuture).isEmpty)
+            let receipts = try await reopened.exports.store.recent()
+            #expect(Set(receipts.map(\.id)) == Set(launches))
+            #expect(reopened.exports.activity == nil)
+        }
+    }
+
+    private static let acceptGroup: ExportBatch.Launcher = { _, manifestURL, resultURL, verify in
+        try verify()
+        let input = try JSONDecoder().decode(ExportJobManifest.self, from: Data(contentsOf: manifestURL))
+        let receipt = ExportJobResult(protocolVersion: 2, jobID: input.jobID, extensionIdentifier: input.extensionIdentifier,
+                                      captures: input.captures.map { .init(id: $0.id, status: .accepted) })
+        try JSONEncoder().encode(receipt).write(to: resultURL)
+    }
+
+    @Test(arguments: ["unreadableFirst", "unreadableFirstWithoutManifest", "missingFirst", "missingMiddle", "missingLast"])
+    func missingGroupReceiptDoesNotBlockIndependentExportRecovery(_ damage: String) async throws {
+        let shoot = try await Shoot(jobs: ["Alpha", "Beta", "Gamma"])
+        defer { shoot.remove() }
+        let draft = try shoot.configure()
+        draft.resolution.separate = true
+        let plugin = try #require(draft.plugin)
+        let groups = try await draft.exportNaming().groups(draft.captures)
+        try #require(groups.count == 3)
+        let store = shoot.workspace.exports.store
+        let root = store.jobsRoot.deletingLastPathComponent()
+        func runBatch() async -> ExportBatch.Result {
+            let batch = ExportBatch(id: UUID(), groups: groups, plugin: plugin, name: "Studio", destination: nil,
+                                    embedSavedJPEG: false, fields: draft.enabledFields, fileTypes: draft.fileTypes,
+                                    expectsShareURL: false)
+            return await batch.run(store: store, launch: Self.acceptGroup)
+        }
+        let damaged = await runBatch()
+        let healthy = await runBatch()
+        try #require(damaged.isSuccessful && healthy.isSuccessful)
+        let index = damage == "missingMiddle" ? 1 : damage == "missingLast" ? 2 : 0
+        let member = damaged.records[index].id
+        let file = root.appending(path: "Records/\(member.uuidString).json")
+        let original = try Data(contentsOf: file)
+        let receipt = store.jobDirectory(member).appending(path: "result.json")
+        let evidence = try Data(contentsOf: receipt)
+        let manifest = store.jobDirectory(member).appending(path: "manifest.json")
+        let savedManifest = damage == "unreadableFirstWithoutManifest" ? try Data(contentsOf: manifest) : nil
+        if savedManifest != nil { try FileManager.default.removeItem(at: manifest) }
+        if damage == "unreadableFirst" || savedManifest != nil {
+            // Only the first record holds the plan. Leave it present but unreadable.
+            try Data("{".utf8).write(to: file)
+        } else {
+            try FileManager.default.removeItem(at: file)
+        }
+
+        let log = shoot.workspace.jobLog
+        let recovery = ExportWorkflow(root: root, jobLog: log)
+        await recovery.inspectInterruptedExports().value
+        let errors = await log.snapshot(matching: .init(jobID: damaged.id)).entries
+        #expect(errors.count { $0.step == "Inspect interrupted exports" && $0.severity == .error } == 1)
+        #expect(!errors.contains { $0.id == damaged.id })
+        #expect(!errors.contains { $0.step == "Unsent" })
+        #expect(try Data(contentsOf: receipt) == evidence)
+        let completed = await log.snapshot(matching: .init(jobID: healthy.id)).entries
+        #expect(completed.count { $0.id == healthy.id && $0.step == "Done" } == 1)
+
+        try savedManifest?.write(to: manifest)
+        try original.write(to: file)
+        #expect(try await store.pendingReports(before: .distantFuture).map(\.id) == [damaged.id])
+        await recovery.inspectInterruptedExports().value
+        let reopened = ExportWorkflow(root: root, jobLog: log)
+        await reopened.inspectInterruptedExports().value
+        let repaired = await log.snapshot(matching: .init(jobID: damaged.id)).entries
+        #expect(repaired.count { $0.id == damaged.id && $0.step == "Done" } == 1)
+        #expect(repaired.count { $0.step == "Accepted" } == 3)
+        #expect(try await store.pendingReports(before: .distantFuture).isEmpty)
+    }
+
+    @Test func acknowledgingDamagedReceiptKeepsOtherReceiptsAndTheFinalFailureVisible() async throws {
+        let shoot = try await Shoot()
+        defer { shoot.remove() }
+        let draft = try shoot.configure()
+        draft.resolution.separate = true
+        let groups = try await draft.exportNaming().groups(draft.captures)
+        try #require(groups.count == 2)
+        let plugin = try #require(draft.plugin)
+        let id = UUID()
+        let store = shoot.workspace.exports.store
+        let batch = ExportBatch(id: id, groups: groups, plugin: plugin, name: "Studio", destination: nil,
+                                embedSavedJPEG: false, fields: draft.enabledFields, fileTypes: draft.fileTypes,
+                                expectsShareURL: false)
+        let accept = Self.acceptGroup
+        let result = await batch.run(store: store, launch: { plugin, manifest, output, verify in
+            let job = try JSONDecoder().decode(ExportJobManifest.self, from: Data(contentsOf: manifest))
+            if job.destination == groups[1].destination {
+                throw ExportPluginRunner.BeforeLaunch(reason: "Second group refused.")
+            }
+            try await accept(plugin, manifest, output, verify)
+        })
+        try #require(result.records.count == 2 && result.records.last?.refusedBeforeLaunch == true)
+
+        func reopen() async -> Workspace {
+            let workspace = testWorkspace(supportDirectory: shoot.root.appending(path: "Support", directoryHint: .isDirectory))
+            await workspace.exports.inspectInterruptedExports().value
+            await workspace.jobLog.flush()
+            workspace.reviewActivity.apply(await workspace.jobLog.footerSummary(since: .distantPast))
+            return workspace
+        }
+        // The same decoder error on a different receipt is a new issue.
+        for receipt in result.records {
+            let file = store.jobsRoot.deletingLastPathComponent().appending(path: "Records/\(receipt.id.uuidString).json")
+            let bytes = try Data(contentsOf: file)
+            try Data("{".utf8).write(to: file)
+            let first = await reopen()
+            let issue = try #require(first.reviewActivity.issues.first)
+            #expect(issue.event.jobID == id && issue.event.step == "Inspect interrupted exports")
+            first.reviewActivity.acknowledge([issue])
+            let again = await reopen()
+            #expect(again.reviewActivity.issues.isEmpty)
+            try bytes.write(to: file)
+        }
+        let repaired = await reopen()
+        #expect(repaired.reviewActivity.issues.map(\.id) == [id])
+        let rows = await repaired.jobLog.snapshot(matching: .init(jobID: id)).entries
+        #expect(rows.count { $0.step == "Inspect interrupted exports" } == 2)
+        #expect(rows.count { $0.id == id && $0.step == "Failed" && $0.message.contains("Second group refused.") } == 1)
+        #expect(rows.count { $0.step == "Accepted" } == 1)
+        #expect(rows.count { $0.step == "Failed" && $0.severity == .info } == 1)
+        #expect(try await store.pendingReports(before: .distantFuture).isEmpty)
+    }
+
+    @Test(arguments: ["first", "duringSecond", "afterSecond"])
+    func interruptedExportBetweenGroupsRemainsVisible(_ when: String) async throws {
+        let shoot = try await Shoot(jobs: ["Alpha", "Beta", "Gamma"])
+        defer { shoot.remove() }
+        let draft = try shoot.configure()
+        draft.resolution.separate = true
+        let plugin = try #require(draft.plugin)
+        let groups = try await draft.exportNaming().groups(draft.captures)
+        try #require(groups.count == 3)
+        let store = shoot.workspace.exports.store
+        let root = store.jobsRoot.deletingLastPathComponent()
+        let destinations = groups.map(\.destination)
+        let completed = when == "afterSecond" ? 2 : 1
+        let sending = when == "duringSecond"
+        let inspected = when == "first" ? 0 : 1
+        let id = UUID()
+        let log = JobLog(fileURL: shoot.root.appending(path: "Relaunch.jsonl"))
+        let recovery = ExportWorkflow(root: root, jobLog: log)
+        let batch = ExportBatch(id: id, groups: groups, plugin: plugin, name: "Studio", destination: nil,
+                                embedSavedJPEG: false, fields: draft.enabledFields, fileTypes: draft.fileTypes,
+                                expectsShareURL: false)
+        let result = await batch.run(store: store, launch: Self.acceptGroup, observe: { @MainActor event in
+            let record: ExportJobRecord
+            switch event {
+            case .sending(let child) where sending: record = child
+            case .finished(let child) where !sending: record = child
+            default: return
+            }
+            guard record.manifest.destination == destinations[inspected] else { return }
+            // Reopen before another group can launch. A second inspection must not repeat the warning.
+            await recovery.inspectInterruptedExports().value
+            await log.flush()
+            await recovery.inspectInterruptedExports().value
+        })
+        #expect(result.isSuccessful)
+        #expect(result.records.count == destinations.count)
+        #expect(try await store.interrupted(before: .distantFuture).isEmpty)
+        #expect(recovery.records.count == inspected + 1)
+        #expect(recovery.records.filter(\.hasConfirmedDelivery).count == completed)
+        await log.flush()
+        let entries = await log.snapshot(matching: .init(jobID: id)).entries
+        let warnings = entries.filter { $0.step == "Interrupted Export" }
+        #expect(warnings.count == 1)
+        let warning = try #require(warnings.first)
+        let uncertain = sending ? 1 : 0
+        #expect(warning.message == "\(completed) accepted · 0 failed · \(uncertain) unconfirmed · \(2 - inspected) unsent")
+        #expect(warning.affectedPath == destinations[completed])
+        #expect(warning.attention == .untilAcknowledged)
+        #expect(Set(entries.filter { $0.step == "Unsent" }.compactMap(\.affectedPath)) == Set(destinations.dropFirst(inspected + 1)))
+    }
+
     private struct Shoot {
         let root: URL
         let photos: URL
@@ -195,9 +610,13 @@ struct ExportV2Tests {
     }
 
     private func wait(_ workspace: Workspace) async throws {
+        try await wait(workspace.exports)
+    }
+
+    private func wait(_ workflow: ExportWorkflow) async throws {
         let deadline = ContinuousClock.now + .seconds(10)
-        while workspace.exports.isWorking && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
-        try #require(!workspace.exports.isWorking)
+        while workflow.isWorking && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(!workflow.isWorking)
     }
 
     /// Opt-in only. Keep the temporary catalog open until Capture One is done with its files.
@@ -328,7 +747,7 @@ struct ExportV2Tests {
         #expect(throws: (any Error).self) { try ExportNaming.validateCatalog("{original}") }
     }
 
-    @Test(arguments: ["pending", "cancel", "refused", "success", "failed"])
+    @Test(arguments: ["pending", "cancel", "refused", "success", "failed", "interrupted"])
     func groupedCatalogRequestsAdvanceOnlyAfterVerification(_ result: String) async throws {
         let shoot = try await Shoot()
         defer { shoot.remove() }
@@ -369,6 +788,7 @@ struct ExportV2Tests {
             #expect(record.unverifiedStatus?.id == batch)
             let issue = try #require(workspace.jobOutcomes.first { $0.id == batch })
             #expect(issue.message?.contains("0 accepted · 0 failed · 1 unconfirmed · 1 unsent") == true)
+            #expect(workspace.catalogDelivery.unverifiedOutcomes.first?.message == issue.message)
             #expect(workspace.catalogDelivery.receipt(for: batch)?.id == record.id)
             let check = try #require(workspace.checkCaptureOneResult(batch) { catalog, urls, _ in
                 #expect(urls == first.originals.map(\.url))
@@ -380,7 +800,7 @@ struct ExportV2Tests {
             #expect(workspace.captureOneCatalogReceipts.count == 1)
             let checked = try #require(workspace.jobOutcomes.first { $0.id == batch })
             #expect(checked.phase == .failed)
-            #expect(checked.message?.contains("1 accepted · 1 unsent") == true)
+            #expect(checked.message?.contains("1 accepted · 0 failed · 0 unconfirmed · 1 unsent") == true)
         } else {
             #expect(!workspace.jobOutcomes.contains { $0.workflow == .captureOneCatalog })
             let second = try #require(workspace.captureOneCatalogRequest)
@@ -392,6 +812,35 @@ struct ExportV2Tests {
                 Issue.record("An old chooser submitted the same handoff twice.")
                 return shoot.photos
             } == nil)
+            if result == "interrupted" {
+                await workspace.jobLog.flush()
+                let support = shoot.root.appending(path: "Support", directoryHint: .isDirectory)
+                let receipt = try #require(workspace.captureOneCatalogReceipts[first.receiptID])
+                #expect(receipt.openBatch?.targets.map(\.id) == [first.receiptID, second.receiptID])
+                var previous: [UUID]?
+                for _ in 0..<2 {
+                    let reopened = testWorkspace(supportDirectory: support)
+                    await reopened.inspectInterruptedCatalogs().value
+                    let entries = await reopened.jobLog.snapshot(matching: .init(jobID: batch)).entries
+                    let parent = try #require(entries.first { $0.id == batch })
+                    #expect(entries.count { $0.id == batch } == 1)
+                    #expect(parent.message.contains("1 accepted · 0 failed · 0 unconfirmed · 1 unsent"))
+                    #expect(parent.affectedPath == second.preferredName)
+                    #expect(entries.count { $0.id == first.receiptID && $0.step == "Accepted" } == 1)
+                    #expect(entries.count { $0.id == second.receiptID && $0.step == "Unsent" } == 1)
+                    let summary = await reopened.jobLog.footerSummary(since: .distantPast)
+                    reopened.reviewActivity.apply(summary)
+                    #expect(reopened.reviewActivity.issues.map(\.id) == [batch])
+                    #expect(reopened.captureOneCatalogReceipts.count == 1)
+                    #expect(reopened.captureOneCatalogReceipts[first.receiptID]?.phase == .verified)
+                    #expect(reopened.captureOneCatalogReceipts[first.receiptID]?.openBatch == nil)
+                    #expect(reopened.captureOneCatalogRequest == nil && reopened.captureOneCatalogTask == nil)
+                    #expect(reopened.catalogDelivery.queue == nil)
+                    if let previous { #expect(entries.map(\.id) == previous) }
+                    previous = entries.map(\.id)
+                }
+                return
+            }
             if result == "cancel" {
                 workspace.catalogDelivery.dismissRequest()
             } else if result == "refused" {
@@ -416,6 +865,10 @@ struct ExportV2Tests {
             #expect(status.message?.contains(result == "cancel" || result == "refused" ? "1 unsent" : "0 unsent") == true)
             #expect(workspace.captureOneCatalogReceipts.count == (result == "success" ? 2 : 1))
             #expect(workspace.captureOneCatalogReceipts.values.allSatisfy { $0.batchID == batch })
+            let entries = await workspace.jobLog.snapshot(matching: .init(jobID: batch)).entries
+            #expect(entries.count { $0.id == batch && $0.step == status.phase.title } == 1)
+            #expect(entries.count { $0.id == first.receiptID && $0.step == "Accepted" } == 1)
+            #expect(entries.count { $0.id == second.receiptID } == 1)
         }
         #expect(workspace.jobOutcomes.count { $0.workflow == .captureOneCatalog } == 1)
         #expect(workspace.catalogDelivery.queue == nil)
@@ -450,6 +903,53 @@ struct ExportV2Tests {
         #expect(try Data(contentsOf: conflicting) == Data("Keep".utf8))
         #expect(try FileManager.default.contentsOfDirectory(atPath: output.appending(path: "Alpha").path).isEmpty)
         #expect(draft.captures.flatMap(\.files).allSatisfy { $0.isCurrent() })
+    }
+
+    @Test(arguments: ["raw", "tiff", "dedicated", "otherPlugin"])
+    func localFolderChecksCompanionOwnershipBeforeSendingAnyGroup(_ scenario: String) async throws {
+        let shoot = try await Shoot()
+        defer { shoot.remove() }
+        let manager = FileManager.default
+        let repo = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let plugins = shoot.root.appending(path: "Plugins")
+        let package = plugins.appending(path: "LocalFolder")
+        let output = shoot.root.appending(path: "Output", directoryHint: .isDirectory)
+        let target = output.appending(path: "Final", directoryHint: .isDirectory)
+        for url in [plugins, target] { try manager.createDirectory(at: url, withIntermediateDirectories: true) }
+        try manager.copyItem(at: repo.appending(path: "Examples/ExportExtensions/LocalFolder"), to: package)
+        if scenario == "otherPlugin" {
+            let descriptor = ExportPluginDescriptor(protocolVersion: 2, identifier: "org.example.folders", displayName: "Folders",
+                destinationLabel: "Folder", destinationKind: .folder, acceptedFileKinds: [.raw, .raster])
+            try JSONEncoder().encode(descriptor).write(to: package.appending(path: "extension.json"))
+        }
+        let plugin = try #require(try ExportPluginRunner.discover(in: plugins).plugins.first)
+        let source = shoot.photos.appending(path: scenario == "raw" ? "Frame.NEF" : "Incoming.tif")
+        let image = target.appending(path: "Frame.jpg")
+        let sidecar = target.appending(path: scenario == "dedicated" ? "Frame.jpg.xmp" : "Frame.xmp")
+        try Data([1]).write(to: source)
+        try Data([2]).write(to: image)
+        try Data([3]).write(to: sidecar)
+        let incoming = try #require(try PhotoLibrary.currentCapture(containing: source))
+        var first = ExportGroup(destination: output.path, options: [:], fieldsRead: [], context: [:])
+        first.captures = [try #require(shoot.tab.captures.first)]
+        var last = ExportGroup(destination: target.path, options: [:], fieldsRead: [], context: [:])
+        last.captures = [incoming]
+        if scenario != "raw" { last.stems[incoming.id] = "Frame" }
+        let root = try #require(IngestDirectorySnapshot(output))
+        let batch = ExportBatch(id: UUID(), groups: [first, last], plugin: plugin, name: "Folder", destination: root,
+                                embedSavedJPEG: false, fields: [], fileTypes: [.raw, .jpeg, .otherRaster], expectsShareURL: false)
+        let store = shoot.workspace.exports.store
+        let result = await batch.run(store: store, launch: Self.acceptGroup)
+        if scenario == "dedicated" || scenario == "otherPlugin" {
+            #expect(result.isSuccessful)
+        } else {
+            #expect(result.problem?.contains("Frame") == true)
+            #expect(result.records.isEmpty)
+            #expect(try await store.recent().isEmpty)
+            #expect(try manager.contentsOfDirectory(atPath: store.jobsRoot.path).isEmpty)
+        }
+        #expect(try Data(contentsOf: sidecar) == Data([3]))
+        #expect(try PhotoLibrary.currentCapture(containing: image)?.sidecar == sidecar)
     }
 
     @Test func localFolderHandoffClosesPickerAndPublishesOnlyTheSelectedCopies() async throws {
@@ -670,6 +1170,33 @@ struct ExportV2Tests {
         try await wait(workspace)
         let records = workspace.exports.records.reversed()
         let record = try #require(records.first)
+        if mode == "success" || mode == "stopped" {
+            let parent = try #require(record.batchID)
+            let support = shoot.root.appending(path: "Support", directoryHint: .isDirectory)
+            await workspace.jobLog.flush()
+            for owner in [workspace, testWorkspace(supportDirectory: support)] {
+                let rows = await owner.jobLog.snapshot(matching: .init(jobID: parent)).entries
+                let catalog = JobLogCatalog(exports: try await owner.exports.store.jobsForLog())
+                func receipt(_ row: JobLogEvent?) -> UUID? {
+                    catalog.exportReceiptID(for: parent, entry: row, current: owner.exports.records)
+                }
+                #expect(receipt(nil) == nil)
+                let summary = try #require(rows.first { $0.id == parent })
+                #expect(receipt(summary) == nil)
+                let unsent = rows.filter { $0.step == "Unsent" }
+                #expect(unsent.count == (mode == "stopped" ? 1 : 0))
+                for row in unsent { #expect(receipt(row) == nil) }
+                for child in records {
+                    let row = try #require(rows.first { $0.id == child.id })
+                    let id = try #require(receipt(row))
+                    #expect(id == child.id)
+                    try await owner.exports.loadRecord(id)
+                    let loaded = try #require(owner.exports.record(for: id))
+                    #expect(loaded.manifest.captures == child.manifest.captures)
+                    #expect(loaded.finishedLinks == child.finishedLinks)
+                }
+            }
+        }
         if mode == "success" || mode == "manual" || mode == "newerCopy" {
             #expect(records.count == 2)
             let links = records.compactMap(\.finishedLink)
@@ -778,6 +1305,8 @@ struct ExportV2Tests {
             let statuses = await workspace.displayedJobStatuses
             let active = try #require(statuses.first { $0.workflow == .export })
             #expect(active.id == input.batchID)
+            let current = await workspace.exports.records
+            #expect(JobLogCatalog().exportReceiptID(for: active.id, entry: nil, current: current, sending: input.jobID) == input.jobID)
             if isFirst, mode == "stop" || mode == "stopPending" { await workspace.exports.stop(jobID: active.id) }
             if isFirst, mode == "pending" || mode == "stopPending" { return }
             let status: ExportCaptureStatus = isFirst && mode == "failed" ? .failed : .accepted

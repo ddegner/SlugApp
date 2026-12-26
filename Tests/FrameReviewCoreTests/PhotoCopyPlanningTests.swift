@@ -18,11 +18,12 @@ struct PhotoCopyPlanningTests {
                                                    move: true, destination: alias, identity: identity)
         let plan = try #require(drop)
         #expect(plan.groups.map(\.files) == [[xmp, jpeg], [staged]])
-        #expect(plan.originalGroupCount == 1)
+        #expect(plan.movingGroups == (0..<1))
         #expect(!plan.copyInPlace)
         let copy = try await PhotoDropPlan.prepare(.files([local]), staged: [], move: false,
                                                    destination: alias, identity: identity)
         #expect(copy?.copyInPlace == true)
+        #expect(copy?.movingGroups.isEmpty == true)
     }
 
     @Test func previewFreezesFilteredFilesAndCreatesItsSubfolderOnlyAtCommit() async throws {

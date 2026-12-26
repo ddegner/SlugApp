@@ -13,10 +13,34 @@ public final class MetadataExchange: Sendable {
 public struct PendingMetadataEmbedding: Sendable {
     public let id: UUID
     public let folder: URL
-    public let captureID: String
+    public private(set) var captureID: String
     public var expectedImages: [PhotoFile]
     public var remaining: [CaptureMetadataProjection]
     public let imageOnly: Bool
+    // A rendered recipe can carry Creator or translations outside its patch.
+    // A retry still settles the fields requested by the original command.
+    public internal(set) var requestedEdit: MetadataProjectionRecipe?
+
+    public mutating func followRegroupedPhoto(_ photo: PhotoCapture) {
+        if expectedImages == photo.files.filter({ $0.kind.isImage }) { captureID = photo.id }
+    }
+
+    /// Follow only a verified restoration of the revision this retry expected.
+    /// The original sidecar digest still has to match at publication.
+    public mutating func rebind(_ expected: PhotoFile, to restored: PhotoFile) {
+        guard expected.url == restored.url, expected.kind == restored.kind else { return }
+        if let index = expectedImages.firstIndex(of: expected) { expectedImages[index] = restored }
+        for index in remaining.indices {
+            let projection = remaining[index]
+            let version = projection.sidecarVersion
+            if projection.image == expected {
+                remaining[index] = .init(image: restored, sidecar: projection.sidecar, sidecarVersion: version, recipe: projection.recipe)
+            } else if projection.sidecar == expected.url, version.inode == expected.inode, let inode = restored.inode {
+                let rebound = XMPVersion(digest: version.digest, device: version.device, inode: inode)
+                remaining[index] = .init(image: projection.image, sidecar: projection.sidecar, sidecarVersion: rebound, recipe: projection.recipe)
+            }
+        }
+    }
 }
 
 public struct MetadataProjectionFailure: LocalizedError {

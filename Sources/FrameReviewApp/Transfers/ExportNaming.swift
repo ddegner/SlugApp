@@ -63,6 +63,23 @@ struct ExportNaming: Sendable, Equatable {
 
     var usesClient: Bool { enabled.contains(.client) || (sharedPatterns + [filename]).contains { $0.contains("{client}") } }
 
+    private func fieldsRead(for tokens: Set<String>, disclosing approved: Set<ExportMetadataField>) -> Set<ExportMetadataField> {
+        var fields = approved.union(tokens.compactMap(ExportMetadataField.init(rawValue:)))
+        if tokens.contains("datesort") { fields.insert(.capturedate) }
+        return fields
+    }
+
+    /// Only plain file handoffs can ignore a write failure on an omitted companion.
+    static func needsPhotoMetadata(_ fields: Set<ExportMetadataField>) -> Bool {
+        ExportMetadataField.readsXMP(fields) || ExportMetadataField.readsOriginalImages(fields)
+    }
+
+    var filesOnly: Set<ExportFileType>? {
+        guard let tokens = try? Self.tokens(sharedPatterns + [filename], filename: true) else { return nil }
+        let fields = fieldsRead(for: tokens, disclosing: enabled)
+        return Self.needsPhotoMetadata(fields) ? nil : fileTypes
+    }
+
     var canGroup: Bool {
         let variables = (try? Self.tokens(sharedPatterns)) ?? []
         return !variables.subtracting(["folder", "parentfolder", "client", "date"]).isEmpty
@@ -144,8 +161,7 @@ struct ExportNaming: Sendable, Equatable {
         let perFile = try Self.tokens([filename], filename: true)
         let tokens = shared.union(perFile)
         let approved = preview ? Set<ExportMetadataField>() : enabled
-        var fields = approved.union(tokens.compactMap(ExportMetadataField.init(rawValue:)))
-        if tokens.contains("datesort") { fields.insert(.capturedate) }
+        let fields = fieldsRead(for: tokens, disclosing: approved)
         // A plain move carries the current XMP. Metadata used to pick a folder stays pinned.
         let captures = movingOriginals && !ExportMetadataField.readsXMP(fields)
             ? try PhotoLibrary.currentCompanions(of: selection) : selection

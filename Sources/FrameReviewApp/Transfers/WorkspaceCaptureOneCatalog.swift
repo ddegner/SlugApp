@@ -6,6 +6,7 @@ import Observation
 final class CaptureOneCatalogRequest {
     let sourceRoot: FolderScanRootIdentity
     let readsXMP: Bool
+    let originalsOnly: ExternalEditorFiles?
     let window: ReviewWindow
     let source: FolderLease
     let captures: [PhotoCapture]
@@ -20,12 +21,13 @@ final class CaptureOneCatalogRequest {
     @ObservationIgnored var onDismiss: (() -> Void)?
 
     init(sourceRoot: FolderScanRootIdentity, window: ReviewWindow, source: FolderLease, captures: [PhotoCapture],
-         files: ExternalEditorFiles, preferredName: String? = nil, inventory: CatalogInventory, readsXMP: Bool = false,
+         files: ExternalEditorFiles, preferredName: String? = nil, inventory: CatalogInventory, fieldsRead: Set<ExportMetadataField> = [],
          jobID: UUID, grouped: Bool = false) throws {
         self.jobID = jobID
         self.receiptID = grouped ? UUID() : jobID
         self.sourceRoot = sourceRoot
-        self.readsXMP = readsXMP
+        readsXMP = ExportMetadataField.readsXMP(fieldsRead)
+        originalsOnly = ExportNaming.needsPhotoMetadata(fieldsRead) ? nil : files
         self.window = window
         self.source = source
         self.preferredName = preferredName
@@ -87,8 +89,8 @@ final class CaptureOneCatalogRequest {
 extension Workspace {
     private func rejectCatalogRequest(_ message: String) {
         catalogDelivery.request = nil
-        if catalogDelivery.queue != nil {
-            finishCatalogGroup(.unattempted, phase: .failed, message: message)
+        if let jobID = catalogDelivery.queue?.first?.request.jobID {
+            finishCatalogHandoff(jobID, outcome: .unattempted, phase: .failed, message: message)
         } else {
             notice = message
         }
@@ -184,7 +186,7 @@ extension Workspace {
             return nil
         }
         do {
-            try admitHandoff(request.captures)
+            try admitHandoff(request.captures, originalsOnly: request.originalsOnly)
         } catch {
             rejectCatalogRequest(error.localizedDescription)
             return nil
@@ -217,19 +219,18 @@ extension Workspace {
             id: receiptID, catalog: catalog, originals: originalURLs,
             folderBookmark: folderBookmark, startedAt: startedAt,
             allowOtherImages: addingToExisting ? true : nil, batchID: request.batchID,
-            groupCount: request.batchID == nil ? nil : catalogDelivery.queue?.endIndex
+            groupCount: request.batchID == nil ? nil : catalogDelivery.queue?.endIndex,
+            openBatch: catalogDelivery.startingPlan
         )
         let task = Task {
-            let attempt = CaptureOneAttemptState(recorded: false)
             defer {
                 withExtendedLifetime(lease) {}
                 finishCaptureOneTask(receiptID)
             }
             let recordStage: @MainActor (CaptureOneSubmissionStage) async throws -> Void = { stage in
                 try Task.checkCancellation()
-                if !attempt.recorded || (stage == .importSubmitted && self.captureOneCatalogReceipts[receiptID] != pendingReceipt) {
+                if self.captureOneCatalogReceipts[receiptID] == nil {
                     try await self.saveCaptureOneReceipt(pendingReceipt, id: receiptID)
-                    attempt.recorded = true
                 }
                 try Task.checkCancellation()
                 self.catalogDelivery.stage = stage
@@ -254,10 +255,17 @@ extension Workspace {
                     try await recordStage(stage)
                 }
                 try Task.checkCancellation()
-                var verified = pendingReceipt
-                verified.phase = .verified
-                try await saveCaptureOneReceipt(verified, id: receiptID)
-                try Task.checkCancellation()
+                if captureOneCatalogReceipts[receiptID] != nil {
+                    // The submitted originals are already protected. Publish verification
+                    // and finish the command together, without yielding to Quit.
+                    try updateCaptureOneReceipt(receiptID, phase: .verified, detail: nil)
+                } else {
+                    // An existing catalog can verify every photo without submitting an import.
+                    var verified = pendingReceipt
+                    verified.phase = .verified
+                    try await saveCaptureOneReceipt(verified, id: receiptID)
+                    try Task.checkCancellation()
+                }
                 let result: String
                 if addingToExisting {
                     result = "Added \(request.selectionLabel) to the catalog by reference."
@@ -266,21 +274,11 @@ extension Workspace {
                 } else {
                     result = "\(count) originals added by reference."
                 }
-                if catalogDelivery.queue != nil {
-                    if request.batchID != nil {
-                        recordJobLog(jobID: jobID, workflow: .captureOneCatalog, step: "Accepted",
-                                     message: "\(result) Receipt \(receiptID.uuidString).", affectedPath: completedCatalog.path)
-                    }
-                    finishCaptureOneTask(receiptID)
-                    finishCatalogGroup(.verified, phase: .done, destination: completedCatalog.path, message: result)
-                } else {
-                    showJobOutcome(JobStatus(id: jobID, workflow: .captureOneCatalog, phase: .done,
-                                             destination: completedCatalog.path, message: result))
-                }
+                finishCaptureOneTask(receiptID)
+                finishCatalogHandoff(jobID, outcome: .verified, phase: .done, destination: completedCatalog.path, message: result)
             } catch {
                 guard !Task.isCancelled else { return }
-                await reportCaptureOneError(error, receipt: pendingReceipt, duringVerification: false,
-                                            updateReceipt: attempt.recorded)
+                await reportCaptureOneError(error, receipt: pendingReceipt, duringVerification: false)
             }
         }
         catalogDelivery.task = task
@@ -315,15 +313,9 @@ extension Workspace {
                 let catalog = try await checkCatalog(receipt.catalog, receipt.originals, receipt.allowOtherImages == true)
                 try Task.checkCancellation()
                 try updateCaptureOneReceipt(receipt.id, phase: .verified, detail: nil)
-                var message = "Found \(receipt.originals.count) original files in the catalog."
-                var complete = true
-                if let total = receipt.groupCount {
-                    let accepted = captureOneCatalogReceipts.values.count { $0.jobID == receipt.jobID && $0.phase == .verified }
-                    complete = accepted == total
-                    message += "\n\(accepted) accepted · \(total - accepted) unsent"
-                }
-                showJobOutcome(JobStatus(id: receipt.jobID, workflow: .captureOneCatalog, phase: complete ? .done : .failed,
-                                         destination: catalog.path, message: message))
+                let status = JobStatus(id: receipt.jobID, workflow: .captureOneCatalog, phase: .done, destination: catalog.path,
+                                       message: "Found \(receipt.originals.count) original files in the catalog.")
+                showJobOutcome(catalogDelivery.includingGroupTotals(status, total: receipt.groupCount))
             } catch {
                 guard !Task.isCancelled else { return }
                 await reportCaptureOneError(error, receipt: receipt, duringVerification: true)
@@ -338,7 +330,10 @@ extension Workspace {
         let stage = catalogDelivery.stage
         task.cancel()
         finishCaptureOneTask(receiptID)
-        if status.phase == .checking || stage != .preflight {
+        if let receipt = captureOneCatalogReceipts[receiptID], receipt.phase == .verified {
+            finishCatalogHandoff(status.id, outcome: .verified, phase: .done, destination: status.destination,
+                                 message: "Found \(receipt.originals.count) original files in the catalog.")
+        } else if status.phase == .checking || stage != .preflight {
             let message: String
             switch (status.phase == .checking, stage) {
             case (true, _):
@@ -352,20 +347,18 @@ extension Workspace {
                 message = ""
             }
             let detail = updateCaptureOneReceiptOrAppendError(receiptID, phase: .awaitingVerification, detail: message)
-            if catalogDelivery.queue != nil {
-                finishCatalogGroup(.uncertain, phase: .awaitingVerification, destination: status.destination, message: detail)
-                return
-            }
-            showJobOutcome(JobStatus(id: status.id, workflow: .captureOneCatalog, phase: .awaitingVerification,
-                                     destination: status.destination, message: detail))
+            finishCatalogHandoff(status.id, outcome: .uncertain, phase: .awaitingVerification,
+                                 destination: status.destination, message: detail)
         } else {
-            let message = "The handoff stopped before the app contacted Capture One."
-            if catalogDelivery.queue != nil {
-                finishCatalogGroup(.unattempted, phase: .stopped, destination: status.destination, message: message)
-                return
+            var message = "The handoff stopped before the app contacted Capture One."
+            // Registration publishes the receipt before awaiting file protection.
+            // Cancellation here prevents the stage callback from authorizing dispatch.
+            if captureOneCatalogReceipts[receiptID] != nil {
+                do { try await saveCaptureOneReceipt(nil, id: receiptID) }
+                catch { message += " \(error.localizedDescription)" }
             }
-            showJobOutcome(JobStatus(id: status.id, workflow: .captureOneCatalog, phase: .stopped,
-                                     destination: status.destination, message: message))
+            finishCatalogHandoff(status.id, outcome: .unattempted, phase: .stopped,
+                                 destination: status.destination, message: message)
         }
     }
 
@@ -398,7 +391,7 @@ extension Workspace {
         await operations?.setCaptureOneProtectedSources(Set(receipts.values.flatMap(\.originals)))
     }
 
-    private func writeCaptureOneReceipts(_ receipts: [UUID: CaptureOneCatalogReceipt]) throws {
+    func writeCaptureOneReceipts(_ receipts: [UUID: CaptureOneCatalogReceipt]) throws {
         do {
             if let captureOneReceiptReadError {
                 throw CaptureOneReceiptWriteError(detail: captureOneReceiptReadError)
@@ -437,43 +430,26 @@ extension Workspace {
     }
 
     private func reportCaptureOneError(
-        _ error: Error, receipt: CaptureOneCatalogReceipt, duringVerification: Bool, updateReceipt: Bool = true
+        _ error: Error, receipt: CaptureOneCatalogReceipt, duringVerification: Bool
     ) async {
         let catalog = receipt.catalog
         let id = receipt.id
         var detail = error.localizedDescription
-        let phase: JobStatus.Phase
-        if error is CaptureOneVerificationPending {
-            phase = .awaitingVerification
-            if updateReceipt {
+        let pending = error is CaptureOneVerificationPending
+        if captureOneCatalogReceipts[id] != nil {
+            if pending {
                 detail = updateCaptureOneReceiptOrAppendError(id, phase: .awaitingVerification, detail: detail)
-            }
-        } else if error is CaptureOneHandoffNotStarted {
-            phase = .needsAttention
-            if captureOneCatalogReceipts[id] != nil {
+            } else if !duringVerification && (error is CaptureOneHandoffNotStarted || !FileManager.default.fileExists(atPath: catalog.path)) {
                 do { try await saveCaptureOneReceipt(nil, id: id) }
                 catch { detail += " \(error.localizedDescription)" }
-            }
-        } else {
-            phase = .needsAttention
-            if updateReceipt {
-                if duringVerification || FileManager.default.fileExists(atPath: catalog.path) {
-                    detail = updateCaptureOneReceiptOrAppendError(id, phase: .needsAttention, detail: detail,
-                                                                  importNotSubmitted: error is CaptureOneImportNotSubmitted)
-                } else if captureOneCatalogReceipts[id] != nil {
-                    do { try await saveCaptureOneReceipt(nil, id: id) }
-                    catch { detail += " \(error.localizedDescription)" }
-                }
+            } else {
+                detail = updateCaptureOneReceiptOrAppendError(id, phase: .needsAttention, detail: detail,
+                                                              importNotSubmitted: error is CaptureOneImportNotSubmitted)
             }
         }
         guard catalogDelivery.receiptID == id, !Task.isCancelled else { return }
-        if catalogDelivery.queue != nil {
-            let event: OperationOutcome = error is CaptureOneVerificationPending ? .uncertain : .failed
-            finishCatalogGroup(event, phase: phase, destination: catalog.path, message: detail)
-        } else {
-            showJobOutcome(JobStatus(id: receipt.jobID, workflow: .captureOneCatalog, phase: phase,
-                                     destination: catalog.path, message: detail))
-        }
+        finishCatalogHandoff(receipt.jobID, outcome: pending ? .uncertain : .failed,
+                             phase: pending ? .awaitingVerification : .needsAttention, destination: catalog.path, message: detail)
     }
 }
 
@@ -490,14 +466,5 @@ private struct CaptureOneReceiptWriteError: LocalizedError {
 
     var errorDescription: String? {
         "Couldn’t save the Capture One catalog record. \(detail)"
-    }
-}
-
-@MainActor
-private final class CaptureOneAttemptState {
-    var recorded: Bool
-
-    init(recorded: Bool) {
-        self.recorded = recorded
     }
 }

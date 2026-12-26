@@ -2,6 +2,16 @@ import Foundation
 import FrameReviewCore
 import Observation
 
+extension PendingMetadataEmbedding {
+    /// A retry writes its whole recipe. Never replay a field already settled
+    /// by a later command, even if another field on the image still failed.
+    func stillOwes(_ projection: CaptureMetadataProjection, in issues: [URL: MetadataWriteIssue]) -> Bool {
+        guard let issue = issues[projection.image.url], !issue.publicationUncertain else { return false }
+        let fields = (requestedEdit ?? projection.recipe).writtenTemplateFields
+        return !fields.isEmpty && fields.allSatisfy { issue.sidecarEdits[$0] == id }
+    }
+}
+
 /// Keep accepted targets independent of the window's current selection. Only
 /// verified publications by this workspace can advance their file revisions.
 @MainActor
@@ -99,6 +109,16 @@ final class MetadataSaveCoordinator {
 
     var hasWork: Bool { !sidecarChecks.isEmpty || !admissions.isEmpty }
 
+    func followPhoto(from id: String, to photo: PhotoCapture) {
+        for (job, record) in pendingEmbeddings where record.captureID == id {
+            pendingEmbeddings[job]?.followRegroupedPhoto(photo)
+        }
+        if var interrupted = interruptedSidecars.removeValue(forKey: id) {
+            interrupted.capture = photo
+            interruptedSidecars[photo.id] = interrupted
+        }
+    }
+
     func write(for id: String) -> Task<Void, Never>? {
         lastByPhoto[id].flatMap { admissions[$0]?.task } ?? sidecarChecks[id]
     }
@@ -131,7 +151,8 @@ final class MetadataSaveCoordinator {
         let task = Task {
             await previous?.value
             let result = await perform(edit.captures)
-            settleVerifiedFields(result, marks: marks)
+            let embeddedSavedMetadata = if case .embed = edit.operation { true } else { false }
+            settleWrites(result, marks: marks, embeddedSavedMetadata: embeddedSavedMetadata)
             edit.completion.result = result
             complete(result)
             let released = Set(edit.positions.keys.filter { lastByPhoto[$0] == index })
@@ -151,16 +172,32 @@ final class MetadataSaveCoordinator {
         return task
     }
 
-    private func settleVerifiedFields(_ result: MetadataBatch.Result, marks: ReviewMarksStore) {
-        for outcome in result.outcomes where marks.hasFailedWrite(for: outcome.id) {
-            guard let patch = outcome.patch else { continue }
-            let verified = outcome.files.filter { $0.outcome == .verified }.map(\.url)
-            marks.verified(patch, for: outcome.id, files: verified)
-            let issues = marks.entry(for: outcome.id).failedWrites
-            for (job, var record) in pendingEmbeddings where record.captureID == outcome.id {
-                record.remaining.removeAll { issues[$0.image.url]?.sidecarEdits.values.contains(job) != true }
-                pendingEmbeddings[job] = record.remaining.isEmpty ? nil : record
-            }
+    func retainRetry(_ failure: MetadataProjectionFailure) {
+        let record = failure.record
+        guard !record.imageOnly else { return }
+        pendingEmbeddings[record.id] = failure.outcome == .failed ? record : nil
+    }
+
+    /// Settle the writer's results before closing the Undo step or releasing any target.
+    /// A stopped batch leaves untouched photos alone. Once one file was attempted,
+    /// the remaining files of that photo are part of the same outstanding edit.
+    private func settleWrites(_ result: MetadataBatch.Result, marks: ReviewMarksStore, embeddedSavedMetadata: Bool) {
+        for outcome in result.outcomes {
+            guard outcome.status.needsAttention || marks.hasFailedWrite(for: outcome.id),
+                  outcome.files.contains(where: { $0.outcome != .unattempted }) else { continue }
+            let message = interruptedSidecars[outcome.id] == nil ? outcome.detail : InterruptedSidecarWrite.message
+            marks.recordWrite(fields: outcome.edit?.writtenTemplateFields ?? [], for: outcome.id, files: outcome.files,
+                              message: message, sidecarJob: outcome.sidecarJob, embeddedSavedMetadata: embeddedSavedMetadata)
+            reconcileRetries(pendingEmbeddings, for: marks.entry(for: outcome.id))
+        }
+    }
+
+    /// Save and history replay use the same remaining destinations.
+    func reconcileRetries(_ records: [UUID: PendingMetadataEmbedding], for entry: ReviewMarksEntry) {
+        for (job, record) in records where record.captureID == entry.captureID {
+            var retry = record
+            retry.remaining = record.remaining.filter { record.stillOwes($0, in: entry.failedWrites) }
+            pendingEmbeddings[job] = retry.remaining.isEmpty ? nil : retry
         }
     }
 

@@ -35,13 +35,38 @@ public struct ExportBatch: Sendable {
         case finished(ExportJobRecord)
     }
 
+    /// Only the local command needs the order and identity of every handoff.
+    /// A plugin receives its own manifest, never another destination's details.
+    public struct Target: Codable, Sendable {
+        public let id: UUID
+        public let destination: String
+    }
+
     public struct Result: Sendable {
         public let id: UUID
-        public fileprivate(set) var records: [ExportJobRecord] = []
-        public fileprivate(set) var problem: String?
-        public fileprivate(set) var stopped = false
+        public let targets: [Target]
+        /// Registered receipts are a prefix of the plan. Later targets are unsent.
+        public internal(set) var records: [ExportJobRecord] = []
+        public internal(set) var problem: String?
+        public internal(set) var stopped = false
         public var isSuccessful: Bool {
-            !stopped && problem == nil && !records.isEmpty && records.allSatisfy(\.hasConfirmedDelivery)
+            !stopped && problem == nil && !targets.isEmpty && records.count == targets.count
+                && records.allSatisfy(\.hasConfirmedDelivery)
+        }
+
+        /// A stop can arrive just as the last handoff returns. The command
+        /// still stops even when its signal to the exporter failed.
+        public mutating func recordStop(signalFailure: String?) {
+            stopped = true
+            problem = problem ?? signalFailure
+        }
+
+        /// A returned exporter with an incomplete receipt is a known failure.
+        /// Only an unfinished invocation or a gap between successful groups
+        /// leaves the command without a conclusion.
+        public var isInterrupted: Bool {
+            guard !stopped, problem == nil, let last = records.last, !last.stoppedBeforeLaunch else { return false }
+            return !last.runnerReturned || (last.allCapturesAccepted && records.count < targets.count)
         }
     }
 
@@ -75,8 +100,9 @@ public struct ExportBatch: Sendable {
         progress: @escaping @Sendable (Int) -> Void = { _ in },
         observe: @Sendable (Event) async -> Void = { _ in }
     ) async -> Result {
-        var result = Result(id: id)
         let batchID = groups.count > 1 ? id : nil
+        let targets = groups.map { Target(id: batchID == nil ? id : UUID(), destination: $0.destination) }
+        var result = Result(id: id, targets: targets)
         var prepared: [(StagedExportJob, IngestDirectorySnapshot?)] = []
         // Registration hands ownership to the durable store. A missing result
         // after launch never authorizes removing those staged files or retrying.
@@ -85,7 +111,7 @@ public struct ExportBatch: Sendable {
             try await ExportPluginRunner.verifyInstallation(plugin)
             let privateDirectory = store.jobsRoot.deletingLastPathComponent().resolvingSymlinksInPath()
             var count = 0
-            for group in groups {
+            for (group, target) in zip(groups, targets) {
                 try Task.checkCancellation()
                 if await stopped() { throw CancellationError() }
                 let output: IngestDirectorySnapshot?
@@ -95,12 +121,20 @@ public struct ExportBatch: Sendable {
                 let disclosure = ExportDisclosure(enabled: fields, context: group.context, photos: group.metadata)
                 let stage = try await ExportJobStager.prepare(
                     captures: group.captures, descriptor: plugin.descriptor, destination: group.destination,
-                    options: group.options, jobID: batchID == nil ? id : UUID(), jobsRoot: store.jobsRoot,
+                    options: group.options, jobID: target.id, jobsRoot: store.jobsRoot,
                     embedSavedJPEG: embedSavedJPEG, filenameStem: group.filenameStem, disclosure: disclosure,
                     batchID: batchID, fileTypes: fileTypes, fieldsRead: group.fieldsRead
                 ) { [count] completed, _ in progress(count + completed) }
                 count += group.captures.count
                 prepared.append((stage, output))
+            }
+            // Only this exporter publishes the manifest's exact leaves into one flat folder.
+            if plugin.id == "org.framereview.local-folder", plugin.descriptor.protocolVersion == 2,
+               plugin.descriptor.effectiveDestinationKind == .folder {
+                for (url, stages) in Dictionary(grouping: prepared, by: { $0.1?.url }) {
+                    guard let url else { throw ExportProtocolError.invalidManifest("Choose a destination folder.") }
+                    try ExportSubfolder.checkPhotoNames(stages.flatMap { $0.0.manifest.captures }, in: url)
+                }
             }
             for (stage, output) in prepared {
                 try Task.checkCancellation()
@@ -108,7 +142,8 @@ public struct ExportBatch: Sendable {
                 let record = try await store.register(stage.manifest, exporterName: name,
                                                       expectedStagingIdentity: stage.directoryIdentity,
                                                       preparedCopies: stage.preparedCopies, batchID: batchID,
-                                                      expectsShareURL: expectsShareURL)
+                                                      expectsShareURL: expectsShareURL,
+                                                      openBatch: targets)
                 result.records.append(record)
                 // The observer can suspend while Stop is requested. Check again at launch.
                 if !Task.isCancelled, !(await stopped()) { await observe(.sending(record)) }

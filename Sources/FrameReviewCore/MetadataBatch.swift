@@ -1,17 +1,31 @@
 import Foundation
+import FrameReviewMetadata
+
+extension MetadataProjectionRecipe {
+    init(requesting patch: XMPPatch) {
+        self.init(patch: patch, creatorSequence: nil, readerVersion: .current)
+    }
+}
 
 /// Each target owns its original edit and the exact plan prepared for it.
 public struct MetadataBatchTarget: Sendable {
     public let capture: PhotoCapture
     public let write: CaptureMetadataWritePlan
-    public let patch: XMPPatch
+    public let edit: MetadataProjectionRecipe
+    public var patch: XMPPatch { edit.patch }
     public let jpegImport: PairedJPEGMetadataImportPlan?
 
-    public init(capture: PhotoCapture, write: CaptureMetadataWritePlan, patch: XMPPatch,
-                jpegImport: PairedJPEGMetadataImportPlan? = nil) {
+    public init(capture: PhotoCapture, write: CaptureMetadataWritePlan, patch: XMPPatch) {
         self.capture = capture
         self.write = write
-        self.patch = patch
+        edit = .init(requesting: patch)
+        jpegImport = nil
+    }
+
+    public init(capture: PhotoCapture, jpegImport: PairedJPEGMetadataImportPlan) {
+        self.capture = capture
+        write = jpegImport.write
+        edit = jpegImport.edit
         self.jpegImport = jpegImport
     }
 }
@@ -28,26 +42,29 @@ public struct MetadataBatch: Sendable {
         public let status: Status
         public let detail: String?
         public let files: [(url: URL, outcome: OperationOutcome)]
-        public let patch: XMPPatch?
+        public let edit: MetadataProjectionRecipe?
+        /// A failed projection belongs to this verified sidecar edit, even on retry.
+        public let sidecarJob: UUID?
         public var affectedFile: URL? { files.first { $0.outcome != .verified }?.url }
 
         init(_ capture: PhotoCapture, _ status: Status, _ detail: String? = nil,
-             files: [(URL, OperationOutcome)], patch: XMPPatch? = nil) {
+             files: [(URL, OperationOutcome)], edit: MetadataProjectionRecipe? = nil, sidecarJob: UUID? = nil) {
             id = capture.id
             filename = capture.filename
             self.status = status
             self.detail = detail
             self.files = files
-            self.patch = patch
+            self.edit = edit
+            self.sidecarJob = sidecarJob
         }
 
         init(unwritten target: MetadataBatchTarget, error: (any Error)? = nil) {
             let conflict = (error as? XMPStoreError) == .conflict || (error as? XMPStoreError) == .sourceChanged
             self.init(target.capture, error == nil ? .unwritten : conflict ? .conflict : .failed,
-                      error?.localizedDescription, files: target.write.destinationURLs.map { ($0, .unattempted) }, patch: target.patch)
+                      error?.localizedDescription, files: target.write.destinationURLs.map { ($0, .unattempted) }, edit: target.edit)
         }
 
-        init(_ capture: PhotoCapture, failure: MetadataProjectionFailure, sidecar: URL? = nil, patch: XMPPatch?) {
+        init(_ capture: PhotoCapture, failure: MetadataProjectionFailure, sidecar: URL? = nil, edit: MetadataProjectionRecipe?) {
             let verified = [sidecar].compactMap { $0 } + failure.verified
             let remaining = failure.record.remaining.map { ($0.image.url, $0.image.url == failure.file ? failure.outcome : .unattempted) }
             let status: Status = switch failure.outcome {
@@ -55,7 +72,8 @@ public struct MetadataBatch: Sendable {
             case .uncertain: .uncertain
             default: verified.isEmpty ? .failed : .partial
             }
-            self.init(capture, status, failure.detail, files: verified.map { ($0, .verified) } + remaining, patch: patch)
+            self.init(capture, status, failure.detail, files: verified.map { ($0, .verified) } + remaining, edit: edit,
+                      sidecarJob: failure.record.imageOnly ? nil : failure.record.id)
         }
     }
 
@@ -70,9 +88,10 @@ public struct MetadataBatch: Sendable {
 
         public static func rejected(_ error: any Error, jobID: UUID, captures: [PhotoCapture],
                                     policy: MetadataWritePolicy, patch: XMPPatch? = nil) -> Self {
+            let edit = patch.map { MetadataProjectionRecipe(requesting: $0) }
             let outcomes = captures.map { capture in
                 Outcome(capture, .unwritten, error.localizedDescription,
-                        files: policy.destinationURLs(for: capture).map { ($0, .unattempted) }, patch: patch)
+                        files: policy.destinationURLs(for: capture).map { ($0, .unattempted) }, edit: edit)
             }
             let stopped = error is CancellationError
             return Self(jobID: jobID, outcomes: outcomes, stopped: stopped,
@@ -142,20 +161,21 @@ public struct MetadataBatch: Sendable {
                 let (write, pending) = try await writer.commit(plan, for: capture, jobID: jobID, stopped: stopped)
                 await progress(.committed(index, write))
                 var changed = write.snapshot.version != plan.expectedVersion || write.imageFilesChanged
-                if let pending {
+                if var pending {
+                    pending.requestedEdit = target.edit
                     let current = write.publishingSidecar(in: capture, reviewed: capture)
                     let (updated, _) = try await writer.embed(pending, for: current, stopped: stopped)
                     await progress(.projected(index, write, updated))
                     changed = changed || updated != current
                 }
                 outcomes.append(Outcome(capture, changed ? .saved : .unchanged,
-                                        files: plan.destinationURLs.map { ($0, .verified) }, patch: target.patch))
+                                        files: plan.destinationURLs.map { ($0, .verified) }, edit: target.edit))
                 await progress(.verified(index, write))
             } catch {
                 let problem: Outcome
                 if let failure = error as? MetadataProjectionFailure {
                     problem = Outcome(capture, failure: failure, sidecar: failure.record.imageOnly ? nil : plan.sidecar,
-                                      patch: target.patch)
+                                      edit: target.edit)
                 } else if let failure = error as? XMPSidecarWriteFailure {
                     let reason = failure.underlyingError
                     let uncertain = failure.publication == .uncertain
@@ -165,7 +185,7 @@ public struct MetadataBatch: Sendable {
                         (url, url == plan.sidecar ? (uncertain ? .uncertain : .failed) : .unattempted)
                     }
                     problem = Outcome(capture, uncertain ? .uncertain : conflict ? .conflict : .failed,
-                                      reason.localizedDescription, files: files, patch: target.patch)
+                                      reason.localizedDescription, files: files, edit: target.edit)
                 } else if error is CancellationError {
                     return finish(stopped: true)
                 } else {
@@ -184,6 +204,10 @@ extension XMPStore {
     public struct PlanningFailure: LocalizedError {
         public let capture: PhotoCapture
         public let cause: any Error
+        public init(capture: PhotoCapture, cause: any Error) {
+            self.capture = capture
+            self.cause = cause
+        }
         public var errorDescription: String? { cause.localizedDescription }
     }
 

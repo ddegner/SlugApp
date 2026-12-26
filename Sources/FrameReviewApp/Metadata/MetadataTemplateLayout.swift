@@ -135,3 +135,20 @@ extension XMPPatch {
         return fields
     }
 }
+
+extension MetadataProjectionRecipe {
+    /// Imported bylines, translations and fractional ratings travel outside the scalar patch.
+    var writtenTemplateFields: Set<MetadataTemplateField> {
+        var fields = patch.writtenTemplateFields
+        if creatorSequence != nil { fields.insert(.common(.creator)) }
+        if fractionalRating != nil { fields.insert(.rating) }
+        for property in localized ?? [] {
+            switch property.field {
+            case .caption: fields.insert(.common(.caption))
+            case .copyright: fields.insert(.common(.copyright))
+            case .editorial(let field): fields.insert(.iptc(field))
+            }
+        }
+        return fields
+    }
+}

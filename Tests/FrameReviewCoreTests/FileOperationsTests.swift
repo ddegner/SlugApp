@@ -16,6 +16,145 @@ func expectSealed(_ service: FileOperations, jobID: UUID) async throws {
 }
 
 struct FileOperationsTests {
+    @Test(arguments: [false, true], ["Frame.xmp", "Frame.tif.xmp"])
+    func restoreChecksPhotoOwnershipBeforeMovingAnyFiles(redoCopy: Bool, companion: String) async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let service = try FileOperations(journalURL: fixture.journal)
+        let jpeg = try fixture.makeFile("Frame.jpg", bytes: Data([1]))
+        let other = try fixture.makeFile("Other.jpg", bytes: Data([2]))
+        let receipts: [FileLocationReceipt]
+        if redoCopy {
+            let plan = try await service.planCopy(groups: [[jpeg], [other]], primary: fixture.output)
+            try #require(try await service.run(jobID: plan.id).isComplete)
+            let undo = try await service.copyLocations(for: plan.id)
+            receipts = try undo.reversed().map { receipt in
+                try receipt.moveToTrash { url in
+                    let moved = fixture.root.appending(path: url.lastPathComponent)
+                    try FileManager.default.moveItem(at: url, to: moved)
+                    return moved
+                }
+            }
+        } else {
+            let photos = try [other, jpeg].map { try #require(try PhotoLibrary.currentCapture(containing: $0)) }
+            receipts = try await service.movePhotosToTrash(photos, under: fixture.source, expectedRoot: nil) { url in
+                let moved = fixture.output.appending(path: url.lastPathComponent)
+                try FileManager.default.moveItem(at: url, to: moved)
+                return moved
+            }.receipts
+        }
+        try #require(receipts.count == 2)
+        let folder = redoCopy ? fixture.output : fixture.source
+        let tiff = folder.appending(path: "Frame.tif")
+        let xmp = folder.appending(path: companion)
+        try Data([3]).write(to: tiff)
+        try Data([4]).write(to: xmp)
+        if companion == "Frame.xmp" {
+            do {
+                _ = try await service.reverseLocations(receipts) { _ in Issue.record("Moved a file before checking the group") }
+                Issue.record("Detached the TIFF’s caption")
+            } catch FileOperationError.companionDestinationConflict {}
+            for receipt in receipts {
+                #expect(!FileManager.default.fileExists(atPath: receipt.original.path))
+                let saved = try #require(receipt.trash)
+                #expect(FileManager.default.fileExists(atPath: saved.path))
+            }
+        } else {
+            _ = try await service.reverseLocations(receipts) { _ in }
+            #expect(try Data(contentsOf: folder.appending(path: "Frame.jpg")) == Data([1]))
+            #expect(try Data(contentsOf: folder.appending(path: "Other.jpg")) == Data([2]))
+        }
+        let owner = try #require(try PhotoLibrary.currentCapture(containing: tiff))
+        #expect(owner.files.map(\.url) == [tiff, xmp])
+        #expect(try Data(contentsOf: xmp) == Data([4]))
+    }
+
+    @Test(arguments: [false, true])
+    func restoringPartOfAPairRequiresTheOriginalSibling(replaceJPEG: Bool) async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let service = try FileOperations(journalURL: fixture.journal)
+        let raw = try fixture.makeFile("Frame.ARW", bytes: Data([1]))
+        let jpeg = try fixture.makeFile("Frame.jpg", bytes: Data([2]))
+        let pair = try #require(try PhotoLibrary.currentCapture(containing: raw))
+        let result = try await service.movePhotosToTrash([pair], under: fixture.source, expectedRoot: nil) { url in
+            guard url != jpeg else { throw InjectedInterruption.stop }
+            let moved = fixture.output.appending(path: url.lastPathComponent)
+            try FileManager.default.moveItem(at: url, to: moved)
+            return moved
+        }
+        try #require(result.receipts.map(\.original) == [raw])
+        if replaceJPEG {
+            try Data([3]).write(to: jpeg, options: .atomic)
+            do {
+                _ = try await service.reverseLocations(result.receipts) { _ in Issue.record("Rejoined a replacement") }
+                Issue.record("Accepted a different JPEG")
+            } catch FileOperationError.changed(let url) { #expect(url == jpeg) }
+            #expect(!FileManager.default.fileExists(atPath: raw.path))
+        } else {
+            _ = try await service.reverseLocations(result.receipts) { _ in }
+            #expect(try Data(contentsOf: raw) == Data([1]))
+        }
+        #expect(try Data(contentsOf: jpeg) == Data([replaceJPEG ? 3 : 2]))
+    }
+
+    @Test(arguments: ["Frame.xmp", "Frame.acr", "Frame.tif.xmp"])
+    func addingAJPEGKeepsTheExistingTIFFCompanion(_ companion: String) async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let jpeg = try fixture.makeFile("Frame.jpg", bytes: Data([1]))
+        let tiff = fixture.output.appending(path: "Frame.tif")
+        let sidecar = fixture.output.appending(path: companion)
+        try Data([2]).write(to: tiff)
+        try Data([3]).write(to: sidecar)
+        let service = try FileOperations(journalURL: fixture.journal)
+        let preview = try await service.previewPhotoTransfer(groups: [.init(files: [jpeg])], destination: fixture.output)
+        let dedicated = companion == "Frame.tif.xmp"
+        #expect(preview.conflicts.isEmpty == dedicated)
+        if !dedicated {
+            await expectCompanionConflict(between: ["Frame.jpg", companion]) {
+                try await service.planCopy(groups: [[jpeg]], primary: fixture.output)
+            }
+        }
+        let job = try #require(try await service.confirmPhotoTransfer(preview, choices: preview.keepBothChoices))
+        try #require(try await service.run(jobID: job.id).isComplete)
+        let name = dedicated ? "Frame.jpg" : "Frame copy.jpg"
+        #expect(try Data(contentsOf: fixture.output.appending(path: name)) == Data([1]))
+        let owner = try #require(try PhotoLibrary.currentCapture(containing: tiff))
+        #expect(owner.files.map(\.url) == [tiff, sidecar])
+        #expect(try Data(contentsOf: sidecar) == Data([3]))
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func finderDropKeepsDedicatedJPEGSidecarAcrossSameStemTIFF(interleaved: Bool, keepBoth: Bool) async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let jpeg = try fixture.makeFile("Frame.jpg", bytes: Data([1]))
+        let tiff = try fixture.makeFile("Frame.tif", bytes: Data([2]))
+        let xmp = try fixture.makeFile("Frame.jpg.xmp", bytes: Data([3]))
+        let order = interleaved ? [jpeg, tiff, xmp] : [jpeg, xmp, tiff]
+        let existing = fixture.output.appending(path: "Frame.jpg")
+        if keepBoth { try Data([4]).write(to: existing) }
+        let identity = try #require(FolderScanRootIdentity.identity(at: fixture.output))
+        let prepared = try await PhotoDropPlan.prepare(.files(order), staged: [], move: false,
+                                                       destination: fixture.output, identity: identity)
+        let drop = try #require(prepared)
+        let operations = try FileOperations(journalURL: fixture.journal)
+        let preview = try await operations.previewPhotoTransfer(groups: drop.groups, destination: fixture.output)
+        #expect(preview.conflicts.map(\.filename) == (keepBoth ? ["Frame.jpg"] : []))
+        let accepted = try await operations.confirmPhotoTransfer(preview, choices: preview.keepBothChoices,
+                                                                 finderOrder: order)
+        let plan = try #require(accepted)
+        let result = try await operations.run(jobID: plan.id)
+        try #require(result.isComplete)
+        let stem = keepBoth ? "Frame copy" : "Frame"
+        let copied = try #require(try PhotoLibrary.currentCapture(containing: fixture.output.appending(path: stem + ".jpg")))
+        #expect(copied.files.map(\.name) == [stem + ".jpg", stem + ".jpg.xmp"])
+        let names = order.map { $0 == tiff ? "Frame.tif" : ($0 == jpeg ? stem + ".jpg" : stem + ".jpg.xmp") }
+        #expect(result.items.map(\.destination.lastPathComponent) == names)
+        if keepBoth { #expect(try Data(contentsOf: existing) == Data([4])) }
+    }
+
     @Test(arguments: [false, true])
     func trashLeavesUnassignedXMPEvenWhenBothPhotographsAreRemoved(both: Bool) async throws {
         let fixture = try OperationFixture()
@@ -352,6 +491,37 @@ struct FileOperationsTests {
         try FileManager.default.setAttributes([.posixPermissions: permissions.intValue ^ 0o100], ofItemAtPath: url.path)
         let after = try FileVersion.read(url)
         try #require(after.changed != before.changed && after.matchesAfterRename(before))
+    }
+
+    @Test func stoppedRepeatTrashRejoinsTheLastVerifiedPair() async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let name = UUID().uuidString
+        let raw = try fixture.makeFile(name + ".ARW", bytes: Data([1]))
+        let jpeg = try fixture.makeFile(name + ".jpg", bytes: Data([2]))
+        let pair = try #require(try PhotoLibrary.currentCapture(containing: raw))
+        let service = try FileOperations(journalURL: fixture.journal)
+        let removed = try await service.movePhotosToTrash([pair], under: fixture.source, expectedRoot: nil) { url in
+            let moved = fixture.output.appending(path: url.lastPathComponent)
+            try FileManager.default.moveItem(at: url, to: moved)
+            return moved
+        }
+        let redo = try await service.reverseLocations(removed.receipts) { _ in }
+        try #require(redo.count == 2)
+        try changeStatusTime(redo[1].original)
+        let task = Task {
+            try await service.reverseLocations(redo) { _ in withUnsafeCurrentTask { $0?.cancel() } }
+        }
+        do {
+            _ = try await task.value
+            Issue.record("Expected Stop after one file")
+        } catch let partial as LocationReplayFailure {
+            defer { for receipt in partial.verified { if let trash = receipt.trash { try? FileManager.default.removeItem(at: trash) } } }
+            try #require(partial.stopped && partial.verified.count == 1)
+            _ = try await service.reverseLocations(partial.verified) { _ in }
+        }
+        #expect(try Data(contentsOf: raw) == Data([1]))
+        #expect(try Data(contentsOf: jpeg) == Data([2]))
     }
 
     @Test func trashHistoryAcceptsStatusChangesWithoutOverwritingAnOccupiedName() async throws {
@@ -1102,6 +1272,7 @@ struct FileOperationsTests {
         let firstReady = try #require(firstRun.updates.first { $0.verifiedPrimaryDirectory != nil })
         #expect(firstReady.primary.completed == 2)
         #expect(firstReady.releasedCaptureIDs.isEmpty)
+        #expect(firstReady.releasedImages == [plan.items[0].destination])
         #expect(firstReady.newlyVerifiedPrimaryDirectories.isEmpty)
         #expect(firstRun.updates.flatMap(\.newlyVerifiedPrimaryDirectories).isEmpty)
         #expect(firstRun.releases.isEmpty)
@@ -1615,6 +1786,27 @@ struct FileOperationsTests {
         #expect(try Data(contentsOf: displaced) == newcomerData)
     }
 
+    @Test(arguments: [false, true])
+    func renameChecksEveryPhotoSharingAStemBeforeCreatingAJob(tiffFirst: Bool) async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let raw = try fixture.makeFile("Frame.ARW", bytes: Data([1]))
+        let tiff = try fixture.makeFile("Frame.tif", bytes: Data([2]))
+        let xmp = try fixture.makeFile("Frame.tif.xmp", bytes: Data([3]))
+        let service = try FileOperations(journalURL: fixture.journal)
+        let recipe = RenameRecipe(prefix: "Select_")
+        do {
+            _ = try await service.planRename(groups: tiffFirst ? [[tiff], [raw]] : [[raw], [tiff]], recipe: recipe)
+            Issue.record("Accepted a rename that omits the TIFF’s XMP")
+        } catch FileOperationError.unplannedSourceCompanion(let source, let existing) {
+            #expect(source == tiff)
+            #expect(existing == xmp)
+        }
+        #expect(try await service.jobs().isEmpty)
+        let complete = try await service.previewRename(groups: [[raw], [tiff, xmp]], recipe: recipe)
+        #expect(complete.items.map(\.source) == [raw, tiff, xmp])
+    }
+
     @Test func renamePlanRequiresExistingSourceCompanionsBeforeCreatingAJob() async throws {
         let fixture = try OperationFixture()
         defer { fixture.cleanUp() }
@@ -1641,6 +1833,33 @@ struct FileOperationsTests {
         let result = try await operations.run(jobID: plan.id)
         #expect(result.isComplete)
         #expect(try Data(contentsOf: fixture.source.appendingPathComponent("Job_0001.XmP")) == sidecarData)
+    }
+
+    @Test(arguments: ["source", "rename", "copy"])
+    func pairedPublicationChecksTheJPEGSidecarBeforeTheFirstRAW(_ location: String) async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let raw = try fixture.makeFile("Frame.ARW", bytes: Data([1]))
+        let jpeg = try fixture.makeFile("Frame.JPG", bytes: Data([2]))
+        let folder = location == "copy" ? fixture.output : fixture.source
+        let name = location == "source" ? "Frame.JPG.xmp" : "Job_0001.JPG.xmp"
+        let sidecar = folder.appendingPathComponent(name)
+        let service = try FileOperations(journalURL: fixture.journal) { item, checkpoint in
+            if item.source == raw, case .beforePublish = checkpoint { try Data([3]).write(to: sidecar) }
+        }
+        let recipe = RenameRecipe(prefix: "Job_")
+        let plan = if location == "copy" {
+            try await service.planCopy(groups: [[raw, jpeg]], primary: folder, rename: recipe)
+        } else {
+            try await service.planRename(groups: [[raw, jpeg]], recipe: recipe)
+        }
+        let result = try await service.run(jobID: plan.id)
+        #expect(result.items.map(\.outcome) == [.failed, .unattempted])
+        #expect(result.items.first?.error?.lowercased().contains(name.lowercased()) == true)
+        #expect(result.items.allSatisfy { !FileManager.default.fileExists(atPath: $0.destination.path) })
+        #expect(try Data(contentsOf: raw) == Data([1]))
+        #expect(try Data(contentsOf: jpeg) == Data([2]))
+        #expect(try Data(contentsOf: sidecar) == Data([3]))
     }
 
     @Test(arguments: [false, true])
@@ -2040,6 +2259,7 @@ struct TransferProgressTrace: Sendable {
         let first = try #require(reports.first)
         let reference = result.copyDestinations
         var waiting = baseline.copyDestinations.waitingCaptureIDs
+        var images = baseline.copyDestinations.waitingImages
         #expect(first.updatedItems.isEmpty)
         #expect(first.releasedCaptureIDs.isEmpty)
         var receipts = Dictionary(uniqueKeysWithValues: baseline.items.map { ($0.id, $0) })
@@ -2048,6 +2268,8 @@ struct TransferProgressTrace: Sendable {
             #expect(report.totalCount == baseline.items.count)
             #expect(report.releasedCaptureIDs.isSubset(of: waiting))
             waiting.subtract(report.releasedCaptureIDs)
+            #expect(Set(report.releasedImages).isSubset(of: images))
+            images.subtract(report.releasedImages)
             #expect(Set(report.updatedItems.map(\.id)).count == report.updatedItems.count)
             for item in report.updatedItems {
                 #expect(receipts[item.id] != nil)
@@ -2065,6 +2287,8 @@ struct TransferProgressTrace: Sendable {
         }
         let last = try #require(reports.last)
         #expect(waiting == reference.waitingCaptureIDs)
+        #expect(images == reference.waitingImages)
+        #expect(destinations.waitingImages == images)
         #expect(destinations.waitingCaptureIDs == reference.waitingCaptureIDs)
         #expect(last.verifiedPrimaryDirectory == reference.verifiedPrimaryDirectory)
         #expect(destinations.verifiedPrimaryDirectory == reference.verifiedPrimaryDirectory)
@@ -2105,6 +2329,30 @@ struct OperationFixture {
 }
 
 extension FileOperationsTests {
+    @Test(arguments: ["Frame.tif", "Frame.jpg"])
+    func moveChecksEachSelectedPhotoBeforeRetiringOriginals(_ developedName: String) async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let raw = try fixture.makeFile("Frame.ARW", bytes: Data([1]))
+        let developed = try fixture.makeFile(developedName, bytes: Data([2]))
+        let groups = developedName == "Frame.tif" ? [[raw], [developed]] : [[raw, developed]]
+        let service = try FileOperations(journalURL: fixture.journal)
+        let plan = try await service.planCopy(groups: groups, primary: fixture.output)
+        let copy = try await service.run(jobID: plan.id)
+        try #require(copy.isComplete)
+        let dedicated = try fixture.makeFile(developedName + ".xmp", bytes: Data([3]))
+        do {
+            try await service.trashVerifiedCopySources(copy) { _ in Issue.record("Retired an original") }
+            Issue.record("Missed the developed image’s XMP")
+        } catch FileOperationError.unplannedSourceCompanion(_, let existing) {
+            #expect(existing.lastPathComponent.lowercased() == dedicated.lastPathComponent.lowercased())
+        }
+        for image in [raw, developed] {
+            #expect(try Data(contentsOf: image) == Data(contentsOf: fixture.output.appending(path: image.lastPathComponent)))
+        }
+        #expect(try Data(contentsOf: dedicated) == Data([3]))
+    }
+
     @Test(arguments: [true, false])
     func copyChecksTheConfirmedSourceAndMoveProtectsNewCompanions(replaced: Bool) async throws {
         let fixture = try OperationFixture()

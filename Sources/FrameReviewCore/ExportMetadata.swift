@@ -103,6 +103,10 @@ public extension ExportMetadataField {
         !fields.isDisjoint(with: locations) || !fields.isDisjoint(with: editorial)
     }
 
+    static func readsOriginalImages(_ fields: Set<Self>) -> Bool {
+        !fields.isDisjoint(with: [.capturedate, .slug, .templateName])
+    }
+
     /// Read only data used by the approved fields or by a name template.
     static func photoValues(_ fields: Set<Self>, for capture: PhotoCapture, accepted: Set<ExportFileKind>,
                             date: Date, timeZone: TimeZone, reader: XMPStore,

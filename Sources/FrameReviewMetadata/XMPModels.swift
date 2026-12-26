@@ -548,49 +548,49 @@ public struct XMPSnapshot: Codable, Equatable, Sendable {
 public struct XMPReviewMetadata: Sendable {
     public let snapshot: XMPSnapshot
     public let values: XMPMetadata
+    public let marks: XMPReviewMarks
     /// The portable XMP label or a review-only color from the Camera Bits numeric class.
     /// Empty suppresses a legacy local color. Nil leaves that color available.
-    public let portableLabel: String?
+    public var portableLabel: String? { marks.label }
     public let sidecarWriteError: XMPStoreError?
     public let blockedSidecarRevision: String?
 
-    public var tagged: Bool? {
-        switch values.iptc[.photoMechanicTag] {
-        case .text("True"): true
-        case .text("False"): false
-        default: nil
-        }
-    }
+    public var tagged: Bool? { marks.tagged }
 
     package init(
         snapshot: XMPSnapshot,
         values: XMPMetadata,
-        portableLabel: String?,
+        marks: XMPReviewMarks,
         sidecarWriteError: XMPStoreError?,
         blockedSidecarRevision: String?
     ) {
         self.snapshot = snapshot
         self.values = values
-        self.portableLabel = portableLabel
+        self.marks = marks
         self.sidecarWriteError = sidecarWriteError
         self.blockedSidecarRevision = blockedSidecarRevision
     }
 }
 
 public struct XMPReviewMarks: Sendable {
+    public enum Field: Hashable, Sendable { case rating, label, tag }
     public let rating: Int?
     public let label: String?
     public let tagged: Bool?
+    /// A missing value can clear an earlier mark. An unreadable field cannot.
+    public let unreadable: Set<Field>
 
-    public init(rating: Int?, label: String?, tagged: Bool? = nil) {
+    public init(rating: Int?, label: String?, tagged: Bool? = nil, unreadable: Set<Field> = []) {
         self.rating = rating
         self.label = label
         self.tagged = tagged
+        self.unreadable = unreadable
     }
 }
 
 public enum XMPStoreError: Error, Equatable, Sendable {
     case invalidLocation
+    case ambiguousSidecar(String)
     case readOnlyVolume
     case tooLarge
     case unsupportedJPEG

@@ -3,6 +3,13 @@ import FrameReviewCore
 import Testing
 
 struct ExportProtocolTests {
+    @Test func exportResultsAndLogNameTheImageBeforeItsSidecars() {
+        let xmp = ExportPreparedFile(path: "files/a/Frame.TIFF.xmp", kind: .xmp, byteCount: 1)
+        let image = ExportPreparedFile(path: "files/a/Frame.TIFF", kind: .raster, byteCount: 2)
+        #expect(ExportPreparedCapture(id: UUID(), files: [xmp, image]).displayFilename == "Frame.TIFF")
+        #expect(ExportPreparedCapture(id: UUID(), files: [xmp]).displayFilename == "Frame.TIFF.xmp")
+    }
+
     @Test func catalogHasOneScopePerFieldAndDocumentsEveryName() throws {
         let guide = try String(contentsOf: #require(ExportProtocol.pluginGuideURL), encoding: .utf8)
         for field in ExportMetadataField.allCases {

@@ -5,6 +5,44 @@ import Testing
 @testable import FrameReviewCore
 
 struct ExportJobStagingTests {
+    @Test(arguments: ["xmp", "acr"])
+    func plainExportRejectsACompanionThatNowBelongsToAnotherPhoto(_ suffix: String) async throws {
+        try await withFolders { source, jobs in
+            try Data([1]).write(to: source.appending(path: "Frame.tif"))
+            try Data([2]).write(to: source.appending(path: "Frame." + suffix))
+            let captures = try await readCaptures(source)
+            try #require(captures.count == 1 && captures.first?.files.count == 2)
+            try Data([3]).write(to: source.appending(path: "Frame.ARW"))
+            let descriptor = ExportPluginDescriptor(identifier: "org.example.files", displayName: "Files",
+                destinationLabel: "Folder", acceptedFileKinds: [.raster, .xmp, .adjustment])
+            let id = UUID()
+            await #expect(throws: ExportJobStagingError.changedCapture("Frame.tif")) {
+                try await ExportJobStager.prepare(captures: captures, descriptor: descriptor, destination: "Output",
+                    options: [:], jobID: id, jobsRoot: jobs)
+            }
+            #expect(!FileManager.default.fileExists(atPath: jobs.appending(path: id.uuidString).path))
+            let imageOnly = try await ExportJobStager.prepare(captures: captures, descriptor: descriptor,
+                destination: "Output", options: [:], jobID: UUID(), jobsRoot: jobs, fileTypes: [.otherRaster])
+            #expect(imageOnly.manifest.captures.first?.files.map(\.kind) == [.raster])
+        }
+    }
+
+    @Test func stagedCompanionOwnershipIgnoresEditsToAnOmittedImage() async throws {
+        try await withFolders { source, jobs in
+            let jpeg = source.appending(path: "Frame.jpg")
+            try Data([1]).write(to: source.appending(path: "Frame.ARW"))
+            try Data([2]).write(to: source.appending(path: "Frame.xmp"))
+            try Data([3]).write(to: jpeg)
+            let captures = try await readCaptures(source)
+            try Data([4]).write(to: jpeg, options: .atomic)
+            let descriptor = ExportPluginDescriptor(identifier: "org.example.files", displayName: "Files",
+                destinationLabel: "Folder", acceptedFileKinds: [.raw, .xmp])
+            let staged = try await ExportJobStager.prepare(captures: captures, descriptor: descriptor,
+                destination: "Output", options: [:], jobID: UUID(), jobsRoot: jobs)
+            #expect(staged.manifest.captures.first?.files.map(\.kind) == [.raw, .xmp])
+        }
+    }
+
     @Test func rawOnlyChecksXMPOnlyWhenItDeterminesOutput() async throws {
         try await withFolders { source, jobs in
             let xmp = source.appending(path: "Frame.xmp")
@@ -149,6 +187,52 @@ struct ExportJobStagingTests {
                 #expect(item.files.allSatisfy { $0.path.contains("/Photo_\(index).") })
             }
             #expect(job.manifest.captures.flatMap(\.files).count == 3)
+        }
+    }
+
+    @Test func exportRenamingPreservesTheOwnerOfEachXMP() async throws {
+        try await withFolders { source, jobs in
+            for name in ["Frame.NEF", "Frame.xmp", "Developed.tif", "Developed.tif.xmp"] {
+                try Data(name.utf8).write(to: source.appending(path: name))
+            }
+            let captures = try await readCaptures(source)
+            let raw = try #require(captures.first { $0.filename == "Frame.NEF" })
+            let developed = try #require(captures.first { $0.filename == "Developed.tif" })
+            let descriptor = ExportPluginDescriptor(identifier: "org.example.files", displayName: "Files",
+                destinationLabel: "Folder", acceptedFileKinds: [.raw, .raster, .xmp])
+            let jobID = UUID()
+            await #expect(throws: ExportProtocolError.self) {
+                try await ExportJobStager.prepare(captures: [raw], descriptor: descriptor, destination: "Samples",
+                    options: [:], jobID: jobID, jobsRoot: jobs, filenameStem: { _, _ in "Proof.jpg" })
+            }
+            #expect(!FileManager.default.fileExists(atPath: jobs.appending(path: jobID.uuidString).path))
+            let staged = try await ExportJobStager.prepare(captures: [developed], descriptor: descriptor,
+                destination: "Samples", options: [:], jobID: UUID(), jobsRoot: jobs, filenameStem: { _, _ in "Proof.jpg" })
+            let leaves = staged.manifest.captures.flatMap(\.files).map { ($0.path as NSString).lastPathComponent }
+            #expect(leaves == ["Proof.jpg.tif", "Proof.jpg.tif.xmp"])
+        }
+    }
+
+    @Test func localFolderPreservesComponentOnlyExportsAndSeparatePhotos() async throws {
+        try await withFolders { source, _ in
+            func capture(_ names: [String]) -> ExportPreparedCapture {
+                let id = UUID()
+                return .init(id: id, files: names.map { name in
+                    let kind = PhotoFile.Kind.from(extension: (name as NSString).pathExtension)!
+                    return .init(path: "files/\(id)/\(name)", kind: ExportFileKind(kind), byteCount: 1)
+                })
+            }
+            let xmp = capture(["Frame.jpg.xmp"])
+            let adjustments = capture(["Frame.xmp", "Frame.acr"])
+            let raw = capture(["Frame.NEF"])
+            let jpeg = capture(["Frame.jpg"])
+            try ExportSubfolder.checkPhotoNames([xmp, adjustments], in: source)
+            try ExportSubfolder.checkPhotoNames([raw, xmp], in: source)
+            try ExportSubfolder.checkPhotoNames([xmp, raw], in: source)
+            try ExportSubfolder.checkPhotoNames([raw, capture(["Frame.jpg", "Frame.jpg.xmp"])], in: source)
+            try ExportSubfolder.checkPhotoNames([capture(["Frame.NEF", "Frame.jpg"])], in: source)
+            #expect(throws: ExportProtocolError.self) { try ExportSubfolder.checkPhotoNames([raw, jpeg], in: source) }
+            #expect(throws: ExportProtocolError.self) { try ExportSubfolder.checkPhotoNames([raw, adjustments], in: source) }
         }
     }
 

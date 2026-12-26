@@ -8,6 +8,61 @@ import Testing
 
 @MainActor
 struct ExportWorkflowTests {
+    @Test(arguments: [false, true])
+    func rawOnlyExportIgnoresUnrelatedJPEGFailure(_ jpegFailure: Bool) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let (workspace, tab, source) = try await openBatch(in: fixture, firstJPEG: tinyJPEG())
+        defer { workspace.close(tab) }
+        let original = Data("RAW original".utf8)
+        try original.write(to: source.appending(path: "First.ARW"))
+        workspace.scan(tab)
+        await tab.scanTask?.value
+        let pair = try #require(tab.captures.first { $0.primary.kind == .raw })
+        let jpeg = try #require(pair.raster)
+        workspace.select(pair.id, surfaceMode: .grid)
+        await workspace.focusedMetadataTask?.value
+        workspace.beginExport()
+        let draft = try #require(workspace.exports.draft)
+        draft.plugins = [try makeSetupPlugin(in: fixture, folderDestination: false, acceptedFileKinds: [.raw],
+                                             requestedFields: [.rating])]
+        draft.select(draft.plugins.first?.id)
+        draft.destinationText = "Selected"
+        workspace.exports.windowVisible = true
+        try #require(draft.canStart && draft.fileTypes == [.raw] && draft.enabledFields.isEmpty)
+        if jpegFailure {
+            let patch = XMPPatch(rating: .set(4), creator: .set("Photographer"))
+            workspace.marksStore.recordWrite(patch, for: pair.id, files: [(jpeg.url, .failed)])
+            for pattern in ["", "{creator}_{original}", "{datesort}_{original}"] {
+                draft.enabledFields = pattern.isEmpty ? [.rating] : []
+                draft.filenamePattern = pattern
+                draft.error = nil
+                workspace.startExport(draft) { _, _, _, _ in Issue.record("Export used unverified metadata.") }
+                try await waitForExport(workspace)
+                #expect(draft.error?.contains("Couldn’t confirm the metadata") == true)
+                #expect(workspace.exports.records.isEmpty)
+            }
+            draft.enabledFields = []
+            draft.filenamePattern = ""
+        }
+        workspace.startExport(draft) { _, manifestURL, resultURL, verify in
+            try verify()
+            let job = try JSONDecoder().decode(ExportJobManifest.self, from: Data(contentsOf: manifestURL))
+            let files = job.captures.flatMap(\.files)
+            try #require(files.count == 1 && files[0].kind == .raw)
+            let staged = manifestURL.deletingLastPathComponent().appending(path: files[0].path)
+            #expect(try Data(contentsOf: staged) == original)
+            let receipt = ExportJobResult(protocolVersion: job.protocolVersion, jobID: job.jobID,
+                                          extensionIdentifier: job.extensionIdentifier,
+                                          captures: job.captures.map { .init(id: $0.id, status: .accepted) })
+            try JSONEncoder().encode(receipt).write(to: resultURL)
+        }
+        try await waitForExport(workspace)
+        #expect(workspace.exports.records.first?.accepted == 1, Comment(rawValue: draft.error ?? "No confirmed RAW delivery"))
+        #expect(workspace.marksStore.hasFailedWrite(for: pair.id) == jpegFailure)
+        await workspace.writeTask?.value
+    }
+
     @Test func removingADestinationCanUndoAndRedoWithoutReplacingOtherRows() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
@@ -502,6 +557,21 @@ struct ExportWorkflowTests {
         #expect(checked.message == "Stopped before launch.")
     }
 
+    @Test(arguments: [false, true])
+    func stopAfterExporterExitKeepsItsConfirmedReceipt(forQuit: Bool) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let job = try await fixture.store.register(fixture.manifest, exporterName: "Receiver")
+        try fixture.writeResult(fixture.result(job.manifest.captures.map { .init(id: $0.id, status: .accepted) }))
+        let done = try await fixture.store.reconcile(job.id, runnerReturned: true)
+        try #require(done.hasConfirmedDelivery)
+        let receipt = try await fixture.store.requestStop(job.id, interruptingForQuit: forQuit)
+        #expect(receipt.revision == done.revision)
+        #expect(receipt.hasConfirmedDelivery)
+        #expect(try await ExportJobStore(root: fixture.root).record(job.id).hasConfirmedDelivery)
+        #expect(!FileManager.default.fileExists(atPath: fixture.workingDirectory.appending(path: "stop").path))
+    }
+
     @Test func registeredExportWithoutResultReopensPendingAndStopIsIdempotent() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
@@ -845,7 +915,7 @@ struct ExportWorkflowTests {
                                               captures: [.init(id: capture.id, status: .accepted, outputIdentifier: "First.JPG")])
                 try JSONEncoder().encode(receipt).write(to: resultURL, options: .atomic)
             },
-            prepareMetadata: {
+            prepareMetadata: { _ in
                 await withCheckedContinuation { continuation in
                     releasePreparation = continuation
                 }
@@ -892,7 +962,7 @@ struct ExportWorkflowTests {
         workspace.exports.start(
             secondDraft,
             runPlugin: { _, _, _, _ in Issue.record("Canceled preparation should not launch") },
-            prepareMetadata: { throw CancellationError() }
+            prepareMetadata: { _ in throw CancellationError() }
         )
         try await waitForExport(workspace)
         try await Task.sleep(for: .milliseconds(60))
@@ -1494,15 +1564,18 @@ struct ExportWorkflowTests {
 
     private func makeSetupPlugin(
         in fixture: Fixture, folderDestination: Bool, acceptedFileKinds: [ExportFileKind] = [.raster],
-        options: [ExportOptionDefinition] = [], supportsRetry: Bool? = nil, identifier: String = "example.review-fixture"
+        options: [ExportOptionDefinition] = [], supportsRetry: Bool? = nil, identifier: String = "example.review-fixture",
+        requestedFields: [ExportMetadataField]? = nil
     ) throws -> InstalledExportPlugin {
         let directory = fixture.root.appending(path: "Extensions", directoryHint: .isDirectory)
         let package = directory.appending(path: "Fixture", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: package, withIntermediateDirectories: true)
-        let descriptor = ExportPluginDescriptor(identifier: identifier, displayName: "Review Fixture",
+        let descriptor = ExportPluginDescriptor(protocolVersion: requestedFields == nil ? ExportProtocol.version : 2,
+                                                identifier: identifier, displayName: "Review Fixture",
                                                 destinationLabel: "Destination",
                                                 destinationKind: folderDestination ? .folder : nil,
-                                                acceptedFileKinds: acceptedFileKinds, options: options, supportsRetry: supportsRetry)
+                                                acceptedFileKinds: acceptedFileKinds, options: options,
+                                                supportsRetry: supportsRetry, requestedFields: requestedFields)
         try JSONEncoder().encode(descriptor).write(to: package.appending(path: "extension.json"))
         let program = package.appending(path: "export")
         try Data("#!/bin/sh\nexit 0\n".utf8).write(to: program)
@@ -1663,7 +1736,16 @@ extension ExportWorkflowTests {
         #expect(ids.contains(old.id))
         #expect(ids.contains(oldAwaitingReceipt))
         #expect(!ids.contains(oldCompleted))
-        #expect(jobs.count == 22)
+        #expect(jobs.jobs.count == 22)
+        #expect(catalog.exportReceiptID(for: oldCompleted, entry: nil, current: []) == oldCompleted)
+
+        // The window stays open while new receipts arrive. Its original disk
+        // index still supplies older jobs and the live records supply new ones.
+        let next = try await registerExport(finished: true)
+        let current = try await reopened.record(next)
+        let updated = catalog.jobs(in: snapshot, currentTransfer: nil, currentExports: [current])
+        #expect(Set(updated.map(\.id)) == Set(ids).union([next]))
+        #expect(catalog.exportReceiptID(for: next, entry: nil, current: [current]) == next)
     }
 
     @Test func readingTheLogIsReadOnlyAndNeverResumesTheExport() async throws {

@@ -391,6 +391,37 @@ struct CaptureOneCatalogWorkflowTests {
         #expect(workspace.handoffAdmissionCaptureIDs.isEmpty)
     }
 
+    @Test func rawOnlyCatalogChecksTheFilesNeededForItsName() async throws {
+        let fixture = try Fixture(names: ["Pair.ARW", "Pair.JPG"])
+        defer { fixture.remove() }
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        let pair = try #require(tab.visible.first)
+        let jpeg = try #require(pair.raster?.url)
+        workspace.selectAll()
+        workspace.marksStore.setError("JPEG save failed", for: pair.id)
+        workspace.marksStore.recordWrite(XMPPatch(rating: .set(4)), for: pair.id, files: [(jpeg, .failed)])
+        workspace.beginExport()
+        let draft = try #require(workspace.exports.draft)
+        var item = NativeExportPlugin.captureOneCatalog.preset(preferences: nil)
+        item.files = .rawOnly
+        item.catalogBehavior = .ask
+        item.catalogName = "{jobid}"
+        draft.destinations = .init(items: [item], selection: item.id)
+        await #expect(throws: HandoffAdmissionError.self) { try await workspace.sendToApplication(draft) }
+        item.catalogName = "{folder}"
+        draft.destinations = .init(items: [item], selection: item.id)
+        try await workspace.sendToApplication(draft)
+        let request = try #require(workspace.captureOneCatalogRequest)
+        let sent = try #require(workspace.createCaptureOneCatalog(request) { name, folder, originals in
+            #expect(originals == [pair.primary.url])
+            return folder.appending(path: name + ".cocatalog")
+        })
+        await sent.value
+        #expect(workspace.captureOneCatalogReceipts[request.receiptID]?.phase == .verified)
+        #expect(workspace.marksStore.hasFailedWrite(for: pair.id))
+    }
+
     @Test func refusesCatalogSetupIfAnyCaptureLacksARequiredRawOriginal() async throws {
         let fixture = try Fixture(names: ["Selected.NEF", "Skipped.JPG"])
         defer { fixture.remove() }
@@ -645,6 +676,64 @@ struct CaptureOneCatalogWorkflowTests {
         await task.value
     }
 
+    @Test(arguments: ["registering", "verified", "alreadyPresent"])
+    func quitDuringCatalogReceiptPublication(_ boundary: String) async throws {
+        let fixture = try Fixture(names: ["Selected.NEF"])
+        defer { fixture.remove() }
+        let catalog = try fixture.createCatalog("Shoot Files")
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        workspace.selectAll()
+        try await workspace.openTestCatalog()
+        let request = try #require(workspace.captureOneCatalogRequest)
+        let operations = try #require(workspace.operations)
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        var dispatched = false
+        let handoff = workspace.addToCaptureOneCatalog(request, catalog: catalog, usingStaged: { actual, _, beforeStage in
+            if boundary == "verified" {
+                try await beforeStage(.importSubmitted)
+                dispatched = true
+            }
+            await withCheckedContinuation { entered in
+                Task { await operations.holdCatalogProtectionUpdate(entered, until: release) }
+            }
+            if boundary == "registering" {
+                try await beforeStage(.importSubmitted)
+                dispatched = true
+            }
+            return actual
+        })
+        let task = try #require(handoff)
+        let expected: CaptureOneCatalogReceipt.Phase = boundary == "registering" ? .awaitingVerification : .verified
+        for _ in 0..<200 where workspace.captureOneCatalogReceipts[request.receiptID]?.phase != expected {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(workspace.captureOneCatalogReceipts[request.receiptID]?.phase == expected)
+        let quit = workspace.prepareToQuit(confirmCaptureOne: { true }, confirmStop: { true })
+        for _ in 0..<200 where workspace.captureOneCatalogTask != nil { try await Task.sleep(for: .milliseconds(5)) }
+        release.signal()
+        #expect(await quit.value)
+        await task.value
+        #expect(dispatched == (boundary == "verified"))
+        let (reopened, reopenedTab) = try await fixture.open()
+        defer { reopened.close(reopenedTab) }
+        if boundary == "registering" {
+            #expect(workspace.displayedJobStatus?.phase == .stopped)
+            #expect(reopened.captureOneCatalogReceipts.isEmpty)
+            reopened.selectAll()
+            try await reopened.openTestCatalog()
+            let retry = try #require(reopened.captureOneCatalogRequest)
+            let sent = try #require(reopened.addToCaptureOneCatalog(retry, catalog: catalog) { actual, _, _ in actual })
+            await sent.value
+            #expect(reopened.captureOneCatalogReceipts[retry.receiptID]?.phase == .verified)
+        } else {
+            #expect(workspace.displayedJobStatus?.phase == .done)
+            #expect(reopened.captureOneCatalogReceipts[request.receiptID]?.phase == .verified)
+            #expect(reopened.catalogDelivery.unverifiedOutcomes.isEmpty)
+        }
+    }
+
     @MainActor private final class NativeGate {
         private var continuation: CheckedContinuation<Void, Never>?
         var entered: Bool { continuation != nil }
@@ -714,6 +803,13 @@ struct CaptureOneCatalogWorkflowTests {
         static let message = "Capture One could not verify all selected originals."
 
         var errorDescription: String? { Self.message }
+    }
+}
+
+private extension FileOperations {
+    func holdCatalogProtectionUpdate(_ entered: CheckedContinuation<Void, Never>, until release: DispatchSemaphore) {
+        entered.resume()
+        _ = release.wait(timeout: .now() + 5)
     }
 }
 

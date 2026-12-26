@@ -8,6 +8,377 @@ import UniformTypeIdentifiers
 
 @MainActor
 struct SurveyTests {
+    @Test func auditNestedRAWRatingLeavesOtherJPEGUnchanged() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (workspace, tab, photo) = (fixture.workspace, fixture.tab, fixture.photos[1])
+        let source = photo.primary.url
+        let sidecar = source.appendingPathExtension("xmp")
+        let raw = source.appendingPathExtension("NEF")
+        _ = try await XMPStore().apply(.init(rating: .set(4), caption: .set("For JPEG only")), to: sidecar, expected: .missing)
+        let before = try Data(contentsOf: sidecar)
+        try Data([1]).write(to: raw)
+        workspace.scan(tab)
+        while let scan = tab.scanTask { await scan.value }
+        await tab.allRatingsTask?.value
+        let other = try #require(tab.visible.first { $0.primary.url == raw })
+        try #require(other.files.count == 1 && tab.visible.contains { $0.primary.url == source })
+        workspace.select(other.id, surfaceMode: .grid)
+        try #require(workspace.selection(in: .grid).map(\.filename) == [other.filename])
+        await workspace.rate(1, surfaceMode: .grid)?.value
+        await workspace.metadataSaves.drainWrites()
+        #expect(try await workspace.metadata.read(sidecar).metadata.rating == 4)
+        #expect(try Data(contentsOf: sidecar) == before)
+    }
+
+    @Test(arguments: [false, true])
+    func auditSheetMenuPreviewsClickedPhotoWhileTableOpen(tagged: Bool) async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (workspace, tab, photos) = (fixture.workspace, fixture.tab, fixture.photos)
+        workspace.presentReviewWindow = { _ in }
+        fixture.seedTags([photos[0], photos[2]])
+        workspace.showSurvey()
+        workspace.chooseSurvey(photos[0].id)
+        workspace.surveyHasFocus = false
+        let clicked = photos[tagged ? 2 : 1]
+        try #require(tab.mode == .survey && tab.focus == photos[0].id)
+        try #require(tab.position[clicked.id] != nil && (tab.survey.position[clicked.id] != nil) == tagged)
+        let menu = PhotoContextActions(workspace: workspace, tab: tab, capture: clicked, window: .contactSheet)
+        menu.perform(.showPreview)
+        #expect(tab.mode == .preview)
+        #expect(tab.previewFocused?.filename == clicked.filename)
+        #expect(tab.selection == [photos[0].id])
+    }
+
+    private func pasteActions(_ fixture: Fixture, photo: PhotoCapture, mode: ReviewMode) throws -> [ReviewCommandAction] {
+        let workspace = fixture.workspace
+        let menu = PhotoContextActions(workspace: workspace, tab: fixture.tab, capture: photo,
+                                       window: mode == .grid ? .contactSheet : .preview)
+        let contextual = try #require(menu.entries.compactMap { entry -> ReviewCommandAction? in
+            guard case .item(let item) = entry, item.action == .pasteMetadata else { return nil }
+            return item.command
+        }.first)
+        let search = try #require(CommandSearch.results(for: "paste IPTC", among: [.pasteMetadata], bindings: [:]).first)
+        return [contextual, workspace.reviewCommandAction(.pasteMetadata, surfaceMode: mode),
+                workspace.paletteAction(search, surfaceMode: mode)]
+    }
+
+    @Test(arguments: [ReviewMode.grid, .preview])
+    func auditPasteIntoCurrentPhotoPreservesEmptySelection(mode: ReviewMode) async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (workspace, tab, photo) = (fixture.workspace, fixture.tab, fixture.photos[1])
+        tab.mode = mode
+        // Preview may display a different photo from the one selected for Export.
+        let selection: Set<String> = mode == .grid ? [] : [fixture.photos[0].id]
+        tab.selection = selection
+        tab.focus = photo.id
+        workspace.loadFocusedMetadata()
+        await workspace.focusedMetadataTask?.value
+        let snapshot = EditorialMetadataSnapshot(values: XMPMetadata(caption: "Caption"), creators: [])
+        workspace.editorialClipboard = EditorialClipboard(sourceName: "Source.jpg", snapshot: snapshot)
+        workspace.rememberMetadataPasteFields([.metadata(.caption)])
+        try #require(workspace.canPasteEditorialMetadata(in: mode))
+        if selection.isEmpty { try #require(!workspace.exportAction(in: .grid).isEnabled) }
+        let shortcut = ReviewKeyEvent(chord: .init(key: "v", modifiers: [.command, .shift]))
+        let actions = try pasteActions(fixture, photo: photo, mode: mode)
+        for action in actions {
+            try #require(action.isEnabled)
+            action.perform()
+            try #require(workspace.editorialPastes[photo.id]?.origin == mode)
+            #expect(workspace.editorialPastes.count == 1)
+            #expect(tab.selection == selection)
+            #expect(try pasteActions(fixture, photo: photo, mode: mode).allSatisfy { !$0.isEnabled })
+            workspace.discardEditorialPaste(for: photo)
+        }
+        try #require(workspace.routeReviewKey(shortcut, surface: .metadata, mode: mode))
+        try #require(workspace.editorialPastes[photo.id]?.origin == mode)
+        workspace.discardEditorialPaste(for: photo)
+        try #require(fixture.key("v", [.command, .shift], mode: mode))
+        try #require(workspace.editorialPastes[photo.id]?.origin == mode)
+        #expect(tab.selection == selection)
+        if selection.isEmpty { #expect(!workspace.exportAction(in: .grid).isEnabled) }
+        #expect(fixture.photos.allSatisfy { !FileManager.default.fileExists(atPath: $0.sidecar.path) })
+        let apply = workspace.metadataSaveAction(in: mode)
+        try #require(apply.isEnabled)
+        apply.perform()
+        await workspace.metadataSaves.drainWrites()
+        for frame in fixture.photos {
+            let saved = try await workspace.metadata.read(frame.sidecar)
+            #expect(saved.metadata.caption == (frame == photo ? "Caption" : nil))
+        }
+        #expect(tab.selection == selection)
+    }
+
+    @Test(arguments: [false, true])
+    func pasteCommandsProtectUnfinishedCaptionsAndRecheckOpenMenus(batch: Bool) async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (workspace, tab, photo) = (fixture.workspace, fixture.tab, fixture.photos[1])
+        tab.selection = batch ? [photo.id, fixture.photos[2].id] : []
+        tab.focus = photo.id
+        workspace.loadFocusedMetadata()
+        await workspace.focusedMetadataTask?.value
+        if batch {
+            workspace.refreshSelectionMetadata(in: .grid)
+            await workspace.selectionMetadataLoadTask?.value
+        }
+        let caption = InspectorField.metadata(.caption)
+        workspace.editorialClipboard = EditorialClipboard(sourceName: "Source.jpg",
+                                                         snapshot: .init(values: XMPMetadata(caption: "Copied"), creators: []))
+        let stale = try pasteActions(fixture, photo: photo, mode: .grid)
+        try #require(stale.allSatisfy { $0.isEnabled })
+        workspace.pendingTrashCaptureIDs = [batch ? fixture.photos[2].id : photo.id]
+        #expect(try pasteActions(fixture, photo: photo, mode: .grid).allSatisfy { !$0.isEnabled })
+        workspace.pendingTrashCaptureIDs = []
+        if batch { workspace.editSelectionMetadata(caption, value: .text("Unfinished")) }
+        else { workspace.updateMetadata(photo) { $0.caption = "Unfinished" } }
+        let actions = try pasteActions(fixture, photo: photo, mode: .grid)
+        #expect(actions.allSatisfy { !$0.isEnabled })
+        #expect(Set(actions.compactMap(\.disabledReason)).count == 1)
+        for action in stale { action.perform() }
+        #expect(!fixture.key("v", [.command, .shift], mode: .grid))
+        #expect(workspace.editorialPastes.isEmpty)
+        #expect(workspace.selectionMetadataState.departure == nil)
+        if batch {
+            #expect(workspace.selectionMetadataSession?.value(for: caption) == .shared(.text("Unfinished")))
+            workspace.discardSelectionMetadataEdits()
+        } else {
+            #expect(workspace.inspectorDraft(for: photo)?.value.caption == "Unfinished")
+            workspace.updateMetadata(photo) { $0.caption = nil }
+        }
+        #expect(fixture.photos.allSatisfy { !FileManager.default.fileExists(atPath: $0.sidecar.path) })
+    }
+
+    @Test func pasteMenuLoadsTheClickedPhotoWithoutSelectingItForExport() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (workspace, tab, photos) = (fixture.workspace, fixture.tab, fixture.photos)
+        tab.selection = []
+        tab.focus = photos[0].id
+        workspace.loadFocusedMetadata()
+        await workspace.focusedMetadataTask?.value
+        workspace.editorialClipboard = EditorialClipboard(sourceName: "Source.jpg",
+                                                         snapshot: .init(values: XMPMetadata(caption: "Copied"), creators: []))
+        let clicked = photos[3]
+        let menu = PhotoContextActions(workspace: workspace, tab: tab, capture: clicked, window: .contactSheet)
+        menu.perform(.pasteMetadata)
+        await workspace.focusedMetadataTask?.value
+        let deadline = ContinuousClock.now + .seconds(2)
+        while workspace.editorialPastes.isEmpty && ContinuousClock.now < deadline { await Task.yield() }
+        #expect(tab.selection.isEmpty && !workspace.exportAction(in: .grid).isEnabled)
+        #expect(tab.focus == clicked.id)
+        #expect(workspace.editorialPastes.values.map(\.capture) == [clicked])
+        workspace.discardEditorialPaste(for: clicked)
+    }
+
+    @Test(arguments: [false, true])
+    func pasteOnCompareReferenceFollowsOnlyTheRequestedTransition(browseAway: Bool) async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (workspace, tab, photos) = (fixture.workspace, fixture.tab, fixture.photos)
+        let (reference, candidate) = (photos[3], photos[1])
+        tab.mode = .compare
+        tab.reference = reference.id
+        workspace.select(candidate.id, surfaceMode: .compare)
+        await workspace.focusedMetadataTask?.value
+        workspace.editorialClipboard = EditorialClipboard(sourceName: "Source.jpg",
+                                                         snapshot: .init(values: XMPMetadata(caption: "Copied"), creators: []))
+        workspace.rememberMetadataPasteFields([.metadata(.caption)])
+        // The image and filmstrip both present this Preview action.
+        let menu = PhotoContextActions(workspace: workspace, tab: tab, capture: reference)
+        menu.perform(.pasteMetadata)
+        try #require(tab.mode == .preview && tab.focus == reference.id)
+        if browseAway {
+            workspace.browsePhoto(candidate.id, in: tab, mode: .preview)
+            workspace.browsePhoto(reference.id, in: tab, mode: .preview)
+        }
+        await workspace.focusedMetadataTask?.value
+        if browseAway {
+            for _ in 0..<10 { await Task.yield() }
+            #expect(workspace.editorialPastes.isEmpty)
+        } else {
+            let deadline = ContinuousClock.now + .seconds(2)
+            while workspace.editorialPastes.isEmpty && ContinuousClock.now < deadline { await Task.yield() }
+            #expect(workspace.editorialPastes.values.map(\.capture) == [reference])
+            #expect(workspace.editorialPastes[reference.id]?.origin == .preview)
+            workspace.discardEditorialPaste(for: reference)
+        }
+        #expect(tab.selection == [candidate.id])
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func batchCaptionFollowsTheReviewedTIFFWhenARAWArrives(paste: Bool, outsideEdit: Bool) async throws {
+        let fixture = try await Fixture(firstAsTIFF: true)
+        defer { fixture.close() }
+        let (workspace, tab, photos) = (fixture.workspace, fixture.tab, fixture.photos)
+        let (original, other) = (photos[0], photos[1])
+        tab.focus = original.id
+        tab.selection = [original.id, other.id]
+        workspace.refreshSelectionMetadata(in: .grid)
+        await workspace.selectionMetadataLoadTask?.value
+        let session = try #require(workspace.selectionMetadataSession)
+        let baseline = try #require(session.copyBaseline(for: original))
+        let caption = InspectorField.metadata(.caption)
+        if paste {
+            let clipboard = EditorialClipboard(sourceName: "Source.jpg",
+                                               snapshot: .init(values: XMPMetadata(caption: "Draft"), creators: []))
+            try #require(workspace.stageSelectionMetadataPaste(clipboard, in: session.scope))
+            session.draft.setChecked(true, for: caption)
+        } else {
+            workspace.editSelectionMetadata(caption, value: .text("Draft"), in: session.scope)
+        }
+        try #require(session.canSave)
+        if outsideEdit {
+            _ = try await XMPStore().apply(.init(caption: .set("External")), to: original.sidecar, expected: .missing)
+        }
+        let raw = original.primary.url.deletingPathExtension().appendingPathExtension("NEF")
+        try Data([1]).write(to: raw)
+        workspace.scan(tab)
+        while let scan = tab.scanTask { await scan.value }
+        await tab.allRatingsTask?.value
+        workspace.refreshSelectionMetadata(in: .grid)
+        let tiff = try #require(tab.visible.first { $0.primary == original.primary })
+        let arrival = try #require(tab.visible.first { $0.primary.url == raw })
+        try #require(tiff.id != original.id && arrival.id == original.id)
+        #expect(workspace.selectionMetadataState.departure == nil)
+        try #require(workspace.selectionMetadataSession === session)
+        #expect(session.scope.captureIDs == [tiff.id, other.id])
+        #expect(session.copyBaseline(for: original.followingGrouping(of: tiff)) == baseline)
+        #expect(session.copyBaseline(for: arrival) == nil)
+        workspace.saveSelectionMetadata(in: session.scope)
+        try await #require(session.saveTask).value
+        #expect(session.isDirty == outsideEdit)
+        if outsideEdit {
+            #expect(try await workspace.metadata.read(tiff.sidecar).metadata.caption == "External")
+            #expect(!FileManager.default.fileExists(atPath: other.sidecar.path))
+            workspace.discardSelectionMetadataEdits(in: session.scope)
+        } else {
+            for photo in [tiff, other] {
+                #expect(try await workspace.metadata.read(photo.sidecar).metadata.caption == "Draft")
+            }
+        }
+        #expect(!FileManager.default.fileExists(atPath: arrival.sidecar.path))
+    }
+
+    @Test(arguments: ["tif", "NEF"])
+    func auditArrivalPreservesExistingIndependentJPEG(extensionName: String) async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (workspace, tab, photo) = (fixture.workspace, fixture.tab, fixture.photos[1])
+        let source = photo.primary.url
+        _ = try await XMPStore().apply(.init(caption: .set("Private to JPEG")), to: source.appendingPathExtension("xmp"), expected: .missing)
+        workspace.scan(tab)
+        while let scan = tab.scanTask { await scan.value }
+        await tab.allRatingsTask?.value
+        let original = try #require(tab.visible.first { $0.primary.url == source })
+        try #require(original.files.count == 2)
+        workspace.select(original.id, surfaceMode: .grid)
+        try #require(workspace.selection(in: .grid).map(\.filename) == [original.filename])
+        await workspace.focusedMetadataTask?.value
+        workspace.updateInspectorMetadata(original, in: tab, surfaceMode: .grid) { $0.caption = "Edited while waiting" }
+        workspace.beginExport(in: .grid)
+        let draft = try #require(workspace.exports.draft)
+        try #require(draft.captures.first?.id == original.id)
+        workspace.marksStore.setLocalMark(LocalMark(picked: true), for: original.id)
+        let arrival = source.deletingPathExtension().appendingPathExtension(extensionName)
+        try Data([1]).write(to: arrival)
+        workspace.scan(tab)
+        while let scan = tab.scanTask { await scan.value }
+        await tab.allRatingsTask?.value
+        try #require(tab.visible.count == 6 && tab.visible.contains { $0.primary.url == source })
+        #expect(workspace.selection(in: .grid).map(\.filename) == [original.filename])
+        #expect(tab.focused?.filename == original.filename)
+        #expect(tab.visibleArrivals.compactMap { tab.byID[$0]?.filename } == [arrival.lastPathComponent])
+        let updated = try #require(tab.visible.first { $0.primary.url == source })
+        let sibling = try #require(tab.visible.first { $0.primary.url == arrival })
+        #expect(draft.captures.first?.id == updated.id)
+        #expect(draft.captures.first?.primary.url == source)
+        #expect(workspace.marksStore.entry(for: updated.id).localMark?.picked == true)
+        #expect(workspace.marksStore.entry(for: sibling.id).localMark?.picked != true)
+        try await workspace.flushMetadataAutosaves(for: [updated])
+        #expect(try await workspace.metadata.read(updated.sidecar).metadata.caption == "Edited while waiting")
+        #expect(!FileManager.default.fileExists(atPath: sibling.sidecar.path))
+        tab.reference = sibling.id
+        try FileManager.default.removeItem(at: arrival)
+        workspace.scan(tab)
+        while let scan = tab.scanTask { await scan.value }
+        #expect(tab.focused?.filename == original.filename)
+        #expect(workspace.selection(in: .grid).map(\.filename) == [original.filename])
+        #expect(tab.visibleArrivals.isEmpty)
+        #expect(tab.reference == nil)
+        #expect(draft.captures.first?.id == original.id)
+        workspace.exports.draft = nil
+        await workspace.focusedMetadataTask?.value
+        workspace.runReviewHistory(.undo)
+        await workspace.reviewUndoTask?.value
+        #expect(try await workspace.metadata.read(original.sidecar).metadata.caption == "Private to JPEG")
+        #expect(workspace.drafts[original.id]?.value.caption == "Private to JPEG")
+        #expect(tab.focused?.filename == original.filename)
+    }
+
+    @Test(arguments: [false, true])
+    func deselectOnSheetKeepsHiddenLightTablePick(native: Bool) async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (workspace, tab, frames) = (fixture.workspace, fixture.tab, fixture.photos)
+        workspace.presentReviewWindow = { _ in }
+        fixture.seedTags([frames[0], frames[2]])
+        workspace.showSurvey()
+        workspace.setFilenameQuery("portrait", in: tab)
+        workspace.selectAll(surfaceMode: .grid)
+        workspace.chooseSurvey(frames[2].id, modifiers: .command)
+        try #require(tab.selectedCaptures(in: .grid) == [frames[0], frames[1]])
+        try #require(tab.selectedCaptures(in: .survey) == [frames[0], frames[2]])
+        if native {
+            workspace.applySheetSelection([frames[1].id], in: tab)
+            #expect(tab.selection == [frames[1].id, frames[2].id])
+            workspace.applySheetSelection([], in: tab)
+            #expect(tab.focus == frames[1].id)
+        } else {
+            let action = workspace.reviewCommandAction(.deselectPhotos, surfaceMode: .grid)
+            try #require(action.isEnabled)
+            action.perform()
+        }
+        #expect(tab.selectedIDs(in: .grid).isEmpty)
+        #expect(tab.selectedIDs(in: .survey) == [frames[2].id])
+    }
+
+    @Test func filteringOutADeselectedAnchorStartsTheNextRangeAtTheCurrentPhoto() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (workspace, tab, photos) = (fixture.workspace, fixture.tab, fixture.photos)
+        workspace.select(photos[3].id, surfaceMode: .grid)
+        try #require(fixture.key("space", mode: .grid))
+        try #require(tab.anchor == photos[3].id && tab.selection.isEmpty)
+        workspace.browsePhoto(photos[0].id, in: tab, mode: .grid)
+        workspace.setFilenameQuery("portrait", in: tab)
+        #expect(tab.anchor == nil)
+        workspace.setFilenameQuery("", in: tab)
+        workspace.select(photos[1].id, modifiers: .shift, surfaceMode: .grid)
+        #expect(tab.selection == [photos[0].id, photos[1].id])
+    }
+
+    @Test(arguments: [ReviewMode.grid, .survey])
+    func deselectStartsTheNextRangeAtTheCurrentPhoto(mode: ReviewMode) async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (workspace, tab, photos) = (fixture.workspace, fixture.tab, fixture.photos)
+        if mode == .survey {
+            fixture.seedTags(photos)
+            workspace.showSurvey()
+        }
+        workspace.select(photos[0].id, surfaceMode: mode)
+        workspace.browsePhoto(photos[2].id, in: tab, mode: mode)
+        let action = workspace.reviewCommandAction(.deselectPhotos, surfaceMode: mode)
+        try #require(action.isEnabled)
+        action.perform()
+        #expect(tab.anchor == nil && tab.focused(in: mode) == photos[2])
+        workspace.select(photos[3].id, modifiers: .shift, surfaceMode: mode)
+        #expect(tab.selection == [photos[2].id, photos[3].id])
+    }
+
     @Test func lightTableFeedbackFadesAndReturnsForANewMark() async throws {
         let fixture = try await Fixture()
         defer { fixture.close() }
@@ -71,6 +442,41 @@ struct SurveyTests {
         #expect(tab.survey.focus == photos[2].id)
         #expect(fixture.key("upArrow", mode: .survey))
         #expect(tab.survey.focus == photos[1].id)
+    }
+
+    @Test func photoMenuSharesAvailabilityAndRechecksTheWholeGroupAtSubmission() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (workspace, tab) = (fixture.workspace, fixture.tab)
+        let photos = Array(fixture.photos.prefix(4))
+        tab.selection = Set(photos.map(\.id))
+        for photo in photos { workspace.marksStore.setRating(4, for: photo.id) }
+        let actions = PhotoContextActions(workspace: workspace, tab: tab, capture: photos[0], window: .contactSheet)
+        func marks() -> [PhotoContextActions.Item] {
+            actions.entries.flatMap { entry -> [PhotoContextActions.Item] in
+                switch entry {
+                case .item(let item) where item.action == .toggleTag: [item]
+                case .submenu(_, let items): items
+                default: []
+                }
+            }
+        }
+
+        let available = marks()
+        #expect(available.count == 1 + ShortcutCommand.ratingCommands.count + ShortcutCommand.colorCommands.count)
+        #expect(available.allSatisfy { $0.enabled })
+        #expect(available.first { $0.action == .rate4 }?.checked == true)
+        workspace.marksStore.setRating(3, for: photos[3].id)
+        #expect(!marks().contains { $0.action.rating != nil && $0.checked == true })
+        let saved = try #require(available.first { $0.action == .colorBlue })
+        workspace.pendingTrashCaptureIDs = [photos[3].id]
+        defer { workspace.pendingTrashCaptureIDs = [] }
+        let blocked = marks()
+        #expect(blocked.allSatisfy { !$0.enabled })
+        #expect(Set(blocked.compactMap(\.command.disabledReason)).count == 1)
+        actions.perform(saved)
+        #expect(workspace.marksStore.pendingIDs.isEmpty)
+        #expect(photos.allSatisfy { !FileManager.default.fileExists(atPath: $0.sidecar.path) })
     }
 
     @Test func photoContextMenuOpensTheTaggedSetWithoutChangingSelection() async throws {
@@ -815,7 +1221,7 @@ struct SurveyTests {
         let tab: ReviewTab
         let photos: [PhotoCapture]
 
-        init() async throws {
+        init(firstAsTIFF: Bool = false) async throws {
             root = FileManager.default.temporaryDirectory.appending(path: "Survey-" + UUID().uuidString)
             let folder = root.appending(path: "Photos", directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -825,10 +1231,12 @@ struct SurveyTests {
                     bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
                 context.setFillColor(CGColor(red: CGFloat(i) / 5, green: 0.3, blue: 0.7, alpha: 1))
                 context.fill(CGRect(x: 0, y: 0, width: width, height: height))
-                let url = folder.appending(path: name + ".jpg")
-                let jpeg = try #require(CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil))
-                CGImageDestinationAddImage(jpeg, try #require(context.makeImage()), nil)
-                try #require(CGImageDestinationFinalize(jpeg))
+                let tiff = firstAsTIFF && i == 0
+                let type = tiff ? UTType.tiff : .jpeg
+                let url = folder.appending(path: name + (tiff ? ".tif" : ".jpg"))
+                let image = try #require(CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil))
+                CGImageDestinationAddImage(image, try #require(context.makeImage()), nil)
+                try #require(CGImageDestinationFinalize(image))
             }
             workspace = testWorkspace(supportDirectory: root.appending(path: "Support", directoryHint: .isDirectory))
             workspace.transferWorkflow.reservations = [:]

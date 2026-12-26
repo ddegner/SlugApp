@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import FrameReviewCore
 import Observation
 
@@ -11,8 +12,9 @@ extension ExportJobRecord {
 }
 
 extension ExportJobStore {
-    @concurrent nonisolated func jobsForLog() async throws -> [JobLogSnapshot.Job] {
-        try await recent(includingActionable: true).map(\.logJob)
+    @concurrent nonisolated func jobsForLog() async throws -> JobLogCatalog.ExportIndex {
+        let index = try await receiptIndex(includingActionable: true)
+        return .init(jobs: index.recent.map(\.logJob), receiptIDs: index.ids)
     }
 }
 
@@ -117,12 +119,13 @@ final class ExportDraft: Identifiable {
 
     func advanceMetadataCapture(_ id: String, updating update: (PhotoCapture) -> PhotoCapture) {
         guard let (capture, updated) = selection.advance(id, updating: update) else { return }
+        if updated.id != id, excludedIDs.remove(id) != nil { excludedIDs.insert(updated.id) }
         // A save or Undo may add or remove an XMP while Export is open.
         guard updated.files.count != capture.files.count, fileTypes.contains(.xmp) else { return }
         if updated.files.contains(where: { fileTypes.contains(ExportFileType($0)) }) {
-            excludedIDs.remove(id)
+            excludedIDs.remove(updated.id)
         } else {
-            excludedIDs.insert(id)
+            excludedIDs.insert(updated.id)
         }
     }
 
@@ -200,7 +203,7 @@ final class ExportWorkflow {
     var activity: Activity?
     var activeCommandID: UUID? {
         guard let id = activity?.jobID else { return nil }
-        return record(for: id)?.batchID ?? id
+        return record(for: id)?.commandID ?? id
     }
     private(set) var reservation: ExportReservation?
     var applicationOpenTask: Task<Void, Error>?
@@ -258,26 +261,39 @@ final class ExportWorkflow {
     var loadingPlugins: Bool { draft != nil && loadingPluginDraftID == draft?.id }
 
     func record(for jobID: UUID) -> ExportJobRecord? { records.first { $0.id == jobID } }
-    func jobError(for jobID: UUID) -> String? { jobIssues[jobID]?.message }
+    func jobError(for jobID: UUID) -> String? { jobIssues[record(for: jobID)?.commandID ?? jobID]?.message }
 
-    func inspectInterruptedExports() {
+    @discardableResult
+    func inspectInterruptedExports() -> Task<Void, Never> {
         let launch = Date()
-        Task(priority: .utility) { [weak self, store] in
+        return Task(priority: .utility) { [weak self, store, jobLog] in
+            @Sendable func reportFailure(_ command: UUID, _ receipt: UUID, _ error: any Error) {
+                // Reopening the same damaged receipt is one issue. Keep the
+                // command and group IDs available for their eventual reports.
+                let problem = error as NSError
+                let key = ["Export inspection", receipt.uuidString, problem.domain, String(problem.code), problem.localizedDescription]
+                let digest = SHA256.hash(data: Data(key.joined(separator: "\u{0}").utf8))
+                let occurrence = digest.withUnsafeBytes { UUID(uuid: $0.loadUnaligned(as: uuid_t.self)) }
+                let event = JobLogEvent(jobID: command, workflow: .export, severity: .error, step: "Inspect interrupted exports",
+                                        message: problem.localizedDescription, id: occurrence)
+                jobLog.recordReport([event]) { _ in }
+            }
             do {
-                for record in try await store.interrupted(before: launch) {
+                let reports = try await store.pendingReports(before: launch, onFailure: reportFailure)
+                for result in reports {
                     guard let self else { return }
-                    upsert(record)
-                    let command = record.batchID ?? record.id
-                    let event = JobLogEvent(jobID: command, workflow: .export, severity: .warning,
-                                            step: "Interrupted Export", message: JobStatus.exportOutcome(record).message
-                                                ?? "Check the destination before exporting again.",
-                                            affectedPath: record.manifest.destination, id: command, attention: .untilAcknowledged)
-                    let entries = await jobLog.snapshot(matching: .init(jobID: command)).entries
-                    if !entries.contains(where: { $0.id == event.id }) { jobLog.record(event) }
+                    for record in result.records { upsert(record) }
+                    let (status, details) = exportReport(result)
+                    let event = result.isInterrupted
+                        ? JobLogEvent(jobID: result.id, workflow: .export, severity: .warning, step: "Interrupted Export",
+                                      message: status.message ?? "Check the destination before exporting again.",
+                                      affectedPath: status.destination, id: result.id, attention: .untilAcknowledged)
+                        : status.outcomeEvent()
+                    await finishReport(result, details: details, event: event)
                 }
             } catch {
-                self?.jobLog.record(.init(jobID: nil, workflow: .export, severity: .error,
-                                          step: "Inspect interrupted exports", message: error.localizedDescription))
+                jobLog.record(.init(jobID: nil, workflow: .export, severity: .error,
+                                    step: "Inspect interrupted exports", message: error.localizedDescription))
             }
         }
     }
@@ -314,10 +330,10 @@ final class ExportWorkflow {
     func start(
         _ draft: ExportDraft, excluding excluded: Set<String> = [],
         runPlugin: @escaping PluginLauncher = ExportPluginRunner.launch,
-        prepareMetadata: @escaping @MainActor () async throws -> Void = {},
+        prepareMetadata: @escaping @MainActor (Set<ExportFileType>?) async throws -> Void = { _ in },
         onAccepted: @escaping @MainActor (ExportJobRecord) -> Void = { _ in },
         onOutcome: @escaping @MainActor (ExportJobRecord) -> Void = { _ in },
-        onStatus: @escaping @MainActor (JobStatus) -> Void = { _ in },
+        onStatus: @escaping @MainActor (JobStatus) -> JobLogEvent? = { _ in nil },
         onLinksCopied: @escaping @MainActor (UUID, Int) -> Void = { _, _ in }
     ) {
         guard canPerformJobAction, self.draft === draft, draft.canStart, draft.excludedIDs == excluded,
@@ -351,14 +367,14 @@ final class ExportWorkflow {
                 withExtendedLifetime(destinationFolder) {}
             }
             do {
-                try await prepareMetadata()
+                try await prepareMetadata(embedSavedJPEG ? nil : naming.filesOnly)
                 try Task.checkCancellation()
                 let captures = inputs.captures
                 let groups = try await naming.groups(captures, history: ingestHistory)
                 let batch = ExportBatch(id: jobID, groups: groups, plugin: plugin, name: displayName,
                                         destination: destinationSnapshot, embedSavedJPEG: embedSavedJPEG,
                                         fields: naming.enabled, fileTypes: naming.fileTypes, expectsShareURL: expectsShareURL)
-                let result = await batch.run(store: store, launch: runPlugin, stopped: { await self.stopRequested },
+                var result = await batch.run(store: store, launch: runPlugin, stopped: { await self.stopRequested },
                                              progress: { [weak self] completed in
                     Task { @MainActor in
                         if case let .preparing(id, previous, total) = self?.activity, id == jobID, completed > previous {
@@ -381,7 +397,7 @@ final class ExportWorkflow {
                         onOutcome(record)
                     }
                 })
-                let stopped = Task.isCancelled || stopRequested || result.stopped
+                if Task.isCancelled || stopRequested { result.recordStop(signalFailure: jobError(for: jobID)) }
                 if let problem = result.problem {
                     for record in result.records { upsert(record) }
                     if self.draft === draft {
@@ -389,18 +405,19 @@ final class ExportWorkflow {
                         pickerWindow?.close()
                     } else { jobIssues[jobID]?.message = problem }
                 }
-                if groups.count > 1 {
-                    onStatus(exportBatchStatus(result, groups: groups, stopped: stopped))
-                } else if let problem = result.problem {
-                    onStatus(JobStatus(id: jobID, workflow: .export, phase: .failed, message: problem))
-                } else if stopped, result.records.isEmpty {
-                    let message = "Export preparation stopped."
-                    if self.draft === draft { draft.error = message }
-                    onStatus(JobStatus(id: jobID, workflow: .export, phase: .stopped, message: message))
+                if result.stopped || result.problem != nil {
+                    do { try await store.recordBatchDecision(result) }
+                    catch {
+                        jobLog.record(.init(jobID: jobID, workflow: .export, severity: .error,
+                                            step: "Save export outcome", message: error.localizedDescription))
+                    }
                 }
+                let (status, details) = exportReport(result)
+                if result.stopped, result.records.isEmpty, self.draft === draft { draft.error = status.message }
+                let event = onStatus(status)
                 // Only this live, completely verified command may change the clipboard.
                 if let clipboardAtStart, clipboardAtStart == clipboardChangeCount(),
-                   !stopped, result.isSuccessful {
+                   status.phase == .done, result.isSuccessful {
                     let sets = result.records.map(\.finishedLinks)
                     let links = sets.flatMap { $0 }
                     if !sets.isEmpty, sets.allSatisfy({ !$0.isEmpty }), Set(links).count == links.count {
@@ -413,12 +430,14 @@ final class ExportWorkflow {
                         }
                     }
                 }
+                if let event { await finishReport(result, details: details, event: event) }
             } catch let prompt as ExportValuePrompt {
                 draft.valuePrompt = prompt
             } catch {
                 let stopped = error is CancellationError
                 let message = stopped ? "Export preparation stopped." : error.localizedDescription
-                onStatus(JobStatus(id: jobID, workflow: .export, phase: stopped ? .stopped : .failed, message: message))
+                let status = JobStatus(id: jobID, workflow: .export, phase: stopped ? .stopped : .failed, message: message)
+                if let event = onStatus(status) { jobLog.record(event) }
                 if self.draft === draft {
                     draft.error = message
                     if !stopped { pickerWindow?.close() }
@@ -427,37 +446,54 @@ final class ExportWorkflow {
         }
     }
 
-    private func exportBatchStatus(_ result: ExportBatch.Result, groups: [ExportGroup], stopped: Bool) -> JobStatus {
+    private func finishReport(_ result: ExportBatch.Result, details: [JobLogEvent], event: JobLogEvent) async {
+        do {
+            try await jobLog.recordReport(details + [event])
+            if let first = try await store.finishBatchReport(result) { upsert(first) }
+        } catch {
+            jobLog.record(.init(jobID: result.id, workflow: .export, severity: .error,
+                                step: "Finish export report", message: error.localizedDescription))
+        }
+    }
+
+    /// Live completion and launch inspection account for the same ordered handoffs.
+    private func exportReport(_ result: ExportBatch.Result) -> (JobStatus, [JobLogEvent]) {
         let id = result.id
-        var counts: [OperationOutcome: Int] = [:]
-        var reason = result.problem
+        let groups = result.targets
+        let problem = result.problem
+        if groups.count == 1 {
+            guard let record = result.records.first else {
+                return (JobStatus(id: id, workflow: .export, phase: JobStatus.exportPhase(nil, command: result),
+                                  message: problem ?? "Export preparation stopped."), [])
+            }
+            var status = JobStatus.exportOutcome(record, command: result)
+            if let problem {
+                status.message = [problem, status.message].compactMap { $0 }.joined(separator: "\n")
+            }
+            return (status, [])
+        }
+        var details: [JobLogEvent] = []
+        var counts = DeliveryCounts(total: groups.count)
+        var reason = problem
         var affected: String?
         for (index, group) in groups.enumerated() {
             let child = index < result.records.count ? result.records[index] : nil
             let outcome = child?.groupOutcome ?? .unattempted
-            counts[outcome, default: 0] += 1
-            let status = switch outcome {
-            case .failed: "Failed"
-            case .unattempted: "Unsent"
-            case .verified: "Accepted"
-            case .uncertain: "Unconfirmed"
-            }
+            counts.include(outcome)
             if outcome != .verified, affected == nil {
                 affected = group.destination
-                reason = reason ?? child?.message
+                reason = reason ?? child?.failureReason
             }
             let receipt = child.map { " Receipt \($0.id.uuidString)." } ?? ""
-            jobLog.record(.init(jobID: id, workflow: .export, step: status,
-                                message: "Group \(index + 1) of \(groups.count).\(receipt)", affectedPath: group.destination))
+            details.append(.init(jobID: id, workflow: .export, step: outcome.deliveryStep,
+                                 message: "Group \(index + 1) of \(groups.count).\(receipt)",
+                                 affectedPath: group.destination, id: group.id))
         }
-        let accepted = counts[.verified, default: 0], failed = counts[.failed, default: 0]
-        let uncertain = counts[.uncertain, default: 0], unsent = counts[.unattempted, default: 0]
-        let summary = "\(accepted) accepted · \(failed) failed · \(uncertain) unconfirmed · \(unsent) unsent"
-        let phase: JobStatus.Phase = failed > 0 || result.problem != nil ? .failed
-            : stopped ? .stopped : result.isSuccessful ? .done : .failed
-        return JobStatus(id: id, workflow: .export, phase: phase,
-                         progress: .init(completed: accepted, total: groups.count), destination: affected,
-                         message: [reason, summary].compactMap { $0 }.joined(separator: "\n"))
+        let phase = JobStatus.exportPhase(result.records.last, command: result)
+        let status = JobStatus(id: id, workflow: .export, phase: phase,
+                               progress: .init(completed: counts.accepted, total: groups.count), destination: affected,
+                               message: [reason, counts.summary].compactMap { $0 }.joined(separator: "\n"), reportID: id)
+        return (status, details)
     }
 
     func stop(jobID: UUID? = nil) async {
@@ -486,35 +522,31 @@ final class ExportWorkflow {
 
     private func requestStop(_ id: UUID, alreadyRequested: Bool, forQuit: Bool) async {
         guard activity == .sending(id, stopRequested: alreadyRequested) else { return }
-        let issueID = jobIssues[id]?.requestID
-        jobIssues[id]?.message = nil
+        let current = record(for: id)
+        let command = current?.commandID ?? id
+        let issueID = jobIssues[command]?.requestID
+        // Stop scheduling immediately. The signal only concerns the handoff already in progress.
         activity = .sending(id, stopRequested: true)
         do {
             let record = try await store.requestStop(id, interruptingForQuit: forQuit)
             upsert(record)
             if forQuit ? record.interruptedOnQuit == true : record.cooperativeStopRequested == true {
                 let message = forQuit ? "Requested a stop while quitting." : "Requested a cooperative stop."
-                jobLog.record(.init(jobID: record.batchID ?? id, workflow: .export, step: "Stop requested",
+                jobLog.record(.init(jobID: record.commandID, workflow: .export, step: "Stop requested",
                                     message: message, affectedPath: record.manifest.destination))
             }
         } catch {
-            let message = logFailure(error, step: forQuit ? "Stop Export for Quit" : "Stop Export", jobID: id)
-            guard jobIssues[id]?.requestID == issueID else { return }
-            if activity == .sending(id, stopRequested: true) { activity = .sending(id, stopRequested: alreadyRequested) }
-            jobIssues[id, default: Issue()].message = message
+            let message = "Could not signal the exporter to stop. " + error.localizedDescription
+            jobLog.record(.init(jobID: command, workflow: .export, severity: .error,
+                                step: forQuit ? "Stop Export for Quit" : "Stop Export",
+                                message: message, affectedPath: current?.manifest.destination))
+            guard jobIssues[command]?.requestID == issueID else { return }
+            jobIssues[command, default: Issue()].message = message
         }
     }
 
     private func resetIssues(for jobID: UUID) {
         jobIssues[jobID] = Issue()
-    }
-
-    private func logFailure(_ error: any Error, step: String, jobID: UUID? = nil) -> String {
-        let message = error.localizedDescription
-        let destination = jobID.flatMap { record(for: $0)?.manifest.destination }
-        jobLog.record(.init(jobID: jobID, workflow: .export, severity: .error, step: step,
-                            message: message, affectedPath: destination))
-        return message
     }
 
     func upsert(_ record: ExportJobRecord) {
@@ -588,9 +620,7 @@ extension Workspace {
             draft.error = "Finish the current operation before starting the export."
             return
         }
-        let deliversJPEGWithoutXMP = draft.offersSavedXMP
-        let embedsSavedXMP = draft.embedSavedXMP
-        exports.start(draft, excluding: excluded, runPlugin: runPlugin, prepareMetadata: { [weak self] in
+        exports.start(draft, excluding: excluded, runPlugin: runPlugin, prepareMetadata: { [weak self] filesOnly in
             guard let self else { throw CancellationError() }
             let captures = draft.captures(excluding: excluded)
             if needsDeliveryMetadataWait(for: captures) {
@@ -609,20 +639,20 @@ extension Workspace {
                     }
                 }
             }
-            if let block = draft.captures(excluding: excluded).lazy.compactMap({ self.deliveryHandoffBlock(for: $0)
-                ?? (deliversJPEGWithoutXMP ? self.jpegDeliveryBlock(for: $0, embedsSavedXMP: embedsSavedXMP) : nil)
+            if let block = draft.captures(excluding: excluded).lazy.compactMap({
+                self.deliveryHandoffBlock(for: $0, filesOnly: filesOnly)
             }).first {
                 throw HandoffAdmissionError(reason: block)
             }
         }, onAccepted: { [weak self] record in
             guard let self else { return }
-            recordJobLog(jobID: record.batchID ?? record.id, workflow: .export, step: "Start",
+            recordJobLog(jobID: record.commandID, workflow: .export, step: "Start",
                          message: "Prepared \(record.manifest.captures.count) photos for \(record.exporterName).",
                          affectedPath: record.manifest.destination)
         }, onOutcome: { [weak self] record in
             self?.finishExportJob(record)
         }, onStatus: { [weak self] status in
-            self?.showJobOutcome(status)
+            self?.presentJobOutcome(status)
         }, onLinksCopied: { [weak self] job, count in
             let text = count == 1 ? "Link copied" : "\(count) links copied"
             self?.exports.copiedStatus = (text, job, count == 1)
@@ -634,13 +664,12 @@ extension Workspace {
         let issues = Dictionary(uniqueKeysWithValues: record.outcomes.filter { $0.status != .accepted }.map { ($0.id, $0) })
         for capture in record.manifest.captures {
             guard let issue = issues[capture.id], issue.status == .failed || issue.message != nil else { continue }
-            let name = capture.files.first(where: { $0.kind == .raster || $0.kind == .raw })?.path.split(separator: "/").last
+            let name = capture.displayFilename
             let severity: JobLogSeverity = issue.status == .failed ? .error : .warning
-            recordJobLog(jobID: record.batchID ?? record.id, workflow: .export, severity: severity, step: "Photo delivery",
+            recordJobLog(jobID: record.commandID, workflow: .export, severity: severity, step: "Photo delivery",
                          message: issue.message ?? "The exporter reported a failure for \(name ?? "a photo").",
                          affectedPath: record.manifest.destination)
         }
-        if record.batchID == nil { showJobOutcome(.exportOutcome(record)) }
     }
 
     var canStartExport: Bool {

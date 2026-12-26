@@ -478,7 +478,7 @@ struct JobLogExportDetails: View {
                 Text(status.phase.title).foregroundStyle(status.phase == .stopped ? Color.secondary : .orange)
             }
         }
-        if let message = record.message { Text(verbatim: message).foregroundStyle(.orange) }
+        if let message = record.failureReason { Text(verbatim: message).foregroundStyle(.orange) }
     }
 
     private func photoResults(_ record: ExportJobRecord) -> some View {
@@ -487,8 +487,7 @@ struct JobLogExportDetails: View {
             LazyVStack(alignment: .leading, spacing: 5) {
                 ForEach(record.manifest.captures, id: \.id) { capture in
                     let outcome = outcomes[capture.id]
-                    let image = capture.files.first { $0.kind == .raster || $0.kind == .raw } ?? capture.files.first
-                    let filename = image?.path.split(separator: "/").last.map(String.init) ?? "Photo"
+                    let filename = capture.displayFilename ?? "Photo"
                     VStack(alignment: .leading, spacing: 2) {
                         HStack {
                             Text(verbatim: filename)
@@ -553,13 +552,13 @@ struct JobLogExportDetails: View {
                 }
             }
             Spacer()
-            if let activity = workflow.activity, activity.jobID == jobID {
+            if let activity = workflow.activity, workflow.activeCommandID == record.commandID {
                 if case .sending(_, true) = activity {
                     Text("Stop requested").foregroundStyle(.secondary)
                 } else {
                     Button("Stop") {
                         guard isSelected() else { return }
-                        Task { await workflow.stop(jobID: jobID) }
+                        Task { await workflow.stop(jobID: record.commandID) }
                     }
                 }
             }

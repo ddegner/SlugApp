@@ -48,8 +48,15 @@ extension BatchMetadataEdit {
             try Task.checkCancellation()
             if stop() { throw CancellationError() }
             do {
-                let expected = baseline?[capture.id]?.snapshot
-                if baseline != nil, expected == nil { throw XMPStoreError.sourceChanged }
+                // Refresh can replace a photo without changing its ID. The writer
+                // checks its XMP separately, allowing unrelated sidecar edits.
+                let expected: XMPSnapshot?
+                if let baseline {
+                    guard let original = baseline[capture.id], original.capture.matchesEditTarget(capture) else {
+                        throw XMPStoreError.sourceChanged
+                    }
+                    expected = original.snapshot
+                } else { expected = nil }
                 let patch: XMPPatch
                 switch self {
                 case .editorialPaste(let snapshot, let fields):
@@ -59,8 +66,8 @@ extension BatchMetadataEdit {
                     targets.append(.init(capture: capture, write: write, patch: fields))
                     continue
                 case .pairedJPEGImport(let mode):
-                    let result = try await planner.planPairedJPEGMetadataImport(mode, to: capture, policy: policy)
-                    targets.append(.init(capture: capture, write: result.write, patch: result.patch, jpegImport: result))
+                    let result = try await planner.planPairedJPEGMetadataImport(mode, to: capture, policy: policy, readOrder: readOrder)
+                    targets.append(.init(capture: capture, jpegImport: result))
                     continue
                 case .template(var preparation, let run, _):
                     preparation.readOrder = readOrder

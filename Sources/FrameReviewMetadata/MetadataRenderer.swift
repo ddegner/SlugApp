@@ -24,7 +24,13 @@ package enum MetadataImageKind: Codable, Equatable, Sendable {
         }
     }
 
-    package var writesRAWPacket: Bool { imageKind == .raw }
+    package func accepts(fileExtension suffix: String) -> Bool {
+        if self == .sidecar { return MediaFileKind.from(extension: suffix) == .xmp }
+        guard let format = MetadataEmbeddingFormat(recognizedExtension: suffix) else { return false }
+        return Self(format) == self
+    }
+
+    package var writesRAWPacket: Bool { imageKind?.role == .raw }
     package var protectedFileError: XMPStoreError {
         switch self {
         case .jpeg: .protectedJPEG
@@ -116,16 +122,15 @@ package enum MetadataRenderer {
         _ data: Data, fileExtension: String, kind: MetadataImageKind,
         readerVersion: ImageMetadataReaderVersion, checksManifestReferences: Bool
     ) throws -> (Data, XMPPacket, ImageXMPLayout) {
+        guard kind.accepts(fileExtension: fileExtension) else { throw kind.formatError }
         let layout: ImageXMPLayout
         let embeddedPacket: Data?
         switch kind {
         case .jpeg:
-            guard MediaFileKind.isJPEGExtension(fileExtension) else { throw XMPStoreError.unsupportedJPEG }
             let jpeg = try JPEGXMPLayout(data)
             layout = .jpeg(jpeg)
             embeddedPacket = jpeg.packet(in: data)
         case .tiff:
-            guard MediaFileKind.isTIFFExtension(fileExtension) else { throw XMPStoreError.unsupportedTIFF }
             guard data.count <= kind.limit else { throw kind.sizeError }
             let directory = try ClassicTIFFDirectory.read(data, as: .tiff)
             layout = .tiff(directory)

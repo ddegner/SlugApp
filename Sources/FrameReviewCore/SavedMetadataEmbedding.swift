@@ -7,7 +7,7 @@ extension CaptureMetadataWriter {
         _ record: PendingMetadataEmbedding, for capture: PhotoCapture, jobID: UUID, allowed: Bool,
         failed: @Sendable (MetadataProjectionFailure) async -> Void
     ) async -> MetadataBatch.Result {
-        let patch = record.remaining.first?.recipe.patch
+        let edit = record.requestedEdit ?? record.remaining.first?.recipe
         let urls = record.remaining.map(\.image.url)
         let outcome: MetadataBatch.Outcome
         do {
@@ -16,12 +16,12 @@ extension CaptureMetadataWriter {
             let version = try await store.readReviewSidecar(for: capture).version
             guard record.remaining.allSatisfy({ $0.sidecarVersion == version }) else { throw XMPStoreError.conflict }
             let (updated, _) = try await embed(record, for: capture)
-            outcome = .init(capture, updated == capture ? .unchanged : .saved, files: urls.map { ($0, .verified) }, patch: patch)
+            outcome = .init(capture, updated == capture ? .unchanged : .saved, files: urls.map { ($0, .verified) }, edit: edit)
         } catch let failure as MetadataProjectionFailure {
             await failed(failure)
-            outcome = .init(capture, failure: failure, patch: patch)
+            outcome = .init(capture, failure: failure, edit: edit)
         } catch {
-            outcome = .init(capture, .conflict, error.localizedDescription, files: urls.map { ($0, .unattempted) }, patch: patch)
+            outcome = .init(capture, .conflict, error.localizedDescription, files: urls.map { ($0, .unattempted) }, edit: edit)
         }
         return .init(jobID: jobID, outcomes: [outcome], stopped: outcome.status == .unwritten)
     }
@@ -63,11 +63,11 @@ extension CaptureMetadataWriter {
             guard !stopped(), !Task.isCancelled, let file = files[index] else { return finish(stopped: true) }
             let version = versions[index]
             do {
-                let (patch, updated) = try await exchange(file, capture: capture) { staged in
+                let (edit, updated) = try await exchange(file, capture: capture) { staged in
                     try await images.embedSavedMetadata(to: file, capture: capture, recordingChanges: changes,
                                                         expectedSidecar: version, willExchange: staged)
                 }
-                outcomes[index] = .init(capture, file == updated ? .unchanged : .saved, files: [(file.url, .verified)], patch: patch)
+                outcomes[index] = .init(capture, file == updated ? .unchanged : .saved, files: [(file.url, .verified)], edit: edit)
                 await verified(capture, file, updated)
             } catch {
                 let failure = error as? MetadataProjectionWriteFailure

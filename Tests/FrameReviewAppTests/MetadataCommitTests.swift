@@ -6,6 +6,240 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct MetadataCommitTests {
+    @Test func retryKeepsTheOriginalFailedFieldsThroughUndoAndRedo() async throws {
+        let gate = EmbeddingGate(failingCalls: [1, 2])
+        try await withPhotos(.rawPlusJPEG, gate: gate) { context in
+            let workspace = context.workspace
+            let photo = context.photo
+            let original = try Data(contentsOf: context.jpeg)
+            let fields: Set<MetadataTemplateField> = [.common(.creator), .common(.caption)]
+            try context.edit {
+                $0.creator = "A. Photographer"
+                $0.caption = "Final caption"
+            }
+            workspace.finishMetadataAutosave(for: photo.id)
+            await workspace.metadataSaves.drainWrites()
+            let sidecar = try Data(contentsOf: photo.sidecar)
+            let pending = try #require(workspace.retryableInspectorWrite(for: try context.current()))
+            try context.command(.saveMetadata)
+            await workspace.metadataSaves.drainWrites()
+            let failed = workspace.marksStore.entry(for: photo.id).failedWrites
+            #expect(failed.count == 1 && failed[context.jpeg]?.fields == fields)
+            #expect(failed[context.jpeg]?.sidecarEdits == Dictionary(uniqueKeysWithValues: fields.map { ($0, pending.id) }))
+            #expect(try Data(contentsOf: context.jpeg) == original)
+            #expect(workspace.deliveryHandoffBlock(for: try context.current()) != nil)
+
+            try context.command(.saveMetadata)
+            await workspace.metadataSaves.drainWrites()
+            let repaired = try Data(contentsOf: context.jpeg)
+            let saved = try await workspace.metadata.readEmbedded(context.jpeg)
+            try #require(saved.creator == "A. Photographer" && saved.caption == "Final caption")
+            #expect(!workspace.marksStore.hasFailedWrite(for: photo.id))
+            workspace.runReviewHistory(.undo)
+            await workspace.reviewUndoTask?.value
+            #expect(try Data(contentsOf: context.jpeg) == original)
+            #expect(workspace.marksStore.entry(for: photo.id).failedWrites == failed)
+            #expect(workspace.retryableInspectorWrite(for: try context.current())?.id == pending.id)
+            workspace.runReviewHistory(.redo)
+            await workspace.reviewUndoTask?.value
+            #expect(try Data(contentsOf: context.jpeg) == repaired)
+            #expect(try Data(contentsOf: photo.sidecar) == sidecar)
+            #expect(workspace.deliveryHandoffBlock(for: try context.current()) == nil)
+            #expect(workspace.metadataSaves.pendingEmbeddings.isEmpty)
+            #expect(gate.calls == 3)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func auditReturningToPartialSaveRestoresUnresolvedJPEG(undoRepair: Bool) async throws {
+        let gate = EmbeddingGate(failingCalls: [1])
+        try await withPhotos(.rawPlusJPEG, gate: gate) { context in
+            let workspace = context.workspace
+            let id = context.photo.id
+            let original = try Data(contentsOf: context.jpeg)
+            try context.edit {
+                $0.caption = "Client caption"
+                $0.creator = "A. Photographer"
+            }
+            try context.command(.saveMetadata)
+            await workspace.metadataSaves.drainWrites()
+            let pending = try #require(workspace.retryableInspectorWrite(for: try context.current()))
+            let sidecar = try Data(contentsOf: context.photo.sidecar)
+            try #require(try field("description", in: context.photo.sidecar) == "Client caption")
+            try #require(try Data(contentsOf: context.jpeg) == original)
+            try #require(workspace.deliveryHandoffBlock(for: try context.current()) != nil)
+            if undoRepair {
+                try context.command(.saveMetadata)
+                await workspace.metadataSaves.drainWrites()
+                try #require(try field("description", in: context.jpeg) == "Client caption")
+                try #require(workspace.deliveryHandoffBlock(for: try context.current()) == nil)
+                workspace.runReviewHistory(.undo)
+                await workspace.reviewUndoTask?.value
+            } else {
+                workspace.runReviewHistory(.undo)
+                await workspace.reviewUndoTask?.value
+                try #require(!FileManager.default.fileExists(atPath: context.photo.sidecar.path))
+                try #require(!workspace.marksStore.hasFailedWrite(for: id))
+                workspace.runReviewHistory(.redo)
+                await workspace.reviewUndoTask?.value
+            }
+            try #require(try Data(contentsOf: context.photo.sidecar) == sidecar)
+            try #require(try Data(contentsOf: context.jpeg) == original)
+            #expect(gate.calls == (undoRepair ? 2 : 1))
+            #expect(workspace.marksStore.entry(for: id).failedFields == [.common(.caption), .common(.creator)])
+            #expect(workspace.deliveryHandoffBlock(for: try context.current()) != nil)
+            #expect(workspace.retryableInspectorWrite(for: try context.current())?.id == pending.id)
+            workspace.runReviewHistory(undoRepair ? .redo : .undo)
+            await workspace.reviewUndoTask?.value
+            #expect(!workspace.marksStore.hasFailedWrite(for: id))
+            #expect(workspace.deliveryHandoffBlock(for: try context.current()) == nil)
+            #expect(workspace.metadataSaves.pendingEmbeddings.isEmpty)
+            #expect(gate.calls == (undoRepair ? 2 : 1))
+
+            workspace.runReviewHistory(undoRepair ? .undo : .redo)
+            await workspace.reviewUndoTask?.value
+            try context.command(.saveMetadata)
+            let retry = try #require(workspace.metadataSaves.acceptedEdits.first)
+            await retry.task?.value
+            #expect(retry.result?.outcomes.flatMap(\.files).map(\.url) == [context.jpeg])
+            let saved = try await workspace.metadata.readEmbedded(context.jpeg)
+            #expect(saved.caption == "Client caption" && saved.creator == "A. Photographer")
+            #expect(try Data(contentsOf: context.photo.sidecar) == sidecar)
+            #expect(workspace.deliveryHandoffBlock(for: try context.current()) == nil)
+            #expect(gate.calls == (undoRepair ? 3 : 2))
+        }
+    }
+
+    @Test func undoingALaterRatingRestoresTheRetryOnlyForConfirmedFiles() async throws {
+        let gate = EmbeddingGate(failingCalls: [1])
+        try await withPhotos(.rawPlusJPEG, gate: gate) { context in
+            let workspace = context.workspace
+            try context.edit { $0.caption = "Client caption" }
+            try context.command(.saveMetadata)
+            await workspace.metadataSaves.drainWrites()
+            let pending = try #require(workspace.retryableInspectorWrite(for: try context.current()))
+            try context.command(.rate3)
+            await workspace.metadataSaves.drainWrites()
+            #expect(workspace.retryableInspectorWrite(for: try context.current()) == nil)
+            workspace.runReviewHistory(.undo)
+            await workspace.reviewUndoTask?.value
+            #expect(workspace.retryableInspectorWrite(for: try context.current())?.id == pending.id)
+
+            workspace.marksStore.recordWrite(XMPPatch(credit: .set("Agency")), for: context.photo.id,
+                                             files: [(context.jpeg, .uncertain)])
+            for direction in [ReviewHistoryDirection.redo, .undo] {
+                workspace.runReviewHistory(direction)
+                await workspace.reviewUndoTask?.value
+                #expect(workspace.retryableInspectorWrite(for: try context.current()) == nil)
+            }
+            let issue = workspace.marksStore.entry(for: context.photo.id).failedWrites[context.jpeg]
+            #expect(issue?.publicationUncertain == true)
+            #expect(issue?.fields == [.common(.caption), .common(.credit)])
+            #expect(gate.calls == 2)
+        }
+    }
+
+    @Test func auditFailedDiscardedPasteDoesNotAuthorizeNextClear() async throws {
+        let gate = EmbeddingGate(failingCalls: [2])
+        try await withPhotos(.sidecarOnly, gate: gate) { context in
+            let workspace = context.workspace
+            let photo = context.photo
+            let copyright = InspectorField.metadata(.copyright)
+            let caption = InspectorField.metadata(.caption)
+            try context.edit { $0.copyright = "Existing rights" }
+            try context.command(.saveMetadata)
+            await workspace.metadataSaves.drainWrites()
+            let snapshot = EditorialMetadataSnapshot(values: XMPMetadata(caption: "Copied caption"), creators: [])
+            workspace.editorialClipboard = EditorialClipboard(sourceName: "Example.jpg", snapshot: snapshot)
+            workspace.rememberMetadataPasteFields([caption])
+            workspace.pasteEditorialMetadata(surface: .grid)
+            let paste = try #require(workspace.editorialPastes[photo.id]?.draft)
+            try #require(paste.checked == [caption])
+            paste.setChecked(true, for: copyright)
+            try context.command(.saveMetadata)
+            await workspace.metadataSaves.drainWrites()
+            let saved = try await workspace.metadata.read(photo.sidecar).metadata
+            try #require(gate.calls == 2 && saved.copyright == "Existing rights" && saved.caption == nil)
+            try #require(workspace.marksStore.hasFailedWrite(for: photo.id))
+            workspace.discardEditorialPaste(for: try context.current())
+            context.tab.choose(context.other.id, extending: false, toggling: false)
+            workspace.loadFocusedMetadata()
+            await workspace.focusedMetadataTask?.value
+            workspace.pasteEditorialMetadata(surface: .grid)
+            let next = try #require(workspace.editorialPastes[context.other.id]?.draft)
+            #expect(workspace.preferences.metadataPasteFields == [caption])
+            #expect(next.checked == [caption])
+            #expect(next.patch.copyright == .unchanged)
+            workspace.discardEditorialPaste(for: context.other)
+
+            // Revisit the photo that still has rights. Apply the default checks from this same copy.
+            context.tab.choose(photo.id, extending: false, toggling: false)
+            workspace.loadFocusedMetadata()
+            await workspace.focusedMetadataTask?.value
+            workspace.pasteEditorialMetadata(surface: .grid)
+            try #require(workspace.editorialPastes[photo.id] != nil)
+            try context.command(.saveMetadata)
+            await workspace.metadataSaves.drainWrites()
+            let final = try await workspace.metadata.read(photo.sidecar).metadata
+            try #require(final.caption == "Copied caption")
+            #expect(final.copyright == "Existing rights")
+        }
+    }
+
+    @Test func ratingDoesNotResolveFailedCreatorPaste() async throws {
+        let gate = EmbeddingGate(failingCalls: [1])
+        try await withPhotos(.rawPlusJPEG, gate: gate) { context in
+            let workspace = context.workspace
+            let id = context.photo.id
+            let snapshot = EditorialMetadataSnapshot(values: XMPMetadata(), creators: ["A. Photographer"])
+            workspace.editorialClipboard = EditorialClipboard(sourceName: "Example.jpg", snapshot: snapshot)
+            workspace.pasteEditorialMetadata(surface: .grid)
+            let paste = try #require(workspace.editorialPastes[id]?.draft)
+            paste.setChecked(true, for: .metadata(.creator))
+            try context.command(.saveMetadata)
+            await workspace.metadataSaves.drainWrites()
+            let xmp = try await workspace.metadata.read(context.photo.sidecar).metadata
+            let jpeg = try await workspace.metadata.readEmbedded(context.jpeg)
+            try #require(xmp.creator == "A. Photographer" && jpeg.creator == nil)
+            try #require(workspace.marksStore.hasFailedWrite(for: id))
+            workspace.discardEditorialPaste(for: try context.current())
+            let rating = try #require(workspace.rate(4, surfaceMode: .grid))
+            await rating.value
+            let after = try await workspace.metadata.readEmbedded(context.jpeg)
+            try #require(after.rating == 4 && after.creator == nil)
+            let current = try context.current()
+            #expect(workspace.marksStore.entry(for: id).failedFields == [.common(.creator)])
+            #expect(workspace.deliveryHandoffBlock(for: current) != nil)
+            let repair = try #require(workspace.embeddingRequest(in: .jpeg))
+            try await #require(workspace.embedMetadata(repair)).value
+            let repaired = try await workspace.metadata.readEmbedded(context.jpeg)
+            #expect(repaired.creator == "A. Photographer" && repaired.rating == 4)
+            #expect(workspace.deliveryHandoffBlock(for: try context.current()) == nil)
+        }
+    }
+
+    @Test func unrelatedRatingCannotResolveAFailedEmbedSavedMetadata() async throws {
+        let gate = EmbeddingGate(failingCalls: [1])
+        try await withPhotos(.rawPlusJPEG, gate: gate) { context in
+            let workspace = context.workspace
+            workspace.preferences.metadataWriteMode = .sidecar
+            try context.edit { $0.caption = "Embed this" }
+            try context.command(.saveMetadata)
+            await workspace.metadataSaves.drainWrites()
+            let request = try #require(workspace.embeddingRequest(in: .jpeg))
+            try await #require(workspace.embedMetadata(request)).value
+            workspace.preferences.metadataWriteMode = .sidecarAndJPEG
+            try await #require(workspace.rate(4, surfaceMode: .grid)).value
+            let image = try await workspace.metadata.readEmbedded(context.jpeg)
+            try #require(image.rating == 4 && image.caption == nil)
+            #expect(workspace.deliveryHandoffBlock(for: try context.current()) != nil)
+            let repair = try #require(workspace.embeddingRequest(in: .jpeg))
+            try await #require(workspace.embedMetadata(repair)).value
+            #expect(try await workspace.metadata.readEmbedded(context.jpeg).caption == "Embed this")
+            #expect(workspace.deliveryHandoffBlock(for: try context.current()) == nil)
+        }
+    }
+
     enum Destination: String, CaseIterable, Sendable {
         case standaloneJPEG, sidecarOnly, rawPlusJPEG
     }

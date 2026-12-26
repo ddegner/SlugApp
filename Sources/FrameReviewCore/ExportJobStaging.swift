@@ -110,7 +110,7 @@ public enum ExportJobStager {
             guard !capture.hasAmbiguousCompanions else {
                 throw ExportJobStagingError.changedCapture(capture.filename)
             }
-            let members = capture.files.filter { selected.contains(ExportFileType($0)) }
+            let members = capture.files(matching: selected)
             guard !members.isEmpty else {
                 throw ExportJobStagingError.unsupportedCapture(capture.filename)
             }
@@ -120,6 +120,10 @@ public enum ExportJobStager {
             let names = try members.map { file in
                 guard let stem else { return file.url.lastPathComponent }
                 let name = stem + "." + file.url.captureFileExtension
+                do { try FileOperations.checkSidecarName(file.url, renamedTo: name) }
+                catch {
+                    throw ExportProtocolError.invalidManifest("Choose a filename pattern that keeps the XMP with \(capture.filename).")
+                }
                 guard !stem.isEmpty, renamedFiles.insert(name.folding(options: .caseInsensitive, locale: nil)).inserted else {
                     throw ExportProtocolError.invalidManifest("Choose a unique filename pattern. Try adding {sequence}.")
                 }
@@ -239,21 +243,27 @@ public enum ExportJobStager {
     private static func validateSources(_ captures: [PhotoCapture], plans: [CapturePlan], selected: Set<ExportFileType>,
                                         fieldsRead: Set<ExportMetadataField>) throws {
         let readsXMP = ExportMetadataField.readsXMP(fieldsRead)
-        let readsImages = !fieldsRead.isDisjoint(with: [.capturedate, .slug, .templateName])
+        let readsImages = ExportMetadataField.readsOriginalImages(fieldsRead)
         var metadataSources: [PhotoCapture] = []
+        var companionSources: [PhotoCapture] = []
         for (capture, plan) in zip(captures, plans) {
             try Task.checkCancellation()
             if readsXMP || plan.sidecarToEmbed != nil {
                 metadataSources.append(capture)
                 continue
             }
-            // Copy checks each opened file. Only inspect other inputs used for names or disclosure.
+            // An unchanged sidecar can now belong to another photo. Image-only
+            // copies need no folder scan because copy checks each opened file.
+            if plan.members.contains(where: { !$0.kind.isImage }) { companionSources.append(capture) }
             guard readsImages else { continue }
             for file in capture.files where file.kind.isImage && !selected.contains(ExportFileType(file)) {
                 guard file.isCurrent() else { throw ExportJobStagingError.changedCapture(capture.filename) }
             }
         }
         if let changed = try PhotoLibrary.firstChangedReviewedCapture(metadataSources) {
+            throw ExportJobStagingError.changedCapture(changed.filename)
+        }
+        if let changed = try PhotoLibrary.firstChangedReviewedCapture(companionSources, fileTypes: selected) {
             throw ExportJobStagingError.changedCapture(changed.filename)
         }
     }

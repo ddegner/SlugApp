@@ -73,7 +73,7 @@ struct CaptureStateObservationTests {
         let photo = try #require(capture)
         let snapshot = try await XMPStore().read(photo.sidecar)
         let store = MetadataDraftStore()
-        var draft = MetadataDraft(source: photo.primary, snapshot: snapshot,
+        var draft = MetadataDraft(capture: photo, snapshot: snapshot,
                                   baseline: snapshot.metadata, value: snapshot.metadata)
         store.setDraft(draft, for: photo.id)
         let session = store.session(for: photo.id)

@@ -22,7 +22,12 @@ public struct FileLocationReceipt: Codable, Sendable {
     private var device: Int32?
     private var beforeTrash: FileVersion?
     fileprivate var reviewedURL: URL?
-    private(set) var isDropOutput: Bool?
+    /// The revisions that can legitimately rejoin this photo after a partial
+    /// reversal. A Finder source has no photo scope and restores by exact path.
+    fileprivate var photoMembers: [URL: FileVersion]?
+    /// Link a verified output to its retired source only when expanding the journal.
+    /// Undo and Redo keep the link as the two locations trade places.
+    private(set) var movedFrom: URL?
 
     init(original: URL, folder: JobDirectory, version: FileVersion, digest: String? = nil) {
         self.original = original
@@ -33,14 +38,30 @@ public struct FileLocationReceipt: Codable, Sendable {
     }
 
     /// Journal expansion is in memory. Check the whole group in reverseLocations.
-    init(copy item: FileJobItem) throws {
+    init(copy item: FileJobItem, members: [URL: FileVersion] = [:]) throws {
         guard let version = item.verifiedCopyVersion else { throw FileOperationError.changed(item.destination) }
         original = item.destination
         parent = item.folderIdentity
         volume = item.volumeUUID
         self.version = version
         digest = item.verifiedSHA256
-        isDropOutput = item.explicitFile
+        photoMembers = members
+        movedFrom = item.sourceRetirement?.original
+    }
+
+    static func photoGroup(_ files: [Self]) -> [Self] {
+        let members = Dictionary(uniqueKeysWithValues: files.map { ($0.original, $0.version) })
+        return files.map { file in
+            var result = file
+            result.photoMembers = members
+            return result
+        }
+    }
+
+    /// Rebuild the membership just before removal without opening a Trash item.
+    var removedPhotoFile: PhotoFile? {
+        guard trash != nil, let device, let kind = PhotoFile.Kind.from(extension: original.pathExtension) else { return nil }
+        return PhotoFile(url: original, kind: kind, version: beforeTrash ?? version, device: device)
     }
 
     /// Reconstruct the two verified revisions from the receipt, never by
@@ -60,6 +81,7 @@ public struct FileLocationReceipt: Codable, Sendable {
         guard let trash else { throw FileOperationError.invalidRecipe }
         var result = Self(original: destination, folder: folder, version: version, digest: digest)
         result.trash = trash
+        result.device = folder.device
         result.beforeTrash = reviewed
         return result
     }
@@ -100,6 +122,51 @@ public struct FileLocationReceipt: Codable, Sendable {
         return folder
     }
 
+    /// Check the final contents once per stem before the first move. A stopped
+    /// reversal may leave some of the original photo in place.
+    fileprivate static func checkRestorations(_ receipts: [Self]) throws {
+        guard receipts.contains(where: { $0.trash != nil && $0.photoMembers != nil }) else { return }
+        for (_, changes) in Dictionary(grouping: receipts, by: { $0.original.deletingLastPathComponent() }) {
+            let restoring = changes.filter { $0.trash != nil && $0.photoMembers != nil }
+            guard let first = restoring.first else { continue }
+            let folder = try first.checkedFolder()
+            let groups = Dictionary(grouping: restoring) { folder.captureStem($0.original.lastPathComponent) }
+            let names = try folder.photoNames(for: Set(groups.keys.compactMap { $0 }))
+            let vacating = Set(changes.lazy.filter { $0.trash == nil }.map { folder.normalizedName($0.original.lastPathComponent) })
+            for (stem, group) in groups {
+                guard let stem, let target = group.first else { continue }
+                try Task.checkCancellation()
+                guard let neighbors = names[stem] else { continue }
+                var planned = group.map { $0.original.lastPathComponent }
+                var other: [String] = []
+                for member in neighbors where !vacating.contains(folder.normalizedName(member)) {
+                    let url = folder.url.appendingPathComponent(member, isDirectory: false)
+                    if let expected = group.lazy.compactMap({ $0.photoMembers?[url] }).first {
+                        guard try folder.version(member) == expected else { throw FileOperationError.changed(url) }
+                        planned.append(member)
+                    } else {
+                        other.append(member)
+                    }
+                }
+                if let conflict = PlannedPhotoMember.conflict(planned, with: other) {
+                    throw FileOperationError.companionDestinationConflict(
+                        destination: target.original, existing: folder.url.appendingPathComponent(conflict)
+                    )
+                }
+            }
+        }
+    }
+
+    /// After a partial removal, the other members may have passed through a
+    /// previous Undo. Carry their checked revisions forward without rereading.
+    fileprivate mutating func keepRejoiningVersions(from checked: [URL: Self]) {
+        guard trash != nil, let members = photoMembers else { return }
+        for (url, previous) in members where url != original {
+            guard let current = checked[url]?.version, current != previous else { continue }
+            photoMembers?[url] = current
+        }
+    }
+
     func validate() throws -> JobDirectory {
         let folder = try checkedFolder()
         guard try folder.version(original.lastPathComponent) == (trash == nil ? version : nil) else {
@@ -122,6 +189,7 @@ public struct FileLocationReceipt: Codable, Sendable {
         }
         var result = self
         result.trash = url
+        result.device = folder.device
         result.beforeTrash = self.beforeTrash ?? version
         result.version = moved
         return result
@@ -165,12 +233,28 @@ extension FileOperations {
     /// Verify lazily at Undo, not on the interactive path after an Ingest.
     public func copyLocations(for jobID: UUID) throws -> [FileLocationReceipt] {
         guard let job = try journal.load(jobID), job.kind == .copy else { throw FileOperationError.invalidRecipe }
+        return try Self.copyLocations(for: job.items)
+    }
+
+    static func copyLocations(for items: [FileJobItem]) throws -> [FileLocationReceipt] {
         // Restore retired originals before removing copies, then restore displaced destinations.
-        var locations = job.items.compactMap(\.sourceRetirement)
-        var displaced: [FileLocationReceipt] = []
-        for item in job.items where item.canUndoCopy {
+        var outputs: [Int: [URL: FileVersion]] = [:]
+        let retired = Set(items.lazy.filter { $0.sourceRetirement != nil && $0.explicitFile != true }.map(\.group))
+        var sources: [Int: [URL: FileVersion]] = [:]
+        for item in items {
             try Task.checkCancellation()
-            locations.append(try FileLocationReceipt(copy: item))
+            if let version = item.verifiedCopyVersion { outputs[item.group, default: [:]][item.destination] = version }
+            if retired.contains(item.group) { sources[item.group, default: [:]][item.source] = item.sourceVersion }
+        }
+        var locations = items.compactMap { item -> FileLocationReceipt? in
+            guard var source = item.sourceRetirement else { return nil }
+            if item.explicitFile != true { source.photoMembers = sources[item.group] }
+            return source
+        }
+        var displaced: [FileLocationReceipt] = []
+        for item in items where item.canUndoCopy {
+            try Task.checkCancellation()
+            locations.append(try FileLocationReceipt(copy: item, members: outputs[item.group, default: [:]]))
             if let previous = item.displacedDestination { displaced.append(previous) }
         }
         locations.append(contentsOf: displaced)
@@ -193,24 +277,10 @@ extension FileOperations {
             let folder = try receipt.prepareForReplay(restored: change, afterRemoving: vacating[receipt.original])
             receipts[index] = receipt
             if receipt.trash == nil { vacating[receipt.original] = receipt }
-            // Redo publishes the dropped files again. Undo may restore a source
-            // next to siblings the user deliberately left in place.
-            let leaf = receipt.original.lastPathComponent
-            if receipt.isDropOutput == true, receipt.trash != nil, let stem = folder.captureStem(leaf) {
-                try folder.forEachOtherCompanion(of: leaf, stem: stem) { candidate in
-                    guard try folder.regularState(candidate) != nil,
-                          try !folder.isIndependentNeighbor(candidate, of: leaf),
-                          !vacating.keys.contains(where: {
-                              $0.deletingLastPathComponent() == folder.url && folder.matches($0.lastPathComponent, candidate)
-                          }) else { return }
-                    throw FileOperationError.companionDestinationConflict(
-                        destination: receipt.original, existing: folder.url.appendingPathComponent(candidate)
-                    )
-                }
-            }
             try folder.checkCaptureOne()
             try checkCaptureOneSource(receipt.original, in: folder)
         }
+        try FileLocationReceipt.checkRestorations(receipts)
         var updated: [FileLocationReceipt] = []
         do {
             for receipt in receipts {
@@ -223,6 +293,9 @@ extension FileOperations {
             try Task.checkCancellation()
         } catch {
             guard !updated.isEmpty else { throw error }
+            if updated.count < receipts.count {
+                for index in updated.indices { updated[index].keepRejoiningVersions(from: vacating) }
+            }
             throw LocationReplayFailure(verified: Array(updated.reversed()), stopped: error is CancellationError,
                                         reason: error.localizedDescription)
         }

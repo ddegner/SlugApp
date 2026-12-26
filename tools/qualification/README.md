@@ -55,7 +55,9 @@ The tool verifies 60 delivered image and sidecar pairs, then injects a disk-full
 
 ### Working through an assignment during Ingest
 
-[SimulatedAssignmentTests](../../Tests/FrameReviewAppTests/SimulatedAssignmentTests.swift) drives the app's workspace with two cards of 750 distinct JPEGs, a working folder, a separate backup volume and a local receiving extension. It rates and captions 60 selects as photos arrive, corrects a caption immediately before Rename, changes the selection for Undo and Redo, and corrects another caption just before exporting JPEGs. A second export loses the acknowledgment for photo 31. After quit preparation a fresh workspace checks the Log and receipts.
+[SimulatedAssignmentTests](../../Tests/FrameReviewAppTests/SimulatedAssignmentTests.swift) drives the app's workspace with two cards of 750 distinct JPEGs, a working folder, a separate backup volume and a local receiving extension. It rates and captions 60 selects as photos arrive, corrects a caption immediately before Rename, changes the selection for Undo and Redo, and corrects another caption just before exporting JPEGs. A second export loses the acknowledgment for photo 31. After quit preparation a fresh workspace inspects interrupted exports and recovers transfer reports. It checks that the same Log entries and receipts remain, no unfinished export plan survives and the receiver sees no second handoff.
+
+The independent check compares final status, severity, destination and counts for each job. For the interrupted caption batch it compares the outcome and filename for every one of the 60 requests, including the failed photo and each unattempted photo. It also checks that the failure run contains no export records or deliveries.
 
 From the repository root, set `FRAME_REVIEW_TEST_BACKUP_VOLUME` to a writable disposable second volume. A mounted APFS disk image works. Use Python 3 and ExifTool for the [independent file checks](verify-assignment.py). The receiver runs locally with the system Python. No account is needed.
 
@@ -74,7 +76,9 @@ python3 tools/qualification/verify-assignment.py "$SLUG_ASSIGNMENT_OUTPUT" "$SLU
 unset SLUG_ASSIGNMENT_OUTPUT SLUG_ASSIGNMENT_FIXTURES
 ```
 
-The failure run simulates a full disk before backup 751 and caption 31, checks the saved prefix, and undoes the published captions. Both runs keep their files. Each output directory must be new. Its `backup.txt` names the corresponding folder on the second volume. Verify before unmounting it.
+By default the failure run simulates a full disk before backup 751 and caption 31, checks the saved prefix, and undoes the published captions. Both runs keep their files. Each output directory must be new. Its `backup.txt` names the corresponding folder on the second volume. Verify before unmounting it.
+
+To vary the interruption point on a second set of images, export `SLUG_ASSIGNMENT_INTERRUPT_AT=49` before both runs and pass `--interrupt-at 49` to both independent checks. This changes the lost delivery acknowledgment and failed caption to photo 49. Values from 2 through 60 preserve at least one completed change for Undo. The backup test still stops at the card boundary.
 
 The `ASSIGNMENT` log lines give monotonic timestamps in nanoseconds and elapsed seconds from opening Ingest. For a separate paced run, set `SLUG_ASSIGNMENT_CARD_MS=75` to delay each primary publication by 75 ms and use a fresh output path. Record native input and display timing separately. The workspace test measures model availability and automated commands.
 

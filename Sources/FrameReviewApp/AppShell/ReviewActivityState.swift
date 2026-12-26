@@ -125,8 +125,9 @@ final class ReviewActivityState {
 
     func acknowledge(_ groups: [JobLogIssueGroup]) {
         acknowledged.formUnion(groups.flatMap(\.occurrenceIDs))
-        // Include the stable receipt ID so a restored outcome cannot resurrect this issue.
-        acknowledged.formUnion(groups.compactMap(\.event.jobID))
+        // Capture One also restores an issue from the receipt itself. Other
+        // commands can still publish a distinct terminal event with the job ID.
+        acknowledged.formUnion(groups.compactMap { $0.event.workflow == .captureOneCatalog ? $0.event.jobID : nil })
         log?.setAcknowledgedIssues(acknowledged)
         preferences?.set(acknowledged.map(\.uuidString), forKey: acknowledgmentKey)
         refreshIssues()

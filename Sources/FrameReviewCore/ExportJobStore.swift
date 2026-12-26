@@ -21,6 +21,16 @@ public struct ExportJobRecord: Codable, Identifiable, Sendable {
     public internal(set) var catalogPath: String?
     public internal(set) var values: [String: String]?
     public internal(set) var batchID: UUID?
+    // Stored atomically with the first receipt until the command settles.
+    // Older records have no plan and can still be inspected individually.
+    var openBatch: [ExportBatch.Target]?
+    // A later group can identify a missing plan owner without duplicating the plan.
+    var firstGroupID: UUID?
+    enum BatchDecision: Codable, Sendable {
+        case stopped
+        case failed(String)
+    }
+    var batchDecision: BatchDecision?
     public internal(set) var runnerReturned = false
     public internal(set) var stoppedBeforeLaunch = false
     public internal(set) var refusedBeforeLaunch: Bool? = nil
@@ -41,11 +51,14 @@ public struct ExportJobRecord: Codable, Identifiable, Sendable {
     }
 
     public var id: UUID { manifest.jobID }
+    /// The receipt and command share an ID only for a single destination.
+    public var commandID: UUID { batchID ?? id }
     public var accepted: Int { outcomes.count { $0.status == .accepted } }
     public var failed: Int { outcomes.count { $0.status == .failed } }
     public var pending: Int { manifest.captures.count - accepted - failed }
+    public var failureReason: String? { message ?? runnerIssue }
     public var allCapturesAccepted: Bool {
-        runnerReturned && !stoppedBeforeLaunch && message == nil && runnerIssue == nil
+        runnerReturned && !stoppedBeforeLaunch && failureReason == nil
             && pending == 0 && failed == 0 && accepted > 0
     }
 
@@ -69,7 +82,7 @@ public struct ExportJobRecord: Codable, Identifiable, Sendable {
     }
 
     fileprivate var needsLogAttention: Bool {
-        !stoppedBeforeLaunch && (!runnerReturned || pending > 0 || failed > 0 || message != nil)
+        openBatch != nil || (!stoppedBeforeLaunch && (!runnerReturned || pending > 0 || failed > 0 || failureReason != nil))
     }
 
     public var deliveryUnknown: Bool {
@@ -113,7 +126,8 @@ public actor ExportJobStore {
 
     public func register(
         _ manifest: ExportJobManifest, exporterName: String, expectedStagingIdentity: String? = nil,
-        preparedCopies: ExportPreparedCopiesOwnership? = nil, batchID: UUID? = nil, expectsShareURL: Bool? = nil
+        preparedCopies: ExportPreparedCopiesOwnership? = nil, batchID: UUID? = nil, expectsShareURL: Bool? = nil,
+        openBatch: [ExportBatch.Target]? = nil
     ) throws -> ExportJobRecord {
         try FileManager.default.createDirectory(at: records, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
@@ -124,6 +138,10 @@ public actor ExportJobStore {
             guard !FileManager.default.fileExists(atPath: recordURL(record.id).path) else { throw CocoaError(.fileWriteFileExists) }
             record.batchID = batchID ?? manifest.batchID
             record.expectsShareURL = expectsShareURL
+            if let first = openBatch?.first {
+                if first.id == record.id { record.openBatch = openBatch }
+                else { record.firstGroupID = first.id }
+            }
             do { try save(record, in: lock) }
             catch {
                 if let written = try? load(record.id), written.stagingIdentity == identity {
@@ -135,29 +153,183 @@ public actor ExportJobStore {
         }
     }
 
+    /// Most endings follow directly from the receipts. A scheduling failure
+    /// or a local Stop can leave only accepted receipts and unsent targets.
+    public func recordBatchDecision(_ result: ExportBatch.Result) throws {
+        guard let firstID = result.records.first?.id,
+              result.stopped || result.problem != nil else { return }
+        try withRecordsLock { lock in
+            var first = try load(firstID)
+            guard first.commandID == result.id, first.openBatch != nil else { throw CocoaError(.fileReadCorruptFile) }
+            first.batchDecision = result.problem.map(ExportJobRecord.BatchDecision.failed) ?? .stopped
+            first.revision += 1
+            try save(first, in: lock)
+        }
+    }
+
+    /// Retire the plan only after its terminal report is durable. Keep every
+    /// individual receipt, including a partial or unconfirmed handoff.
+    public func finishBatchReport(_ result: ExportBatch.Result) throws -> ExportJobRecord? {
+        guard let firstID = result.records.first?.id else { return nil }
+        return try withRecordsLock { lock in
+            var first = try load(firstID)
+            guard first.commandID == result.id, first.openBatch != nil else { return nil }
+            first.openBatch = nil
+            first.batchDecision = nil
+            first.revision += 1
+            try save(first, in: lock)
+            return first
+        }
+    }
+
     @concurrent public nonisolated func recent(includingActionable: Bool = false) async throws -> [ExportJobRecord] {
+        try await receiptIndex(includingActionable: includingActionable).recent
+    }
+
+    /// The picker stays short. Older receipts remain addressable from their Log rows.
+    @concurrent public nonisolated func receiptIndex(includingActionable: Bool) async throws
+        -> (recent: [ExportJobRecord], ids: Set<UUID>) {
         let sorted = try recordIDsNewestFirst()
         let recentLimit = 20
         let candidates = includingActionable ? sorted[...] : sorted.prefix(recentLimit)
-        return try candidates.enumerated().compactMap { index, id in
+        let recent: [ExportJobRecord] = try candidates.enumerated().compactMap { index, id in
             try Task.checkCancellation()
             guard let record = try? load(id), index < recentLimit || record.needsLogAttention else { return nil }
             return record
         }
+        return (recent, Set(sorted))
+    }
+
+    /// Last registered receipt for each interrupted command. Between groups
+    /// this receipt may itself be complete.
+    public func interrupted(before launch: Date) throws -> [ExportJobRecord] {
+        try interruptedCommands(before: launch).compactMap { $0.records.last }
+    }
+
+    public func interruptedCommands(before launch: Date) throws -> [ExportBatch.Result] {
+        try pendingReports(before: launch).filter { !$0.isSuccessful }
     }
 
     /// Reopen receipts left by the previous process without repeating a handoff,
     /// inferring process exit, or releasing files still in another app's custody.
-    public func interrupted(before launch: Date) throws -> [ExportJobRecord] {
-        var inspected: [ExportJobRecord] = []
-        for id in try recordIDsNewestFirst() {
+    /// A completed batch can still need its final report or plan cleanup.
+    /// A caller handling a damaged command can continue inspecting independent plans.
+    public func pendingReports(
+        before launch: Date,
+        onFailure: @Sendable (_ command: UUID, _ receipt: UUID, _ error: any Error) throws -> Void = { _, _, error in throw error }
+    ) throws -> [ExportBatch.Result] {
+        let ids = try recordIDsNewestFirst()
+        let registered = Set(ids)
+        var candidates: [UUID: ExportJobRecord] = [:]
+        var unreadable: [UUID: any Error] = [:]
+        var ownerCommands: [UUID: UUID] = [:]
+        for id in ids {
             try Task.checkCancellation()
-            guard let saved = try? load(id), saved.createdAt < launch,
-                  !saved.runnerReturned, !saved.stoppedBeforeLaunch, saved.retry == nil else { continue }
-            let current = try reconcile(id)
-            if !current.runnerReturned && !current.stoppedBeforeLaunch { inspected.append(current) }
+            let saved: ExportJobRecord
+            do { saved = try load(id) }
+            catch { unreadable[id] = error; continue }
+            guard saved.createdAt < launch, saved.retry == nil else { continue }
+            let command = saved.commandID
+            if let first = saved.firstGroupID {
+                ownerCommands[first] = command
+                if !registered.contains(first) {
+                    unreadable[first] = ExportProtocolError.invalidResult(
+                        "The first export record is missing. Check the destinations before exporting again."
+                    )
+                    continue
+                }
+            }
+            if saved.openBatch != nil || (!saved.runnerReturned && !saved.stoppedBeforeLaunch && candidates[command] == nil) {
+                candidates[command] = saved
+            }
         }
-        return inspected
+        // A readable plan reports any damaged children during inspection. If its
+        // first record is unreadable, don't mistake a later child for the plan.
+        if !unreadable.isEmpty {
+            for first in candidates.values {
+                for target in first.openBatch ?? [] { unreadable[target.id] = nil }
+            }
+            for (id, error) in unreadable {
+                // A sibling's local receipt survives even when the exporter
+                // has no readable manifest or its protocol predates batch IDs.
+                let command = ownerCommands[id] ?? stagedBatchID(id) ?? id
+                if let child = candidates[command], child.batchID == command, child.openBatch == nil {
+                    candidates[command] = nil
+                }
+                try onFailure(command, id, error)
+            }
+        }
+        func inspect(_ command: UUID, first: ExportJobRecord, inspecting receipt: inout UUID) throws -> ExportBatch.Result {
+            let targets = first.openBatch ?? [.init(id: first.id, destination: first.manifest.destination)]
+            guard targets.first?.id == first.id, Set(targets.map(\.id)).count == targets.count else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            var result = ExportBatch.Result(id: command, targets: targets)
+            for (index, target) in targets.enumerated() {
+                try Task.checkCancellation()
+                receipt = target.id
+                guard registered.contains(target.id) else {
+                    if try hasHandoffEvidence(target.id) {
+                        throw ExportProtocolError.invalidResult(
+                            "The export record for \(target.destination) is missing. Check the destination before exporting again."
+                        )
+                    }
+                    continue
+                }
+                let child = target.id == first.id ? first : try load(target.id)
+                // Never count a missing receipt in the middle of a plan as an unsent group.
+                guard index == result.records.count, child.batchID == first.batchID,
+                      child.manifest.destination == target.destination, child.retry == nil else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+                let settled = child.runnerReturned || child.stoppedBeforeLaunch
+                result.records.append(settled ? child : try reconcile(child.id))
+            }
+            switch first.batchDecision {
+            case .stopped: result.stopped = true
+            case .failed(let reason): result.problem = reason
+            case nil:
+                if let last = result.records.last {
+                    result.stopped = (last.stoppedBeforeLaunch && last.refusedBeforeLaunch != true)
+                        || (last.runnerReturned && (last.cooperativeStopRequested == true || last.interruptedOnQuit == true))
+                }
+            }
+            return result
+        }
+        return try candidates.compactMap { command, first in
+            var receipt = first.id
+            do { return try inspect(command, first: first, inspecting: &receipt) }
+            catch is CancellationError { throw CancellationError() }
+            catch {
+                try onFailure(command, receipt, error)
+                return nil
+            }
+        }
+    }
+
+    /// Only a hint for reporting a damaged record. A manifest cannot prove delivery.
+    private func stagedBatchID(_ id: UUID) -> UUID? {
+        try? withJob(id) { directory, _ -> UUID? in
+            let data = try Self.readFile(openat(directory, "manifest.json", O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC),
+                                         maximum: ExportProtocol.maximumEncodedBytes)
+            let manifest = try JSONDecoder().decode(ExportJobManifest.self, from: data)
+            return manifest.jobID == id ? manifest.batchID : nil
+        }
+    }
+
+    /// All groups are staged up front. Only a registered group can receive a
+    /// result or a stop signal. Neither can safely be reported as unsent.
+    private func hasHandoffEvidence(_ id: UUID) throws -> Bool {
+        do {
+            return try withJob(id) { directory, _ in
+                var state = stat()
+                for name in ["result.json", "stop"] {
+                    if fstatat(directory, name, &state, AT_SYMLINK_NOFOLLOW) == 0 { return true }
+                    guard errno == ENOENT else { throw Self.posixError() }
+                }
+                return false
+            }
+        } catch let error as POSIXError where error.code == .ENOENT { return false }
     }
 
     private nonisolated func recordIDsNewestFirst() throws -> [UUID] {
@@ -191,14 +363,12 @@ public actor ExportJobStore {
                     try Self.readReceipt(in: directory, for: record.manifest)
                 }
                 record.merge(receipt)
-                record.message = receipt.validatedOutputIssue ?? (record.pending > 0 ? record.runnerIssue : nil)
+                record.message = receipt.validatedOutputIssue ?? record.runnerIssue
                 if record.message == nil, (receipt.shareURL != nil && receipt.validatedShareURL == nil) ||
                     (receipt.shareURLs != nil && record.shareURLs == nil) {
                     record.message = "The plugin returned an invalid sharing link."
                 } else if record.message == nil, receipt.hasInvalidOutputs {
                     record.message = "The plugin returned an invalid optional result."
-                } else if record.message == nil, record.expectsShareURL == true, record.runnerIssue != nil {
-                    record.message = "The sharing plugin did not finish normally. Check the destination."
                 } else if record.message == nil, runnerReturned, record.expectsShareURL == true,
                           record.accepted == record.manifest.captures.count, record.shareURL == nil, record.shareURLs == nil {
                     record.message = "Photos uploaded. No sharing link was confirmed."
@@ -242,15 +412,14 @@ public actor ExportJobStore {
     public func requestStop(_ id: UUID, interruptingForQuit: Bool = false) throws -> ExportJobRecord {
         try withRecordsLock { lock in
             var record = try load(id)
-            guard !record.stoppedBeforeLaunch else { return record }
+            // A Stop can race the runner's return while the parent is still
+            // reporting. Never change a sealed receipt or signal an exited plugin.
+            guard !record.stoppedBeforeLaunch, !record.runnerReturned else { return record }
             try withJob(id, matching: record.stagingIdentity) { directory, _ in
-                if interruptingForQuit {
-                    if record.interruptedOnQuit != true {
-                        record.interruptedOnQuit = true
-                        record.revision += 1
-                        try save(record, in: lock)
-                    }
-                    if record.runnerReturned { return }
+                if interruptingForQuit, record.interruptedOnQuit != true {
+                    record.interruptedOnQuit = true
+                    record.revision += 1
+                    try save(record, in: lock)
                 }
                 let marker = openat(directory, "stop", O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
                 if marker >= 0 {
@@ -261,7 +430,7 @@ public actor ExportJobStore {
                     guard fstatat(directory, "stop", &state, AT_SYMLINK_NOFOLLOW) == 0,
                           state.st_mode & S_IFMT == S_IFREG else { throw POSIXError(.ESTALE) }
                 }
-                if !interruptingForQuit, !record.runnerReturned, record.cooperativeStopRequested != true {
+                if !interruptingForQuit, record.cooperativeStopRequested != true {
                     try Self.synchronize(directory)
                     record.cooperativeStopRequested = true
                     record.revision += 1

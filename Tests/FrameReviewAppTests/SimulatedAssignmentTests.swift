@@ -9,10 +9,14 @@ import Testing
 struct SimulatedAssignmentTests {
     private let env = ProcessInfo.processInfo.environment
 
+    private var interruptAt: Int { Int(env["SLUG_ASSIGNMENT_INTERRUPT_AT"] ?? "31") ?? 0 }
+
     private func name(_ number: Int) -> String { String(format: "Frame_%06d.jpg", number) }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["SLUG_ASSIGNMENT_OUTPUT"] != nil))
     func twoCardsToDelivery() async throws {
+        let fault = interruptAt
+        try #require((2...60).contains(fault), "Choose a photo from 2 through 60 for SLUG_ASSIGNMENT_INTERRUPT_AT.")
         let root = URL(filePath: try #require(env["SLUG_ASSIGNMENT_OUTPUT"]), directoryHint: .isDirectory)
         let fixtures = URL(filePath: try #require(env["SLUG_ASSIGNMENT_FIXTURES"]), directoryHint: .isDirectory)
         let volume = URL(filePath: try #require(env["FRAME_REVIEW_TEST_BACKUP_VOLUME"]), directoryHint: .isDirectory)
@@ -38,7 +42,7 @@ struct SimulatedAssignmentTests {
                 count += 1
                 return count
             }
-            if number == 31 { throw CocoaError(.fileWriteOutOfSpace) }
+            if number == fault { throw CocoaError(.fileWriteOutOfSpace) }
         }) : XMPStore()
         let app = testWorkspace(supportDirectory: support, transferFault: { item, stage in
             guard case .beforePublish = stage else { return }
@@ -90,12 +94,12 @@ struct SimulatedAssignmentTests {
         let job = try #require(app.currentJob)
         if interrupt {
             let batchID = try await interruptCaptions(app, tab: tab, job: job)
-            let reopened = try await reopen(app, support: support, unsaved: name(31) + ".xmp")
+            let reopened = try await reopen(app, support: support, unsaved: name(fault) + ".xmp")
             let log = await reopened.jobLog.snapshot(matching: .init(jobID: job.id))
             try #require(log.transferResults[job.id]?.backup?.completed == 750)
-            try #require(log.entries.contains { $0.context?.role == .backup && $0.severity == .error })
+            try #require(log.entries.count { $0.step == "Failed" && $0.context?.role == .backup && $0.severity == .error } == 1)
             let edits = await reopened.jobLog.snapshot(matching: .init(jobID: batchID))
-            try #require(edits.entries.contains { $0.severity == .error })
+            try #require(edits.entries.count { $0.step == "Failed" && $0.severity == .error } == 1)
             event("interruption-reopened")
             return
         }
@@ -103,16 +107,17 @@ struct SimulatedAssignmentTests {
         try await wait { tab.visible.count == 1500 && !tab.isLoading }
         let renamed = try await rename(Set(names), in: tab, app: app, event: event)
         let ids = try await deliver(renamed, in: tab, app: app, root: root, event: event)
-        let reopened = try await reopen(app, support: support)
+        let reopened = try await reopen(app, support: support, exportIDs: ids)
         let operations = try #require(reopened.operations)
         try #require(try await operations.job(id: job.id)?.completedCount == 3000)
         for (index, id) in ids.enumerated() {
             let receipt = try await reopened.exports.store.record(id)
-            try #require(receipt.accepted == (index == 0 ? 60 : 30))
-            try #require(receipt.pending == (index == 0 ? 0 : 30))
+            try #require(receipt.accepted == (index == 0 ? 60 : fault - 1))
+            try #require(receipt.pending == (index == 0 ? 0 : 61 - fault))
         }
         let log = await reopened.jobLog.snapshot(matching: .init(jobID: job.id))
         try #require(log.transferResults[job.id]?.backup?.completed == 1500)
+        try #require(log.entries.count { $0.step == "Done" && $0.severity == .info } == 1)
         event("reopened")
     }
 
@@ -215,7 +220,7 @@ struct SimulatedAssignmentTests {
             try await wait { !app.exports.isWorking }
             let record = try #require(app.exports.records.first, Comment(rawValue: draft.error ?? "Missing receipt"))
             try #require(record.manifest.destination == draft.destinationText && record.manifest.captures.count == 60)
-            try #require(record.accepted == (interrupted ? 30 : 60) && record.deliveryUnknown == interrupted)
+            try #require(record.accepted == (interrupted ? interruptAt - 1 : 60) && record.deliveryUnknown == interrupted)
             try #require(record.hasConfirmedDelivery == !interrupted)
             ids.append(record.id)
             event(draft.destinationText)
@@ -233,10 +238,11 @@ struct SimulatedAssignmentTests {
         await batch.waitForCompletion()
         let result = try #require(batch.result)
         let states = result.outcomes.map(\.status)
-        try #require(states == Array(repeating: .saved, count: 30) + [.failed] + Array(repeating: .unwritten, count: 29))
+        let saved = interruptAt - 1
+        try #require(states == Array(repeating: .saved, count: saved) + [.failed] + Array(repeating: .unwritten, count: 60 - interruptAt))
         for (index, photo) in photos.enumerated() {
             let text = try await app.metadata.read(photo.sidecar).metadata.caption
-            try #require(text == (index < 30 ? "Interrupted caption" : nil))
+            try #require(text == (index < saved ? "Interrupted caption" : nil))
         }
         tab.selection = [try #require(photos.last).id]
         app.runReviewHistory(.undo)
@@ -245,7 +251,7 @@ struct SimulatedAssignmentTests {
         return batch.jobID
     }
 
-    private func reopen(_ app: Workspace, support: URL, unsaved: String? = nil) async throws -> Workspace {
+    private func reopen(_ app: Workspace, support: URL, unsaved: String? = nil, exportIDs: [UUID] = []) async throws -> Workspace {
         if let unsaved {
             for discard in [false, true] {
                 var warning = ""
@@ -257,10 +263,24 @@ struct SimulatedAssignmentTests {
         } else {
             try #require(await app.prepareToQuit(confirmStop: { true }).value)
         }
+        let before = await app.jobLog.snapshot()
+        try #require(before.storageError == nil)
+        let reported = Set(before.entries.map(\.id))
         let reopened = testWorkspace(supportDirectory: support)
-        reopened.refreshHistory()
+        // Run the assignment recovery work from startReviewMonitoring without starting desktop monitors.
+        let inspection = reopened.exports.inspectInterruptedExports()
+        reopened.refreshHistory(recoveringBatches: true)
         await reopened.historyTask?.value
+        await inspection.value
+        try #require(reopened.operationMessage == nil)
         try #require(reopened.reviewUndoHistory.next(.undo) == nil && !reopened.runningTransfer)
+        try #require(!reopened.exports.isWorking)
+        let receipts = try await reopened.exports.store.receiptIndex(includingActionable: true)
+        try #require(receipts.ids == Set(exportIDs))
+        try #require(try await reopened.exports.store.pendingReports(before: .distantFuture).isEmpty)
+        let after = await reopened.jobLog.snapshot()
+        try #require(after.storageError == nil)
+        try #require(after.entries.count == before.entries.count && Set(after.entries.map(\.id)) == reported)
         return reopened
     }
 
@@ -270,7 +290,7 @@ struct SimulatedAssignmentTests {
         try #require(ready(), sourceLocation: location)
     }
 
-    /// The second invocation delivers photo 31 but loses its acknowledgement.
+    /// The second invocation loses the acknowledgement after copying the chosen photo.
     private func receiver(in root: URL) throws -> InstalledExportPlugin {
         let directory = root.appending(path: "Extensions", directoryHint: .isDirectory)
         let package = directory.appending(path: "Desk", directoryHint: .isDirectory)
@@ -287,14 +307,19 @@ struct SimulatedAssignmentTests {
         tray = job["destination"]
         assert tray in ("Delivery", "Interrupted")
         output = pathlib.Path(__file__).resolve().parents[2] / tray
-        output.mkdir()
+        try:
+            output.mkdir()
+        except FileExistsError:
+            # A repeated launch must be detectable even if the original receipt stays sealed.
+            (output / "unexpected-replay").touch()
+            raise
         reply = {k: job[k] for k in ("protocolVersion", "jobID", "extensionIdentifier")}
         reply["captures"] = []
         for photo in job["captures"]:
             file, = photo["files"]
             source = manifest.parent / file["path"]
             shutil.copyfile(source, output / source.name)
-            if tray == "Interrupted" and len(reply["captures"]) == 30:
+            if tray == "Interrupted" and len(reply["captures"]) == \#(interruptAt - 1):
                 break
             reply["captures"].append({"id":photo["id"], "status":"accepted", "outputIdentifier":source.name})
         result.write_text(json.dumps(reply))

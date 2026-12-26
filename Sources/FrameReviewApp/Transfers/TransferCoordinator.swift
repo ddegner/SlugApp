@@ -7,7 +7,7 @@ import Observation
 final class PhotoFileSelection {
     private(set) var captures: [PhotoCapture]
     let lease: FolderLease
-    private let positions: [String: Int]
+    @ObservationIgnored private var positions: [String: Int]
 
     let duplicateInPlace: Bool
 
@@ -24,6 +24,11 @@ final class PhotoFileSelection {
         let previous = captures[index]
         let updated = update(previous)
         guard updated != previous else { return nil }
+        if updated.id != id {
+            guard positions[updated.id] == nil, previous.primary == updated.primary else { return nil }
+            positions[id] = nil
+            positions[updated.id] = index
+        }
         captures[index] = updated
         return (previous, updated)
     }

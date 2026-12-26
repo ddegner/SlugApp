@@ -8,6 +8,15 @@ public enum MetadataReadOrder: String, Codable, CaseIterable, Sendable {
         case sidecar = "XMP Sidecar"
         case raw = "RAW"
         case developedImage = "Developed Image"
+
+        /// Resolve the same source for file URLs and already decoded metadata.
+        func value<Value>(primary: Value, role: PhotoFile.Kind.Role, paired: Value?, sidecar: Value? = nil) -> Value? {
+            switch self {
+            case .sidecar: sidecar
+            case .raw: role == .raw ? primary : nil
+            case .developedImage: role == .developedImage ? primary : paired
+            }
+        }
     }
 
     public static let `default`: Self = .sidecarJPEGRAW

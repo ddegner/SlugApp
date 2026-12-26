@@ -274,72 +274,43 @@ final class JobDirectory {
         Self.captureStem(leaf, caseSensitive: caseSensitive)
     }
 
-    /// A dedicated XMP follows only its named image. A stem-only XMP or
-    /// adjustment may belong to a camera photo beside a developed image.
-    func isIndependentNeighbor(_ candidate: String, of leaf: String) throws -> Bool {
-        let a = candidate as NSString
-        let b = leaf as NSString
-        let firstScoped = PhotoFile.Kind.isDevelopedImageSidecar(a)
-        let secondScoped = PhotoFile.Kind.isDevelopedImageSidecar(b)
-        let first = firstScoped ? a.deletingPathExtension : candidate
-        let second = secondScoped ? b.deletingPathExtension : leaf
-        if PhotoFile.Kind.areIndependentImages(first, second) { return true }
-        let firstKind = PhotoFile.Kind.from(extension: a.pathExtension)
-        let secondKind = PhotoFile.Kind.from(extension: b.pathExtension)
-        if firstScoped || secondScoped {
-            if firstScoped && secondScoped { return !matches(first, second) }
-            let otherKind = firstScoped ? secondKind : firstKind
-            if otherKind == .xmp || otherKind == .adjustment { return true }
-            return otherKind?.isImage == true && !matches(first, second)
-        }
-        let image: String
-        if firstKind == .raster && (secondKind == .xmp || secondKind == .adjustment) { image = first }
-        else if secondKind == .raster && (firstKind == .xmp || firstKind == .adjustment) { image = second }
-        else { return false }
-        guard let stem = captureStem(image) else { return false }
-        var found = false
-        try forEachOtherCompanion(of: image, stem: stem) { sibling in
-            if PhotoFile.Kind.areIndependentImages(image, sibling), try regularState(sibling) != nil { found = true }
-        }
-        return found
-    }
-
     static func captureStem(_ leaf: String, caseSensitive: Bool) -> String? {
         let name = leaf as NSString
         guard !leaf.hasPrefix("."), PhotoFile.Kind.from(extension: name.pathExtension) != nil else { return nil }
         return PhotoLibrary.identifierComponent(PhotoFile.Kind.captureStem(name), caseSensitive: caseSensitive)
     }
 
-    func forEachOtherCompanion(of leaf: String, stem: String, _ visit: (String) throws -> Void) throws {
-        let name = leaf as NSString
-        if PhotoFile.Kind.isDevelopedImageSidecar(name) {
-            try visit(name.deletingPathExtension)
-            return
-        }
-        if PhotoFile.Kind.from(extension: name.pathExtension) == .raster {
-            for ext in PhotoFile.Kind.companionExtensions(caseSensitive: caseSensitive) where ext.lowercased() == "xmp" {
-                let sidecar = leaf + "." + ext
-                if sidecar.utf8.count <= Int(NAME_MAX) { try visit(sidecar) }
+    /// Resolve ownership once for the entire photo, even halfway through a
+    /// transfer. Validate the revisions of members already present separately.
+    func conflictingCompanion(
+        of leaf: String, stem: String, planned: [String], removing: Bool = false,
+        verify: (String, stat) throws -> Void
+    ) throws -> String? {
+        let base = MediaFileKind.captureStem(leaf as NSString)
+        let expected = Set(planned.map(normalizedName))
+        var neighbors: [String] = []
+        func inspect(_ candidate: String) throws -> Bool {
+            guard let state = try regularState(candidate) else { return false }
+            if expected.contains(normalizedName(candidate)) {
+                if removing || !matches(candidate, leaf) { try verify(candidate, state) }
+            } else {
+                neighbors.append(candidate)
             }
+            return true
         }
-        let basename = name.deletingPathExtension.precomposedStringWithCanonicalMapping
-        // A shorter folded alias can fit when appending a suffix would exceed APFS's name limit.
-        let stemUnits = max(basename.utf16.count, stem.utf16.count)
-        if stemUnits + 1 + Self.maximumCompanionSuffixUnits > Int(NAME_MAX) {
+
+        // Very long names can fit on disk under a shorter folded spelling.
+        // Leave room for both the image extension and its dedicated XMP.
+        if max(base.utf16.count, stem.utf16.count) + 1 + Self.maximumCompanionSuffixUnits + 4 > Int(NAME_MAX) {
             try forEachLeaf { candidate in
-                if captureStem(candidate) == stem, !matches(candidate, leaf) {
-                    try visit(candidate)
-                }
+                if captureStem(candidate) == stem { _ = try inspect(candidate) }
             }
         } else {
-            let ownSuffix = caseSensitive ? name.pathExtension : name.pathExtension.lowercased()
-            let prefix = basename + "."
-            for suffix in PhotoFile.Kind.companionExtensions(caseSensitive: caseSensitive) {
-                let candidate = prefix + suffix
-                if suffix == ownSuffix, matches(candidate, leaf) { continue }
-                try visit(candidate)
+            try MediaFileKind.forEachCompanion(of: base, caseSensitive: caseSensitive, planned: planned) { candidate, _ in
+                try inspect(candidate)
             }
         }
+        return PlannedPhotoMember.conflict(planned, with: neighbors, removing: removing)
     }
 
     func matches(_ lhs: String, _ rhs: String) -> Bool {

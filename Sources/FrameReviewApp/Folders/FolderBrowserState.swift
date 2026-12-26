@@ -1,4 +1,5 @@
 import Foundation
+import FrameReviewCore
 import Observation
 
 enum FolderBrowserOrigin: Hashable, Sendable {
@@ -156,7 +157,7 @@ final class FolderBrowserState {
         }
     }
 
-    func relocate(from source: URL, to destination: URL, remapID: (String) -> String = { $0 }) {
+    func relocate(from source: URL, to destination: URL, remapID: (String) -> String? = { $0 }) {
         current = current.map { Self.relocated($0, from: source, to: destination) }
         lastLocation = lastLocation.map { Self.relocated($0, from: source, to: destination) }
         backHistory = backHistory.map { Self.relocated($0, from: source, to: destination) }
@@ -173,17 +174,23 @@ final class FolderBrowserState {
                 break
             }
         }
+        remapReviews(folderPath: { Self.relocated($0, from: source, to: destination) }) { _, id in remapID(id) }
+        persistLastLocation()
+    }
+
+    func remapReviews(folderPath: (String) -> String? = { _ in nil }, verified: [String: PhotoCapture] = [:],
+                      captureID: (String, String) -> String?) {
         var relocated: [String: FolderReviewSnapshot] = [:]
         for (path, var snapshot) in snapshots {
-            let next = Self.relocated(path, from: source, to: destination) ?? path
-            snapshot.session = snapshot.session.relocated(to: next, remapID: remapID)
-            snapshot.selection = Set(snapshot.selection.map(remapID))
-            snapshot.reference = snapshot.reference.map(remapID)
-            snapshot.anchor = snapshot.anchor.map(remapID)
+            let next = folderPath(path) ?? path
+            func remapID(_ id: String) -> String? { captureID(next, id) }
+            snapshot.session = snapshot.session.relocated(to: next, verified: verified, remapPath: folderPath, remapID: remapID)
+            snapshot.selection = Set(snapshot.selection.compactMap(remapID))
+            snapshot.reference = snapshot.reference.flatMap(remapID)
+            snapshot.anchor = snapshot.anchor.flatMap(remapID)
             relocated[next] = snapshot
         }
         snapshots = relocated
-        persistLastLocation()
     }
 
     private func trimHistory() {
@@ -292,7 +299,7 @@ struct FolderReviewSnapshot {
     var comparisonIsVertical: Bool
 
     @MainActor init(_ tab: ReviewTab) {
-        session = tab.reviewSession
+        session = tab.savedReview(includingBrowserSelection: true)
         selection = tab.selection
         reference = tab.reference
         anchor = tab.anchor
@@ -312,14 +319,22 @@ struct FolderReviewSnapshot {
 }
 
 extension SavedReviewSession {
-    func relocated(to path: String, remapID: (String) -> String) -> SavedReviewSession {
-        SavedReviewSession(
+    func relocated(to path: String, verified: [String: PhotoCapture] = [:],
+                   remapPath: (String) -> String?, remapID: (String) -> String?) -> SavedReviewSession {
+        var result = SavedReviewSession(
             folderPath: path, scope: scope, sort: sort, reverse: reverse,
             enabledRatings: enabledRatings, enabledColors: enabledColors, query: query,
-            position: position.map { ReviewPosition(captureID: remapID($0.captureID), index: $0.index) },
-            selectedIDs: selectedIDs.map { Set($0.map(remapID)) },
+            position: position?.following(remapID),
+            selectedIDs: selectedIDs.map { Set($0.compactMap(remapID)) },
             customSortSlot: customSortSlot, findSelectsMatches: findSelectsMatches,
-            referenceID: referenceID.map(remapID), viewportY: viewportY
+            referenceID: referenceID.flatMap(remapID), viewportY: viewportY
         )
+        for (id, var image) in images {
+            guard let next = remapID(id) else { continue }
+            if let photo = verified[id] { image = ReviewImageReference(photo.primary) }
+            else if let path = remapPath(image.path) { image.path = path }
+            result.images[next] = image
+        }
+        return result
     }
 }

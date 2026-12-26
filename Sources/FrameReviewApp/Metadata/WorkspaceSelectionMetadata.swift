@@ -36,6 +36,21 @@ struct SelectionMetadataBaseline: Sendable {
     let writeProblem: String?
     let readOrder: MetadataReadOrder
 
+    /// Change the key without adopting a newer file or sidecar snapshot.
+    @MainActor
+    mutating func followRegroupedPhotos(_ changes: [String: PhotoCapture], in scope: SelectionMetadataScope) throws {
+        var revised = targets
+        for id in changes.keys { revised[id] = nil }
+        for (id, photo) in changes {
+            guard let target = targets[id] else { continue }
+            let reviewed = target.capture.followingGrouping(of: photo)
+            guard reviewed.matchesEditTarget(photo) else { throw XMPStoreError.sourceChanged }
+            revised[reviewed.id] = Target(capture: reviewed, snapshot: target.snapshot)
+        }
+        guard scope.captureIDs == Set(revised.keys) else { throw XMPStoreError.sourceChanged }
+        targets = revised
+    }
+
     static func read(_ captures: [PhotoCapture], readOrder: MetadataReadOrder = .default) async throws -> Self {
         let reader = XMPStore(qos: .utility)
         var fields: [InspectorField: SelectionMetadataFieldState] = [:]
@@ -74,7 +89,7 @@ struct SelectionMetadataBaseline: Sendable {
 
 @MainActor @Observable
 final class SelectionMetadataSession {
-    let scope: SelectionMetadataScope
+    fileprivate(set) var scope: SelectionMetadataScope
     fileprivate var origin: ReviewMode
     fileprivate var baseline: SelectionMetadataBaseline?
     fileprivate(set) var draft = EditorialMetadataDraft()
@@ -113,9 +128,9 @@ final class SelectionMetadataSession {
         draft.value(for: field, original: original(for: field))
     }
 
-    fileprivate var batchEdit: BatchMetadataEdit {
-        if let clipboard = draft.clipboard { return .editorialPaste(clipboard.snapshot, fields: draft.patch) }
-        return .fields(draft.patch)
+    func copyBaseline(for capture: PhotoCapture) -> XMPVersion? {
+        guard let target = baseline?.targets[capture.id], target.capture == capture else { return nil }
+        return target.snapshot.version
     }
 }
 
@@ -148,6 +163,25 @@ final class SelectionMetadataState {
     fileprivate var sessions: [SelectionMetadataScope: SelectionMetadataSession] = [:]
     @ObservationIgnored fileprivate var loadTask: Task<Void, Never>?
     @ObservationIgnored fileprivate var loadGeneration = UUID()
+
+    func followRegroupedPhotos(_ changes: [String: PhotoCapture], in tab: ReviewTab, mapping: (String) -> String?) {
+        for (old, session) in sessions where old.tabID == tab.id && old.leaseID == ObjectIdentifier(tab.lease)
+            && session.isDirty && !session.isSaving && !old.captureIDs.isDisjoint(with: changes.keys) {
+            let scope = SelectionMetadataScope(tabID: old.tabID, leaseID: old.leaseID,
+                                               captureIDs: Set(old.captureIDs.compactMap(mapping)))
+            guard scope.count == old.count, sessions[scope] == nil else { continue }
+            do {
+                try session.baseline?.followRegroupedPhotos(changes, in: scope)
+            } catch {
+                session.saveError = error.localizedDescription
+                continue
+            }
+            sessions[old] = nil
+            session.scope = scope
+            sessions[scope] = session
+            if presentedScope == old { presentedScope = scope }
+        }
+    }
 }
 
 extension Workspace {
@@ -168,28 +202,66 @@ extension Workspace {
         scope.flatMap { selectionMetadataState.sessions[$0] }
     }
 
+    func selectionMetadataSession(editing capture: PhotoCapture) -> SelectionMetadataSession? {
+        selectionMetadataState.sessions.values.first {
+            $0.scope.tabID == activeID && $0.isDirty && $0.scope.captureIDs.contains(capture.id)
+                && isCurrentSelectionMetadataSession($0)
+        }
+    }
+
     var selectionMetadataLoadTask: Task<Void, Never>? { selectionMetadataState.loadTask }
+
+    /// A checked paste can belong to one photo or to an entire selection.
+    /// Ask the edit which photos it covers, even if the visible selection has changed.
+    func pendingMetadataEdit(
+        in tabID: UUID? = nil, matching includes: (String) -> Bool = { _ in true }
+    ) -> SelectionMetadataDeparture.Edit? {
+        pendingMetadataEdit(in: tabID) { id, _ in includes(id) }
+    }
+
+    private func pendingMetadataEdit(
+        in tabID: UUID?, matchingTarget includes: (String, PhotoCapture?) -> Bool
+    ) -> SelectionMetadataDeparture.Edit? {
+        for session in selectionMetadataState.sessions.values where session.isDirty &&
+            (tabID == nil || session.scope.tabID == tabID) {
+            let scope = session.scope
+            // A paste can be checked while the original metadata is still loading.
+            guard scope.captureIDs.contains(where: { id in
+                let photo = session.baseline?.targets[id]?.capture
+                    ?? tabs.first(where: { $0.id == scope.tabID })?.reviewPhotos[id]
+                return includes(id, photo)
+            }) else { continue }
+            return .selection(session)
+        }
+        return editorialPastes.values.first {
+            (tabID == nil || $0.tabID == tabID) && $0.draft.hasPendingChanges && includes($0.capture.id, $0.capture)
+        }.map(SelectionMetadataDeparture.Edit.paste)
+    }
+
+    /// Finder can remove a single member of an edited photo. Compare the
+    /// actual filenames, including owned sidecars, without expanding the drop.
+    func hasUnfinishedMetadataEdit(removing files: [URL]) -> Bool {
+        guard !files.isEmpty else { return false }
+        func key(_ file: URL) -> String { PhotoLibrary.identifierComponent(file.path, caseSensitive: false) }
+        let removed = Set(files.map(key))
+        func overlaps(_ photo: PhotoCapture) -> Bool {
+            photo.files.contains { removed.contains(key($0.url)) }
+        }
+        return draftStore.hasDirtyDraft(where: overlaps) ||
+            pendingMetadataEdit(in: nil, matchingTarget: { _, photo in photo.map(overlaps) == true }) != nil
+    }
 
     /// Keep the original edit and the requested action together. A second event cannot
     /// replace the destination while the photographer decides or a write is in progress.
     @discardableResult
     func deferSelectionMetadataDeparture(
-        in tabID: UUID? = nil, when leaves: @autoclosure () -> Bool = true,
+        in tabID: UUID? = nil, matching includes: (String) -> Bool = { _ in true },
+        when leaves: @autoclosure () -> Bool = true,
         window: ReviewWindow? = nil, resume: @escaping @MainActor () -> Void
     ) -> Bool {
         let state = selectionMetadataState
         if state.departure != nil { return true }
-        let edit: SelectionMetadataDeparture.Edit
-        if let session = state.sessions.values.first(where: {
-            (tabID == nil || $0.scope.tabID == tabID) && $0.isDirty
-        }) {
-            edit = .selection(session)
-        } else if let paste = editorialPastes.values.first(where: {
-            (tabID == nil || $0.tabID == tabID) && $0.draft.hasPendingChanges
-        }) {
-            edit = .paste(paste)
-        } else { return false }
-        guard leaves() else { return false }
+        guard let edit = pendingMetadataEdit(in: tabID, matching: includes), leaves() else { return false }
         let departure = SelectionMetadataDeparture(edit: edit, window: window ?? keyReviewWindow, resume: resume)
         // Apply and ⌘S already made the decision. Never present a choice while waiting for their write.
         if !waitForDepartureSave(departure) { state.departure = departure }
@@ -364,16 +436,8 @@ extension Workspace {
 
     // A template can remain open in Preview while a correction starts in the contact sheet.
     func batchTemplateConflict(for selection: BatchTemplateSelection?) -> String? {
-        guard let selection, selectionMetadataState.sessions.contains(where: { scope, session in
-            session.isDirty && !scope.captureIDs.isDisjoint(with: selection.scope.captureIDs)
-        }) else { return nil }
+        guard let selection, pendingMetadataEdit(matching: selection.scope.captureIDs.contains) != nil else { return nil }
         return "Apply or discard the selected photos’ pending edits before applying a template."
-    }
-
-    func uncommittedSelectionMetadataScope(in folder: URL) -> SelectionMetadataScope? {
-        selectionMetadataState.sessions.values.first { session in
-            session.isDirty && session.scope.captureIDs.contains { PhotoLibrary.captureID($0, isWithin: folder) }
-        }?.scope
     }
 
     func invalidateReadSelectionMetadata(for captureID: String) {
@@ -517,6 +581,7 @@ extension Workspace {
     private func loadSelectionMetadata(_ session: SelectionMetadataSession, captures: [PhotoCapture]) {
         guard let tab = activeTab else { return }
         let lease = tab.lease
+        let scope = session.scope
         let order = preferences.metadataReadOrder
         let state = selectionMetadataState
         state.loadTask?.cancel()
@@ -533,13 +598,19 @@ extension Workspace {
                 if state.loadGeneration == generation { state.loadTask = nil }
             }
             do {
-                let baseline = try await withTaskCancellationHandler {
+                var baseline = try await withTaskCancellationHandler {
                     try await read.value
                 } onCancel: {
                     read.cancel()
                 }
                 guard !Task.isCancelled, session.isSaving || (state.loadGeneration == generation
                       && self?.selectionMetadataScope(in: session.origin) == session.scope) else { return }
+                // A paste can be checked while its original snapshots are still loading.
+                if scope != session.scope {
+                    let photos = session.scope.captureIDs.compactMap { tab.reviewPhotos[$0] }
+                    let matches = PhotoLibrary.matchReviewPhotos(in: photos, previous: baseline.targets.mapValues(\.capture))
+                    try baseline.followRegroupedPhotos(matches.moves, in: session.scope)
+                }
                 session.baseline = baseline
             } catch is CancellationError {
                 return
@@ -561,14 +632,17 @@ extension Workspace {
             selectionMetadataState.loadTask = nil
             selectionMetadataState.loadGeneration = UUID()
         }
-        let edit = session.batchEdit
-        rememberMetadataPaste(session.draft)
+        let clipboard = session.draft.clipboard
+        let edits = session.draft.checkedEdits
+        let edit: BatchMetadataEdit = clipboard.map { .editorialPaste($0.snapshot, fields: edits.patch) } ?? .fields(edits.patch)
+        let pendingCopy = editorialCopySource.flatMap { session.scope.captureIDs.contains($0.id) ? editorialCopyTask : nil }
         session.isSaving = true
         session.saveError = nil
         let issue = batchScopeIssue(input.tab, lease: input.lease, captures: input.selected, acceptingSelection: true)
         let execution = enqueueMetadataBatch(input: input, targets: input.selected, template: false) { [self] photos, execution in
             if let issue { throw issue }
             await load?.value
+            await pendingCopy?.value
             guard let baseline = session.baseline, baseline.writeProblem == nil else {
                 throw BatchTemplateReviewError(session.message ?? "Couldn’t read the selected photos.")
             }
@@ -591,6 +665,7 @@ extension Workspace {
                 return
             }
             guard execution.result?.isSuccessful == true else { return }
+            if let clipboard { rememberMetadataPaste(clipboard, edits: edits) }
             session.draft = EditorialMetadataDraft()
             session.execution = nil
             session.baseline = nil

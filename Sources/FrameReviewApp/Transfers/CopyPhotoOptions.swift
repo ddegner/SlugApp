@@ -62,13 +62,18 @@ struct CopyPhotoOptions: Codable, Equatable {
         )
     }
 
-    func includes(_ capture: PhotoCapture) -> Bool {
-        switch components {
-        case .both: true
-        case .rawOnly: capture.primary.kind == .raw
-        case .developedOnly: capture.raster != nil
-        case .jpegOnly: PhotoFile.Kind.isJPEGExtension(capture.raster?.url.pathExtension ?? "")
-        }
+    var includes: (PhotoCapture) -> Bool {
+        let types = fileTypes
+        return { capture in capture.files.contains { $0.kind.isImage && types.contains(ExportFileType($0)) } }
+    }
+
+    var fileTypes: Set<ExportFileType> {
+        var types: Set<ExportFileType> = [.xmp]
+        if components == .both || components == .rawOnly { types.formUnion([.raw, .adjustment]) }
+        if components != .rawOnly { types.insert(.jpeg) }
+        if components == .both || components == .developedOnly { types.insert(.otherRaster) }
+        if includeAudio { types.insert(.audio) }
+        return types
     }
 
     func deliversJPEG(_ capture: PhotoCapture) -> Bool {

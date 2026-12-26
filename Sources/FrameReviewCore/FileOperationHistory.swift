@@ -283,13 +283,18 @@ extension FileOperations {
             $0.outcome == .verified && !unsafe.contains($0.group)
                 && (groups?.contains($0.group) ?? true) && $0.source != $0.destination
         }
+        var directories = Set<URL>()
         let members = try items.map { item -> ReviewFileHistoryReceipt.Member in
+            let source = item.source.deletingLastPathComponent()
+            let destination = item.destination.deletingLastPathComponent()
             guard let kind = PhotoFile.Kind.from(extension: item.source.pathExtension),
                   let moved = PhotoFile(url: item.destination, kind: kind),
-                  let originalFolder = FolderScanRootIdentity.identity(at: item.source.deletingLastPathComponent()),
-                  let movedFolder = FolderScanRootIdentity.identity(at: item.destination.deletingLastPathComponent()) else {
+                  let originalFolder = FolderScanRootIdentity.identity(at: source),
+                  let movedFolder = FolderScanRootIdentity.identity(at: destination) else {
                 throw FileOperationError.changed(item.destination)
             }
+            directories.insert(source)
+            directories.insert(destination)
             let original: PhotoFile
             if isRename {
                 guard let source = renameSources[item.source],
@@ -312,7 +317,14 @@ extension FileOperations {
                 destinationAlreadyExisted: item.reviewedCopyOutput != nil,
                 digest: isRename ? nil : item.verifiedSHA256, rejoining: siblings[item.group])
         }
-        return ReviewFileHistoryReceipt(members: members, isRename: isRename)
+        // Resolve each directory once on the file worker. Only aliases need
+        // an additional URL when rebinding older review actions.
+        var aliases: [URL: URL] = [:]
+        for folder in directories {
+            let reviewed = PhotoLibrary.reviewDirectory(for: folder)
+            if reviewed != folder { aliases[folder] = reviewed }
+        }
+        return ReviewFileHistoryReceipt(members: members, isRename: isRename, reviewDirectories: aliases)
     }
 
     /// Run one reversal using a fresh, journaled plan. Failed reversals are terminal.
@@ -326,7 +338,8 @@ extension FileOperations {
             plan = try planFileHistoryReplay(receipt, direction: direction, jobID: jobID)
         } catch {
             throw FileHistoryReplayFailure(reason: "0 files changed. \(error.localizedDescription)", files: [],
-                                           stopped: error is CancellationError, verifiedRenames: nil, verifiedLocations: [])
+                                           stopped: error is CancellationError, verifiedRenames: nil,
+                                           verifiedLocations: [], verifiedCopies: [])
         }
         var latest = plan
         do {
@@ -349,11 +362,12 @@ extension FileOperations {
             var incompleteGroups: Set<Int> = []
             var restores: [FileLocationReceipt] = []
             var copies: [FileLocationReceipt] = []
+            var revisions: [FileLocationReceipt.Restoration] = []
             for (index, file) in files.enumerated() {
                 let item = recorded.items[index]
+                var member = receipt.members[index]
+                let target = member.replayFiles(direction).destination
                 if recorded.kind == .rename {
-                    var member = receipt.members[index]
-                    let target = direction == .undo ? member.original : member.moved
                     guard file.outcome == .moved, let current = PhotoFile(url: target.url, kind: target.kind),
                           let version = try? FileVersion.read(target.url, matching: current),
                           item.matchesPublishedRename(version) else {
@@ -370,17 +384,20 @@ extension FileOperations {
                         guard let retired = item.sourceRetirement else { continue }
                         restores.append(retired)
                     }
-                    guard item.canUndoCopy, let copy = try? FileLocationReceipt(copy: item),
-                          (try? copy.validate()) != nil else { continue }
+                    guard item.canUndoCopy, let version = item.verifiedCopyVersion,
+                          let copy = try? FileLocationReceipt(copy: item), let folder = try? copy.validate() else { continue }
                     copies.append(copy)
+                    let restored = PhotoFile(url: target.url, kind: target.kind, version: version, device: folder.device)
+                    revisions.append(contentsOf: receipt.restorations(from: target, to: restored))
                 }
             }
             // A split capture would collide with its own companion on the next rename.
             // Keep independent captures whose entire group was verified.
             renames.removeAll { incompleteGroups.contains($0.group) || $0.rejoining != nil }
             throw FileHistoryReplayFailure(reason: reason, files: files, stopped: stopped,
-                verifiedRenames: renames.isEmpty ? nil : .init(members: renames, isRename: true),
-                verifiedLocations: restores + copies)
+                verifiedRenames: renames.isEmpty ? nil : .init(members: renames, isRename: true,
+                                                               reviewDirectories: receipt.reviewDirectories),
+                verifiedLocations: restores + copies, verifiedCopies: revisions)
         }
     }
 
@@ -395,8 +412,7 @@ extension FileOperations {
         var items: [FileJobItem] = []
         items.reserveCapacity(receipt.members.count)
         for member in receipt.members {
-            let source = direction == .undo ? member.moved : member.original
-            let destination = direction == .undo ? member.original : member.moved
+            let (source, destination) = member.replayFiles(direction)
             let sourceParent = source.url.deletingLastPathComponent()
             let destinationParent = destination.url.deletingLastPathComponent()
             guard FolderScanRootIdentity.identity(at: sourceParent) == (direction == .undo ? member.movedFolder : member.originalFolder),
@@ -487,8 +503,7 @@ extension FileOperations {
         var preservedSources = Set<UUID>()
         for (item, member) in zip(job.items, receipt.members) {
             try Task.checkCancellation()
-            let source = direction == .undo ? member.moved : member.original
-            let destination = direction == .undo ? member.original : member.moved
+            let (source, destination) = member.replayFiles(direction)
             guard source.url == item.source, destination.url == item.destination,
                   reversalFoldersMatch(item, member: member, direction: direction) else {
                 throw FileOperationError.changed(item.source)
@@ -501,7 +516,7 @@ extension FileOperations {
         var result = receipt
         for (index, item) in job.items.enumerated() {
             let member = result.members[index]
-            let expected = direction == .undo ? member.original : member.moved
+            let expected = member.replayFiles(direction).destination
             guard let restored = PhotoFile(url: expected.url, kind: expected.kind) else {
                 throw FileOperationError.changed(item.destination)
             }
@@ -533,12 +548,9 @@ extension FileOperations {
             throw FileOperationError.changed(root)
         }
         let captures = try PhotoLibrary.currentCompanions(of: selection)
-        let files = captures.flatMap(\.files)
         var folders: [URL: JobDirectory] = [:]
         var sources = Set<URL>()
-        var reviewed: [FileLocationReceipt] = []
-        reviewed.reserveCapacity(files.count)
-        for file in files {
+        func review(_ file: PhotoFile) throws -> FileLocationReceipt {
             try Task.checkCancellation()
             let parent = file.url.deletingLastPathComponent()
             let folder: JobDirectory
@@ -557,8 +569,9 @@ extension FileOperations {
             guard sources.insert(source).inserted else { throw FileOperationError.duplicateSource(source) }
             try checkCaptureOneSource(source, in: folder)
             let version = try checkTrashSource(file, in: folder)
-            reviewed.append(FileLocationReceipt(original: source, folder: folder, version: version))
+            return FileLocationReceipt(original: source, folder: folder, version: version)
         }
+        let reviewed = try captures.flatMap { try FileLocationReceipt.photoGroup($0.files.map(review)) }
 
         var receipts: [FileLocationReceipt] = []
         for item in reviewed {
@@ -607,8 +620,7 @@ extension FileOperations {
         let originals = completed.items.filter { (groups?.contains($0.group) ?? true) && !retired.contains($0.id) }
         guard !originals.isEmpty else { return }
         try checkCaptureOneProtectionAvailable()
-        let groupsByIndex = Dictionary(grouping: completed.items.indices) { completed.items[$0].group }
-        var verifiedStems = Set<String>()
+        var unchecked = Dictionary(grouping: completed.items.indices) { completed.items[$0].group }
         var outputs: [(FileLocationReceipt, FileLocationReceipt)] = []
         outputs.reserveCapacity(originals.count)
         for item in originals {
@@ -617,9 +629,8 @@ extension FileOperations {
             try folder.checkCaptureOne()
             try checkCaptureOneSource(item.source, in: folder)
             try item.checkPhotoCopySourceVersion()
-            if item.explicitFile != true, let indices = groupsByIndex[item.group],
-               verifiedStems.insert(CopyDestinations.captureID(for: item.source)).inserted {
-                try checkRenameSource(item, indexes: indices, in: completed, folder: folder)
+            if item.explicitFile != true, let indices = unchecked.removeValue(forKey: item.group) {
+                try checkPhotoSource(item, indexes: indices, in: completed, folder: folder)
             }
             let source = FileLocationReceipt(original: item.source, folder: folder, version: item.sourceVersion,
                                              digest: item.verifiedSHA256)

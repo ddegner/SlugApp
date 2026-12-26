@@ -6,6 +6,37 @@ import Testing
 
 @MainActor
 struct MarkNavigationTests {
+    @Test(arguments: [ReviewMode.preview, .compare])
+    func colorFilterHoldsInspectedFrame(_ mode: ReviewMode) async throws {
+        try await withReview { workspace, tab, captures in
+            workspace.preferences.autoAdvance = false
+            tab.mode = mode
+            if mode == .compare { tab.reference = captures[0].id }
+            let current = captures[1]
+            workspace.knownLabelIDs = Set(captures.map(\.id))
+            tab.enabledColors = [.none]
+            tab.replaceCaptures(captures, complete: true, marks: [:], ratings: [:], labels: [:],
+                                knownLabelIDs: workspace.knownLabelIDs)
+            tab.choose(current.id, extending: false, toggling: false)
+            let preview = try makePresentedPreviewWindow(workspace, tab: tab, capture: current)
+            defer { preview.contentView = nil }
+            try #require(tab.focus == current.id && tab.visible.count == 4)
+            let action = workspace.reviewCommandAction(.colorRed, surfaceMode: mode)
+            try #require(action.isEnabled)
+            action.perform()
+            #expect(tab.focused?.filename == "B.JPG")
+            await workspace.metadataSaves.drainWrites()
+            let saved = try await workspace.metadata.read(current.sidecar)
+            try #require(saved.metadata.label == LocalLabel.red.title)
+            #expect(tab.focused?.filename == "B.JPG")
+            #expect(tab.selection == [current.id])
+            tab.advance(by: 1, surfaceMode: mode)
+            #expect(tab.focused?.filename == "C.JPG")
+            #expect(tab.position[current.id] == nil)
+        }
+    }
+
+
     @Test func exportDetectsUnavailableApplicationsAndRejectsInvalidChoices() async throws {
         try await withReview { _, tab, _ in
             let parent = tab.lease.url.deletingLastPathComponent()

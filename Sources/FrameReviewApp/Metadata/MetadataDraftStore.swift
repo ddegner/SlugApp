@@ -10,9 +10,9 @@ final class MetadataDraftField {
 
 @MainActor @Observable
 final class MetadataEditSession {
-    let captureID: String
+    fileprivate(set) var captureID: String
     @ObservationIgnored fileprivate(set) var draft: MetadataDraft?
-    private(set) var source: PhotoFile?
+    private(set) var capture: PhotoCapture?
     private(set) var baseline: XMPMetadata?
     private(set) var isDirty = false
     private(set) var invalidKeywordInput: String?
@@ -26,6 +26,12 @@ final class MetadataEditSession {
     @ObservationIgnored private var submitted: [InspectorField: (id: UUID, edit: SelectionMetadataFieldEdit)] = [:]
 
     init(captureID: String) { self.captureID = captureID }
+
+    /// The exact capture remains readable even when its companions preclude writes.
+    func readableDraft(for current: PhotoCapture) -> MetadataDraft? {
+        guard let capture, let draft, capture == current || draft.matches(current) else { return nil }
+        return draft
+    }
 
     func recordEdits(_ updated: MetadataDraft) {
         guard let draft else { return }
@@ -69,7 +75,7 @@ final class MetadataEditSession {
     fileprivate func replaceDraft(_ value: MetadataDraft?) {
         if value == nil || (!hasSubmission && value?.isDirty == false) { unsent.removeAll() }
         draft = value
-        if source != value?.source { source = value?.source }
+        if capture != value?.capture { capture = value?.capture }
         if baseline != value?.baseline { baseline = value?.baseline }
         isDirty = value?.isDirty == true
         if invalidKeywordInput != value?.invalidKeywordInput { invalidKeywordInput = value?.invalidKeywordInput }
@@ -104,14 +110,34 @@ final class MetadataDraftStore {
 
     init(clock: ReviewDebounceClock = .continuous) { self.clock = clock }
 
-    func draft(for id: String) -> MetadataDraft? { sessions[id]?.draft }
+    func existingSession(for id: String) -> MetadataEditSession? { sessions[id] }
+    func draft(for id: String) -> MetadataDraft? { existingSession(for: id)?.draft }
+
+    func followPhoto(from id: String, to photo: PhotoCapture) {
+        guard let session = sessions[id], var draft = session.draft, draft.source == photo.primary else { return }
+        sessions[id] = nil
+        session.captureID = photo.id
+        // Follow the new ID without adopting any replacement companion.
+        draft.capture = draft.capture.followingGrouping(of: photo)
+        session.replaceDraft(draft)
+        sessions[photo.id] = session
+        if let request = autosaves.removeValue(forKey: id) {
+            request.capture = photo
+            request.history.targets = [photo.id]
+            autosaves[photo.id] = request
+        }
+    }
 
     func hasDraft(for id: String) -> Bool { draft(for: id) != nil }
+
+    func hasDirtyDraft(where includes: (PhotoCapture) -> Bool) -> Bool {
+        sessions.values.contains { $0.isDirty && $0.capture.map(includes) == true }
+    }
 
     func hasScheduledAutosave(for id: String) -> Bool { sessions[id]?.hasScheduledAutosave == true }
 
     func session(for id: String) -> MetadataEditSession {
-        if let session = sessions[id] { return session }
+        if let session = existingSession(for: id) { return session }
         let session = MetadataEditSession(captureID: id)
         sessions[id] = session
         return session

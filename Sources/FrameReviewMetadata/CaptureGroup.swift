@@ -1,15 +1,31 @@
 import Foundation
 
-public enum MediaFileKind: Codable, Sendable {
+public enum MediaFileKind: CaseIterable, Codable, Sendable {
     case raw, raster, xmp, adjustment, audio
 
-    public var isImage: Bool { self == .raw || self == .raster }
+    /// A file's job in a photo. Keep the specific kind for format and storage decisions.
+    public enum Role: Sendable {
+        case raw, developedImage, sidecar, audio
+    }
+
+    public var role: Role {
+        switch self {
+        case .raw: .raw
+        case .raster: .developedImage
+        case .xmp, .adjustment: .sidecar
+        case .audio: .audio
+        }
+    }
+
+    public var isImage: Bool { role == .raw || role == .developedImage }
+    package static let sidecarKinds = allCases.filter { $0.role == .sidecar }
 
     package static let jpegExtensions = ["jpg", "jpeg", "jpe", "jfif"]
+    private static let tiffExtensions = ["tif", "tiff"]
 
     private static let kindsByExtension = Dictionary(uniqueKeysWithValues: [
         (Self.raw, ["arw", "cr2", "cr3", "crw", "dng", "nef", "nrw", "raf", "orf", "rw2", "pef", "sr2", "srf", "srw", "x3f", "3fr", "iiq", "mos"]),
-        (.raster, jpegExtensions + ["mpo", "heic", "heif", "hif", "tiff", "tif", "png", "webp", "avif", "jxl", "psd"]),
+        (.raster, jpegExtensions + tiffExtensions + ["mpo", "heic", "heif", "hif", "png", "webp", "avif", "jxl", "psd"]),
         (.xmp, ["xmp"]), (.adjustment, ["acr"]), (.audio, ["wav"]),
     ].flatMap { kind, extensions in extensions.map { ($0, kind) } })
 
@@ -24,8 +40,34 @@ public enum MediaFileKind: Codable, Sendable {
         }
     }
 
-    package static func companionExtensions(caseSensitive: Bool) -> [String] {
-        caseSensitive ? caseSensitiveExtensions : extensions
+    private static let caseVariants = Dictionary(grouping: caseSensitiveExtensions) { $0.lowercased() }
+
+    /// A planned image can own a dedicated XMP before it arrives or after it
+    /// moves away. Match the scanner's extension comparison on either volume.
+    package static func forEachCompanion(
+        of stem: String, caseSensitive: Bool, planned: [String] = [],
+        _ visit: (String, Self) throws -> Bool
+    ) rethrows {
+        let prefix = stem.precomposedStringWithCanonicalMapping + "."
+        let plannedExtensions = planned.map { ($0 as NSString).pathExtension.lowercased() }
+        func spellings(_ ext: String) -> [String] {
+            caseSensitive ? caseVariants[ext] ?? [ext] : [ext]
+        }
+        for ext in extensions {
+            guard let kind = kindsByExtension[ext] else { continue }
+            if kind == .xmp, isDevelopedImageSidecar((prefix + ext) as NSString) { continue }
+            let suffixes = spellings(ext)
+            var found = false
+            for suffix in suffixes {
+                if try visit(prefix + suffix, kind) { found = true }
+            }
+            guard kind.role == .developedImage, found || plannedExtensions.contains(ext) else { continue }
+            for suffix in suffixes {
+                for sidecar in spellings("xmp") {
+                    _ = try visit(prefix + suffix + "." + sidecar, .xmp)
+                }
+            }
+        }
     }
 
     public static func from(extension ext: String) -> Self? {
@@ -37,14 +79,13 @@ public enum MediaFileKind: Codable, Sendable {
     }
 
     package static func isTIFFExtension(_ ext: String) -> Bool {
-        let suffix = ext.lowercased()
-        return suffix == "tif" || suffix == "tiff"
+        tiffExtensions.contains(ext.lowercased())
     }
 
     /// A developed image's own sidecar keeps the original extension, e.g. Frame.HEIC.xmp.
     package static func isDevelopedImageSidecar(_ name: NSString) -> Bool {
         name.pathExtension.lowercased() == "xmp" &&
-            from(extension: (name.deletingPathExtension as NSString).pathExtension) == .raster
+            from(extension: (name.deletingPathExtension as NSString).pathExtension)?.role == .developedImage
     }
 
     package static func captureStem(_ name: NSString) -> String {
@@ -55,19 +96,6 @@ public enum MediaFileKind: Codable, Sendable {
     package static func companionExtension(_ name: NSString) -> String {
         guard isDevelopedImageSidecar(name) else { return name.pathExtension }
         return (name.deletingPathExtension as NSString).pathExtension + "." + name.pathExtension
-    }
-
-    /// Only a JPEG can become a RAW's camera companion.
-    package static func areIndependentImages(_ first: String, _ second: String) -> Bool {
-        let a = (first as NSString).pathExtension
-        let b = (second as NSString).pathExtension
-        switch (from(extension: a), from(extension: b)) {
-        case (.raster, .raster):
-            return a.lowercased() != b.lowercased() && !(isJPEGExtension(a) && isJPEGExtension(b))
-        case (.raster, .raw): return !isJPEGExtension(a)
-        case (.raw, .raster): return !isJPEGExtension(b)
-        default: return false
-        }
     }
 }
 
@@ -86,22 +114,26 @@ package struct CaptureGroup<Member: CaptureMember> {
     package static func photos(in files: [Member]) -> [Self] {
         let images = files.filter { $0.kind.isImage }
         guard !images.isEmpty else { return [] }
-        let rawCount = images.filter { $0.kind == .raw }.count
-        let sidecars = files.filter { $0.kind == .xmp }
-        let scoped = sidecars.filter { MediaFileKind.isDevelopedImageSidecar($0.name as NSString) }
-        let common = sidecars.filter { !MediaFileKind.isDevelopedImageSidecar($0.name as NSString) }
-        let other = files.filter { !$0.kind.isImage && $0.kind != .xmp }
-        func owned(by image: Member) -> [Member] {
-            scoped.filter { ($0.name as NSString).deletingPathExtension.caseInsensitiveCompare(image.name) == .orderedSame }
+        if files.count == 1 { return [Self(images: images, companions: [], ambiguous: false)] }
+        let rawCount = images.count { $0.kind.role == .raw }
+        var scoped = [Member](), common = [Member](), other = [Member]()
+        for file in files where !file.kind.isImage {
+            if file.kind != .xmp { other.append(file) }
+            else if MediaFileKind.isDevelopedImageSidecar(file.name as NSString) { scoped.append(file) }
+            else { common.append(file) }
         }
-        func cameraMember(_ image: Member) -> Bool {
-            image.kind == .raw || (rawCount == 1 && MediaFileKind.isJPEGExtension((image.name as NSString).pathExtension)
-                                   && owned(by: image).isEmpty)
+        let candidates = images.map { image in
+            let dedicated = scoped.filter {
+                ($0.name as NSString).deletingPathExtension.caseInsensitiveCompare(image.name) == .orderedSame
+            }
+            let jpeg = MediaFileKind.isJPEGExtension((image.name as NSString).pathExtension)
+            let camera = image.kind.role == .raw || (rawCount == 1 && jpeg && dedicated.isEmpty)
+            return (image: image, dedicated: dedicated, jpeg: jpeg, camera: camera)
         }
-        let camera = images.filter(cameraMember)
-        let separate = images.filter { !cameraMember($0) }
+        let camera = candidates.filter(\.camera).map(\.image)
+        let separate = candidates.filter { !$0.camera }.map(\.image)
         let count = separate.count + (camera.isEmpty ? 0 : 1)
-        let duplicateJPEG = images.filter { MediaFileKind.isJPEGExtension(($0.name as NSString).pathExtension) }.count > 1
+        let duplicateJPEG = candidates.count(where: \.jpeg) > 1
         let unclear = rawCount > 1 || duplicateJPEG || (rawCount > 0 && common.count > 1) ||
             Set(other.map(\.kind)).count != other.count ||
             (count > 1 && other.contains { $0.kind != .adjustment || rawCount != 1 }) ||
@@ -111,17 +143,17 @@ package struct CaptureGroup<Member: CaptureMember> {
         }
         var result = [Self]()
         var addedCamera = false
-        for image in images {
+        for candidate in candidates {
             let members: [Member]
             let metadata: [Member]
-            if cameraMember(image) {
+            if candidate.camera {
                 if addedCamera { continue }
                 addedCamera = true
                 members = camera
                 metadata = common + other
             } else {
-                members = [image]
-                let dedicated = owned(by: image)
+                members = [candidate.image]
+                let dedicated = candidate.dedicated
                 // Retain a legacy XMP only when a single photo can own it.
                 metadata = count == 1 ? (dedicated.isEmpty ? common : dedicated) + other : dedicated
             }

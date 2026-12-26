@@ -45,26 +45,37 @@ extension Workspace {
             && captureOneCatalogStatus == nil
     }
 
-    func handoffBlock(for capture: PhotoCapture) -> String? {
+    func handoffBlock(for capture: PhotoCapture, filesOnly: Set<ExportFileType>? = nil) -> String? {
         if capture.hasAmbiguousCompanions { return "Resolve the file companions for \(capture.filename)." }
         if marksStore.isWriting(capture.id) { return "Wait for the metadata save for \(capture.filename)." }
         if metadataSaves.interruptedSidecars[capture.id] != nil { return "\(capture.filename). \(InterruptedSidecarWrite.message)" }
         if draftStore.draft(for: capture.id)?.isDirty == true { return "Save the metadata draft for \(capture.filename) first." }
-        if let error = marksStore.error(for: capture.id) { return "\(capture.filename). \(error)" }
+        if let error = marksStore.error(for: capture.id) {
+            // Only an error with a known, independent destination can be ignored.
+            guard filesOnly != nil, marksStore.hasFailedWrite(for: capture.id),
+                  marksStore.entry(for: capture.id).failedWrites.values.contains(where: { $0.message == error })
+            else { return "\(capture.filename). \(error)" }
+        }
+        if marksStore.hasFailedWrite(for: capture.id) {
+            let failures = marksStore.entry(for: capture.id).failedWrites
+            guard let filesOnly, failures.keys.allSatisfy({ url in
+                if url == capture.reviewSidecar { return !filesOnly.contains(.xmp) }
+                guard let file = capture.files.first(where: { $0.url == url }) else { return false }
+                return !filesOnly.contains(ExportFileType(file))
+            }) else {
+                return "Couldn’t confirm the metadata for \(capture.filename). Check the photo and save the failed fields again."
+            }
+        }
         return transferBlock(for: capture)
     }
 
-    func deliveryHandoffBlock(for capture: PhotoCapture) -> String? {
+    func deliveryHandoffBlock(for capture: PhotoCapture, filesOnly: Set<ExportFileType>? = nil) -> String? {
         if selectionMetadataWriteInProgress(for: capture) {
             return "Wait for the metadata save for \(capture.filename)."
         }
         if let block = selectionHandoffBlock(for: capture) { return block }
         if hasPendingEditorialPaste(for: capture.id) { return "Save the metadata paste for \(capture.filename) first." }
-        if let block = handoffBlock(for: capture) { return block }
-        if marksStore.hasFailedWrite(for: capture.id) {
-            return "Couldn’t confirm the metadata for \(capture.filename). Check the photo and save the failed fields again."
-        }
-        return nil
+        return handoffBlock(for: capture, filesOnly: filesOnly)
     }
 
     func awaitMetadataForDelivery(_ captures: [PhotoCapture]) async throws {
@@ -83,6 +94,16 @@ extension Workspace {
         }
     }
 
+    /// Every frozen selection follows the same image through verified writes
+    /// and grouping changes. File commands discover their sidecars at execution.
+    func advanceHandoffPhoto(_ id: String, updating update: (PhotoCapture) -> PhotoCapture) {
+        advanceHandoffMetadataCapture(id, updating: update)
+        transferWorkflow.pendingClipboard?.advance(id, updating: update)
+        transferWorkflow.pendingDrop?.advance(id, updating: update)
+        transferWorkflow.pendingInlineRename?.advance(id, updating: update)
+        renameDraft?.selection?.advance(id, updating: update)
+    }
+
     func advanceHandoffMetadataCapture(_ id: String, updating update: (PhotoCapture) -> PhotoCapture) {
         metadataSaves.advanceAcceptedCapture(id, updating: update)
         for request in transferWorkflow.previewRequests.values { request.advance(id, updating: update) }
@@ -91,10 +112,18 @@ extension Workspace {
         exports.advance(id, updating: update)
     }
 
-    func admitHandoff(_ captures: [PhotoCapture]) throws {
-        if let block = captures.lazy.compactMap({ self.deliveryHandoffBlock(for: $0) }).first {
-            throw HandoffAdmissionError(reason: block)
+    func checkOriginalsHandoff(_ captures: [PhotoCapture], originalsOnly: ExternalEditorFiles?) throws {
+        for capture in captures {
+            // Primary Original can mean a RAW for one photo and a JPEG for the next.
+            let types = originalsOnly.map { Set($0.files(for: capture).map(ExportFileType.init)) }
+            if let block = deliveryHandoffBlock(for: capture, filesOnly: types) {
+                throw HandoffAdmissionError(reason: block)
+            }
         }
+    }
+
+    func admitHandoff(_ captures: [PhotoCapture], originalsOnly: ExternalEditorFiles? = nil) throws {
+        try checkOriginalsHandoff(captures, originalsOnly: originalsOnly)
         transferWorkflow.admit(captures)
     }
 

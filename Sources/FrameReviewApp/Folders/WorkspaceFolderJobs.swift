@@ -100,9 +100,6 @@ extension Workspace {
                 if kind.copies {
                     try reserveFolderSnapshot(roots)
                 } else {
-                    if roots.contains(where: { uncommittedSelectionMetadataScope(in: $0) != nil }) {
-                        throw HandoffAdmissionError(reason: "Save the selected photos’ metadata before changing this folder.")
-                    }
                     if let block = folderMutationBlock(for: roots) { throw HandoffAdmissionError(reason: block) }
                     cancelSidebarFolderOpen()
                     folderRenameInProgress = true

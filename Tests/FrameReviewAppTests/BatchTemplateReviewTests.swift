@@ -11,6 +11,77 @@ import UniformTypeIdentifiers
 
 @MainActor
 struct BatchTemplateReviewTests {
+    @Test func failedBatchPasteDoesNotRememberAClearAfterOneVerifiedPhoto() async throws {
+        let gate = EmbeddingGate(failingCalls: [2])
+        try await withMetadataFrames(count: 3, writer: XMPStore(), sidecars: XMPStore(beforePublish: gate.pause)) {
+            workspace, tab, frames, _ in
+            workspace.preferences.metadataWriteMode = .sidecar
+            tab.selection = Set(frames.prefix(2).map(\.id))
+            tab.focus = frames[0].id
+            let session = try await readySelection(in: workspace)
+            let clipboard = EditorialClipboard(sourceName: "Source.jpg",
+                                              snapshot: .init(values: XMPMetadata(caption: "Batch caption"), creators: []))
+            let caption = InspectorField.metadata(.caption)
+            workspace.rememberMetadataPasteFields([caption])
+            try #require(workspace.stageSelectionMetadataPaste(clipboard))
+            session.draft.setChecked(true, for: .metadata(.copyright))
+            workspace.saveSelectionMetadata()
+            try await #require(session.saveTask).value
+            try #require(session.execution?.result?.outcomes.map(\.status) == [.saved, .failed])
+            workspace.discardSelectionMetadataEdits()
+            await workspace.selectionMetadataLoadTask?.value
+            try #require(workspace.stageSelectionMetadataPaste(clipboard))
+            #expect(workspace.preferences.metadataPasteFields == [caption])
+            #expect(session.draft.checked == [caption])
+            #expect(session.draft.patch.copyright == .unchanged)
+            #expect(try await workspace.metadata.read(frames[0].sidecar).metadata.caption == "Batch caption")
+            #expect(!FileManager.default.fileExists(atPath: frames[1].sidecar.path))
+        }
+    }
+
+    @Test func auditCopyRespectsCheckedBatchCaptionOnCurrentPhoto() async throws {
+        try await withFrames { workspace, tab, frames in
+            let source = frames[0]
+            let target = frames[2]
+            tab.focus = source.id
+            tab.selection = [source.id, frames[1].id]
+            workspace.preferences.showInspector = true
+            let session = try await readySelection(in: workspace)
+            let before = try folderBytes(tab)
+            let caption = InspectorField.metadata(.caption)
+            let headline = InspectorField.metadata(.headline)
+            workspace.editSelectionMetadata(caption, value: .text("Checked correction"))
+            workspace.editSelectionMetadata(headline, value: .text("Unchecked proposal"))
+            session.draft.setChecked(false, for: headline)
+            try #require(session.canSave && session.draft.checked == [caption])
+            try await #require(workspace.copyEditorialMetadata(from: target)).value
+            #expect(workspace.editorialClipboard?.snapshot.values.caption == self.caption(for: target.primary.url))
+            let copy = workspace.reviewCommandAction(.copyMetadata, surfaceMode: .grid)
+            try #require(copy.isEnabled)
+            copy.perform()
+            await workspace.editorialCopyTask?.value
+            let clipboard = try #require(workspace.editorialClipboard)
+            try #require(clipboard.sourceName == source.filename)
+            #expect(clipboard.snapshot.values.caption == "Checked correction")
+            #expect(clipboard.snapshot.values.headline == nil)
+            #expect(try folderBytes(tab) == before)
+            workspace.discardSelectionMetadataEdits()
+            tab.choose(target.id, extending: false, toggling: false)
+            workspace.loadFocusedMetadata()
+            await workspace.focusedMetadataTask?.value
+            workspace.pasteEditorialMetadata(surface: .grid)
+            let draft = try #require(workspace.editorialPastes[target.id]?.draft)
+            draft.setChecked(true, for: caption)
+            let apply = workspace.metadataSaveAction(in: .grid)
+            try #require(apply.isEnabled)
+            apply.perform()
+            await workspace.metadataSaves.drainWrites()
+            let saved = try await workspace.metadata.read(target.sidecar).metadata
+            #expect(saved.caption == "Checked correction")
+            #expect(try Data(contentsOf: source.sidecar) == before[source.sidecar.lastPathComponent])
+        }
+    }
+
     @Test func batchLayoutStaysFixedAndRequiresReviewOfHiddenOperations() {
         var template = CaptionTemplate(caption: "Assignment", headline: "Dormant", keywordText: "desk")
         template.setApplied(false, for: .common(.headline))
@@ -587,6 +658,63 @@ struct BatchTemplateReviewTests {
             workspace.runReviewHistory(.undo)
             await workspace.reviewUndoTask?.value
             #expect(try Data(contentsOf: second.sidecar) == outside)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func batchDraftRejectsARefreshedReplacementJPEGBeforeApply(paste: Bool) async throws {
+        try await withMetadataFrames(count: 2, paired: false, writer: XMPStore()) { workspace, tab, frames, _ in
+            tab.selection = Set(frames.map(\.id))
+            tab.focus = frames[0].id
+            let session = try await readySelection(in: workspace)
+            let field = InspectorField.metadata(.caption)
+            if paste {
+                let clipboard = EditorialClipboard(sourceName: "Source.jpg",
+                                                  snapshot: .init(values: XMPMetadata(caption: "Draft"), creators: []))
+                try #require(workspace.stageSelectionMetadataPaste(clipboard, in: session.scope))
+                session.draft.setChecked(true, for: field)
+            } else {
+                workspace.editSelectionMetadata(field, value: .text("Draft"), in: session.scope)
+            }
+
+            let image = frames[1].primary
+            let original = try await workspace.metadata.readJPEG(image)
+            _ = try await workspace.metadata.embedJPEG(XMPPatch(caption: .set("Outside edit")), in: image, expected: original.version)
+            let refreshed = try await scanTestCaptures(in: tab.lease.url)
+            tab.replaceCaptures(refreshed, complete: true, marks: [:], ratings: [:])
+            workspace.refreshSelectionMetadata()
+            try #require(tab.byID[frames[1].id]?.primary != image)
+            let unchanged = try folderBytes(tab)
+            workspace.saveSelectionMetadata(in: session.scope)
+            try await #require(session.saveTask).value
+            #expect(session.isDirty && session.message?.contains(frames[1].filename) == true)
+            #expect(try folderBytes(tab) == unchanged)
+
+            workspace.reloadSelectionMetadata(in: session.scope)
+            await workspace.selectionMetadataLoadTask?.value
+            workspace.saveSelectionMetadata(in: session.scope)
+            try await #require(session.saveTask).value
+            #expect(!session.isDirty)
+            for photo in frames {
+                #expect(try await workspace.metadata.readEmbedded(photo.primary.url).caption == "Draft")
+            }
+        }
+    }
+
+    @Test func batchDraftFollowsAnEarlierVerifiedJPEGMark() async throws {
+        try await withMetadataFrames(count: 2, paired: false, writer: XMPStore()) { workspace, tab, frames, _ in
+            tab.selection = Set(frames.map(\.id))
+            tab.focus = frames[0].id
+            let session = try await readySelection(in: workspace)
+            workspace.editSelectionMetadata(.metadata(.caption), value: .text("Draft"), in: session.scope)
+            let mark = try #require(workspace.registerReviewMark(.rating(4), for: [frames[0]], in: tab, mode: .grid))
+            workspace.saveSelectionMetadata(in: session.scope)
+            await mark.value
+            try await #require(session.saveTask).value
+            #expect(!session.isDirty)
+            let first = try await workspace.metadata.readEmbedded(frames[0].primary.url)
+            #expect(first.rating == 4 && first.caption == "Draft")
+            #expect(try await workspace.metadata.readEmbedded(frames[1].primary.url).caption == "Draft")
         }
     }
 

@@ -179,7 +179,7 @@ extension Workspace {
                 try await awaitMetadataForDelivery(captures)
                 captures = draft.matchingCopyCaptures
             }
-            if let block = copyJPEGDeliveryBlock(captures, options: options, embedsSavedXMP: embedsSavedXMP) {
+            if let block = copyDeliveryBlock(captures, options: options, embedsSavedXMP: embedsSavedXMP) {
                 throw HandoffAdmissionError(reason: block)
             }
             let subfolder = try options.destinationSubfolder(on: run.date, timeZone: run.timeZone)
@@ -194,7 +194,7 @@ extension Workspace {
             try Task.checkCancellation()
             let preview = try await operations.previewPhotoCopy(
                 groups: groups, destination: root.url, subfolder: subfolder, conflicts: policy,
-                jobID: draft.acceptedAction?.id ?? request
+                jobID: draft.acceptedAction?.id ?? request, fileTypes: options.fileTypes
             )
             guard draft.isCurrentPreview(request), self.dialog === draft, draft.copyOptions == options,
                   draft.copyDestinationRoot === root else { return }
@@ -255,7 +255,7 @@ extension Workspace {
                         draft.invalidatePlan()
                         throw HandoffAdmissionError(reason: Self.copyMetadataChanged)
                     }
-                    if let block = self.copyJPEGDeliveryBlock(captures, options: options, embedsSavedXMP: review.embedsSavedXMP) {
+                    if let block = self.copyDeliveryBlock(captures, options: options, embedsSavedXMP: review.embedsSavedXMP) {
                         throw HandoffAdmissionError(reason: block)
                     }
                     if let block = self.copyPlanBlock(for: preview) { throw HandoffAdmissionError(reason: block) }
@@ -287,17 +287,12 @@ extension Workspace {
         }
     }
 
-    private func copyJPEGDeliveryBlock(_ captures: [PhotoCapture], options: CopyPhotoOptions, embedsSavedXMP: Bool) -> String? {
-        captures.lazy.compactMap { capture in
-            self.deliveryHandoffBlock(for: capture) ?? (options.deliversJPEG(capture)
-                ? self.jpegDeliveryBlock(for: capture, embedsSavedXMP: embedsSavedXMP) : nil)
+    private func copyDeliveryBlock(_ captures: [PhotoCapture], options: CopyPhotoOptions, embedsSavedXMP: Bool) -> String? {
+        let filesOnly = options.applyTemplate ? nil : options.fileTypes
+        return captures.lazy.compactMap { capture in
+            let embeds = embedsSavedXMP && options.deliversJPEG(capture)
+            return self.deliveryHandoffBlock(for: capture, filesOnly: embeds ? nil : filesOnly)
         }.first
-    }
-
-    func jpegDeliveryBlock(for capture: PhotoCapture, embedsSavedXMP: Bool) -> String? {
-        guard let issue = metadataEmbeddingIssue(for: capture, format: .jpeg),
-              issue.publicationUncertain || !embedsSavedXMP else { return nil }
-        return issue.message
     }
 
     @concurrent nonisolated private static func copyPhotoGroups(
@@ -305,6 +300,7 @@ extension Workspace {
         places: MetadataTemplatePlaces?, writePolicy: MetadataWritePolicy
     ) async throws -> ([PhotoCopyGroup], String?) {
         let usesSequence = metadata?.requiredVariables.contains("sequence") == true
+        let types = options.fileTypes
         var summary = IngestLocationSummary()
         var warnings = TemplateLocationWarnings()
         let groups = try captures.enumerated().map { offset, capture in
@@ -314,15 +310,7 @@ extension Workspace {
                                                  locations: places?.results, summary: &summary)
             if let prepared { warnings.record(prepared.unresolved) }
             let patch = prepared?.patch
-            let selection = options.components
-            let members = capture.files.filter { file in
-                switch file.kind {
-                case .raw, .adjustment: selection != .jpegOnly && selection != .developedOnly
-                case .raster: selection != .rawOnly
-                case .audio: options.includeAudio
-                case .xmp: patch == nil
-                }
-            }
+            let members = capture.files(matching: patch == nil ? types : types.subtracting([.xmp]))
             let urls = members.map(\.url)
             let metadata = patch.map { patch in
                 return PhotoCopyMetadata(image: capture.primary.url, sidecar: capture.sidecar, patch: patch,

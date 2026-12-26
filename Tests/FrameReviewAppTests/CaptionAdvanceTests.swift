@@ -503,7 +503,7 @@ struct CaptionAdvanceTests {
             await oldRead.value
             await workspace.focusedMetadataTask?.value
             #expect(tab.focus == last.id)
-            #expect(workspace.inspectorDraft(for: skipped) == nil)
+            #expect(workspace.draftStore.existingSession(for: skipped.id) == nil)
             #expect(workspace.inspectorDraft(for: first)?.value.caption == "My unfinished caption")
             #expect(workspace.inspectorDraft(for: last)?.isDirty == false)
             workspace.updateInspectorMetadata(last, in: tab, surfaceMode: .preview) { $0.caption = "Final frame" }
@@ -588,7 +588,7 @@ struct CaptionAdvanceTests {
             try #require(workspace.metadataPending.contains(first.id))
             var value = empty.metadata
             value.caption = "Newer draft"
-            let draft = MetadataDraft(source: next.primary, snapshot: empty,
+            let draft = MetadataDraft(capture: next, snapshot: empty,
                                       baseline: empty.metadata, value: value)
             workspace.draftStore.setDraft(draft, for: next.id)
             try await waitUntil { workspace.metadataPending.isEmpty }
@@ -1067,14 +1067,16 @@ struct CaptionAdvanceTests {
         }
     }
 
-    @Test func replacingThePhotoKeepsItsOldDraftOffTheReplacement() async throws {
-        try await withShortlist(mode: .preview, writeMode: .sidecar) { workspace, tab, captures in
+    @Test(arguments: [false, true])
+    func replacingThePhotoKeepsItsOldDraftOffTheReplacement(paired: Bool) async throws {
+        try await withShortlist(mode: .preview, writeMode: .sidecar, paired: paired) { workspace, tab, captures in
             let original = captures[0]
+            let jpeg = try #require(original.raster)
             let oldCaption = "Draft for the original photo"
             try await editCaption(oldCaption, for: original, in: workspace)
             let replacementBytes = try testJPEG(red: 0.9)
-            try #require(try Data(contentsOf: original.primary.url) != replacementBytes)
-            try replacementBytes.write(to: original.primary.url, options: .atomic)
+            try #require(try Data(contentsOf: jpeg.url) != replacementBytes)
+            try replacementBytes.write(to: jpeg.url, options: .atomic)
             workspace.refresh()
             let scan = try #require(tab.scanTask)
             await scan.value
@@ -1082,7 +1084,11 @@ struct CaptionAdvanceTests {
             let replacement = try #require(tab.focused)
             try #require(replacement.id == original.id)
             try #require(replacement.primary.url == original.primary.url)
-            try #require(replacement.primary.revision != original.primary.revision)
+            try #require(replacement.raster?.revision != jpeg.revision)
+            #expect((replacement.primary == original.primary) == paired)
+            #expect(workspace.inspectorDraft(for: replacement) == nil)
+            #expect(!workspace.metadataSaveAction(in: .preview, displayed: replacement).isEnabled)
+            #expect(!workspace.canCopyEditorialMetadata(from: replacement))
             var advanced = false
             workspace.saveMetadata(replacement, advance: true) { _ in advanced = true }
             try await waitUntil { !workspace.metadataPending.contains(replacement.id) }
@@ -1110,7 +1116,24 @@ struct CaptionAdvanceTests {
             try await editCaption("Caption for the replacement", for: replacement, in: workspace)
             _ = try await saveAndWait(replacement, in: workspace)
             #expect(try await workspace.metadata.read(replacement.sidecar).metadata.caption == "Caption for the replacement")
-            #expect(try Data(contentsOf: replacement.primary.url) == replacementBytes)
+            #expect(try Data(contentsOf: jpeg.url) == replacementBytes)
+        }
+    }
+
+    @Test func verifiedJPEGMarkKeepsTheDraftOnItsRAWPair() async throws {
+        try await withShortlist(mode: .grid, writeMode: .sidecarAndJPEG, paired: true) { workspace, tab, captures in
+            let original = captures[0]
+            tab.selection = [original.id]
+            try await editCaption("Still editing", for: original, in: workspace)
+            try await #require(workspace.rate(4, surfaceMode: .grid)).value
+            let updated = try #require(tab.byID[original.id])
+            try #require(updated.primary == original.primary && updated.raster != original.raster)
+            #expect(workspace.inspectorDraft(for: updated)?.value.caption == "Still editing")
+            workspace.saveMetadata(updated)
+            await workspace.metadataSaves.drainWrites()
+            let saved = try await workspace.metadata.read(updated.sidecar)
+            #expect(saved.metadata.caption == "Still editing" && saved.metadata.rating == 4)
+            #expect(workspace.drafts[original.id]?.isDirty == false)
         }
     }
 

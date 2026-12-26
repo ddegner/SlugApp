@@ -1,4 +1,5 @@
 import Foundation
+import FrameReviewMetadata
 
 /// A Finder drop owns only its explicit files. A Slug: drag keeps the selected
 /// captures so the transfer planner can include companions from earlier saves.
@@ -10,8 +11,19 @@ public struct PhotoDropPlan: Sendable {
 
     public let groups: [PhotoCopyGroup]
     /// Staged files can be copied, but never removed from a photographer's folder.
-    public let originalGroupCount: Int
+    public let movingGroups: Range<Int>
     public let copyInPlace: Bool
+
+    /// Resolve the destructive part only after Skip, Keep Both and Replace
+    /// have selected the final files. The source of a plain copy stays put.
+    public func filesToRemove(in job: FileJob) -> [URL] {
+        var files = [URL]()
+        for item in job.items {
+            if movingGroups.contains(item.group) { files.append(item.source) }
+            if item.reviewedReplacement != nil { files.append(item.destination) }
+        }
+        return files
+    }
 
     @concurrent public static func prepare(
         _ input: Input, staged: [URL], move: Bool, destination: URL, identity: FolderScanRootIdentity
@@ -37,7 +49,7 @@ public struct PhotoDropPlan: Sendable {
         case .files(let files):
             groups = try fileGroups(files, excluding: move ? target : nil, resolve: resolve)
         }
-        let originalGroupCount = groups.count
+        let movingGroups = 0..<(move ? groups.count : 0)
         if !staged.isEmpty {
             groups += try fileGroups(staged, excluding: target, resolve: resolve)
         }
@@ -47,36 +59,41 @@ public struct PhotoDropPlan: Sendable {
         }
         try Task.checkCancellation()
         guard FolderScanRootIdentity.identity(at: destination) == identity else { return nil }
-        return Self(groups: groups, originalGroupCount: originalGroupCount, copyInPlace: copyInPlace)
+        return Self(groups: groups, movingGroups: movingGroups, copyInPlace: copyInPlace)
     }
 
-    /// Group only the URLs on the pasteboard so explicitly dragged companions
-    /// share one Keep Both suffix. A Move has the same membership as a Copy.
+    /// Resolve only the pasted names. Keep unassigned files as individual
+    /// transfers and preserve pasteboard order within each Keep Both group.
     private static func fileGroups(
         _ sources: [URL], excluding excluded: URL?, resolve: (URL) -> URL
     ) throws -> [PhotoCopyGroup] {
         var seen = Set<URL>()
         var caseSensitivity: [URL: Bool] = [:]
-        var stems: [String: Int] = [:]
+        var stems: [String: [PlannedPhotoMember]] = [:]
         var groups: [[URL]] = []
         for file in sources where seen.insert(file).inserted {
             try Task.checkCancellation()
             let parent = resolve(file.deletingLastPathComponent())
             if parent.path == excluded?.path { continue }
-            guard let kind = PhotoFile.Kind.from(extension: file.pathExtension) else {
-                groups.append([file])
-                continue
-            }
+            let index = groups.count
+            groups.append([file])
+            guard let member = PlannedPhotoMember(file.lastPathComponent, group: index) else { continue }
             let caseSensitive = caseSensitivity[parent] ?? PhotoLibrary.caseSensitiveNames(at: parent)
             caseSensitivity[parent] = caseSensitive
             let stem = PhotoLibrary.captureID(for: parent.appending(path: file.lastPathComponent), caseSensitive: caseSensitive)
-            if let index = stems[stem], !groups[index].contains(where: { PhotoFile.Kind.from(extension: $0.pathExtension) == kind }) {
-                groups[index].append(file)
-            } else {
-                stems[stem] = groups.count
-                groups.append([file])
+            stems[stem, default: []].append(member)
+        }
+        for files in stems.values where files.count > 1 {
+            try Task.checkCancellation()
+            for photo in CaptureGroup.photos(in: files) where !photo.ambiguous {
+                let indices = (photo.images + photo.companions).map(\.group).sorted()
+                guard let first = indices.first else { continue }
+                for index in indices.dropFirst() {
+                    groups[first].append(contentsOf: groups[index])
+                    groups[index].removeAll()
+                }
             }
         }
-        return groups.map { PhotoCopyGroup(files: $0) }
+        return groups.compactMap { $0.isEmpty ? nil : PhotoCopyGroup(files: $0) }
     }
 }

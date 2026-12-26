@@ -16,6 +16,7 @@ public struct PhotoFile: Codable, Hashable, Sendable, CaptureMember {
     public private(set) var url: URL
     package var name: String { url.lastPathComponent }
     public let kind: Kind
+    public var role: Kind.Role { kind.role }
     public let bytes: Int64
     public let modified: Date?
     public let revision: String
@@ -149,6 +150,12 @@ public struct StagedMetadataEmbedding: Sendable {
     }
 }
 
+private extension Array where Element == PhotoFile {
+    var primaryImage: PhotoFile? {
+        first { $0.role == .raw } ?? first { $0.role == .developedImage }
+    }
+}
+
 public struct PhotoCapture: Identifiable, Hashable, Sendable {
     public enum ImageSidecarReason: Sendable {
         case contentCredentials, noEmbeddingSupport
@@ -164,21 +171,56 @@ public struct PhotoCapture: Identifiable, Hashable, Sendable {
     public private(set) var imageSidecarReason: ImageSidecarReason? = nil
     public var requiresImageSidecar: Bool { imageSidecarReason != nil }
 
-    public var primary: PhotoFile { files.first { $0.kind == .raw } ?? files.first { $0.kind == .raster }! }
-    public var raster: PhotoFile? { files.first { $0.kind == .raster } }
+    public var primary: PhotoFile { files.primaryImage! }
+    public var raster: PhotoFile? { files.first { $0.role == .developedImage } }
     public var filename: String { primary.url.lastPathComponent }
     /// Split photographs keep their existing IDs when a companion arrives or leaves.
     public var usesFilenameID: Bool { hasAmbiguousCompanions || isIndependentImage }
-    static func fileID(_ url: URL) -> String { "ambiguous-file:\(url.path)" }
+    private static let fileIDPrefix = "ambiguous-file:"
+    public static func fileID(_ url: URL) -> String {
+        // A restore receipt can name the developed image's dedicated XMP.
+        let dedicated = MediaFileKind.isDevelopedImageSidecar(url.lastPathComponent as NSString)
+        return fileIDPrefix + (dedicated ? url.deletingPathExtension() : url).path
+    }
+    public static func filenamePath(for id: String) -> String? {
+        id.hasPrefix(fileIDPrefix) ? String(id.dropFirst(fileIDPrefix.count)) : nil
+    }
+
+    /// Compare a moved folder's next scan with the exact revisions last reviewed.
+    public func relocated(to directory: URL, id: String) -> Self {
+        let moved = files.map { $0.usingPath(directory.appendingPathComponent($0.name, isDirectory: false)) }
+        return Self(id: id, files: moved, directory: directory, storageStem: storageStem,
+                    hasAmbiguousCompanions: hasAmbiguousCompanions, isIndependentImage: isIndependentImage,
+                    imageSidecarReason: imageSidecarReason)
+    }
+
     public var sidecar: URL {
         if let existing = files.first(where: { $0.kind == .xmp }) { return existing.url }
-        let base = primary.kind == .raster ? primary.url : directory.appendingPathComponent(storageStem)
+        let base = primary.role == .developedImage ? primary.url : directory.appendingPathComponent(storageStem)
         return base.appendingPathExtension("xmp")
     }
     /// Only return a path when this photograph owns the sidecar.
-    public var reviewSidecar: URL? { hasAmbiguousCompanions ? nil : sidecar }
+    public var reviewSidecar: URL? {
+        guard !hasAmbiguousCompanions else { return nil }
+        let url = sidecar
+        // Frame.jpg.xmp is reserved for Frame.jpg even when Frame.jpg.NEF
+        // arrives first. A new sidecar must survive the scanner's ownership rules.
+        if primary.role == .raw, MediaFileKind.isDevelopedImageSidecar(url.lastPathComponent as NSString) { return nil }
+        return url
+    }
+
+    func requireReviewSidecar() throws -> URL {
+        guard !hasAmbiguousCompanions else { throw XMPStoreError.sourceChanged }
+        guard let reviewSidecar else { throw XMPStoreError.ambiguousSidecar(filename) }
+        return reviewSidecar
+    }
+
     public var totalBytes: Int64 { files.reduce(0) { $0 + $1.bytes } }
-    public var isPair: Bool { files.contains { $0.kind == .raw } && raster != nil }
+    public var isPair: Bool { files.contains { $0.role == .raw } && raster != nil }
+
+    public func files(matching types: Set<ExportFileType>) -> [PhotoFile] {
+        files.filter { types.contains(ExportFileType($0)) }
+    }
 
     /// A quick check for known image revisions and a new, changed or removed sidecar.
     /// Full companion discovery and byte verification still belong to scan and save.
@@ -190,8 +232,9 @@ public struct PhotoCapture: Identifiable, Hashable, Sendable {
 
     func sidecarIsCurrent() -> Bool {
         if let file = files.first(where: { $0.kind == .xmp }) { return file.isCurrent() }
+        guard let url = reviewSidecar else { return !hasAmbiguousCompanions }
         var state = stat()
-        return lstat(sidecar.path, &state) == -1 && errno == ENOENT
+        return lstat(url.path, &state) == -1 && errno == ENOENT
     }
 
     public var formatLabel: String {
@@ -203,6 +246,16 @@ public struct PhotoCapture: Identifiable, Hashable, Sendable {
         var result = self
         result.files = files
         return result
+    }
+
+    /// A sibling changed the display ID. Keep the files and revisions the
+    /// command actually reviewed, including any earlier sidecar version.
+    public func followingGrouping(of scanned: PhotoCapture) -> Self {
+        guard id != scanned.id, primary.url == scanned.primary.url,
+              !hasAmbiguousCompanions, !scanned.hasAmbiguousCompanions,
+              imageSidecarReason == scanned.imageSidecarReason,
+              reviewSidecar == scanned.reviewSidecar else { return self }
+        return scanned.withFiles(files)
     }
 
     public func replacingFile(_ original: PhotoFile, with updated: PhotoFile) -> PhotoCapture {
@@ -323,8 +376,67 @@ public enum FolderScanMilestone: Sendable {
     case firstBatchProduced(count: Int)
 }
 
+/// A scan can change the grouping ID. Only a verified file operation can
+/// change the path or revision of the image behind a review.
+public struct ReviewImageReference: Codable, Hashable, Sendable {
+    public var path: String
+    public let revision: String
+
+    public init(_ image: PhotoFile) {
+        path = image.url.path
+        revision = image.revision
+    }
+}
+
 public enum PhotoLibrary {
     static let signposter = OSSignposter(subsystem: "com.degner.framereview", category: "Library")
+
+    public struct ReviewMatches: Sendable {
+        public fileprivate(set) var moves = [String: PhotoCapture]()
+        public fileprivate(set) var replaced = Set<String>()
+        public init() {}
+    }
+
+    /// Match primary images across grouping changes. A surviving member of a
+    /// camera pair can also keep the existing ID when its partner arrives.
+    public static func matchReviewPhotos(
+        in photos: [PhotoCapture], previous: [String: PhotoCapture] = [:],
+        saved: [String: ReviewImageReference] = [:], published: [ReviewImageReference: String] = [:]
+    ) -> ReviewMatches {
+        var result = ReviewMatches()
+        guard !previous.isEmpty || !saved.isEmpty || !published.isEmpty else { return result }
+        // Index only changed groups on a live refresh, and only referenced
+        // revisions on the first scan of a large folder.
+        let revisions = previous.isEmpty ? Set(saved.values.map(\.revision) + published.keys.map(\.revision)) : nil
+        var changed = [ReviewImageReference: PhotoCapture]()
+        for photo in photos {
+            let primary = photo.primary
+            if previous[photo.id]?.primary == primary { continue }
+            if let old = saved[photo.id] ?? previous[photo.id].map({ ReviewImageReference($0.primary) }),
+               !photo.files.contains(where: { $0.kind.isImage && ReviewImageReference($0) == old }) {
+                result.replaced.insert(photo.id)
+            }
+            if let revisions, !revisions.contains(primary.revision) { continue }
+            changed[ReviewImageReference(primary)] = photo
+        }
+        guard !changed.isEmpty else { return result }
+        func match(_ image: ReviewImageReference, _ id: String) {
+            if let photo = changed[image], id != photo.id { result.moves[id] = photo }
+        }
+        if !previous.isEmpty {
+            // A single arrival should not materialize every path in a live folder.
+            let changedRevisions = Set(changed.keys.map(\.revision))
+            for (id, photo) in previous where changedRevisions.contains(photo.primary.revision) {
+                match(ReviewImageReference(photo.primary), id)
+            }
+        }
+        for (id, image) in saved { match(image, id) }
+        for (image, id) in published { match(image, id) }
+        // Translate all moves together before dropping any reused keys.
+        result.replaced.subtract(result.moves.keys)
+        result.replaced.subtract(result.moves.values.map(\.id))
+        return result
+    }
 
     /// Checks the directory entry and the supplied files without enumerating or decoding anything.
     public static func reviewChanges(
@@ -518,7 +630,10 @@ public enum PhotoLibrary {
         return changed
     }
 
-    enum CaptureComparison { case reviewed, carryingFiles, history }
+    enum CaptureComparison: Equatable {
+        case reviewed, carryingFiles, history
+        case selected(Set<ExportFileType>)
+    }
 
     /// Read each directory once. Only forward file operations can refresh adjustment files.
     private static func forEachMatchingCapture(
@@ -544,30 +659,43 @@ public enum PhotoLibrary {
     }
 
     /// File commands carry current sidecars. An existing member must still be present.
-    public static func currentCompanions(of selection: [PhotoCapture]) throws -> [PhotoCapture] {
+    public static func currentCompanions(
+        of selection: [PhotoCapture], fileTypes: Set<ExportFileType>? = nil
+    ) throws -> [PhotoCapture] {
         var result = selection
-        try forEachMatchingCapture(selection, comparing: .carryingFiles) { index, current in
+        let comparison = fileTypes.map { CaptureComparison.selected($0.filter { $0.mediaKind.role != .sidecar }) } ?? .carryingFiles
+        try forEachMatchingCapture(selection, comparing: comparison) { index, current in
             let original = selection[index]
             guard let current else { throw FileOperationError.changed(original.primary.url) }
-            for previous in original.files where previous.kind == .xmp || previous.kind == .adjustment {
+            for previous in original.files where previous.role == .sidecar {
+                if fileTypes?.contains(ExportFileType(previous)) == false { continue }
                 guard current.files.contains(where: { $0.kind == previous.kind && $0.url == previous.url }) else {
                     throw FileOperationError.changed(previous.url)
                 }
             }
-            guard current.sidecarIsCurrent() else { throw FileOperationError.changed(current.sidecar) }
+            if fileTypes?.contains(.xmp) != false, !current.sidecarIsCurrent() {
+                throw FileOperationError.changed(current.sidecar)
+            }
             result[index] = current
         }
         return result
     }
 
-    /// Checks the frozen grouping and every file needed to interpret its portable metadata.
-    public static func firstChangedReviewedCapture(_ captures: [PhotoCapture]) throws -> PhotoCapture? {
-        let changedGroups = try changedCaptureGroups(captures)
-        for capture in captures {
-            try Task.checkCancellation()
-            if changedGroups.contains(capture.id) || !capture.sidecarIsCurrent() { return capture }
+    /// Plain delivery needs ownership and revisions only for the chosen files.
+    /// A metadata operation also needs the original grouping and sidecar path.
+    public static func firstChangedReviewedCapture(
+        _ captures: [PhotoCapture], fileTypes: Set<ExportFileType>? = nil
+    ) throws -> PhotoCapture? {
+        let comparison = fileTypes.map(CaptureComparison.selected) ?? .reviewed
+        var first = captures.endIndex
+        try forEachMatchingCapture(captures, comparing: comparison) { index, current in
+            guard index < first else { return }
+            guard let current else { first = index; return }
+            guard fileTypes == nil else { return }
+            let reviewed = captures[index]
+            if current.sidecar != reviewed.sidecar || !reviewed.sidecarIsCurrent() { first = index }
         }
-        return nil
+        return first == captures.endIndex ? nil : captures[first]
     }
 
     static func firstChangedHistoryCapture(_ captures: [PhotoCapture]) throws -> PhotoCapture? {
@@ -608,28 +736,16 @@ public enum PhotoLibrary {
 
         let sensitivity = fpathconf(descriptor, _PC_CASE_SENSITIVE)
         let caseSensitive = sensitivity == -1 ? caseSensitiveNames(at: directory) : sensitivity != 0
-        let suffixes = PhotoFile.Kind.companionExtensions(caseSensitive: caseSensitive)
-        let base = stem.precomposedStringWithCanonicalMapping
         let parentPath = directory.path
         var members: [PhotoFile] = []
-        for suffix in suffixes {
+        try PhotoFile.Kind.forEachCompanion(of: stem, caseSensitive: caseSensitive) { candidate, kind in
             try Task.checkCancellation()
-            let candidate = base + "." + suffix
             guard let state = try regularCaptureMember(candidate, directory: directory, descriptor: descriptor),
-                  let kind = PhotoFile.Kind.from(extension: suffix),
-                  let leaf = try recordedCaptureMemberName(candidate, directory: directory, descriptor: descriptor) else { continue }
+                  let leaf = try recordedCaptureMemberName(candidate, directory: directory, descriptor: descriptor)
+            else { return false }
             let url = captureMemberURL(parentPath: parentPath, leaf: leaf)
             members.append(PhotoFile(url: url, kind: kind, fileState: state))
-            if kind == .raster {
-                for ext in suffixes where ext.lowercased() == "xmp" {
-                    let sidecar = leaf + "." + ext
-                    guard let state = try regularCaptureMember(sidecar, directory: directory, descriptor: descriptor),
-                          let recorded = try recordedCaptureMemberName(sidecar, directory: directory, descriptor: descriptor)
-                    else { continue }
-                    members.append(PhotoFile(url: captureMemberURL(parentPath: parentPath, leaf: recorded),
-                                             kind: .xmp, fileState: state))
-                }
-            }
+            return true
         }
         try Task.checkCancellation()
         return members
@@ -637,12 +753,16 @@ public enum PhotoLibrary {
 
     private static func matchingCapture(_ capture: PhotoCapture, members: [PhotoFile], comparing comparison: CaptureComparison) -> PhotoCapture? {
         func requiresExactVersion(_ file: PhotoFile) -> Bool {
-            file.kind != .xmp && !(comparison == .carryingFiles && file.kind == .adjustment)
+            comparison == .carryingFiles ? file.role != .sidecar : file.kind != .xmp
         }
         let files = members.sorted { $0.url.lastPathComponent < $1.url.lastPathComponent }
         guard !capture.hasAmbiguousCompanions,
               let current = groupFiles(key: capture.id, files: files).first(where: { $0.primary.url == capture.primary.url }),
-              !current.hasAmbiguousCompanions, current.isIndependentImage == capture.isIndependentImage,
+              !current.hasAmbiguousCompanions else { return nil }
+        if case .selected(let types) = comparison {
+            return Set(current.files(matching: types)) == Set(capture.files(matching: types)) ? current : nil
+        }
+        guard current.isIndependentImage == capture.isIndependentImage,
               current.imageSidecarReason == capture.imageSidecarReason else { return nil }
         if comparison == .history {
             guard current.files.count == capture.files.count,
@@ -944,14 +1064,10 @@ public enum PhotoLibrary {
         try publishCaptureGroups(
             &pairs, progressive: progressive, ordered: ordered, isImage: { $0.kind.isImage }, publish: publish
         ) { stem, members in
-            // A single image has no companions to sort or disambiguate. Use the
-            // original filename for sidecars, since the lookup key may be case folded.
-            if members.count == 1, let member = members.first,
-               member.kind == .raw || MediaFileKind.isJPEGExtension(member.url.pathExtension) {
+            // Skip sorting a single file, but apply the same storage rules as a full scan.
+            if members.count == 1, let member = members.first {
                 guard member.kind.isImage, let file = PhotoFile(url: member.url, kind: member.kind) else { return [] }
-                return [PhotoCapture(id: prefix + stem, files: [file], directory: directory,
-                                     storageStem: (member.name as NSString).deletingPathExtension,
-                                     hasAmbiguousCompanions: false)]
+                return [makeCapture(id: prefix + stem, primary: file, files: [file], directory: directory)]
             }
             let files = members.sorted { $0.name < $1.name }.compactMap { PhotoFile(url: $0.url, kind: $0.kind) }
             return groupFiles(key: prefix + stem, files: files)
@@ -1098,7 +1214,7 @@ public enum PhotoLibrary {
     }
 
     public static func captureID(_ id: String, isWithin folder: URL, caseSensitive: Bool? = nil) -> Bool {
-        let rawPath = id.hasPrefix("ambiguous-file:") ? String(id.dropFirst("ambiguous-file:".count)) : id
+        let rawPath = PhotoCapture.filenamePath(for: id) ?? id
         let target = URL(fileURLWithPath: rawPath, isDirectory: false)
         return path(rawPath, targetURL: target, isWithin: folder, allowsEqual: false, caseSensitive: caseSensitive)
     }
@@ -1136,27 +1252,180 @@ public enum PhotoLibrary {
         return caseSensitive ? composed : composed.folding(options: .caseInsensitive, locale: Locale(identifier: "en_US_POSIX"))
     }
 
-    static func groupFiles(key: String, files: [PhotoFile]) -> [PhotoCapture] {
+    public static func reviewDirectory(for directory: URL) -> URL {
+        // Folder enumeration uses the on-disk path, including aliases such as /private/tmp.
+        let fd = directory.withUnsafeFileSystemRepresentation { path in
+            path.map { Darwin.open($0, O_RDONLY | O_DIRECTORY | O_CLOEXEC) } ?? -1
+        }
+        guard fd >= 0 else { return directory }
+        defer { Darwin.close(fd) }
+        return (try? JobDirectory.descriptorURL(fd, directory: directory)) ?? directory
+    }
+
+    public enum FileChanges: Sendable {
+        case transfer(ReviewFileHistoryReceipt, ReviewHistoryDirection)
+        case locations([FileLocationReceipt])
+        case copies([FileJobItem])
+    }
+
+    /// Touching a sidecar is enough to protect the photo during Undo.
+    /// Its local mark changes ownership only when its last image leaves.
+    public struct PhotoRelocations: Sendable {
+        public fileprivate(set) var moves = [String: PhotoCapture]()
+        public fileprivate(set) var targets = Set<String>()
+        public fileprivate(set) var appeared = [String: PhotoCapture]()
+        public fileprivate(set) var disappeared = [String: [URL]]()
+    }
+
+    /// Project verified changes onto the scanner's groups. Reconstruct prior
+    /// ownership from the receipts, even when neither folder has an open tab.
+    public static func relocatedPhotos(
+        _ changes: FileChanges, previousIDs: [PhotoFile: String]
+    ) throws -> PhotoRelocations {
+        var removed = [PhotoFile]()
+        var added = Set<URL>()
+        var retained = Set<URL>()
+        var transfers = [URL: (url: URL, verified: PhotoFile?)]()
+        func include(_ locations: [FileLocationReceipt]) {
+            for location in locations {
+                if let file = location.removedPhotoFile { removed.append(file) }
+                else if location.trash == nil { added.insert(location.original) }
+                guard let source = location.movedFrom else { continue }
+                if location.trash == nil { transfers[source] = (location.original, nil) }
+                else { transfers[location.original] = (source, nil) }
+            }
+        }
+        switch changes {
+        case .transfer(let receipt, let direction):
+            let groups = receipt.relocatedCaptureGroups
+            for member in receipt.members {
+                let (from, to) = direction == .undo ? (member.moved, member.original) : (member.original, member.moved)
+                // An existing destination or a repaired group keeps its marks.
+                // Its actual photo still participates in Undo admission.
+                guard groups.contains(member.group) else {
+                    retained.insert(from.url)
+                    retained.insert(to.url)
+                    continue
+                }
+                removed.append(from)
+                added.insert(to.url)
+                transfers[from.url] = (to.url, to)
+            }
+        case .locations(let locations):
+            include(locations)
+        case .copies(let items):
+            if items.contains(where: { $0.sourceRetirement != nil || $0.restoredByLocation }) {
+                include(try FileOperations.copyLocations(for: items))
+            } else {
+                for item in items where item.canUndoCopy { added.insert(item.destination) }
+            }
+        }
+        var paths = [URL: URL]()
+        var keys = [URL: String]()
+        var current = [String: [PhotoFile]]()
+        let names = added.union(removed.map(\.url)).union(retained)
+        for (folder, entries) in Dictionary(grouping: names, by: { $0.deletingLastPathComponent() }) {
+            let directory = reviewDirectory(for: folder)
+            let sensitive = caseSensitiveNames(at: directory)
+            var stems = Set<String>()
+            for entry in entries {
+                let url = directory.appendingPathComponent(entry.lastPathComponent, isDirectory: false)
+                paths[entry] = url
+                keys[entry] = captureID(for: url, caseSensitive: sensitive)
+                stems.insert(identifierComponent(MediaFileKind.captureStem(entry.lastPathComponent as NSString), caseSensitive: sensitive))
+            }
+            let prefix = flatCapturePrefix(directory.path, caseSensitive: sensitive)
+            for (stem, files) in try readCaptureMembers(in: directory, stems: stems, caseSensitive: sensitive) {
+                current[prefix + stem] = files
+            }
+        }
+        let arrivals = Set(added.compactMap { paths[$0] })
+        let touched = arrivals.union(retained.compactMap { paths[$0] })
+        var previous = current.mapValues { $0.filter { !arrivals.contains($0.url) } }
+        var destinations = [URL: (url: URL, verified: PhotoFile?)]()
+        for file in removed {
+            guard let source = paths[file.url], let key = keys[file.url] else { continue }
+            previous[key, default: []].append(file.usingPath(source))
+            if let to = transfers[file.url], added.contains(to.url), let destination = paths[to.url] {
+                destinations[source] = (destination, to.verified?.usingPath(destination))
+            }
+        }
+        // When Finder splits a pair or Undo rejoins it, the image that stayed
+        // owns the marks. Use the same rule on both sides of the operation.
+        func survivor(_ primary: PhotoFile, in files: [PhotoFile], excluding changed: Set<URL>) -> URL? {
+            if !changed.contains(primary.url) { return primary.url }
+            return files.first { $0.kind.isImage && !changed.contains($0.url) }?.url
+        }
+        var result = PhotoRelocations()
+        var photos = [URL: PhotoCapture]()
+        for (key, files) in current {
+            for photo in groupFiles(key: key, files: files) {
+                let owner = survivor(photo.primary, in: photo.files, excluding: arrivals)
+                if owner == nil { result.appeared[photo.id] = photo }
+                photos[owner ?? photo.primary.url] = photo
+                if photo.files.contains(where: { touched.contains($0.url) }) { result.targets.insert(photo.id) }
+            }
+        }
+        let departures = Set(removed.compactMap { paths[$0.url] })
+        for (key, files) in previous {
+            for group in identifiedGroups(key: key, files: files) {
+                let url = group.primary.url
+                // A new sibling can arrive after publication, before anyone
+                // opens the folder. The prior key belongs to this exact revision.
+                let id = previousIDs[group.primary] ?? group.id
+                if group.group.images.contains(where: { departures.contains($0.url) }) ||
+                    group.group.companions.contains(where: { departures.contains($0.url) }) {
+                    result.targets.insert(id)
+                }
+                let owner = survivor(group.primary, in: group.group.images, excluding: departures)
+                if owner == nil { result.disappeared[id] = group.group.images.map(\.url) }
+                guard let target = owner ?? destinations[url]?.url,
+                      let photo = photos[target], id != photo.id else { continue }
+                if let verified = destinations[url]?.verified, !photo.primary.matchesAfterMove(verified) {
+                    throw FileOperationError.changed(verified.url)
+                }
+                result.moves[id] = photo
+            }
+        }
+        return result
+    }
+
+    private static func identifiedGroups(key: String, files: [PhotoFile])
+        -> [(id: String, primary: PhotoFile, separate: Bool, group: CaptureGroup<PhotoFile>)] {
         let groups = CaptureGroup.photos(in: files)
         return groups.compactMap { group in
-            guard let primary = group.images.first(where: { $0.kind == .raw }) ?? group.images.first else { return nil }
-            let separate = groups.count > 1 && primary.kind == .raster
-            let protected = primary.kind == .raster && MediaFileKind.isTIFFExtension(primary.url.pathExtension)
-                && XMPStore.tiffNeedsSidecar(primary.url)
-            let sidecarReason: PhotoCapture.ImageSidecarReason? =
-                if protected { .contentCredentials }
-                else if primary.kind == .raster && MetadataEmbeddingFormat(image: primary) == nil { .noEmbeddingSupport }
-                else { nil }
-            let companions = protected ? group.companions.filter {
-                $0.kind != .xmp || MediaFileKind.isDevelopedImageSidecar($0.name as NSString)
-            } : group.companions
-            return PhotoCapture(
-                id: separate || group.ambiguous ? PhotoCapture.fileID(primary.url) : key,
-                files: group.images + companions, directory: primary.url.deletingLastPathComponent(),
-                storageStem: primary.url.deletingPathExtension().lastPathComponent,
-                hasAmbiguousCompanions: group.ambiguous, isIndependentImage: separate, imageSidecarReason: sidecarReason
-            )
+            guard let primary = group.images.primaryImage else { return nil }
+            let separate = groups.count > 1 && primary.role == .developedImage
+            return (separate || group.ambiguous ? PhotoCapture.fileID(primary.url) : key, primary, separate, group)
         }
+    }
+
+    static func groupFiles(key: String, files: [PhotoFile]) -> [PhotoCapture] {
+        identifiedGroups(key: key, files: files).map { id, primary, separate, group in
+            makeCapture(id: id, primary: primary, files: group.images + group.companions,
+                        directory: primary.url.deletingLastPathComponent(), ambiguous: group.ambiguous, separate: separate)
+        }
+    }
+
+    private static func makeCapture(
+        id: String, primary: PhotoFile, files: [PhotoFile], directory: URL, ambiguous: Bool = false, separate: Bool = false
+    ) -> PhotoCapture {
+        let reason: PhotoCapture.ImageSidecarReason?
+        if primary.role == .developedImage {
+            switch MetadataEmbeddingFormat(image: primary) {
+            case .tiff where XMPStore.tiffNeedsSidecar(primary.url): reason = .contentCredentials
+            case nil: reason = .noEmbeddingSupport
+            default: reason = nil
+            }
+        } else {
+            reason = nil
+        }
+        let owned = reason == .contentCredentials ? files.filter {
+            $0.kind != .xmp || MediaFileKind.isDevelopedImageSidecar($0.name as NSString)
+        } : files
+        return PhotoCapture(id: id, files: owned, directory: directory,
+                            storageStem: (primary.name as NSString).deletingPathExtension,
+                            hasAmbiguousCompanions: ambiguous, isIndependentImage: separate, imageSidecarReason: reason)
     }
 
     public static func captureDate(for capture: PhotoCapture) -> Date? {

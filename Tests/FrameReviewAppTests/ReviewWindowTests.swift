@@ -2150,12 +2150,13 @@ struct ReviewWindowTests {
                 let ready = try #require(grid.item(at: target) as? PhotoTile)
                 #expect(ready.pendingIngestFilename == nil)
                 #expect(ready.imageState == .displayed)
-                #expect(controller.capture(at: target)?.id == slot.id)
+                let arrived = try #require(controller.capture(at: target))
+                #expect(arrived.filename == slot.filename)
                 #expect(layout.layoutAttributesForItem(at: target)?.frame == frame)
                 #expect(abs(scroll.documentVisibleRect.origin.y - scrollOrigin.y) <= 0.5)
                 #expect(scroll.documentVisibleRect.origin.x == scrollOrigin.x)
                 #expect(ready.view.accessibilityPerformPress())
-                #expect(tab.selection == [slot.id])
+                #expect(tab.selection == [arrived.id])
             }
         }
     }
@@ -2267,8 +2268,8 @@ struct ReviewWindowTests {
         return filenames.map { name in
             let image = canonical.appending(path: name)
             let id = PhotoLibrary.captureID(for: directory.appending(path: name), caseSensitive: caseSensitive)
-            return IngestGridSlot(id: id, filename: name, sortStem: IngestGridSlot.sortStem(forCaptureID: id),
-                                  reservationID: CopyDestinations.captureID(for: image), directory: canonical,
+            return IngestGridSlot(id: "ingest:\(name)", filename: name, sortStem: IngestGridSlot.sortStem(forCaptureID: id),
+                                  directory: canonical,
                                   imageURLs: [image])
         }
     }

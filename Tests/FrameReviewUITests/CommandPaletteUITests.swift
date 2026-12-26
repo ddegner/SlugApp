@@ -270,8 +270,10 @@ final class CommandPaletteUITests: XCTestCase {
         let title = "Open Ingest when a memory card is connected"
         app.typeKey("g", modifierFlags: .command)
         try await fixture.wait { ingest.checkBoxes["Incremental Ingest"].exists }
-        XCTAssertFalse(ingest.checkBoxes["Open Ingest on card insertion"].exists)
-        XCTAssertFalse(ingest.checkBoxes[title].exists)
+        for name in ["Open Ingest on card insertion", title] {
+            let label = NSPredicate(format: "label == %@ OR title == %@ OR value == %@", name, name, name)
+            XCTAssertFalse(ingest.descendants(matching: .any).matching(label).firstMatch.exists, name)
+        }
         ingest.buttons["Cancel"].click()
         try await fixture.wait { !ingest.exists }
 
@@ -280,7 +282,9 @@ final class CommandPaletteUITests: XCTestCase {
         let setting = result("control-Settings → Review → Ingest → " + title, in: app)
         try await fixture.wait { setting.isHittable }
         setting.click()
-        let toggle = app.checkBoxes[title]
+        // The grouped Settings form exposes the label and switch as siblings.
+        let row = app.groups.containing(NSPredicate(format: "value == %@", title))
+        let toggle = row.children(matching: .switch).firstMatch
         try await fixture.wait { toggle.isHittable }
         XCTAssertFalse(ingest.exists)
         XCTAssertEqual(toggle.value as? Int, 0)

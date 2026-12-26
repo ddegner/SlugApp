@@ -182,6 +182,52 @@ struct MetadataDraftRecoveryTests {
         #expect(title.compactMap(\.stringValue) == ["Malformed title"])
     }
 
+    @Test(arguments: [MetadataReadOrder.sidecarJPEGRAW, .jpegSidecarRAW])
+    func gridAndInspectorKeepUnreadableRatingsDistinctFromAbsentRatings(_ order: MetadataReadOrder) async throws {
+        try await withMetadataFrames(count: 1, paired: false, writer: XMPStore()) { workspace, tab, photos, _ in
+            workspace.preferences.metadataReadOrder = order
+            let original = photos[0]
+            let id = original.id
+            @MainActor func replaceSidecar(rating: String?, label: String) async throws -> PhotoCapture {
+                let attribute = rating.map { "xmp:Rating=\"\($0)\"" } ?? ""
+                let packet = """
+                    <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                      <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+                        \(attribute) xmp:Label="\(label)"/>
+                    </rdf:RDF>
+                    """
+                try Data(packet.utf8).write(to: original.sidecar, options: .atomic)
+                let current = try await scanTestCaptures(in: tab.lease.url)
+                tab.replaceCaptures(current, complete: true, marks: [:], ratings: workspace.ratings)
+                return try #require(tab.byID[id])
+            }
+
+            let initial = try await replaceSidecar(rating: "4", label: "Red")
+            await workspace.loadViewportReviewMarks([initial], in: tab)
+            try #require(workspace.ratings[id] == 4)
+            tab.enabledRatings = [4]
+            let damaged = try await replaceSidecar(rating: "bad rating", label: "Blue")
+            tab.choose(id, extending: false, toggling: false)
+            await workspace.loadViewportReviewMarks([damaged], in: tab)
+            #expect(workspace.ratings[id] == 4 && tab.visible == [damaged])
+            #expect(workspace.portableLabels[id] == "Blue")
+            #expect(workspace.ratingVersions[id] == nil)
+            workspace.loadFocusedMetadata(force: true)
+            await workspace.focusedMetadataTask?.value
+            #expect(workspace.sidecarWriteProblem(for: damaged) != nil)
+            #expect(workspace.ratings[id] == 4 && tab.visible == [damaged])
+            #expect(workspace.portableLabels[id] == "Blue")
+
+            let absent = try await replaceSidecar(rating: nil, label: "Blue")
+            await workspace.loadViewportReviewMarks([absent], in: tab)
+            #expect(workspace.ratings[id] == 0 && tab.visible.isEmpty)
+            let repaired = try await replaceSidecar(rating: "4", label: "Green")
+            await workspace.loadViewportReviewMarks([repaired], in: tab)
+            #expect(workspace.ratings[id] == 4 && tab.visible == [repaired])
+            #expect(workspace.portableLabels[id] == "Green")
+        }
+    }
+
     @Test func focusedMetadataShowsReadableFieldsFromASidecarThatCannotBeWritten() async throws {
         let fixture = try Fixture(includeNextFrame: true)
         defer { fixture.remove() }
@@ -236,6 +282,7 @@ struct MetadataDraftRecoveryTests {
         let fastMarks = try await store.readReviewMarks(for: [focused])
         let fastMark = try #require(fastMarks.first ?? nil)
         #expect(fastMark.rating == draft.value.rating)
+        #expect(fastMark.unreadable == [.rating])
         #expect(fastMark.label == draft.value.label)
         await #expect(throws: strictError) {
             try await store.planSidecarWrite(XMPPatch(headline: .set("Replacement headline")), to: focused.sidecar,
@@ -370,6 +417,44 @@ struct MetadataDraftRecoveryTests {
         #expect((workspace.metadataSaves.interruptedSidecars[capture.id] != nil) == replaceSidecar)
         #expect(workspace.marksStore.hasFailedWrite(for: capture.id) == replaceSidecar)
         #expect(beforeCheck.metadata.caption == "A caption saved before verification failed")
+    }
+
+    @Test func verifyingInterruptedCaptionPreservesAnEarlierFailedRating() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let folder = fixture.photos
+        let moved = fixture.root.appending(path: "Temporarily unavailable")
+        let failRating = OSAllocatedUnfairLock(initialState: true)
+        let writer = XMPStore(beforePublish: {
+            if failRating.withLock({ $0 }) { throw CocoaError(.fileWriteNoPermission) }
+        }, afterExchange: {
+            try? FileManager.default.moveItem(at: folder, to: moved)
+        })
+        let (workspace, photo) = try await fixture.open(metadataWriter: writer)
+        let tab = try #require(workspace.activeTab)
+        defer { workspace.close(tab) }
+        workspace.preferences.metadataWriteMode = .sidecar
+        workspace.select(photo.id)
+        try await #require(workspace.rate(4, surfaceMode: .grid)).value
+        let entry = workspace.marksStore.entry(for: photo.id)
+        let earlier = try #require(entry.failedWrites[photo.sidecar])
+        try #require(earlier.fields == [.rating] && !earlier.publicationUncertain)
+
+        failRating.withLock { $0 = false }
+        workspace.updateMetadata(photo) { $0.caption = "Checked caption" }
+        workspace.saveMetadata(photo)
+        await workspace.metadataSaves.drainWrites()
+        let interrupted = try #require(workspace.metadataSaves.interruptedSidecars[photo.id])
+        try #require(entry.failedWrites[photo.sidecar]?.publicationUncertain == true)
+        try FileManager.default.moveItem(at: moved, to: folder)
+        try await #require(workspace.checkInterruptedSidecar(interrupted)).value
+
+        let saved = try await writer.read(photo.sidecar)
+        #expect(saved.metadata.caption == "Checked caption" && saved.metadata.rating == nil)
+        #expect(workspace.metadataSaves.interruptedSidecars[photo.id] == nil)
+        #expect(entry.failedWrites[photo.sidecar] == earlier)
+        #expect(workspace.deliveryHandoffBlock(for: photo) != nil)
+        #expect(workspace.embeddingRequest(in: .jpeg, surfaceMode: .grid) != nil)
     }
 
     @Test(arguments: [true, false])

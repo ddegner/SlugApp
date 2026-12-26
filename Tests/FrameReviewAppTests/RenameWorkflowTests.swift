@@ -8,6 +8,83 @@ import Testing
 
 @MainActor
 struct RenameWorkflowTests {
+    @Test func auditRenameDevelopedTIFFPreservesUnrelatedRawSelection() async throws {
+        let fixture = try RenameFixture()
+        defer { fixture.remove() }
+        _ = try fixture.photo("Original.NEF")
+        _ = try fixture.photo("Original.tif")
+        let workspace = fixture.workspace
+        let tab = await fixture.open()
+        let raw = try #require(tab.captures.first { $0.filename == "Original.NEF" })
+        let tiff = try #require(tab.captures.first { $0.filename == "Original.tif" })
+        tab.choose(raw.id, extending: false, toggling: false)
+        tab.reference = raw.id
+        tab.focus = tiff.id
+        workspace.marksStore.setLocalMark(LocalMark(picked: true), for: raw.id)
+        let request = try #require(workspace.renamePhotoInline(tiff, stem: "Proof", in: tab))
+        await request.value
+        await workspace.transferTask?.value
+        while let scan = tab.scanTask { await scan.value }
+        try #require(workspace.currentJob?.isComplete == true)
+        let proof = try #require(tab.captures.first { $0.filename == "Proof.tif" })
+        #expect(workspace.currentSelection.map(\.filename) == ["Original.NEF"])
+        #expect(tab.pinned?.filename == "Original.NEF")
+        #expect(tab.focused?.filename == "Proof.tif")
+        #expect(workspace.marksStore.entry(for: raw.id).localMark?.picked == true)
+        #expect(workspace.marksStore.entry(for: proof.id).localMark?.picked != true)
+        for direction in [ReviewHistoryDirection.undo, .redo] {
+            workspace.runReviewHistory(direction)
+            await workspace.reviewUndoTask?.value
+            while let scan = tab.scanTask { await scan.value }
+            #expect(workspace.currentSelection.map(\.filename) == ["Original.NEF"])
+            #expect(tab.pinned?.filename == "Original.NEF")
+            #expect(tab.focused?.filename == (direction == .undo ? "Original.tif" : "Proof.tif"))
+            #expect(workspace.marksStore.entry(for: raw.id).localMark?.picked == true)
+        }
+        await workspace.writeTask?.value
+        await workspace.historyTask?.value
+    }
+
+    @Test(arguments: ["NEF", "tif"])
+    func verifiedRenameFollowsThePhotoWhenDestinationAlreadyHasDevelopedImages(_ ext: String) async throws {
+        let fixture = try RenameFixture()
+        defer { fixture.remove() }
+        let original = "Source.\(ext)"
+        let proof = "Proof.\(ext)"
+        let neighbor = ext == "NEF" ? "Proof.tif" : "Proof.png"
+        _ = try fixture.photo(original)
+        _ = try fixture.photo(neighbor)
+        if ext == "tif" { _ = try fixture.photo("Proof.jpg") }
+        let workspace = fixture.workspace
+        let tab = await fixture.open()
+        let source = try #require(tab.captures.first { $0.filename == original })
+        let other = try #require(tab.captures.first { $0.filename == neighbor })
+        tab.choose(source.id, extending: false, toggling: false)
+        tab.reference = other.id
+        workspace.marksStore.setLocalMark(LocalMark(picked: true), for: source.id)
+        try await #require(workspace.renamePhotoInline(source, stem: "Proof", in: tab)).value
+        await workspace.transferTask?.value
+        try #require(workspace.currentJob?.isComplete == true)
+        for direction in [nil, ReviewHistoryDirection.undo, .redo] {
+            if let direction {
+                workspace.runReviewHistory(direction)
+                await workspace.reviewUndoTask?.value
+            }
+            while let scan = tab.scanTask { await scan.value }
+            let expected = direction == .undo ? original : proof
+            let photo = try #require(tab.captures.first { $0.filename == expected })
+            let pinned = try #require(tab.pinned)
+            #expect(pinned.filename == neighbor)
+            #expect(tab.selection == [photo.id])
+            #expect(tab.focused?.filename == expected)
+            #expect(workspace.marksStore.entry(for: photo.id).localMark?.picked == true)
+            #expect(workspace.marksStore.entry(for: pinned.id).localMark?.picked != true)
+            #expect(tab.visibleArrivals.isEmpty)
+        }
+        await workspace.writeTask?.value
+        await workspace.historyTask?.value
+    }
+
     @Test func templateSubmissionUsesOneNumberPerCaptureAndPreservesCompanions() async throws {
         let fixture = try RenameFixture()
         defer { fixture.remove() }

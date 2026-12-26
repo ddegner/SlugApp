@@ -44,7 +44,9 @@ public enum ExportFileKind: String, Codable, Hashable, Sendable {
 public enum ExportFileType: String, Codable, CaseIterable, Sendable {
     case jpeg, raw, xmp, otherRaster, adjustment, audio
 
-    public var kind: ExportFileKind {
+    public var kind: ExportFileKind { ExportFileKind(mediaKind) }
+
+    var mediaKind: PhotoFile.Kind {
         switch self {
         case .jpeg, .otherRaster: .raster
         case .raw: .raw
@@ -55,8 +57,12 @@ public enum ExportFileType: String, Codable, CaseIterable, Sendable {
     }
 
     public init(_ file: PhotoFile) {
-        switch file.kind {
-        case .raster: self = PhotoFile.Kind.isJPEGExtension(file.url.pathExtension) ? .jpeg : .otherRaster
+        self.init(kind: ExportFileKind(file.kind), extension: file.url.pathExtension)
+    }
+
+    fileprivate init(kind: ExportFileKind, extension suffix: String) {
+        switch kind {
+        case .raster: self = PhotoFile.Kind.isJPEGExtension(suffix) ? .jpeg : .otherRaster
         case .raw: self = .raw
         case .xmp: self = .xmp
         case .adjustment: self = .adjustment
@@ -286,6 +292,13 @@ public struct ExportPreparedCapture: Codable, Equatable, Sendable {
     // Keep the spelling an independent writer used for the directory name.
     fileprivate let directoryID: String
 
+    private static let imageKinds = Set(PhotoFile.Kind.allCases.filter(\.isImage).map(ExportFileKind.init))
+
+    public var displayFilename: String? {
+        let file = files.first { Self.imageKinds.contains($0.kind) } ?? files.first
+        return file?.path.split(separator: "/").last.map(String.init)
+    }
+
     public init(id: UUID, files: [ExportPreparedFile], metadata: [String: [String]]? = nil) {
         self.metadata = metadata
         self.id = id
@@ -366,6 +379,7 @@ public struct ExportJobManifest: Codable, Equatable, Sendable {
         }
 
         let acceptedKinds = Set(descriptor.acceptedFileKinds)
+        let acceptedTypes = descriptor.fileTypes.map { Set($0) }
         let portableLocale = Locale(identifier: "en_US_POSIX")
         var captureIDs: Set<UUID> = []
         for capture in captures {
@@ -393,9 +407,9 @@ public struct ExportJobManifest: Codable, Equatable, Sendable {
                 guard file.byteCount >= 0, acceptedKinds.contains(file.kind) else {
                     throw ExportProtocolError.invalidManifest("A prepared file has an invalid byte count or unsupported file type.")
                 }
-                if descriptor.fileTypes != nil, file.kind == .raster {
-                    let type: ExportFileType = PhotoFile.Kind.isJPEGExtension((leaf as NSString).pathExtension) ? .jpeg : .otherRaster
-                    guard descriptor.availableTypes.contains(type) else {
+                if let acceptedTypes {
+                    let type = ExportFileType(kind: file.kind, extension: (leaf as NSString).pathExtension)
+                    guard acceptedTypes.contains(type) else {
                         throw ExportProtocolError.invalidManifest("Unsupported image format.")
                     }
                 }

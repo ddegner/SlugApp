@@ -26,7 +26,7 @@ struct MetadataSidebarTests {
         if staleDraft {
             let snapshot = try await workspace.metadata.read(second.sidecar)
             let previous = XMPMetadata(caption: "Previous revision")
-            let draft = MetadataDraft(source: second.primary, snapshot: snapshot, baseline: previous, value: previous)
+            let draft = MetadataDraft(capture: second, snapshot: snapshot, baseline: previous, value: previous)
             workspace.draftStore.setDraft(draft, for: second.id)
             workspace.draftStore.session(for: second.id).revision = MetadataDraftRevision(verified: "outdated")
         }
@@ -78,6 +78,45 @@ struct MetadataSidebarTests {
         #expect(editor("Unfinished caption", in: host) === caption)
         #expect(editor("First headline", in: host) === headline)
         #expect(editor("Boston", in: host) === keywords)
+    }
+
+    @Test(arguments: [ShortcutCommand.saveAndNext, .saveAndPrevious])
+    func copyAndAdvanceUseCurrentCornersBeforeDetailsRedraws(_ command: ShortcutCommand) async throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReview-QuickCopy-\(UUID())")
+        let photos = root.appending(path: "Photos", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let jpeg = try testJPEG()
+        for name in ["A.JPG", "B.JPG", "C.JPG"] { try jpeg.write(to: photos.appending(path: name)) }
+        let (workspace, tab) = try await open(photos, layout: InspectorLayout())
+        defer { workspace.close(tab) }
+        tab.mode = .grid
+        let first = tab.captures[0], second = tab.captures[1], third = tab.captures[2]
+        tab.inspect(second.id, in: .grid)
+        workspace.loadFocusedMetadata()
+        await workspace.focusedMetadataTask?.value
+        workspace.updateMetadata(second) { $0.caption = "Second draft" }
+        tab.choose(first.id, extending: false, toggling: false)
+        workspace.loadFocusedMetadata()
+        await workspace.focusedMetadataTask?.value
+        let (window, _, _) = await showInspector(workspace, tab: tab, mode: .grid)
+        defer { window.close() }
+        try #require(workspace.reviewCommandAction(command, surfaceMode: .grid).isEnabled)
+
+        // Keep A selected and issue both commands before the inspector can redraw for B.
+        tab.inspect(second.id, in: .grid)
+        try #require(tab.selection == [first.id])
+        workspace.reviewCommandAction(.copyMetadata, surfaceMode: .grid).perform()
+        let copy = try #require(workspace.editorialCopyTask)
+        workspace.reviewCommandAction(command, surfaceMode: .grid).perform()
+        #expect(tab.focus == (command == .saveAndNext ? third.id : first.id))
+        await copy.value
+        await workspace.metadataSaves.drainWrites()
+        #expect(workspace.editorialClipboard?.sourceName == second.filename)
+        #expect(workspace.editorialClipboard?.snapshot.values.caption == "Second draft")
+        #expect(try await workspace.metadata.read(second.sidecar).metadata.caption == "Second draft")
+        #expect(!FileManager.default.fileExists(atPath: first.sidecar.path))
     }
 
     @Test func extendedDisclosureRemembersEachWindowAcrossReopens() {

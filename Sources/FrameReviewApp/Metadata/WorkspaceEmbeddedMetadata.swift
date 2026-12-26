@@ -84,12 +84,8 @@ extension Workspace {
                     ratingVersions.removeValue(forKey: id)
                 }
             }
-            for outcome in result.outcomes where outcome.status.needsAttention {
-                guard let file = outcome.files.first, file.outcome != .unattempted else { continue }
-                marksStore.recordFailure(XMPPatch(), for: outcome.id, files: [file.url], message: outcome.detail,
-                                         uncertain: file.outcome == .uncertain)
-                if file.outcome == .uncertain, tab.lease === lease, tabs.contains(where: { $0 === tab }) { scan(tab) }
-            }
+            if result.outcomes.contains(where: { $0.status == .uncertain }), tab.lease === lease,
+               tabs.contains(where: { $0 === tab }) { scan(tab) }
             await finishMetadataBatch(result, folder: lease.url, workflow: .embedMetadata, format: request.format)
             return result
         }
@@ -125,20 +121,27 @@ extension Workspace {
         }
     }
 
-    func undoOutstandingEmbeddings(for id: String, job: UUID) {
-        for (file, issue) in marksStore.entry(for: id).failedWrites where !issue.publicationUncertain {
-            let fields = Set(issue.sidecarEdits.compactMap { $0.value == job ? $0.key : nil })
-            if !fields.isEmpty { marksStore.verifiedFields(fields, for: id, files: [file]) }
-        }
-        metadataSaves.pendingEmbeddings[job] = nil
-    }
-
     /// Only an explicit Save may retry a direct edit whose publication failed.
     func retryableInspectorWrite(for capture: PhotoCapture) -> PendingMetadataEmbedding? {
-        guard let version = draftStore.draft(for: capture.id)?.snapshot.version else { return nil }
-        return metadataSaves.pendingEmbeddings.values.first {
-            $0.captureID == capture.id && $0.remaining.first?.sidecarVersion == version
+        guard !metadataSaves.pendingEmbeddings.isEmpty, let draft = draftStore.draft(for: capture.id),
+              draft.matches(capture) else { return nil }
+        let issues = marksStore.entry(for: capture.id).failedWrites
+        return metadataSaves.pendingEmbeddings.values.first { record in
+            record.captureID == capture.id && !record.remaining.isEmpty
+                && record.expectedImages == capture.files.filter({ $0.kind.isImage })
+                && record.remaining.allSatisfy {
+                    $0.sidecar == capture.reviewSidecar && $0.sidecarVersion == draft.snapshot.version
+                        && record.stillOwes($0, in: issues)
+                }
         }
+    }
+
+    /// Save acts on the current editor. A new draft or paste takes precedence over a retry.
+    func saveWouldRetry(_ record: PendingMetadataEmbedding) -> Bool {
+        guard let photo = focusedCapture, photo.id == record.captureID, activeTab?.lease.url == record.folder,
+              editorialPastes[photo.id] == nil, metadataSaveAction(in: activeReviewMode, displayed: photo).isEnabled,
+              draftStore.session(for: photo.id).editsToSave.isEmpty else { return false }
+        return retryableInspectorWrite(for: photo)?.id == record.id
     }
 
     func retryInspectorWrite(_ record: PendingMetadataEmbedding, for capture: PhotoCapture, in tab: ReviewTab) {
@@ -150,29 +153,14 @@ extension Workspace {
             prepareMetadataReviewAction(history, captures: photos)
             let allowed = tab.lease === lease && !tab.isDriveDisconnected
                 && retryableInspectorWrite(for: current)?.id == record.id
-                && record.remaining.allSatisfy { marksStore.entry(for: current.id).failedWrites[$0.image.url]?.publicationUncertain == false }
             let writer = metadataWriter(in: tab, lease: lease, recordingChanges: history.recorder)
             let result = await writer.retry(record, for: current, jobID: history.id, allowed: allowed) { @MainActor [self] failure in
-                retainFailedEmbedding(failure, directEdit: true)
+                metadataSaves.retainRetry(failure)
             }
             if let problem = result.outcomes.first, let message = problem.detail {
                 reportMetadataSaveIssue(message, at: problem.affectedFile ?? current.primary.url, jobID: history.id)
             }
             return result
-        }
-    }
-
-    func retainFailedEmbedding(_ failure: MetadataProjectionFailure, directEdit: Bool) {
-        let record = failure.record
-        for target in record.remaining {
-            let file = target.image.url
-            let detail = file == failure.file ? failure.localizedDescription : "\(file.lastPathComponent). Embedding was not attempted."
-            marksStore.recordFailure(target.recipe.patch, for: record.captureID, files: [file], message: detail,
-                                     uncertain: file == failure.file && failure.outcome == .uncertain,
-                                     sidecarJob: record.imageOnly ? nil : record.id)
-        }
-        if directEdit, !record.imageOnly {
-            metadataSaves.pendingEmbeddings[record.id] = failure.outcome == .failed ? record : nil
         }
     }
 

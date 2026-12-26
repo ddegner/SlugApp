@@ -45,12 +45,12 @@ enum ExternalEditorFiles: String, Codable, CaseIterable, Identifiable, Sendable 
         case .primaryOriginal:
             [capture.primary]
         case .rawOnly:
-            capture.files.filter { $0.kind == .raw }
+            capture.files.filter { $0.role == .raw }
         case .developedOnly:
-            capture.files.filter { $0.kind == .raster }
+            capture.files.filter { $0.role == .developedImage }
         case .jpegOnly:
             capture.files.filter {
-                $0.kind == .raster && PhotoFile.Kind.isJPEGExtension($0.url.pathExtension)
+                $0.role == .developedImage && PhotoFile.Kind.isJPEGExtension($0.url.pathExtension)
             }
         case .allImageOriginals:
             [capture.primary] + capture.files.filter { $0.kind.isImage && $0 != capture.primary }

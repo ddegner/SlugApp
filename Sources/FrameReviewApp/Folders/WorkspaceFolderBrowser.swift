@@ -6,7 +6,7 @@ private struct BrowserFolderMove {
     let source: URL
     let lease: FolderLease
     let canonicalSource: URL
-    var draftFiles: [String: PhotoFile] = [:]
+    var draftFiles: [String: PhotoCapture] = [:]
 
     init(source: URL, lease: FolderLease) {
         self.source = source
@@ -18,6 +18,12 @@ private struct BrowserFolderMove {
     func contains(_ url: URL) -> Bool {
         url.pathComponents.starts(with: source.pathComponents)
             || url.pathComponents.starts(with: canonicalSource.pathComponents)
+    }
+
+    func matches(_ draft: MetadataDraft) -> Bool {
+        guard let photo = draftFiles[draft.source.url.path] else { return false }
+        let reviewed = draft.capture.relocated(to: photo.directory, id: photo.id)
+        return reviewed.matchesEditTarget(photo)
     }
 
     func relocatedURL(_ url: URL) -> URL {
@@ -313,13 +319,13 @@ extension Workspace {
                 browser.error = "Finish pending metadata writes before reconnecting this folder."
                 return
             }
-            // New drafts can appear during the asynchronous scan. Resolve those files before
-            // remapping any location, rather than publishing a partially relocated workspace.
-            if draftStore.draftSnapshot.values.contains(where: { draft in
-                move.contains(draft.source.url)
-                    && move.draftFiles[draft.source.url.path]?.revision != draft.source.revision
-            }) { resumeNavigation(); return }
-            applyBrowserFolderMove(move)
+            // A cached read can become an edit during the scan. Check the live
+            // drafts before dropping any cached values or changing a location.
+            let affected = draftStore.draftSnapshot.filter { move.contains($0.value.source.url) }
+            let dirty = affected.filter { $0.value.isDirty }
+            guard dirty.values.allSatisfy({ move.matches($0) }) else { resumeNavigation(); return }
+            for id in affected.keys where dirty[id] == nil { draftStore.removeDraft(for: id) }
+            applyBrowserFolderMove(move, drafts: dirty)
         }
         let location = move.map {
             FolderBrowserLocation(reference: $0.relocated(location.reference),
@@ -347,51 +353,48 @@ extension Workspace {
 
     private func prepareBrowserFolderMove(_ proposed: BrowserFolderMove) async throws -> BrowserFolderMove {
         var move = proposed
-        let drafts = draftStore.draftSnapshot.values.filter {
-            move.contains($0.source.url)
+        let drafts = draftStore.draftSnapshot.filter {
+            $0.value.isDirty && move.contains($0.value.source.url)
         }
-        let directories = Set(drafts.map {
+        let directories = Set(drafts.values.map {
             move.relocatedURL($0.source.url.deletingLastPathComponent())
         })
-        var files: [String: PhotoFile] = [:]
+        var photos: [String: PhotoCapture] = [:]
         for directory in directories {
-            for try await batch in PhotoLibrary.scan(directory) {
+            for try await batch in PhotoLibrary.scan(directory) where batch.isComplete {
                 try Task.checkCancellation()
                 for capture in batch.captures {
-                    for file in capture.files { files[file.url.standardizedFileURL.path] = file }
+                    photos[capture.primary.url.standardizedFileURL.path] = capture
                 }
             }
         }
-        for draft in drafts {
+        for (id, draft) in drafts where draftStore.draft(for: id)?.isDirty == true {
             let path = move.relocatedURL(draft.source.url).standardizedFileURL.path
-            guard let file = files[path], file.kind == draft.source.kind,
-                  file.revision == draft.source.revision else { throw XMPStoreError.sourceChanged }
-            move.draftFiles[draft.source.url.path] = file
+            move.draftFiles[draft.source.url.path] = photos[path]
+            guard move.matches(draft) else { throw XMPStoreError.sourceChanged }
         }
         return move
     }
 
     private func canApplyBrowserFolderMove(_ move: BrowserFolderMove) -> Bool {
-        guard !editorialPastes.values.contains(where: { $0.draft.hasPendingChanges && move.contains($0.capture.primary.url) }) else { return false }
-        return !reservedMetadataPhotoIDs.contains { id in
+        func affected(_ id: String) -> Bool {
             PhotoLibrary.captureID(id, isWithin: move.source) || PhotoLibrary.captureID(id, isWithin: move.canonicalSource)
         }
+        return pendingMetadataEdit(matching: affected) == nil && !reservedMetadataPhotoIDs.contains(where: affected)
     }
 
-    private func applyBrowserFolderMove(_ move: BrowserFolderMove) {
-        let drafts = draftStore.draftSnapshot
+    private func applyBrowserFolderMove(_ move: BrowserFolderMove, drafts: [String: MetadataDraft]) {
         let caseSensitive = PhotoLibrary.caseSensitiveNames(at: move.lease.url)
-        for (id, draft) in drafts where move.draftFiles[draft.source.url.path] != nil {
-            cancelMetadataAutosave(for: id)
-        }
+        let relocated = drafts.compactMapValues { move.draftFiles[$0.source.url.path] }
+        for id in relocated.keys { cancelMetadataAutosave(for: id) }
         relocateReviewFolder(from: move.source, into: move.lease,
-                             canonicalSource: move.canonicalSource, caseSensitive: caseSensitive)
+                             canonicalSource: move.canonicalSource, caseSensitive: caseSensitive, scanned: relocated)
         for (id, draft) in drafts {
-            guard let file = move.draftFiles[draft.source.url.path] else { continue }
-            let relocatedID = PhotoLibrary.captureID(for: file.url, caseSensitive: caseSensitive)
-            setMetadataDraft(MetadataDraft(source: file, snapshot: draft.snapshot, baseline: draft.baseline,
-                                           value: draft.value, invalidKeywordInput: draft.invalidKeywordInput), for: relocatedID)
-            if relocatedID != id { setMetadataDraft(nil, for: id) }
+            guard let photo = relocated[id] else { continue }
+            var moved = draft
+            moved.capture = photo
+            setMetadataDraft(moved, for: photo.id)
+            if photo.id != id { setMetadataDraft(nil, for: id) }
         }
         for root in sidebarRoots.roots where root.url.pathComponents.starts(with: move.lease.url.pathComponents) {
             let lease = FolderLease(root.url, parent: move.lease)
@@ -438,8 +441,7 @@ extension Workspace {
         let inactive = tabs.filter { $0.id != activeID }
         let evictions = browser.contextsToEvict(from: inactive) { tab in
             guard !tab.isRenaming, !tab.isProvisionalIngestTab,
-                  !hasUncommittedSelectionMetadata(in: tab.id),
-                  !editorialPastes.values.contains(where: { $0.tabID == tab.id && $0.draft.hasPendingChanges }) else { return false }
+                  pendingMetadataEdit(in: tab.id) == nil else { return false }
             return !tab.captures.contains { capture in
                 metadataSaves.write(for: capture.id) != nil || marksStore.isWriting(capture.id)
                     || draftStore.draft(for: capture.id)?.isDirty == true
