@@ -886,7 +886,7 @@ struct MetadataDraftRecoveryTests {
 
     @MainActor
     private struct Fixture {
-        let root = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
+        let root = testPrivateDirectory
             .appending(path: "frame-review-draft-recovery-\(UUID())", directoryHint: .isDirectory)
         let photos: URL
         let support: URL

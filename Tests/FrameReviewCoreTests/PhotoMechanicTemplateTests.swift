@@ -261,7 +261,7 @@ final class PhotoMechanicTemplateTests: XCTestCase {
     }
 
     func testReadsChosenRegularFileAndRejectsSymlinksAndNonFiles() throws {
-        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let directory = testTemporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: directory) }
         let regular = directory.appending(path: "Regular.XMP")

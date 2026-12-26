@@ -166,7 +166,7 @@ struct JPEGHeaderReadTests {
     }
 
     private func withDirectory(_ body: (URL) throws -> Void) throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("FrameReviewJPEGHeader-\(UUID())")
+        let directory = testTemporaryDirectory.appendingPathComponent("FrameReviewJPEGHeader-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: directory) }
         try body(directory)

@@ -172,7 +172,7 @@ struct CaptureGPSReportTests {
     }
 
     private func withFixture(_ run: (URL) throws -> Void) throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        let root = testTemporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
         try run(root)

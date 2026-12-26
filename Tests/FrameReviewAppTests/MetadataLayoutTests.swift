@@ -37,7 +37,7 @@ struct MetadataLayoutTests {
     }
 
     @Test func movingAndHidingSurviveRelaunchWithoutAffectingPhotoInfoOrTemplates() throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let root = testTemporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let first = testWorkspace(supportDirectory: root)
         let info = InspectorLayout()
@@ -107,7 +107,7 @@ struct MetadataLayoutTests {
     }
 
     @Test func olderSidebarAndIngestLayoutsSeedIndependentEditors() throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let root = testTemporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let legacy = MetadataTemplateLayout(assignment: [.iptc(.category)], savedDefaults: [.common(.caption)])

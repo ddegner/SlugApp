@@ -34,7 +34,7 @@ struct TIFFRAWReviewMarksTests {
     private func checkPair(
         format: Format, hasCameraImage: Bool = false, writeRAW: (URL) throws -> Void
     ) async throws {
-        let folder = FileManager.default.temporaryDirectory.appending(path: "FrameReview-RAW-Label-" + UUID().uuidString)
+        let folder = testTemporaryDirectory.appending(path: "FrameReview-RAW-Label-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: folder) }
 

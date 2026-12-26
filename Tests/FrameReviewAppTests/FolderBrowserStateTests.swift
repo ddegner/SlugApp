@@ -208,11 +208,11 @@ struct FolderBrowserStateTests {
         let defaults: UserDefaults
 
         init() throws {
-            let directory = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
+            let directory = testPrivateDirectory
                 .appending(path: "FrameReview-BrowserState-\(UUID())", directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             root = directory.standardizedFileURL
-            domain = "FrameReview.BrowserState.\(UUID())"
+            domain = testDefaultsDomain("FrameReview.BrowserState.\(UUID())")
             defaults = try #require(UserDefaults(suiteName: domain))
         }
 

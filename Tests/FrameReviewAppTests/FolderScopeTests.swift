@@ -139,7 +139,7 @@ struct FolderScopeTests {
         var support: URL { root.appending(path: "Support", directoryHint: .isDirectory) }
 
         init() throws {
-            root = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
+            root = testPrivateDirectory
                 .appending(path: "frame-review-folder-scope-\(UUID())", directoryHint: .isDirectory)
             photos = root.appending(path: "Photos", directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)

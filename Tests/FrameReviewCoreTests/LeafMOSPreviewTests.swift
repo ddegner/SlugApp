@@ -67,7 +67,7 @@ struct LeafMOSPreviewTests {
     }
 
     private func temporaryFolder() throws -> URL {
-        let result = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let result = testTemporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: result, withIntermediateDirectories: false)
         return result
     }

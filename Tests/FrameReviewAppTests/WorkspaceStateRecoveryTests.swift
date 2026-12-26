@@ -193,7 +193,7 @@ struct WorkspaceStateRecoveryTests {
         let sessions: WorkspaceStateFile
 
         init() throws {
-            root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+            root = testTemporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
             workspace = WorkspaceStateFile(url: root.appending(path: "Workspace.json"), name: "workspace state")
             sessions = WorkspaceStateFile(url: root.appending(path: "ReviewSessions.json"), name: "folder review sessions")

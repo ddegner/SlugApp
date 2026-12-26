@@ -2310,7 +2310,7 @@ struct OperationFixture {
     let journal: URL
 
     init() throws {
-        root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+        root = testTemporaryDirectory
             .appendingPathComponent("FrameReviewOperations-\(UUID().uuidString)", isDirectory: true)
         source = root.appendingPathComponent("Source", isDirectory: true)
         output = root.appendingPathComponent("Output", isDirectory: true)

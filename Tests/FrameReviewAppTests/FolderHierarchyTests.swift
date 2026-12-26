@@ -336,11 +336,11 @@ struct FolderHierarchyTests {
         let defaults: UserDefaults
 
         init() throws {
-            let directory = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
+            let directory = testPrivateDirectory
                 .appending(path: "FrameReview-FolderHierarchy-\(UUID())", directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             root = directory.standardizedFileURL
-            domain = "FrameReview.FolderHierarchy.\(UUID())"
+            domain = testDefaultsDomain("FrameReview.FolderHierarchy.\(UUID())")
             defaults = try #require(UserDefaults(suiteName: domain))
             defaults.set("open,favorites", forKey: "reviewFolderSidebarSectionOrder")
             defaults.set(true, forKey: "reviewFolderSidebarOpenExpanded")

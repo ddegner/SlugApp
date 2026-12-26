@@ -36,7 +36,7 @@ final class IPTCControlledValueTests: XCTestCase {
     }
 
     func testControlledAndUnknownURIsRoundTripWithoutRewritingTheirValues() async throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let folder = testTemporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let sidecar = folder.appendingPathComponent("ControlledValues.xmp")

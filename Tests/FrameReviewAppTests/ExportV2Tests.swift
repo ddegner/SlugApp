@@ -429,7 +429,7 @@ struct ExportV2Tests {
         let workspace: Workspace
         let tab: ReviewTab
 
-        @MainActor init(parent: URL = FileManager.default.temporaryDirectory, uniqueName: Bool = false, jobs: [String?] = ["Alpha", "Beta"],
+        @MainActor init(parent: URL = testTemporaryDirectory, uniqueName: Bool = false, jobs: [String?] = ["Alpha", "Beta"],
                         filePrefix: String = "Photo") async throws {
             root = parent.resolvingSymlinksInPath().appending(path: "FrameReview-QA-\(UUID().uuidString)", directoryHint: .isDirectory)
             let name = uniqueName ? "Shoot-" + root.lastPathComponent.suffix(6) : "Shoot"

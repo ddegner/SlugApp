@@ -53,7 +53,7 @@ struct CaptureOneCatalogBackendTests {
         let folder: URL
 
         init() throws {
-            folder = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+            folder = testTemporaryDirectory
                 .appending(path: UUID().uuidString, directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         }

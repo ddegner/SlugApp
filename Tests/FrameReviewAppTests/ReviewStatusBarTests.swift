@@ -6,7 +6,7 @@ import Testing
 
 struct ReviewStatusBarTests {
     @Test func contactSheetAndPreviewStoreTheirOwnAlignmentOrderAndVisibility() throws {
-        let suite = "FrameReview.StatusBar.\(UUID().uuidString)"
+        let suite = testDefaultsDomain("FrameReview.StatusBar.\(UUID().uuidString)")
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
 
@@ -104,11 +104,11 @@ struct ReviewStatusBarTests {
     }
 
     @MainActor @Test func reviewFooterCachesInitialLayoutAndUpdatesWhenDefaultsChange() async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReview-StatusBar-" + UUID().uuidString)
+        let root = testTemporaryDirectory.appending(path: "FrameReview-StatusBar-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
 
-        let suite = "FrameReview.StatusBar.Host.\(UUID().uuidString)"
+        let suite = testDefaultsDomain("FrameReview.StatusBar.Host.\(UUID().uuidString)")
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
 

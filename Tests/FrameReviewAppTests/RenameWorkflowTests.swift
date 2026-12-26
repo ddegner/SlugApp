@@ -1170,7 +1170,7 @@ struct RenameWorkflowTests {
             folderScanner: Workspace.FolderScanner? = nil,
             transferFault: @escaping FileOperations.FaultInjection = { _, _ in }
         ) throws {
-            root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+            root = testTemporaryDirectory.appending(path: UUID().uuidString)
             source = root.appending(path: "Source", directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
             workspace = testWorkspace(

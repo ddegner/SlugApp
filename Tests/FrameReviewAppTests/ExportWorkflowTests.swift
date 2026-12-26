@@ -1776,7 +1776,7 @@ struct ExportWorkflowTests {
         }
 
         init() throws {
-            root = FileManager.default.temporaryDirectory.appending(path: "frame-review-export-test-\(UUID().uuidString)",
+            root = testTemporaryDirectory.appending(path: "frame-review-export-test-\(UUID().uuidString)",
                                                                    directoryHint: .isDirectory)
             store = ExportJobStore(root: root)
             let jobID = UUID()
@@ -1804,7 +1804,7 @@ struct ExportWorkflowTests {
 
         static func legacyRetry() async throws -> (Self, ExportRetryRegistration) {
             let manager = FileManager.default
-            let root = manager.temporaryDirectory.resolvingSymlinksInPath()
+            let root = testTemporaryDirectory
                 .appending(path: "frame-review-export-test-\(UUID().uuidString)", directoryHint: .isDirectory)
             var ready = false
             defer { if !ready { try? manager.removeItem(at: root) } }

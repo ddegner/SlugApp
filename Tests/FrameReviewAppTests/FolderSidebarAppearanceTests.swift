@@ -22,8 +22,8 @@ struct FolderSidebarAppearanceTests {
 
     @Test func sidebarRendersBothAppearancesAndKeepsLegacyLocationsReachable() async throws {
         _ = NSApplication.shared
-        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReview-SidebarAppearance-\(UUID())")
-        let domain = "FrameReview.SidebarAppearance.\(UUID())"
+        let root = testTemporaryDirectory.appending(path: "FrameReview-SidebarAppearance-\(UUID())")
+        let domain = testDefaultsDomain("FrameReview.SidebarAppearance.\(UUID())")
         let defaults = try #require(UserDefaults(suiteName: domain))
         defer {
             defaults.removePersistentDomain(forName: domain)
@@ -66,8 +66,8 @@ struct FolderSidebarAppearanceTests {
 
     @Test func nativeOutlineDisclosesSubfoldersWithoutOpeningKeyboardSelection() async throws {
         _ = NSApplication.shared
-        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReview-SidebarNav-\(UUID())")
-        let domain = "FrameReview.SidebarNav.\(UUID())"
+        let root = testTemporaryDirectory.appending(path: "FrameReview-SidebarNav-\(UUID())")
+        let domain = testDefaultsDomain("FrameReview.SidebarNav.\(UUID())")
         let defaults = try #require(UserDefaults(suiteName: domain))
         defer {
             defaults.removePersistentDomain(forName: domain)

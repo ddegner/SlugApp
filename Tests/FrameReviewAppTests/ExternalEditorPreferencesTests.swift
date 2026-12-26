@@ -785,10 +785,10 @@ struct ExternalEditorPreferencesTests {
         private let defaultsSuite: String
 
         init(_ filenames: [String]) throws {
-            root = URL(filePath: "/private/tmp/FrameReviewEditorTests-" + UUID().uuidString, directoryHint: .isDirectory)
+            root = testPrivateDirectory.appending(path: "FrameReviewEditorTests-" + UUID().uuidString, directoryHint: .isDirectory)
             photos = root.appending(path: "Photos", directoryHint: .isDirectory)
             support = root.appending(path: "Support", directoryHint: .isDirectory)
-            defaultsSuite = root.lastPathComponent
+            defaultsSuite = testDefaultsDomain(root.lastPathComponent)
             try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)
             for filename in filenames {
                 try Data(filename.utf8).write(to: photos.appending(path: filename))

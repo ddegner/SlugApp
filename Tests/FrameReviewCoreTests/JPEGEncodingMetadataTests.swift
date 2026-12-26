@@ -27,7 +27,7 @@ final class JPEGEncodingMetadataTests: XCTestCase {
         XCTAssertEqual(plain.width, 203)
         XCTAssertEqual(plain.height, 131)
 
-        let cache = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let cache = testTemporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: cache) }
         let file = try XCTUnwrap(PhotoFile(url: url, kind: .raster))
@@ -83,7 +83,7 @@ final class JPEGEncodingMetadataTests: XCTestCase {
             throw XCTSkip("Generate the optional JPEG encoding fixtures with tools/compatibility/jpeg-fixtures.py")
         }
         let fixtures = URL(fileURLWithPath: path, isDirectory: true)
-        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let scratch = testTemporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: scratch) }
 

@@ -62,7 +62,7 @@ struct PhotoMechanicThreeFieldsTemplateTests {
     }
 
     @Test func appliedTemplatesPreserveExistingFieldsAndReachJPEG() async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        let root = testTemporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
         let jpeg = root.appending(path: "Frame.jpg")

@@ -252,7 +252,7 @@ final class IPTCLegacyDateTests: XCTestCase {
         type: UTType, extension fileExtension: String, captureDate: String?,
         _ body: (URL) async throws -> Void
     ) async throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("FrameReview-Editorial-Date-\(UUID().uuidString)")
+        let folder = testTemporaryDirectory.appendingPathComponent("FrameReview-Editorial-Date-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: folder) }
         let url = folder.appendingPathComponent("Fixture").appendingPathExtension(fileExtension)

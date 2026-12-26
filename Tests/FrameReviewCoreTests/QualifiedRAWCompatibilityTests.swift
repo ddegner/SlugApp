@@ -445,7 +445,7 @@ struct QualifiedRAWCompatibilityTests {
     }
 
     private func temporaryFolder() throws -> URL {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("FrameReview-QualifiedRAW-\(UUID().uuidString)")
+        let folder = testTemporaryDirectory.appendingPathComponent("FrameReview-QualifiedRAW-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         return folder
     }

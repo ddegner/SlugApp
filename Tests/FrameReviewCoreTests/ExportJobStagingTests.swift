@@ -490,7 +490,7 @@ struct ExportJobStagingTests {
     }
 
     private func withFolders(_ test: (URL, URL) async throws -> Void) async throws {
-        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        let root = testTemporaryDirectory.appendingPathComponent(UUID().uuidString)
         let source = root.appendingPathComponent("Private Source")
         try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }

@@ -14,7 +14,7 @@ struct ExportResultStatusTests {
         let link = "https://example.org/s/abc"
         let request = try #require(ExportEmailRequest(jobID: UUID(), recipient: "person@example.org",
                                                       subject: "Photos", body: link, link: link))
-        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let dir = testTemporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let script = dir.appending(path: "draft")

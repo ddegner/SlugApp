@@ -11,7 +11,7 @@ struct PhotoToolTipTests {
             override var mouseLocationOutsideOfEventStream: NSPoint { NSPoint(x: 50, y: 50) }
         }
         _ = NSApplication.shared
-        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let root = testTemporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
         let url = root.appending(path: "Proof.jpg")
@@ -48,7 +48,7 @@ struct PhotoToolTipTests {
 
     @Test func fileSizesAndExceptionsFitThePanel() async throws {
         _ = NSApplication.shared
-        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let root = testTemporaryDirectory.appending(path: UUID().uuidString)
         let folder = root.appending(path: "Assignment/Camera Raw", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }

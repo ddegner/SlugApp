@@ -56,7 +56,7 @@ struct IngestPlannerTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.destination.path).isEmpty)
     }
 
-    @Test(.enabled(if: !PhotoLibrary.caseSensitiveNames(at: FileManager.default.temporaryDirectory)))
+    @Test(.enabled(if: !PhotoLibrary.caseSensitiveNames(at: testTemporaryDirectory)))
     func spellingAliasesResolveToTheSameExistingFolderBeforeAndAfterConfirmation() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
@@ -295,7 +295,7 @@ struct IngestPlannerTests {
     }
 
     private struct Fixture {
-        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+        let root = testTemporaryDirectory
             .appendingPathComponent("FrameReviewIngestPlanner-\(UUID().uuidString)", isDirectory: true)
         var first: URL { root.appendingPathComponent("Card A", isDirectory: true) }
         var second: URL { root.appendingPathComponent("Card B", isDirectory: true) }

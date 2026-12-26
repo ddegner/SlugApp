@@ -298,11 +298,11 @@ struct ExternalFolderRelocationTests {
         let defaults: UserDefaults
         let domain: String
         init() throws {
-            let directory = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
+            let directory = testPrivateDirectory
                 .appending(path: "FrameReview-ExternalMove-\(UUID())", directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             root = directory.standardizedFileURL
-            domain = "FrameReview.ExternalMove.\(UUID())"
+            domain = testDefaultsDomain("FrameReview.ExternalMove.\(UUID())")
             defaults = try #require(UserDefaults(suiteName: domain))
         }
         func folder(_ path: String, photos: [String] = []) throws -> URL {

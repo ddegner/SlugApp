@@ -56,7 +56,7 @@ struct PhotoMechanicCreatorIdentityTemplateTests {
 
     @Test(arguments: Operation.allCases)
     func applyingCreatorIdentityPreservesUnrelatedValues(_ operation: Operation) async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = testTemporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
         let source = root.appendingPathComponent("Frame.xmp")
@@ -144,7 +144,7 @@ struct PhotoMechanicCreatorIdentityTemplateTests {
     }
 
     @Test func qualifiedEmbeddedJPEGAvoidsLossWithoutBlockingNoOpOrSidecarPrecedence() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = testTemporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
         let image = root.appendingPathComponent("Qualified.JPG")
@@ -169,7 +169,7 @@ struct PhotoMechanicCreatorIdentityTemplateTests {
     }
 
     @Test func creatorIdentityAppendInheritsValidatedExtendedXMPAndRefusesAmbiguousJPEGXMP() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = testTemporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
         let image = root.appendingPathComponent("Authority.JPG")
@@ -255,7 +255,7 @@ struct PhotoMechanicCreatorIdentityTemplateTests {
     }
 
     @Test func embeddedCreatorIdentityBlankCanStayInPlaceButCannotBeDroppedByAnAppend() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = testTemporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
         let image = root.appendingPathComponent("Blank.JPG")
@@ -277,7 +277,7 @@ struct PhotoMechanicCreatorIdentityTemplateTests {
     }
 
     @Test func qualifiedEmbeddedDNGCannotBeShadowedByAnAppend() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = testTemporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
         let image = root.appendingPathComponent("Qualified.DNG")
@@ -294,7 +294,7 @@ struct PhotoMechanicCreatorIdentityTemplateTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_DNG"] != nil))
     func qualifiedCameraDNGPreservesNoOpAndRejectsShadowing() throws {
         let path = try #require(ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_DNG"])
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = testTemporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
         let image = root.appendingPathComponent("Qualified.DNG")

@@ -130,7 +130,7 @@ struct ShortcutGuidePDFTests {
         #expect(!saved.text.contains("Fifth"))
         #expect(!saved.text.contains("private"))
 
-        let draft = ExportDraft(source: FolderLease(FileManager.default.temporaryDirectory), captures: [])
+        let draft = ExportDraft(source: FolderLease(testTemporaryDirectory), captures: [])
         draft.destinations = ExportDestinations(items: Array(items.prefix(3)), selection: items[2].id)
         draft.destinations.reorderSelection(by: -2)
         draft.destinations.items[1].name = "Paris"

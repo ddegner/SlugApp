@@ -255,7 +255,7 @@ struct PairedJPEGMetadataImportTests {
     private func withPair(
         raw: String, sidecar: String, jpeg: String?, segments: [Data] = [], _ body: (PhotoCapture) async throws -> Void
     ) async throws {
-        let directory = FileManager.default.temporaryDirectory
+        let directory = testTemporaryDirectory
             .appending(path: "frame-review-jpeg-import-" + UUID().uuidString, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: directory) }

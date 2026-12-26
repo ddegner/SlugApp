@@ -20,7 +20,7 @@ struct CR3EmbeddingTests {
     func embedsSavedMetadataThroughReviewAndKeepsCameraPixels(fixtureKey: String) async throws {
         let fixture = try #require(ProcessInfo.processInfo.environment[fixtureKey])
         let originalURL = URL(filePath: fixture)
-        let root = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
+        let root = testPrivateDirectory
             .appending(path: "frame-review-cr3-embedding-" + UUID().uuidString, directoryHint: .isDirectory)
         let photos = root.appending(path: "Photos", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)

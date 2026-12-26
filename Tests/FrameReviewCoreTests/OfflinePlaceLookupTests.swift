@@ -74,7 +74,7 @@ struct OfflinePlaceLookupTests {
     }
 
     private func temporaryDirectory() throws -> URL {
-        let directory = FileManager.default.temporaryDirectory.appending(path: "frame-review-places-\(UUID().uuidString)")
+        let directory = testTemporaryDirectory.appending(path: "frame-review-places-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         return directory
     }

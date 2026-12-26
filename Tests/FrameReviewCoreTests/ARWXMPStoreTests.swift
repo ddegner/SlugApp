@@ -75,7 +75,7 @@ struct ARWXMPStoreTests {
     }
 
     private func temporaryFolder() throws -> URL {
-        let folder = FileManager.default.temporaryDirectory
+        let folder = testTemporaryDirectory
             .appending(path: "FrameReviewARW-" + UUID().uuidString, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         return folder

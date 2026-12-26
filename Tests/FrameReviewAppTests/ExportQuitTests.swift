@@ -120,7 +120,7 @@ struct ExportQuitTests {
 
         init() async throws {
             let manager = FileManager.default
-            let base = manager.temporaryDirectory.resolvingSymlinksInPath()
+            let base = testTemporaryDirectory
                 .appending(path: "frame-review-export-quit-\(UUID())", directoryHint: .isDirectory)
             root = base
             source = base.appending(path: "Source", directoryHint: .isDirectory)

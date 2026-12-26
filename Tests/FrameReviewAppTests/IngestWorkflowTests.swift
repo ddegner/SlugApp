@@ -3843,12 +3843,12 @@ struct IngestWorkflowTests {
 
         init() throws {
             let id = UUID().uuidString
-            root = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
+            root = testPrivateDirectory
                 .appending(path: "frame-review-ingest-workflow-" + id, directoryHint: .isDirectory)
             destination = root.appending(path: "Destination", directoryHint: .isDirectory)
             review = root.appending(path: "Review", directoryHint: .isDirectory)
             support = root.appending(path: "Support", directoryHint: .isDirectory)
-            preferences = "FrameReviewIngestWorkflowTests." + id
+            preferences = testDefaultsDomain("FrameReviewIngestWorkflowTests." + id)
             for directory in [destination, review] {
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             }

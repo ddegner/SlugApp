@@ -209,7 +209,7 @@ struct InlineNameEditorTests {
         let workspace: Workspace
 
         init(names: [String]) throws {
-            root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+            root = testTemporaryDirectory
                 .appending(path: UUID().uuidString, directoryHint: .isDirectory)
             photos = root.appending(path: "Photos", directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)

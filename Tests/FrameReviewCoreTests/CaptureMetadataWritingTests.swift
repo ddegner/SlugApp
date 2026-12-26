@@ -230,7 +230,7 @@ struct CaptureMetadataWritingTests {
     }
 
     @Test func photoMechanicJPEGPickUsesTheSameReadOrderAsOtherFields() async throws {
-        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        let folder = testTemporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let jpeg = folder.appending(path: "Take.jpg")
@@ -697,7 +697,7 @@ struct CaptureMetadataWritingTests {
     }
 
     private func withPair(distinctMarks: Bool = false, _ check: (PhotoCapture) async throws -> Void) async throws {
-        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        let directory = testTemporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let raw = directory.appending(path: "Pair.dng")

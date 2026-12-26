@@ -46,7 +46,7 @@ struct PhotoMechanicLicensorTemplateTests {
     }
 
     @Test func appendPreservesOrderedRecordsAndOpaqueSourceFields() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = testTemporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
         let source = root.appendingPathComponent("Original.xmp")
@@ -82,7 +82,7 @@ struct PhotoMechanicLicensorTemplateTests {
     }
 
     @Test func replaceAndClearLicensorsLeaveOtherRightsUntouched() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = testTemporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
         let sidecar = root.appendingPathComponent("Original.xmp")

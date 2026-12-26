@@ -8,7 +8,7 @@ import Testing
 struct ReviewFocusHardeningTests {
     @Test func windowTabPolicyRejectsModelessModalsQuitAndOtherWindows() async throws {
         _ = NSApplication.shared
-        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let root = testTemporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let workspace = testWorkspace(supportDirectory: root)
         let window = makeWindow()
@@ -101,7 +101,7 @@ struct ReviewFocusHardeningTests {
     }
 
     @Test func metadataCommandsAcceptFocusedChoiceControls() throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let root = testTemporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let workspace = testWorkspace(supportDirectory: root)
         let window = makeWindow()
@@ -131,7 +131,7 @@ struct ReviewFocusHardeningTests {
     }
 
     @Test func batchCaptionRequestRevealsTheEditorWithoutChangingSavedFieldChoices() async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let root = testTemporaryDirectory.appending(path: UUID().uuidString)
         let photos = root.appending(path: "Photos")
         try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }

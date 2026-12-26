@@ -257,8 +257,8 @@ final class ReviewInteractionUITests: XCTestCase {
     }
 
     func testFinderFileDropUsesTheOpenFolderAndRespectsOption() async throws {
-        let folder = FileManager.default.temporaryDirectory.appending(path: "Slug-Finder-\(UUID())")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let folder = ReviewUIFixture.scratchDirectory.appending(path: "Slug-Finder-\(UUID())")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let file = folder.appending(path: "Assignment-\(UUID()).txt")
         try Data("Finder file contents".utf8).write(to: file)

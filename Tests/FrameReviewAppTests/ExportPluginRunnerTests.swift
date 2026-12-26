@@ -29,7 +29,7 @@ struct ExportPluginRunnerTests {
     }
 
     private struct TestPackage {
-        let root = FileManager.default.temporaryDirectory.appending(path: "frame-review-plugin-\(UUID().uuidString)",
+        let root = testTemporaryDirectory.appending(path: "frame-review-plugin-\(UUID().uuidString)",
                                                                     directoryHint: .isDirectory)
         var directory: URL { root.appending(path: "Exporter", directoryHint: .isDirectory) }
 

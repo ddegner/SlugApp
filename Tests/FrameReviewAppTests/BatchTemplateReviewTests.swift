@@ -1679,7 +1679,7 @@ struct BatchTemplateReviewTests {
         _ test: (Workspace, ReviewTab, [PhotoCapture]) async throws -> Void
     ) async throws {
         let manager = FileManager.default
-        let root = manager.temporaryDirectory.appending(path: "batch-template-" + UUID().uuidString, directoryHint: .isDirectory)
+        let root = testTemporaryDirectory.appending(path: "batch-template-" + UUID().uuidString, directoryHint: .isDirectory)
         let photos = root.appending(path: "Photos", directoryHint: .isDirectory)
         try manager.createDirectory(at: photos, withIntermediateDirectories: true)
         defer { try? manager.removeItem(at: root) }

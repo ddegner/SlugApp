@@ -338,7 +338,7 @@ struct FolderUndoAndRelocationTests {
     }
 
     private func makeRoot() throws -> URL {
-        let root = FileManager.default.temporaryDirectory
+        let root = testTemporaryDirectory
             .appending(path: "FrameReview-FolderUndo-\(UUID())", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         return root

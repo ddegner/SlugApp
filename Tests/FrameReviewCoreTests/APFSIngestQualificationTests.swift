@@ -22,7 +22,7 @@ struct APFSIngestQualificationTests {
         let id = UUID().uuidString
         let primary = primaryRoot.appending(path: "ReviewQualification-" + id)
         let backup = backupRoot.appending(path: "ReviewQualification-" + id)
-        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReview-IngestQualification-" + id)
+        let root = testTemporaryDirectory.appending(path: "FrameReview-IngestQualification-" + id)
         let source = root.appending(path: "Card")
         for folder in [primary, backup, source] {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

@@ -689,12 +689,12 @@ struct TransferLogWorkflowTests {
         let workspace: Workspace
 
         init(transferFault: @escaping FileOperations.FaultInjection = { _, _ in }) throws {
-            root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+            root = testTemporaryDirectory.appending(path: UUID().uuidString)
             source = root.appending(path: "Source", directoryHint: .isDirectory)
             output = root.appending(path: "Output", directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
             try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
-            defaultsDomain = "FrameReviewTransferHistoryTests.\(root.lastPathComponent)"
+            defaultsDomain = testDefaultsDomain("FrameReviewTransferHistoryTests.\(root.lastPathComponent)")
             defaults = try #require(UserDefaults(suiteName: defaultsDomain))
             workspace = testWorkspace(supportDirectory: root.appending(path: "Support"), transferFault: transferFault,
                                   folderAccess: FolderAccess(defaults: defaults))

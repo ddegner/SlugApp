@@ -155,7 +155,7 @@ struct PairedJPEGImportWorkflowTests {
 
     @Test(.enabled(if: nikonPath != nil))
     func liveNikonGridAndDetailsAgreeBeforeAndAfterReviewedImport() async throws {
-        let root = FileManager.default.temporaryDirectory
+        let root = testTemporaryDirectory
             .appending(path: "frame-review-nikon-jpeg-import-" + UUID().uuidString, directoryHint: .isDirectory)
         let folder = root.appending(path: "Photos", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

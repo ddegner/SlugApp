@@ -191,7 +191,7 @@ struct ClipboardRaceTests {
         let next: PhotoCapture
 
         init() async throws {
-            root = FileManager.default.temporaryDirectory.appending(path: "FrameReview-ClipboardOrdering-\(UUID())")
+            root = testTemporaryDirectory.appending(path: "FrameReview-ClipboardOrdering-\(UUID())")
             let photos = root.appending(path: "Photos", directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)
             for name in ["A.jpg", "B.jpg"] {

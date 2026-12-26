@@ -6,7 +6,7 @@ import Testing
 struct AVIFDateMetadataTests {
     @Test(arguments: [false, true])
     func usesPrimaryAVIFMetadataWithoutSynthesizingEditorialDate(hasEditorialDate: Bool) async throws {
-        let directory = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString)
+        let directory = testTemporaryDirectory.appending(component: UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: directory) }
         let image = directory.appending(component: hasEditorialDate ? "Editorial.AVIF" : "Capture.avif")

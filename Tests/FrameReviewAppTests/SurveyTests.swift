@@ -1539,7 +1539,7 @@ struct SurveyTests {
         let photos: [PhotoCapture]
 
         init(firstAsTIFF: Bool = false) async throws {
-            root = FileManager.default.temporaryDirectory.appending(path: "Survey-" + UUID().uuidString)
+            root = testTemporaryDirectory.appending(path: "Survey-" + UUID().uuidString)
             let folder = root.appending(path: "Photos", directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             for (i, name) in ["A-portrait", "B-portrait", "C", "D", "E"].enumerated() {

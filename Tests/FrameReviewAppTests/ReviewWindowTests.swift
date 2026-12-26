@@ -380,7 +380,7 @@ struct ReviewWindowTests {
 
     @Test(arguments: [true, false])
     func savedToolbarLayoutsSplitCombinedFiltersInPlace(containsFilter: Bool) throws {
-        let suite = "FrameReview.ToolbarMigration.\(UUID().uuidString)"
+        let suite = testDefaultsDomain("FrameReview.ToolbarMigration.\(UUID().uuidString)")
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
 
@@ -411,7 +411,7 @@ struct ReviewWindowTests {
     }
 
     @Test func filterSpacingUpdatesOnlyTheDefaultContactSheetLayout() throws {
-        let suite = "FrameReview.ToolbarSpacing.\(UUID().uuidString)"
+        let suite = testDefaultsDomain("FrameReview.ToolbarSpacing.\(UUID().uuidString)")
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let key = "NSToolbar Configuration \(ReviewWindow.contactSheet.toolbarIdentifier)"
@@ -435,7 +435,7 @@ struct ReviewWindowTests {
 
     @Test(arguments: [ReviewWindow.contactSheet, .preview])
     func findCommandsPreservesCustomLayoutsAndStaysRemovedAfterRelaunch(in role: ReviewWindow) throws {
-        let suite = "FrameReview.CommandToolbar.\(UUID())"
+        let suite = testDefaultsDomain("FrameReview.CommandToolbar.\(UUID())")
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let key = "NSToolbar Configuration \(role.toolbarIdentifier)"
@@ -2950,7 +2950,7 @@ struct ReviewWindowTests {
         _ body: (Workspace, ReviewTab, [PhotoCapture]) async throws -> Void
     ) async throws {
         let manager = FileManager.default
-        let root = manager.temporaryDirectory.appending(path: "frame-review-window-" + UUID().uuidString, directoryHint: .isDirectory)
+        let root = testTemporaryDirectory.appending(path: "frame-review-window-" + UUID().uuidString, directoryHint: .isDirectory)
         let photos = root.appending(path: "Photos", directoryHint: .isDirectory)
         try manager.createDirectory(at: photos, withIntermediateDirectories: true)
         defer { try? manager.removeItem(at: root) }
@@ -3079,7 +3079,7 @@ struct ReviewWindowTests {
     }
 
     @Test func sharedToolbarFindButtonMatchesReviewAvailabilityAcrossWindows() async throws {
-        let root = FileManager.default.temporaryDirectory
+        let root = testTemporaryDirectory
             .appending(path: "frame-review-toolbar-find-" + UUID().uuidString, directoryHint: .isDirectory)
         let photos = root.appending(path: "Photos", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)
@@ -3275,7 +3275,7 @@ struct ReviewWindowTests {
 
     @Test func hidingDetailsReturnsFocusToGridOnlyWhenDetailsOwnsFocus() async throws {
         let sourcesKey = "reviewContactSheetShowsSources"
-        let root = FileManager.default.temporaryDirectory
+        let root = testTemporaryDirectory
             .appending(path: "frame-review-focus-handoff-" + UUID().uuidString, directoryHint: .isDirectory)
         let photos = root.appending(path: "Photos", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)
@@ -3371,7 +3371,7 @@ struct ReviewWindowTests {
     }
 
     @Test func fullContactSheetWindowSupportsMetadataTabOrderAndSaveAndNextFocusRestoration() async throws {
-        let root = FileManager.default.temporaryDirectory
+        let root = testTemporaryDirectory
             .appending(path: "frame-review-full-tab-next-" + UUID().uuidString, directoryHint: .isDirectory)
         let photos = root.appending(path: "Photos", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)
@@ -3527,7 +3527,7 @@ struct ReviewWindowTests {
     }
 
     @Test func sectionDragCancelsOnEscapeWhileGridRetainsFocus() async throws {
-        let root = FileManager.default.temporaryDirectory
+        let root = testTemporaryDirectory
             .appending(path: "frame-review-drag-escape-" + UUID().uuidString, directoryHint: .isDirectory)
         let photos = root.appending(path: "Photos", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)

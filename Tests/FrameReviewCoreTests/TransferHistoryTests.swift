@@ -276,7 +276,7 @@ private struct TransferHistoryFixture {
     let journal: URL
 
     init() throws {
-        root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+        root = testTemporaryDirectory.appending(path: UUID().uuidString)
         source = root.appending(path: "Source", directoryHint: .isDirectory)
         output = root.appending(path: "Output", directoryHint: .isDirectory)
         journal = root.appending(path: "Transfers.sqlite")

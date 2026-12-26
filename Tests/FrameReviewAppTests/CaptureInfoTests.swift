@@ -150,7 +150,7 @@ struct CaptureInfoTests {
     }
 
     private func makeTemporaryFolder() throws -> URL {
-        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let folder = testTemporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         return folder
     }

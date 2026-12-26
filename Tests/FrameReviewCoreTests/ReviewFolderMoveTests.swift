@@ -458,7 +458,7 @@ struct ReviewFolderMoveTests {
         let bytes = Data([1, 2, 3])
 
         init() throws {
-            root = FileManager.default.temporaryDirectory.appending(path: "FrameReview-FolderMove-\(UUID())", directoryHint: .isDirectory)
+            root = testTemporaryDirectory.appending(path: "FrameReview-FolderMove-\(UUID())", directoryHint: .isDirectory)
             source = root.appending(path: "Input/Source", directoryHint: .isDirectory)
             output = root.appending(path: "Output", directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)

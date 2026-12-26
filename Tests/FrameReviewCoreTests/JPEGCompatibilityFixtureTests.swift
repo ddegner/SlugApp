@@ -162,7 +162,7 @@ final class JPEGCompatibilityFixtureTests: XCTestCase {
         }
         let (_, bareJPEG) = try indexedFixture(indexBetweenMetadata: true)
         let original = JPEGTestFixture.inserting([try JPEGTestFixture.xmpSegment(named)], in: bareJPEG)
-        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let scratch = testTemporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: scratch) }
         let jpeg = scratch.appendingPathComponent("NamedSubject.jpg")
@@ -292,7 +292,7 @@ final class JPEGCompatibilityFixtureTests: XCTestCase {
         let original = try Data(contentsOf: fixture, options: .mappedIfSafe)
         XCTAssertEqual(SHA256.hash(data: original).map { String(format: "%02x", $0) }.joined(),
                        "51bf89ceea4e9690c2deec278a6671eb12d10e036df4451464c0385c6bfa5d97")
-        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let scratch = testTemporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: scratch) }
         let jpeg = scratch.appendingPathComponent(fixture.lastPathComponent)
@@ -350,7 +350,7 @@ final class JPEGCompatibilityFixtureTests: XCTestCase {
             throw XCTSkip("Public camera MPF fixtures are optional in routine test runs")
         }
         let fixtureDirectory = URL(fileURLWithPath: fixturePath, isDirectory: true)
-        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let scratch = testTemporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: scratch) }
 

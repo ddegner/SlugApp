@@ -10,7 +10,7 @@ import UniformTypeIdentifiers
 @Suite(.serialized)
 struct PreviewNeighborReplayTests {
     @Test func wideSinglePreviewUsesTheBrowsingTierAndSettlesToFullFit() async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: "preview-fit-tiers-" + UUID().uuidString)
+        let root = testTemporaryDirectory.appending(path: "preview-fit-tiers-" + UUID().uuidString)
         let photos = root.appending(path: "Photos", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -112,7 +112,7 @@ struct PreviewNeighborReplayTests {
 
     @Test(arguments: [ReviewMode.preview, .compare], [1, -1])
     func warmsTheSameArrowTargetThatNavigationSelects(_ mode: ReviewMode, _ direction: Int) async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: "preview-neighbors-" + UUID().uuidString)
+        let root = testTemporaryDirectory.appending(path: "preview-neighbors-" + UUID().uuidString)
         let photos = root.appending(path: "Photos", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }

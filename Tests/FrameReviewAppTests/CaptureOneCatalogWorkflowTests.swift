@@ -768,10 +768,10 @@ struct CaptureOneCatalogWorkflowTests {
         var support: URL { root.appending(path: "Support", directoryHint: .isDirectory) }
 
         init(names: [String]) throws {
-            root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+            root = testTemporaryDirectory
                 .appending(path: UUID().uuidString, directoryHint: .isDirectory)
             photos = root.appending(path: "Shoot Files", directoryHint: .isDirectory)
-            defaultsSuite = "FrameReviewCaptureOneTests." + root.lastPathComponent
+            defaultsSuite = testDefaultsDomain("FrameReviewCaptureOneTests." + root.lastPathComponent)
             try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)
             for name in names {
                 try Data(name.utf8).write(to: photos.appending(path: name))

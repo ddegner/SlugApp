@@ -366,8 +366,8 @@ struct FolderSidebarTests {
         let defaultsDomain: String
 
         init() throws {
-            root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
-            defaultsDomain = "FrameReviewSidebar.\(root.lastPathComponent)"
+            root = testTemporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+            defaultsDomain = testDefaultsDomain("FrameReviewSidebar.\(root.lastPathComponent)")
             defaults = try #require(UserDefaults(suiteName: defaultsDomain))
             workspace = testWorkspace(supportDirectory: root.appending(path: "Support"), defaults: defaults,
                                       folderAccess: FolderAccess(defaults: defaults))

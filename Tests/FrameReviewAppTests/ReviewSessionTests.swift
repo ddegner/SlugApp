@@ -527,7 +527,7 @@ struct ReviewSessionTests {
     }
 
     private func makeRoot() throws -> URL {
-        let root = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
+        let root = testPrivateDirectory
             .appending(path: "frame-review-session-\(UUID())", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         return root

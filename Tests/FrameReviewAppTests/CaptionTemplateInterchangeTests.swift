@@ -793,7 +793,7 @@ struct CaptionTemplateInterchangeTests {
     }
 
     @Test func templateEditorFileDialogsSnapshotExactXMPBytesAndGuardDirtyDraftReplacement() async throws {
-        let root = FileManager.default.temporaryDirectory
+        let root = testTemporaryDirectory
             .appending(path: "frame-review-template-dialogs-\(UUID())", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }

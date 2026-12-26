@@ -10,7 +10,7 @@ import UniformTypeIdentifiers
 @MainActor
 struct PrintLayoutTests {
     @Test func pageTypesRestoreTheirPrinterAndMeasurementsAfterRelaunch() throws {
-        let suite = "Slug.PrintTests.\(UUID())"
+        let suite = testDefaultsDomain("Slug.PrintTests.\(UUID())")
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let media = MediaPipeline()
@@ -138,7 +138,7 @@ struct PrintLayoutTests {
     @Test(arguments: [76.6666667, 150, 303.3333333])
     func nativePrintViewKeepsBordersAtThePaperEdge(lengthMM: Double) throws {
         _ = NSApplication.shared
-        let root = FileManager.default.temporaryDirectory.appending(path: "Slug-Native-Print-Test-\(UUID())")
+        let root = testTemporaryDirectory.appending(path: "Slug-Native-Print-Test-\(UUID())")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let input = root.appending(path: "Artwork.pdf")
@@ -187,7 +187,7 @@ struct PrintLayoutTests {
 
     @Test(arguments: ["complete", "failure", "stop", "stopLast", "badRange"])
     func splitPrintSubmitsOnlyPreparedPagesAndKeepsPriorReceipts(_ mode: String) async throws {
-        let url = FileManager.default.temporaryDirectory.appending(path: "Print-Segments-\(UUID()).pdf")
+        let url = testTemporaryDirectory.appending(path: "Print-Segments-\(UUID()).pdf")
         defer { try? FileManager.default.removeItem(at: url) }
         var box = CGRect(x: 0, y: 0, width: 100, height: 100)
         let pdf = try #require(CGContext(url as CFURL, mediaBox: &box, nil))
@@ -231,7 +231,7 @@ struct PrintLayoutTests {
     }
 
     @Test func pdfContainsApprovedRollPageBoxesAndRejectsAChangedOriginal() async throws {
-        let directory = FileManager.default.temporaryDirectory.appending(path: "Slug-PDF-Test-\(UUID())")
+        let directory = testTemporaryDirectory.appending(path: "Slug-PDF-Test-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         for (index, orientation) in [CGImagePropertyOrientation.up, .right, .up].enumerated() {

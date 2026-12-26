@@ -8,6 +8,7 @@ import re
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 
 # These suites share NSApplication/responders, native windows, or desktop services.
@@ -36,7 +37,7 @@ def run(command, path, timeout):
             return 124
 
 
-def main():
+def main(stage):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     parser.add_argument("--skip-build", action="store_true")
@@ -51,9 +52,10 @@ def main():
         if re.search(r"\b(NSApplication|NSApp|NSWindow|NSHostingView|NSEvent|NSTextView|NSOpenPanel|NSMenu)\b", text):
             NATIVE_SUITES.update(re.findall(r"(?:struct|class)\s+(\w+Tests)\b", text))
     arguments.output.mkdir(parents=True, exist_ok=True)
-    base = ["swift", "test", "--disable-sandbox"]
+    scratch = [] if arguments.skip_build else ["--scratch-path", str(stage / "Build")]
+    base = ["swift", "test", "--disable-sandbox", *scratch]
     discovery = arguments.output / "discovery.txt"
-    discovery_command = ["swift", "test", "list", "--disable-sandbox"] + (["--skip-build"] if arguments.skip_build else [])
+    discovery_command = ["swift", "test", "list", "--disable-sandbox", *scratch] + (["--skip-build"] if arguments.skip_build else [])
     if run(discovery_command, discovery, 600):
         sys.exit("Test discovery/build failed; see " + str(discovery))
     suites = sorted(set(re.findall(r"^(FrameReviewAppTests\.\w+)/", discovery.read_text(), re.M)))
@@ -101,4 +103,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    with tempfile.TemporaryDirectory(prefix="Slug-Models.", dir="/private/tmp") as stage:
+        os.environ["TMPDIR"] = stage + "/"
+        os.environ["SLUG_TEST_ROOT"] = stage
+        main(Path(stage))

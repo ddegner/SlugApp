@@ -52,7 +52,7 @@ struct EmbeddedGridThumbnailTests {
     }
 
     private func temporaryFolder() throws -> URL {
-        let folder = FileManager.default.temporaryDirectory
+        let folder = testTemporaryDirectory
             .appendingPathComponent("FrameReviewEmbeddedGrid-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         return folder

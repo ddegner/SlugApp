@@ -480,7 +480,7 @@ struct PhotoCopyPlanningTests {
     }
 
     private struct Fixture {
-        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+        let root = testTemporaryDirectory
             .appendingPathComponent("FrameReviewPhotoCopy-\(UUID().uuidString)", isDirectory: true)
         var source: URL { root.appendingPathComponent("Source", isDirectory: true) }
         var output: URL { root.appendingPathComponent("Output", isDirectory: true) }

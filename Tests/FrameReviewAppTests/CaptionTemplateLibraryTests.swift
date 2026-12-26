@@ -6,7 +6,7 @@ import Testing
 @MainActor
 struct CaptionTemplateLibraryTests {
     @Test func replacingATemplateRestoresTheEntireUnfinishedDraftAndItsRevertTarget() async throws {
-        let support = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        let support = testTemporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: support) }
         let workspace = testWorkspace(supportDirectory: support)
         let saved = try workspace.saveNamedCaptionTemplate(CaptionTemplate(caption: "Initial"), named: "Morning")
@@ -39,7 +39,7 @@ struct CaptionTemplateLibraryTests {
     }
 
     @Test func undoDeletedTemplatePreservesIdentityValuesAndNewerPresets() async throws {
-        let support = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        let support = testTemporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: support) }
         let workspace = testWorkspace(supportDirectory: support)
         let preset = try workspace.saveNamedCaptionTemplate(
@@ -85,7 +85,7 @@ struct CaptionTemplateLibraryTests {
     }
 
     @Test func namedTemplatesKeepIdentityAndExactActionsAcrossRelaunch() async throws {
-        let support = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        let support = testTemporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: support) }
         let workspace = testWorkspace(supportDirectory: support)
         let current = CaptionTemplate(caption: "Current desk template")
@@ -137,7 +137,7 @@ struct CaptionTemplateLibraryTests {
     }
 
     @Test func blankNamesAndEmptyTemplatesDoNotCreateEntries() throws {
-        let support = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        let support = testTemporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: support) }
         let workspace = testWorkspace(supportDirectory: support)
         #expect(throws: CaptionTemplateLibraryError.invalidName) {
@@ -154,7 +154,7 @@ struct CaptionTemplateLibraryTests {
     }
 
     @Test func namedTemplateKeepsValuesWhenEveryFieldIsUnchecked() async throws {
-        let support = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        let support = testTemporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: support) }
         let workspace = testWorkspace(supportDirectory: support)
         let field = MetadataTemplateField.iptc(.contactAddress)
@@ -174,7 +174,7 @@ struct CaptionTemplateLibraryTests {
     }
 
     @Test func ingestLayoutsRoundTripPerPresetAndDoNotChangeAppliedFields() async throws {
-        let support = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        let support = testTemporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: support) }
         let workspace = testWorkspace(supportDirectory: support)
         let editorialLayout = MetadataTemplateLayout(assignment: [.common(.caption)], savedDefaults: [])

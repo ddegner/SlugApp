@@ -149,7 +149,7 @@ struct InspectorDraftReadinessTests {
     }
 
     private struct Fixture {
-        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+        let root = testTemporaryDirectory
             .appendingPathComponent("FrameReviewInspectorReadiness-" + UUID().uuidString, isDirectory: true)
         var photos: URL { root.appendingPathComponent("Photos", isDirectory: true) }
         var support: URL { root.appendingPathComponent("Support", isDirectory: true) }

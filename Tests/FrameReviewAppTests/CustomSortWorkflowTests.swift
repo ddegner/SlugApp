@@ -484,7 +484,7 @@ struct CustomSortWorkflowTests {
     }
 
     private func fixture() throws -> (root: URL, photos: URL, support: URL) {
-        let root = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
+        let root = testPrivateDirectory
             .appending(path: "frame-review-custom-sort-\(UUID())", directoryHint: .isDirectory)
         let photos = root.appending(path: "Photos", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)

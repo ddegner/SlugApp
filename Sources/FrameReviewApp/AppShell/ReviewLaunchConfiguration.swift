@@ -9,12 +9,31 @@ struct ReviewLaunchConfiguration {
     let defaults: UserDefaults
     let supportDirectory: URL?
 
+    #if FRAME_REVIEW_UI_TEST_HOST
+    nonisolated static let sessionDirectory: URL = {
+        let environment = ProcessInfo.processInfo.environment
+        let session = environment["FRAME_REVIEW_UI_SESSION"].flatMap(UUID.init(uuidString:)) ?? UUID()
+        var parent = FileManager.default.temporaryDirectory
+        if let run = environment["SLUG_UI_RUN"].flatMap(UUID.init(uuidString:)) {
+            parent.append(path: "Slug-UI-\(run)", directoryHint: .isDirectory)
+        }
+        let directory = parent.appending(path: "FrameReview-UI-\(session)", directoryHint: .isDirectory)
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        } catch {
+            fatalError("Could not prepare the UI test session: \(error)")
+        }
+        // Relaunch tests share this directory until their final launch.
+        if environment["SLUG_UI_RELAUNCH"] != "YES" {
+            atexit_b { try? FileManager.default.removeItem(at: directory) }
+        }
+        return directory
+    }()
+    #endif
+
     static let current: Self = {
         #if FRAME_REVIEW_UI_TEST_HOST
-        let supplied = ProcessInfo.processInfo.environment["FRAME_REVIEW_UI_SESSION"]
-        let session = supplied.flatMap(UUID.init(uuidString:)) ?? UUID()
-        let name = "com.degner.framereview.uitesthost." + session.uuidString
-        let defaults = UserDefaults(suiteName: name) ?? .standard
+        let defaults = UserDefaults(suiteName: sessionDirectory.appending(path: "Preferences").path)!
         let environment = ProcessInfo.processInfo.environment
         let requested = environment["FRAME_REVIEW_UI_METADATA_MODE"].flatMap(MetadataWritePolicy.init(rawValue:))
         if let policy = requested ?? (environment["FRAME_REVIEW_UI_SIDECAR"] == "YES" ? .sidecar : nil) {
@@ -26,8 +45,7 @@ struct ReviewLaunchConfiguration {
         if ProcessInfo.processInfo.environment["FRAME_REVIEW_UI_FOLDERS"] == "YES" {
             defaults.set(true, forKey: "reviewPreviewShowsFolders")
         }
-        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appending(path: "FrameReviewUITests/" + session.uuidString, directoryHint: .isDirectory)
+        let support = sessionDirectory.appending(path: "Support", directoryHint: .isDirectory)
         return Self(defaults: defaults, supportDirectory: support)
         #else
         return Self(defaults: .standard, supportDirectory: nil)

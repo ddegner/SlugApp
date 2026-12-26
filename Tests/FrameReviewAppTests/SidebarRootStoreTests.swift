@@ -138,11 +138,11 @@ struct SidebarRootStoreTests {
         let domain: String
 
         init() throws {
-            let directory = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
+            let directory = testPrivateDirectory
                 .appending(path: "FrameReview-SidebarRoots-\(UUID())", directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             root = directory.standardizedFileURL
-            domain = "FrameReview.SidebarRoots.\(UUID())"
+            domain = testDefaultsDomain("FrameReview.SidebarRoots.\(UUID())")
             defaults = try #require(UserDefaults(suiteName: domain))
         }
 

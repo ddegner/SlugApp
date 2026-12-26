@@ -8,7 +8,7 @@ struct MetadataBoundaryTests {
         var arw = SonyARWFixture().file(packet: SonyARWFixture.reservedPacket)
         arw.append(0x77)
         let bytes = MetadataBuffer(bytes: arw)
-        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".arw")
+        let url = testTemporaryDirectory.appending(path: UUID().uuidString + ".arw")
         defer { try? FileManager.default.removeItem(at: url) }
         try arw.write(to: url)
         let edit = try SonyARWXMPLayout(bytes).edit(replacingPacket: SonyARWFixture.packet, originalByteCount: arw.count)

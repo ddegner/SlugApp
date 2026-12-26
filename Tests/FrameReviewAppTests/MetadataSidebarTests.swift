@@ -10,7 +10,7 @@ struct MetadataSidebarTests {
     @Test(arguments: [ReviewMode.grid, .preview], [false, true])
     func textEditorsStayMountedAndBindOnlyToTheDisplayedDraft(mode: ReviewMode, staleDraft: Bool) async throws {
         _ = NSApplication.shared
-        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReview-Bindings-\(UUID())")
+        let root = testTemporaryDirectory.appending(path: "FrameReview-Bindings-\(UUID())")
         let photos = root.appending(path: "Photos", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -83,7 +83,7 @@ struct MetadataSidebarTests {
     @Test(arguments: [ShortcutCommand.saveAndNext, .saveAndPrevious])
     func copyUsesFocusAndAdvanceUsesSelectionBeforeDetailsRedraws(_ command: ShortcutCommand) async throws {
         _ = NSApplication.shared
-        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReview-QuickCopy-\(UUID())")
+        let root = testTemporaryDirectory.appending(path: "FrameReview-QuickCopy-\(UUID())")
         let photos = root.appending(path: "Photos", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -131,7 +131,7 @@ struct MetadataSidebarTests {
     }
 
     @Test func extendedDisclosureRemembersEachWindowAcrossReopens() {
-        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReview-Disclosure-\(UUID())")
+        let root = testTemporaryDirectory.appending(path: "FrameReview-Disclosure-\(UUID())")
         defer { try? FileManager.default.removeItem(at: root) }
         let defaults = testDefaults(for: root)
         let first = testWorkspace(supportDirectory: root.appending(path: "First"), defaults: defaults)
@@ -188,7 +188,7 @@ struct MetadataSidebarTests {
     @Test(arguments: [false, true], [false, true])
     func expandedFieldsEditAndSaveAndResizingPreservesTheResponder(batch: Bool, paste: Bool) async throws {
         _ = NSApplication.shared
-        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReview-MetadataSidebar-\(UUID())")
+        let root = testTemporaryDirectory.appending(path: "FrameReview-MetadataSidebar-\(UUID())")
         let photos = root.appending(path: "Photos", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }

@@ -39,10 +39,14 @@ Edit [Config/Version.xcconfig](../Config/Version.xcconfig) to change the app nam
 ```sh
 xcodebuild -project SlugApp.xcodeproj -scheme SlugApp -configuration Release \
   -derivedDataPath Build/DerivedData CONFIGURATION_BUILD_DIR="$PWD/Build/Release" build
-swift test --no-parallel
+tools/qualification/run-tests.sh
 ```
 
-For desktop UI tests, use [`tools/qualification/run-ui-tests.sh`](../tools/qualification/README.md#automated-checks). It runs the test app from a temporary directory so the runner can work without access to Documents.
+The [Swift test runner](../tools/qualification/run-tests.sh) removes its build and temporary files on exit. Pass `--filter SuiteName` for a targeted run. Direct `swift test --no-parallel` also cleans up test fixtures and preferences on normal process exit, but keeps SwiftPM’s incremental build.
+
+For desktop UI tests, use [`tools/qualification/run-ui-tests.sh`](../tools/qualification/README.md#automated-checks). It runs the test app outside Documents and discards the result bundle by default. Set `SLUG_UI_RESULT_BUNDLE` to a new `.xcresult` path to keep screenshots or failure details.
+
+Create temporary app and core fixtures under `testTemporaryDirectory`. Use `testDefaults(for:)` for settings shared by a reopened workspace, or pass `testDefaultsDomain(_:)` to `UserDefaults(suiteName:)` for a separate suite. Keep fixture teardown close to creation so long runs can release space early. The process removes any late writes. Use the [cleanup tests](../Tests/FrameReviewAppTests/TestCleanupTests.swift) to check run isolation.
 
 Release builds strip unused code and symbols before signing. Keep `Slug:.app.dSYM` and `FrameReviewRawPreviewService.xpc.dSYM` from the same build for crash reports. Xcode writes both beside the app. Use Debug when attaching the debugger.
 

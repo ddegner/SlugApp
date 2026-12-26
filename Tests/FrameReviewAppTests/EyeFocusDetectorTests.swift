@@ -36,7 +36,7 @@ struct EyeFocusDetectorTests {
 extension EyeFocusDetectorTests {
     @MainActor
     private func withPreview(_ test: (PhotoCapture, FolderLease, PreviewLoadedFrame, MediaPipeline) async throws -> Void) async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: "EyeFocus-" + UUID().uuidString)
+        let root = testTemporaryDirectory.appending(path: "EyeFocus-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let url = root.appending(path: "Test.jpg")

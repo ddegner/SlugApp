@@ -9,7 +9,7 @@ import UniformTypeIdentifiers
 @MainActor
 struct DNGEmbeddingTests {
     @Test func mixedSelectionPreflightsAllDNGsBeforeWritingAndKeepsReviewIdentity() async throws {
-        let root = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
+        let root = testPrivateDirectory
             .appending(path: "frame-review-dng-embedding-" + UUID().uuidString, directoryHint: .isDirectory)
         let photos = root.appending(path: "Photos", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)
@@ -94,7 +94,7 @@ struct DNGEmbeddingTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_DNG"] != nil))
     func imageOnlyEditReadsBackFromACameraDNG() async throws {
         let path = try #require(ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_DNG"])
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = testTemporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let photos = root.appendingPathComponent("Photos", isDirectory: true)
         try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -122,7 +122,7 @@ struct DNGEmbeddingTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_DNG"] != nil))
     func verifiedCameraDNGKeepsItsDecodedPreviewsAvailable() async throws {
         let path = try #require(ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_DNG"])
-        let root = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
+        let root = testPrivateDirectory
             .appending(path: "frame-review-dng-preview-" + UUID().uuidString, directoryHint: .isDirectory)
         let photos = root.appending(path: "Photos", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)

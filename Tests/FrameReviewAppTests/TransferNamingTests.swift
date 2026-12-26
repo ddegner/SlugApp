@@ -59,7 +59,7 @@ struct TransferNamingTests {
     }
 
     @MainActor @Test func unpreparedOrAbandonedTransfersProduceNoJobs() async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let root = testTemporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let workspace = testWorkspace(supportDirectory: root)
         let operations = try #require(workspace.operations)

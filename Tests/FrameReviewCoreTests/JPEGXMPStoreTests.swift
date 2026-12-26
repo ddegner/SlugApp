@@ -2250,7 +2250,7 @@ final class JPEGXMPStoreTests: XCTestCase {
             XCTAssertNil(MetadataEmbeddingFormat(fileExtension: mpo.pathExtension, kind: .raster))
             XCTAssertEqual(try Data(contentsOf: mpo), stereo)
 
-            let destination = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            let destination = testTemporaryDirectory.appendingPathComponent(UUID().uuidString)
             try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
             defer { try? FileManager.default.removeItem(at: destination) }
             let operations = try FileOperations(journalURL: destination.appendingPathComponent("Journal.sqlite"))
@@ -2633,7 +2633,7 @@ final class JPEGXMPStoreTests: XCTestCase {
         includeLegacy: Bool = true,
         _ body: (PhotoFile) async throws -> Void
     ) async throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("FrameReview-JPEG-\(UUID().uuidString)", isDirectory: true)
+        let folder = testTemporaryDirectory.appendingPathComponent("FrameReview-JPEG-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: folder) }
         let url = folder.appendingPathComponent("Fixture.jpg")

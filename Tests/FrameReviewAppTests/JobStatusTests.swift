@@ -229,7 +229,7 @@ struct JobStatusTests {
     }
 
     @Test func releasingActivityStopsMonitoringAndCancelsPendingExpirations() async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let root = testTemporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let log = JobLog(fileURL: root.appending(path: "Jobs.log"))
         weak var released: ReviewActivityState?
@@ -296,7 +296,7 @@ struct JobStatusTests {
     }
 
     @Test func acknowledgmentSurvivesRelaunchAndOnlyClosesTheDisplayedJob() throws {
-        let suite = "StatusTests.\(UUID())"
+        let suite = testDefaultsDomain("StatusTests.\(UUID())")
         let preferences = try #require(UserDefaults(suiteName: suite))
         defer { preferences.removePersistentDomain(forName: suite) }
         let activity = ReviewActivityState(defaults: preferences)
@@ -331,7 +331,7 @@ struct JobStatusTests {
     }
 
     private func makeWorkspace() -> (Workspace, URL) {
-        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let root = testTemporaryDirectory.appending(path: UUID().uuidString)
         return (testWorkspace(supportDirectory: root), root)
     }
 }

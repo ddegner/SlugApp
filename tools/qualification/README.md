@@ -4,7 +4,9 @@ Run from the repository root on macOS with the supported Xcode selected. Use dis
 
 ## Automated checks
 
-Run `tools/qualification/run-ui-tests.sh` for the macOS `SlugAppUITests` scheme. It runs Release tests serially from a temporary copy of the current source, including local edits. This keeps the runner outside Documents when the checkout lives there. The script prints the location of the retained Xcode result bundle and removes the temporary source and build products. Each fixture creates photographs, a folder tree, defaults, and support data independently.
+Run `tools/qualification/run-tests.sh` for the Swift suite. The runner removes its temporary build and test data on exit, including after a failed test. The test process also cleans up its own fixture and preference files when launched directly.
+
+Run `tools/qualification/run-ui-tests.sh` for the macOS `SlugAppUITests` scheme. It runs Release tests serially from a temporary copy of the current source, including local edits. This keeps the runner outside Documents when the checkout lives there. The script discards its copy, build, session data and Xcode result bundle on exit. To keep the results, set `SLUG_UI_RESULT_BUNDLE` to a new absolute path or a path relative to the repository root, such as `Build/Review.xcresult`. Each fixture creates photographs, a folder tree, defaults, and support data independently.
 
 To check just the toolbar filters, run
 
@@ -18,7 +20,7 @@ The Finder tests drag a disposable text file into an open Contact Sheet, verify 
 
 If macOS displays “XCTest is trying to Enable UI Automation,” approve the request in that dialog using the Mac login password or the authentication option shown. An automation setup timeout happens before any test case starts. Use `xcrun xcresulttool get test-results tests --path RESULT.xcresult` to distinguish a runner failure from a failed test assertion.
 
-`run-model-tests.py OUTPUT` builds/discovers tests, runs pure models concurrently, then runs workflow and native suites serially in fresh processes. It bounds each test process and records every result. The fresh-process boundary avoids sharing NSApplication, responders, and native window state between suites. `--skip-build` reuses a build whose sources have already been verified.
+`run-model-tests.py OUTPUT` builds and discovers tests, runs pure models concurrently, then runs workflow and native suites serially in fresh processes. It bounds each test process and records every result. The fresh-process boundary avoids sharing NSApplication, responders, and native window state between suites. Only the requested `OUTPUT` reports remain. `--skip-build` reuses an existing SwiftPM build in the checkout and leaves it in place.
 
 Use `--serial-models` for repeatable deadline checks. Keep compilers, other UI tests and bulk file operations idle during timing and folder-watch checks. Test discovery must assign every test to exactly one group. A group that executes zero tests fails the run.
 

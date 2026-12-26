@@ -1091,10 +1091,10 @@ struct PhotoTrashSerializationTests {
         let workspace: Workspace
 
         init(names: [String], metadataWriter: XMPStore = XMPStore()) throws {
-            root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+            root = testTemporaryDirectory
                 .appending(path: UUID().uuidString, directoryHint: .isDirectory)
             photos = root.appending(path: "Photos", directoryHint: .isDirectory)
-            defaultsSuite = "FrameReviewTrashTests." + root.lastPathComponent
+            defaultsSuite = testDefaultsDomain("FrameReviewTrashTests." + root.lastPathComponent)
             try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)
             for name in names {
                 try Data(name.utf8).write(to: photos.appending(path: name))

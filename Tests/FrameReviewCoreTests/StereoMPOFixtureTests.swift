@@ -19,7 +19,7 @@ final class StereoMPOFixtureTests: XCTestCase {
         // ExifTool's physical MPImage2 start, checked on the original fixture above.
         let secondViewStart = 4_876_544
         XCTAssertEqual(original[secondViewStart..<(secondViewStart + 2)], Data([0xff, 0xd8]))
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let root = testTemporaryDirectory.appendingPathComponent(UUID().uuidString)
         let source = root.appendingPathComponent("Source", isDirectory: true)
         let target = root.appendingPathComponent("Ingest", isDirectory: true)
         try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)

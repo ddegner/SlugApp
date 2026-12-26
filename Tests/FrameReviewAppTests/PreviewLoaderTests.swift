@@ -9,7 +9,7 @@ import UniformTypeIdentifiers
 @MainActor
 struct PreviewLoaderTests {
     @Test func committedCachedTargetIsImmediateAndAnOldViewCannotReplaceIt() async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReview-Loader-" + UUID().uuidString)
+        let root = testTemporaryDirectory.appending(path: "FrameReview-Loader-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         for index in 0..<2 {
@@ -58,7 +58,7 @@ struct PreviewLoaderTests {
     }
 
     @Test func coldConfigureLoadsRequestedRenditionDirectly() async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReview-ColdConfigure-" + UUID().uuidString)
+        let root = testTemporaryDirectory.appending(path: "FrameReview-ColdConfigure-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let context = try #require(CGContext(data: nil, width: 1600, height: 1000, bitsPerComponent: 8,
@@ -96,7 +96,7 @@ struct PreviewLoaderTests {
     }
 
     @Test func thumbnailLookaheadSkipsRequestWhenAnotherThumbnailSizeIsCached() async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReview-LookaheadCache-" + UUID().uuidString)
+        let root = testTemporaryDirectory.appending(path: "FrameReview-LookaheadCache-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         for index in 0..<2 {

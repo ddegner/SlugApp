@@ -111,6 +111,7 @@ final class CommandPaletteUITests: XCTestCase {
         let fixture = try ReviewUIFixture()
         defer { fixture.stop() }
         let app = fixture.app
+        app.launchEnvironment["SLUG_UI_RELAUNCH"] = "YES"
         app.launch()
         let setup = result("setCreatorDetails", in: app)
         try await fixture.wait { setup.isHittable }
@@ -137,6 +138,7 @@ final class CommandPaletteUITests: XCTestCase {
         XCTAssertLessThan(open.frame.minY, ingest.frame.minY)
         capturePalette(in: app, named: "Launch After Saving Creator Details")
         app.terminate()
+        app.launchEnvironment.removeValue(forKey: "SLUG_UI_RELAUNCH")
         app.launch()
         try await fixture.wait { open.isHittable && ingest.isHittable }
         XCTAssertFalse(result("printKeyboardShortcuts", in: app).exists)

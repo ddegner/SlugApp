@@ -222,7 +222,7 @@ struct IngestSourceHistoryTests {
     }
 
     private struct Fixture {
-        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+        let root = testTemporaryDirectory
             .appendingPathComponent("FrameReviewSourceHistory-" + UUID().uuidString, isDirectory: true)
 
         var source: URL { root.appendingPathComponent("Source", isDirectory: true) }

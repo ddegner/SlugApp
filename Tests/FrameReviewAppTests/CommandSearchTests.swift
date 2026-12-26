@@ -129,7 +129,7 @@ struct CommandSearchTests {
     }
 
     @Test @MainActor func savedChoicesUseTheMenuTargetsAndRejectAChangedPreset() throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let root = testTemporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
         let workspace = testWorkspace(supportDirectory: root.appending(path: ".support"))
@@ -247,7 +247,7 @@ struct CommandSearchTests {
     }
 
     @Test @MainActor func menuAndSearchChoicesPrioritizeOnlyAvailableContextualActions() throws {
-        let suite = "CommandUsage.\(UUID())"
+        let suite = testDefaultsDomain("CommandUsage.\(UUID())")
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let workspace = testWorkspace(defaults: defaults)
@@ -310,7 +310,7 @@ struct CommandSearchTests {
     }
 
     @Test @MainActor func shortcutGuideIsSuggestedForOnlyTwoOpeningsAcrossLaunches() throws {
-        let suite = "CommandPaletteTests.\(UUID())"
+        let suite = testDefaultsDomain("CommandPaletteTests.\(UUID())")
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let workspace = testWorkspace(defaults: defaults)

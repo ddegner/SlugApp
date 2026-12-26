@@ -26,4 +26,4 @@ PLIST
 swiftc -swift-version 6 tools/qualification/ExportTestReceiver.swift -o "$app/Contents/MacOS/Receiver"
 codesign --force --sign - "$app"
 export FRAME_REVIEW_QA_RECEIVER="$app"
-swift test --no-parallel --filter 'ExportV2Tests/localApplicationKeyHandoff'
+tools/qualification/run-tests.sh --filter 'ExportV2Tests/localApplicationKeyHandoff'

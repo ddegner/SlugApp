@@ -15,10 +15,20 @@ final class ReviewUIFixture {
     private let temporaryDirectory: URL
     private var pid: pid_t = 0
 
+    static var scratchDirectory: URL {
+        let temporary = FileManager.default.temporaryDirectory
+        guard let run = ProcessInfo.processInfo.environment["SLUG_UI_RUN"].flatMap(UUID.init(uuidString:)) else {
+            return temporary
+        }
+        return temporary.appending(path: "Slug-UI-\(run)", directoryHint: .isDirectory)
+    }
+
     init(showsFolders: Bool = false, portraitFirst: Bool = false, folderName: String? = nil) throws {
-        let directory = FileManager.default.temporaryDirectory.appending(path: "FrameReview-UI-" + UUID().uuidString)
+        let directory = Self.scratchDirectory.appending(path: "FrameReview-UI-" + UUID().uuidString)
         temporaryDirectory = directory
         root = folderName.map { directory.appending(component: $0) } ?? directory
+        var ready = false
+        defer { if !ready { try? FileManager.default.removeItem(at: directory) } }
         try FileManager.default.createDirectory(at: root.appending(path: "Child"), withIntermediateDirectories: true)
         for index in 1...32 {
             let width = portraitFirst && index == 1 ? 200 : 320
@@ -35,10 +45,12 @@ final class ReviewUIFixture {
             guard CGImageDestinationFinalize(destination) else { throw CocoaError(.fileWriteUnknown) }
         }
         app.launchEnvironment["FRAME_REVIEW_UI_SESSION"] = UUID().uuidString
+        app.launchEnvironment["SLUG_UI_RUN"] = ProcessInfo.processInfo.environment["SLUG_UI_RUN"]
         app.launchEnvironment["FRAME_REVIEW_UI_SIDECAR"] = "YES"
         app.launchEnvironment["FRAME_REVIEW_UI_INPUT_LOG"] = root.appending(path: "input-events.json").path
         if showsFolders { app.launchEnvironment["FRAME_REVIEW_UI_FOLDERS"] = "YES" }
         app.launchArguments = ["-ApplePersistenceIgnoreState", "YES"]
+        ready = true
     }
 
     static func filename(_ index: Int) -> String { String(format: "Frame_%06d.jpg", index) }
@@ -131,7 +143,7 @@ final class ReviewUIFixture {
 
     func stop() {
         app.terminate()
-        try? FileManager.default.removeItem(at: temporaryDirectory)
+        XCTAssertNoThrow(try FileManager.default.removeItem(at: temporaryDirectory))
     }
 
     func wait(

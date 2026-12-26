@@ -433,7 +433,7 @@ final class IPTCFieldsTests: XCTestCase {
     }
 
     private func withSidecar(_ subject: String? = nil, _ test: (URL) async throws -> Void) async throws {
-        let folder = FileManager.default.temporaryDirectory
+        let folder = testTemporaryDirectory
             .appendingPathComponent("FrameReview-IPTC-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: folder) }

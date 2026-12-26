@@ -5,7 +5,7 @@ import Testing
 
 struct StandaloneScanTests {
     @Test func loneImagesMatchGeneralGrouping() async throws {
-        let root = URL(filePath: "/private/tmp/Scan É 100% #\(UUID().uuidString)", directoryHint: .isDirectory)
+        let root = testPrivateDirectory.appending(path: "Scan É 100% #\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
         let stems = [

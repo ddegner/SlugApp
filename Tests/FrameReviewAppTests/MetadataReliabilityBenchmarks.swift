@@ -147,7 +147,7 @@ struct MetadataReliabilityBenchmarks {
         count: Int, writer: XMPStore, existingXMP: Bool = false,
         _ test: (Workspace, ReviewTab, [PhotoCapture]) async throws -> Void
     ) async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        let root = testTemporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         let photos = root.appending(path: "Photos", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }

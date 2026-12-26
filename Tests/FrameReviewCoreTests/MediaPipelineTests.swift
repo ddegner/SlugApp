@@ -8,7 +8,7 @@ import UniformTypeIdentifiers
 
 struct MediaPipelineTests {
     @Test func inspectionDimensionsAreCachedByFrozenRevisionBeforeOriginalPixelsDecode() async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReview-Inspection-" + UUID().uuidString)
+        let root = testTemporaryDirectory.appending(path: "FrameReview-Inspection-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let url = root.appending(path: "Photo.jpg")
@@ -28,7 +28,7 @@ struct MediaPipelineTests {
     }
 
     @Test func oneUseSamplesDoNotPopulateOrEvictAMatchingCachedPreview() async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReview-Sample-" + UUID().uuidString)
+        let root = testTemporaryDirectory.appending(path: "FrameReview-Sample-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let url = root.appending(path: "Photo.jpg")
@@ -47,7 +47,7 @@ struct MediaPipelineTests {
     }
 
     @Test func claimingAPendingSampleKeepsItWhenBackgroundWorkIsCancelled() async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReview-Claim-" + UUID().uuidString)
+        let root = testTemporaryDirectory.appending(path: "FrameReview-Claim-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let url = root.appending(path: "Photo.jpg")
@@ -73,7 +73,7 @@ struct MediaPipelineTests {
     }
 
     @Test func memoryPressureRetainsDisplayedImagesAndForegroundRequests() async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReview-Pressure-" + UUID().uuidString)
+        let root = testTemporaryDirectory.appending(path: "FrameReview-Pressure-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let url = root.appending(path: "Photo.jpg")
@@ -597,7 +597,7 @@ struct MediaPipelineTests {
     }
 
     private func temporaryFolder() throws -> URL {
-        let folder = FileManager.default.temporaryDirectory
+        let folder = testTemporaryDirectory
             .appendingPathComponent("FrameReviewMedia-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         return folder

@@ -766,7 +766,7 @@ struct MetadataBackgroundWritesTests {
         count: Int, initialLabel: String? = nil, writer: XMPStore,
         _ test: (Workspace, ReviewTab, [PhotoCapture]) async throws -> Void
     ) async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        let root = testTemporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         let photos = root.appending(path: "Photos", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -1104,7 +1104,7 @@ func withMetadataFrames(
     sidecars: XMPStore = XMPStore(), clock: ReviewDebounceClock = .continuous,
     _ test: (Workspace, ReviewTab, [PhotoCapture], URL) async throws -> Void
 ) async throws {
-    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+    let root = testTemporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
     let photos = root.appending(path: "Photos", directoryHint: .isDirectory)
     try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }

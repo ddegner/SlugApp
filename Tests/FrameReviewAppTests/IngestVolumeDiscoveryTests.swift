@@ -269,7 +269,7 @@ struct IngestVolumeDiscoveryTests {
         var presentations = 0
 
         init() throws {
-            let directory = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+            let directory = testTemporaryDirectory
                 .appending(path: "IngestVolumes-\(UUID())", directoryHint: .isDirectory)
             func volume(_ name: String, _ kind: IngestMountedVolumeKind) throws -> IngestMountedVolume {
                 let url = directory.appending(path: name, directoryHint: .isDirectory)

@@ -468,11 +468,11 @@ struct FolderBrowserNavigationTests {
         let domain: String
 
         init() throws {
-            let directory = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
+            let directory = testPrivateDirectory
                 .appending(path: "FrameReview-BrowserNavigation-\(UUID())", directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             root = directory.standardizedFileURL
-            domain = "FrameReview.BrowserNavigation.\(UUID())"
+            domain = testDefaultsDomain("FrameReview.BrowserNavigation.\(UUID())")
             defaults = try #require(UserDefaults(suiteName: domain))
         }
 

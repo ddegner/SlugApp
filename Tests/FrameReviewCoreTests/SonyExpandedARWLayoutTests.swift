@@ -128,7 +128,7 @@ struct SonyExpandedARWLayoutTests {
         let rawFiles = try FileManager.default.contentsOfDirectory(at: source, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension.lowercased() == "arw" }.sorted { $0.path < $1.path }
         try #require(!rawFiles.isEmpty)
-        let work = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        let work = testTemporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         let destination = work.appending(path: "Ingest", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: work) }

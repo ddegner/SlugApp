@@ -70,7 +70,7 @@ struct ReviewSplitHostTests {
     }
 
     @Test func savedDividerSizesKeepTheExistingPreferenceKeysAndLimits() {
-        let preferences = UserDefaults(suiteName: "FrameReview-PaneSizes-" + UUID().uuidString)!
+        let preferences = UserDefaults(suiteName: testDefaultsDomain("FrameReview-PaneSizes-" + UUID().uuidString))!
         let keys = ["reviewLayout.preview.folders", "reviewLayout.preview.details", "reviewLayout.preview.filmstripBottom", "reviewLayout.preview.filmstripLeft"]
         let saved = keys.map { preferences.object(forKey: $0) }
         defer { for (key, value) in zip(keys, saved) { if let value { preferences.set(value, forKey: key) } else { preferences.removeObject(forKey: key) } } }

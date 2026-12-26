@@ -5,7 +5,7 @@ import Testing
 
 struct SonyARWXMPLayoutTests {
     @Test func reservedSlotAndDamagedPacketRemainDistinctForAllReaders() throws {
-        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".ARW")
+        let url = testTemporaryDirectory.appending(path: UUID().uuidString + ".ARW")
         defer { try? FileManager.default.removeItem(at: url) }
         var payload = SonyARWFixture.reservedPacket
         try SonyARWFixture().file(packet: payload).write(to: url)

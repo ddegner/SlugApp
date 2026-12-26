@@ -195,7 +195,7 @@ struct JobLogTests {
     }
 
     @MainActor @Test func jobObservationFollowsReplacementsAndReleasesTheWorkspace() async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let root = testTemporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         weak var released: Workspace?
         do {
@@ -376,7 +376,7 @@ struct JobLogTests {
     }
 
     @MainActor @Test func footerCanFocusAJobAndWindowMenuRestoresAllJobs() async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: "frame-review-log-\(UUID())", directoryHint: .isDirectory)
+        let root = testTemporaryDirectory.appending(path: "frame-review-log-\(UUID())", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: root) }
         let workspace = testWorkspace(supportDirectory: root)
         var opens = 0
@@ -397,7 +397,7 @@ struct JobLogTests {
     }
 
     @MainActor @Test func changingLogScopeCancelsItsReconnectPanel() async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: "frame-review-log-\(UUID())", directoryHint: .isDirectory)
+        let root = testTemporaryDirectory.appending(path: "frame-review-log-\(UUID())", directoryHint: .isDirectory)
         let photos = root.appending(path: "Photos", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -523,7 +523,7 @@ struct JobLogTests {
     }
 
     private func withLogPath(_ body: (URL) async throws -> Void) async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: "frame-review-log-\(UUID())", directoryHint: .isDirectory)
+        let root = testTemporaryDirectory.appending(path: "frame-review-log-\(UUID())", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         try await body(root.appending(path: "Jobs.log"))

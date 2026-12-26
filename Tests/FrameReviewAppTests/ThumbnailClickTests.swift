@@ -14,7 +14,7 @@ struct ThumbnailClickTests {
     @Test(arguments: Surface.allCases)
     func doubleClickInspectsWithoutChangingSelectionOrRangeAnchor(surface: Surface) async throws {
         let mode: ReviewMode = surface == .lightTable ? .survey : .grid
-        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let root = testTemporaryDirectory.appending(path: UUID().uuidString)
         let folder = root.appending(path: "Photos", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }

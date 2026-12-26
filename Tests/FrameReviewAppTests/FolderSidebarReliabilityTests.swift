@@ -230,10 +230,10 @@ struct FolderSidebarReliabilityTests {
         let defaults: UserDefaults
 
         init() throws {
-            let directory = FileManager.default.temporaryDirectory.appending(path: "FrameReview-FolderReliability-\(UUID())")
+            let directory = testTemporaryDirectory.appending(path: "FrameReview-FolderReliability-\(UUID())")
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             root = directory.standardizedFileURL
-            domain = "FrameReview.FolderReliability.\(UUID())"
+            domain = testDefaultsDomain("FrameReview.FolderReliability.\(UUID())")
             defaults = try #require(UserDefaults(suiteName: domain))
             defaults.set("open,favorites", forKey: "reviewFolderSidebarSectionOrder")
             defaults.set(true, forKey: "reviewFolderSidebarOpenExpanded")

@@ -505,7 +505,8 @@ struct PhotoLibraryTests {
 
     @Test func targetedRefreshPreservesScanPathsAndOnlyUpdatesNamedStems() async throws {
         try await withLibrary { root in
-            let alias = URL(filePath: "/tmp/" + root.lastPathComponent, directoryHint: .isDirectory)
+            let alias = testTemporaryDirectory.appending(component: root.lastPathComponent, directoryHint: .isDirectory)
+            try #require(alias.path != root.path)
             let raw = root.appendingPathComponent("Cafe\u{0301} 2.ARW")
             let existing = root.appendingPathComponent("Café 11.JPG")
             try Data([0]).write(to: raw)
@@ -1242,8 +1243,9 @@ struct PhotoLibraryTests {
             let raw = root.appendingPathComponent("shot.jpg.arw")
             for file in [jpeg, otherJPEG, raw] { try Data().write(to: file) }
 
-            let normalID = PhotoLibrary.captureID(for: raw, caseSensitive: PhotoLibrary.caseSensitiveNames(at: root))
-            #expect(normalID == jpeg.path)
+            let caseSensitive = PhotoLibrary.caseSensitiveNames(at: root)
+            let normalID = PhotoLibrary.captureID(for: raw, caseSensitive: caseSensitive)
+            #expect(normalID == (caseSensitive ? jpeg.path : jpeg.path.lowercased()))
             let ambiguousIDs = Set(["ambiguous-file:\(jpeg.path)", "ambiguous-file:\(otherJPEG.path)"])
             let expectedIDs = ambiguousIDs.union([normalID])
 
@@ -1365,7 +1367,7 @@ struct PhotoLibraryTests {
     }
 
     private func withLibrary(_ work: (URL) async throws -> Void) async throws {
-        let root = URL(filePath: "/private/tmp").appendingPathComponent("framereview-scan-\(UUID().uuidString.lowercased())")
+        let root = testPrivateDirectory.appendingPathComponent("framereview-scan-\(UUID().uuidString.lowercased())")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         try await work(root)

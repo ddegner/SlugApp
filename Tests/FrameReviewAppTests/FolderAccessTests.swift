@@ -5,7 +5,7 @@ import Testing
 @MainActor
 struct FolderAccessTests {
     @Test func newWorkspaceStartsWithRemovableUnopenedFavorites() throws {
-        let suite = "FrameReview.StarterFavorites.\(UUID())"
+        let suite = testDefaultsDomain("FrameReview.StarterFavorites.\(UUID())")
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let workspace = testWorkspace(defaults: defaults)
@@ -19,7 +19,7 @@ struct FolderAccessTests {
 
     @Test func existingFolderListsDoNotReceiveStarterFavorites() throws {
         for key in ["reviewFolders", "favoriteFolders", "authorizedFolders", "browseFolders"] {
-            let suite = "FrameReview.ExistingFavorites.\(UUID())"
+            let suite = testDefaultsDomain("FrameReview.ExistingFavorites.\(UUID())")
             let defaults = try #require(UserDefaults(suiteName: suite))
             defer { defaults.removePersistentDomain(forName: suite) }
             defaults.set(try JSONEncoder().encode([FolderReference]()), forKey: key)
@@ -28,7 +28,7 @@ struct FolderAccessTests {
     }
 
     @Test func legacyBrowseLocationsMigrateOnceWithoutLosingBookmarksOrTruncatingFavorites() throws {
-        let suite = "FrameReview.FolderMigration.\(UUID())"
+        let suite = testDefaultsDomain("FrameReview.FolderMigration.\(UUID())")
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let existing = (0..<42).map { reference("Favorite\($0)", bookmark: 1) }
@@ -52,7 +52,7 @@ struct FolderAccessTests {
     }
 
     @Test func migrationRetainsUnreadablePreferencesAndRetriesAfterRecovery() throws {
-        let suite = "FrameReview.FolderMigrationRecovery.\(UUID())"
+        let suite = testDefaultsDomain("FrameReview.FolderMigrationRecovery.\(UUID())")
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let damaged = Data([0, 1, 2])
@@ -67,10 +67,10 @@ struct FolderAccessTests {
     }
 
     @Test func rememberingAPathOnlyLeaseKeepsItsExistingBookmarks() throws {
-        let suite = "FrameReview.FolderAccessTests.\(UUID())"
+        let suite = testDefaultsDomain("FrameReview.FolderAccessTests.\(UUID())")
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let folder = URL(filePath: "/private/tmp/\(suite)/Missing", directoryHint: .isDirectory)
+        let folder = URL(filePath: suite).appending(path: "Missing", directoryHint: .isDirectory)
         let grants = FolderReference(path: folder.path, bookmark: Data([1]))
         let recent = FolderReference(path: folder.path, bookmark: Data([2]))
         let favorite = FolderReference(path: folder.path, bookmark: Data([3]))
@@ -95,7 +95,7 @@ struct FolderAccessTests {
     }
 
     @Test func failedBookmarkRenewalKeepsAllSavedGrantsByteIdentical() throws {
-        let suite = "FrameReview.FolderAccessTests.\(UUID())"
+        let suite = testDefaultsDomain("FrameReview.FolderAccessTests.\(UUID())")
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let stale = reference("Original", bookmark: 1)
@@ -111,7 +111,7 @@ struct FolderAccessTests {
     }
 
     @Test func bookmarkRenewalMatchesSavedPathAndKeepsTheOriginalPositionAfterAMove() throws {
-        let suite = "FrameReview.FolderAccessTests.\(UUID())"
+        let suite = testDefaultsDomain("FrameReview.FolderAccessTests.\(UUID())")
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let opened = reference("Original", bookmark: 1)

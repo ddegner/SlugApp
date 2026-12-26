@@ -1047,7 +1047,7 @@ struct FolderDropTests {
     private func withFixture(_ test: (FolderAccess, URL) async throws -> Void) async throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
-        let suite = "FrameReview.FolderDropTests.\(UUID())"
+        let suite = testDefaultsDomain("FrameReview.FolderDropTests.\(UUID())")
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         try await test(FolderAccess(defaults: defaults), root)
@@ -1085,7 +1085,7 @@ struct FolderDropTests {
     }
 
     private func makeRoot() throws -> URL {
-        try makeFolder("frame-review-drop-test-\(UUID())", in: FileManager.default.temporaryDirectory)
+        try makeFolder("frame-review-drop-test-\(UUID())", in: testTemporaryDirectory)
     }
 
     private func makeFolder(_ name: String, in parent: URL) throws -> URL {

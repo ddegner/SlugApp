@@ -56,7 +56,7 @@ struct TransferReservationTests {
     @Test(arguments: RenameInterruption.allCases)
     func interruptedRenamePreservesPublishedPairsAndTheirSelectionAndPin(interruption: RenameInterruption) async throws {
         let manager = FileManager.default
-        let root = manager.temporaryDirectory
+        let root = testTemporaryDirectory
             .appendingPathComponent("FrameReviewStoppedRename-\(UUID().uuidString)", isDirectory: true)
         let source = root.appendingPathComponent("Source", isDirectory: true)
         let support = root.appendingPathComponent("Support", isDirectory: true)
@@ -191,7 +191,7 @@ struct TransferReservationTests {
     @Test(arguments: ["Workspace.json", "ReviewSessions.json"])
     func quitRetriesLocalStateAfterAWriteFailure(filename: String) async throws {
         let manager = FileManager.default
-        let root = manager.temporaryDirectory.appendingPathComponent("FrameReviewQuitSave-\(UUID().uuidString)")
+        let root = testTemporaryDirectory.appendingPathComponent("FrameReviewQuitSave-\(UUID().uuidString)")
         let workspace = testWorkspace(supportDirectory: root)
         defer { try? manager.removeItem(at: root) }
         let blocked = root.appendingPathComponent(filename, isDirectory: true)
@@ -225,7 +225,7 @@ struct TransferReservationTests {
 
     @Test func interruptedRenameNeverAdvancesToTheNextCaptureOnReopen() async throws {
         let manager = FileManager.default
-        let root = manager.temporaryDirectory.resolvingSymlinksInPath()
+        let root = testTemporaryDirectory
             .appendingPathComponent("FrameReviewRename-\(UUID().uuidString)", isDirectory: true)
         let source = root.appendingPathComponent("Source", isDirectory: true)
         let destination = root.appendingPathComponent("Destination", isDirectory: true)

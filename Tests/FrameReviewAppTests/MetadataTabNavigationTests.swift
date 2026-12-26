@@ -109,7 +109,7 @@ struct MetadataTabNavigationTests {
     @Test(arguments: [false, true], [true, false])
     func ingestTabsFromDrivesThroughDestinationsToNaming(drivesAppearAfterOpening: Bool, usesSlug: Bool) async throws {
         _ = NSApplication.shared
-        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReview-IngestSources-\(UUID())")
+        let root = testTemporaryDirectory.appending(path: "FrameReview-IngestSources-\(UUID())")
         defer { try? FileManager.default.removeItem(at: root) }
         let drives = try ["First Drive", "Second Drive"].map { name in
             let url = root.appending(path: name, directoryHint: .isDirectory)
@@ -213,7 +213,7 @@ struct MetadataTabNavigationTests {
     @Test(arguments: [true, false])
     func ingestTabsThroughTemplatePickerInBothDirections(hasSelection: Bool) async throws {
         _ = NSApplication.shared
-        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReview-IngestTab-\(UUID())")
+        let root = testTemporaryDirectory.appending(path: "FrameReview-IngestTab-\(UUID())")
         defer { try? FileManager.default.removeItem(at: root) }
         let workspace = testWorkspace(supportDirectory: root)
         workspace.beginIngest()
@@ -267,7 +267,7 @@ struct MetadataTabNavigationTests {
     @Test(arguments: [false, true], [false, true])
     func tabAndShiftTabMoveBetweenDetailsFieldsWithoutChangingText(customOrder: Bool, batch: Bool) async throws {
         _ = NSApplication.shared
-        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReview-DetailsTab-\(UUID())")
+        let root = testTemporaryDirectory.appending(path: "FrameReview-DetailsTab-\(UUID())")
         let photos = root.appending(path: "Photos", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }

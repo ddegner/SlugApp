@@ -6,7 +6,7 @@ import Testing
 
 struct PanasonicRW2MetadataTests {
     @Test func readsQualifiedRW2EditorialXMPGPSAndFixedDayTimeWithoutModifyingRAW() async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        let root = testTemporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
 
@@ -88,7 +88,7 @@ struct PanasonicRW2MetadataTests {
     }
 
     @Test func damagedPanasonicSignatureIsRejectedWhileTIFFAndORFControlsStillRead() async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        let root = testTemporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
 
@@ -135,7 +135,7 @@ struct PanasonicRW2MetadataTests {
     }
 
     @Test func pairedJPEGAndSidecarKeepPrecedenceOverRW2() async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        let root = testTemporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
 

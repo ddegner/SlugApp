@@ -4,7 +4,7 @@ import Testing
 
 struct CommandPalettePromptTests {
     @Test func welcomeRunsOnceAndEachViewCyclesIndependently() throws {
-        let suite = "CommandPaletteTests.\(UUID().uuidString)"
+        let suite = testDefaultsDomain("CommandPaletteTests.\(UUID().uuidString)")
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
 

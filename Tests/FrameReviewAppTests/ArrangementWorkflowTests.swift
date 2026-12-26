@@ -217,7 +217,7 @@ struct ArrangementWorkflowTests {
     }
 
     private func makeFixture(names: [String]) throws -> (root: URL, photos: URL, support: URL) {
-        let root = FileManager.default.temporaryDirectory.appending(
+        let root = testTemporaryDirectory.appending(
             path: "frame-review-arrangement-\(UUID())", directoryHint: .isDirectory
         )
         let photos = root.appending(path: "Photos", directoryHint: .isDirectory)

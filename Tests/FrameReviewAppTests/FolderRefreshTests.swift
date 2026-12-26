@@ -924,7 +924,7 @@ struct FolderRefreshTests {
     }
 
     private func makeFolder() throws -> URL {
-        let root = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
+        let root = testPrivateDirectory
             .appendingPathComponent("frame-review-refresh-" + UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         return root

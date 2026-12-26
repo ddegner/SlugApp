@@ -231,7 +231,7 @@ final class IPTCAppendTests: XCTestCase {
     }
 
     private func withFixture(_ body: (URL) async throws -> Void) async throws {
-        let directory = URL(filePath: "/private/tmp", directoryHint: .isDirectory).appendingPathComponent(UUID().uuidString)
+        let directory = testPrivateDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: directory) }
         try await body(directory.appendingPathComponent("Capture.xmp"))

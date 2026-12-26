@@ -51,7 +51,7 @@ struct ExactReviewFilterTests {
     }
 
     @Test func visiblePhotosUseUnionWithinEachGroupAndIntersectionAcrossGroups() async throws {
-        let folder = FileManager.default.temporaryDirectory.appending(
+        let folder = testTemporaryDirectory.appending(
             path: "frame-review-exact-filters-" + UUID().uuidString, directoryHint: .isDirectory
         )
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

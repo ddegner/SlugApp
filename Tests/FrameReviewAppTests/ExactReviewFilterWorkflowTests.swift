@@ -92,7 +92,7 @@ struct ExactReviewFilterWorkflowTests {
     private static let allNames = (65...73).compactMap(UnicodeScalar.init).map { "\($0).jpg" }
 
     private func fixture() async throws -> (URL, URL, URL, Workspace) {
-        let root = FileManager.default.temporaryDirectory
+        let root = testTemporaryDirectory
             .appending(path: "frame-review-exact-filter-\(UUID())", directoryHint: .isDirectory)
         let photos = root.appending(path: "Photos", directoryHint: .isDirectory)
         let support = root.appending(path: "Support", directoryHint: .isDirectory)

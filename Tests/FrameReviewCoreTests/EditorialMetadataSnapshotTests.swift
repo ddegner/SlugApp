@@ -212,7 +212,7 @@ struct EditorialMetadataSnapshotTests {
         source: String?, destination: String?, embedSource: Bool = false, embedDestination: Bool = false,
         perform: (PhotoCapture, PhotoCapture) async throws -> Void
     ) async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let root = testTemporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
         let image = try #require(Self.makeJPEG())

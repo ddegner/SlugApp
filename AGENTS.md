@@ -4,6 +4,10 @@ Start with the [design manifesto](docs/design-philosophy.md) when deciding how S
 
 For each significant feature change, include the **governing principle**, **expected behavior** and **regression test** in the pull request or change summary. Follow the [feature review example](docs/development.md#reviewing-a-feature-change). Update the reference and tests together when intended behavior changes. Treat [proposals and historical records](docs/development.md#document-guide) as context only.
 
+## Test cleanup
+
+Use [the disposable test runners](docs/development.md#build-and-test) for local runs. Keep fixtures, preferences, logs and test builds inside the run’s temporary directory. Clean up on success and failure. Preserve user-supplied inputs and explicitly requested results.
+
 ## Versioning
 
 Every time you commit and push a set of changes, increase both `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` in `Config/Version.xcconfig`. Include the increase in the same push. Check both values against the last pushed version so a prepared version bump counts once.

@@ -16,7 +16,7 @@ import Testing
     }
 
     @Test func independentWorkspacesDoNotSharePreferencesOrFolderHistory() throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReview-Defaults-" + UUID().uuidString)
+        let root = testTemporaryDirectory.appending(path: "FrameReview-Defaults-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let a = root.appending(path: "A"), b = root.appending(path: "B")
         let first = testWorkspace(supportDirectory: a)

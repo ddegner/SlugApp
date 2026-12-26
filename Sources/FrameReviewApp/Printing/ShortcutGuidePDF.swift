@@ -26,7 +26,11 @@ struct ShortcutGuidePDF: Sendable {
 
         // Preview can still have an earlier revision open. Never replace its backing file.
         let filename = "Slug-Keyboard-Shortcuts-\(UUID().uuidString.prefix(8)).pdf"
+        #if FRAME_REVIEW_UI_TEST_HOST
+        let url = ReviewLaunchConfiguration.sessionDirectory.appending(path: filename)
+        #else
         let url = FileManager.default.temporaryDirectory.appending(path: filename)
+        #endif
         try (data as Data).write(to: url, options: .withoutOverwriting)
         return url
     }

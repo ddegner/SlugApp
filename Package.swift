@@ -38,9 +38,10 @@ let package = Package(
         .target(name: "FrameReviewCore", dependencies: ["FrameReviewMetadata"], resources: [.copy("Resources")], linkerSettings: [.linkedLibrary("sqlite3")]),
         .executableTarget(name: "FrameReviewApp", dependencies: ["FrameReviewCore"]),
         .executableTarget(name: "FrameReviewBenchmark", dependencies: ["FrameReviewCore"]),
+        .target(name: "SlugTestSupport", path: "Tests/SlugTestSupport"),
         .testTarget(name: "FrameReviewMetadataTests", dependencies: ["FrameReviewMetadata"]),
-        .testTarget(name: "FrameReviewCoreTests", dependencies: ["FrameReviewCore", "FrameReviewMetadata"]),
-        .testTarget(name: "FrameReviewAppTests", dependencies: ["FrameReviewApp", "FrameReviewCore"]),
+        .testTarget(name: "FrameReviewCoreTests", dependencies: ["SlugTestSupport", "FrameReviewCore", "FrameReviewMetadata"]),
+        .testTarget(name: "FrameReviewAppTests", dependencies: ["SlugTestSupport", "FrameReviewApp", "FrameReviewCore"]),
     ],
     swiftLanguageModes: [.v6],
     cxxLanguageStandard: .cxx17

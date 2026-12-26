@@ -157,7 +157,7 @@ struct IncrementalIngestTests {
     }
 
     private struct Fixture {
-        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+        let root = testTemporaryDirectory
             .appendingPathComponent("FrameReviewIncremental-" + UUID().uuidString, isDirectory: true)
         var source: URL { root.appendingPathComponent("Source", isDirectory: true) }
         var primary: URL { root.appendingPathComponent("Primary", isDirectory: true) }

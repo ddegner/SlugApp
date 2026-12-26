@@ -1,8 +1,18 @@
 import CryptoKit
 import Foundation
 import Testing
+import SlugTestSupport
 import FrameReviewCore
 @testable import FrameReviewApp
+
+// Bookmarks use /private/tmp. Foundation URL comparisons use /tmp.
+let testPrivateDirectory = TestScratch.directory
+let testTemporaryDirectory = testPrivateDirectory.resolvingSymlinksInPath()
+
+/// An absolute suite path puts the plist under the disposable run directory.
+func testDefaultsDomain(_ name: String) -> String {
+    testTemporaryDirectory.appending(component: name).path
+}
 
 /// Review fixture changes using the same parent path and grouping as the original scan.
 func scanTestCaptures(in folder: URL) async throws -> [PhotoCapture] {
@@ -14,7 +24,7 @@ func scanTestCaptures(in folder: URL) async throws -> [PhotoCapture] {
 func testDefaults(for support: URL) -> UserDefaults {
     let key = SHA256.hash(data: Data(support.standardizedFileURL.path.utf8))
         .map { String(format: "%02x", $0) }.joined()
-    return UserDefaults(suiteName: "com.degner.framereview.tests." + key)!
+    return UserDefaults(suiteName: testDefaultsDomain(key))!
 }
 
 @MainActor
@@ -29,7 +39,7 @@ func testWorkspace(
     embeddingMetadataWriter: XMPStore = XMPStore(qos: .utility),
     readReviewMarkBatch: ReviewMarkBatchReader? = nil
 ) -> Workspace {
-    let support = supportDirectory ?? FileManager.default.temporaryDirectory
+    let support = supportDirectory ?? testTemporaryDirectory
         .appending(path: "FrameReview-Test-" + UUID().uuidString, directoryHint: .isDirectory)
     let workspace = Workspace(
         supportDirectory: support, defaults: defaults ?? testDefaults(for: support), metadataClock: metadataClock, folderScanner: folderScanner,

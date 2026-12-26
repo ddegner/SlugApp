@@ -106,10 +106,10 @@ struct FolderBrowserChromeTests {
     }
 
     private func withFixture(_ operation: (URL, UserDefaults) throws -> Void) throws {
-        let folder = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
+        let folder = testPrivateDirectory
             .appending(path: "FrameReview-FolderChrome-\(UUID())", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let domain = "FrameReview.FolderChrome.\(UUID())"
+        let domain = testDefaultsDomain("FrameReview.FolderChrome.\(UUID())")
         let defaults = try #require(UserDefaults(suiteName: domain))
         defer {
             defaults.removePersistentDomain(forName: domain)

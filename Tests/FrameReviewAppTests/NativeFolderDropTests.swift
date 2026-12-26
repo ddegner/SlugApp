@@ -280,14 +280,14 @@ struct NativeFolderDropTests {
 
         init() throws {
             _ = NSApplication.shared
-            root = FileManager.default.temporaryDirectory.appending(path: "FrameReview-FolderDrag-\(UUID())", directoryHint: .isDirectory)
+            root = testTemporaryDirectory.appending(path: "FrameReview-FolderDrag-\(UUID())", directoryHint: .isDirectory)
             source = root.appending(path: "Source", directoryHint: .isDirectory)
             output = root.appending(path: "Destination", directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
             try FileManager.default.createDirectory(at: output, withIntermediateDirectories: false)
             try bytes.write(to: source.appending(path: "Keep.JPG"))
             try Data([7, 8, 9]).write(to: source.appending(path: "Notes.txt"))
-            domain = "FrameReview.NativeFolderDrop.\(UUID())"
+            domain = testDefaultsDomain("FrameReview.NativeFolderDrop.\(UUID())")
             defaults = try #require(UserDefaults(suiteName: domain))
             let access = FolderAccess(defaults: defaults)
             _ = access.authorize(root)

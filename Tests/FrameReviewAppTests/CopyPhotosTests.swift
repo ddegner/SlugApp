@@ -1882,11 +1882,11 @@ struct CopyPhotosTests {
 
         init() throws {
             let identity = UUID().uuidString
-            root = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
+            root = testPrivateDirectory
                 .appending(path: "frame-review-copy-photos-" + identity, directoryHint: .isDirectory)
             photos = root.appending(path: "Photos", directoryHint: .isDirectory)
             support = root.appending(path: "Support", directoryHint: .isDirectory)
-            preferences = "FrameReviewCopyPhotosTests." + identity
+            preferences = testDefaultsDomain("FrameReviewCopyPhotosTests." + identity)
             try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)
         }
 

@@ -853,14 +853,14 @@ struct ShortcutLibraryTests {
     }
 
     private func withLibrary(_ run: (ShortcutLibrary, URL) throws -> Void) throws {
-        let parent = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        let parent = testTemporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: parent) }
         let file = parent.appending(path: "KeyboardShortcuts.json")
         try run(ShortcutLibrary(fileURL: file), file)
     }
 
     private func withLibraryAsync(_ run: (ShortcutLibrary, URL) async throws -> Void) async throws {
-        let parent = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        let parent = testTemporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: parent) }
         let file = parent.appending(path: "KeyboardShortcuts.json")
         try await run(ShortcutLibrary(fileURL: file), file)

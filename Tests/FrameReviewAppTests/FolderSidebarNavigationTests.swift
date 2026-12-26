@@ -450,11 +450,11 @@ struct FolderSidebarNavigationTests {
         let defaults: UserDefaults
 
         init() throws {
-            let directory = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
+            let directory = testPrivateDirectory
                 .appending(path: "FrameReview-FinderSidebar-\(UUID())", directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             root = directory.standardizedFileURL
-            domain = "FrameReview.FinderSidebar.\(UUID())"
+            domain = testDefaultsDomain("FrameReview.FinderSidebar.\(UUID())")
             defaults = try #require(UserDefaults(suiteName: domain))
             defaults.set("open,favorites", forKey: "reviewFolderSidebarSectionOrder")
             defaults.set(true, forKey: "reviewFolderSidebarOpenExpanded")

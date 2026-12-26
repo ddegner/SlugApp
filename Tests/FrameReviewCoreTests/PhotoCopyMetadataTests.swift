@@ -12,7 +12,7 @@ import UniformTypeIdentifiers
 struct PhotoCopyMetadataTests {
     @Test(arguments: [true, false])
     func reviewedMetadataTracksACompanionExcludedFromTheCopy(companionChanged: Bool) async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReviewTemplateCompanion-\(UUID())")
+        let root = testTemporaryDirectory.appending(path: "FrameReviewTemplateCompanion-\(UUID())")
         let source = root.appending(path: "Source")
         let destination = root.appending(path: "Destination")
         for folder in [source, destination] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
@@ -52,7 +52,7 @@ struct PhotoCopyMetadataTests {
 
     @Test(arguments: [false, true])
     func jpegDeliveryEmbedsAllSavedFieldsAndHonorsClears(applyTemplate: Bool) async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReviewJPEGDelivery-\(UUID())")
+        let root = testTemporaryDirectory.appending(path: "FrameReviewJPEGDelivery-\(UUID())")
         let source = root.appending(path: "Source")
         let destination = root.appending(path: "Delivery")
         for folder in [source, destination] {
@@ -114,7 +114,7 @@ struct PhotoCopyMetadataTests {
 
     @Test(arguments: [false, true])
     func protectedJPEGDeliveryRequiresExplicitSidecarOnlyPolicy(applyTemplate: Bool) async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReviewProtectedCopy-\(UUID())")
+        let root = testTemporaryDirectory.appending(path: "FrameReviewProtectedCopy-\(UUID())")
         let source = root.appending(path: "Source")
         let destination = root.appending(path: "Delivery")
         for folder in [source, destination] {
@@ -155,7 +155,7 @@ struct PhotoCopyMetadataTests {
     }
 
     @Test func standaloneCopyAndExportEmbedSavedEditorialMetadataInBothRecords() async throws {
-        let source = FileManager.default.temporaryDirectory.appending(path: "FrameReviewJPEGExport-\(UUID())")
+        let source = testTemporaryDirectory.appending(path: "FrameReviewJPEGExport-\(UUID())")
         try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: source) }
         let jpeg = source.appending(path: "Frame.jpg")
@@ -251,7 +251,7 @@ struct PhotoCopyMetadataTests {
     func transferTemplateProjectsAuthoredFieldsToRequestedOutputMembers(
         _ transfer: Transfer, _ policy: FrameReviewMetadata.MetadataWritePolicy
     ) async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReviewTransferProjection-\(UUID())")
+        let root = testTemporaryDirectory.appending(path: "FrameReviewTransferProjection-\(UUID())")
         let source = root.appending(path: "Source")
         let destination = root.appending(path: "Destination")
         for folder in [source, destination] {
@@ -341,7 +341,7 @@ struct PhotoCopyMetadataTests {
     }
 
     @Test func strictJPEGCopyIncludesTheExistingSidecarWhenCheckingPriority() async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: "StrictCopy-\(UUID())")
+        let root = testTemporaryDirectory.appending(path: "StrictCopy-\(UUID())")
         let source = root.appending(path: "Source")
         let destination = root.appending(path: "Destination")
         for folder in [source, destination] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
@@ -379,7 +379,7 @@ struct PhotoCopyMetadataTests {
     }
 
     @Test func jpegOnlyCopyUsesThePairedRAWForTemplateInheritanceWithoutCopyingIt() async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReviewJPEGOnlyTemplate-\(UUID())")
+        let root = testTemporaryDirectory.appending(path: "FrameReviewJPEGOnlyTemplate-\(UUID())")
         let source = root.appending(path: "Source")
         let destination = root.appending(path: "Destination")
         for folder in [source, destination] {
@@ -414,7 +414,7 @@ struct PhotoCopyMetadataTests {
 
     @Test(arguments: ["raf", "dng"])
     func ingestWritesXMPForSidecarFormatsAndRejectsBrokenEmbeddingTargets(fileExtension: String) async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReviewCopyUnsupported-\(UUID())")
+        let root = testTemporaryDirectory.appending(path: "FrameReviewCopyUnsupported-\(UUID())")
         let source = root.appending(path: "Source")
         let destination = root.appending(path: "Destination")
         for folder in [source, destination] {
@@ -448,7 +448,7 @@ struct PhotoCopyMetadataTests {
     }
 
     @Test func copyReviewBlocksPartialDeliveryWhenAnImageCannotEmbed() async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReviewCopyReviewFallback-\(UUID())")
+        let root = testTemporaryDirectory.appending(path: "FrameReviewCopyReviewFallback-\(UUID())")
         let source = root.appending(path: "Source")
         let destination = root.appending(path: "Destination")
         for folder in [source, destination] {
@@ -478,7 +478,7 @@ struct PhotoCopyMetadataTests {
 
     @Test(arguments: [false, true])
     func incrementalIngestKeepsEarlierVerifiedMediaWhenOnlyEmbeddingPolicyChanges(startWithEmbedding: Bool) async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReviewIngestPolicy-\(UUID())")
+        let root = testTemporaryDirectory.appending(path: "FrameReviewIngestPolicy-\(UUID())")
         let source = root.appending(path: "Source")
         let destination = root.appending(path: "Destination")
         for folder in [source, destination] {
@@ -527,7 +527,7 @@ struct PhotoCopyMetadataTests {
     func backupFailureKeepsPublishedMediaAndDoesNotResumeAfterSourceChanges(
         _ policy: FrameReviewMetadata.MetadataWritePolicy
     ) async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReviewProjectedBackup-\(UUID())")
+        let root = testTemporaryDirectory.appending(path: "FrameReviewProjectedBackup-\(UUID())")
         let volume = try #require(ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_BACKUP_VOLUME"])
         let source = root.appending(path: "Source")
         let primary = root.appending(path: "Primary")
@@ -591,7 +591,7 @@ struct PhotoCopyMetadataTests {
     }
 
     @Test func generatedSidecarStaysPublishedWithoutResumingAndKeepsOriginals() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("FrameReviewCopyTemplate-\(UUID())")
+        let root = testTemporaryDirectory.appendingPathComponent("FrameReviewCopyTemplate-\(UUID())")
         let source = root.appendingPathComponent("source")
         let destination = root.appendingPathComponent("destination")
         try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
@@ -641,7 +641,7 @@ struct PhotoCopyMetadataTests {
 
     @Test(arguments: Transfer.allCases)
     func supplementalSlotsRemainAsPublishedWithoutReplay(_ transfer: Transfer) async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReviewSupplemental-\(UUID())")
+        let root = testTemporaryDirectory.appending(path: "FrameReviewSupplemental-\(UUID())")
         let source = root.appending(path: "Source", directoryHint: .isDirectory)
         let destination = root.appending(path: "Destination", directoryHint: .isDirectory)
         for folder in [source, destination] {
@@ -693,7 +693,7 @@ struct PhotoCopyMetadataTests {
     }
 
     @Test func inheritedEditorialFieldsSurviveAnUnrelatedInvalidPNGRating() throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReviewSupplementalPNG-\(UUID())")
+        let root = testTemporaryDirectory.appending(path: "FrameReviewSupplementalPNG-\(UUID())")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
         let image = root.appending(path: "Fixture.png")
@@ -735,7 +735,7 @@ struct PhotoCopyMetadataTests {
     }
 
     @Test func aSidecarAppearingAfterReviewLeavesTheNewDestinationUncreated() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("FrameReviewLateCopyXMP-\(UUID())")
+        let root = testTemporaryDirectory.appendingPathComponent("FrameReviewLateCopyXMP-\(UUID())")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let photo = root.appendingPathComponent("Frame.jpg")
@@ -757,7 +757,7 @@ struct PhotoCopyMetadataTests {
 
     @Test(arguments: Transfer.allCases)
     func captureTimeTemplateResolvesEachSourceThroughTheJournal(_ transfer: Transfer) async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReviewCaptureTime-\(UUID())")
+        let root = testTemporaryDirectory.appending(path: "FrameReviewCaptureTime-\(UUID())")
         let source = root.appending(path: "source", directoryHint: .isDirectory)
         let destination = root.appending(path: "destination", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
@@ -820,7 +820,7 @@ struct PhotoCopyMetadataTests {
 
     @Test(arguments: Transfer.allCases)
     func fixedDateUsesTheEditorialOrCameraClockAndPersistsBirthFallback(_ transfer: Transfer) async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReviewFixedDate-\(UUID())")
+        let root = testTemporaryDirectory.appending(path: "FrameReviewFixedDate-\(UUID())")
         let source = root.appending(path: "Source", directoryHint: .isDirectory)
         let destination = root.appending(path: "Destination", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
@@ -890,7 +890,7 @@ struct PhotoCopyMetadataTests {
 
     @Test(arguments: Transfer.allCases)
     func todayKeepsOneLocalDayFromPreviewThroughReopenedTransfer(_ transfer: Transfer) async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReviewToday-\(UUID())")
+        let root = testTemporaryDirectory.appending(path: "FrameReviewToday-\(UUID())")
         let source = root.appending(path: "Source", directoryHint: .isDirectory)
         let destination = root.appending(path: "Destination", directoryHint: .isDirectory)
         let newDestination = root.appending(path: "New Destination", directoryHint: .isDirectory)
@@ -968,7 +968,7 @@ struct PhotoCopyMetadataTests {
 
     @Test(arguments: Transfer.allCases)
     func templateVariablesUseEachSourceAndKeepThePreviewCreationDayOnReopen(_ transfer: Transfer) async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReviewVariables-\(UUID())")
+        let root = testTemporaryDirectory.appending(path: "FrameReviewVariables-\(UUID())")
         let source = root.appending(path: "Source", directoryHint: .isDirectory)
         let destination = root.appending(path: "Destination", directoryHint: .isDirectory)
         let newDestination = root.appending(path: "New Destination", directoryHint: .isDirectory)
@@ -1062,7 +1062,7 @@ struct PhotoCopyMetadataTests {
 
     @Test(arguments: Transfer.allCases)
     func containerCaptureClockAppliesToNewTransfersAndPreservesAcceptedLegacyOutput(_ transfer: Transfer) async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReviewContainerClock-\(UUID())")
+        let root = testTemporaryDirectory.appending(path: "FrameReviewContainerClock-\(UUID())")
         let source = root.appending(path: "Source", directoryHint: .isDirectory)
         let destination = root.appending(path: "Destination", directoryHint: .isDirectory)
         let legacyDestination = root.appending(path: "Legacy Destination", directoryHint: .isDirectory)
@@ -1118,7 +1118,7 @@ struct PhotoCopyMetadataTests {
 
     @Test(arguments: Transfer.allCases)
     func captureOnlyWithoutCameraTimeCopiesOnlyExistingFiles(_ transfer: Transfer) async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReviewCaptureOnly-\(UUID())")
+        let root = testTemporaryDirectory.appending(path: "FrameReviewCaptureOnly-\(UUID())")
         let source = root.appending(path: "source", directoryHint: .isDirectory)
         let destination = root.appending(path: "destination", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
@@ -1157,7 +1157,7 @@ struct PhotoCopyMetadataTests {
 
     @Test(arguments: [false, true])
     func plainCopyPublishesOnlyConfirmedMembers(paired: Bool) async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReviewPlainCopyLateXMP-\(UUID())")
+        let root = testTemporaryDirectory.appending(path: "FrameReviewPlainCopyLateXMP-\(UUID())")
         let source = root.appending(path: "Source", directoryHint: .isDirectory)
         let destination = root.appending(path: "Destination", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
@@ -1190,7 +1190,7 @@ struct PhotoCopyMetadataTests {
 
     @Test(arguments: Transfer.allCases)
     func captureOnlyGuardsAgainstASidecarAppearingAfterPreviewAndAfterReopen(_ transfer: Transfer) async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReviewCaptureOnlyLateXMP-\(UUID())")
+        let root = testTemporaryDirectory.appending(path: "FrameReviewCaptureOnlyLateXMP-\(UUID())")
         let source = root.appending(path: "source", directoryHint: .isDirectory)
         let destination = root.appending(path: "destination", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
@@ -1245,7 +1245,7 @@ struct PhotoCopyMetadataTests {
 
     @Test(arguments: Transfer.allCases)
     func editorialAndShortDatesKeepReviewedFallbacksWhenTransferReopens(_ transfer: Transfer) async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReviewEditorialVariables-\(UUID())")
+        let root = testTemporaryDirectory.appending(path: "FrameReviewEditorialVariables-\(UUID())")
         let source = root.appending(path: "Source", directoryHint: .isDirectory)
         let destination = root.appending(path: "Destination", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
@@ -1300,7 +1300,7 @@ struct PhotoCopyMetadataTests {
     }
 
     @Test func editorialVariablesUseTheDateSetByTheTemplateAndPreserveTheCaptureDay() async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReviewFixedVariables-\(UUID())")
+        let root = testTemporaryDirectory.appending(path: "FrameReviewFixedVariables-\(UUID())")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let image = root.appending(path: "Desk.jpg")

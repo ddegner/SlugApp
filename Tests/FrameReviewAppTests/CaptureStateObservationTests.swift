@@ -64,7 +64,7 @@ struct CaptureStateObservationTests {
     }
 
     @Test func editingCaptionDoesNotNotifyAnotherFieldOrPhoto() async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: "FrameReview-Observation-" + UUID().uuidString)
+        let root = testTemporaryDirectory.appending(path: "FrameReview-Observation-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         try Data([1]).write(to: root.appending(path: "Photo.jpg"))

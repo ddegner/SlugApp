@@ -70,7 +70,7 @@ final class PrintLayoutUITests: XCTestCase {
         defer { fixture.stop() }
         try await fixture.start(openPreview: false)
         let filename = "Slug-Proof-\(UUID())"
-        let destination = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
+        let destination = fixture.root.appending(path: "Child", directoryHint: .isDirectory)
         let file = destination.appending(path: "\(filename).pdf")
         defer { try? FileManager.default.removeItem(at: file) }
         let app = fixture.app

@@ -158,7 +158,7 @@ struct NEFEmbeddingTests {
         let photos: URL
 
         init() throws {
-            root = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
+            root = testPrivateDirectory
                 .appending(path: "frame-review-nef-embedding-" + UUID().uuidString, directoryHint: .isDirectory)
             photos = root.appending(path: "Photos", directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)

@@ -57,7 +57,7 @@ struct CameraPreviewTests {
 
     @Test func diskReplayPreservesCameraColorOrientationAndCacheIdentity() async throws {
         let file = try fixture(indexed(jpeg(width: 2400, height: 1350, orientation: 8), jpeg()))
-        let cache = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        let cache = testTemporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         defer {
             try? FileManager.default.removeItem(at: cache)
             try? FileManager.default.removeItem(at: file.url)
@@ -156,7 +156,7 @@ struct CameraPreviewTests {
     }
 
     private func fixture(_ bytes: Data) throws -> PhotoFile {
-        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".jpg")
+        let url = testTemporaryDirectory.appending(path: UUID().uuidString + ".jpg")
         try bytes.write(to: url)
         return try #require(PhotoFile(url: url, kind: .raster))
     }

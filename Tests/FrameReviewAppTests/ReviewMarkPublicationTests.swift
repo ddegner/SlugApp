@@ -263,7 +263,7 @@ struct ReviewMarkPublicationTests {
 
     @MainActor
     private struct Fixture {
-        let root = FileManager.default.temporaryDirectory.appending(path: "frame-review-mark-sweep-" + UUID().uuidString)
+        let root = testTemporaryDirectory.appending(path: "frame-review-mark-sweep-" + UUID().uuidString)
         let photos: URL
         let workspace: Workspace
         let tab: ReviewTab

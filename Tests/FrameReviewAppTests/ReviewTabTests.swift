@@ -1006,7 +1006,7 @@ struct ReviewTabTests {
     }
 
     private func withFolder(_ run: (URL) async throws -> Void) async throws {
-        let root = URL(filePath: "/private/tmp", directoryHint: .isDirectory)
+        let root = testPrivateDirectory
             .appendingPathComponent("frame-review-tests-" + UUID().uuidString.lowercased(), isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }

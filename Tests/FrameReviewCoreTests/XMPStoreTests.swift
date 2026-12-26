@@ -1630,7 +1630,7 @@ final class XMPStoreTests: XCTestCase {
     }
 
     private func withFixture(_ test: (URL) async throws -> Void) async throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("FrameReview-XMP-\(UUID().uuidString)", isDirectory: true)
+        let folder = testTemporaryDirectory.appendingPathComponent("FrameReview-XMP-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: folder) }
         try await test(folder.appendingPathComponent("Fixture.xmp"))

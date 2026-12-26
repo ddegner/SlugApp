@@ -143,7 +143,7 @@ struct DNGXMPStoreTests {
     }
 
     private func temporaryFolder() throws -> URL {
-        let directory = FileManager.default.temporaryDirectory
+        let directory = testTemporaryDirectory
             .appending(path: "FrameReviewDNG-" + UUID().uuidString, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         return directory
