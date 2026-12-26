@@ -649,6 +649,18 @@ extension Workspace {
         return { [weak self] in self?.finishFileCommand(inputs) }
     }
 
+    func checkExportTransferConflict() throws {
+        guard transferTask != nil, let job = currentJob, let reservation = exports.reservation else { return }
+        // Ingest releases each verified destination group for review.
+        let waiting = transferReservations?[job.id]?.captureIDs ?? []
+        for item in job.items {
+            let released = job.isIngest && !waiting.contains(CopyDestinations.captureID(for: item.destination))
+            if reservation.conflicts(with: item.source) || reservation.conflicts(with: item.destination, released: released) {
+                throw HandoffAdmissionError(reason: "Wait for \(job.summary.workflow.rawValue) to finish using this source or destination.")
+            }
+        }
+    }
+
     func startExport(
         _ draft: ExportDraft, excluding excluded: Set<String> = [],
         runPlugin: @escaping ExportWorkflow.PluginLauncher = ExportPluginRunner.launch
@@ -664,17 +676,7 @@ extension Workspace {
             exports.waitingForMetadata = needsDeliveryMetadataWait(for: inputs.captures)
             defer { exports.waitingForMetadata = false }
             try await awaitEarlierMetadata(for: inputs)
-            if transferTask != nil, let job = currentJob, let reservation = exports.reservation {
-                // Ingest releases each verified destination group as soon as
-                // it can be reviewed. The card and output tree stay protected.
-                let waiting = transferReservations?[job.id]?.captureIDs ?? []
-                for item in job.items {
-                    let released = job.isIngest && !waiting.contains(CopyDestinations.captureID(for: item.destination))
-                    if reservation.conflicts(with: item.source) || reservation.conflicts(with: item.destination, released: released) {
-                        throw HandoffAdmissionError(reason: "Wait for \(job.summary.workflow.rawValue) to finish using this source or destination.")
-                    }
-                }
-            }
+            try checkExportTransferConflict()
             for capture in inputs.captures {
                 var required = filesOnly
                 if required?.sidecarToEmbed(for: capture, requested: embed) != nil { required?.insert(.xmp) }

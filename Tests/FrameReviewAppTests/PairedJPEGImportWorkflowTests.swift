@@ -10,6 +10,42 @@ import UniformTypeIdentifiers
 struct PairedJPEGImportWorkflowTests {
     nonisolated private static let nikonPath = ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_NIKON_NEF"]
 
+    @Test(arguments: [ReviewMode.grid, .preview, .compare])
+    func importAndEmbedFollowTheEditorFromCommandThroughApply(mode: ReviewMode) async throws {
+        try await withMetadataFrames(count: 2, writer: XMPStore()) { w, tab, frames, _ in
+            let image = try #require(frames[1].pairedJPEGMetadataSource)
+            let original = try await w.metadata.readJPEG(image)
+            _ = try await w.metadata.embedJPEG(.init(caption: .set("On camera")), in: image, expected: original.version)
+            let bytes = try Data(contentsOf: image.url)
+            let photos = try await scanTestCaptures(in: tab.lease.url)
+            tab.replaceCaptures(photos, complete: true, marks: [:], ratings: [:])
+            tab.mode = mode
+            if mode == .compare { tab.reference = photos[0].id }
+            tab.focus = photos[1].id
+            tab.selection = mode == .grid ? [] : [photos[0].id]
+            let originalSelection = tab.selection
+            let context = try #require(ReviewCommandContext(.importPairedJPEG, tab: tab, mode: mode))
+            #expect(w.embeddingRequest(in: .jpeg, surfaceMode: mode)?.captures == [photos[1]])
+            let action = w.reviewCommandAction(.importPairedJPEG, surfaceMode: mode)
+            try #require(action.isEnabled)
+            action.perform()
+            let request = try #require(w.pairedJPEGImport)
+            let review = try await w.preparePairedJPEGMetadataImport(.fillMissing, request: request)
+            #expect(review.selection == [photos[1].id])
+            tab.focus = photos[0].id
+            #expect(!context.matches(tab, mode: mode))
+            #expect(throws: BatchTemplateReviewError.self) { try w.applyBatchTemplate(review) }
+            tab.focus = photos[1].id
+            let execution = try w.applyBatchTemplate(review)
+            w.pairedJPEGImport = nil
+            await execution.waitForCompletion()
+            #expect(try await w.metadata.read(photos[1].sidecar).metadata.caption == "On camera")
+            #expect(!FileManager.default.fileExists(atPath: photos[0].sidecar.path))
+            #expect(try Data(contentsOf: image.url) == bytes)
+            #expect(tab.selection == originalSelection)
+        }
+    }
+
     @Test(arguments: [true, false])
     func reviewedImportKeepsJPEGAsSourceThroughPreviewAndStop(stop: Bool) async throws {
         try await withMetadataFrames(count: 1, writer: XMPStore()) { workspace, tab, frames, _ in

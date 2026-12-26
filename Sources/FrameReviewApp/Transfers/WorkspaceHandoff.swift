@@ -9,10 +9,25 @@ struct HandoffAdmissionError: LocalizedError {
 extension Workspace {
     var handoffAdmissionCaptureIDs: Set<String> { transferWorkflow.admittedCaptureIDs }
 
-    func deliverySelection(in mode: ReviewMode) -> [PhotoCapture]? {
+    /// Inspect earlier removals at acceptance only. Later jobs may already
+    /// have hidden these photos by the time this command executes.
+    func pendingMutationBlock(for id: String) -> String? {
+        if reviewHistoryBlocksWrites(to: id) { return "Wait for Undo or Redo to finish." }
+        if transferWorkflow.fileJobs.contains(where: { $0.trash?.captureIDs.contains(id) == true }) {
+            return "Wait for Move to Trash to finish."
+        }
+        if catalogDelivery.containsPendingPhoto(id) { return "Wait for the Capture One catalog handoff to finish." }
+        if metadataSaves.fileCommands.values.contains(where: { $0.access == .removal && $0.includes(id) }) {
+            return "Wait for the move to finish."
+        }
+        return nil
+    }
+
+    func deliverySelection(in mode: ReviewMode, loadingHistory: Bool = false) -> [PhotoCapture]? {
         let captures = fileTargets(in: mode)
-        guard canOpenHandoff, !captures.isEmpty, captures.allSatisfy({
-            !$0.hasAmbiguousCompanions && transferBlock(for: $0, afterAcceptedCommands: true) == nil
+        guard !isQuitting, !hasReviewModal, canOpenHandoff, !captures.isEmpty, captures.allSatisfy({
+            !$0.hasAmbiguousCompanions && pendingMutationBlock(for: $0.id) == nil
+                && transferBlock(for: $0, afterAcceptedCommands: true, loadingHistory: loadingHistory) == nil
         }) else { return nil }
         return captures
     }
@@ -48,7 +63,9 @@ extension Workspace {
             return "Wait for the metadata save for \(capture.filename)."
         }
         if capture.hasAmbiguousCompanions { return "Resolve the file companions for \(capture.filename)." }
-        if metadataSaves.interruptedSidecars[capture.id] != nil { return "\(capture.filename). \(InterruptedSidecarWrite.message)" }
+        if filesOnly?.contains(.xmp) != false, metadataSaves.interruptedSidecars[capture.id] != nil {
+            return "\(capture.filename). \(InterruptedSidecarWrite.message)"
+        }
         if let error = marksStore.error(for: capture.id) {
             // Only an error with a known, independent destination can be ignored.
             guard filesOnly != nil, marksStore.hasFailedWrite(for: capture.id),
@@ -127,7 +144,10 @@ extension Workspace {
             }
         }
         // Finder and Continue supply individual files. Only final conflict choices identify removals.
-        var problem = readsMetadata && !explicitFiles ? captures.lazy.compactMap { self.unsubmittedProblem(for: $0) }.first : nil
+        var problem = ids.lazy.compactMap { self.pendingMutationBlock(for: $0) }.first
+        if problem == nil, readsMetadata && !explicitFiles {
+            problem = captures.lazy.compactMap { self.unsubmittedProblem(for: $0) }.first
+        }
         if explicitFiles, let photo = captures.first(where: { hasUnorderedWrite(for: $0.id) }) {
             problem = "Wait for the metadata save for \(photo.filename)."
         }
@@ -148,11 +168,16 @@ extension Workspace {
         return !draft.editsToSave.isEmpty || draft.invalidKeywordInput != nil
     }
 
-    private func unsubmittedProblem(for photo: PhotoCapture) -> String? {
+    private func unappliedMetadataProblem(for photo: PhotoCapture) -> String? {
         if let issue = selectionHandoffBlock(for: photo) { return issue }
         if hasPendingEditorialPaste(for: photo.id), editorialPastes[photo.id]?.save == nil {
             return "Save the metadata paste for \(photo.filename) first."
         }
+        return nil
+    }
+
+    private func unsubmittedProblem(for photo: PhotoCapture) -> String? {
+        if let problem = unappliedMetadataProblem(for: photo) { return problem }
         if hasUnsubmittedDraft(for: photo.id) {
             return "Save the metadata draft for \(photo.filename) first."
         }
@@ -243,6 +268,7 @@ extension Workspace {
         metadataSaves.advanceAcceptedCapture(id, updating: update)
         for command in metadataSaves.fileCommands.values { command.selection.advance(id, updating: update) }
         copyDraft?.selection?.advance(id, updating: update)
+        printLayout.selection?.inputs.advance(id, updating: update)
         exports.advance(id, updating: update)
     }
 
@@ -267,6 +293,10 @@ extension Workspace {
         transferWorkflow.releaseAdmission()
     }
 
+    func canRenamePreviewPhoto(_ photo: PhotoCapture, in tab: ReviewTab) -> Bool {
+        tab.isCandidate(photo, in: tab.previewMode) && renameProblem(for: [photo], in: tab) == nil
+    }
+
     var canRename: Bool { renameSelectionProblem == nil }
 
     var renameSelectionProblem: String? { renameSelectionProblem(in: activeReviewMode) }
@@ -288,7 +318,10 @@ extension Workspace {
         guard captures.allSatisfy({ tab.byID[$0.id] == $0 }) else { return XMPStoreError.sourceChanged.localizedDescription }
         // Earlier accepted writes finish before planning. A staged edit still needs a decision.
         return captures.lazy.compactMap { capture -> String? in
-            if let block = self.transferBlock(for: capture, afterAcceptedCommands: true) { return block }
+            if let block = self.pendingMutationBlock(for: capture.id) ?? self.transferBlock(for: capture, afterAcceptedCommands: true) {
+                return block
+            }
+            if let block = self.unappliedMetadataProblem(for: capture) { return block }
             if self.marksStore.isWriting(capture.id) || self.draftStore.autosaves[capture.id] != nil
                 || !self.orderedTransferIDs(for: capture).isEmpty { return nil }
             return self.renameDraftBlock(for: capture)

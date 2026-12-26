@@ -14,7 +14,10 @@ struct PhotoCopyPlanningTests {
         let alias = fixture.root.appendingPathComponent("Alias", isDirectory: true)
         try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: fixture.output)
         let identity = try #require(FolderScanRootIdentity.identity(at: alias))
-        let drop = try await PhotoDropPlan.prepare(.files([xmp, local, jpeg, jpeg]), staged: [staged],
+        let inputAlias = fixture.root.appendingPathComponent("InputAlias", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: inputAlias, withDestinationURL: fixture.source)
+        let sameJPEG = inputAlias.appending(path: "Frame.jpg")
+        let drop = try await PhotoDropPlan.prepare(.files([xmp, local, jpeg, sameJPEG, jpeg]), staged: [staged],
                                                    move: true, destination: alias, identity: identity)
         let plan = try #require(drop)
         #expect(plan.groups.map(\.files) == [[xmp, jpeg], [staged]])

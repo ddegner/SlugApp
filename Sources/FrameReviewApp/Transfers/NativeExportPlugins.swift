@@ -174,6 +174,7 @@ extension Workspace {
         }
         @MainActor func execute() async throws {
             try await awaitEarlierMetadata(for: inputs)
+            try checkExportTransferConflict()
             try Task.checkCancellation()
             let captures = inputs.captures
             let originalsOnly = move == nil && naming.filesOnly != nil ? files : nil

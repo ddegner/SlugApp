@@ -703,21 +703,27 @@ extension Workspace {
                     if !Task.isCancelled { needsBatchRecovery = false }
                 }
                 let stopped = try await operations.stoppedIngest()
-                let jobs = try await operations.unfinishedJobs(kind: .rename)
-                var reservations = await Task.detached(priority: .utility) {
+                let jobs = try await operations.unfinishedJobs()
+                let (history, unresolved) = await Task.detached(priority: .utility) {
                     var reservations: [UUID: TransferReservation] = [:]
+                    var unresolved = Set<String>()
                     for job in jobs {
-                        reservations[job.id] = TransferReservation(job: job)
+                        if job.kind == .rename { reservations[job.id] = TransferReservation(job: job) }
+                        for output in job.unresolvedIngestDestinations {
+                            unresolved.insert(CopyDestinations.captureID(for: PhotoLibrary.resolvedMemberURL(output)))
+                        }
                     }
-                    return reservations
+                    return (reservations, unresolved)
                 }.value
                 guard !Task.isCancelled else { return }
+                var reservations = history
                 if let id = dropJobStatus?.id, let drop = transferWorkflow.reservations?[id] {
                     reservations[id] = drop
                 }
                 if stopped?.id != transferWorkflow.stoppedIngest?.id {
                     transferWorkflow.stoppedIngest = stopped.map { .transfer($0, progress: nil, phase: .stopped) }
                 }
+                transferWorkflow.unresolvedIngestOutputs = unresolved
                 transferWorkflow.reservations = reservations
             }
             catch {
@@ -732,18 +738,25 @@ extension Workspace {
         operationsError == nil ? "Checking transfer history." : "The transfer journal is unavailable."
     }
 
-    func transferBlock(for capture: PhotoCapture, afterAcceptedCommands: Bool = false) -> String? {
+    func transferBlock(for capture: PhotoCapture, afterAcceptedCommands: Bool = false, loadingHistory: Bool = false) -> String? {
         if trashingPhotoIDs.contains(capture.id) { return "Wait for Move to Trash to finish." }
         let ordered = afterAcceptedCommands ? orderedTransferIDs(for: capture) : []
         if handoffAdmissionCaptureIDs.contains(capture.id) {
             return captureOneCatalogStatus == nil ? "Wait for Export to finish preparing this photo."
                 : "Wait for the Capture One catalog handoff to finish."
         }
-        guard let transferReservations else { return transferHistoryBlock }
-        guard !transferReservations.isEmpty else { return nil }
+        guard let transferReservations else { return loadingHistory && operationsError == nil ? nil : transferHistoryBlock }
+        // Inspection restricts use of the split output as a photo, without
+        // claiming its source or preventing a fresh, verified transfer plan.
+        let unresolved = transferWorkflow.unresolvedIngestOutputs
+        guard !transferReservations.isEmpty || !unresolved.isEmpty else { return nil }
+        let file = PhotoLibrary.resolvedMemberURL(capture.primary.url)
+        if unresolved.contains(CopyDestinations.captureID(for: file)) {
+            return "Check the incomplete Ingest for \(capture.filename) before using this photo."
+        }
         var reservations = transferReservations
         for id in ordered { reservations[id] = nil }
-        return transferBlock(for: PhotoLibrary.resolvedMemberURL(capture.primary.url), in: reservations)
+        return transferBlock(for: file, in: reservations)
     }
 
     private func transferBlock(for file: URL, in reservations: [UUID: TransferReservation]) -> String? {
@@ -812,7 +825,11 @@ extension Workspace {
         }
         for id in remaining {
             if let image = draftStore.autosaves[id]?.capture.primary ?? draftStore.draft(for: id)?.source { reserve(image) }
-            else { occupied.insert(PhotoLibrary.identifierComponent(id, caseSensitive: false)) }
+            else if let path = PhotoCapture.filenamePath(for: id) {
+                occupied.insert(CopyDestinations.captureID(for: PhotoLibrary.resolvedMemberURL(URL(filePath: path))))
+            } else {
+                occupied.insert(PhotoLibrary.identifierComponent(id, caseSensitive: false))
+            }
         }
         return occupied
     }

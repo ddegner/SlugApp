@@ -252,22 +252,30 @@ private func updateReviewTitlebarSeparator(for window: NSWindow, dark: Bool) {
 
 @MainActor
 private final class ReviewApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
-    // AppKit reaches the delegate only when the current responder has no Copy action.
-    private var photoCopy: ReviewCommandAction? {
+    // Text fields keep their native actions. AppKit falls back here when
+    // the focused photo surface does not implement the selector.
+    private func photoAction(_ command: ShortcutCommand) -> ReviewCommandAction? {
         guard let workspace, let window = NSApp.keyWindow,
               let role = workspace.windowRouter.role(of: window), workspace.permitsReviewInteraction(in: window),
               let target = workspace.focusCoordinator(for: role).actualTarget(in: window),
               [.grid, .filmstrip, .canvas].contains(target) else { return nil }
-        return workspace.reviewCommandAction(.copyToClipboard, surfaceMode: workspace.reviewMode(for: role))
+        return workspace.reviewCommandAction(command, surfaceMode: workspace.reviewMode(for: role))
     }
 
     @objc func copy(_ sender: Any?) {
-        guard let action = photoCopy, action.isEnabled else { return }
-        action.perform()
+        photoAction(.copyToClipboard)?.perform()
+    }
+
+    @objc func selectAll(_ sender: Any?) {
+        photoAction(.selectAllPhotos)?.perform()
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        menuItem.action != #selector(copy(_:)) || photoCopy?.isEnabled == true
+        switch menuItem.action {
+        case #selector(copy(_:)): photoAction(.copyToClipboard)?.isEnabled == true
+        case #selector(selectAll(_:)): photoAction(.selectAllPhotos)?.isEnabled == true
+        default: true
+        }
     }
 
     weak var workspace: Workspace?

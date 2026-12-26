@@ -914,7 +914,7 @@ extension FileOperations {
                 let (source, version) = try readPlannedSource(original, seen: &sources, reviewed: reviewedFiles[original])
                 let parent = source.deletingLastPathComponent()
                 let name = try recipe?.filename(groupOffset: group, extension: source.captureFileExtension,
-                                                original: originalStems?[index] ?? files[0].deletingPathExtension().lastPathComponent)
+                                                original: originalStems?[index] ?? MediaFileKind.captureStem(files[0].lastPathComponent as NSString))
                     ?? source.lastPathComponent
                 if recipe != nil { try Self.checkSidecarName(source, renamedTo: name) }
                 let folders: [(FileJobRole, JobDirectory)]

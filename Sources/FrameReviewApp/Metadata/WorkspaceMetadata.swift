@@ -88,17 +88,13 @@ extension Workspace {
     func metadataWriteProblem(for capture: PhotoCapture, in tab: ReviewTab,
                               finishingAcceptedEdit: Bool = false) -> String? {
         if !finishingAcceptedEdit {
-            if metadataSaves.fileCommands.values.contains(where: { $0.access == .removal && $0.includes(capture.id) }) {
-                return "Wait for the move to finish."
-            }
-            if pendingTrashCaptureIDs.contains(capture.id) { return "Wait for Move to Trash to finish." }
+            if let block = pendingMutationBlock(for: capture.id) { return block }
             if exports.reservation?.blocksMetadata(for: capture.primary.url) == true { return "Wait for Export to finish." }
         }
         guard tab.canReviewPhotos, tab.canWrite else {
             return tab.isDriveDisconnected ? "The photo’s drive is disconnected." : "Metadata needs a writable folder."
         }
         if capture.hasAmbiguousCompanions { return "Check ambiguous companion files." }
-        if reviewHistoryBlocksWrites(to: capture.id) { return "Wait for Undo or Redo to finish." }
         return transferBlock(for: capture, afterAcceptedCommands: true) ?? sidecarWriteProblem(for: capture)
     }
 
@@ -131,8 +127,8 @@ extension Workspace {
         }
         let visible = value ?? .tag(targets.contains { !marksStore.entry(for: $0.id).displayedTag })
         let lease = tab.lease
-        let inspecting = targets.count == 1 && activeTab === tab && tab.focus == first.id
-            && (mode == .preview || mode == .compare)
+        let inspecting = targets.count == 1 && activeTab === tab && !tab.usesThumbnailSelection(in: mode)
+            && tab.focused(in: mode)?.id == first.id
         let holdFrame = inspecting && !clearingFolder && !preferences.autoAdvance
         func changesSelection() -> Bool {
             if holdFrame { return false }
@@ -222,10 +218,10 @@ extension Workspace {
         for photo in targets { marksStore.showQueuedMark(visible, command: history.id, for: photo.id) }
         let advance: MarkAdvance = inspecting ? .focusedFrame : .removedSelection
         if inspecting { tab.cancelPendingReviewPosition() }
-        if holdFrame { tab.holdFocusedFrame() }
+        if holdFrame, mode != .survey { tab.holdFocusedFrame() }
         switch visible {
         case .tag(let picked):
-            if mode == .survey, !clearingFolder, !picked { tab.selection.subtract(targets.map(\.id)) }
+            if mode == .survey, !clearingFolder, !picked { tab.removeFromSelection(Set(targets.map(\.id))) }
             refreshTagProjection(in: tab, surfaceMode: mode, advance: clearingFolder ? nil : advance)
         case .rating:
             updateAfterMark(in: tab, refresh: tab.hasRatingFilter || tab.sort == .rating, advance: advance,

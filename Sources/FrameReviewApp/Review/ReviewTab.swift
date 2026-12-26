@@ -326,7 +326,8 @@ final class ReviewTab: Identifiable {
     @ObservationIgnored var dates: [String: Date] = [:]
     @ObservationIgnored var datedRevisions: [String: String] = [:]
     @ObservationIgnored var completedOnce = false
-    @ObservationIgnored private(set) var resolvedFolderPath: [String]
+    @ObservationIgnored private(set) var resolvedFolder: URL
+    var resolvedFolderPath: [String] { resolvedFolder.pathComponents }
     @ObservationIgnored private var authorizedVolumeUUID: String?
     @ObservationIgnored private var disconnectedLease: FolderLease?
     @ObservationIgnored private var searchableFilenames: [FilenameFindNames]?
@@ -429,7 +430,7 @@ final class ReviewTab: Identifiable {
     init(lease: FolderLease, session: SavedReviewSession? = nil, includesSubfolders: Bool = false) {
         self.lease = lease
         self.includesSubfolders = includesSubfolders
-        resolvedFolderPath = lease.url.resolvingSymlinksInPath().pathComponents
+        resolvedFolder = lease.url.resolvingSymlinksInPath()
         authorizedVolumeUUID = lease.currentVolumeUUID
         canWrite = PhotoLibrary.isLocalAPFS(lease.url)
         if let session {
@@ -535,7 +536,7 @@ final class ReviewTab: Identifiable {
 
     func relocateLease(_ lease: FolderLease) {
         self.lease = lease
-        resolvedFolderPath = lease.url.resolvingSymlinksInPath().pathComponents
+        resolvedFolder = lease.url.resolvingSymlinksInPath()
         authorizedVolumeUUID = lease.currentVolumeUUID
         canWrite = PhotoLibrary.isLocalAPFS(lease.url)
     }
@@ -688,8 +689,15 @@ final class ReviewTab: Identifiable {
         for capture in scannedCaptures where capture.usesFilenameID {
             let legacyID = capture.primary.url.path
             guard let legacy = updated[legacyID], legacy.usesStemID == nil else { continue }
-            if byID[legacyID] != nil {
-                updated[legacyID]?.usesStemID = true
+            // Legacy filename keys preserved case. An ordinary stem key
+            // uses the volume's spelling rule, including the parent path.
+            let stemID = PhotoLibrary.identifierComponent(legacyID, caseSensitive: PhotoLibrary.caseSensitiveNames(at: capture.directory))
+            if byID[stemID] != nil {
+                updated.removeValue(forKey: legacyID)
+                if updated[stemID] == nil {
+                    updated[stemID] = legacy
+                    updated[stemID]?.usesStemID = true
+                }
             } else {
                 updated.removeValue(forKey: legacyID)
                 updated[capture.id] = updated[capture.id] ?? legacy
@@ -728,7 +736,8 @@ final class ReviewTab: Identifiable {
         )
         if filenameFindCounts != result.findCounts { filenameFindCounts = result.findCounts }
         var filtered = result.captures
-        if let heldFrame, let capture = byID[heldFrame.id], let index = position[heldFrame.id] {
+        if let heldFrame, let capture = byID[heldFrame.id] {
+            let index = position[heldFrame.id] ?? 0
             let excluded = !filtered.contains { $0.id == heldFrame.id }
             self.heldFrame?.excluded = excluded
             if excluded { filtered.insert(capture, at: min(index, filtered.count)) }

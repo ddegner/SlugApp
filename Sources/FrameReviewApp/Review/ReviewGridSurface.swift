@@ -105,7 +105,7 @@ final class GridSurface: NSCollectionView, NSMenuItemValidation {
         cancelArrangementPointer()
         photoPress = nil
         owner?.workspace.windowRouter.thumbnailClick.finish(before: event)
-        guard let owner, !owner.workspace.hasReviewModal else { return }
+        guard let owner, !owner.workspace.reviewInteractionBlocked else { return }
         if event.modifierFlags.contains(.control) {
             if let menu = menu(for: event) { NSMenu.popUpContextMenu(menu, with: event, for: self) }
             return
@@ -114,14 +114,15 @@ final class GridSurface: NSCollectionView, NSMenuItemValidation {
         owner.finishThumbnailZoomForInteraction()
         let location = convert(event.locationInWindow, from: nil)
         guard let index = indexPathForItem(at: location) else {
-            owner.workspace.clearSelection(surfaceMode: owner.surfaceMode)
+            owner.workspace.clearSelection(surfaceMode: owner.surfaceMode, keepingFocus: true)
             return
         }
         guard let capture = owner.capture(at: index) else { return }
         let modifiers: NSEvent.ModifierFlags = [.command, .option, .shift]
-        if event.clickCount == 2, event.modifierFlags.intersection(modifiers).isEmpty,
-           owner.beginFilenameEditing(at: index, event: event) { return }
-        if event.clickCount < 2, event.modifierFlags.intersection(modifiers).isEmpty,
+        let flags = event.modifierFlags.intersection(modifiers)
+        let doubleClick = event.clickCount == 2 && flags.isEmpty
+        if doubleClick, owner.beginFilenameEditing(at: index, event: event) { return }
+        if event.clickCount < 2, flags.isEmpty,
            window != nil, let id = owner.arrangementItem(at: index) {
             arrangementPress = ArrangementPress(id: id, location: event.locationInWindow,
                                                 generation: owner.tab.layoutGeneration, lease: owner.tab.lease)
@@ -129,10 +130,10 @@ final class GridSurface: NSCollectionView, NSMenuItemValidation {
             return
         }
         if event.clickCount == 1, !event.modifierFlags.contains(.shift) {
-            photoPress = (capture, event.locationInWindow, event.modifierFlags.intersection(modifiers))
+            photoPress = (capture, event.locationInWindow, flags)
             return
         }
-        owner.choose(at: index, modifiers: event.modifierFlags, opensPreview: event.clickCount == 2)
+        owner.choose(at: index, modifiers: event.modifierFlags, opensPreview: doubleClick)
     }
 
     override func mouseUp(with event: NSEvent) {
@@ -311,7 +312,10 @@ final class GridSurface: NSCollectionView, NSMenuItemValidation {
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        menuItem.action != #selector(copy(_:)) || photoCopy?.isEnabled == true
+        if menuItem.action == #selector(selectAll(_:)), let owner {
+            return owner.workspace.reviewCommandAction(.selectAllPhotos, surfaceMode: owner.surfaceMode).isEnabled
+        }
+        return menuItem.action != #selector(copy(_:)) || photoCopy?.isEnabled == true
     }
 
     override func selectAll(_ sender: Any?) {

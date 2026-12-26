@@ -39,7 +39,7 @@ final class MetadataEmbeddingProgress {
 extension Workspace {
     func embeddingRequest(in format: MetadataEmbeddingFormat, surfaceMode: ReviewMode? = nil) -> MetadataEmbeddingRequest? {
         guard let tab = activeTab, !tab.isLoading, tab.canWrite else { return nil }
-        let captures = tab.selectedCaptures(in: surfaceMode ?? activeReviewMode).filter {
+        let captures = tab.editingTargets(in: surfaceMode ?? activeReviewMode).filter {
             !$0.requiresImageSidecar && format.member(of: $0) != nil
         }
         guard !captures.isEmpty, captures.allSatisfy({ canEmbedMetadata(for: $0, in: tab) }) else { return nil }

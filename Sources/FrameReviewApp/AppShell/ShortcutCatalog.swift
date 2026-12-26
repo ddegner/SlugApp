@@ -283,7 +283,6 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
         case .openFolder, .ingest, .shortcutSettings, .setCreatorDetails, .reviewSettings, .metadataSettings,
              .locationSettings, .showContactSheet, .showPreview, .showLog,
              .showShortcutHelp, .printKeyboardShortcuts, .customizeExportPlugins: .application
-        case .editCustomSorts: .contactSheet
         case .singlePhoto, .toggleFit, .zoomToEye, .fit, .actualSize,
              .linkZoom, .pinReference, .toggleFilmstrip, .filmstripBottom, .filmstripLeft, .togglePanels: .preview
         case .saveMetadata, .saveAndNext, .saveAndPrevious: .metadata
@@ -305,8 +304,10 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
 
     func shortcutScope(in bindings: [Self: ShortcutChord]) -> ShortcutScope {
         // Preserve older sets that assigned the same key to a Preview-only action.
-        if self == .toggleFocusedSelection, let key = bindings[self],
+        if self == .toggleFocusedSelection || self == .editCustomSorts, let key = bindings[self],
            bindings.contains(where: { $0.key.scope == .preview && $0.value == key }) { return .contactSheet }
+        if self == .editCustomSorts, let key = bindings[self],
+           key == bindings[.compareHorizontally] || key == bindings[.compareVertically] { return .contactSheet }
         // Older sets could share a Preview comparison key with the Contact Sheet's sort editor.
         if self == .compareHorizontally || self == .compareVertically,
            let key = bindings[self], key == bindings[.editCustomSorts] { return .preview }

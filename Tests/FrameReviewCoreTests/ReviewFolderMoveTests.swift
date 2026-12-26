@@ -225,6 +225,9 @@ struct ReviewFolderMoveTests {
         let ambiguousID = "ambiguous-file:" + mixed.appending(path: "Pair.JPEG").path
 
         #expect(PhotoLibrary.captureID(idInMixed, isWithin: aliasedMixed))
+        #expect(PhotoLibrary.captureID(idInMixed, isWithin: aliasedMixed, caseSensitive: false))
+        #expect(PhotoLibrary.fileURL(aliasedMixed.appending(path: "Future.jpg"), isWithin: mixed, caseSensitive: false))
+        #expect(!PhotoLibrary.captureID(idInSibling, isWithin: aliasedMixed, caseSensitive: false))
         #expect(PhotoLibrary.captureID(ambiguousID, isWithin: aliasedMixed))
         #expect(!PhotoLibrary.captureID(idInSibling, isWithin: mixed))
         #expect(!PhotoLibrary.captureID(idInMixed, isWithin: sibling))

@@ -24,7 +24,7 @@ struct ReviewToolbarSortMenu: View {
         .accessibilityIdentifier("reviewToolbarSort")
         .accessibilityValue(activeOrder ?? "")
         .help(activeOrder.map { "Sort by \($0)" } ?? "Sort photos")
-        .disabled(workspace.hasReviewModal || workspace.isQuitting || tab?.canReviewPhotos != true)
+        .disabled(workspace.reviewInteractionBlocked || tab?.canReviewPhotos != true)
     }
 
     private var activeOrder: String? {

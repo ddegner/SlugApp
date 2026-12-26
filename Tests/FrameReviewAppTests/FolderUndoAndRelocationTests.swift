@@ -316,6 +316,8 @@ struct FolderUndoAndRelocationTests {
             if childTab.lease.url.lastPathComponent == "Final" || workspace.displayedJobStatus?.phase == .failed { break }
             try await Task.sleep(for: .milliseconds(10))
         }
+        // Publishing the new lease precedes releasing the folder command.
+        await workspace.dropTransferTask?.value
         await childTab.scanTask?.value
         try #require(FileManager.default.fileExists(atPath: moved.appending(path: "Frame.JPG").path))
         workspace.close(childTab)

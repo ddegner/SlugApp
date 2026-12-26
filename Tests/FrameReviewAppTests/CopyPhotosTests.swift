@@ -190,6 +190,44 @@ struct CopyPhotosTests {
         workspace.printLayout.close()
     }
 
+    @Test func printFollowsVerifiedEditsAndRenamesButRejectsAnExternalReplacement() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try fixture.writeSources(["Approved.JPG": try jpeg(.green)])
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        workspace.preferences.metadataWriteMode = .sidecarAndJPEG
+        workspace.presentPrintLayout = {}
+        workspace.selectAll()
+        let original = try #require(tab.visible.first)
+        let save = try #require(workspace.rate(4, surfaceMode: .grid))
+        workspace.printPhotosAction(in: .grid).perform()
+        let layout = workspace.printLayout
+        defer { layout.close() }
+        let selection = try #require(layout.selection)
+        await layout.prepare(selection, in: workspace)
+        await save.value
+        let saved = try #require(tab.byID[original.id])
+        try #require(saved.primary != original.primary)
+        #expect(selection.photos.first?.file == saved.primary)
+        #expect(layout.errorMessage == nil && layout.sources.first?.pixels != nil)
+
+        let rename = try #require(workspace.renamePhotoInline(saved, stem: "Renamed", in: tab))
+        await rename.value
+        await workspace.transferTask?.value
+        await tab.scanTask?.value
+        let renamed = try #require(tab.visible.first)
+        try #require(renamed.filename == "Renamed.JPG")
+        #expect(selection.photos.first?.filename == "Approved.JPG")
+        #expect(selection.photos.first?.file == renamed.primary)
+
+        try jpeg(.red).write(to: renamed.primary.url, options: .atomic)
+        layout.begin(selection)
+        await layout.prepare(selection, in: workspace)
+        #expect(layout.errorMessage != nil && !layout.isReading && !layout.canPrint)
+        #expect(workspace.metadataSaves.fileCommands.isEmpty)
+    }
+
     @Test func clipboardIncludesTheFirstVerifiedSidecarEvenIfSelectionChangesDuringSave() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
@@ -445,6 +483,10 @@ struct CopyPhotosTests {
         workspace.refreshHistory()
         await workspace.historyTask?.value
         #expect(workspace.transferReservations?[stopped.id] == nil)
+        let outputs = try await scanTestCaptures(in: output)
+        let split = try #require(outputs.first)
+        #expect(workspace.transferBlock(for: split)?.contains("Ingest") == true)
+        #expect(workspace.executionHandoffBlock(for: split) != nil)
 
         workspace.selectAll()
         try #require(workspace.canHandoff)

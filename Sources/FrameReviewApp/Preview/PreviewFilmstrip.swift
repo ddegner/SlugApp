@@ -446,10 +446,10 @@ private struct PreviewFilmstripTile: View, Equatable {
                 })
         .onChange(of: workspace.hasReviewModal) { _, presented in if presented { pointer?.cancel() } }
         .onDisappear { pointer?.cancel(); pointer = nil }
-        .modifier(PreviewOutgoingDrag(workspace: workspace, capture: capture, enabled: renameSession == nil, thumbnail: true, image: image?.image))
+        .modifier(PreviewOutgoingDrag(workspace: workspace, capture: capture, enabled: renameSession == nil, image: image?.image))
         .contextMenu {
             if workspace.activeTab === tab, !workspace.hasReviewModal {
-                PhotoContextMenu(actions: PhotoContextActions(workspace: workspace, tab: tab, capture: capture))
+                PhotoContextMenu(actions: PhotoContextActions(workspace: workspace, tab: tab, capture: capture, filmstrip: true))
             }
         }
         // Keep a single photo button until the inline editor needs its own focus.
@@ -531,7 +531,7 @@ private struct PreviewFilmstripTile: View, Equatable {
                 .padding(.horizontal, 4).padding(.vertical, 2)
                 .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 3))
                 .onTapGesture(count: 2) {
-                    guard workspace.renameProblem(for: [capture], in: tab) == nil else { return }
+                    guard workspace.canRenamePreviewPhoto(capture, in: tab) else { return }
                     choose(false, [])
                     renameSession = RenameSession(originalFilename: workspace.displayFilename(for: capture), capture: capture)
                 }

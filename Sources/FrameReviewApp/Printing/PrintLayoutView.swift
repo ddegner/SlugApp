@@ -41,7 +41,7 @@ struct PrintLayoutView: View {
         }
         .background { PrintLayoutRegistration(model: model).accessibilityHidden(true).allowsHitTesting(false) }
         .task(id: model.selection?.id) {
-            if let selection = model.selection { await model.prepare(selection) }
+            if let selection = model.selection { await model.prepare(selection, in: workspace) }
         }
         .windowDismissBehavior(model.activity == nil ? .automatic : .disabled)
     }
@@ -78,6 +78,7 @@ struct PrintLayoutView: View {
     private func submit() { workspace.submitPrintJob() }
 
     private var blockingIssue: String? {
+        if let error = model.errorMessage { return error }
         if model.printerMissing { return "Choose an available printer under Format for." }
         guard let block = model.plan.blockingIssue else { return nil }
         guard let index = block.sourceIndex else { return block.issue.message }

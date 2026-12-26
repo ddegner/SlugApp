@@ -102,7 +102,8 @@ struct WorkspaceView: View {
                                    dragTarget: workspace.activeTab.map { .folder($0.lease.url) },
                                    icon: .folder(includesSubfolders: workspace.activeTab?.includesSubfolders == true),
                                    rename: workspace.activeTab.flatMap { tab in
-                    tab.canWrite ? { name in workspace.renameFolderInline(tab, name: name) } : nil
+                    tab.canWrite && workspace.reviewCommandAction(.renameFolder, surfaceMode: .grid).isEnabled
+                        ? { name in workspace.renameFolderInline(tab, name: name) } : nil
                 })
                 .fixedSize()
             }
@@ -114,7 +115,7 @@ struct WorkspaceView: View {
             reviewActions
             reviewToolbarItem("contact-sheet.details", in: colorScheme) {
                 ReviewSidePaneToggle(workspace: workspace, pane: .details, isOn: details)
-                    .disabled(workspace.hasReviewModal || workspace.isQuitting)
+                    .disabled(workspace.reviewInteractionBlocked)
             }
             .visibilityPriority(.high)
             .defaultCustomization(.hidden)
@@ -138,7 +139,7 @@ struct WorkspaceView: View {
 
     @ToolbarContentBuilder
     private var sourceActions: some CustomizableToolbarContent {
-        let commandsBlocked = workspace.hasReviewModal || workspace.isQuitting
+        let commandsBlocked = workspace.reviewInteractionBlocked
         reviewToolbarItem("contact-sheet.folders", in: colorScheme) {
             ReviewSidePaneToggle(workspace: workspace, pane: .folders, isOn: $showsSources)
                 .disabled(commandsBlocked)
@@ -406,7 +407,7 @@ struct ReviewEmptyState: View {
         } else if tab.filterSummary != nil {
             Button("Clear filter") { workspace.clearReviewFilters(in: tab) }
                 .buttonStyle(.link)
-                .disabled(workspace.hasReviewModal || workspace.isQuitting)
+                .disabled(workspace.reviewInteractionBlocked)
         }
     }
 }
@@ -492,7 +493,7 @@ struct WorkspaceStatusBar: View {
         }
         .controlSize(.small)
         .help("Resize Contact Sheet photos")
-        .disabled(workspace.hasReviewModal || workspace.isQuitting)
+        .disabled(workspace.reviewInteractionBlocked)
     }
 }
 
@@ -603,7 +604,7 @@ struct ReviewToolbarFilterControl: View {
         .font(.caption)
         .modifier(ReviewToolbarCapsule())
         .fixedSize(horizontal: true, vertical: false)
-        .disabled(workspace.hasReviewModal || workspace.isQuitting || tab?.canReviewPhotos != true)
+        .disabled(workspace.reviewInteractionBlocked || tab?.canReviewPhotos != true)
     }
 
     private var controlHeight: CGFloat { size.symbolSize + 9 }

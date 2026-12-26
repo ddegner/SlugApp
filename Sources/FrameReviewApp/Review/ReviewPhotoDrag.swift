@@ -10,7 +10,7 @@ final class ReviewPhotoDrag: NSObject, NSDraggingSource {
 
     func begin(from view: NSView, event: NSEvent, grabbed capture: PhotoCapture, captures: [PhotoCapture],
                lease: FolderLease, workspace: Workspace, image: NSImage?) {
-        guard !captures.isEmpty, selection == nil else { return }
+        guard !captures.isEmpty, selection == nil, !captures.contains(where: \.hasAmbiguousCompanions) else { return }
         let frozen = workspace.freezePhotoDrag(captures, lease: lease)
         selection = frozen
         workspace.acceptFileCommand(frozen)
@@ -192,14 +192,8 @@ private enum DroppedPhotoStaging {
     static func checkPromisedFile(_ url: URL, in directory: URL) throws -> FolderLease {
         let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
         guard url.deletingLastPathComponent().resolvingSymlinksInPath() == directory.resolvingSymlinksInPath(),
-              values.isRegularFile == true, values.isSymbolicLink != true,
-              let kind = PhotoFile.Kind.from(extension: url.pathExtension) else {
-            throw HandoffAdmissionError(reason: "The promise did not deliver a supported photo (\(url.lastPathComponent)).")
-        }
-        if kind == .xmp { return FolderLease(url) }
-        guard kind.isImage,
-              let source = CGImageSourceCreateWithURL(url as CFURL, nil), CGImageSourceGetCount(source) > 0 else {
-            throw HandoffAdmissionError(reason: "The promise did not deliver a supported photo (\(url.lastPathComponent)).")
+              values.isRegularFile == true, values.isSymbolicLink != true else {
+            throw HandoffAdmissionError(reason: "The promise did not deliver a regular file (\(url.lastPathComponent)).")
         }
         return FolderLease(url)
     }
@@ -472,11 +466,18 @@ extension Workspace {
 
     func duplicatePhotosAction(in mode: ReviewMode) -> ReviewCommandAction {
         guard let tab = activeTab, tab.canWrite, canAcceptPhotoDrop else { return .unavailable }
-        let photos = fileTargets(in: mode)
-        guard !photos.isEmpty else { return .unavailable }
-        let request = PhotoFileSelection(photos, lease: tab.lease, duplicateInPlace: true)
+        guard let photos = deliverySelection(in: mode, loadingHistory: true) else { return .unavailable }
+        let lease = tab.lease
         return .init(isEnabled: true) {
-            _ = self.receivePhotoDrop(request, into: PhotoDropDestination(request.lease.url, workspace: self), move: false)
+            let ids = Set(photos.map(\.id))
+            @MainActor func duplicate(_ current: [PhotoCapture]) {
+                guard tab.lease === lease else { return }
+                let request = PhotoFileSelection(current, lease: lease, duplicateInPlace: true)
+                _ = self.receivePhotoDrop(request, into: PhotoDropDestination(lease.url, workspace: self), move: false)
+            }
+            if !self.deferPhotoCommand(retaining: photos, in: tab, matching: ids.contains, resume: duplicate) {
+                duplicate(photos)
+            }
         }
     }
 

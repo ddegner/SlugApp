@@ -48,7 +48,7 @@ extension FileTransferHistoryReader {
         for capture in captures {
             for file in capture.files where file.kind.isImage {
                 try Task.checkCancellation()
-                requested[file.url.standardizedFileURL] = try FileVersion.read(file.url, matching: file)
+                requested[PhotoLibrary.resolvedMemberURL(file.url)] = try FileVersion.read(file.url, matching: file)
             }
         }
         guard !requested.isEmpty else { return [:] }

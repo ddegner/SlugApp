@@ -89,7 +89,7 @@ struct PrintLayoutPreview: View {
                 ForEach(page.placements.filter { $0.frame.intersects(visibleOnPaper) || $0.label?.intersects(visibleOnPaper) == true }) { placement in
                     let i = placement.sourceIndex
                     let source = sources[i]
-                    PrintPreviewPhoto(placement: placement, photo: selection.photos[i], source: source,
+                    PrintPreviewPhoto(placement: placement, photo: selection.photo(at: i), source: source,
                                       media: model.media, scale: scale) { anchor in
                         model.crop(i, anchor: anchor)
                     }

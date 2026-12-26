@@ -32,9 +32,22 @@ extension Workspace {
         guard permitsReviewCommands(in: window) else { return false }
         guard window.firstResponder is NSText else { return true }
         guard let (identity, editor) = metadataHistoryEditor(in: window), !editor.hasMarkedText() else { return false }
+        if editorialPastes[identity.captureID] != nil { return false }
         let session = draftStore.session(for: identity.captureID)
         if !session.editsToSave.isEmpty || session.invalidKeywordInput != nil { return false }
         return direction != .redo || nativeMetadataRedo[identity.window] != identity || editor.undoManager?.canRedo != true
+    }
+
+    /// Find Commands is a sheet. Resolve the workspace step before the
+    /// sheet goes away and never substitute a newer step on dismissal.
+    func workspaceHistoryAction(_ direction: ReviewHistoryDirection) -> ReviewCommandAction {
+        let step = reviewUndoHistory.next(direction)
+        var action = ReviewCommandAction(isEnabled: step != nil && reviewUndoTask == nil && !reviewInteractionBlocked) {
+            guard self.reviewUndoHistory.next(direction) === step else { return }
+            self.runReviewHistory(direction)
+        }
+        action.title = step.map { "\(direction.name) \($0.name)" } ?? direction.name
+        return action
     }
 
     /// Unsubmitted text changes belong to AppKit. A published save uses its verified file receipt.
@@ -297,6 +310,11 @@ extension Workspace {
         switch effect {
         case let .metadata(files, labels):
             try validateHistoryLabels(labels, direction: direction)
+            // Admission has already excluded other writers. Publish the same
+            // reservation as a normal save, including during verification.
+            let targets = action.targets
+            marksStore.beginWrites(targets)
+            defer { marksStore.endWrites(targets) }
             try await replayMetadataHistory(files, action: action, direction: direction, jobID: jobID)
             do {
                 if !labels.isEmpty {

@@ -361,7 +361,7 @@ package enum MetadataRenderer {
                 }
             }
         } else if case .jpeg(let jpeg) = layout,
-                  verifiesStagedJPEG || !["jpg", "jpeg"].contains(fileExtension.lowercased()) {
+                  verifiesStagedJPEG || !MediaFileKind.isJPEGExtension(fileExtension) {
             verifyStaged = { staged in
                 let verifiedLayout = try JPEGXMPLayout(staged)
                 let verifiedPacket = try packet.reparsing(verifiedLayout.packet(in: staged), metadataReaderVersion: readerVersion)

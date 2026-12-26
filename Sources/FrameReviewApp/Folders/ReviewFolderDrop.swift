@@ -41,6 +41,9 @@ extension Workspace {
         func overlaps(_ id: String) -> Bool {
             roots.contains { PhotoLibrary.captureID(id, isWithin: $0) }
         }
+        if stage == .accepting, marksStore.pendingIDs.contains(where: { overlaps($0) && hasUnorderedWrite(for: $0) }) {
+            return "Wait for the metadata save in this folder to finish."
+        }
         if stage != .afterSaves {
             if drafts.contains(where: { id, draft in
                 guard draft.isDirty, overlaps(id) else { return false }
@@ -72,9 +75,8 @@ extension Workspace {
         }
     }
 
-    func folderMutationBlock(for folders: [URL]) -> String? {
+    func folderMutationBlock(for folders: [URL], copying: Bool = false) -> String? {
         guard !folders.isEmpty else { return nil }
-        if let captureOneReceiptReadError { return captureOneReceiptReadError }
         guard let transferReservations else { return "Wait for transfer history to finish loading." }
         func includesReservation(_ id: String) -> Bool {
             folders.contains { PhotoLibrary.captureID(id, isWithin: $0, caseSensitive: false) }
@@ -82,6 +84,8 @@ extension Workspace {
         if let reservation = transferReservations.values.first(where: { $0.captureIDs.contains(where: includesReservation) }) {
             return reservation.message
         }
+        if copying { return folderMetadataBlock(for: folders, at: .afterSaves) }
+        if let captureOneReceiptReadError { return captureOneReceiptReadError }
         if let block = folderMetadataBlock(for: folders) { return block }
         if pendingTrashCaptureIDs.contains(where: { id in folders.contains { PhotoLibrary.captureID(id, isWithin: $0) } }) {
             return "Finish moving photos to Trash first."

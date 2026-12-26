@@ -10,7 +10,7 @@ struct ReviewCommandContext {
     let mode: ReviewMode
     let tabID: UUID?
     let lease: FolderLease?
-    let editsPhotos: Bool
+    let scope: MetadataBatchInput.Scope
     let targets: [PhotoCapture]
 
     init?(_ command: ShortcutCommand, tab: ReviewTab?, mode: ReviewMode) {
@@ -19,13 +19,14 @@ struct ReviewCommandContext {
         self.mode = mode
         tabID = tab?.id
         lease = tab?.lease
-        editsPhotos = command == .pasteMetadata || command == .focusCaption
-        targets = (editsPhotos ? tab?.editingTargets(in: mode) : tab?.selectedCaptures(in: mode)) ?? []
+        let scope: MetadataBatchInput.Scope = command == .batchTemplate ? .selection : .editing
+        self.scope = scope
+        targets = tab.map { scope.photos(in: $0, surface: mode) } ?? []
     }
 
     func matches(_ tab: ReviewTab?, mode: ReviewMode) -> Bool {
         guard self.mode == mode, tabID == tab?.id, lease === tab?.lease, let tab else { return false }
-        return targets == (editsPhotos ? tab.editingTargets(in: mode) : tab.selectedCaptures(in: mode))
+        return targets == scope.photos(in: tab, surface: mode)
     }
 }
 
@@ -331,7 +332,6 @@ extension Workspace {
             else if command == .importPairedJPEG { result.disabledReason = "Select a writable RAW and JPEG pair." }
             else if let format = command.embed { result.disabledReason = "Select writable \(format.rawValue) files with saved metadata." }
             else if command.scope == .preview && surfaceMode == .grid { result.disabledReason = "Open Preview first." }
-            else if command.scope == .contactSheet && surfaceMode != .grid { result.disabledReason = "Open Contact Sheet first." }
             else if tab?.isLoading == true { result.disabledReason = "Wait for this folder to finish loading." }
             else if command == .toggleFocusedSelection { result.disabledReason = "Focus a thumbnail in Contact Sheet or Light Table." }
             else if tab?.hasSelection(in: surfaceMode) == false { result.disabledReason = "Select a photo in this view." }
@@ -352,18 +352,18 @@ extension Workspace {
             return action { self.openExportPluginSource() }
         default: break
         }
-        guard !hasReviewModal, !transferReconnectIsKey else { return .unavailable }
+        guard !reviewInteractionBlocked else { return .unavailable }
         let window = surfaceMode.window
         if command == .findCommands {
             guard commandPalette == nil, let owner = windowRouter.keyWindow,
                   windowRouter.window(for: window) === owner, permitsReviewCommands(in: owner) else { return .unavailable }
             return action { self.commandPalette = .manual(window) }
         }
-        if !surfaceMode.supportsPhotoSelection, command == .selectAllPhotos || command == .deselectPhotos {
+        if command == .selectAllPhotos || command == .deselectPhotos,
+           activeTab?.usesThumbnailSelection(in: surfaceMode) != true {
             return .init(isEnabled: false, reason: "Focus a thumbnail in Contact Sheet or Light Table.") {}
         }
         if command.scope == .preview, window != .preview { return .unavailable }
-        if command.scope == .contactSheet, window != .contactSheet { return .unavailable }
         if let override = reviewShortcutSurfaces.action(command, in: window, mode: surfaceMode) { return override }
         if let override = windowCommands(for: window)?.action(command) { return override }
 
@@ -397,7 +397,7 @@ extension Workspace {
         case .lightTableRows, .lightTableColumns:
             return action { self.setLightTableOrientation(command == .lightTableRows ? .rows : .columns) }
         case .resetLightTable:
-            return action(tab?.mode == .survey && tab?.survey.grouping.rows != nil && tab?.arrangementLoading == false) {
+            return action(surfaceMode == .survey && tab?.mode == .survey && tab?.survey.grouping.rows != nil && tab?.arrangementLoading == false) {
                 self.resetSurveyRows()
             }
         case .openFolder: return action { self.openFolder() }
@@ -458,9 +458,7 @@ extension Workspace {
             return action { self.toggleFocusedSelection(id, in: tab, mode: surfaceMode) }
         case .undoReview, .redoReview:
             let direction: ReviewHistoryDirection = command == .undoReview ? .undo : .redo
-            return action(reviewUndoTask == nil && reviewUndoHistory.next(direction) != nil) {
-                self.runReviewHistory(direction)
-            }
+            return workspaceHistoryAction(direction)
         case .openParentFolder:
             guard let root = tab?.lease.url else { return .unavailable }
             let parent = root.deletingLastPathComponent()
@@ -534,7 +532,7 @@ extension Workspace {
                 self.moveFocus(by: delta, surfaceMode: surfaceMode)
             }
         case .focusCaption:
-            guard let tab, tab.editingTarget(in: surfaceMode) != .none,
+            guard let tab, tab.canWrite, tab.editingTarget(in: surfaceMode) != .none,
                   let revealDetails = windowCommands(for: window)?.revealDetails
             else { return .unavailable }
             return action {

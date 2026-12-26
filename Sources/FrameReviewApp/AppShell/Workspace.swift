@@ -259,6 +259,8 @@ final class Workspace {
     @ObservationIgnored var finderPhotosByFolder: [String: [URL]] = [:]
     var folderPicker: FolderPicker?
 
+    var reviewInteractionBlocked: Bool { isQuitting || hasReviewModal || transferReconnectIsKey }
+
     var hasReviewModal: Bool {
         let hasReviewPicker = folderPicker.map { $0.draftID == nil || $0.draftID != dialog?.id } ?? false
         return selectionMetadataState.departure != nil
@@ -1240,6 +1242,7 @@ final class Workspace {
             exports.followRename(moves, from: rename)
             transferWorkflow.pendingDrop?.followRename(moves, from: rename)
             copyDraft?.selection?.followRename(moves, from: rename)
+            printLayout.selection?.inputs.followRename(moves, from: rename)
             presentedRenameDraft?.selection?.followRename(moves, from: rename)
             for (id, photo) in moves {
                 if let paste = editorialPastes.removeValue(forKey: id) {
@@ -1556,10 +1559,11 @@ final class Workspace {
 
     func selectAll(_ photos: [PhotoCapture], in tab: ReviewTab, surfaceMode: ReviewMode) {
         let survey = surfaceMode == .survey
-        guard activeTab === tab, tab.canReviewPhotos, !survey || tab.mode == .survey else { return }
+        guard activeTab === tab, tab.canReviewPhotos, tab.usesThumbnailSelection(in: surfaceMode),
+              !survey || tab.mode == .survey else { return }
         let positions = tab.positions(in: surfaceMode)
         guard photos.allSatisfy({ positions[$0.id] != nil && tab.byID[$0.id] == $0 }) else { return }
-        let selection = Set(photos.lazy.map(\.id))
+        let selection = tab.selection.subtracting(tab.selectedIDs(in: surfaceMode)).union(photos.lazy.map(\.id))
         if deferPhotoCommand(retaining: photos, in: tab,
                              when: survey || selectionMetadataScopeChanges(in: tab, selectedIDs: selection),
                              resume: { [weak self, weak tab] current in
@@ -1696,14 +1700,22 @@ final class Workspace {
 
     func presentOnePhoto(_ capture: PhotoCapture, in tab: ReviewTab) {
         let id = capture.id
-        guard activeTab === tab, tab.canReviewPhotos, tab.position[id] != nil,
+        let pinned = tab.mode == .compare && tab.reference == id
+        guard activeTab === tab, tab.canReviewPhotos, tab.position[id] != nil || pinned,
               tab.byID[id] == capture else { return }
         if deferPhotoCommand(retaining: [capture], in: tab, resume: { [weak self, weak tab] photos in
             if let tab { self?.presentOnePhoto(photos[0], in: tab) }
         }) { return }
         restoreSurvey()
         tab.cancelPendingReviewPosition()
-        tab.inspect(id)
+        if tab.position[id] == nil {
+            // Keep a displayed Compare reference accessible until the next
+            // navigation, without clearing the photographer's filters.
+            tab.focus = id
+            tab.holdFocusedFrame()
+            tab.updateVisible(marks: marksStore.displaySnapshot, ratings: ratings, labels: portableLabels,
+                              knownLabelIDs: knownLabelIDs, surfaceMode: .preview)
+        } else { tab.inspect(id) }
         tab.mode = .preview
         loadFocusedMetadata()
         presentReviewWindow?(.preview)
@@ -1773,7 +1785,7 @@ final class Workspace {
     func updateAfterMark(in tab: ReviewTab, refresh: Bool, advance: MarkAdvance?, surfaceMode: ReviewMode? = nil,
                          willHide: Bool = false) {
         let mode = surfaceMode ?? tab.mode
-        let inspecting = tab.id == activeID && (mode == .preview || mode == .compare)
+        let inspecting = tab.id == activeID && !tab.usesThumbnailSelection(in: mode)
         let shouldAdvance = preferences.autoAdvance && inspecting
         let movement: MarkAdvance?
         if shouldAdvance {
@@ -1781,9 +1793,12 @@ final class Workspace {
         } else {
             movement = refresh && advance != nil ? .removedSelection : nil
         }
+        // The Light Table has its own order, independent of sheet filters.
+        let next = mode == .survey && movement == .focusedFrame ? tab.navigationTarget(by: 1, surfaceMode: mode) : nil
         if refresh {
             tab.updateVisible(marks: marksStore.displaySnapshot, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs,
-                              afterMark: movement, surfaceMode: mode)
+                              afterMark: mode == .survey && movement == .focusedFrame ? nil : movement, surfaceMode: mode)
+            if let next { tab.inspect(next.id, in: .survey) }
         } else if movement == .focusedFrame {
             let step = willHide && tab.navigationTarget(by: 1, surfaceMode: mode) == nil ? -1 : 1
             tab.advance(by: step, surfaceMode: mode)

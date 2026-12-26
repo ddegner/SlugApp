@@ -85,10 +85,8 @@ extension Workspace {
                 guard !isQuitting, canUseFileWorker, reviewFileReplayID == nil else {
                     throw HandoffAdmissionError(reason: "The folder operation could not start while another command was active.")
                 }
-                if kind.copies {
-                    if let block = folderMetadataBlock(for: roots, at: .afterSaves) { throw HandoffAdmissionError(reason: block) }
-                } else {
-                    if let block = folderMutationBlock(for: roots) { throw HandoffAdmissionError(reason: block) }
+                if let block = folderMutationBlock(for: roots, copying: kind.copies) { throw HandoffAdmissionError(reason: block) }
+                if !kind.copies {
                     cancelSidebarFolderOpen()
                     folderRenameInProgress = true
                 }

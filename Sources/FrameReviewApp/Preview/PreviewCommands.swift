@@ -36,25 +36,6 @@ final class ReviewWindowCommandContext {
         _ = presentation
         return actions[command]
     }
-
-    func handle(_ key: KeyPress, workspace: Workspace, filmstrip: Bool) -> KeyPress.Result {
-        guard let window = workspace.previewWindow, window === NSApp.keyWindow,
-            workspace.permitsReviewShortcuts(in: window, surfaceMode: .preview),
-            let chord = ShortcutChord(keyPress: key)
-        else { return .ignored }
-        if workspace.focusCoordinator(for: .preview).actualTarget(in: window) == .folders { return .ignored }
-        return handle(
-            chord, repeating: key.phase == .repeat, workspace: workspace, filmstrip: filmstrip)
-            ? .handled : .ignored
-    }
-
-    func handle(
-        _ chord: ShortcutChord, repeating: Bool = false, workspace: Workspace, filmstrip: Bool
-    ) -> Bool {
-        let mode = workspace.reviewMode(for: .preview)
-        let event = ReviewKeyEvent(chord: chord, repeating: repeating, timestamp: NSApp?.currentEvent?.timestamp)
-        return workspace.routeReviewKey(event, surface: filmstrip ? .filmstrip : .canvas, mode: mode)
-    }
 }
 
 extension ShortcutChord {

@@ -10,6 +10,7 @@ final class CaptureOneCatalogRequest {
     let window: ReviewWindow
     let source: FolderLease
     let captures: [PhotoCapture]
+    @ObservationIgnored private(set) lazy var captureIDs = Set(captures.map(\.id))
     let originals: [PhotoFile]
     let existingCatalogs: [URL]
     let preferredName: String?

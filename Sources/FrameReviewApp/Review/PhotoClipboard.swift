@@ -45,7 +45,7 @@ extension Workspace {
     @discardableResult
     func copyToClipboard(_ photos: [PhotoCapture], board: NSPasteboard = ReviewPasteboard.destination) -> Task<Bool, Never>? {
         guard let tab = activeTab, !isQuitting, !hasReviewModal, !photos.isEmpty,
-              photos.allSatisfy({ tab.byID[$0.id] == $0 && !$0.hasAmbiguousCompanions }) else { return nil }
+              photos.allSatisfy({ tab.byID[$0.id] == $0 && !$0.hasAmbiguousCompanions && pendingMutationBlock(for: $0.id) == nil }) else { return nil }
         let request = PhotoFileSelection(photos, lease: tab.lease)
         acceptFileCommand(request)
         transferWorkflow.pendingClipboard = request

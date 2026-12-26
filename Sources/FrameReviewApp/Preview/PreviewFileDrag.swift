@@ -43,7 +43,6 @@ struct PreviewOutgoingDrag: ViewModifier {
     let workspace: Workspace
     let capture: PhotoCapture?
     let enabled: Bool
-    var thumbnail = false
     var image: CGImage? = nil
     @State private var source = PreviewFileDragSource()
 
@@ -53,7 +52,7 @@ struct PreviewOutgoingDrag: ViewModifier {
             .simultaneousGesture(
                 DragGesture(minimumDistance: 5).onChanged { _ in
                     guard enabled, let capture else { return }
-                    source.begin(workspace: workspace, capture: capture, thumbnail: thumbnail, image: image)
+                    source.begin(workspace: workspace, capture: capture, image: image)
                 })
     }
 }
@@ -63,15 +62,14 @@ private final class PreviewFileDragSource {
     weak var view: NSView?
     private let drag = ReviewPhotoDrag()
 
-    func begin(workspace: Workspace, capture: PhotoCapture, thumbnail: Bool, image: CGImage?) {
+    func begin(workspace: Workspace, capture: PhotoCapture, image: CGImage?) {
         guard let view, let window = view.window, let event = NSApp.currentEvent,
             event.type == .leftMouseDragged, event.window === window,
             workspace.permitsReviewInteraction(in: window), let tab = workspace.activeTab,
             tab.byID[capture.id] == capture
         else { return }
-        let photos = thumbnail ? workspace.capturesForDragging(capture, in: tab.previewMode) : [capture]
         drag.begin(
-            from: view, event: event, grabbed: capture, captures: photos, lease: tab.lease, workspace: workspace,
+            from: view, event: event, grabbed: capture, captures: [capture], lease: tab.lease, workspace: workspace,
             image: image.map { NSImage(cgImage: $0, size: .zero) })
     }
 }

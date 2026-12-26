@@ -81,17 +81,19 @@ struct PhotoContextActions {
     let captures: [PhotoCapture]
     private let frozen: FrozenMenuTarget
     private let usesThumbnailSelection: Bool
+    private let filmstrip: Bool
     private let mode: ReviewMode
     private let markingTargets: [PhotoCapture]
 
-    init(workspace: Workspace, tab: ReviewTab, capture: PhotoCapture, window: ReviewWindow = .preview) {
+    init(workspace: Workspace, tab: ReviewTab, capture: PhotoCapture, window: ReviewWindow = .preview, filmstrip: Bool = false) {
         self.workspace = workspace
         self.tab = tab
         self.capture = capture
         self.window = window
         frozen = FrozenMenuTarget(workspace: workspace, tab: tab, capture: capture)
         mode = window == .preview ? tab.previewMode : .grid
-        captures = workspace.fileTargets(in: mode, clicked: capture)
+        self.filmstrip = filmstrip
+        captures = filmstrip ? [capture] : workspace.fileTargets(in: mode, clicked: capture)
         usesThumbnailSelection = tab.usesThumbnailSelection(in: mode)
         markingTargets = tab.isCandidate(capture, in: mode) ? captures : []
     }
@@ -126,7 +128,7 @@ struct PhotoContextActions {
             .item(item(count == 1 ? "Copy Metadata" : "Copy Metadata from This Photo", .copyMetadata)),
             .item(item(count == 1 ? "Paste Metadata" : "Paste Metadata to \(subject)", .pasteMetadata)),
         ])
-        if usesThumbnailSelection { layout.append(.item(item("Batch Template…", .batchTemplate))) }
+        if usesThumbnailSelection && !filmstrip { layout.append(.item(item("Batch Template…", .batchTemplate))) }
         return layout + [
             .separator,
             .item(Item(title: tagTitle, action: .toggleTag, command: tag)),
@@ -137,7 +139,9 @@ struct PhotoContextActions {
         ]
     }
 
-    private var canSelect: Bool { tab.positions(in: mode)[capture.id] != nil }
+    private var canSelect: Bool {
+        tab.positions(in: mode)[capture.id] != nil || (mode == .compare && tab.reference == capture.id)
+    }
 
     // Resolve the clicked group without changing the live selection just to validate the menu.
     private func command(for action: ShortcutCommand) -> ReviewCommandAction {
@@ -159,7 +163,7 @@ struct PhotoContextActions {
             guard canSelect else { return .unavailable }
             return workspace.pasteMetadataAction(in: mode, clicked: captures) { clipboard in
                 let current = tab.selectedIDs(in: mode)
-                let keepSelection = !usesThumbnailSelection || current.isEmpty
+                let keepSelection = filmstrip || !usesThumbnailSelection || current.isEmpty
                 let selection: Set<String> = keepSelection ? current : [capture.id]
                 withEditorSelection(selection) { actions, selection, editor in
                     actions.pasteMetadata(clipboard, selection: selection, in: editor)
@@ -182,7 +186,7 @@ struct PhotoContextActions {
     }
 
     private func targetsAreCurrent(in mode: ReviewMode) -> Bool {
-        guard !workspace.hasReviewModal, !workspace.isQuitting, workspace.activeTab === tab,
+        guard !workspace.reviewInteractionBlocked, workspace.activeTab === tab,
               tab.lease === frozen.lease, tab.canReviewPhotos, !captures.isEmpty else { return false }
         guard window != .preview || tab.previewMode == mode else { return false }
         let positions = tab.positions(in: mode)
@@ -204,22 +208,33 @@ struct PhotoContextActions {
         if workspace.deferPhotoCommand(
             retaining: [capture] + selection.subtracting([capture.id]).compactMap { tab.byID[$0] },
             in: tab, window: window,
-            resume: { [weak workspace, weak tab, window, mode, usesThumbnailSelection] photos in
+            resume: { [weak workspace, weak tab, window, mode, usesThumbnailSelection, filmstrip] photos in
                 guard let workspace, let tab else { return }
-                let actions = PhotoContextActions(workspace: workspace, tab: tab, capture: photos[0], window: window)
+                let actions = PhotoContextActions(workspace: workspace, tab: tab, capture: photos[0], window: window, filmstrip: filmstrip)
                 let updated = Set(photos.dropFirst(includesClick ? 0 : 1).map(\.id))
                 guard actions.mode == mode, actions.usesThumbnailSelection == usesThumbnailSelection, updated.count == selection.count else { return }
                 actions.withEditorSelection(updated, perform: perform)
             }
         ) { return }
         let inSurvey = mode == .survey
-        let opensPin = window == .preview && tab.mode == .compare && tab.reference == capture.id
+        if mode == .compare, tab.reference == capture.id {
+            workspace.presentOnePhoto(capture, in: tab)
+            guard tab.mode == .preview, tab.focused == capture else { return }
+            perform(self, selection, .preview)
+            return
+        }
+        if filmstrip && inSurvey {
+            tab.inspect(capture.id, in: mode)
+            workspace.inspectSurvey()
+            guard tab.survey.isInspecting, tab.survey.focused == capture else { return }
+            perform(self, selection, mode)
+            return
+        }
         let complete: @MainActor () -> Void = {
             guard self.targetsAreCurrent(in: self.mode), self.usesThumbnailSelection == self.tab.usesThumbnailSelection(in: self.mode),
                   self.frozen.isStillFocused(self.capture, in: self.window),
                   self.tab.selectedIDs(in: self.mode) == selection else { return }
-            if opensPin { self.workspace.setPreviewLayout(.single) }
-            perform(self, selection, opensPin ? .preview : self.mode)
+            perform(self, selection, self.mode)
         }
         if tab.selectedIDs(in: mode) == selection {
             tab.cancelPendingReviewPosition()

@@ -542,6 +542,8 @@ extension FileOperations {
         using trashItem: (URL) throws -> URL
     ) throws -> PhotoTrashResult {
         guard !selection.isEmpty else { throw FileOperationError.noFiles }
+        let lease = try journal.acquireExecutionLease()
+        defer { withExtendedLifetime(lease) {} }
         try checkCaptureOneProtectionAvailable()
         let root = root.resolvingSymlinksInPath()
         if let expectedRoot, FolderScanRootIdentity.identity(at: root) != expectedRoot {

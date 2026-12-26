@@ -10,7 +10,7 @@ extension Workspace {
             && captures.allSatisfy {
                 !$0.hasAmbiguousCompanions && !tab.pendingTrashIDs.contains($0.id)
                     && exports.reservation?.blocksMetadata(for: $0.primary.url) != true
-                    && !reviewHistoryBlocksWrites(to: $0.id)
+                    && pendingMutationBlock(for: $0.id) == nil
                     && transferBlock(for: $0, afterAcceptedCommands: true) == nil
             }
     }

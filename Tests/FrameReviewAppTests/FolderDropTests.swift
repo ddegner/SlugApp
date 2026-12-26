@@ -1204,6 +1204,22 @@ extension FolderDropTests {
         }
     }
 
+    @Test func finderPreservesRequestOrderAcrossCaseVariants() async throws {
+        try await withWorkspace { workspace, root in
+            let folder = try makeFolder("Case", in: root)
+            let sensitive = PhotoLibrary.caseSensitiveNames(at: folder)
+            let names = sensitive ? ["A.JPG", "B.jpg", "B.JPG"] : ["A.JPG", "B.jpg"]
+            for name in names { try Data([1]).write(to: folder.appending(path: name)) }
+            let request = ["B.JPG", "A.JPG", "B.jpg"].map { folder.appending(path: $0) }
+            await workspace.openFinderDocuments(FinderDocuments(request))
+            let tab = try #require(workspace.activeTab)
+            await tab.scanTask?.value
+            #expect(tab.focused?.filename == (sensitive ? "B.JPG" : "B.jpg"))
+            #expect(tab.selection.count == names.count)
+            #expect(workspace.notice == nil)
+        }
+    }
+
     @Test func newerClipboardContentWinsWhilePhotoCopyWaitsForMetadata() async throws {
         try await withWorkspace { workspace, root in
             let folder = try makeFolder("Pending", in: root)

@@ -84,16 +84,25 @@ extension Workspace {
         guard tab === activeTab, !tab.pendingFinderPhotos.isEmpty else { return }
         let requested = tab.pendingFinderPhotos
         tab.pendingFinderPhotos = []
-        var remaining = Set(requested.map(\.lastPathComponent))
+        let caseSensitive = PhotoLibrary.caseSensitiveNames(at: tab.lease.url)
+        func name(_ file: URL) -> String {
+            PhotoLibrary.identifierComponent(file.lastPathComponent, caseSensitive: caseSensitive)
+        }
+        let names = requested.map(name)
+        var remaining = Dictionary(zip(names, requested.map(\.lastPathComponent)), uniquingKeysWith: { first, _ in first })
         var matches: [String: String] = [:]
-        for capture in tab.captures where capture.directory.standardizedFileURL.path == tab.lease.url.path {
-            for file in capture.files where file.kind.isImage && remaining.remove(file.url.lastPathComponent) != nil {
-                matches[file.url.lastPathComponent] = capture.id
+        let root = tab.resolvedFolder.standardizedFileURL.path
+        for capture in tab.captures {
+            let directory = capture.directory.standardizedFileURL.path
+            guard directory == root || directory == tab.lease.url.path else { continue }
+            for file in capture.files where file.kind.isImage {
+                let key = name(file.url)
+                if remaining.removeValue(forKey: key) != nil { matches[key] = capture.id }
             }
             if remaining.isEmpty { break }
         }
-        let ids = requested.compactMap { matches[$0.lastPathComponent] }
-        if !remaining.isEmpty { notice = "Couldn’t find \(remaining.sorted().joined(separator: ", ")) in the folder." }
+        let ids = names.compactMap { matches[$0] }
+        if !remaining.isEmpty { notice = "Couldn’t find \(remaining.values.sorted().joined(separator: ", ")) in the folder." }
         guard let first = ids.first else { return }
         if ids.contains(where: { tab.position[$0] == nil }) {
             resetReviewFilters(in: tab)

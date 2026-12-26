@@ -4,8 +4,6 @@ import SwiftUI
 struct PreviewFocusScope<Content: View>: View {
     let workspace: Workspace
     let session: PreviewSession
-    let commands: ReviewWindowCommandContext
-    let foldersHaveFocus: Bool
     let position: FilmstripPosition
     @ViewBuilder let content: (FocusState<PreviewFocus?>.Binding) -> Content
     @FocusState private var focus: PreviewFocus?
@@ -15,10 +13,6 @@ struct PreviewFocusScope<Content: View>: View {
             .background {
                 ReviewWindowKeyMonitor(workspace: workspace)
                     .allowsHitTesting(false).accessibilityHidden(true)
-            }
-            .onKeyPress(phases: [.down, .repeat]) { key in
-                guard !(session.panes.visible.contains(.folders) && foldersHaveFocus) else { return .ignored }
-                return commands.handle(key, workspace: workspace, filmstrip: focus == .filmstrip)
             }
             .task(id: ObjectIdentifier(session)) {
                 await Task.yield()

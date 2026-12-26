@@ -94,7 +94,7 @@ extension Workspace {
     func photoToolTip(for capture: PhotoCapture, in tab: ReviewTab?, thumbnailUnavailable: Bool = false) -> PhotoToolTip {
         let photo = tab?.byID[capture.id] ?? capture
         return PhotoToolTip(capture: photo, canWrite: tab?.canWrite ?? true,
-                            folderRoot: tab?.includesSubfolders == true ? tab?.lease.url : nil,
+                            folderRoot: tab?.includesSubfolders == true ? tab?.resolvedFolder : nil,
                             thumbnailUnavailable: thumbnailUnavailable,
                             warning: MetadataSavePresentation(workspace: self, capture: photo, draft: nil).warning,
                             filename: { displayFilename(for: photo, member: $0) })

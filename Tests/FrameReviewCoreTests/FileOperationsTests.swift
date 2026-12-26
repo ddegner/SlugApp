@@ -16,6 +16,37 @@ func expectSealed(_ service: FileOperations, jobID: UUID) async throws {
 }
 
 struct FileOperationsTests {
+    @Test func dedicatedXMPAndImageKeepOneStemInEitherOrder() async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let image = try fixture.makeFile("Frame.jpg", bytes: Data([1]))
+        let xmp = try fixture.makeFile("Frame.jpg.xmp", bytes: Data([2]))
+        let operations = try FileOperations(journalURL: fixture.journal)
+        let rename = RenameRecipe(parts: [.literal("Edit-"), .original], sequence: .init(start: 1, digits: 2))
+        for files in [[xmp, image], [image, xmp]] {
+            let job = try await operations.previewCopy(groups: [files], primary: fixture.output, rename: rename)
+            #expect(Set(job.items.map { $0.destination.lastPathComponent }) == ["Edit-Frame.jpg", "Edit-Frame.jpg.xmp"])
+        }
+    }
+
+    @Test func trashHonorsAnotherWorkersJournalLease() async throws {
+        let fixture = try OperationFixture()
+        defer { fixture.cleanUp() }
+        let file = try fixture.makeFile("A.NEF", bytes: Data([1]))
+        let photo = try #require(try PhotoLibrary.currentCapture(containing: file))
+        let operations = try FileOperations(journalURL: fixture.journal)
+        let lease = try OperationJournal(url: fixture.journal).acquireExecutionLease()
+        defer { withExtendedLifetime(lease) {} }
+        do {
+            _ = try await operations.movePhotosToTrash([photo], under: fixture.source, expectedRoot: nil) { _ in
+                Issue.record("The move must wait for exclusive access.")
+                throw CancellationError()
+            }
+            Issue.record("Expected the journal to be busy.")
+        } catch FileOperationError.journal {}
+        #expect(try Data(contentsOf: file) == Data([1]))
+    }
+
     @Test(arguments: [false, true], ["Frame.xmp", "Frame.tif.xmp"])
     func restoreChecksPhotoOwnershipBeforeMovingAnyFiles(redoCopy: Bool, companion: String) async throws {
         let fixture = try OperationFixture()
@@ -2420,6 +2451,10 @@ extension FileOperationsTests {
         try #require(photos.count == 2)
         let history = try FileOperations(journalURL: fixture.journal).historyReader
         let first = try #require(photos.first { $0.filename == "A.JPG" })
+        let alias = fixture.root.appending(path: "OutputAlias", directoryHint: .isDirectory)
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: fixture.output)
+        let aliased = first.relocated(to: alias, id: first.id)
+        #expect(try await history.exportContext(for: [aliased, photos[1]], enabled: fields) == ["templateName": "Editorial"])
         #expect(try await history.exportContext(for: [first], enabled: []).isEmpty)
         #expect(try await history.exportContext(for: [first], enabled: [.slug]) == ["slug": "A"])
         #expect(try await history.exportContext(for: photos, enabled: fields) == ["templateName": "Editorial"])

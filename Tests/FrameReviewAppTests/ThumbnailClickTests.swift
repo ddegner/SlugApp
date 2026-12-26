@@ -66,11 +66,11 @@ struct ThumbnailClickTests {
                                                 tiles: tiles, orientation: .rows, lift: .constant(nil))
             view = surface
         }
-        func click(_ index: Int, count: Int) throws {
+        func click(_ index: Int, count: Int, modifiers: NSEvent.ModifierFlags = []) throws {
             let tile = tiles[index]
             let location = view.convert(NSPoint(x: tile.midX, y: tile.midY), to: nil)
             for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                let event = try #require(NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],
+                let event = try #require(NSEvent.mouseEvent(with: type, location: location, modifierFlags: modifiers,
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                     context: nil, eventNumber: count, clickCount: count, pressure: 1))
                 if type == .leftMouseDown { view.mouseDown(with: event) } else { view.mouseUp(with: event) }
@@ -120,6 +120,11 @@ struct ThumbnailClickTests {
             isARepeat: false, keyCode: 17))
         workspace.windowRouter.thumbnailClick.finish(before: key)
         #expect(tab.selection == [a])
+        try click(1, count: 1, modifiers: .command)
+        #expect(tab.selection == [a, b])
+        try click(1, count: 2, modifiers: .command)
+        #expect(tab.selection == [a])
+        #expect(tab.mode == mode && !tab.survey.isInspecting)
         if surface == .arrangement { await tab.arrangementTask?.value }
     }
 }

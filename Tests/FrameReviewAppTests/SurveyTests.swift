@@ -1626,6 +1626,91 @@ extension SurveyTests {
         #expect(tab.survey.focus == focus)
     }
 
+    @Test func selectAllKeepsPicksOutsideTheOriginatingView() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (w, tab, p) = (fixture.workspace, fixture.tab, fixture.photos)
+        fixture.seedTags([p[0], p[2]])
+        w.showSurvey()
+        w.setFilenameQuery("portrait", in: tab)
+        tab.selection = [p[2].id]
+        w.selectAll(surfaceMode: .grid)
+        #expect(tab.selection == Set(p.prefix(3).map(\.id)))
+        tab.selection = [p[1].id]
+        w.selectAll(surfaceMode: .survey)
+        #expect(tab.selection == Set(p.prefix(3).map(\.id)))
+        tab.survey.isInspecting = true
+        for command in [ShortcutCommand.deselectPhotos, .selectAllPhotos] {
+            #expect(!w.reviewCommandAction(command, surfaceMode: .survey).isEnabled)
+            #expect(w.reviewCommandAction(command, surfaceMode: .grid).isEnabled)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func inspectingLightTableAdvancesInItsOwnOriginalOrder(filtered: Bool) async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (w, tab, p) = (fixture.workspace, fixture.tab, fixture.photos)
+        fixture.seedTags([p[0], p[2], p[4]])
+        w.preferences.autoAdvance = true
+        w.showSurvey()
+        if filtered { w.setFilenameQuery("B-portrait", in: tab) }
+        tab.sort = .rating
+        tab.survey.isInspecting = true
+        tab.inspect(p[0].id, in: .survey)
+        tab.selection = [p[1].id]
+        try #require(tab.survey.frames.map(\.id) == [p[0].id, p[2].id, p[4].id])
+        let save = try #require(w.rate(4, surfaceMode: .survey))
+        #expect(tab.survey.focus == p[2].id)
+        await save.value
+        #expect(tab.survey.focus == p[2].id)
+        #expect(tab.selection == [p[1].id])
+        #expect(try await w.metadata.read(p[0].sidecar).metadata.rating == 4)
+    }
+
+    @Test func filmstripNamesOnePhotoAndStagesPasteWithoutChangingTheGroup() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (w, tab, p) = (fixture.workspace, fixture.tab, fixture.photos)
+        let session = PreviewSession()
+        w.previewSession = session
+        fixture.seedTags(p)
+        w.showSurvey()
+        w.surveyHasFocus = true
+        tab.selection = [p[0].id, p[1].id]
+        tab.anchor = p[0].id
+        w.editorialClipboard = EditorialClipboard(sourceName: "Source.jpg",
+            snapshot: .init(values: XMPMetadata(caption: "Copied"), creators: []))
+        let menu = PhotoContextActions(workspace: w, tab: tab, capture: p[1], filmstrip: true)
+        #expect(menu.captures == [p[1]])
+        #expect(PhotoContextActions(workspace: w, tab: tab, capture: p[1]).captures == Array(p.prefix(2)))
+        menu.perform(.pasteMetadata)
+        await w.focusedMetadataTask?.value
+        let deadline = ContinuousClock.now + .seconds(2)
+        while w.editorialPastes.isEmpty && ContinuousClock.now < deadline { await Task.yield() }
+        #expect(tab.survey.focus == p[1].id && tab.survey.isInspecting)
+        #expect(w.editorialPastes.values.map(\.capture) == [p[1]])
+        #expect(tab.selection == [p[0].id, p[1].id] && tab.anchor == p[0].id)
+        w.discardEditorialPaste(for: p[1])
+    }
+
+    @Test func filteredCompareReferenceOpensUntilTheNextNavigation() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (w, tab, p) = (fixture.workspace, fixture.tab, fixture.photos)
+        tab.mode = .compare
+        tab.reference = p[2].id
+        w.setFilenameQuery("portrait", in: tab)
+        tab.selection = [p[0].id]
+        try #require(tab.position[p[2].id] == nil && tab.reference == p[2].id)
+        let menu = PhotoContextActions(workspace: w, tab: tab, capture: p[2])
+        menu.perform(.showPreview)
+        #expect(tab.mode == .preview && tab.focused == p[2])
+        w.browsePhoto(p[1].id, in: tab, mode: .preview)
+        #expect(tab.visible == Array(p.prefix(2)))
+        #expect(tab.selection == [p[0].id] && tab.filenameQuery == "portrait")
+    }
+
     @Test func lightTableSelectAllAgreesWithKeyboard() async throws {
         let fixture = try await Fixture()
         defer { fixture.close() }

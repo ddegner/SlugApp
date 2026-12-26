@@ -2,21 +2,26 @@ import AppKit
 import FrameReviewCore
 import Observation
 
-struct PrintSelection: Sendable {
+@MainActor
+struct PrintSelection {
     let id = UUID()
-    let lease: FolderLease
-    let captures: [PhotoCapture]
+    let inputs: PhotoFileSelection
     let prefersPairedJPEG: Bool
-    let photos: [PrintPhoto]
+    private let filenames: [String]
+    var lease: FolderLease { inputs.lease }
 
     init(lease: FolderLease, captures: [PhotoCapture], prefersPairedJPEG: Bool) {
-        self.lease = lease
-        self.captures = captures
+        inputs = PhotoFileSelection(captures, lease: lease)
         self.prefersPairedJPEG = prefersPairedJPEG
-        photos = captures.map {
-            PrintPhoto(file: reviewSource($0, pairedJPEG: prefersPairedJPEG), filename: $0.filename)
-        }
+        filenames = captures.map(\.filename)
     }
+
+    // Keep the approved order and printed labels through verified edits and renames.
+    func photo(at index: Int) -> PrintPhoto {
+        PrintPhoto(file: reviewSource(inputs.captures[index], pairedJPEG: prefersPairedJPEG), filename: filenames[index])
+    }
+
+    var photos: [PrintPhoto] { filenames.indices.map { photo(at: $0) } }
 }
 
 @MainActor @Observable
@@ -48,6 +53,7 @@ final class PrintLayoutModel {
     private(set) var plan = PhotoPrintLayout.Plan()
     private(set) var estimates: [PhotoPrintLayout.Orientation: CGFloat] = [:]
     private(set) var activity: Activity?
+    fileprivate(set) var errorMessage: String?
     var page = 0
 
     init(defaults: UserDefaults, media: MediaPipeline) {
@@ -79,12 +85,13 @@ final class PrintLayoutModel {
     var paper: PrintPaper {
         papers.first { $0.id == settings.paperID } ?? printer?.defaultPaper ?? PrintPaper.localDefault
     }
-    var isReading: Bool { selection != nil && sources.isEmpty }
+    var isReading: Bool { selection != nil && sources.isEmpty && errorMessage == nil }
     var canPrint: Bool { activity == nil && !printerMissing && plan.canPrint }
 
     func begin(_ selection: PrintSelection) {
         guard activity == nil else { return }
         self.selection = selection
+        errorMessage = nil
         cropAnchors.removeAll()
         retryPrintInfo = nil
         sources = []
@@ -103,10 +110,24 @@ final class PrintLayoutModel {
         resolve()
     }
 
-    func prepare(_ selection: PrintSelection) async {
-        let photos = selection.photos
+    func prepare(_ selection: PrintSelection, in workspace: Workspace) async {
+        errorMessage = nil
+        do {
+            let prepared = try await workspace.withPrintSources(selection) { photos in
+                await inspect(photos)
+            }
+            guard !Task.isCancelled, self.selection?.id == selection.id else { return }
+            sources = prepared
+            resolve()
+        } catch {
+            guard !Task.isCancelled, self.selection?.id == selection.id else { return }
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func inspect(_ photos: [PrintPhoto]) async -> [PhotoPrintLayout.Source] {
         let media = self.media
-        let prepared = await withTaskGroup(of: (Int, PhotoPrintLayout.Source).self) { group in
+        return await withTaskGroup(of: (Int, PhotoPrintLayout.Source).self) { group in
             var sources = photos.map { PhotoPrintLayout.Source(pixels: nil, filename: $0.filename) }
             var next = 0
             while next < min(4, photos.count) {
@@ -125,9 +146,6 @@ final class PrintLayoutModel {
             }
             return sources
         }
-        guard !Task.isCancelled, self.selection?.id == selection.id else { return }
-        sources = prepared
-        resolve()
     }
 
     private func refreshPrinters() {
@@ -238,6 +256,7 @@ final class PrintLayoutModel {
             if !PrintNative.sizesMatch(info.paperSize, first.size) { info.paperSize = first.size }
         }
         PrintNative.configure(info, pageCount: plan.pages.count)
+        errorMessage = nil
         activity = .panel
         return PrintRequest(window: window, selection: selection, plan: plan, sources: sources, info: info, isRoll: printRoll != nil)
     }
@@ -328,12 +347,12 @@ final class PrintLayoutModel {
 
 extension Workspace {
     func printPhotosAction(in mode: ReviewMode) -> ReviewCommandAction {
-        guard printLayout.activity == nil, let presentPrintLayout else { return .unavailable }
+        guard !isQuitting, printLayout.activity == nil, let presentPrintLayout else { return .unavailable }
         if printLayout.selection != nil { return .init(isEnabled: true, perform: presentPrintLayout) }
-        guard let lease = activeTab?.lease else { return .unavailable }
-        let photos = fileTargets(in: mode)
+        guard let lease = activeTab?.lease, let photos = deliverySelection(in: mode) else { return .unavailable }
         let prefersJPEG = preferences.preferPairedJPEG
-        return .init(isEnabled: !photos.isEmpty) {
+        return .init(isEnabled: true) {
+            guard !self.isQuitting else { return }
             self.printLayout.begin(PrintSelection(lease: lease, captures: photos, prefersPairedJPEG: prefersJPEG))
             presentPrintLayout()
         }
@@ -341,20 +360,21 @@ extension Workspace {
 
     /// The approved layout fixes the image choice and printed filename.
     /// Release the originals as soon as the PDF has its own copy.
-    func withPrintSources(_ selection: PrintSelection, render: @MainActor ([PrintPhoto]) async throws -> URL) async throws -> URL {
-        let inputs = PhotoFileSelection(selection.captures, lease: selection.lease)
+    func withPrintSources<Result>(
+        _ selection: PrintSelection, render: @MainActor ([PrintPhoto]) async throws -> Result
+    ) async throws -> Result {
+        let inputs = PhotoFileSelection(selection.inputs.captures, lease: selection.lease)
         acceptFileCommand(inputs, access: .image(pairedJPEG: selection.prefersPairedJPEG))
         defer { finishFileCommand(inputs) }
         try await awaitEarlierMetadata(for: inputs)
-        let photos = zip(selection.photos, inputs.captures).map { approved, current in
-            PrintPhoto(file: reviewSource(current, pairedJPEG: selection.prefersPairedJPEG), filename: approved.filename)
-        }
-        return try await render(photos)
+        let approved = selection.photos
+        guard inputs.captures == selection.inputs.captures else { throw XMPStoreError.sourceChanged }
+        return try await render(approved)
     }
 
     func submitPrintJob() {
         let model = printLayout
-        guard printTask == nil, let request = model.beginPrinting() else { return }
+        guard !isQuitting, printTask == nil, let request = model.beginPrinting() else { return }
         let id = UUID()
         printTask = Task { [self] in
             defer {
@@ -382,6 +402,7 @@ extension Workspace {
                 status.phase = .stopped
                 status.message = status.message ?? "Print preparation stopped."
             } catch {
+                model.errorMessage = error.localizedDescription
                 status.phase = .failed
                 status.message = [status.message, error.localizedDescription].compactMap { $0 }.joined(separator: " ")
             }

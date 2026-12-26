@@ -207,7 +207,7 @@ public struct FileJobItem: Identifiable, Codable, Sendable {
     var transformsCopy: Bool { copyMetadata != nil || copyImageMetadata != nil }
     var streamsSonyProjection: Bool {
         copyMetadata == nil && copyImageMetadata?.savedJPEG == nil && copyImageMetadata?.projection != nil
-            && source.pathExtension.caseInsensitiveCompare("arw") == .orderedSame
+            && MetadataEmbeddingFormat(fileExtension: source.pathExtension, kind: .raw) == .arw
     }
 
     func matchesPublishedRename(_ version: FileVersion) -> Bool {
@@ -622,6 +622,12 @@ public struct FileJob: Identifiable, Sendable {
     public var ingestEnding: IngestEnding? { items.first?.ingestEnding }
 
     public var isIngest: Bool { purpose.isIngest }
+
+    /// Only affected outputs need inspection. The source remains usable for a new, verified copy.
+    public var unresolvedIngestDestinations: [URL] {
+        guard isIngest else { return [] }
+        return items.compactMap { $0.needsIngestInspection == true ? $0.destination : nil }
+    }
 
     private var purpose: FileJobPurpose {
         FileJobPurpose(kind: kind, photoCopy: items.first?.manualPhotoCopy == true, copyFinish: copyFinishAction != nil,
@@ -1046,7 +1052,7 @@ public enum FileOperationError: LocalizedError, Sendable {
         case .captureOneProtectionUnavailable: "\(AppMetadata.displayName) couldn’t read its Capture One catalog protections. Rename the files in Capture One or use Copy Photos to create renamed copies."
         case let .duplicateDestination(url): "A destination named \(url.lastPathComponent) already exists or was planned twice."
         case let .companionDestinationConflict(destination, existing): "\(destination.lastPathComponent) would conflict with \(existing.lastPathComponent). Choose a different name or destination, or move the conflicting file before continuing."
-        case let .unplannedSourceCompanion(source, existing): "\(existing.lastPathComponent) is outside the rename plan for \(source.deletingPathExtension().lastPathComponent). Move it to a safe location before continuing."
+        case let .unplannedSourceCompanion(source, existing): "\(existing.lastPathComponent) is outside the rename plan for \(MediaFileKind.captureStem(source.lastPathComponent as NSString)). Move it to a safe location before continuing."
         case let .duplicateSource(url): "The selection contains \(url.lastPathComponent) more than once."
         case .overlappingDestinations: "Can’t copy to two destinations on the same volume."
         case let .ingestDestinationWithinSource(destination, source):

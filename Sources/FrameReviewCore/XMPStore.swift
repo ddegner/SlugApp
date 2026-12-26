@@ -2456,9 +2456,11 @@ public actor XMPStore {
         if let sidecar = unreviewedSidecar {
             let owner = MediaFileKind.isDevelopedImageSidecar(sidecar.lastPathComponent as NSString)
                 ? image.url : image.url.deletingPathExtension()
-            guard owner.deletingLastPathComponent().standardizedFileURL.path == sidecar.deletingLastPathComponent().standardizedFileURL.path,
-                  owner.lastPathComponent.caseInsensitiveCompare(sidecar.deletingPathExtension().lastPathComponent) == .orderedSame
-            else { return nil }
+            let sensitive = PhotoLibrary.caseSensitiveNames(at: image.url)
+            func key(_ url: URL) -> String {
+                PhotoLibrary.identifierComponent(PhotoLibrary.resolvedMemberURL(url).path, caseSensitive: sensitive)
+            }
+            guard key(owner) == key(sidecar.deletingPathExtension()) else { return nil }
         }
         guard let header = try? JPEGXMPLayout.readHeaderMetadata(image.url, includesAllLegacyFields: true) else { return nil }
         guard !header.hasPhotoshopXMP else { throw XMPProperty.creator.unsupported }

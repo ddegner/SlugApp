@@ -4,37 +4,36 @@ import SwiftUI
 struct PairedJPEGImportRequest: Identifiable {
     let id = UUID()
     let window: ReviewWindow
-    let mode: ReviewMode
-    let lease: FolderLease
-    let tabID: UUID
-    let selection: Set<String>
+    let input: MetadataBatchInput
 }
 
 extension Workspace {
     var canBeginPairedJPEGMetadataImport: Bool { canBeginPairedJPEGMetadataImport(in: activeReviewMode) }
 
     func canBeginPairedJPEGMetadataImport(in mode: ReviewMode) -> Bool {
-        guard !hasReviewModal, let input = MetadataBatchInput(self, surface: mode) else { return false }
+        pairedJPEGInput(in: mode) != nil
+    }
+
+    private func pairedJPEGInput(in mode: ReviewMode) -> MetadataBatchInput? {
+        guard !hasReviewModal, let input = MetadataBatchInput(self, surface: mode, scope: .editing) else { return nil }
         let targets = input.pairedJPEGTargets
-        return !targets.isEmpty && batchScopeIssue(input.tab, lease: input.lease, captures: targets) == nil
+        guard !targets.isEmpty, batchScopeIssue(input.tab, lease: input.lease, captures: targets) == nil else { return nil }
+        return input
     }
 
     func beginPairedJPEGMetadataImport(in window: ReviewWindow) {
-        let mode = reviewMode(for: window)
-        guard canBeginPairedJPEGMetadataImport(in: mode), let tab = activeTab else { return }
-        pairedJPEGImport = PairedJPEGImportRequest(window: window, mode: mode, lease: tab.lease, tabID: tab.id,
-                                                   selection: tab.selectedIDs(in: mode))
+        guard let input = pairedJPEGInput(in: reviewMode(for: window)) else { return }
+        pairedJPEGImport = PairedJPEGImportRequest(window: window, input: input)
     }
 
     func preparePairedJPEGMetadataImport(
         _ mode: PairedJPEGMetadataImportMode, request: PairedJPEGImportRequest
     ) async throws -> BatchTemplateReview {
-        guard pairedJPEGImport?.id == request.id, activeTab?.id == request.tabID,
-              activeTab?.lease === request.lease, reviewMode(for: request.window) == request.mode,
-              activeTab?.selectedIDs(in: request.mode) == request.selection else {
-            throw BatchTemplateReviewError("The folder or selection changed. Check the selection and try again.")
+        guard pairedJPEGImport?.id == request.id, reviewMode(for: request.window) == request.input.surface,
+              request.input.matches(activeTab) else {
+            throw BatchTemplateReviewError("The photos changed. Review the import again.")
         }
-        return try await preparePairedJPEGMetadataImport(mode, surfaceMode: request.mode)
+        return try await prepareBatchMetadata(.pairedJPEGImport(mode), in: .current, input: request.input)
     }
 }
 

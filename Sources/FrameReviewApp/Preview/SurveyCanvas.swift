@@ -410,7 +410,7 @@ struct SurveyPointerSurface: NSViewRepresentable {
             }
             let location = CGPoint(x: (point.x - tile.minX) / tile.width, y: (point.y - tile.minY) / tile.height)
             input.workspace.chooseSurvey(press.photo.id, modifiers: event.modifierFlags,
-                                         inspectAt: event.clickCount == 2 ? location : nil)
+                                         inspectAt: event.clickCount == 2 && event.modifierFlags.intersection([.command, .shift, .option]).isEmpty ? location : nil)
         }
 
         override func mouseDragged(with event: NSEvent) {

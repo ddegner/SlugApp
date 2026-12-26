@@ -359,7 +359,11 @@ final class ShortcutLibrary {
                                                    bindings: [ShortcutCommand: ShortcutChord]) -> [ShortcutCommand] {
         let scope = command.shortcutScope(in: bindings)
         return ShortcutCommand.allCases.filter {
-            $0 != command && bindings[$0] == chord && $0.shortcutScope(in: bindings).overlaps(scope)
+            // A Preview-only binding takes precedence over the sort editor in that window.
+            if command.scope == .preview && $0 == .editCustomSorts || command == .editCustomSorts && $0.scope == .preview {
+                return false
+            }
+            return $0 != command && bindings[$0] == chord && $0.shortcutScope(in: bindings).overlaps(scope)
         }
     }
 }

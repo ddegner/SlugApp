@@ -328,6 +328,10 @@ struct PhotoTrashSerializationTests {
         try await gate.waitUntilEntered()
 
         #expect(workspace.reviewHistoryBlocksWrites(to: a.id))
+        #expect(workspace.deliverySelection(in: .grid) == nil)
+        #expect(workspace.newTransferPlanBlock(for: [a.primary.url]) != nil)
+        #expect(workspace.newTransferPlanBlock(for: [fixture.photos.appending(path: "B.JPG")]) == nil)
+        #expect(workspace.folderMetadataBlock(for: [fixture.photos], at: .accepting) != nil)
         #expect(!workspace.canMovePhotosToTrash([a], in: tab))
         workspace.requestPhotoTrash([a], in: tab, window: .contactSheet)
         #expect(workspace.dropTransferTask == nil)
@@ -335,6 +339,8 @@ struct PhotoTrashSerializationTests {
         gate.resumeAll()
         await workspace.reviewUndoTask?.value
         #expect(!workspace.reviewHistoryBlocksWrites(to: a.id))
+        #expect(workspace.deliverySelection(in: .grid)?.map(\.id) == [a.id])
+        #expect(workspace.newTransferPlanBlock(for: [a.primary.url]) == nil)
         #expect(workspace.canMovePhotosToTrash([a], in: tab))
     }
 
@@ -772,6 +778,59 @@ struct PhotoTrashSerializationTests {
         #expect(w.metadataSaves.fileCommands.isEmpty)
         #expect(onOriginal == (route == "control" ? 2 : 5))
         #expect(onCopy == 2)
+    }
+
+    @Test func interruptedSidecarBlocksOnlyOutputsThatNeedIt() async throws {
+        let fixture = try TrashFixture(names: ["A.NEF"])
+        defer { fixture.remove() }
+        let (w, tab) = await fixture.open()
+        let photo = try #require(tab.visible.first)
+        w.metadataSaves.interruptedSidecars[photo.id] = .init(id: UUID(), folder: fixture.photos,
+            capture: photo, intendedVersion: .missing, writtenDraftValue: nil, fields: [.common(.caption)])
+        #expect(w.executionHandoffBlock(for: photo) != nil)
+        #expect(w.executionHandoffBlock(for: photo, filesOnly: [.xmp]) != nil)
+        #expect(w.executionHandoffBlock(for: photo, filesOnly: [.raw]) == nil)
+    }
+
+    @Test(arguments: ["clipboard", "duplicate", "folder"])
+    func laterTrashWaitsForEarlierCopy(route: String) async throws {
+        let fixture = try TrashFixture(names: ["A.NEF"])
+        defer { fixture.remove() }
+        let (w, tab) = await fixture.open()
+        let photo = try #require(tab.visible.first)
+        tab.choose(photo.id, extending: false, toggling: false)
+        let folder = fixture.root.appending(path: "Copy", directoryHint: .isDirectory)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        var clipboard: Task<Bool, Never>?
+        switch route {
+        case "folder":
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            _ = w.access.authorize(fixture.root)
+            let request = try #require(w.previewFolderDrop([fixture.photos], into: folder, action: .copy))
+            try #require(w.transferDroppedFolders(request))
+        case "duplicate":
+            let action = w.reviewCommandAction(.duplicatePhotos, surfaceMode: .grid)
+            try #require(action.isEnabled)
+            action.perform()
+        default:
+            clipboard = w.copyToClipboard([photo], board: board)
+            try #require(clipboard != nil)
+        }
+        w.requestPhotoTrash([photo], in: tab, window: .contactSheet) { _, _, _ in throw CancellationError() }
+        try #require(w.pendingTrashCaptureIDs.contains(photo.id))
+        #expect(w.copyToClipboard([photo], board: board) == nil)
+        await w.dropTransferTask?.value
+        while let scan = tab.scanTask { await scan.value }
+        if let clipboard {
+            #expect(await clipboard.value)
+            #expect(board.string(forType: .string) == photo.filename)
+        } else {
+            let copy = route == "folder" ? folder.appending(path: "Photos/A.NEF")
+                : try #require(tab.captures.first { $0.id != photo.id }).primary.url
+            #expect(try Data(contentsOf: copy) == Data("A.NEF".utf8))
+        }
+        #expect(w.metadataSaves.fileCommands.isEmpty)
     }
 
     @Test(arguments: ["preview", "print"])

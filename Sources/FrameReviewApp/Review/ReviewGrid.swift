@@ -620,7 +620,8 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
 
     func handleGridKey(_ event: NSEvent) -> Bool {
         guard workspace.activeID == tab.id else { return false }
-        if event.keyCode == 53, event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
+        if event.keyCode == 53, !event.isARepeat, workspace.activityPresentation == nil,
+           event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
            let window = view.window, workspace.permitsReviewShortcuts(in: window, surfaceMode: surfaceMode),
            scroll.closeFolderShelf() {
             return true

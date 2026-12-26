@@ -1223,23 +1223,21 @@ public enum PhotoLibrary {
     public static func captureID(_ id: String, isWithin folder: URL, caseSensitive: Bool? = nil) -> Bool {
         let rawPath = PhotoCapture.filenamePath(for: id) ?? id
         let target = URL(fileURLWithPath: rawPath, isDirectory: false)
-        return path(rawPath, targetURL: target, isWithin: folder, allowsEqual: false, caseSensitive: caseSensitive)
+        return path(target, isWithin: folder, allowsEqual: false, caseSensitive: caseSensitive)
     }
 
     public static func fileURL(_ file: URL, isWithin folder: URL, allowsEqual: Bool = false, caseSensitive: Bool? = nil) -> Bool {
-        path(file.path, targetURL: file, isWithin: folder, allowsEqual: allowsEqual, caseSensitive: caseSensitive)
+        path(file, isWithin: folder, allowsEqual: allowsEqual, caseSensitive: caseSensitive)
     }
 
     private static func path(
-        _ rawPath: String, targetURL: URL, isWithin folder: URL, allowsEqual: Bool, caseSensitive: Bool?
+        _ targetURL: URL, isWithin folder: URL, allowsEqual: Bool, caseSensitive: Bool?
     ) -> Bool {
         let sensitive = caseSensitive ?? caseSensitiveNames(at: existingAncestor(for: folder))
-        let folderPath = caseSensitive == nil
-            ? canonicalPath(for: folder)
-            : folder.standardizedFileURL.path
-        let candidatePath = caseSensitive == nil
-            ? canonicalPath(for: targetURL)
-            : targetURL.standardizedFileURL.path
+        // Explicit exact comparisons preserve spelling on a case-insensitive volume.
+        // Folded reservation keys still have to resolve aliased directories.
+        let folderPath = caseSensitive == true ? folder.standardizedFileURL.path : canonicalPath(for: folder)
+        let candidatePath = caseSensitive == true ? targetURL.standardizedFileURL.path : canonicalPath(for: targetURL)
         let normalizedCandidate = identifierComponent(candidatePath, caseSensitive: sensitive)
         if allowsEqual, normalizedCandidate == identifierComponent(folderPath, caseSensitive: sensitive) {
             return true
@@ -1428,6 +1426,7 @@ public enum PhotoLibrary {
         if primary.role == .developedImage {
             switch MetadataEmbeddingFormat(image: primary) {
             case .tiff where XMPStore.tiffNeedsSidecar(primary.url): reason = .contentCredentials
+            case let format? where primary.bytes > MetadataImageKind(format).limit: reason = .noEmbeddingSupport
             case nil: reason = .noEmbeddingSupport
             default: reason = nil
             }

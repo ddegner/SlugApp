@@ -17,12 +17,32 @@ struct MetadataBatchInput {
     let locale = Locale.current
     let calendar = Calendar.current
 
-    @MainActor init?(_ workspace: Workspace, surface: ReviewMode) {
+    enum Scope {
+        case selection, editing
+
+        @MainActor func photos(in tab: ReviewTab, surface: ReviewMode) -> [PhotoCapture] {
+            switch self {
+            case .selection: tab.selectedCaptures(in: surface)
+            case .editing: tab.editingTargets(in: surface)
+            }
+        }
+    }
+    let scope: Scope
+
+    @MainActor func matches(_ current: ReviewTab?) -> Bool {
+        guard current === tab, tab.lease === lease else { return false }
+        let photos = scope.photos(in: tab, surface: surface)
+        return photos.count == selected.count && Set(photos.map(\.id)) == Set(selected.map(\.id))
+            && selected.allSatisfy { tab.byID[$0.id] == $0 }
+    }
+
+    @MainActor init?(_ workspace: Workspace, surface: ReviewMode, scope: Scope = .selection) {
         guard let tab = workspace.activeTab, tab.canReviewPhotos, !tab.isLoading else { return nil }
         self.tab = tab
         lease = tab.lease
         self.surface = surface
-        selected = tab.selectedCaptures(in: surface)
+        self.scope = scope
+        selected = scope.photos(in: tab, surface: surface)
         policy = workspace.preferences.metadataWriteMode
         readOrder = workspace.preferences.metadataReadOrder
         lookupAllowed = workspace.preferences.automaticLocationLookupEnabled
@@ -148,7 +168,8 @@ extension Workspace {
     }
 
     func preparePairedJPEGMetadataImport(_ mode: PairedJPEGMetadataImportMode, surfaceMode: ReviewMode? = nil) async throws -> BatchTemplateReview {
-        try await prepareBatchMetadata(.pairedJPEGImport(mode), in: .current, input: MetadataBatchInput(self, surface: surfaceMode ?? activeReviewMode))
+        try await prepareBatchMetadata(.pairedJPEGImport(mode), in: .current,
+                                       input: MetadataBatchInput(self, surface: surfaceMode ?? activeReviewMode, scope: .editing))
     }
 
     func prepareBatchMetadata(
@@ -199,7 +220,7 @@ extension Workspace {
     /// A separately previewed import has not been accepted until this click.
     func applyBatchTemplate(_ review: BatchTemplateReview) throws -> BatchTemplateExecution {
         let tab = review.input.tab
-        guard activeTab === tab, tab.selectedIDs(in: review.input.surface) == Set(review.selection) else {
+        guard review.input.matches(activeTab) else {
             throw BatchTemplateReviewError("The folder or selection changed. Check the selection and try again.")
         }
         let targets = review.targets.map(\.capture)

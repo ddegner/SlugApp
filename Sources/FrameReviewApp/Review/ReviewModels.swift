@@ -200,7 +200,6 @@ enum ReviewMode: String, CaseIterable, Identifiable {
     var window: ReviewWindow { self == .grid ? .contactSheet : .preview }
 
     /// Preview and Compare browse the sheet without managing its working set.
-    var supportsPhotoSelection: Bool { self == .grid || self == .survey }
 }
 
 enum ReviewPreviewLayout: Equatable {

@@ -67,20 +67,22 @@ public struct PhotoDropPlan: Sendable {
     private static func fileGroups(
         _ sources: [URL], excluding excluded: URL?, resolve: (URL) -> URL
     ) throws -> [PhotoCopyGroup] {
-        var seen = Set<URL>()
+        var seen = Set<String>()
         var caseSensitivity: [URL: Bool] = [:]
         var stems: [String: [PlannedPhotoMember]] = [:]
         var groups: [[URL]] = []
-        for file in sources where seen.insert(file).inserted {
+        for file in sources {
             try Task.checkCancellation()
             let parent = resolve(file.deletingLastPathComponent())
             if parent.path == excluded?.path { continue }
+            let caseSensitive = caseSensitivity[parent] ?? PhotoLibrary.caseSensitiveNames(at: parent)
+            caseSensitivity[parent] = caseSensitive
+            let resolved = parent.appendingPathComponent(file.lastPathComponent, isDirectory: false)
+            guard seen.insert(PhotoLibrary.identifierComponent(resolved.path, caseSensitive: caseSensitive)).inserted else { continue }
             let index = groups.count
             groups.append([file])
             guard let member = PlannedPhotoMember(file.lastPathComponent, group: index) else { continue }
-            let caseSensitive = caseSensitivity[parent] ?? PhotoLibrary.caseSensitiveNames(at: parent)
-            caseSensitivity[parent] = caseSensitive
-            let stem = PhotoLibrary.captureID(for: parent.appending(path: file.lastPathComponent), caseSensitive: caseSensitive)
+            let stem = PhotoLibrary.captureID(for: resolved, caseSensitive: caseSensitive)
             stems[stem, default: []].append(member)
         }
         for files in stems.values where files.count > 1 {

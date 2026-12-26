@@ -1935,7 +1935,42 @@ struct CaptionAdvanceTests {
             let verified = try await workspace.metadata.read(photo.sidecar)
             #expect(verified.metadata.caption == "A caption")
             #expect(workspace.reviewStatusMessage.text == "Redid caption edit")
+
+            workspace.editorialClipboard = EditorialClipboard(sourceName: "Source.jpg",
+                snapshot: .init(values: XMPMetadata(caption: "New"), creators: []))
+            workspace.loadFocusedMetadata()
+            await workspace.focusedMetadataTask?.value
+            workspace.pasteEditorialMetadata(surface: .preview)
+            try #require(workspace.editorialPastes[photo.id] != nil)
+            editor.delegate = nil
+            editor.string = "New"
+            editor.insertText(" words", replacementRange: NSRange(location: 3, length: 0))
+            editor.breakUndoCoalescing()
+            try #require(editor.string == "New words")
+            #expect(workspace.handleReviewHistoryShortcut(.undo, in: preview))
+            #expect(editor.string == "New")
+            #expect(workspace.reviewUndoTask == nil)
+            #expect(workspace.handleReviewHistoryShortcut(.redo, in: preview))
+            #expect(editor.string == "New words")
+            workspace.discardEditorialPaste(for: photo)
             withExtendedLifetime(updates) {}
+        }
+    }
+
+    @Test func commandBarUndoNamesAndKeepsTheApprovedStep() async throws {
+        try await withShortlist(mode: .grid, writeMode: .sidecar) { workspace, tab, photos in
+            tab.selection = [photos[0].id]
+            try await #require(workspace.rate(2, surfaceMode: .grid)).value
+            let first = workspace.paletteAction(.init(command: .undoReview, alias: nil), surfaceMode: .grid)
+            let step = try #require(workspace.reviewUndoHistory.next(.undo))
+            #expect(first.title == "Undo \(step.name)")
+            try await #require(workspace.rate(4, surfaceMode: .grid)).value
+            first.perform()
+            #expect(workspace.reviewUndoTask == nil)
+            #expect(try await workspace.metadata.read(photos[0].sidecar).metadata.rating == 4)
+            workspace.paletteAction(.init(command: .undoReview, alias: nil), surfaceMode: .grid).perform()
+            await workspace.reviewUndoTask?.value
+            #expect(try await workspace.metadata.read(photos[0].sidecar).metadata.rating == 2)
         }
     }
 

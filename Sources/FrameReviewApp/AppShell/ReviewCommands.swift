@@ -25,17 +25,15 @@ struct ReviewCommands: Commands {
         let window = menuFocus.keyWindow
         let native = window?.firstResponder?.undoManager ?? window?.undoManager
         let ownsReviewHistory = window.map { workspace.usesWorkspaceHistory(direction, in: $0) } == true
-        let action = ownsReviewHistory ? workspace.reviewUndoHistory.next(direction) : nil
-        let available = ownsReviewHistory ? action != nil && workspace.reviewUndoTask == nil
-            : (direction == .undo ? native?.canUndo == true : native?.canRedo == true)
-        let title: String
-        if ownsReviewHistory {
-            title = action.map { "\(direction.name) \($0.name)" } ?? direction.name
-        } else {
-            title = (direction == .undo ? native?.undoMenuItemTitle : native?.redoMenuItemTitle) ?? direction.name
-        }
+        let action = ownsReviewHistory ? workspace.workspaceHistoryAction(direction) : nil
+        let available = action?.isEnabled ?? (direction == .undo ? native?.canUndo == true : native?.canRedo == true)
+        let title = action?.title ?? (direction == .undo ? native?.undoMenuItemTitle : native?.redoMenuItemTitle) ?? direction.name
         return Button(title) {
-            guard let current = menuFocus.keyWindow else { return }
+            guard let current = menuFocus.keyWindow, window === current, !workspace.isQuitting else { return }
+            if let action {
+                if workspace.usesWorkspaceHistory(direction, in: current) { action.perform() }
+                return
+            }
             if workspace.handleReviewHistoryShortcut(direction, in: current) { return }
             if let manager = current.firstResponder?.undoManager ?? current.undoManager {
                 if direction == .undo, manager.canUndo { manager.undo() }
@@ -44,7 +42,7 @@ struct ReviewCommands: Commands {
             }
         }
         .keyboardShortcut("z", modifiers: direction == .undo ? .command : [.command, .shift])
-        .disabled(!available)
+        .disabled(workspace.isQuitting || !available)
     }
 
     var body: some Commands {
@@ -148,7 +146,7 @@ struct ReviewCommands: Commands {
             Divider()
             item(.toggleTag)
             item(.removeFromSurvey)
-            if let tab = workspace.activeTab, tab.mode == .survey {
+            if surfaceMode == .survey {
                 item(.resetLightTable)
             }
             item(.untagAll)
@@ -267,11 +265,8 @@ struct ReviewCommands: Commands {
     private func canUse(_ command: ShortcutCommand) -> Bool {
         if command.scope == .application || command == .openFolder { return true }
         guard canUseReviewCommands, let window = activeReviewWindow else { return false }
-        if NSApp?.keyWindow?.firstResponder is NSTextView,
-           let binding = workspace.shortcutLibrary.binding(for: command),
-           binding.modifiers.intersection([.command, .control]).isEmpty {
-            return false
-        }
+        // Native key equivalents already exclude unmodified typing. A
+        // mouse click on the menu is an explicit command in this window.
         if command.usesMetadataEditor && NSApp?.keyWindow?.firstResponder is NSTextView {
             return workspace.reviewShortcutSurfaces.acceptsMetadataTextShortcuts(in: window)
         }
@@ -279,14 +274,15 @@ struct ReviewCommands: Commands {
     }
 
     private func menuShortcut(_ command: ShortcutCommand) -> KeyboardShortcut? {
-        switch command.scope {
+        let bindings = workspace.shortcutLibrary.activePreset.bindings
+        switch command.shortcutScope(in: bindings) {
         case .application: break
         case .contactSheet: guard activeReviewWindow == .contactSheet else { return nil }
         case .preview: guard activeReviewWindow == .preview else { return nil }
         case .review, .metadata:
             guard activeReviewWindow != nil || command == .openFolder else { return nil }
         }
-        guard let chord = workspace.shortcutLibrary.binding(for: command), command.usesNativeShortcut(chord) else {
+        guard let chord = bindings[command], command.usesNativeShortcut(chord) else {
             return nil
         }
         return chord.swiftUIShortcut

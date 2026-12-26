@@ -55,6 +55,13 @@ final class CaptureOneDelivery {
         return result
     }
 
+    /// An active group has its own handoff admission. Keep the remaining
+    /// groups protected through a catalog choice or a previous submission.
+    func containsPendingPhoto(_ id: String) -> Bool {
+        if let queue { return queue.contains { $0.request.captureIDs.contains(id) } }
+        return request?.captureIDs.contains(id) == true
+    }
+
     func dismissRequest() {
         let onDismiss = request?.onDismiss
         request = nil

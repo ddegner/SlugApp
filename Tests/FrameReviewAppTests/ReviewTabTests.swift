@@ -988,7 +988,8 @@ struct ReviewTabTests {
             let retained = try #require(tab.replaceCaptures(
                 withNestedStem, complete: true, marks: legacy, ratings: [:]
             ))
-            #expect(retained == [legacyID: LocalMark(picked: true, label: .amber, usesStemID: true)])
+            let owner = try #require(withNestedStem.first { $0.primary.url == nestedStem })
+            #expect(retained == [owner.id: LocalMark(picked: true, label: .amber, usesStemID: true)])
             #expect(tab.visible.map(\.primary.url) == [nestedStem])
             try FileManager.default.removeItem(at: nestedStem)
             #expect(tab.replaceCaptures(try await scan(root), complete: true, marks: retained, ratings: [:]) == nil)

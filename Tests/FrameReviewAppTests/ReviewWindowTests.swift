@@ -1422,10 +1422,9 @@ struct ReviewWindowTests {
             let batch: Set<String> = [captures[0].id, captures[1].id]
             tab.mode = .preview; tab.focus = captures[0].id; tab.selection = batch
             workspace.preferences.autoAdvance = false
-            let context = ReviewWindowCommandContext()
             #expect(workspace.capturesForDragging(captures[0], in: .preview) == [captures[0]])
             #expect(workspace.capturesForDragging(captures[0], in: .grid) == Array(captures.prefix(2)))
-            #expect(context.handle(ShortcutChord(key: "a", modifiers: .command), workspace: workspace, filmstrip: true))
+            #expect(workspace.routeReviewKey(.init(chord: .init(key: "a", modifiers: .command)), surface: .filmstrip, mode: .preview))
             #expect(tab.selection == batch)
             let second = FrozenMenuTarget(workspace: workspace, tab: tab, capture: captures[1])
             second.choosePreviewFrame()
@@ -1433,7 +1432,7 @@ struct ReviewWindowTests {
             second.choosePreviewFrame()
             #expect(tab.selection == batch)
             tab.focus = captures[0].id; tab.selection = batch
-            #expect(context.handle(ShortcutChord(key: "rightArrow", modifiers: .shift), workspace: workspace, filmstrip: true))
+            #expect(workspace.routeReviewKey(.init(chord: .init(key: "rightArrow", modifiers: .shift)), surface: .filmstrip, mode: .preview))
             #expect(tab.focus == captures[1].id && tab.selection == batch)
             tab.focus = captures[0].id; tab.selection = batch
             // A filmstrip click names one photo. Marks still require a displayed candidate.

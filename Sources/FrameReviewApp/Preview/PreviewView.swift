@@ -23,7 +23,6 @@ struct PreviewWindowView: View {
             if isSurvey { surveyPanelsHidden = newValue } else { normalPanelsHidden = newValue }
         }
     }
-    @State private var foldersHaveFocus = false
 
     init(workspace: Workspace) {
         self.workspace = workspace
@@ -46,7 +45,7 @@ struct PreviewWindowView: View {
                     mode: mode, session: previewSession,
                     colorScheme: colorScheme) : nil
         }
-        let commandsBlocked = workspace.hasReviewModal || workspace.isQuitting
+        let commandsBlocked = workspace.reviewInteractionBlocked
         let folders = panelBinding(isSurvey ? $surveyShowsFolders : $showsFolders, pane: .folders)
         let details = panelBinding(isSurvey ? $surveyShowsDetails : $showsDetails, pane: .details)
         let filmstrip = panelBinding(isSurvey ? $surveyShowsFilmstrip : $showsFilmstrip, pane: filmstripPosition == .bottom ? .filmstripBottom : .filmstripLeft)
@@ -64,12 +63,13 @@ struct PreviewWindowView: View {
                     }
                     .visibilityPriority(.high)
                     reviewToolbarItem("preview.contact-sheet", in: colorScheme) {
+                        let action = workspace.reviewCommandAction(.showContactSheet, surfaceMode: mode)
                         ReviewToolbarButton(
                             "Contact Sheet", systemImage: "square.grid.2x2",
                             help: workspace.shortcutHelp("Show the Contact Sheet", for: .showContactSheet),
-                            action: workspace.showGrid
+                            action: action.perform
                         )
-                        .disabled(commandsBlocked)
+                        .disabled(!action.isEnabled)
                     }
                     reviewToolbarItem("preview.filmstrip", in: colorScheme) {
                         Toggle(isOn: filmstrip) {
@@ -154,10 +154,6 @@ struct PreviewWindowView: View {
                 workspace.clearWindowCommands(commandContext, for: .preview)
                 previewSession.cancelInteractions()
                 previewSession.updateFitNavigation(nil)
-                foldersHaveFocus = false
-            }
-            .onChange(of: splitPresentation.visible) { _, visible in
-                if !visible.contains(.folders) { foldersHaveFocus = false }
             }
             .onChange(of: tab?.id) { _, _ in
                 tab?.survey.isInspecting = false
@@ -194,15 +190,14 @@ struct PreviewWindowView: View {
         let strip = filmstripPosition == .bottom ? ReviewResizablePane.filmstripBottom : .filmstripLeft
         return VStack(spacing: 0) {
             PreviewPaneHost(
-                workspace: workspace, session: previewSession, commands: commandContext,
+                workspace: workspace, session: previewSession,
                 configuration: .init(
                     folders: !panelsAreHidden && (isSurvey ? surveyShowsFolders : showsFolders) ? paneSizes[.folders] : nil,
                     details: !panelsAreHidden && (isSurvey ? surveyShowsDetails : showsDetails) ? paneSizes[.details] : nil,
                     filmstrip: !panelsAreHidden && (isSurvey ? surveyShowsFilmstrip : showsFilmstrip) && content?.tab.previewFrames.isEmpty == false
                         ? paneSizes[strip] : nil,
                     position: filmstripPosition, isPreview: true),
-                foldersHaveFocus: foldersHaveFocus, enabled: !workspace.hasReviewModal,
-                setFoldersFocus: { foldersHaveFocus = $0 }, sizeChanged: { pane, extent in paneSizes[pane] = extent }
+                enabled: !workspace.reviewInteractionBlocked, sizeChanged: { pane, extent in paneSizes[pane] = extent }
             ).equatable()
                 .overlay(alignment: .top) { if !isSurvey { ReviewToolbarShadow() } }
             if !isSurvey {
@@ -350,7 +345,7 @@ private struct PreviewFilename: View {
                 capture.map { .photo(FrozenMenuTarget(workspace: workspace, tab: tab, capture: $0)) }
             },
             rename: tab.flatMap { tab in
-                guard let capture, workspace.renameProblem(for: [capture], in: tab) == nil else { return nil }
+                guard let capture, workspace.canRenamePreviewPhoto(capture, in: tab) else { return nil }
                 return { name in workspace.renamePhotoInline(capture, stem: name, in: tab) }
             }
         )
@@ -362,16 +357,13 @@ private struct PreviewFilename: View {
 private struct PreviewPaneHost: View, Equatable {
     let workspace: Workspace
     let session: PreviewSession
-    let commands: ReviewWindowCommandContext
     let configuration: ReviewSplitConfiguration
-    let foldersHaveFocus: Bool
     let enabled: Bool
-    let setFoldersFocus: (Bool) -> Void
     let sizeChanged: (ReviewResizablePane, CGFloat) -> Void
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.workspace === rhs.workspace && lhs.session === rhs.session && lhs.commands === rhs.commands
-            && lhs.configuration == rhs.configuration && lhs.foldersHaveFocus == rhs.foldersHaveFocus
+        lhs.workspace === rhs.workspace && lhs.session === rhs.session
+            && lhs.configuration == rhs.configuration
             && lhs.enabled == rhs.enabled
     }
 
@@ -396,13 +388,12 @@ private struct PreviewPaneContents: View {
                     mode: tab.previewMode, session: session, colorScheme: colorScheme) : nil
         }
         PreviewFocusScope(
-            workspace: workspace, session: session, commands: input.commands,
-            foldersHaveFocus: input.foldersHaveFocus, position: input.configuration.position
+            workspace: workspace, session: session, position: input.configuration.position
         ) { focus in
             ReviewPanes(
                 configuration: input.configuration, presentation: splitPresentation,
                 folders: {
-                    FolderSidebarView(workspace: workspace, window: .preview, onFocusChange: input.setFoldersFocus)
+                    FolderSidebarView(workspace: workspace, window: .preview)
                         .background(ReviewTheme.sidebarBackground(in: colorScheme))
                 },
                 canvas: { previewCanvas(content, tab: tab, focus: focus) },

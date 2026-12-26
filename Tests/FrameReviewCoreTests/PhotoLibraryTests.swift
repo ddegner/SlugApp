@@ -37,6 +37,25 @@ struct PhotoLibraryTests {
         #expect((MetadataEmbeddingFormat(fileExtension: "CR2", kind: .raw) != nil) == MetadataEmbeddingFormat.cr2.isAvailable)
     }
 
+    @Test(arguments: ["tif", "jpg"])
+    func oversizedImageUsesItsOwnSidecarBeyondTheWritersLimit(_ ext: String) async throws {
+        try await withLibrary { root in
+            let image = root.appending(path: "Large.\(ext)")
+            try Data([1]).write(to: image)
+            let handle = try FileHandle(forWritingTo: image)
+            defer { try? handle.close() }
+            let limit = UInt64((ext == "tif" ? MetadataImageKind.tiff : .jpeg).limit)
+            try handle.truncate(atOffset: limit)
+            let supported = try #require(try PhotoLibrary.currentCapture(containing: image))
+            #expect(!supported.requiresImageSidecar)
+            try handle.truncate(atOffset: limit + 1)
+            let large = try #require(try PhotoLibrary.currentCapture(containing: image))
+            #expect(large.requiresImageSidecar)
+            #expect(MetadataWritePolicy.jpeg.destinationURLs(for: large) == [image.appendingPathExtension("xmp")])
+            #expect(try await readAll(root, recursive: true) == [large])
+        }
+    }
+
     @Test func standaloneDevelopedImagesUseTheSamePolicyInEveryScan() async throws {
         try await withLibrary { root in
             for name in ["One.JPG", "Two.TiFF", "Three.HEIC", "Four.NEF", "Five.wav", "Six.acr"] {

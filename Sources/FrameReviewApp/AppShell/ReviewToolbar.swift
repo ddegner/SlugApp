@@ -614,7 +614,7 @@ struct ReviewComparisonMenu: View {
         .modifier(ReviewToolbarMenuAppearance())
         .accessibilityLabel("Compare")
         .help("\(lightTableHelp). \(horizontalHelp) or \(verticalHelp).")
-        .disabled(workspace.hasReviewModal || workspace.isQuitting || tab?.canReviewPhotos != true)
+        .disabled(workspace.reviewInteractionBlocked || tab?.canReviewPhotos != true)
     }
 
     private func choice(_ layout: ReviewPreviewLayout, command: ShortcutCommand, symbol: String) -> some View {

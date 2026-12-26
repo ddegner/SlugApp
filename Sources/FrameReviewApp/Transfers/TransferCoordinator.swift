@@ -129,6 +129,7 @@ final class TransferCoordinator {
         }
     }
     var reservations: [UUID: TransferReservation]?
+    var unresolvedIngestOutputs: Set<String> = []
     // A handoff freezes its reviewed captures while a job is admitted to the journal.
     private(set) var admittedCaptureIDs: Set<String> = []
 
