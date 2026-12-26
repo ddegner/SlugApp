@@ -491,7 +491,13 @@ struct BatchTemplateReviewTests {
             let before = try folderBytes(tab)
             workspace.editSelectionMetadata(.metadata(.headline), value: .text("Reviewed headline"), in: session.scope)
 
-            await workspace.awaitSelectionMetadataWrites(for: selected)
+            @MainActor func handoff() async throws {
+                let inputs = PhotoFileSelection(selected, lease: tab.lease)
+                workspace.acceptFileCommand(inputs)
+                defer { workspace.finishFileCommand(inputs) }
+                try await workspace.awaitEarlierMetadata(for: inputs)
+            }
+            await #expect(throws: HandoffAdmissionError.self) { try await handoff() }
             for frame in selected {
                 #expect(workspace.selectionHandoffBlock(for: frame)?.contains("Apply or discard") == true)
             }
@@ -501,7 +507,7 @@ struct BatchTemplateReviewTests {
             workspace.saveSelectionMetadata(in: session.scope)
             #expect(workspace.selectionMetadataWriteInProgress(for: selected[0]))
             #expect(!workspace.selectionMetadataWriteInProgress(for: frames[2]))
-            await workspace.awaitSelectionMetadataWrites(for: selected)
+            try await handoff()
 
             #expect(!session.isDirty)
             for frame in selected {

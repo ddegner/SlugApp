@@ -88,11 +88,11 @@ class TransferDraft: Identifiable {
     fileprivate init(purpose: TransferPurpose) { self.purpose = purpose }
 
     func preparePreview(
+        request: UUID = UUID(),
         onFinish: @escaping @MainActor () -> Void = {},
         _ operation: @escaping @MainActor (UUID) async throws -> Void
     ) -> Task<Void, Never> {
         invalidatePlan()
-        let request = UUID()
         previewRequest = request
         let task = Task {
             defer {

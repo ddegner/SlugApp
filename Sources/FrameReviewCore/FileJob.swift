@@ -908,6 +908,7 @@ public struct IngestPreviewItem: Identifiable, Sendable {
 }
 
 public struct IngestPreview: Sendable {
+    public var jobID: UUID { job.id }
     public let items: [IngestPreviewItem]
     /// Contiguous ranges of file actions that belong to one capture, in plan order.
     public let captureRanges: [Range<Int>]

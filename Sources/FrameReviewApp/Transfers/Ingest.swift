@@ -723,6 +723,13 @@ extension Workspace {
         return nil
     }
 
+    private func acceptIngestSources(_ draft: IngestDraft, id: UUID) -> PhotoFileSelection? {
+        guard let source = draft.ingestSources.first?.lease else { return nil }
+        let inputs = PhotoFileSelection(draft.ingestSources.flatMap(\.captures), lease: source)
+        acceptFileCommand(inputs, transferID: id, access: .journal)
+        return inputs
+    }
+
     func previewIngest(
         _ draft: IngestDraft, operations: FileOperations, startWhenReady: Bool = false, on date: Date = Date()
     ) -> Task<Void, Never>? {
@@ -742,7 +749,14 @@ extension Workspace {
         prepareIngestSources(draft, locationNeeded: mayGeocode, refreshFailedHistory: true)
         let pendingHistory = initialSources.compactMap { draft.ingestHistoryWork[$0.id]?.task }
         if !mayGeocode { draft.cancelIngestGPSLookup() }
-        return draft.preparePreview(onFinish: { [weak self, weak draft] in
+        let id = UUID()
+        let inputs = startWhenReady ? acceptIngestSources(draft, id: id) : nil
+        if let inputs { draft.acceptedInputs = inputs }
+        return draft.preparePreview(request: id, onFinish: { [weak self, weak draft] in
+            if let inputs, draft?.acceptedInputs === inputs {
+                self?.finishFileCommand(inputs)
+                draft?.acceptedInputs = nil
+            }
             guard startWhenReady, let self, let draft, self.dialog === draft,
                   draft.isStartingIngest, !draft.preparing else { return }
             if self.isStoppingTransferForQuit {
@@ -757,6 +771,7 @@ extension Workspace {
         }) { [self, draft] request in
             defer { withExtendedLifetime([primary, backup].compactMap { $0 } + initialSources.map(\.lease)) {} }
             do {
+                if let inputs { try await self.awaitEarlierMetadata(for: inputs) }
                 for history in pendingHistory {
                     await history.value
                     try Task.checkCancellation()
@@ -1106,19 +1121,23 @@ extension Workspace {
         let sources = draft.ingestSources
         let backup = review.backup
         let locationSummary = review.locations
+        guard let inputs = draft.acceptedInputs ?? acceptIngestSources(draft, id: preview.jobID) else { return nil }
+        draft.acceptedInputs = inputs
         draft.committing = true
         draft.error = nil
         let task = Task {
             defer {
+                self.releaseUnstartedInputs(draft)
                 draft.committing = false
                 transferWorkflow.commitTask = nil
             }
             do {
+                try await awaitEarlierMetadata(for: inputs)
                 let context = ExportIngestContext(slug: review.options.slug, templateName: review.template.name)
                 // Byte-for-byte copies also depend on the reviewed companion ownership.
                 try await Self.recheckIngestSources(sources, captures: true)
                 guard self.dialog === draft, draft.ingestPreview != nil else { throw CancellationError() }
-                if let block = newTransferPlanBlock(for: preview.items.lazy.flatMap({ [$0.source, $0.destination] })) {
+                if let block = newTransferPlanBlock(for: preview.items.lazy.flatMap({ [$0.source, $0.destination] }), excluding: preview.jobID) {
                     throw HandoffAdmissionError(reason: block)
                 }
                 let job = try await operations.confirmIngest(preview, after: .openFirst, context: context)
@@ -1126,7 +1145,8 @@ extension Workspace {
                     throw FileOperationError.noFiles
                 }
                 try launchConfirmedIngest(job, sources: sources.map(\.lease), primary: primary, backup: backup,
-                                          activationRevision: activationRevision)
+                                          activationRevision: activationRevision, inputs: inputs)
+                draft.acceptedInputs = nil
                 if preview.skippedCaptureCount > 0 {
                     let count = preview.skippedCaptureCount
                     let captures = count == 1 ? "photo" : "photos"

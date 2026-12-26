@@ -8,6 +8,95 @@ import Testing
 
 @MainActor
 struct RenameWorkflowTests {
+    @Test(arguments: ["clipboard", "internal", "finder"])
+    func delayedRenameDistinguishesPhotoCommandsFromExplicitPaths(route: String) async throws {
+        let gate = WriteGate()
+        let fixture = try RenameFixture(transferFault: { _, checkpoint in
+            if case .beforePublish = checkpoint { try gate.pause() }
+        })
+        defer { gate.resumeAll(); fixture.remove() }
+        let original = try fixture.photo("A.NEF")
+        let output = fixture.root.appending(path: "Copies", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        let workspace = fixture.workspace
+        _ = workspace.access.authorize(fixture.root)
+        let tab = await fixture.open()
+        let photo = try #require(tab.captures.first)
+        let drag = workspace.freezePhotoDrag([photo], lease: tab.lease)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        try #require(board.writeObjects([original as NSURL]))
+        let rename = try #require(workspace.renamePhotoInline(photo, stem: "New", in: tab))
+        try await gate.waitUntilEntered()
+        let copying: Task<Bool, Never>?
+        if route == "clipboard" {
+            copying = workspace.copyToClipboard([photo], board: board)
+            try #require(copying != nil)
+        } else {
+            copying = nil
+            if route == "internal" {
+                try #require(workspace.receivePhotoDrop(drag, into: PhotoDropDestination(output, workspace: workspace), move: false))
+            } else {
+                try #require(workspace.receivePhotoDrop(board, into: output, opensFolders: false, move: false))
+            }
+        }
+        let drop = workspace.dropJobStatus?.id
+        gate.resumeAll()
+        await rename.value
+        await workspace.transferTask?.value
+        await workspace.dropTransferTask?.value
+        if let copying {
+            #expect(await copying.value)
+            #expect(board.string(forType: .string) == "New.NEF")
+        } else if route == "internal" {
+            #expect(try Data(contentsOf: output.appending(path: "New.NEF")) == Data([1]))
+        } else {
+            #expect(workspace.jobOutcomes.first { $0.id == drop }?.phase == .failed)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: output.path).isEmpty)
+        }
+        #expect(drag.captures.first?.filename == "New.NEF")
+        #expect(workspace.metadataSaves.fileCommands.isEmpty)
+    }
+
+    @Test(arguments: ["same", "other", "stop", "original"])
+    func queuedInlineRenameKeepsItsTargetAndStopRequest(route: String) async throws {
+        let gate = WriteGate()
+        let fixture = try RenameFixture(transferFault: { _, checkpoint in
+            if case .beforePublish = checkpoint { try gate.pause() }
+        })
+        defer { gate.resumeAll(); fixture.remove() }
+        _ = try fixture.photo("A.NEF")
+        _ = try fixture.photo("B.NEF")
+        let workspace = fixture.workspace
+        let tab = await fixture.open()
+        workspace.preferences.metadataWriteMode = .sidecar
+        let first = try #require(tab.captures.first { $0.filename == "A.NEF" })
+        let other = try #require(tab.captures.first { $0.filename == "B.NEF" })
+        let target = route == "other" ? other : first
+        let stem = route == "original" ? "A" : "Two"
+        let one = try #require(workspace.renamePhotoInline(first, stem: "One", in: tab))
+        await one.value
+        try await gate.waitUntilEntered()
+        let two = try #require(workspace.renamePhotoInline(target, stem: stem, in: tab))
+        #expect(workspace.displayFilename(for: target) == "\(stem).NEF")
+        let rating = try #require(workspace.registerReviewMark(.rating(5), for: [target], in: tab, mode: .grid))
+        #expect(workspace.marksStore.entry(for: target.id).displayedRating == 5)
+        if route == "stop" {
+            let pending = try #require(workspace.transferWorkflow.inlinePreparations.last)
+            workspace.stopTransfer(id: pending.status.id)
+        }
+        gate.resumeAll()
+        await two.value
+        await workspace.transferTask?.value
+        await rating.value
+        while let scan = tab.scanTask { await scan.value }
+        let final = route == "stop" ? "One" : stem
+        #expect(tab.captures.contains { $0.filename == final + ".NEF" })
+        #expect(try await workspace.metadata.read(fixture.source.appending(path: final + ".xmp")).metadata.rating == 5)
+        #expect(workspace.metadataSaves.fileCommands.isEmpty)
+        #expect(workspace.transferWorkflow.inlinePreparations.isEmpty)
+    }
+
     @Test(arguments: ["inline", "submit", "review"], ["finish", "fail", "stop"])
     func acceptedRenameShowsItsNameBeforeTheWorkerFinishes(route: String, outcome: String) async throws {
         let gate = WriteGate()
@@ -961,7 +1050,7 @@ struct RenameWorkflowTests {
         try await gate.waitUntilEntered()
 
         let task = try #require(workspace.renamePhotoInline(capture, stem: "Renamed", in: tab))
-        let id = try #require(workspace.transferWorkflow.inlineRenameProgress?.id)
+        let id = try #require(workspace.transferWorkflow.inlinePreparations.first?.status.id)
         workspace.beginIngest()
         let ingestDraft = try #require(workspace.ingestDraft)
         ingestDraft.ingestOptions.filenamePattern = "DuringWait_"

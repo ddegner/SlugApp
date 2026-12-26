@@ -164,24 +164,22 @@ extension Workspace {
                 throw HandoffAdmissionError(reason: "Reopen Export from the original writable folder.")
             }
         }
-        // Only in-place Open ends its read at the macOS acknowledgement.
-        // Move retires originals and a catalog may keep using them after dispatch.
         let opensInPlace = move == nil && plugin == .openInApplication
         let inputs = exports.reserve(draft, excluding: excluded, destination: move?.folder.url,
                                      beginRead: opensInPlace ? beginExportRead : nil)
-        defer { exports.release(inputs) }
+        if !opensInPlace { acceptFileCommand(inputs, access: move == nil ? .read : .removal) }
+        defer {
+            exports.release(inputs)
+            if !opensInPlace { finishFileCommand(inputs) }
+        }
         @MainActor func execute() async throws {
-            if opensInPlace {
-                try await awaitEarlierMetadata(for: inputs)
-            } else if needsDeliveryMetadataWait(for: inputs.captures) {
-                try await awaitMetadataForDelivery(inputs.captures)
-            }
+            try await awaitEarlierMetadata(for: inputs)
             try Task.checkCancellation()
             let captures = inputs.captures
             let originalsOnly = move == nil && naming.filesOnly != nil ? files : nil
             if plugin == .captureOneCatalog {
                 guard let catalogRoot else { throw XMPStoreError.sourceChanged }
-                try checkOriginalsHandoff(captures, originalsOnly: originalsOnly)
+                try checkOriginalsHandoff(captures, originalsOnly: originalsOnly, accepted: true)
                 if let behavior = item.catalogBehavior, let pattern = item.catalogName, !pattern.isEmpty {
                     let groups = try await naming.groups(captures)
                     let plan = try await catalogPlan(groups, source: source, root: catalogRoot, window: window,
@@ -212,7 +210,7 @@ extension Workspace {
                              message: "macOS accepted all \(paths.count) files for \(item.name).", affectedPath: folder.url.path)
             }
             try Task.checkCancellation()
-            try checkOriginalsHandoff(captures, originalsOnly: originalsOnly, accepted: opensInPlace)
+            try checkOriginalsHandoff(captures, originalsOnly: originalsOnly, accepted: true)
             if let move {
                 try await moveForApplication(jobID: jobID, selection: captures, originals: originals, naming: naming,
                                              source: source, sourceRoot: move.source, folder: move.folder, root: move.root, open: open)

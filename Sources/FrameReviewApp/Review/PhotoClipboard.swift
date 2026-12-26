@@ -27,7 +27,7 @@ extension Workspace {
     /// Clipboard Copy and native drags both publish file URLs to a pasteboard.
     func currentPhotosForPasteboard(_ selection: PhotoFileSelection) async throws -> [PhotoCapture] {
         await loadPhotoTransferHistory()
-        try await awaitMetadataForDelivery(selection.captures)
+        try await awaitEarlierMetadata(for: selection)
         let verified = selection.captures
         let current = try await Task.detached(priority: .userInitiated) {
             try PhotoLibrary.currentCompanions(of: verified)
@@ -35,7 +35,7 @@ extension Workspace {
         guard selection.captures == verified else {
             throw HandoffAdmissionError(reason: "Photos changed. Review them and try again.")
         }
-        if let reason = current.lazy.compactMap({ self.deliveryHandoffBlock(for: $0) }).first {
+        if let reason = current.lazy.compactMap({ self.executionHandoffBlock(for: $0) }).first {
             throw HandoffAdmissionError(reason: reason)
         }
         return current
@@ -47,9 +47,11 @@ extension Workspace {
         guard let tab = activeTab, !isQuitting, !hasReviewModal, !photos.isEmpty,
               photos.allSatisfy({ tab.byID[$0.id] == $0 && !$0.hasAmbiguousCompanions }) else { return nil }
         let request = PhotoFileSelection(photos, lease: tab.lease)
+        acceptFileCommand(request)
         transferWorkflow.pendingClipboard = request
         let changeCount = board.changeCount
         return Task { [self] in
+            defer { finishFileCommand(request) }
             do {
                 let current = try await currentPhotosForPasteboard(request)
                 guard transferWorkflow.pendingClipboard === request, !isQuitting, !Task.isCancelled,

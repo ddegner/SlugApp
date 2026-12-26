@@ -401,8 +401,8 @@ extension Workspace {
             guard let current = tab.byID[capture.id], capture.matchesEditTarget(current) else {
                 return BatchTemplateReviewError("\(capture.filename) changed. Refresh the folder and try again.")
             }
-            if draftStore.draft(for: capture.id)?.isDirty == true
-                || (marksStore.isWriting(capture.id) && (!canQueue || !metadataSaves.hasAdmission(for: capture.id))) {
+            let blocked = canQueue ? hasUnorderedWrite(for: capture.id) : marksStore.isWriting(capture.id)
+            if draftStore.draft(for: capture.id)?.isDirty == true || blocked {
                 return BatchTemplateReviewError("\(capture.filename) has unsaved edits or an ongoing write.")
             }
         }

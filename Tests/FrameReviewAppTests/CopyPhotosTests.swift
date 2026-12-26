@@ -33,6 +33,8 @@ struct CopyPhotosTests {
         try #require(original.id != reviewed.id)
         #expect(workspace.marksStore.error(for: reviewed.id) != "RAW read failed.")
         #expect(drag.captures == [reviewed])
+        workspace.acceptFileCommand(drag)
+        defer { workspace.finishFileCommand(drag) }
         let sent = try await workspace.currentPhotosForPasteboard(drag)
         #expect(sent.flatMap(\.files).map(\.url) == [tiff, original.sidecar])
     }
@@ -142,19 +144,13 @@ struct CopyPhotosTests {
         let blocked = workspace.newTransferPlanBlock(for: [photo.sidecar])
         #expect(blocked != nil)
         try #require(workspace.receivePhotoDrop(board, into: destination, opensFolders: false, move: false))
-        // A drop can refuse the conflict or wait until the corrected bytes are available.
-        let deadline = ContinuousClock.now + .seconds(2)
-        while workspace.dropTransferTask != nil && ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        let copying = try #require(workspace.dropTransferTask)
         try #require(workspace.reservedMetadataPhotoIDs.contains(photo.id))
         #expect(!FileManager.default.fileExists(atPath: output.path))
         gate.finish()
         await save.value
-        await workspace.dropTransferTask?.value
-        if FileManager.default.fileExists(atPath: output.path) {
-            #expect(try Data(contentsOf: output) == updated, "The destination received the earlier caption.")
-        }
+        await copying.value
+        #expect(try Data(contentsOf: output) == updated)
         #expect(workspace.newTransferPlanBlock(for: [photo.sidecar]) == nil)
         #expect(try Data(contentsOf: photo.sidecar) == updated)
     }

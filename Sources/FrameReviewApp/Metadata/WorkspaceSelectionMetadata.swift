@@ -215,17 +215,17 @@ extension Workspace {
     /// A checked paste can belong to one photo or to an entire selection.
     /// Ask the edit which photos it covers, even if the visible selection has changed.
     func pendingMetadataEdit(
-        in tabID: UUID? = nil, excluding submitted: SelectionMetadataSession? = nil,
+        in tabID: UUID? = nil, excluding submitted: SelectionMetadataSession? = nil, excludingSaves: Bool = false,
         matching includes: (String) -> Bool = { _ in true }
     ) -> SelectionMetadataDeparture.Edit? {
-        pendingMetadataEdit(in: tabID, excluding: submitted) { id, _ in includes(id) }
+        pendingMetadataEdit(in: tabID, excluding: submitted, excludingSaves: excludingSaves) { id, _ in includes(id) }
     }
 
     private func pendingMetadataEdit(
-        in tabID: UUID?, excluding submitted: SelectionMetadataSession? = nil,
+        in tabID: UUID?, excluding submitted: SelectionMetadataSession? = nil, excludingSaves: Bool = false,
         matchingTarget includes: (String, PhotoCapture?) -> Bool
     ) -> SelectionMetadataDeparture.Edit? {
-        for session in selectionMetadataState.sessions.values where session !== submitted && session.isDirty &&
+        for session in selectionMetadataState.sessions.values where session !== submitted && session.isDirty && (!excludingSaves || !session.isSaving) &&
             (tabID == nil || session.scope.tabID == tabID) {
             let scope = session.scope
             // A paste can be checked while the original metadata is still loading.
@@ -237,7 +237,8 @@ extension Workspace {
             return .selection(session)
         }
         return editorialPastes.values.first {
-            (tabID == nil || $0.tabID == tabID) && $0.draft.hasPendingChanges && includes($0.capture.id, $0.capture)
+            (tabID == nil || $0.tabID == tabID) && (!excludingSaves || $0.save == nil)
+                && $0.draft.hasPendingChanges && includes($0.capture.id, $0.capture)
         }.map(SelectionMetadataDeparture.Edit.paste)
     }
 
@@ -245,13 +246,7 @@ extension Workspace {
     /// actual filenames, including owned sidecars, without expanding the drop.
     func hasUnfinishedMetadataEdit(removing files: [URL]) -> Bool {
         guard !files.isEmpty else { return false }
-        // The final transfer plan already uses resolved parents. Compare only
-        // edited members against it, without resolving a whole drop on the UI thread.
-        func key(_ file: URL) -> String { PhotoLibrary.identifierComponent(file.standardizedFileURL.path, caseSensitive: false) }
-        lazy var removed = Set(files.map(key))
-        func overlaps(_ photo: PhotoCapture) -> Bool {
-            photo.files.contains { removed.contains(key(PhotoLibrary.resolvedMemberURL($0.url))) }
-        }
+        let overlaps = matchingMembers(of: files)
         return draftStore.hasDirtyDraft(where: overlaps) ||
             pendingMetadataEdit(in: nil, matchingTarget: { _, photo in photo.map(overlaps) == true }) != nil
     }
@@ -498,11 +493,6 @@ extension Workspace {
         selectionMetadataState.sessions.values.compactMap { session in
             session.scope.captureIDs.isDisjoint(with: ids) ? nil : session.saveTask
         }
-    }
-
-    func awaitSelectionMetadataWrites(for captures: [PhotoCapture]) async {
-        let ids = Set(captures.map(\.id))
-        for write in selectionMetadataWrites(for: ids) { await write.value }
     }
 
     func selectionMetadataWriteInProgress(for capture: PhotoCapture) -> Bool {

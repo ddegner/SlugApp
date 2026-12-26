@@ -21,7 +21,7 @@ struct ReviewMarkPublicationTests {
         let batch = try await reader.batch(0)
         reader.complete(0, values: batch.map { $0 == readable ? .init(rating: 4, label: nil, tagged: true) : nil })
         await task.value
-        #expect(workspace.handoffBlock(for: readable) == nil)
+        #expect(workspace.deliveryHandoffBlock(for: readable) == nil)
         #expect(workspace.marksStore.entry(for: readable.id).failedWrites.isEmpty)
         #expect(workspace.marksStore.error(for: unreadable.id)?.contains(unreadable.filename) == true)
         #expect(workspace.marksStore.entry(for: unreadable.id).failedWrites[unreadable.sidecar]?.publicationUncertain == false)

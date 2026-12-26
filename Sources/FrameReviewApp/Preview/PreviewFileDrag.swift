@@ -14,34 +14,12 @@ extension Workspace {
         }
         let request = PhotoFileSelection(captures, lease: lease)
         let id = UUID()
-        transferWorkflow.previewRequests[id] = request
-        // Preview only reads one image. A preference change cannot redirect an
-        // accepted write or turn a sidecar-only save into a dependency.
-        for capture in captures where hasScheduledMetadataAutosave(for: capture)
-            && preferences.metadataWriteMode.requestsProjection(of: capture.raster ?? capture.primary, in: capture) {
-            finishMetadataAutosave(for: capture.id)
-        }
-        let pending = metadataSaves.acceptedEdits.filter { edit in
-            captures.contains { edit.writes($0.raster ?? $0.primary, in: $0) }
-        }
+        acceptFileCommand(request, access: .image(pairedJPEG: true))
         return Task {
-            defer { transferWorkflow.previewRequests[id] = nil }
+            defer { finishFileCommand(request) }
             do {
-                for edit in pending { await edit.task?.value }
-                let images = request.captures.map { $0.raster ?? $0.primary }
-                for (capture, image) in zip(request.captures, images) {
-                    if let issue = marksStore.entry(for: capture.id).failedWrites[image.url] {
-                        throw HandoffAdmissionError(reason: issue.message)
-                    }
-                    let last = pending.last { $0.writes(image, in: capture) }
-                    if let outcome = last?.result?.outcomes.first(where: { $0.id == capture.id }),
-                       outcome.files.first(where: { $0.url == image.url })?.outcome != .verified {
-                        throw HandoffAdmissionError(reason: "Couldn’t confirm the metadata for \(image.url.lastPathComponent).")
-                    }
-                    guard image.isCurrent() else { throw FileOperationError.changed(image.url) }
-                }
-                try Task.checkCancellation()
-                let paths = images.map(\.url)
+                try await awaitEarlierMetadata(for: request)
+                let paths = request.captures.map { reviewSource($0, pairedJPEG: true).url }
                 if let launch { try await launch(paths, application, lease) }
                 else { try await openExternalFiles(paths, application, lease, afterMove: false) }
             } catch {

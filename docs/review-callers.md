@@ -17,16 +17,16 @@ The Swift compiler index supplies declaration identities and references from the
 | `CaptureGroup.isDevelopedImageSidecar` | `CaptureGroup` · captureStem, companionExtension, forEachCompanion, photos <br> `PhotoLibrary` · fileID, makeCapture, reviewSidecar <br> `XMPStore` · inheritedJPEGCreators |
 | `CaptureGroup.forEachCompanion` | `FileOperationStorage` · conflictingCompanion <br> `PhotoLibrary` · nearbyCaptureFiles |
 | `CaptureGroup.photos` | `FileOperationPlanning` · keepsSeparate <br> `PhotoDropPlan` · fileGroups <br> `PhotoLibrary` · identifiedGroups |
-| `PhotoLibrary.resolvedMemberURL` | `FileOperationPlanning` · confirmPhotoTransfer, prepareCopyCapture, previewPhotoMove, readPlannedSource <br> `FileOperations` · captureOnePaths <br> `FolderAccess` · originalBookmarkMatches <br> `Transfers` · transferBlock <br> `WorkspaceSelectionMetadata` · hasUnfinishedMetadataEdit |
+| `PhotoLibrary.resolvedMemberURL` | `FileOperationPlanning` · confirmPhotoTransfer, prepareCopyCapture, previewPhotoMove, readPlannedSource <br> `FileOperations` · captureOnePaths <br> `FolderAccess` · originalBookmarkMatches <br> `Transfers` · transferBlock <br> `WorkspaceHandoff` · matchingMembers |
 | `PhotoLibrary.reviewDirectory` | `FileOperationHistory` · fileHistoryReceipt <br> `FolderAccess` · init <br> `PhotoLibrary` · relocatedPhotos <br> `Transfers` · reviewDirectory |
 | `PhotoLibrary.canonicalPath` | `ApplicationExportMove` · moveForApplication <br> `FileOperationPlanning` · previewPhotoMove <br> `PhotoLibrary` · path |
 | `PhotoLibrary.groupFiles` | `PhotoLibrary` · currentCapture, matchingCapture, publishFlatScan, refresh, relocatedPhotos, scanRecursively |
 | `PhotoLibrary.scan` | `Ingest` · scanIngestSource <br> `Workspace` · init, startFolderRefresh <br> `WorkspaceFolderBrowser` · prepareBrowserFolderMove <br> `main` · runTrial |
 | `PhotoLibrary.refresh` | `PhotoLibrary` · scan |
-| `PhotoLibrary.captureID` | `FileJob` · captureID <br> `FileOperationExecution` · runRenames <br> `IngestGridPlan` · init <br> `PhotoDropPlan` · fileGroups <br> `PhotoLibrary` · currentCapture, relocatedPhotos, scanRecursively <br> `ReviewFolderDrop` · folderMetadataBlock, folderMutationBlock <br> `ReviewGrid` · gridItemIDs <br> `ReviewUndoHistory` · invalidate, rebindCaptureFiles <br> `Transfers` · transferBlock <br> `WorkspaceFolderActions` · authorizeFolderMutation <br> `WorkspaceFolderBrowser` · canApplyBrowserFolderMove <br> `WorkspaceFolderJobs` · startFolderJob <br> `WorkspaceUndo` · reviewHistoryBlocksWrites |
+| `PhotoLibrary.captureID` | `FileJob` · captureID <br> `FileOperationExecution` · runRenames <br> `IngestGridPlan` · init <br> `MetadataSaveCoordinator` · includes <br> `PhotoDropPlan` · fileGroups <br> `PhotoLibrary` · currentCapture, relocatedPhotos, scanRecursively <br> `ReviewFolderDrop` · folderMetadataBlock, folderMutationBlock <br> `ReviewGrid` · gridItemIDs <br> `ReviewUndoHistory` · invalidate, rebindCaptureFiles <br> `WorkspaceFolderActions` · authorizeFolderMutation <br> `WorkspaceFolderBrowser` · canApplyBrowserFolderMove <br> `WorkspaceHandoff` · acceptFileCommand <br> `WorkspaceUndo` · reviewHistoryBlocksWrites |
 | `PhotoLibrary.fileID` | `PhotoLibrary` · identifiedGroups <br> `ReviewUndoHistory` · rebindCaptureFiles <br> `Workspace` · relocateReviewFolder |
 | `PhotoLibrary.reviewSidecar` | `CaptureProjectionTargets` · writesSidecar <br> `ExportJobStaging` · sidecarToEmbed <br> `FileOperationPlanning` · prepareCopyCapture <br> `MetadataHistoryReplay` · replayHistory <br> `PhotoCopyMetadata` · init <br> `PhotoLibrary` · followingGrouping, publishingSidecar, requireReviewSidecar, sidecarIsCurrent <br> `PhotoToolTip` · init <br> `Workspace` · followRegroupedPhotos <br> `WorkspaceEmbeddedMetadata` · canEmbedMetadata, retryableInspectorWrite <br> `WorkspaceHandoff` · executionHandoffBlock <br> `WorkspaceMetadata` · sidecarWriteProblem <br> `WorkspaceUndo` · finishMetadataReviewAction, publishUndoMetadata, runReviewHistory <br> `XMPStore` · captureWritePlan, checkSavedEmbedding, embedSavedMetadata, init, planPairedJPEGMetadataImport, writeProjection |
-| `PhotoLibrary.identifierComponent` | `FileOperationHistory` · checkCaptureOneReferences <br> `FileOperationPlanning` · checkIngestSourceOverlap, conflict, existingSuffixNumbers, folded, ingestSourceRoots, makePlan, reservedIngestFolders, resolve <br> `FileOperationStorage` · captureStem, normalizedName <br> `FileOperations` · captureOnePaths, checkCaptureOneSource <br> `PhotoLibrary` · captureID, firstCaptureIndex, flatCapturePrefix, forEachMatchingCapture, path, publishFlatScan, readCaptureMembers, refresh, relocatedPhotos <br> `ReviewFolderDrop` · previewFolderDrop <br> `Transfers` · metadataTransferReservations <br> `Workspace` · relocateReviewFolder <br> `WorkspaceSelectionMetadata` · hasUnfinishedMetadataEdit |
+| `PhotoLibrary.identifierComponent` | `FileOperationHistory` · checkCaptureOneReferences <br> `FileOperationPlanning` · checkIngestSourceOverlap, conflict, existingSuffixNumbers, folded, ingestSourceRoots, makePlan, reservedIngestFolders, resolve <br> `FileOperationStorage` · captureStem, normalizedName <br> `FileOperations` · captureOnePaths, checkCaptureOneSource <br> `PhotoLibrary` · captureID, firstCaptureIndex, flatCapturePrefix, forEachMatchingCapture, path, publishFlatScan, readCaptureMembers, refresh, relocatedPhotos <br> `ReviewFolderDrop` · previewFolderDrop <br> `Transfers` · metadataTransferReservations <br> `Workspace` · relocateReviewFolder <br> `WorkspaceHandoff` · matchingMembers |
 | `PhotoLibrary.isLocalAPFS` | `ReviewTab` · init, relocateLease |
 | `PhotoLibrary.matchesMembers` | `PhotoLibrary` · matchesEditTarget, matchingCapture |
 | `PhotoLibrary.matchesEditTarget` | `BatchMetadataEdit` · plan <br> `MetadataDraft` · matches <br> `MetadataInspector` · keywordBinding <br> `WorkspaceBatchTemplate` · batchScopeIssue <br> `WorkspaceFolderBrowser` · matches <br> `WorkspaceMetadata` · checkInterruptedSidecar, recheckMetadataVersion <br> `WorkspaceMetadataAutosave` · editableInspectorCapture, matches <br> `WorkspaceSelectionMetadata` · followRegroupedPhotos |
@@ -117,7 +117,10 @@ The Swift compiler index supplies declaration identities and references from the
 | `ReviewTab.updateVisible` | `ReviewTab` · replaceCaptures <br> `Workspace` · activeFolderDidChange, changeFilters, clearSelection, loadCaptureDates, select, setFilenameQuery, startFolderRefresh, toggleFocusedSelection, updateAfterMark <br> `WorkspaceArrangement` · installArrangement, replayHistoryArrangement <br> `WorkspaceCustomSort` · synchronizeCustomSort <br> `WorkspaceMetadata` · displayInspectorWrite, finishBatchTemplateMetadata, loadAllReviewMarks, publishReviewMarks <br> `WorkspacePhotoTrash` · updateTrashPresentation <br> `WorkspaceUndo` · refreshReviewHistoryViews |
 | `ReviewTab.reviewMatches` | `Workspace` · startFolderRefresh |
 | `ReviewTab.replaceCaptures` | `Workspace` · startFolderRefresh |
-| `ReviewPhotoDrag.fileTargets` | `PhotoContextMenu` · init <br> `PrintLayoutModel` · printPhotosAction <br> `ReviewCommandActions` · resolveReviewCommand <br> `ReviewPhotoDrag` · capturesForDragging <br> `ReviewToolbar` · displayedCapture <br> `Transfers` · beginRename <br> `WorkspaceHandoff` · canHandoff, deliverySelection, renameSelectionProblem |
+| `ReviewPhotoDrag.startPhotoDrop` | `ReviewPhotoDrag` · receivePhotoDrop |
+| `ReviewPhotoDrag.transferDroppedPhotos` | `ReviewPhotoDrag` · startPhotoDrop |
+| `ReviewPhotoDrag.reserveDrop` | `ReviewPhotoDrag` · transferDroppedPhotos |
+| `ReviewPhotoDrag.fileTargets` | `PhotoContextMenu` · init <br> `PrintLayoutModel` · printPhotosAction <br> `ReviewCommandActions` · resolveReviewCommand <br> `ReviewPhotoDrag` · capturesForDragging <br> `ReviewToolbar` · displayedCapture <br> `Transfers` · beginRename <br> `WorkspaceHandoff` · deliverySelection, renameSelectionProblem |
 | `ReviewPhotoDrag.freezePhotoDrag` | `ReviewPhotoDrag` · begin |
 | `ReviewPhotoDrag.capturesForDragging` | `PhotoContextMenu` · init <br> `PreviewFileDrag` · begin <br> `ReviewGridSurface` · beginPhotoDrag <br> `SurveyCanvas` · mouseDragged |
 | `ReviewPhotoDrag.receivePhotoDrop` | `ReviewPhotoDrag` · duplicatePhotosAction, receiveNativePhotoDrop, receivePhotoDrop |
@@ -140,7 +143,7 @@ The Swift compiler index supplies declaration identities and references from the
 | `MetadataWritePolicy.embedsRAW` | `MetadataWritePolicy` · init, requestsProjection <br> `ReviewPreferences` · embedInRAWs |
 | `CaptureProjectionTargets.resolved` | `CaptureProjectionTargets` · writesSidecar <br> `FileOperationPlanning` · prepareCopyCapture <br> `XMPStore` · planCaptureWrite |
 | `CaptureProjectionTargets.writesSidecar` | `CaptureProjectionTargets` · destinationURLs <br> `WorkspaceMetadata` · registerReviewMark, saveMetadata |
-| `CaptureProjectionTargets.requestsProjection` | `CaptureProjectionTargets` · projectionTargets <br> `FileOperationPlanning` · prepareCopyCapture <br> `MetadataSaveCoordinator` · writes <br> `PreviewFileDrag` · openPhotosInPreview <br> `XMPStore` · captureWritePlan |
+| `CaptureProjectionTargets.requestsProjection` | `CaptureProjectionTargets` · projectionTargets <br> `FileOperationPlanning` · prepareCopyCapture <br> `MetadataSaveCoordinator` · writes <br> `WorkspaceHandoff` · acceptFileCommand <br> `XMPStore` · captureWritePlan |
 | `CaptureProjectionTargets.projectionTargets` | `CaptureProjectionTargets` · destinationURLs <br> `WorkspaceMetadata` · registerReviewMark <br> `XMPStore` · planCaptureWrite, planPairedJPEGMetadataImport |
 | `CaptureProjectionTargets.destinationURLs` | `MetadataBatch` · rejected <br> `ReviewMarksStore` · recordRejectedEdit |
 | `CaptureProjectionTargets.member` | `MetadataSaveCoordinator` · writes <br> `SavedMetadataEmbedding` · embedSavedMetadata <br> `WorkspaceEmbeddedMetadata` · embeddingRequest, metadataEmbeddingIssue |
@@ -167,6 +170,8 @@ The Swift compiler index supplies declaration identities and references from the
 | `XMPStore.verifyInterruptedSidecar` | `WorkspaceMetadata` · checkInterruptedSidecar |
 | `XMPStore.embedSavedMetadata` | `SavedMetadataEmbedding` · embedSavedMetadata <br> `XMPStore` · embedSavedMetadata |
 | `XMPStore.restoreHistoryChange` | `MetadataHistoryReplay` · replayHistory |
+| `WorkspaceMetadataAutosave.finishMetadataAutosave` | `MetadataInspector` · body, trackingFieldFocus <br> `WorkspaceHandoff` · acceptFileCommand <br> `WorkspaceMetadata` · registerReviewMark <br> `WorkspaceMetadataAutosave` · drainMetadataAutosaves, finishMetadataAutosaves, finishMetadataAutosavesLeavingFocus, scheduleMetadataAutosave <br> `WorkspaceUndo` · runReviewHistory |
+| `WorkspaceMetadataAutosave.drainMetadataAutosaves` | `Workspace` · prepareToQuit |
 | `WorkspaceMetadata.metadataWriteProblem` | `ContactSheetInspectorPresentation` · init <br> `ReviewCommandActions` · metadataSaveAction <br> `WorkspaceBatchTemplate` · batchScopeIssue <br> `WorkspaceEditorialClipboard` · pasteMetadataAction <br> `WorkspaceMetadata` · canWriteMetadata, markWriteProblem <br> `WorkspaceMetadataAutosave` · finishMetadataAutosave |
 | `WorkspaceMetadata.registerReviewMark` | `ReviewCommandActions` · availableMark <br> `Workspace` · setPicked <br> `WorkspaceMetadata` · registerReviewMark |
 | `WorkspaceMetadata.saveMetadata` | `MetadataInspector` · saveAndNext <br> `ReviewCommandActions` · metadataSaveAction <br> `WorkspaceMetadata` · saveMetadata <br> `WorkspaceMetadataAutosave` · finishMetadataAutosave |
@@ -183,17 +188,23 @@ The Swift compiler index supplies declaration identities and references from the
 | `WorkspaceEditorialClipboard.copyEditorialMetadata` | `ReviewCommandActions` · copyMetadataAction |
 | `WorkspaceEditorialClipboard.stageEditorialPaste` | `WorkspaceEditorialClipboard` · pasteMetadataAction |
 | `WorkspaceEditorialClipboard.pasteMetadataAction` | `PhotoContextMenu` · command, pasteMetadata <br> `ReviewCommandActions` · resolveReviewCommand <br> `WorkspaceEditorialClipboard` · canPasteEditorialMetadata, pasteEditorialMetadata |
+| `WorkspaceSelectionMetadata.selectionMetadataWrites` | `WorkspaceHandoff` · acceptFileCommand |
 | `WorkspaceSelectionMetadata.saveSelectionMetadata` | `ReviewCommandActions` · metadataSaveAction |
 | `WorkspaceSelectionMetadata.pendingMetadataEdit` | `ReviewFolderDrop` · folderMetadataBlock <br> `Workspace` · prepareToQuit <br> `WorkspaceBatchTemplate` · batchScopeIssue <br> `WorkspaceFolderBrowser` · canApplyBrowserFolderMove, trimFolderBrowserContexts <br> `WorkspaceSelectionMetadata` · deferDeparture, hasUnfinishedMetadataEdit, pendingMetadataEdit <br> `WorkspaceUndo` · reviewHistoryAdmissionProblem |
 | `WorkspaceSelectionMetadata.selectionMetadataScope` | `CommandOption` · optionAction <br> `MetadataInspector` · body, captionFocusReady, editorLocation, editorialInspector <br> `ReviewCommandActions` · metadataSaveAction <br> `ReviewCommandPalette` · body <br> `WorkspaceEditorialClipboard` · awaitingPasteFocus, dismissEmptyPastesLeavingFocus, pasteMetadataAction, stageEditorialPaste <br> `WorkspaceMetadata` · setMetadataReadOrder <br> `WorkspaceSelectionMetadata` · activeSelectionMetadataSession, departureApplyAction, isCurrentSelectionMetadataSession, loadSelectionMetadata, performSelectionMetadataSave, refreshSelectionMetadata, selectionMetadataScope, selectionMetadataSession, synchronizeSelectionMetadataScope <br> `WorkspaceUndo` · metadataHistoryEditor |
 | `WorkspaceSelectionMetadata.hasUnfinishedMetadataEdit` | `ReviewPhotoDrag` · reserveDrop |
 | `MetadataDraftStore.followRename` | `Workspace` · followRegroupedPhotos |
 | `MetadataDraftStore.followPhoto` | `Workspace` · followRegroupedPhotos |
+| `MetadataSaveCoordinator.fileCommands` | `MetadataSaveCoordinator` · L101, enqueue, fileCommands, followRename <br> `ReviewPhotoDrag` · startPhotoDrop <br> `Transfers` · commitRename, finishTransferInputs, followFileHistory, newTransferPlanBlock <br> `WorkspaceHandoff` · acceptFileCommand, advanceHandoffMetadataCapture, allowsExportAlongsideTransfer, awaitEarlierMetadata, finishFileCommand, orderedTransferIDs <br> `WorkspaceMetadata` · metadataWriteProblem <br> `WorkspaceUndo` · reviewHistoryAdmissionProblem |
+| `MetadataSaveCoordinator.drainWrites` | `Workspace` · flushPendingSaves |
+| `MetadataSaveCoordinator.overlaps` | `MetadataSaveCoordinator` · enqueue, init |
+| `MetadataSaveCoordinator.includes` | `MetadataSaveCoordinator` · overlaps <br> `WorkspaceHandoff` · acceptFileCommand, awaitEarlierMetadata <br> `WorkspaceMetadata` · metadataWriteProblem <br> `WorkspaceUndo` · reviewHistoryAdmissionProblem |
+| `MetadataSaveCoordinator.hasAdmission` | `WorkspaceHandoff` · hasUnorderedWrite <br> `WorkspaceMetadata` · saveMetadata |
 | `MetadataSaveCoordinator.runNext` | `MetadataSaveCoordinator` · enqueue |
 | `MetadataSaveCoordinator.followRename` | `MetadataSaveCoordinator` · followRename <br> `Workspace` · followRegroupedPhotos |
 | `MetadataSaveCoordinator.enqueue` | `MetadataSaveCoordinator` · enqueueMetadata |
 | `MetadataSaveCoordinator.enqueueMetadata` | `WorkspaceBatchTemplate` · enqueueMetadataBatch <br> `WorkspaceEmbeddedMetadata` · embedMetadata, retryInspectorWrite <br> `WorkspaceMetadata` · registerReviewMark, saveMetadata |
-| `MetadataSaveCoordinator.drainAutosaves` | `WorkspaceFolderJobs` · startFolderJob <br> `WorkspaceMetadataAutosave` · drainMetadataAutosaves |
+| `MetadataSaveCoordinator.drainAutosaves` | `WorkspaceMetadataAutosave` · drainMetadataAutosaves |
 | `MetadataSaveCoordinator.reconcileRetries` | `MetadataSaveCoordinator` · settleWrites <br> `WorkspaceUndo` · receiveHistoryEvent |
 | `ReviewMarksStore.followQueuedEdits` | `MetadataSaveCoordinator` · followRename |
 | `ReviewMarksStore.removePortableMarks` | `Transfers` · takePortableMarks |
@@ -206,31 +217,41 @@ The Swift compiler index supplies declaration identities and references from the
 
 | Source of decision | Direct consumers |
 |---|---|
-| `WorkspaceHandoff.orderedTransferID` | `Transfers` · transferBlock <br> `WorkspaceMetadata` · updateMetadata |
-| `WorkspaceHandoff.acceptFileCommand` | `ExportWorkflow` · beginExportRead <br> `Transfers` · acceptTransferInputs, renamePhotoInline <br> `WorkspacePhotoTrash` · requestPhotoTrash |
-| `WorkspaceHandoff.awaitEarlierMetadata` | `CopyPhotos` · commitCopyPhotos, previewCopyPhotos <br> `ExportWorkflow` · startExport <br> `NativeExportPlugins` · sendToApplication <br> `Transfers` · commitRename, previewRename, renamePhotoInline <br> `WorkspacePhotoTrash` · requestPhotoTrash |
-| `WorkspaceHandoff.finishFileCommand` | `ExportWorkflow` · beginExportRead <br> `Transfers` · finishTransferInputs <br> `WorkspacePhotoTrash` · requestPhotoTrash |
-| `WorkspaceHandoff.executionHandoffBlock` | `CopyPhotos` · copyDeliveryBlock <br> `ExportWorkflow` · startExport <br> `Transfers` · renamePhotoInline <br> `WorkspaceHandoff` · checkOriginalsHandoff, handoffBlock, renameDraftBlock <br> `WorkspacePhotoTrash` · requestPhotoTrash |
-| `WorkspaceHandoff.canOpenHandoff` | `WorkspaceHandoff` · canDeliver, canHandoff, renameProblem |
-| `WorkspaceHandoff.canOpenExport` | `WorkspaceHandoff` · canOpenHandoff |
+| `WorkspaceHandoff.matchingMembers` | `WorkspaceHandoff` · reviewedSources <br> `WorkspaceSelectionMetadata` · hasUnfinishedMetadataEdit |
+| `WorkspaceHandoff.reviewedSources` | `ReviewPhotoDrag` · startPhotoDrop <br> `Transfers` · continueIngest |
+| `WorkspaceHandoff.orderedTransferIDs` | `Transfers` · transferBlock <br> `WorkspaceHandoff` · renameProblem |
+| `WorkspaceHandoff.canUseFileWorker` | `ReviewPhotoDrag` · canAcceptPhotoDrop, choosePhotoTransferConflicts <br> `Transfers` · canBeginIngest, commitTransfer <br> `WorkspaceFolderJobs` · startFolderJob <br> `WorkspaceHandoff` · canOpenHandoff |
+| `WorkspaceHandoff.allowsExportAlongsideTransfer` | `ExportWorkflow` · exportPrerequisitesMet <br> `WorkspaceHandoff` · canUseFileWorker |
+| `WorkspaceHandoff.deliverySelection` | `CopyPhotos` · copyPhotosAction |
+| `WorkspaceHandoff.hasUnsubmittedDraft` | `ReviewFolderDrop` · folderMetadataBlock <br> `WorkspaceHandoff` · unsubmittedProblem |
+| `WorkspaceHandoff.unsubmittedProblem` | `WorkspaceHandoff` · acceptFileCommand, deliveryHandoffBlock |
+| `WorkspaceHandoff.hasUnorderedWrite` | `WorkspaceBatchTemplate` · batchScopeIssue <br> `WorkspaceEditorialClipboard` · editorialCopyInput <br> `WorkspaceHandoff` · acceptFileCommand, executionHandoffBlock |
+| `WorkspaceHandoff.acceptFileCommand` | `ExportWorkflow` · beginExportRead <br> `Ingest` · acceptIngestSources <br> `NativeExportPlugins` · sendToApplication <br> `PhotoClipboard` · copyToClipboard <br> `PreviewFileDrag` · openPhotosInPreview <br> `PrintLayoutModel` · withPrintSources <br> `ReviewPhotoDrag` · begin, startPhotoDrop <br> `Transfers` · acceptTransferInputs, continueIngest, preparePhotoPreview, renamePhotoInline <br> `WorkspaceEditorialClipboard` · copyEditorialMetadata <br> `WorkspaceFolderJobs` · startFolderJob <br> `WorkspacePhotoTrash` · requestPhotoTrash |
+| `WorkspaceHandoff.awaitEarlierMetadata` | `CopyPhotos` · commitCopyPhotos <br> `ExportWorkflow` · startExport <br> `Ingest` · commitIngest, previewIngest <br> `NativeExportPlugins` · sendToApplication <br> `PhotoClipboard` · currentPhotosForPasteboard <br> `PreviewFileDrag` · openPhotosInPreview <br> `PrintLayoutModel` · withPrintSources <br> `ReviewPhotoDrag` · transferDroppedPhotos <br> `Transfers` · commitRename, continueIngest, preparePhotoPreview, renamePhotoInline <br> `WorkspaceEditorialClipboard` · copyEditorialMetadata <br> `WorkspaceFolderJobs` · startFolderJob <br> `WorkspacePhotoTrash` · requestPhotoTrash |
+| `WorkspaceHandoff.finishFileCommand` | `ExportWorkflow` · beginExportRead <br> `Ingest` · previewIngest <br> `NativeExportPlugins` · sendToApplication <br> `PhotoClipboard` · copyToClipboard <br> `PreviewFileDrag` · openPhotosInPreview <br> `PrintLayoutModel` · withPrintSources <br> `ReviewPhotoDrag` · begin, startPhotoDrop <br> `Transfers` · continueIngest, finishTransferInputs, preparePhotoPreview <br> `WorkspaceEditorialClipboard` · copyEditorialMetadata <br> `WorkspaceFolderJobs` · startFolderJob <br> `WorkspacePhotoTrash` · requestPhotoTrash |
+| `WorkspaceHandoff.executionHandoffBlock` | `CopyPhotos` · copyDeliveryBlock <br> `ExportWorkflow` · startExport <br> `PhotoClipboard` · currentPhotosForPasteboard <br> `ReviewPhotoDrag` · transferDroppedPhotos <br> `Transfers` · renamePhotoInline <br> `WorkspaceHandoff` · checkOriginalsHandoff, deliveryHandoffBlock, renameDraftBlock <br> `WorkspacePhotoTrash` · requestPhotoTrash |
+| `WorkspaceHandoff.canOpenHandoff` | `WorkspaceHandoff` · deliverySelection, renameProblem |
 | `WorkspaceHandoff.renameProblem` | `PreviewFilmstrip` · filename <br> `PreviewView` · body <br> `ReviewCommandActions` · renameAction <br> `ReviewGrid` · beginFilenameEditing <br> `Transfers` · beginRename, renamePhotoInline <br> `WorkspaceHandoff` · renameSelectionProblem |
-| `WorkspaceHandoff.deliveryHandoffBlock` | `CopyPhotos` · copyDeliveryBlock <br> `PhotoClipboard` · currentPhotosForPasteboard <br> `ReviewPhotoDrag` · transferDroppedPhotos <br> `WorkspaceHandoff` · canHandoff, checkOriginalsHandoff, renameDraftBlock |
-| `WorkspaceHandoff.handoffBlock` | `WorkspaceHandoff` · deliveryHandoffBlock |
+| `WorkspaceHandoff.deliveryHandoffBlock` | `WorkspaceHandoff` · checkOriginalsHandoff, renameDraftBlock |
 | `WorkspaceHandoff.checkOriginalsHandoff` | `NativeExportPlugins` · sendToApplication <br> `WorkspaceHandoff` · admitHandoff |
-| `WorkspaceHandoff.awaitMetadataForDelivery` | `CopyPhotos` · previewCopyPhotos <br> `NativeExportPlugins` · sendToApplication <br> `PhotoClipboard` · currentPhotosForPasteboard <br> `ReviewPhotoDrag` · transferDroppedPhotos <br> `Transfers` · previewRename <br> `WorkspaceFolderJobs` · startFolderJob |
 | `WorkspaceHandoff.admitHandoff` | `ApplicationExportMove` · moveForApplication <br> `WorkspaceCaptureOneCatalog` · runCaptureOneHandoff |
 | `WorkspacePhotoTrash.canMovePhotosToTrash` | `ReviewCommandActions` · photoTrashAction <br> `WorkspacePhotoTrash` · requestPhotoTrash |
 | `WorkspacePhotoTrash.requestPhotoTrash` | `ReviewCommandActions` · photoTrashAction <br> `WorkspacePhotoTrash` · requestPhotoTrash |
-| `TransferCoordinator.pendingTrash` | `JobStatus` · activeJobStatuses, stopJob <br> `TransferCoordinator` · L89, pendingTrash <br> `Workspace` · pendingTrashCaptureIDs, prepareToQuit, startFolderRefresh, trashingPhotoIDs <br> `WorkspaceHandoff` · advanceHandoffMetadataCapture <br> `WorkspacePhotoTrash` · canMovePhotosToTrash, requestPhotoTrash |
+| `TransferCoordinator.fileJobs` | `JobStatus` · activeJobStatuses, stopJob <br> `ReviewPhotoDrag` · startPhotoDrop <br> `TransferCoordinator` · L89, enqueueFileJob, fileJobs, pendingTrash <br> `Workspace` · dropJobStatus, dropTransferTask, prepareToQuit, trashingPhotoIDs |
+| `TransferCoordinator.inlinePreparations` | `JobStatus` · activeJobStatuses <br> `TransferCoordinator` · L89, inlinePreparations <br> `Transfers` · renamePhotoInline, stopTransfer <br> `Workspace` · prepareToQuit, transferCommitTask |
+| `TransferCoordinator.pendingDrop` | `ReviewPhotoDrag` · freezePhotoDrag <br> `Workspace` · followRegroupedPhotos <br> `WorkspaceHandoff` · advanceHandoffPhoto |
+| `TransferCoordinator.pendingClipboard` | `PhotoClipboard` · copyToClipboard |
+| `TransferCoordinator.pendingTrash` | `Workspace` · pendingTrashCaptureIDs, startFolderRefresh |
+| `TransferCoordinator.enqueueFileJob` | `ReviewPhotoDrag` · startPhotoDrop <br> `WorkspaceFolderJobs` · startFolderJob <br> `WorkspacePhotoTrash` · requestPhotoTrash |
 | `TransferCoordinator.position` | `TransferCoordinator` · contains, filename |
-| `TransferCoordinator.contains` | `TransferCoordinator` · followRename <br> `WorkspaceHandoff` · orderedTransferID |
+| `TransferCoordinator.contains` | `TransferCoordinator` · followRename <br> `WorkspaceHandoff` · orderedTransferIDs |
 | `TransferCoordinator.presentRename` | `Transfers` · acceptTransferInputs, renamePhotoInline |
-| `TransferCoordinator.displayFilename` | `PhotoToolTip` · photoToolTip <br> `PreviewFilmstrip` · body, filename <br> `PreviewView` · body, viewerDescription <br> `ReviewGrid` · beginFilenameEditing <br> `ReviewPhotoTile` · show <br> `SurveyCanvas` · body <br> `TransferCoordinator` · displayStem |
-| `TransferCoordinator.displayStem` | `PreviewView` · previewTitle |
-| `TransferCoordinator.presentedRenameDraft` | `FrameReviewApp` · renameDraft <br> `Workspace` · hasReviewModal <br> `WorkspaceHandoff` · advanceHandoffPhoto |
+| `TransferCoordinator.displayFilename` | `PhotoToolTip` · photoToolTip <br> `PreviewFilmstrip` · body, filename <br> `PreviewView` · body, viewerDescription <br> `ReviewGrid` · beginFilenameEditing <br> `ReviewPhotoTile` · show <br> `SurveyCanvas` · body <br> `TransferCoordinator` · displayStem <br> `Transfers` · renamePhotoInline |
+| `TransferCoordinator.displayStem` | `PreviewView` · previewTitle <br> `Transfers` · renamePhotoInline |
+| `TransferCoordinator.presentedRenameDraft` | `FrameReviewApp` · renameDraft <br> `Workspace` · followRegroupedPhotos, hasReviewModal <br> `WorkspaceHandoff` · advanceHandoffPhoto |
 | `TransferCoordinator.confirmed` | `Transfers` · finishTransferInputs |
-| `TransferCoordinator.followRename` | `ExportWorkflow` · followRename <br> `MetadataSaveCoordinator` · followRename |
-| `TransferCoordinator.advance` | `ExportWorkflow` · advance, advanceMetadataCapture <br> `WorkspaceHandoff` · advanceHandoffMetadataCapture, advanceHandoffPhoto |
+| `TransferCoordinator.followRename` | `ExportWorkflow` · followRename <br> `MetadataSaveCoordinator` · followRename <br> `Workspace` · followRegroupedPhotos |
+| `TransferCoordinator.advance` | `ExportWorkflow` · advanceMetadataCapture <br> `WorkspaceHandoff` · advanceHandoffMetadataCapture, advanceHandoffPhoto |
 | `TransferReview.blockingIssue` | `TransferReview` · canCommit <br> `Transfers` · submitPhotoTransfer |
 | `TransferPresentation.cancelTransferDraft` | `FrameReviewApp` · body, renameDraft <br> `Ingest` · previewIngest <br> `TransferViews` · cancel <br> `Transfers` · submitPhotoTransfer <br> `Workspace` · prepareToQuit |
 | `TransferPresentation.canEditTransferDraft` | `CaptionTemplatePreset` · apply <br> `CopyPhotos` · chooseCopyPhotoFolder, setCopyParent <br> `CreatorDefaultsSettings` · saveIngestCreatorDefaults <br> `Ingest` · allowAccessToAllCards, chooseIngestFolders, deleteIngestTemplate, finishIngestCardAccess, registerTemplateDeletion, rememberIngestSetting, removeIngestSource, saveIngestTemplate, selectIngestFolder, setCreatorDetails, setIngestTemplateState, startIngest, updateIngestCardAccess <br> `IngestDestinations` · addIngestDestination, moveIngestDestinations, reconnectIngestDestination, removeIngestDestination, toggleIngestDestination <br> `IngestLocation` · editIngestLocation, setIngestLocationOverrides <br> `TransferTemplates` · saveDestinationTemplate, saveRenameTemplate <br> `TransferViews` · ingestActions, submit <br> `Transfers` · submitPhotoTransfer <br> `WorkspaceFolderPicker` · finishFolderPicker, registerTransferPicker <br> `WorkspaceMetadata` · setMetadataReadOrder |
@@ -238,21 +259,25 @@ The Swift compiler index supplies declaration identities and references from the
 | `WorkspaceFolderPicker.pickFolder` | `IngestDestinationSection` · chooseFolder |
 | `WorkspaceFolderPicker.pickFolders` | `CopyPhotos` · chooseCopyPhotoFolder <br> `FinderDocuments` · requestEnclosingFolder <br> `Ingest` · allowAccessToAllCards, chooseIngestFolders <br> `IngestDestinations` · reconnectIngestDestination <br> `ReviewFolderNavigation` · chooseSidebarFavorite, reconnectSidebarFolder <br> `Workspace` · openFolder <br> `WorkspaceFolderActions` · authorizeFolderMutation <br> `WorkspaceFolderBrowser` · navigateFolderAncestor, reconnectCurrentBrowserFolder, reconnectSidebarRoot, requestSidebarFavoriteAccess <br> `WorkspaceFolderPicker` · pickFolder |
 | `ReviewFolderDrop.folderMutationBlock` | `WorkspaceFolderJobs` · startFolderJob <br> `WorkspaceUndo` · reviewHistoryAdmissionProblem |
-| `ReviewFolderDrop.folderMetadataBlock` | `ReviewFolderDrop` · folderMutationBlock, reserveFolderSnapshot |
-| `ReviewFolderDrop.reserveFolderSnapshot` | `WorkspaceFolderJobs` · startFolderJob |
+| `ReviewFolderDrop.folderMetadataBlock` | `ReviewFolderDrop` · folderMutationBlock <br> `WorkspaceFolderJobs` · startFolderJob <br> `WorkspaceHandoff` · acceptFileCommand |
+| `ReviewFolderDrop.folderCaptures` | `ReviewFolderDrop` · folderMutationBlock <br> `WorkspaceFolderJobs` · startFolderJob |
 | `WorkspaceFolderJobs.startFolderJob` | `WorkspaceFolderActions` · performFolderMutation <br> `WorkspaceFolderJobs` · transferDroppedFolders |
 | `WorkspaceFolderJobs.runFolderWorker` | `WorkspaceFolderJobs` · startFolderJob <br> `WorkspaceUndo` · applyReviewHistory |
 | `WorkspaceFolderJobs.updateFolderViews` | `WorkspaceFolderJobs` · recoverFolderJobs, runFolderWorker |
+| `Transfers.preparePhotoPreview` | `CopyPhotos` · previewCopyPhotos <br> `Transfers` · previewRename |
+| `Transfers.holdReviewForChanges` | `ApplicationExportMove` · performApplicationMove <br> `ReviewPhotoDrag` · transferDroppedPhotos <br> `Transfers` · commitRename, holdReviewForChanges, start <br> `WorkspacePhotoTrash` · requestPhotoTrash <br> `WorkspaceUndo` · applyReviewHistory, replayHistoryFiles |
+| `Transfers.resumeReview` | `ApplicationExportMove` · performApplicationMove <br> `ReviewPhotoDrag` · transferDroppedPhotos <br> `Transfers` · commitRename, start <br> `WorkspacePhotoTrash` · requestPhotoTrash <br> `WorkspaceUndo` · applyReviewHistory, replayHistoryFiles |
 | `Transfers.acceptTransferInputs` | `CopyPhotos` · commitCopyPhotos <br> `Transfers` · commitRename, submitPhotoTransfer |
 | `Transfers.finishTransferInputs` | `Transfers` · releaseUnstartedInputs, renamePhotoInline, start |
-| `Transfers.releaseUnstartedInputs` | `CopyPhotos` · commitCopyPhotos <br> `Transfers` · commitRename, submitPhotoTransfer |
-| `Transfers.transferBlock` | `Transfers` · newTransferPlanBlock, transferBlock <br> `WorkspaceHandoff` · canDeliver, executionHandoffBlock <br> `WorkspaceMetadata` · metadataWriteProblem <br> `WorkspacePhotoTrash` · canMovePhotosToTrash <br> `WorkspaceUndo` · reviewHistoryAdmissionProblem |
+| `Transfers.releaseUnstartedInputs` | `CopyPhotos` · commitCopyPhotos <br> `Ingest` · commitIngest <br> `Transfers` · commitRename, submitPhotoTransfer |
+| `Transfers.transferBlock` | `Transfers` · newTransferPlanBlock, transferBlock <br> `WorkspaceHandoff` · deliverySelection, executionHandoffBlock, renameProblem <br> `WorkspaceMetadata` · metadataWriteProblem <br> `WorkspacePhotoTrash` · canMovePhotosToTrash <br> `WorkspaceUndo` · reviewHistoryAdmissionProblem |
 | `Transfers.newTransferPlanBlock` | `ApplicationExportMove` · moveForApplication <br> `Ingest` · commitIngest <br> `ReviewPhotoDrag` · reserveDrop <br> `Transfers` · continueIngest, copyPlanBlock, transferPlanBlock <br> `WorkspacePhotoTrash` · requestPhotoTrash |
 | `Transfers.transferPlanBlock` | `Transfers` · commitRename, launchConfirmedIngest, renamePhotoInline, startConfirmedTransfer |
 | `Transfers.reconcileTransferReservation` | `Transfers` · start |
 | `Transfers.submitPhotoTransfer` | `TransferViews` · submit |
 | `Transfers.startConfirmedTransfer` | `CopyPhotos` · commitCopyPhotos <br> `Transfers` · commitRename |
 | `Transfers.continueIngest` | `ReviewActivityControls` · jobRow |
+| `Ingest.acceptIngestSources` | `Ingest` · commitIngest, previewIngest |
 | `Ingest.incoming` | `Ingest` · planIngestWithLocations, prepareIngestSources <br> `TransferDraft` · incoming |
 | `Ingest.ingestInputFeedback` | `Ingest` · ingestStartFeedback <br> `TransferDraft` · qualifies |
 | `Ingest.ingestMetadataError` | `Ingest` · ingestStartFeedback, previewIngest <br> `TransferDraft` · qualifies |
@@ -298,6 +323,8 @@ The Swift compiler index supplies declaration identities and references from the
 | `ExportLinkActions.save` | `ExportLinkActions` · body |
 | `PrintLayoutModel.printPhotosAction` | `ReviewCommandActions` · resolveReviewCommand |
 | `PrintLayoutModel.submitPrintJob` | `PrintLayoutView` · submit |
+| `PrintLayoutModel.printPhotos` | `PrintLayoutModel` · submitPrintJob |
+| `PrintLayoutModel.withPrintSources` | `PrintLayoutModel` · printPhotos |
 | `PhotoPrintLayout.blockingIssue` | `PhotoPrintLayout` · canPrint <br> `PrintLayoutView` · blockingIssue |
 | `PhotoPrintLayout.resolve` | `PrintLayoutModel` · makePlan |
 | `PrintNative.deliver` | `PrintLayoutModel` · printPhotos |
@@ -313,7 +340,7 @@ The Swift compiler index supplies declaration identities and references from the
 | `Transfers.reportRecoveredIngest` | `Transfers` · refreshHistory |
 | `FileJob.workflow` | `ExportWorkflow` · startExport <br> `FileJob` · workflow <br> `JobLogView` · transfer <br> `JobStatus` · transfer <br> `Transfers` · refreshHistory, start, stopTransfer |
 | `FileJob.movedFileCount` | `FileJob` · outcome <br> `WorkspacePhotoTrash` · requestPhotoTrash |
-| `FileJob.isIngest` | `ExportWorkflow` · exportPrerequisitesMet, startExport <br> `FileJob` · canContinueIngest, isIngest <br> `FileOperationExecution` · runCopies <br> `FileOperationPlanning` · init <br> `FileOperationRecovery` · recoverPhotoBatches, resolveIngestInspections, sealInterruptedBatch <br> `FileOperations` · execute <br> `JobLogTransferActions` · body, freshStartMessage <br> `OperationJournal` · ingestJobs, init <br> `TransferRecovery` · reconnectFolders <br> `Transfers` · init, reconcileTransferReservation, start <br> `WorkspaceHandoff` · allowsExportAlongsideTransfer |
+| `FileJob.isIngest` | `ExportWorkflow` · startExport <br> `FileJob` · canContinueIngest, isIngest <br> `FileOperationExecution` · runCopies <br> `FileOperationPlanning` · init <br> `FileOperationRecovery` · recoverPhotoBatches, resolveIngestInspections, sealInterruptedBatch <br> `FileOperations` · execute <br> `JobLogTransferActions` · body, freshStartMessage <br> `OperationJournal` · ingestJobs, init <br> `TransferRecovery` · reconnectFolders <br> `Transfers` · init, reconcileTransferReservation, start <br> `WorkspaceHandoff` · allowsExportAlongsideTransfer |
 | `FileJob.isPhotoCopy` | `FileOperationExecution` · publishCopy <br> `FileOperations` · run <br> `JobLogTransferActions` · freshStartMessage <br> `Transfers` · start |
 | `FileJob.canContinueIngest` | `JobLogTransferActions` · init <br> `OperationJournal` · stoppedIngestSummary <br> `Transfers` · start |
 | `FileJob.unfinishedRenameItems` | `FileJob` · renameReservations <br> `JobLogTransferActions` · init <br> `Transfers` · transferPlanBlock |

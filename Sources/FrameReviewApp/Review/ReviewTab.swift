@@ -282,7 +282,8 @@ final class ReviewTab: Identifiable {
     @ObservationIgnored var scanRootIdentity: FolderScanRootIdentity?
     @ObservationIgnored var scanDirectoryRevision: FolderDirectoryRevision?
     @ObservationIgnored var debounce: Task<Void, Never>?
-    @ObservationIgnored var isRenaming = false
+    @ObservationIgnored var fileChangeHolds = 0
+    var isRenaming: Bool { fileChangeHolds > 0 }
     /// A tab may be suspended across several completed commands. Resolve the
     /// next one against the last publication, even before a new scan arrives.
     @ObservationIgnored private var verifiedPhotos: [String: PhotoCapture]?

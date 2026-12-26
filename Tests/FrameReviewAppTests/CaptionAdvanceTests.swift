@@ -67,6 +67,41 @@ struct CaptionAdvanceTests {
         }
     }
 
+    @Test func pasteCanBeCheckedAndAppliedWhileARatingPublishes() async throws {
+        let gate = HistoryPublishGate()
+        try await withShortlist(mode: .grid, writeMode: .sidecar,
+                                metadataWriter: XMPStore(beforePublish: gate.pause)) { workspace, tab, captures in
+            defer { gate.resume() }
+            let photo = captures[0]
+            tab.selection = []
+            tab.scope = .all
+            workspace.changeFilters()
+            workspace.loadFocusedMetadata()
+            await workspace.focusedMetadataTask?.value
+            try #require(workspace.inspectorDraft(for: photo) != nil)
+            workspace.editorialClipboard = EditorialClipboard(sourceName: "Copy.JPG",
+                snapshot: .init(values: XMPMetadata(caption: "Copied"), creators: []))
+            workspace.preferences.metadataPasteFields = [.metadata(.caption)]
+            gate.arm()
+            let rating = try #require(workspace.registerReviewMark(.rating(4), for: [photo], in: tab, mode: .grid))
+            try await waitUntil { gate.entered }
+            let paste = workspace.pasteMetadataAction(in: .grid)
+            try #require(paste.isEnabled)
+            paste.perform()
+            let apply = workspace.metadataSaveAction(in: .grid)
+            try #require(apply.isEnabled)
+            apply.perform()
+            let submitted = try #require(workspace.editorialPastes[photo.id]?.save)
+            gate.resume()
+            await rating.value
+            await submitted.task?.value
+            let result = try await workspace.metadata.read(photo.sidecar)
+            #expect(result.metadata.caption == "Copied")
+            #expect(result.metadata.rating == 4)
+            #expect(workspace.editorialPastes[photo.id] == nil)
+        }
+    }
+
     @Test(arguments: [true, false])
     func previewMarkAsksBeforeAdvancingAwayFromAPaste(autoAdvance: Bool) async throws {
         try await withShortlist(mode: .preview, writeMode: .sidecar) { workspace, tab, captures in
@@ -1136,6 +1171,8 @@ struct CaptionAdvanceTests {
         try await withShortlist(mode: .preview, writeMode: .sidecar, paired: paired) { workspace, tab, captures in
             let original = captures[0]
             let jpeg = try #require(original.raster)
+            // A replacement does not inherit the former image’s pick.
+            tab.scope = .all
             let oldCaption = "Draft for the original photo"
             try await editCaption(oldCaption, for: original, in: workspace)
             let replacementBytes = try testJPEG(red: 0.9)
@@ -1145,8 +1182,11 @@ struct CaptionAdvanceTests {
             let scan = try #require(tab.scanTask)
             await scan.value
 
-            let replacement = try #require(tab.focused)
-            try #require(replacement.id == original.id)
+            // A new image can lose focus along with its former mark. Exercise
+            // the old draft against the actual replacement, even in that case.
+            let replacement = try #require(tab.byID[original.id])
+            tab.choose(replacement.id, extending: false, toggling: false)
+            try #require(tab.focused == replacement)
             try #require(replacement.primary.url == original.primary.url)
             try #require(replacement.raster?.revision != jpeg.revision)
             #expect((replacement.primary == original.primary) == paired)
@@ -1451,16 +1491,17 @@ struct CaptionAdvanceTests {
             let selected = review.selection
             let groups = captures.prefix(2).map { [$0.primary.url] }
             let operations = try #require(workspace.operations)
-            let ingest = IngestDraft()
-            ingest.source = review.lease
-            ingest.primary = lease
-            let plan = try await operations.previewCopy(groups: groups, primary: primary)
+            let preview = try await operations.previewIngest(groups: groups.map { IngestGroup(files: $0) }, primary: primary)
+            let plan = try await operations.confirmIngest(preview)
             let firstItemID = try #require(plan.items.first?.id)
+            let activation = workspace.ingestTabActivationRevision
             if primaryAlreadyOpen {
+                // A folder choice after Start takes priority over the first output.
                 workspace.addTab(lease)
                 workspace.activate(review)
             }
-            workspace.startConfirmedTransfer(ingest, job: plan)
+            try workspace.launchConfirmedIngest(plan, sources: [review.lease], primary: lease, backup: nil,
+                                                activationRevision: activation)
             let transfer = try #require(workspace.transferTask)
 
             let whilePaused: Result<Void, any Error>
@@ -2425,7 +2466,9 @@ extension CaptionAdvanceTests {
             try await editCaption("Final caption", for: first, in: w)
             w.saveMetadata(first, advance: false, surfaceMode: .grid)
             let drag = w.freezePhotoDrag([first], lease: tab.lease)
+            w.acceptFileCommand(drag)
             let outbound = try await w.currentPhotosForPasteboard(drag)
+            w.finishFileCommand(drag)
             #expect(ReviewPhotoDrag.outboundFiles(for: outbound).contains { $0.url == first.sidecar })
             try #require(w.receivePhotoDrop(drag, into: PhotoDropDestination(dest, workspace: w), move: false))
             await w.dropTransferTask?.value

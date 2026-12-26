@@ -22,8 +22,7 @@ struct JobStatusTests {
         let (workspace, root) = makeWorkspace()
         defer { try? FileManager.default.removeItem(at: root) }
         let drop = JobStatus(id: UUID(), workflow: .application, phase: .preparing)
-        workspace.dropJobStatus = drop
-        workspace.dropTransferTask = Task { try? await Task.sleep(for: .seconds(3)) }
+        workspace.transferWorkflow.enqueueFileJob(drop) { try? await Task.sleep(for: .seconds(3)) }
         workspace.reviewUndoTask = Task { try? await Task.sleep(for: .seconds(3)) }
         workspace.printTask = Task { try? await Task.sleep(for: .seconds(3)) }
         defer { workspace.reviewUndoTask?.cancel(); workspace.printTask?.cancel() }

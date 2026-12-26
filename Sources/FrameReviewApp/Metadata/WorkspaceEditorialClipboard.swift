@@ -70,7 +70,7 @@ extension Workspace {
     private func editorialCopyInput(for capture: PhotoCapture) -> (patch: XMPPatch?, version: XMPVersion?)? {
         guard !isQuitting, !hasReviewModal, let tab = activeTab, tab.canReviewPhotos,
               tab.byID[capture.id] == capture, !capture.hasAmbiguousCompanions,
-              !marksStore.isWriting(capture.id), editorialPastes[capture.id] == nil else { return nil }
+              !hasUnorderedWrite(for: capture.id), editorialPastes[capture.id] == nil else { return nil }
         // Only checked corrections to this source belong in the snapshot. The remaining
         // values come from this photo, including fields that differ across the group.
         if let session = selectionMetadataSession(editing: capture), !session.draft.checked.isEmpty {
@@ -118,7 +118,9 @@ extension Workspace {
             for photo in targets {
                 guard tab.byID[photo.id] == photo else { return XMPStoreError.sourceChanged.localizedDescription }
                 if let problem = metadataWriteProblem(for: photo, in: tab) { return "\(photo.filename). \(problem)" }
-                if marksStore.isWriting(photo.id) { return "Wait for \(photo.filename) to finish saving." }
+                if marksStore.isWriting(photo.id) && !marksStore.entry(for: photo.id).hasQueuedMark {
+                    return "Wait for \(photo.filename) to finish saving."
+                }
                 if editorialPastes[photo.id] != nil || draftStore.draft(for: photo.id)?.isDirty == true {
                     return "Finish editing \(photo.filename) first."
                 }
@@ -150,18 +152,20 @@ extension Workspace {
         editorialCopyTask?.cancel()
         let request = UUID()
         editorialCopyRequest = request
-        editorialCopySource = capture
+        let inputs = PhotoFileSelection([capture], lease: lease)
+        acceptFileCommand(inputs, access: .editorialSnapshot)
         let task = Task { [weak self] in
             guard let self else { return }
             defer {
-                withExtendedLifetime(lease) {}
+                finishFileCommand(inputs)
                 if editorialCopyRequest == request {
                     editorialCopyRequest = nil
                     editorialCopyTask = nil
-                    editorialCopySource = nil
                 }
             }
             do {
+                try await awaitEarlierMetadata(for: inputs)
+                let capture = inputs.captures[0]
                 let snapshot = try await metadata.readEditorialMetadataSnapshot(
                     for: capture, applying: input.patch, expectedSidecarVersion: input.version, readOrder: order
                 )

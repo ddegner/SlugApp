@@ -41,7 +41,7 @@ struct ReviewGrid: NSViewControllerRepresentable {
     let focus: String?
     let revealRequest: ContactSheetRevealRequest?
     let marks: ReviewMarksStore.TileRevision
-    let rename: RenamePresentation?
+    let rename: [RenamePresentation]
     let thumbnailSize: Double
     let preferPairedJPEG: Bool
     var ingestPresentation: IngestGridPresentation? = nil
@@ -162,7 +162,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     private var lastSweepTime: TimeInterval?
     private var visibleThumbnailRendition: ThumbnailRendition?
     private var visibleMarks: ReviewMarksStore.TileRevision?
-    private var visibleRename: ObjectIdentifier?
+    private var visibleRename: [ObjectIdentifier] = []
     private var visibleCaptureGeneration: Int?
     private var viewportRatingBatch: Task<Void, Never>?
     private var layoutGeneration = -1
@@ -1099,7 +1099,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         guard allowsThumbnailWork, thumbnailZoomPreview == nil else { return 0 }
         let rendition = thumbnailRendition()
         let marks = workspace.marksStore.tileRevision
-        let rename = workspace.transferWorkflow.presentedRename.map(ObjectIdentifier.init)
+        let rename = workspace.transferWorkflow.renames.map(ObjectIdentifier.init)
         let selectionOnly = !itemsChanged && visibleThumbnailRendition == rendition &&
             visibleMarks == marks && visibleRename == rename && visibleCaptureGeneration == tab.captureGeneration
         visibleMarks = marks

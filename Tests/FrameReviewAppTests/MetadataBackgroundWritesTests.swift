@@ -258,7 +258,7 @@ struct MetadataBackgroundWritesTests {
             let batch = try workspace.startBatchTemplate(CaptionTemplate(caption: "Batch caption"))
             try await waitUntil { gate.calls == 1 }
             #expect(!FileManager.default.fileExists(atPath: frames[1].sidecar.path))
-            #expect(workspace.handoffBlock(for: frames[0]) != nil)
+            #expect(workspace.deliveryHandoffBlock(for: frames[0]) != nil)
             #expect(batch.verified == 0)
             let saved = try await workspace.metadata.read(frames[0].sidecar)
             #expect(saved.metadata.caption == "Batch caption")
@@ -840,7 +840,7 @@ struct MetadataBackgroundWritesTests {
             workspace.moveFocus(by: 1, surfaceMode: .grid)
             let progress = workspace.jobStatuses(includingBriefMetadataJobs: true).filter { $0.workflow == .saveMetadata }
             #expect(progress.map(\.message) == [first.filename])
-            try await workspace.awaitMetadataForDelivery([first])
+            try await workspace.flushMetadataAutosaves(for: [first])
             #expect(!workspace.jobStatuses(includingBriefMetadataJobs: true).contains { $0.workflow == .saveMetadata })
             let reader = XMPStore()
             #expect(try await reader.read(first.sidecar).metadata.iptc[.photoMechanicTag] == .text("True"))
@@ -1191,7 +1191,7 @@ extension MetadataBackgroundWritesTests {
                 #expect(workspace.newTransferPlanBlock(for: [frame.sidecar]) != nil)
                 #expect(workspace.newTransferPlanBlock(for: [frames[1].raster!.url]) == nil)
                 #expect(workspace.folderMutationBlock(for: [frame.directory]) != nil)
-                #expect(throws: HandoffAdmissionError.self) { try workspace.reserveFolderSnapshot([frame.directory]) }
+                #expect(workspace.folderMetadataBlock(for: [frame.directory]) != nil)
             }
             gate.resume()
             await write.value

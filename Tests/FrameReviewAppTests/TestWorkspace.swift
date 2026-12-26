@@ -51,3 +51,25 @@ func waitForJobProgress(_ workspace: Workspace, _ ids: Set<UUID>) async throws {
     }
     try #require(ids.isSubset(of: workspace.jobActivityClock.visibleIDs))
 }
+
+extension Workspace {
+    func flushMetadataAutosaves(for captures: [PhotoCapture]) async throws {
+        await metadataSaves.drainAutosaves(for: captures.map(\.id)) { self.finishMetadataAutosave(for: $0) }
+        try Task.checkCancellation()
+        for capture in captures {
+            if let reason = marksStore.error(for: capture.id) {
+                throw HandoffAdmissionError(reason: "\(capture.filename). \(reason)")
+            }
+            if draftStore.draft(for: capture.id)?.invalidKeywordInput != nil {
+                throw HandoffAdmissionError(reason: "\(capture.filename). Check keyword quotes in Details.")
+            }
+        }
+    }
+}
+
+extension Workspace {
+    var canHandoff: Bool {
+        guard let selection = deliverySelection(in: activeReviewMode) else { return false }
+        return selection.allSatisfy { deliveryHandoffBlock(for: $0) == nil }
+    }
+}

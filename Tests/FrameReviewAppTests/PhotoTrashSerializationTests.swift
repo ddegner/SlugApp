@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 @testable import FrameReviewApp
 @testable import FrameReviewCore
@@ -376,7 +377,7 @@ struct PhotoTrashSerializationTests {
         }
 
         // The earlier write still owns A on disk. Both windows already show B.
-        #expect(workspace.reviewUndoHistory.next(.undo)?.id == workspace.transferWorkflow.pendingTrash.first?.status.id)
+        #expect(workspace.reviewUndoHistory.next(.undo)?.id == workspace.transferWorkflow.fileJobs.first?.status.id)
         #expect(workspace.pendingTrashCaptureIDs.contains(settledA.id))
         #expect(workspace.trashingPhotoIDs.isEmpty)
         #expect(tab.visible.map(\.id) == [b.id])
@@ -437,7 +438,7 @@ struct PhotoTrashSerializationTests {
             try Task.checkCancellation()
             throw CocoaError(.fileWriteNoPermission)
         }
-        let job = try #require(workspace.transferWorkflow.pendingTrash.first?.status)
+        let job = try #require(workspace.transferWorkflow.fileJobs.first?.status)
         #expect(tab.visible.map(\.id) == [photos[0].id, photos[2].id, photos[3].id])
         #expect(tab.survey.frames == tab.visible)
         #expect(tab.focus == photos[2].id && tab.survey.focus == photos[2].id)
@@ -518,7 +519,7 @@ struct PhotoTrashSerializationTests {
         workspace.requestPhotoTrash([photos[1]], in: tab, window: .contactSheet)
         #expect(tab.visible == [photos[2]])
         #expect(tab.focus == photos[2].id)
-        let ids = workspace.transferWorkflow.pendingTrash.map(\.status.id)
+        let ids = workspace.transferWorkflow.fileJobs.map(\.status.id)
         let jobs = workspace.displayedJobStatuses.filter { ids.contains($0.id) }
         try #require(jobs.count == 2)
         #expect(jobs.map(\.isQueued) == [false, true])
@@ -527,9 +528,9 @@ struct PhotoTrashSerializationTests {
         if stop == "quit" {
             let quit = workspace.prepareToQuit { true }
             let deadline = ContinuousClock.now + .seconds(3)
-            while workspace.transferWorkflow.pendingTrash.contains(where: { !$0.task.isCancelled }),
+            while workspace.transferWorkflow.fileJobs.contains(where: { !$0.task.isCancelled }),
                   ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
-            #expect(workspace.transferWorkflow.pendingTrash.allSatisfy { $0.task.isCancelled })
+            #expect(workspace.transferWorkflow.fileJobs.allSatisfy { $0.task.isCancelled })
             gate.release()
             #expect(await quit.value)
             #expect(workspace.pendingTrashCaptureIDs.isEmpty)
@@ -635,7 +636,7 @@ struct PhotoTrashSerializationTests {
         let save = try #require(workspace.rate(4, surfaceMode: .grid))
         try await gate.waitUntilEntered()
         workspace.requestPhotoTrash([frame], in: tab, window: .contactSheet)
-        let requestID = try #require(workspace.transferWorkflow.pendingTrash.first?.status.id)
+        let requestID = try #require(workspace.transferWorkflow.fileJobs.first?.status.id)
         #expect(!workspace.canWriteMetadata(for: frame, in: tab))
         #expect(tab.visible.map(\.filename) == ["B.JPG"])
         #expect(tab.focused?.filename == "B.JPG")
@@ -702,6 +703,114 @@ struct PhotoTrashSerializationTests {
             await workspace.reviewUndoTask?.value
             #expect(try Data(contentsOf: copied) == Data("A.JPG".utf8))
         }
+    }
+
+    @Test(arguments: ["duplicate", "internalCopy", "finder", "folder", "control", "twice", "failure"])
+    func copyUsesOnlyEditsAcceptedBeforeIt(route: String) async throws {
+        let gate = PublishGate()
+        let fixture = try TrashFixture(names: ["A.NEF"], metadataWriter: XMPStore(beforePublish: {
+            try gate.pause()
+            if route == "failure" { throw CocoaError(.fileWriteUnknown) }
+        }))
+        defer { gate.resumeAll(); fixture.remove() }
+        let (w, tab) = await fixture.open()
+        await tab.allRatingsTask?.value
+        let original = try #require(tab.visible.first)
+        let folder = fixture.root.appending(path: "Copy", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        _ = w.access.authorize(fixture.root)
+        tab.choose(original.id, extending: false, toggling: false)
+        if route == "finder" { try await #require(w.rate(1, surfaceMode: .grid)).value }
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        gate.arm(pauses: 1)
+        let before = try #require(w.rate(2, surfaceMode: .grid))
+        try await gate.waitUntilEntered()
+        if route == "folder" {
+            let request = try #require(w.previewFolderDrop([fixture.photos], into: folder, action: .copy))
+            try #require(w.transferDroppedFolders(request))
+        } else if route == "finder" {
+            try #require(board.writeObjects([original.sidecar as NSURL]))
+            try #require(w.receivePhotoDrop(board, into: folder, opensFolders: false, move: false))
+        } else if route == "internalCopy" {
+            try #require(w.receivePhotoDrop(PhotoFileSelection([original], lease: tab.lease),
+                                          into: PhotoDropDestination(folder, workspace: w), move: false))
+        } else {
+            let action = w.reviewCommandAction(.duplicatePhotos, surfaceMode: .grid)
+            try #require(action.isEnabled)
+            action.perform()
+        }
+        let copying = try #require(w.dropTransferTask)
+        let laterEdit = route != "control" && route != "failure"
+        let after = laterEdit ? w.rate(5, surfaceMode: .grid) : nil
+        if laterEdit { try #require(after != nil) }
+        if route == "twice" {
+            try #require(w.receivePhotoDrop(PhotoFileSelection([original], lease: tab.lease),
+                                          into: PhotoDropDestination(folder, workspace: w), move: false))
+        }
+        gate.resumeAll()
+        await before.value
+        await copying.value
+        await after?.value
+        await w.dropTransferTask?.value
+        while let scan = tab.scanTask { await scan.value }
+        if route == "failure" {
+            #expect(w.jobOutcomes.contains { $0.phase == .failed })
+            #expect(tab.captures.count == 1)
+            #expect(w.metadataSaves.fileCommands.isEmpty)
+            return
+        }
+        if route == "finder" { #expect(!FileManager.default.fileExists(atPath: folder.appending(path: "A.NEF").path)) }
+        if route == "twice" { #expect(try await w.metadata.read(folder.appending(path: "A.xmp")).metadata.rating == 5) }
+        let sidecar: URL
+        if route == "folder" { sidecar = folder.appending(path: "Photos/A.xmp") }
+        else if route == "internalCopy" || route == "finder" { sidecar = folder.appending(path: "A.xmp") }
+        else { sidecar = try #require(tab.captures.first { $0.id != original.id }).sidecar }
+        let onOriginal = try await w.metadata.read(original.sidecar).metadata.rating
+        let onCopy = try await w.metadata.read(sidecar).metadata.rating
+        #expect(w.jobOutcomes.first?.phase == .done)
+        #expect(w.metadataSaves.fileCommands.isEmpty)
+        #expect(onOriginal == (route == "control" ? 2 : 5))
+        #expect(onCopy == 2)
+    }
+
+    @Test(arguments: ["preview", "print"])
+    func imageReadersKeepTheApprovedOriginalUntilRelease(route: String) async throws {
+        let gate = AsyncTrashGate()
+        let fixture = try TrashFixture(names: ["A.NEF"])
+        defer { gate.release(); fixture.remove() }
+        let (workspace, tab) = await fixture.open()
+        let photo = try #require(tab.visible.first)
+        let reader: Task<Void, Never>
+        if route == "preview" {
+            reader = try #require(workspace.openPhotosInPreview([photo], lease: tab.lease, application: fixture.root) { urls, _, _ in
+                #expect(urls == [photo.primary.url])
+                await gate.wait()
+            })
+        } else {
+            let selection = PrintSelection(lease: tab.lease, captures: [photo], prefersPairedJPEG: false)
+            reader = Task {
+                do {
+                    _ = try await workspace.withPrintSources(selection) { photos in
+                        #expect(photos.map(\.file) == [photo.primary])
+                        await gate.wait()
+                        return fixture.root
+                    }
+                } catch { Issue.record(error) }
+            }
+        }
+        try await gate.waitUntilEntered()
+        let rename = try #require(workspace.renamePhotoInline(photo, stem: "New", in: tab))
+        #expect(workspace.displayFilename(for: photo) == "New.NEF")
+        let command = try #require(workspace.metadataSaves.fileCommands.values.first { $0.access == .journal })
+        #expect(command.files.count == 1)
+        #expect(FileManager.default.fileExists(atPath: photo.primary.url.path))
+        gate.release()
+        await reader.value
+        await rename.value
+        await workspace.transferTask?.value
+        #expect(FileManager.default.fileExists(atPath: fixture.photos.appending(path: "New.NEF").path))
+        #expect(workspace.metadataSaves.fileCommands.isEmpty)
     }
 
     @Test func duplicateAndRatingReplayTheRestoredSidecarAcrossMultipleCycles() async throws {

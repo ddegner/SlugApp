@@ -29,10 +29,8 @@ struct ClipboardRaceTests {
         let photo = fixture.capture
         let before = try Data(contentsOf: photo.sidecar)
         let gate = CopyCompletionGate()
-        let copying = Task { await gate.wait() }
-        workspace.editorialCopySource = photo
-        workspace.editorialCopyTask = copying
-        defer { gate.release(); workspace.editorialCopyTask = nil; workspace.editorialCopySource = nil }
+        gate.holdRead(of: photo, in: fixture)
+        defer { gate.release() }
         while !gate.isWaiting { await Task.yield() }
         fixture.tab.selection = [photo.id]
         if mark {
@@ -64,10 +62,8 @@ struct ClipboardRaceTests {
 
         // Hold the copy operation at its asynchronous boundary, independently of disk timing.
         let gate = CopyCompletionGate()
-        let copying = Task { await gate.wait() }
-        workspace.editorialCopySource = capture
-        workspace.editorialCopyTask = copying
-        defer { gate.release(); workspace.editorialCopyTask = nil; workspace.editorialCopySource = nil }
+        let copying = gate.holdRead(of: capture, in: fixture)
+        defer { gate.release() }
         while !gate.isWaiting { await Task.yield() }
         var destination: String?
         if autosave { workspace.finishMetadataAutosave(for: capture.id) }
@@ -117,9 +113,8 @@ struct ClipboardRaceTests {
         let capture = fixture.capture
         workspace.updateMetadata(capture) { $0.caption = "Independent edit" }
         let gate = CopyCompletionGate()
-        workspace.editorialCopySource = fixture.next
-        workspace.editorialCopyTask = Task { await gate.wait() }
-        defer { gate.release(); workspace.editorialCopyTask = nil; workspace.editorialCopySource = nil }
+        gate.holdRead(of: fixture.next, in: fixture)
+        defer { gate.release() }
         while !gate.isWaiting { await Task.yield() }
         workspace.saveMetadata(capture)
         let writing = try #require(workspace.metadataSaves.write(for: capture.id))
@@ -140,10 +135,8 @@ struct ClipboardRaceTests {
         let capture = fixture.capture
         workspace.updateMetadata(capture) { $0.caption = "Unsaved draft" }
         let gate = CopyCompletionGate()
-        let copying = Task { await gate.wait() }
-        workspace.editorialCopySource = capture
-        workspace.editorialCopyTask = copying
-        defer { gate.release(); workspace.editorialCopyTask = nil; workspace.editorialCopySource = nil }
+        let copying = gate.holdRead(of: capture, in: fixture)
+        defer { gate.release() }
         while !gate.isWaiting { await Task.yield() }
         workspace.saveMetadata(capture)
         let writing = try #require(workspace.metadataSaves.write(for: capture.id))
@@ -165,7 +158,17 @@ struct ClipboardRaceTests {
         private(set) var isWaiting = false
         private var isReleased = false
 
-        func wait() async {
+        @discardableResult
+        func holdRead(of capture: PhotoCapture, in fixture: Fixture) -> Task<Void, Never> {
+            let inputs = PhotoFileSelection([capture], lease: fixture.tab.lease)
+            fixture.workspace.acceptFileCommand(inputs, access: .editorialSnapshot)
+            return Task {
+                await wait()
+                fixture.workspace.finishFileCommand(inputs)
+            }
+        }
+
+        private func wait() async {
             guard !isReleased else { return }
             await withCheckedContinuation { continuation in
                 self.continuation = continuation

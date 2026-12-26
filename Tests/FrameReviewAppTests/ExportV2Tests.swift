@@ -935,12 +935,12 @@ struct ExportV2Tests {
         try Data([2]).write(to: image)
         try Data([3]).write(to: sidecar)
         let incoming = try #require(try PhotoLibrary.currentCapture(containing: source))
-        var first = ExportGroup(destination: output.path, options: [:], fieldsRead: [], context: [:])
+        let root = try #require(IngestDirectorySnapshot(output))
+        var first = ExportGroup(destination: root.url.path, options: [:], fieldsRead: [], context: [:])
         first.captures = [try #require(shoot.tab.captures.first)]
-        var last = ExportGroup(destination: target.path, options: [:], fieldsRead: [], context: [:])
+        var last = ExportGroup(destination: root.url.appending(path: target.lastPathComponent).path, options: [:], fieldsRead: [], context: [:])
         last.captures = [incoming]
         if scenario != "raw" { last.stems[incoming.id] = "Frame" }
-        let root = try #require(IngestDirectorySnapshot(output))
         let batch = ExportBatch(id: UUID(), groups: [first, last], plugin: plugin, name: "Folder", destination: root,
                                 embedSavedJPEG: false, fields: [], fileTypes: [.raw, .jpeg, .otherRaster], expectsShareURL: false)
         let store = shoot.workspace.exports.store

@@ -129,12 +129,12 @@ struct SurveyTests {
                                                          snapshot: .init(values: XMPMetadata(caption: "Copied"), creators: []))
         let stale = try pasteActions(fixture, photo: photo, mode: .grid)
         try #require(stale.allSatisfy { $0.isEnabled })
-        workspace.transferWorkflow.pendingTrash = [
-            .init(selection: PhotoFileSelection([batch ? fixture.photos[2] : photo], lease: tab.lease),
+        workspace.transferWorkflow.fileJobs = [
+            .init(trash: PhotoFileSelection([batch ? fixture.photos[2] : photo], lease: tab.lease),
                   status: JobStatus(id: UUID(), workflow: .application, phase: .preparing), task: Task {})
         ]
         #expect(try pasteActions(fixture, photo: photo, mode: .grid).allSatisfy { !$0.isEnabled })
-        workspace.transferWorkflow.pendingTrash = []
+        workspace.transferWorkflow.fileJobs = []
         if batch { workspace.editSelectionMetadata(caption, value: .text("Unfinished")) }
         else { workspace.updateMetadata(photo) { $0.caption = "Unfinished" } }
         let actions = try pasteActions(fixture, photo: photo, mode: .grid)
@@ -582,11 +582,11 @@ struct SurveyTests {
         workspace.marksStore.setRating(3, for: photos[3].id)
         #expect(!marks().contains { $0.action.rating != nil && $0.checked == true })
         let saved = try #require(available.first { $0.action == .colorBlue })
-        workspace.transferWorkflow.pendingTrash = [
-            .init(selection: PhotoFileSelection([photos[3]], lease: tab.lease),
+        workspace.transferWorkflow.fileJobs = [
+            .init(trash: PhotoFileSelection([photos[3]], lease: tab.lease),
                   status: JobStatus(id: UUID(), workflow: .application, phase: .preparing), task: Task {})
         ]
-        defer { workspace.transferWorkflow.pendingTrash = [] }
+        defer { workspace.transferWorkflow.fileJobs = [] }
         let blocked = marks()
         #expect(blocked.allSatisfy { !$0.enabled })
         #expect(Set(blocked.compactMap(\.command.disabledReason)).count == 1)

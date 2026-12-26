@@ -220,7 +220,7 @@ struct NativeFolderDropTests {
         await tab.scanTask?.value
         workspace.refreshHistory()
         await workspace.historyTask?.value
-        try await workspace.awaitMetadataForDelivery(tab.captures)
+        try await workspace.flushMetadataAutosaves(for: tab.captures)
         let original = try #require(tab.captures.first)
         tab.selection = [original.id]
         tab.focus = original.id

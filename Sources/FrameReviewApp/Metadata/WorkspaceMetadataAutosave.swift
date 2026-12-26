@@ -158,24 +158,7 @@ extension Workspace {
         }
     }
 
-    func flushMetadataAutosaves(for captures: [PhotoCapture]) async throws {
-        await drainMetadataAutosaves(for: captures.map(\.id))
-        try Task.checkCancellation()
-        for capture in captures {
-            if let reason = marksStore.error(for: capture.id) {
-                throw HandoffAdmissionError(reason: "\(capture.filename). \(reason)")
-            }
-            if draftStore.draft(for: capture.id)?.invalidKeywordInput != nil {
-                throw HandoffAdmissionError(reason: "\(capture.filename). Check keyword quotes in Details.")
-            }
-        }
-    }
-
     func drainMetadataAutosaves() async {
-        await drainMetadataAutosaves(for: Array(draftStore.autosaves.keys))
-    }
-
-    private func drainMetadataAutosaves(for ids: [String]) async {
-        await metadataSaves.drainAutosaves(for: ids) { self.finishMetadataAutosave(for: $0) }
+        await metadataSaves.drainAutosaves(for: Array(draftStore.autosaves.keys)) { self.finishMetadataAutosave(for: $0) }
     }
 }

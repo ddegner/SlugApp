@@ -239,7 +239,6 @@ final class ExportWorkflow {
     }
 
     func advance(_ id: String, updating update: (PhotoCapture) -> PhotoCapture) {
-        reservation?.selection.advance(id, updating: update)
         draft?.advanceMetadataCapture(id, updating: update)
     }
 
@@ -717,9 +716,9 @@ extension Workspace {
 
     /// An admitted Move and Open must still validate its inputs while quit waits for it.
     var exportPrerequisitesMet: Bool {
-        !hasReviewModal && dialog == nil && allowsExportAlongsideTransfer && transferCommitTask == nil
-            && (transferTask == nil || currentJobSummary?.isIngest == true || exports.draft?.plugin != nil)
-            && captureOneCatalogStatus == nil
+        !hasReviewModal && (dialog == nil || dialog?.acceptedInputs != nil)
+            && allowsExportAlongsideTransfer && captureOneCatalogStatus == nil
+            && (transferWorkflow.commitTask == nil || dialog?.acceptedInputs != nil)
     }
 
 }

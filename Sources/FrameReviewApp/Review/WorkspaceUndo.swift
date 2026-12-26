@@ -263,6 +263,9 @@ extension Workspace {
             targets.contains(where: { marksStore.isWriting($0) || draftStore.draft(for: $0)?.isDirty == true }) {
             return "A photo has a newer edit or an ongoing write."
         }
+        if metadataSaves.fileCommands.values.contains(where: { targets.contains(where: $0.includes) }) {
+            return "Wait for the earlier command on this photo to finish."
+        }
         if !targets.isDisjoint(with: pendingTrashCaptureIDs) {
             return "Wait for Move to Trash to finish."
         }
@@ -273,9 +276,9 @@ extension Workspace {
         case .templateLoad(let change):
             return change.problem(in: batchEditor, direction: direction)
         case .files, .locations, .copies:
-            return canAcceptFolderTransfer && transferCommitTask == nil ? nil : "Wait for the current file operation to finish."
+            return canAcceptFolderTransfer && !runningTransfer && dropTransferTask == nil && transferCommitTask == nil ? nil : "Wait for the current file operation to finish."
         case .folders(let changes):
-            guard canAcceptFolderTransfer && transferCommitTask == nil else {
+            guard canAcceptFolderTransfer && !runningTransfer && dropTransferTask == nil && transferCommitTask == nil else {
                 return "Wait for the current file operation to finish."
             }
             return folderMutationBlock(for: changes.compactMap { receipt in

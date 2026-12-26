@@ -5,8 +5,8 @@ extension Workspace {
     func canMovePhotosToTrash(_ captures: [PhotoCapture], in tab: ReviewTab) -> Bool {
         operations != nil && !isQuitting && !hasReviewModal && activeTab === tab
             && tab.canReviewPhotos && !tab.isLoading && !captures.isEmpty
-            && dialog == nil && exports.applicationMoveTask == nil
-            && (dropTransferTask == nil || !transferWorkflow.pendingTrash.isEmpty) && reviewFileReplayID == nil
+            && (dialog == nil || dialog?.acceptedInputs != nil) && exports.applicationMoveTask == nil
+            && reviewFileReplayID == nil
             && captures.allSatisfy {
                 !$0.hasAmbiguousCompanions && !tab.pendingTrashIDs.contains($0.id)
                     && exports.reservation?.blocksMetadata(for: $0.primary.url) != true
@@ -40,21 +40,17 @@ extension Workspace {
         let selection = PhotoFileSelection(captures, lease: tab.lease)
         let rootIdentity = tab.scanRootIdentity
         let id = UUID()
-        acceptFileCommand(selection)
+        acceptFileCommand(selection, transferID: id, access: .removal)
         let history = beginReviewAction("Move to Trash", leases: [selection.lease], targets: captureIDs, id: id)
         let path = selection.lease.url.path
-        // Each request keeps its own receipts, Stop target and Undo position.
-        // Only the worker waits for its predecessor. Quit waits for the tail.
-        let previous = transferWorkflow.pendingTrash.last?.task
-        let task = Task {
-            await previous?.value
+        let status = JobStatus(id: id, workflow: .application, phase: .preparing,
+                               destination: path, titleOverride: "Moving Photos to Trash")
+        transferWorkflow.enqueueFileJob(status, trash: selection) { [self] in
             var affected: [ReviewTab] = []
             var needsScan = false
             defer {
                 if !history.settled { reviewUndoHistory.finish(history, with: nil) }
-                transferWorkflow.pendingTrash.removeFirst()
                 finishFileCommand(selection)
-                if transferWorkflow.pendingTrash.isEmpty { dropTransferTask = nil }
                 // An unchanged failure can reappear now. A moved or uncertain
                 // member must wait for the scanner to identify any survivors.
                 if needsScan {
@@ -72,10 +68,10 @@ extension Workspace {
                     throw HandoffAdmissionError(reason: "The photos changed. Review them and choose Move to Trash again.")
                 }
                 if let block = selection.captures.lazy.compactMap({ self.executionHandoffBlock(for: $0) }).first
-                    ?? newTransferPlanBlock(for: selection.captures.map(\.primary.url)) {
+                    ?? newTransferPlanBlock(for: selection.captures.map(\.primary.url), excluding: id) {
                     throw HandoffAdmissionError(reason: block)
                 }
-                transferWorkflow.pendingTrash[0].status.phase = .running
+                dropJobStatus?.phase = .running
                 affected = holdReviewForChanges(at: selection.captures.map(\.primary.url), origin: tab)
                 // The worker rechecks the folder identity and every companion on disk
                 // before moving the first file, independently of open tabs.
@@ -131,10 +127,6 @@ extension Workspace {
                                          message: stopped ? "Stopped." : error.localizedDescription, titleOverride: "Move to Trash"))
             }
         }
-        let status = JobStatus(id: id, workflow: .application, phase: .preparing,
-                               destination: path, titleOverride: "Moving Photos to Trash")
-        transferWorkflow.pendingTrash.append(.init(selection: selection, status: status, task: task))
-        dropTransferTask = task
         updateTrashPresentation(selection)
     }
 }

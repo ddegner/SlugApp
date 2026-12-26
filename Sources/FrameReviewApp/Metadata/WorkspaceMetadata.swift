@@ -88,6 +88,9 @@ extension Workspace {
     func metadataWriteProblem(for capture: PhotoCapture, in tab: ReviewTab,
                               finishingAcceptedEdit: Bool = false) -> String? {
         if !finishingAcceptedEdit {
+            if metadataSaves.fileCommands.values.contains(where: { $0.access == .removal && $0.includes(capture.id) }) {
+                return "Wait for the move to finish."
+            }
             if pendingTrashCaptureIDs.contains(capture.id) { return "Wait for Move to Trash to finish." }
             if exports.reservation?.blocksMetadata(for: capture.primary.url) == true { return "Wait for Export to finish." }
         }
@@ -543,7 +546,7 @@ extension Workspace {
     }
 
     func updateMetadata(_ capture: PhotoCapture, edit: (inout XMPMetadata) -> Void) {
-        guard !capture.hasAmbiguousCompanions, !handoffAdmissionCaptureIDs.contains(capture.id) || orderedTransferID(for: capture) != nil,
+        guard !capture.hasAmbiguousCompanions, !handoffAdmissionCaptureIDs.contains(capture.id),
               var draft = inspectorDraft(for: capture) else { return }
         let previousCaption = draft.value.caption
         edit(&draft.value)

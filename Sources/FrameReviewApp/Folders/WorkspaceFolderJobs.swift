@@ -66,39 +66,27 @@ extension Workspace {
         let id = UUID()
         let roots = requests.map(\.intent.source)
         let captures = folderCaptures(within: roots)
-        // A source tab may have closed before this folder command was submitted.
-        let pending = reservedMetadataPhotoIDs.filter { id in
-            roots.contains { PhotoLibrary.captureID(id, isWithin: $0) }
-        }
-        for capture in captures { finishMetadataAutosave(for: capture.id) }
+        let inputs = PhotoFileSelection(captures, lease: sources.first ?? parent)
+        acceptFileCommand(inputs, transferID: id, access: kind.copies ? .read : .removal, roots: roots)
         let history = beginReviewAction(kind.historyName(count: requests.count),
                                         leases: sources + sourceParents + [parent], targets: [], id: id)
-        dropJobStatus = JobStatus(id: id, workflow: .application, phase: .preparing,
+        let status = JobStatus(id: id, workflow: .application, phase: .preparing,
                                   destination: parent.url.path, titleOverride: kind.title)
-        dropTransferTask = Task {
+        transferWorkflow.enqueueFileJob(status) { [self] in
             defer {
                 if !history.settled { reviewUndoHistory.finish(history, with: nil) }
-                transferWorkflow.snapshotRoots = []
+                finishFileCommand(inputs)
                 folderRenameInProgress = false
-                dropJobStatus = nil
-                dropTransferTask = nil
             }
             do {
                 await loadPhotoTransferHistory()
-                try await awaitMetadataForDelivery(captures)
-                if !pending.isEmpty {
-                    await metadataSaves.drainAutosaves(for: Array(pending)) { self.finishMetadataAutosave(for: $0) }
-                    for id in pending {
-                        if let error = marksStore.error(for: id) { throw HandoffAdmissionError(reason: error) }
-                    }
-                }
+                try await awaitEarlierMetadata(for: inputs)
                 try Task.checkCancellation()
-                guard !isQuitting, !hasReviewModal, !runningTransfer, !exports.isWorking,
-                      captureOneCatalogTask == nil, dialog == nil, reviewFileReplayID == nil else {
+                guard !isQuitting, canUseFileWorker, reviewFileReplayID == nil else {
                     throw HandoffAdmissionError(reason: "The folder operation could not start while another command was active.")
                 }
                 if kind.copies {
-                    try reserveFolderSnapshot(roots)
+                    if let block = folderMetadataBlock(for: roots, at: .afterSaves) { throw HandoffAdmissionError(reason: block) }
                 } else {
                     if let block = folderMutationBlock(for: roots) { throw HandoffAdmissionError(reason: block) }
                     cancelSidebarFolderOpen()

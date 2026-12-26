@@ -35,30 +35,36 @@ extension Workspace {
     }
 
     /// Pending and failed writes can outlive the tab that submitted them.
-    private func folderMetadataBlock(for roots: [URL]) -> String? {
+    enum FolderMetadataCheck { case accepting, afterSaves, current }
+
+    func folderMetadataBlock(for roots: [URL], at stage: FolderMetadataCheck = .current) -> String? {
         func overlaps(_ id: String) -> Bool {
             roots.contains { PhotoLibrary.captureID(id, isWithin: $0) }
         }
-        if drafts.contains(where: { overlaps($0.key) && $0.value.isDirty }) {
-            return "Save the metadata drafts in this folder first."
+        if stage != .afterSaves {
+            if drafts.contains(where: { id, draft in
+                guard draft.isDirty, overlaps(id) else { return false }
+                return stage == .current || hasUnsubmittedDraft(for: id)
+            }) {
+                return "Save the metadata drafts in this folder first."
+            }
+            if pendingMetadataEdit(excludingSaves: stage == .accepting, matching: overlaps) != nil ||
+                (stage == .current && reservedMetadataPhotoIDs.contains(where: overlaps)) {
+                return "Resolve unfinished metadata edits in this folder first."
+            }
         }
-        if reservedMetadataPhotoIDs.contains(where: overlaps) || pendingMetadataEdit(matching: overlaps) != nil
-            || metadataSaves.interruptedSidecars.keys.contains(where: overlaps)
-            || marksStore.unresolvedFiles.keys.contains(where: overlaps) {
+        if stage != .accepting && (metadataSaves.interruptedSidecars.keys.contains(where: overlaps)
+            || marksStore.unresolvedFiles.keys.contains(where: overlaps)) {
             return "Resolve unfinished metadata edits in this folder first."
         }
         return nil
     }
 
-    /// Acquire after draining earlier writes. A new edit cannot slip in during copying.
-    func reserveFolderSnapshot(_ roots: [URL]) throws {
-        if let block = folderMetadataBlock(for: roots) { throw HandoffAdmissionError(reason: block) }
-        transferWorkflow.snapshotRoots = roots
-    }
-
     func folderCaptures(within folders: [URL]) -> [PhotoCapture] {
         var directories: [URL: Bool] = [:]
+        var seen = Set<String>()
         return tabs.flatMap(\.captures).filter { capture in
+            guard seen.insert(capture.id).inserted else { return false }
             if let included = directories[capture.directory] { return included }
             let included = folders.contains { PhotoLibrary.fileURL(capture.directory, isWithin: $0, allowsEqual: true) }
             directories[capture.directory] = included

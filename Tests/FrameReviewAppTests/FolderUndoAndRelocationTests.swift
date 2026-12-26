@@ -58,12 +58,10 @@ struct FolderUndoAndRelocationTests {
         workspace.marksStore.recordWrite(patch, for: id, files: [(photo, .failed)])
         #expect(workspace.folderMutationBlock(for: [sibling]) == nil)
         #expect(workspace.folderMutationBlock(for: [source]) != nil)
-        #expect(throws: HandoffAdmissionError.self) { try workspace.reserveFolderSnapshot([source]) }
-        #expect(workspace.transferWorkflow.snapshotRoots.isEmpty)
+        #expect(workspace.folderMetadataBlock(for: [source]) != nil)
         workspace.marksStore.recordWrite(patch, for: id, files: [(photo, .verified)])
         #expect(workspace.folderMutationBlock(for: [source]) == nil)
-        try workspace.reserveFolderSnapshot([source])
-        #expect(workspace.transferWorkflow.snapshotRoots == [source])
+        #expect(workspace.folderMetadataBlock(for: [source]) == nil)
     }
 
     @Test func dirtyDraftAndPendingWriteBlockFolderUndoAndKeepEntryForRetry() async throws {

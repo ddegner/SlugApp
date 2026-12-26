@@ -1535,7 +1535,7 @@ struct IngestWorkflowTests {
         let incoming = job.items[0].destination
         let reservation = try #require(TransferReservation(job: job))
         workspace.transferWorkflow.reservations = [job.id: reservation]
-        #expect(reservation.captureIDs.contains(CopyDestinations.captureID(for: tiff)))
+        #expect(reservation.captureIDs.contains(CopyDestinations.captureID(for: PhotoLibrary.resolvedMemberURL(tiff))))
         #expect(workspace.reviewableIngestCaptures(tab.captures, in: tab) == nil)
         try FileManager.default.copyItem(at: raw, to: incoming)
         job.items[0].status = .complete

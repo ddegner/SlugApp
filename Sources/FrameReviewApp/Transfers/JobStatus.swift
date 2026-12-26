@@ -293,21 +293,22 @@ extension Workspace {
                       destination: $0.value, titleOverride: "Reading subfolders")
         }
         if let printJobStatus { statuses.append(printJobStatus) }
-        for (index, request) in transferWorkflow.pendingTrash.enumerated() {
+        for (index, request) in transferWorkflow.fileJobs.enumerated() {
             var status = request.status
             status.canStop = status.phase != .stopping
             status.isQueued = index > 0
             statuses.append(status)
         }
-        if var status = dropJobStatus {
-            status.canStop = dropTransferTask != nil && status.phase != .stopping
-            statuses.append(status)
-        }
+        if let applicationMoveStatus { statuses.append(applicationMoveStatus) }
         if var status = reviewUndoProgress, includingBriefMetadataJobs || jobActivityClock.visibleIDs.contains(status.id) {
             status.canStop = reviewUndoTask != nil && status.phase != .stopping
             statuses.append(status)
         }
-        if let rename = transferWorkflow.inlineRenameProgress { statuses.append(rename) }
+        for (index, request) in transferWorkflow.inlinePreparations.enumerated() {
+            var status = request.status
+            status.isQueued = transferTask != nil || index > 0
+            statuses.append(status)
+        }
         if let draft = dialog, let action = draft.acceptedAction {
             statuses.append(JobStatus(id: action.id, workflow: draft.rename ? .rename : .copyPhotos,
                                       phase: .preparing, destination: (draft.primary ?? draft.source)?.url.path))
@@ -383,13 +384,10 @@ extension Workspace {
         case .export:
             Task { await exports.stop(jobID: current.id) }
         case .application:
-            if let index = transferWorkflow.pendingTrash.firstIndex(where: { $0.status.id == current.id }) {
-                transferWorkflow.pendingTrash[index].status.phase = .stopping
-                transferWorkflow.pendingTrash[index].task.cancel()
-            } else if current.id == dropJobStatus?.id {
-                dropJobStatus?.phase = .stopping
-                cancelPhotoTransferConflict()
-                dropTransferTask?.cancel()
+            if let index = transferWorkflow.fileJobs.firstIndex(where: { $0.status.id == current.id }) {
+                transferWorkflow.fileJobs[index].status.phase = .stopping
+                if index == 0 { cancelPhotoTransferConflict() }
+                transferWorkflow.fileJobs[index].task.cancel()
             } else if current.id == reviewUndoProgress?.id {
                 reviewUndoProgress?.phase = .stopping
                 reviewUndoTask?.cancel()
@@ -408,7 +406,7 @@ extension Workspace {
             default: break
             }
         case .ingest, .autoIngest, .copyPhotos, .rename:
-            stopTransfer()
+            stopTransfer(id: current.id)
         default:
             break
         }

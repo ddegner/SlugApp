@@ -89,23 +89,35 @@ final class RenamePresentation {
 @MainActor @Observable
 final class TransferCoordinator {
     @ObservationIgnored var ingestVolumes = IngestVolumeDiscovery()
-    @ObservationIgnored var previewRequests: [UUID: PhotoFileSelection] = [:]
     @ObservationIgnored weak var pendingClipboard: PhotoFileSelection?
     @ObservationIgnored weak var pendingDrop: PhotoFileSelection?
-    struct TrashRequest {
-        let selection: PhotoFileSelection
+    struct FileRequest {
+        let trash: PhotoFileSelection?
         var status: JobStatus
         let task: Task<Void, Never>
     }
-    var pendingTrash: [TrashRequest] = []
-    var snapshotRoots: [URL] = []
-    var presentedRename: RenamePresentation?
+    var fileJobs: [FileRequest] = []
+    var pendingTrash: [PhotoFileSelection] { fileJobs.compactMap(\.trash) }
 
-    func presentRename(_ selection: PhotoFileSelection?, recipe: RenameRecipe) {
-        presentedRename = selection.map { RenamePresentation($0, recipe: recipe) }
+    /// Reserve the slot synchronously. The worker, status, and Stop target
+    /// belong to this request until its final receipt has been recorded.
+    func enqueueFileJob(_ status: JobStatus, trash: PhotoFileSelection? = nil,
+                        perform: @escaping @MainActor () async -> Void) {
+        let previous = fileJobs.last?.task
+        let task = Task {
+            await previous?.value
+            await perform()
+            fileJobs.removeFirst()
+        }
+        fileJobs.append(.init(trash: trash, status: status, task: task))
+    }
+    var renames: [RenamePresentation] = []
+    var inlinePreparations: [FileRequest] = []
+
+    func presentRename(_ selection: PhotoFileSelection, recipe: RenameRecipe) {
+        renames.append(RenamePresentation(selection, recipe: recipe))
     }
 
-    var inlineRenameProgress: JobStatus?
     var draft: TransferDraft? {
         didSet {
             guard oldValue !== draft else { return }
@@ -142,13 +154,16 @@ extension Workspace {
     var renameDraft: RenameDraft? { dialog as? RenameDraft }
     var presentedRenameDraft: RenameDraft? {
         guard let draft = renameDraft else { return nil }
-        if let rename = transferWorkflow.presentedRename, draft.selection === rename.selection { return nil }
+        if transferWorkflow.renames.contains(where: { draft.selection === $0.selection }) { return nil }
         return draft
     }
 
     func displayFilename(for capture: PhotoCapture, member: URL? = nil) -> String {
         let file = member ?? capture.primary.url
-        return transferWorkflow.presentedRename?.filename(for: capture, member: file) ?? file.lastPathComponent
+        for rename in transferWorkflow.renames.reversed() {
+            if let name = rename.filename(for: capture, member: file) { return name }
+        }
+        return file.lastPathComponent
     }
 
     func displayStem(for capture: PhotoCapture) -> String {

@@ -5,10 +5,14 @@ import Observation
 struct PrintSelection: Sendable {
     let id = UUID()
     let lease: FolderLease
+    let captures: [PhotoCapture]
+    let prefersPairedJPEG: Bool
     let photos: [PrintPhoto]
 
     init(lease: FolderLease, captures: [PhotoCapture], prefersPairedJPEG: Bool) {
         self.lease = lease
+        self.captures = captures
+        self.prefersPairedJPEG = prefersPairedJPEG
         photos = captures.map {
             PrintPhoto(file: reviewSource($0, pairedJPEG: prefersPairedJPEG), filename: $0.filename)
         }
@@ -238,7 +242,7 @@ final class PrintLayoutModel {
         return PrintRequest(window: window, selection: selection, plan: plan, sources: sources, info: info, isRoll: printRoll != nil)
     }
 
-    func printPhotos(_ request: PrintRequest, progress: (_ count: Int, _ total: Int, _ pdf: URL?) -> Void) async throws {
+    func printPhotos(_ request: PrintRequest, in workspace: Workspace, progress: (_ count: Int, _ total: Int, _ pdf: URL?) -> Void) async throws {
         defer { activity = nil }
         let approved = request.plan
         let info = request.info
@@ -253,7 +257,9 @@ final class PrintLayoutModel {
         activity = .rendering
         progress(0, 0, nil)
         do {
-            let url = try await PrintPhotoPDF.render(plan: approved, photos: selection.photos, sources: request.sources, media: media)
+            let url = try await workspace.withPrintSources(selection) { photos in
+                try await PrintPhotoPDF.render(plan: approved, photos: photos, sources: request.sources, media: media)
+            }
             defer { try? FileManager.default.removeItem(at: url) }
             activity = .sending
             try await PrintNative.deliver(url, plan: approved, info: info, roll: deliveryRoll, window: request.window, accepted: progress)
@@ -333,6 +339,19 @@ extension Workspace {
         }
     }
 
+    /// The approved layout fixes the image choice and printed filename.
+    /// Release the originals as soon as the PDF has its own copy.
+    func withPrintSources(_ selection: PrintSelection, render: @MainActor ([PrintPhoto]) async throws -> URL) async throws -> URL {
+        let inputs = PhotoFileSelection(selection.captures, lease: selection.lease)
+        acceptFileCommand(inputs, access: .image(pairedJPEG: selection.prefersPairedJPEG))
+        defer { finishFileCommand(inputs) }
+        try await awaitEarlierMetadata(for: inputs)
+        let photos = zip(selection.photos, inputs.captures).map { approved, current in
+            PrintPhoto(file: reviewSource(current, pairedJPEG: selection.prefersPairedJPEG), filename: approved.filename)
+        }
+        return try await render(photos)
+    }
+
     func submitPrintJob() {
         let model = printLayout
         guard printTask == nil, let request = model.beginPrinting() else { return }
@@ -344,7 +363,7 @@ extension Workspace {
             }
             var status = JobStatus(id: id, workflow: .printPhotos, phase: .preparing)
             do {
-                try await model.printPhotos(request) { count, total, pdf in
+                try await model.printPhotos(request, in: self) { count, total, pdf in
                     status.phase = total == 0 ? .preparing : .running
                     status.progress = total == 0 ? nil : .init(completed: count, total: total)
                     status.destination = pdf?.path

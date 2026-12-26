@@ -169,17 +169,9 @@ extension Workspace {
         case .skip: .skip
         case .unique: .unique
         }
-        return draft.preparePreview { [self] request in
-            defer { withExtendedLifetime([source, root]) {} }
-            var captures = draft.matchingCopyCaptures
-            if draft.acceptedInputs != nil || needsDeliveryMetadataWait(for: captures) {
-                draft.waitingForCopyMetadata = true
-                defer { if draft.isCurrentPreview(request) { draft.waitingForCopyMetadata = false } }
-                if let inputs = draft.acceptedInputs { try await awaitEarlierMetadata(for: inputs) }
-                else { try await awaitMetadataForDelivery(captures) }
-                captures = draft.matchingCopyCaptures
-            }
-            if let block = copyDeliveryBlock(captures, options: options, accepted: draft.acceptedInputs != nil) {
+        return preparePhotoPreview(draft, captures: draft.matchingCopyCaptures, source: source) { [self] request, captures in
+            defer { withExtendedLifetime(root) {} }
+            if let block = copyDeliveryBlock(captures, options: options) {
                 throw HandoffAdmissionError(reason: block)
             }
             let subfolder = try options.destinationSubfolder(on: run.date, timeZone: run.timeZone)
@@ -232,11 +224,9 @@ extension Workspace {
         let task = Task {
             defer {
                 releaseUnstartedInputs(draft)
-                let admitted = !handoffAdmissionCaptureIDs.isEmpty
-                releaseHandoffAdmission()
                 draft.committing = false
                 transferWorkflow.commitTask = nil
-                if admitted && transferTask == nil { refreshHistory() }
+                if transferTask == nil { refreshHistory() }
             }
             do {
                 do {
@@ -257,11 +247,10 @@ extension Workspace {
                         draft.invalidatePlan()
                         throw HandoffAdmissionError(reason: Self.copyMetadataChanged)
                     }
-                    if let block = self.copyDeliveryBlock(captures, options: options, accepted: draft.acceptedInputs != nil) {
+                    if let block = self.copyDeliveryBlock(captures, options: options) {
                         throw HandoffAdmissionError(reason: block)
                     }
                     if let block = self.copyPlanBlock(for: preview) { throw HandoffAdmissionError(reason: block) }
-                    self.transferWorkflow.admit(captures)
                 }
                 let destination = FolderLease.reusing(review.root, for: preview.destination)
                 let locationWarning = review.locationWarning
@@ -289,11 +278,10 @@ extension Workspace {
         }
     }
 
-    private func copyDeliveryBlock(_ captures: [PhotoCapture], options: CopyPhotoOptions, accepted: Bool = false) -> String? {
+    private func copyDeliveryBlock(_ captures: [PhotoCapture], options: CopyPhotoOptions) -> String? {
         // A saved JPEG projection reads the selected JPEG and XMP. Only a template can also read omitted images.
         let filesOnly = options.applyTemplate ? nil : options.fileTypes
-        return captures.lazy.compactMap { accepted ? self.executionHandoffBlock(for: $0, filesOnly: filesOnly)
-            : self.deliveryHandoffBlock(for: $0, filesOnly: filesOnly) }.first
+        return captures.lazy.compactMap { self.executionHandoffBlock(for: $0, filesOnly: filesOnly) }.first
     }
 
     @concurrent nonisolated private static func copyPhotoGroups(

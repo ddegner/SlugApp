@@ -120,7 +120,6 @@ final class Workspace {
     var captionFocusRequest: (window: ReviewWindow, token: UUID)?
     var extendedMetadataWindows: Set<ReviewWindow> { preferences.extendedMetadataWindows ?? [] }
     var editorialCopyRequest: UUID?
-    @ObservationIgnored var editorialCopySource: PhotoCapture?
     @ObservationIgnored var editorialCopyTask: Task<Void, Never>?
     var metadataErrors: [String: String] { marksStore.errorSnapshot }
     private(set) var tagSaveIssue: String? {
@@ -172,7 +171,7 @@ final class Workspace {
     var isStoppingTransferForQuit: Bool { quitPhase == .stopping }
 
     var transferTask: Task<Void, Never>? { transferWorkflow.task }
-    var transferCommitTask: Task<Void, Never>? { transferWorkflow.commitTask }
+    var transferCommitTask: Task<Void, Never>? { transferWorkflow.commitTask ?? transferWorkflow.inlinePreparations.last?.task }
     @ObservationIgnored var historyTask: Task<Void, Never>?
     @ObservationIgnored var needsBatchRecovery = false
     @ObservationIgnored var sidebarFolderTask: Task<Void, Never>?
@@ -226,17 +225,25 @@ final class Workspace {
 
     var toolbarVisibility: [ReviewWindow: Bool] = [:]
     @ObservationIgnored var sidecarOnlyJPEGRevisions: [URL: String] = [:]
-    var dropJobStatus: JobStatus?
+    var applicationMoveStatus: JobStatus?
+    var dropJobStatus: JobStatus? {
+        get { transferWorkflow.fileJobs.first?.status ?? applicationMoveStatus }
+        set {
+            if let newValue, transferWorkflow.fileJobs.first?.status.id == newValue.id {
+                transferWorkflow.fileJobs[0].status = newValue
+            } else { applicationMoveStatus = newValue }
+        }
+    }
     var photoTransferConflictAlert: NSAlert?
     var folderActionPrompt: FolderActionPrompt?
     var pendingTrashCaptureIDs: Set<PhotoCapture.ID> {
-        Set(transferWorkflow.pendingTrash.flatMap { $0.selection.captures.map(\.id) })
+        Set(transferWorkflow.pendingTrash.flatMap { $0.captures.map(\.id) })
     }
     var trashingPhotoIDs: Set<PhotoCapture.ID> {
-        guard let head = transferWorkflow.pendingTrash.first, head.status.phase != .preparing else { return [] }
-        return Set(head.selection.captures.map(\.id))
+        guard let head = transferWorkflow.fileJobs.first, let trash = head.trash, head.status.phase != .preparing else { return [] }
+        return Set(trash.captures.map(\.id))
     }
-    @ObservationIgnored var dropTransferTask: Task<Void, Never>?
+    var dropTransferTask: Task<Void, Never>? { transferWorkflow.fileJobs.last?.task }
     var folderRenameInProgress = false
 
     var keyReviewWindow: ReviewWindow {
@@ -504,7 +511,8 @@ final class Workspace {
                     return false
                 }
             }
-            let hasTransfer = transferTask != nil || transferCommitTask != nil || dialog?.isStartingIngest == true
+            let hasTransfer = transferTask != nil || transferCommitTask != nil || dialog?.acceptedInputs != nil
+                || !transferWorkflow.inlinePreparations.isEmpty || dialog?.isStartingIngest == true
                 || dropTransferTask != nil || reviewUndoTask != nil || printTask != nil
             let confirmed = if exports.isWorking {
                 confirmExport(hasTransfer)
@@ -517,15 +525,16 @@ final class Workspace {
             }
             quitPhase = .stopping
             cancelPhotoTransferConflict()
-            if transferWorkflow.pendingTrash.isEmpty { dropTransferTask?.cancel() }
-            else { for request in transferWorkflow.pendingTrash { request.task.cancel() } }
+            for request in transferWorkflow.fileJobs { request.task.cancel() }
             reviewUndoTask?.cancel()
             printTask?.cancel()
             await endCaptureOneWaitForQuit()
             if let draft = dialog, draft.isStartingIngest { cancelTransferDraft(draft) }
+            for request in transferWorkflow.inlinePreparations { request.task.cancel() }
             stopTransfer()
             await exports.stopForQuit()
             // An accepted job may still be committing. Its worker starts cancelled while quitting.
+            for request in transferWorkflow.inlinePreparations { await request.task.value }
             await transferCommitTask?.value
             await transferTask?.value
             await dropTransferTask?.value
@@ -620,7 +629,7 @@ final class Workspace {
     }
 
     var canAcceptFolderTransfer: Bool {
-        canAcceptPhotoDrop && operations != nil && dropJobStatus == nil
+        canAcceptPhotoDrop && operations != nil
             && !exports.isWorking && captureOneCatalogTask == nil && dialog == nil
     }
 
@@ -1146,7 +1155,7 @@ final class Workspace {
                     if changed, let marks = tab.replaceCaptures(
                         captures, complete: result.isComplete, marks: marksStore.localSnapshot, ratings: ratings,
                         labels: portableLabels, knownLabelIDs: knownLabelIDs, reviewMarks: marksStore.displaySnapshot,
-                        matches: matches, pendingTrash: transferWorkflow.pendingTrash.map(\.selection)
+                        matches: matches, pendingTrash: transferWorkflow.pendingTrash
                     ) {
                         marksStore.replaceLocalMarks(marks)
                         tab.updateVisible(marks: marksStore.displaySnapshot, ratings: ratings, labels: portableLabels,
@@ -1228,6 +1237,9 @@ final class Workspace {
             draftStore.followRename(moves)
             metadataSaves.followRename(moves, from: rename, marks: marksStore)
             exports.followRename(moves, from: rename)
+            transferWorkflow.pendingDrop?.followRename(moves, from: rename)
+            copyDraft?.selection?.followRename(moves, from: rename)
+            presentedRenameDraft?.selection?.followRename(moves, from: rename)
             for (id, photo) in moves {
                 if let paste = editorialPastes.removeValue(forKey: id) {
                     paste.capture = photo

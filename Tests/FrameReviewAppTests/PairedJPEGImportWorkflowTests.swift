@@ -133,7 +133,7 @@ struct PairedJPEGImportWorkflowTests {
             let entry = workspace.marksStore.entry(for: photo.id)
             try #require(entry.failedWrites[photo.sidecar]?.fields == [field])
             #expect(entry.failedWrites[photo.sidecar]?.needsSavedEmbedding == false)
-            #expect(workspace.handoffBlock(for: photo) != nil)
+            #expect(workspace.deliveryHandoffBlock(for: photo) != nil)
             #expect(!FileManager.default.fileExists(atPath: photo.sidecar.path))
 
             let credit = XMPPatch(credit: .set("Agency"))
@@ -146,10 +146,10 @@ struct PairedJPEGImportWorkflowTests {
             #expect(xml.contains(expected))
             #expect(try Data(contentsOf: jpeg) == original)
             #expect(entry.failedWrites[photo.sidecar]?.fields == [.common(.credit)])
-            #expect(workspace.handoffBlock(for: photo) != nil)
+            #expect(workspace.deliveryHandoffBlock(for: photo) != nil)
             workspace.marksStore.recordWrite(credit, for: photo.id, files: [(photo.sidecar, .verified)])
             #expect(entry.failedWrites.isEmpty)
-            #expect(workspace.handoffBlock(for: photo) == nil)
+            #expect(workspace.deliveryHandoffBlock(for: photo) == nil)
         }
     }
 
