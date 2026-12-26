@@ -815,7 +815,7 @@ struct SettingsView: View {
             Section("Review") {
                 Toggle("Auto-advance after rating or tagging", isOn: $workspace.preferences.autoAdvance)
                     .commandOption(.advance)
-                Toggle("Use paired JPEG for fit previews and thumbnails", isOn: $workspace.preferences.preferPairedJPEG)
+                Toggle(CommandOption.jpegPreview.title, isOn: $workspace.preferences.preferPairedJPEG)
                     .commandOption(.jpegPreview)
                 Toggle("Show Details in the Contact Sheet", isOn: $workspace.showsContactSheetDetails)
                     .commandOption(.inspector)

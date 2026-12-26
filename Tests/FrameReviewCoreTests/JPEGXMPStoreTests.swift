@@ -1734,7 +1734,8 @@ final class JPEGXMPStoreTests: XCTestCase {
                     photos = scan.captures
                 }
                 let capture = try XCTUnwrap(photos.first)
-                XCTAssertEqual(capture.reviewSidecar, sidecar)
+                let selected = try XCTUnwrap(capture.reviewSidecar)
+                XCTAssertEqual(PhotoLibrary.canonicalPath(for: selected), PhotoLibrary.canonicalPath(for: sidecar))
                 // Use both deferred and prepared sidecar writes.
                 let order: MetadataReadOrder = legacy ? .rawSidecarJPEG : .default
                 do {

@@ -8,7 +8,7 @@ import Testing
 struct ExternalEditorPreferencesTests {
     @Test func fileChoicesSelectOriginalsAndExcludeCompanions() async throws {
         let fixture = try Fixture(["A.ARW", "A.JpEg", "A.XMP", "A.ACR", "A.WAV",
-                                   "B.NEF", "B.TIF", "C.DNG", "D.JPG", "E.HEIC"])
+                                   "B.NEF", "B.TIF", "C.DNG", "D.JPG", "E.HEIC", "F.ARW", "F.HIF", "F.xmp"])
         defer { fixture.remove() }
         var captures: [PhotoCapture] = []
         for try await scan in PhotoLibrary.scan(fixture.photos) where scan.isComplete {
@@ -20,6 +20,7 @@ struct ExternalEditorPreferencesTests {
         let rawOnly = try #require(captures.first { $0.filename == "C.DNG" })
         let jpegOnly = try #require(captures.first { $0.filename == "D.JPG" })
         let heicOnly = try #require(captures.first { $0.filename == "E.HEIC" })
+        let hifPair = try #require(captures.first { $0.filename == "F.ARW" })
         #expect(jpegPair.files.count == 5)
 
         #expect(names(.primaryOriginal, jpegPair) == ["A.ARW"])
@@ -37,6 +38,10 @@ struct ExternalEditorPreferencesTests {
         #expect(names(.jpegOnly, jpegOnly) == ["D.JPG"])
         #expect(names(.primaryOriginal, heicOnly) == ["E.HEIC"])
         #expect(names(.jpegOnly, heicOnly).isEmpty)
+        #expect(names(.primaryOriginal, hifPair) == ["F.ARW"])
+        #expect(names(.developedOnly, hifPair) == ["F.HIF"])
+        #expect(names(.jpegOnly, hifPair).isEmpty)
+        #expect(names(.allImageOriginals, hifPair) == ["F.ARW", "F.HIF"])
     }
 
     @Test func legacyEditorBecomesAnExportPresetWithoutReorderingExistingDestinations() throws {

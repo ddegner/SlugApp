@@ -141,6 +141,23 @@ public struct IngestSourceCaptureReceipt: Codable, Sendable {
         return Data(SHA256.hash(data: data)).base64EncodedString()
     }
 
+    /// Earlier scans placed the HIF in a separate group and kept the shared
+    /// sidecars with the RAW. Reconstruct those keys from the current files.
+    var formerHIFGroups: (raw: Self, hif: Self)? {
+        guard members.count >= 2, let hif = members.first(where: { $0.url.pathExtension.lowercased() == "hif" }) else {
+            return nil
+        }
+        let remaining = members.filter { $0.url != hif.url }
+        let images = remaining.filter { MediaFileKind.from(extension: $0.url.pathExtension)?.isImage == true }
+        guard images.count == 1, MediaFileKind.from(extension: images[0].url.pathExtension) == .raw,
+              images[0].url.deletingPathExtension().path.caseInsensitiveCompare(hif.url.deletingPathExtension().path) == .orderedSame
+        else { return nil }
+        func group(_ files: [Member]) -> Self {
+            Self(volumeUUID: volumeUUID, sourceRoot: sourceRoot, trustedLocalVersion: trustedLocalVersion, members: files)
+        }
+        return (group(remaining), group([hif]))
+    }
+
     /// A skipped card original needs a fresh content check when deciding whether to copy it.
     public func revalidate(verifyContents: Bool = false) throws {
         let currentRoot = URL(fileURLWithPath: sourceRoot.path, isDirectory: true).resolvingSymlinksInPath()

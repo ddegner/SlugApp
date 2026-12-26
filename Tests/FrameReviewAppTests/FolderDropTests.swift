@@ -324,16 +324,17 @@ struct FolderDropTests {
         }
     }
 
-    @Test func droppedPairsKeepOneStemWhenTheirDestinationNameCollides() async throws {
+    @Test(arguments: ["JPG", "HIF"])
+    func droppedPairsKeepOneStemWhenTheirDestinationNameCollides(_ suffix: String) async throws {
         try await withWorkspace { workspace, root in
             let destination = try makeFolder("Destination", in: root)
-            let filenames = ["Capture.NEF", "Capture.JPG", "Capture.xmp"]
+            let filenames = ["Capture.NEF", "Capture.\(suffix)", "Capture.xmp"]
             let urls = try filenames.enumerated().map { index, name in
                 let url = root.appending(path: name)
                 try Data([UInt8(index + 1)]).write(to: url)
                 return url
             }
-            let existing = destination.appending(path: "Capture.JPG")
+            let existing = destination.appending(path: "Capture.\(suffix)")
             try Data([99]).write(to: existing)
             workspace.openDroppedFolders([try #require(FolderLease.droppedFolder(destination))])
             await workspace.activeTab?.scanTask?.value
@@ -1165,11 +1166,12 @@ extension FolderDropTests {
 }
 
 extension FolderDropTests {
-    @Test func finderPhotosResolvePairsWithoutImportingOrSelectingCompanions() async throws {
+    @Test(arguments: ["JPG", "HIF"])
+    func finderPhotosResolvePairsWithoutImportingOrSelectingCompanions(_ suffix: String) async throws {
         try await withWorkspace { workspace, root in
             let folder = try makeFolder("One", in: root)
             let other = try makeFolder("Two", in: root)
-            let files = ["A.JPG", "B.NEF", "B.JPG", "B.xmp", "B.WAV", "B.acr", "C.JPG"].map { folder.appending(path: $0) }
+            let files = ["A.JPG", "B.NEF", "B.\(suffix)", "B.xmp", "B.WAV", "B.acr", "C.JPG"].map { folder.appending(path: $0) }
             let last = other.appending(path: "C.JPG")
             for file in files + [last] { try Data([1]).write(to: file) }
             let request = FinderDocuments([files[2], files[1], files[3], files[2], last])

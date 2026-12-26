@@ -761,7 +761,8 @@ struct CopyPhotosTests {
         let originals: [String: Data] = [
             "Alone.JPG": try jpeg(.red), "OnlyRaw.ARW": Data([1]),
             "Pair.ARW": Data([2]), "Pair.jpg": try jpeg(.blue), "Pair.xmp": Data(Self.sidecar.utf8),
-            "Pair.acr": Data([3]), "Single.heic": Data([4])
+            "Pair.acr": Data([3]), "Single.heic": Data([4]),
+            "Sony.ARW": Data([5]), "Sony.HIF": Data([6]), "Sony.xmp": Data(Self.sidecar.utf8)
         ]
         try fixture.writeSources(originals)
         let (workspace, _) = try await fixture.open()
@@ -785,8 +786,8 @@ struct CopyPhotosTests {
 
         let expected: Set<String> = switch component {
         case .both: Set(originals.keys)
-        case .rawOnly: ["OnlyRaw.ARW", "Pair.ARW", "Pair.xmp", "Pair.acr"]
-        case .developedOnly: ["Alone.JPG", "Pair.jpg", "Pair.xmp", "Single.heic"]
+        case .rawOnly: ["OnlyRaw.ARW", "Pair.ARW", "Pair.xmp", "Pair.acr", "Sony.ARW", "Sony.xmp"]
+        case .developedOnly: ["Alone.JPG", "Pair.jpg", "Pair.xmp", "Single.heic", "Sony.HIF", "Sony.xmp"]
         case .jpegOnly: ["Alone.JPG", "Pair.jpg", "Pair.xmp"]
         }
         #expect(workspace.dialog == nil)

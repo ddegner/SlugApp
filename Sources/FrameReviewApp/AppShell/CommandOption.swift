@@ -27,7 +27,7 @@ struct CommandOption: Hashable, Sendable {
     }
 
     static let advance = Self(.reviewSettings, "Auto-advance after rating or tagging", aliases: "auto advance next pick")
-    static let jpegPreview = Self(.reviewSettings, "Use paired JPEG for fit previews and thumbnails", aliases: "prefer jpg raw")
+    static let jpegPreview = Self(.reviewSettings, "Use paired JPEG or HIF for fit previews and thumbnails", aliases: "prefer jpg raw heif")
     static let inspector = Self(.reviewSettings, "Show Details in the Contact Sheet", aliases: "inspector sidebar")
     static let table = Self(.reviewSettings, "Light Table Layout", aliases: "orientation")
     static let card = Self(.reviewSettings, "Open Ingest when a memory card is connected", section: "Ingest", aliases: "on card insertion")

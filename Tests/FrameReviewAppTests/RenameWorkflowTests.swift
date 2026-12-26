@@ -578,17 +578,17 @@ struct RenameWorkflowTests {
         #expect(fixture.workspace.currentSelection.map(\.filename) == (selected ? ["A new name.NEF"] : []))
     }
 
-    @Test(arguments: ["A new name", "Session.v2", "Final.NEF"])
-    func inlineStemRenamePreservesAllPairedExtensionsAndContents(stem: String) async throws {
+    @Test(arguments: ["A new name", "Session.v2", "Final.NEF"], ["jPg", "HiF"])
+    func inlineStemRenamePreservesAllPairedExtensionsAndContents(stem: String, suffix: String) async throws {
         let fixture = try RenameFixture()
         defer { fixture.remove() }
         let raw = try fixture.photo("Original.NEF")
-        let jpeg = try fixture.photo("Original.jPg")
+        let rendering = try fixture.photo("Original.\(suffix)")
         let sidecar = fixture.source.appending(path: "Original.xmp")
         let writer = XMPStore()
         let original = try await writer.read(sidecar)
         _ = try await writer.apply(XMPPatch(caption: .set("Keep the saved metadata")), to: sidecar, expected: original.version)
-        let originals = try [raw, jpeg, sidecar].map { ($0.pathExtension, try Data(contentsOf: $0)) }
+        let originals = try [raw, rendering, sidecar].map { ($0.pathExtension, try Data(contentsOf: $0)) }
         let tab = await fixture.open()
         let capture = try #require(tab.captures.first)
         #expect(capture.isPair)
@@ -600,7 +600,7 @@ struct RenameWorkflowTests {
         await tab.scanTask?.value
         #expect(fixture.workspace.currentJob?.isComplete == true)
         #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.source.path).sorted()
-                == [stem + ".NEF", stem + ".jPg", stem + ".xmp"].sorted())
+                == [stem + ".NEF", stem + "." + suffix, stem + ".xmp"].sorted())
         for (ext, bytes) in originals {
             #expect(try Data(contentsOf: fixture.source.appending(path: stem).appendingPathExtension(ext)) == bytes)
         }

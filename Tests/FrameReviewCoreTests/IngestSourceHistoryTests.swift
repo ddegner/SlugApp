@@ -3,6 +3,43 @@ import Testing
 @testable import FrameReviewCore
 
 struct IngestSourceHistoryTests {
+    @Test(arguments: ["verified", "different jobs", "failed HIF", "changed RAW", "changed HIF", "changed XMP"])
+    func incrementalIngestRequiresBothVerifiedGroupsFromTheSameEarlierJob(_ scenario: String) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let raw = try fixture.write("A.ARW", bytes: Data([1]))
+        let hif = try fixture.write("A.HiF", bytes: Data([2]))
+        let xmp = try fixture.write("A.xmp", bytes: Data([3]))
+        let worker = try FileOperations(journalURL: fixture.journal) { item, checkpoint in
+            if scenario == "failed HIF", item.source == hif, case .beforePublish = checkpoint {
+                throw CocoaError(.fileWriteUnknown)
+            }
+        }
+        let earlier = [IngestSourceCapture(id: "raw", sourceRoot: fixture.source, members: [raw, xmp]),
+                       IngestSourceCapture(id: "hif", sourceRoot: fixture.source, members: [hif])]
+        let history = try await worker.ingestSourceHistory(for: earlier, primary: fixture.primary, backup: nil, incremental: false)
+        let groups = try earlier.map { capture in
+            IngestGroup(files: capture.members, outputStem: capture.id, sourceReceipt: try #require(history[capture.id]?.receipt))
+        }
+        for batch in scenario == "different jobs" ? groups.map({ [$0] }) : [groups] {
+            let preview = try await worker.previewIngest(groups: batch, primary: fixture.primary)
+            let job = try await worker.confirmIngest(preview)
+            let result = try await worker.run(jobID: job.id)
+            try #require(result.isComplete == (scenario != "failed HIF"))
+        }
+        for (name, url) in [("changed RAW", raw), ("changed HIF", hif), ("changed XMP", xmp)] where scenario == name {
+            try Data([9]).write(to: url, options: .atomic)
+        }
+        let photo = try #require(try PhotoLibrary.currentCapture(containing: hif))
+        let pair = IngestSourceCapture(id: photo.id, sourceRoot: fixture.source, members: photo.files.map(\.url))
+        let reader = try FileOperations(journalURL: fixture.journal)
+        let repeated = try await reader.ingestSourceHistory(for: [pair], primary: fixture.second, backup: nil, incremental: true)
+        let entry = try #require(repeated[pair.id])
+        #expect(entry.match == (scenario == "verified" ? .completed : .new))
+        #expect(entry.receipt?.members.count == 3)
+        try entry.receipt?.revalidate()
+    }
+
     @Test func nonincrementalIngestRecordsGlobalHistoryAfterVerification() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }

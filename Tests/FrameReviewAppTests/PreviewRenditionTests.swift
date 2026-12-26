@@ -6,20 +6,21 @@ import Testing
 @testable import FrameReviewApp
 
 struct PreviewRenditionTests {
-    @MainActor @Test func previewUsesThePairedJPEGWhenAvailableAndRespectsTheRAWPreference() {
+    @MainActor @Test(arguments: ["JPG", "HIF"])
+    func previewUsesTheCameraRenderingWhenAvailableAndRespectsTheRAWPreference(_ suffix: String) {
         let folder = URL(filePath: "/tmp", directoryHint: .isDirectory)
         let raw = PhotoFile(url: folder.appending(path: "Frame.NEF"), kind: .raw, fileState: stat())
-        let jpeg = PhotoFile(url: folder.appending(path: "Frame.JPG"), kind: .raster, fileState: stat())
-        for (files, preferJPEG, source) in [([raw, jpeg], true, jpeg), ([raw], true, raw), ([raw, jpeg], false, raw)] {
+        let paired = PhotoFile(url: folder.appending(path: "Frame.\(suffix)"), kind: .raster, fileState: stat())
+        for (files, preferPaired, source) in [([raw, paired], true, paired), ([raw], true, raw), ([raw, paired], false, raw)] {
             let capture = PhotoCapture(id: "Frame", files: files, directory: folder, storageStem: "Frame",
                                        hasAmbiguousCompanions: false)
-            let plan = PreviewRequestPlan(capture: capture, demand: .init(prefersPairedJPEG: preferJPEG))
+            let plan = PreviewRequestPlan(capture: capture, demand: .init(prefersPairedJPEG: preferPaired))
             for request in [plan.quick, PreviewRequestPlan.browsingFit(for: plan.fit), plan.fit] {
                 #expect(request.url == source.url)
                 #expect(request.revision == source.revision)
                 #expect(request.isRAW == (source.kind == .raw))
             }
-            #expect(reviewRequest(capture, representation: .detail, pixels: 8192, pairedJPEG: preferJPEG).url == raw.url)
+            #expect(reviewRequest(capture, representation: .detail, pixels: 8192, pairedJPEG: preferPaired).url == raw.url)
         }
     }
 

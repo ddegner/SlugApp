@@ -1036,10 +1036,15 @@ struct IngestWorkflowTests {
     private func writeDatedJPEG(
         to url: URL, capturedAt: String = "2024:02:29 23:55:00", gps: GPSCoordinate? = nil
     ) throws {
-        let context = try #require(CGContext(data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 0,
+        try writeDatedImage(to: url, type: .jpeg, capturedAt: capturedAt, gps: gps)
+    }
+
+    private func writeDatedImage(to url: URL, type: UTType, capturedAt: String, gps: GPSCoordinate? = nil) throws {
+        let size = type == .heic ? 32 : 8
+        let context = try #require(CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: 0,
                                              space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
         let image = try #require(context.makeImage())
-        let destination = try #require(CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil))
+        let destination = try #require(CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil))
         let exif = [
             kCGImagePropertyExifDateTimeOriginal: capturedAt,
             kCGImagePropertyExifOffsetTimeOriginal: "+05:45",
@@ -2314,7 +2319,9 @@ struct IngestWorkflowTests {
         defer { fixture.remove() }
         let card = try fixture.folder("Card")
         _ = try fixture.write("A.ARW", under: card, contents: "original RAW")
-        _ = try fixture.write("A.HIF", under: card, contents: "original HIF")
+        let sourceHIF = card.appending(path: "A.HIF")
+        try writeDatedImage(to: sourceHIF, type: .heic, capturedAt: "2024:02:29 23:55:00")
+        let originalHIF = try Data(contentsOf: sourceHIF)
         let (workspace, _) = try await fixture.open()
         defer { workspace.tabs.forEach(workspace.close) }
         workspace.preferences.automaticLocationLookupEnabled = false
@@ -2339,17 +2346,21 @@ struct IngestWorkflowTests {
         let first = try await plan()
         let firstPreview = try #require(first.ingestPreview, Comment(rawValue: first.error ?? "Preview unavailable"))
         #expect(firstPreview.skippedCaptureCount == 0)
-        #expect(Set(firstPreview.items.map(\.destination.lastPathComponent)) == ["Game_0001.ARW", "Game_0001.xmp", "Game_0002.HIF", "Game_0002.HIF.xmp"])
+        #expect(firstPreview.captureCount == 1)
+        #expect(Set(firstPreview.items.map(\.destination.lastPathComponent)) == ["Game_0001.ARW", "Game_0001.HIF", "Game_0001.xmp"])
         await (try #require(workspace.commitTransfer(first))).value
         await workspace.transferTask?.value
         #expect(workspace.currentJob?.isComplete == true)
-        #expect(workspace.saved.ingestOptions?.sequenceStart == 3)
+        #expect(workspace.saved.ingestOptions?.sequenceStart == 2)
         let previousOutputs = try firstPreview.items.map {
             (url: $0.destination, contents: try Data(contentsOf: $0.destination))
         }
         let store = XMPStore()
         let originalSidecar = try #require(previousOutputs.first { $0.url.pathExtension == "xmp" })
         #expect(try await store.read(originalSidecar.url).metadata.caption == "First selection")
+        let hif = try #require(previousOutputs.first { $0.url.pathExtension == "HIF" })
+        #expect(hif.contents == originalHIF)
+        #expect(try PhotoLibrary.currentCapture(containing: hif.url)?.filename == "Game_0001.ARW")
 
         try writeDatedJPEG(to: card.appending(path: "B.JPG"), capturedAt: "2024:03:01 13:00:00")
         let second = try await plan {
@@ -2357,11 +2368,11 @@ struct IngestWorkflowTests {
             $0.metadata = CaptionTemplate(caption: "Revised selection")
         }
         let secondPreview = try #require(second.ingestPreview, Comment(rawValue: second.error ?? "Preview unavailable"))
-        #expect(secondPreview.skippedCaptureCount == 2)
+        #expect(secondPreview.skippedCaptureCount == 1)
         #expect(secondPreview.captureCount == 1)
         #expect(Set(secondPreview.items.map(\.destination.lastPathComponent))
-                == ["B_Revised_20240301_0003.JPG", "B_Revised_20240301_0003.JPG.xmp"])
-        #expect(try IngestNamingSection.example(for: second).get() == "Game/B_Revised_20240301_0003.JPG")
+                == ["B_Revised_20240301_0002.JPG", "B_Revised_20240301_0002.JPG.xmp"])
+        #expect(try IngestNamingSection.example(for: second).get() == "Game/B_Revised_20240301_0002.JPG")
         let inventory = try #require(second.ingestSources.first)
         let previousCapture = try #require(inventory.captures.first { $0.storageStem == "A" })
         let incomingCapture = try #require(inventory.captures.first { $0.storageStem == "B" })
@@ -2370,7 +2381,7 @@ struct IngestWorkflowTests {
         await (try #require(workspace.commitTransfer(second))).value
         await workspace.transferTask?.value
         #expect(workspace.currentJob?.isComplete == true)
-        #expect(workspace.saved.ingestOptions?.sequenceStart == 4)
+        #expect(workspace.saved.ingestOptions?.sequenceStart == 3)
         for output in previousOutputs {
             #expect(try Data(contentsOf: output.url) == output.contents)
         }

@@ -1835,30 +1835,30 @@ struct FileOperationsTests {
         #expect(try Data(contentsOf: fixture.source.appendingPathComponent("Job_0001.XmP")) == sidecarData)
     }
 
-    @Test(arguments: ["source", "rename", "copy"])
-    func pairedPublicationChecksTheJPEGSidecarBeforeTheFirstRAW(_ location: String) async throws {
+    @Test(arguments: ["source", "rename", "copy"], ["JPG", "HIF"])
+    func pairedPublicationChecksTheDedicatedSidecarBeforeTheFirstRAW(_ location: String, suffix: String) async throws {
         let fixture = try OperationFixture()
         defer { fixture.cleanUp() }
         let raw = try fixture.makeFile("Frame.ARW", bytes: Data([1]))
-        let jpeg = try fixture.makeFile("Frame.JPG", bytes: Data([2]))
+        let rendering = try fixture.makeFile("Frame.\(suffix)", bytes: Data([2]))
         let folder = location == "copy" ? fixture.output : fixture.source
-        let name = location == "source" ? "Frame.JPG.xmp" : "Job_0001.JPG.xmp"
+        let name = (location == "source" ? "Frame" : "Job_0001") + ".\(suffix).xmp"
         let sidecar = folder.appendingPathComponent(name)
         let service = try FileOperations(journalURL: fixture.journal) { item, checkpoint in
             if item.source == raw, case .beforePublish = checkpoint { try Data([3]).write(to: sidecar) }
         }
         let recipe = RenameRecipe(prefix: "Job_")
         let plan = if location == "copy" {
-            try await service.planCopy(groups: [[raw, jpeg]], primary: folder, rename: recipe)
+            try await service.planCopy(groups: [[raw, rendering]], primary: folder, rename: recipe)
         } else {
-            try await service.planRename(groups: [[raw, jpeg]], recipe: recipe)
+            try await service.planRename(groups: [[raw, rendering]], recipe: recipe)
         }
         let result = try await service.run(jobID: plan.id)
         #expect(result.items.map(\.outcome) == [.failed, .unattempted])
         #expect(result.items.first?.error?.lowercased().contains(name.lowercased()) == true)
         #expect(result.items.allSatisfy { !FileManager.default.fileExists(atPath: $0.destination.path) })
         #expect(try Data(contentsOf: raw) == Data([1]))
-        #expect(try Data(contentsOf: jpeg) == Data([2]))
+        #expect(try Data(contentsOf: rendering) == Data([2]))
         #expect(try Data(contentsOf: sidecar) == Data([3]))
     }
 

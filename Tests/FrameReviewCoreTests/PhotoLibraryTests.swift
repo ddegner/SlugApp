@@ -675,15 +675,16 @@ struct PhotoLibraryTests {
         #expect(Set(dedicated).count == dedicated.count)
     }
 
-    @Test func pairsMediaAndKeepsCompanionsWithinEachFolder() async throws {
+    @Test(arguments: ["JPG", "HIF"])
+    func pairsMediaAndKeepsCompanionsWithinEachFolder(_ suffix: String) async throws {
         try await withLibrary { root in
             let subfolder = root.appendingPathComponent("DCIM")
             try FileManager.default.createDirectory(at: subfolder, withIntermediateDirectories: true)
             let raw = root.appendingPathComponent("Frame01.ARW")
-            for name in ["Frame01.ARW", "Frame01.JPG", "Frame01.xmp", "Frame01.acr", "Frame01.WAV", "Notes.txt"] {
+            for name in ["Frame01.ARW", "Frame01.\(suffix)", "Frame01.xmp", "Frame01.acr", "Frame01.WAV", "Notes.txt"] {
                 try Data([0]).write(to: root.appendingPathComponent(name))
             }
-            try Data([0]).write(to: subfolder.appendingPathComponent("Frame01.JPG"))
+            try Data([0]).write(to: subfolder.appendingPathComponent("Frame01.\(suffix)"))
             try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("Other.JPG"), withDestinationURL: raw)
             for folder in ["CaptureOne", ".Private", "Example.app"] {
                 let excluded = root.appendingPathComponent(folder, isDirectory: true)
@@ -696,6 +697,7 @@ struct PhotoLibraryTests {
             let capture = try #require(flat.first)
             #expect(capture.isPair)
             #expect(capture.primary.url.lastPathComponent == "Frame01.ARW")
+            #expect(capture.raster?.name == "Frame01.\(suffix)")
             #expect(capture.files.count == 5)
             #expect(capture.sidecar.lastPathComponent == "Frame01.xmp")
             #expect(capture.primary.isCurrent())
@@ -705,6 +707,77 @@ struct PhotoLibraryTests {
             let recursive = try await readAll(root, recursive: true)
             #expect(recursive.count == 2)
             #expect(recursive.filter(\.isPair).count == 1)
+        }
+    }
+
+    @Test func cameraPairsAcrossRAWFormatsMatchInEveryScan() async throws {
+        try await withLibrary { root in
+            let rawExtensions = PhotoFile.Kind.extensions.filter { PhotoFile.Kind.from(extension: $0) == .raw }
+            let renderings = ["JPG", "JpEg", "jpe", "jfif", "HiF"]
+            for raw in rawExtensions {
+                for rendering in renderings {
+                    let stem = "\(raw)-\(rendering)"
+                    for ext in [raw, rendering] {
+                        try Data([1]).write(to: root.appendingPathComponent("\(stem).\(ext)"))
+                    }
+                }
+            }
+            let flat = try await readAll(root, recursive: false)
+            #expect(flat.count == rawExtensions.count * renderings.count)
+            #expect(flat.allSatisfy { $0.isPair && $0.primary.kind == .raw && $0.files.count == 2 })
+            #expect(try await readAll(root, recursive: true) == flat)
+            #expect(try await readCompleteScan(root, includingSubfolders: true).captures == flat)
+            #expect(try PhotoLibrary.currentCompanions(of: flat) == flat)
+        }
+    }
+
+    @Test(arguments: ["HIF", "JPG"])
+    func cameraRenderingJoinsTheRAWUnlessItHasItsOwnSidecar(_ suffix: String) async throws {
+        try await withLibrary { root in
+            let raw = root.appendingPathComponent("Frame.ARW")
+            let image = root.appendingPathComponent("Frame.\(suffix)")
+            let dedicated = image.appendingPathExtension("xmp")
+            try Data([1]).write(to: raw)
+            let first = try await readAll(root, recursive: false)
+            try Data([2]).write(to: image)
+            let joined = try PhotoLibrary.refresh(root, previous: first, changedNames: [image.lastPathComponent])
+            try #require(joined.count == 1 && joined[0].isPair)
+            #expect(joined[0].id == first.first?.id)
+            #expect(try PhotoLibrary.currentCapture(containing: image) == joined[0])
+
+            try Data([3]).write(to: dedicated)
+            #expect(try PhotoLibrary.captureGroupHasChanged(joined[0]))
+            let split = try PhotoLibrary.refresh(root, previous: joined, changedNames: [dedicated.lastPathComponent])
+            #expect(split == (try await readAll(root, recursive: true)))
+            #expect(split.count == 2)
+            #expect(split.first { $0.primary.url == raw }?.files.map(\.url) == [raw])
+            #expect(split.first { $0.primary.url == image }?.files.map(\.url) == [image, dedicated])
+            try FileManager.default.removeItem(at: dedicated)
+            #expect(try PhotoLibrary.refresh(root, previous: split, changedNames: [dedicated.lastPathComponent]) == joined)
+        }
+    }
+
+    @Test(arguments: ["HIF", "JPG"])
+    func competingCameraImagesNeedAnUnambiguousOwner(_ independent: String) async throws {
+        try await withLibrary { root in
+            for name in ["Frame.ARW", "Frame.HIF", "Frame.JPG", "Frame.xmp"] {
+                try Data([1]).write(to: root.appendingPathComponent(name))
+            }
+            let disputed = try await readAll(root, recursive: false)
+            #expect(disputed.count == 3)
+            #expect(disputed.allSatisfy { $0.hasAmbiguousCompanions && $0.reviewSidecar == nil && !$0.isPair })
+            let dedicated = root.appendingPathComponent("Frame.\(independent).xmp")
+            try Data([2]).write(to: dedicated)
+            let resolved = try PhotoLibrary.refresh(root, previous: disputed, changedNames: [dedicated.lastPathComponent])
+            #expect(resolved == (try await readAll(root, recursive: false)))
+            #expect(resolved.count == 2)
+            let pair = try #require(resolved.first { $0.isPair })
+            #expect(pair.raster?.name == (independent == "HIF" ? "Frame.JPG" : "Frame.HIF"))
+            #expect(pair.sidecar.lastPathComponent == "Frame.xmp")
+            #expect(resolved.first { !$0.isPair }?.sidecar == dedicated)
+            #expect(try PhotoLibrary.currentCompanions(of: resolved) == resolved)
+            try FileManager.default.removeItem(at: dedicated)
+            #expect(try PhotoLibrary.captureGroupHasChanged(pair))
         }
     }
 
@@ -1134,9 +1207,10 @@ struct PhotoLibraryTests {
         }
     }
 
-    @Test func sameNameDevelopedImagesKeepTheirOwnSidecarsBesideACameraPair() async throws {
+    @Test(arguments: ["JPG", "HIF"])
+    func sameNameDevelopedImagesKeepTheirOwnSidecarsBesideACameraPair(_ suffix: String) async throws {
         try await withLibrary { root in
-            let files = ["Frame.ARW", "Frame.JPG", "Frame.HEIC", "Frame.TIFF", "Frame.png", "Frame.xmp", "Frame.acr"]
+            let files = ["Frame.ARW", "Frame.\(suffix)", "Frame.HEIC", "Frame.TIFF", "Frame.png", "Frame.xmp", "Frame.acr"]
             for name in files { try Data([1]).write(to: root.appendingPathComponent(name)) }
             let initial = try await readAll(root, recursive: false)
             #expect(initial.count == 4)
@@ -1148,7 +1222,7 @@ struct PhotoLibraryTests {
             #expect(result.map(\.id) == initial.map(\.id))
             #expect(result.allSatisfy { !$0.hasAmbiguousCompanions })
             let pair = try #require(result.first { $0.isPair })
-            #expect(pair.files.map(\.name) == ["Frame.ARW", "Frame.JPG", "Frame.acr", "Frame.xmp"])
+            #expect(pair.files.map(\.name) == ["Frame.ARW", "Frame.\(suffix)", "Frame.acr", "Frame.xmp"])
             for photo in result where !photo.isPair {
                 #expect(photo.files.count == 2)
                 #expect(photo.sidecar.deletingPathExtension() == photo.primary.url)

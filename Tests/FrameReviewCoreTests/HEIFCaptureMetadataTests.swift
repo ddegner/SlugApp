@@ -7,6 +7,37 @@ import UniformTypeIdentifiers
 @testable import FrameReviewMetadata
 
 struct HEIFCaptureMetadataTests {
+    @Test func pairedHIFReadsBothImagesAndSavesOneSharedSidecar() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let raw = directory.appendingPathComponent("Camera.ARW")
+        let hif = directory.appendingPathComponent("Camera.HIF")
+        let sidecar = directory.appendingPathComponent("Camera.xmp")
+        try SonyARWFixture().file(packet: SonyARWFixture.packet).write(to: raw)
+        try FileManager.default.moveItem(at: nativeHEIC(in: directory), to: hif)
+        let originalHIF = try Data(contentsOf: hif)
+        let pair = try #require(try PhotoLibrary.currentCapture(containing: hif))
+        try #require(pair.primary.url == raw && pair.raster?.url == hif)
+        #expect(pair.pairedJPEGMetadataSource == nil)
+        let store = XMPStore()
+        let before = try await store.readReviewMetadata(for: pair)
+        #expect(before.values.label == "Blue")
+        #expect(before.values.iptc[.dateCreated] == .text("2024-02-29T23:02:57"))
+        let edit = XMPPatch(rating: .set(4), caption: .set("One photograph"))
+        let plan = try await store.planCaptureWrite(edit, to: pair, policy: .default)
+        #expect(plan.destinationURLs == [sidecar])
+        let writer = CaptureMetadataWriter(store: store, images: store, folder: directory)
+        let (_, pending) = try await writer.commit(plan, for: pair, jobID: UUID())
+        #expect(pending == nil)
+        let reopened = try #require(try PhotoLibrary.currentCapture(containing: raw))
+        #expect(reopened.isPair && reopened.sidecar == sidecar)
+        let values = try await store.readReviewMetadata(for: reopened).values
+        #expect(values.rating == 4 && values.caption == "One photograph")
+        #expect(pair.primary.isCurrent())
+        #expect(try Data(contentsOf: hif) == originalHIF)
+        #expect(!FileManager.default.fileExists(atPath: hif.appendingPathExtension("xmp").path))
+    }
+
     @Test func readsPhysicalExifAndEditorialFromNativeHEIC() throws {
         try withTemporaryDirectory { directory in
             let image = try nativeHEIC(in: directory)

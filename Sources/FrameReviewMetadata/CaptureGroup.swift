@@ -21,11 +21,13 @@ public enum MediaFileKind: CaseIterable, Codable, Sendable {
     package static let sidecarKinds = allCases.filter { $0.role == .sidecar }
 
     package static let jpegExtensions = ["jpg", "jpeg", "jpe", "jfif"]
+    // HIF is a camera rendering for pairing, but has no JPEG embedding support.
+    fileprivate static let cameraRenderingExtensions = jpegExtensions + ["hif"]
     private static let tiffExtensions = ["tif", "tiff"]
 
     private static let kindsByExtension = Dictionary(uniqueKeysWithValues: [
         (Self.raw, ["arw", "cr2", "cr3", "crw", "dng", "nef", "nrw", "raf", "orf", "rw2", "pef", "sr2", "srf", "srw", "x3f", "3fr", "iiq", "mos"]),
-        (.raster, jpegExtensions + tiffExtensions + ["mpo", "heic", "heif", "hif", "png", "webp", "avif", "jxl", "psd"]),
+        (.raster, cameraRenderingExtensions + tiffExtensions + ["mpo", "heic", "heif", "png", "webp", "avif", "jxl", "psd"]),
         (.xmp, ["xmp"]), (.adjustment, ["acr"]), (.audio, ["wav"]),
     ].flatMap { kind, extensions in extensions.map { ($0, kind) } })
 
@@ -126,15 +128,17 @@ package struct CaptureGroup<Member: CaptureMember> {
             let dedicated = scoped.filter {
                 ($0.name as NSString).deletingPathExtension.caseInsensitiveCompare(image.name) == .orderedSame
             }
-            let jpeg = MediaFileKind.isJPEGExtension((image.name as NSString).pathExtension)
-            let camera = image.kind.role == .raw || (rawCount == 1 && jpeg && dedicated.isEmpty)
-            return (image: image, dedicated: dedicated, jpeg: jpeg, camera: camera)
+            let suffix = (image.name as NSString).pathExtension.lowercased()
+            let paired = rawCount == 1 && dedicated.isEmpty && MediaFileKind.cameraRenderingExtensions.contains(suffix)
+            return (image: image, dedicated: dedicated, jpeg: MediaFileKind.jpegExtensions.contains(suffix),
+                    camera: image.kind.role == .raw || paired)
         }
         let camera = candidates.filter(\.camera).map(\.image)
         let separate = candidates.filter { !$0.camera }.map(\.image)
         let count = separate.count + (camera.isEmpty ? 0 : 1)
         let duplicateJPEG = candidates.count(where: \.jpeg) > 1
-        let unclear = rawCount > 1 || duplicateJPEG || (rawCount > 0 && common.count > 1) ||
+        let competingRenderings = camera.count > rawCount + 1
+        let unclear = rawCount > 1 || duplicateJPEG || competingRenderings || (rawCount > 0 && common.count > 1) ||
             Set(other.map(\.kind)).count != other.count ||
             (count > 1 && other.contains { $0.kind != .adjustment || rawCount != 1 }) ||
             Set(separate.map { $0.name.lowercased() }).count != separate.count

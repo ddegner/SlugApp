@@ -145,6 +145,12 @@ public actor FileOperations {
             }
         }
 
+        let completedPairs = try completedSplitHIFPairs(in: withoutReceipt)
+        withoutReceipt.removeAll { capture, receipt in
+            guard completedPairs.contains(capture.id) else { return false }
+            history[capture.id] = IngestSourceHistoryEntry(receipt: receipt, match: .completed)
+            return true
+        }
         guard !withoutReceipt.isEmpty else { return history }
         let legacyPaths = Set(withoutReceipt.flatMap { capture, receipt in
             capture.members.map(\.absoluteString) + receipt.members.map(\.url.absoluteString)
@@ -175,6 +181,35 @@ public actor FileOperations {
         }
         try journal.promoteIngestSourceRecords(promotions)
         return history
+    }
+
+    /// A RAW and HIF once consumed two sequence numbers. Only a single job
+    /// that verified both groups can account for the whole photo.
+    private func completedSplitHIFPairs(
+        in candidates: [(capture: IngestSourceCapture, receipt: IngestSourceCaptureReceipt)]
+    ) throws -> Set<String> {
+        let pairs = candidates.compactMap { capture, receipt in
+            receipt.formerHIFGroups.map { (id: capture.id, raw: $0.raw, hif: $0.hif) }
+        }
+        guard !pairs.isEmpty else { return [] }
+        let records = try journal.ingestSourceRecords(for: pairs.flatMap { [$0.raw.sourceKey, $0.hif.sourceKey] })
+        guard !records.isEmpty else { return [] }
+        let outputs = try journal.ingestSourceOutputs(for: Set(records.values.joined().flatMap(\.itemIDs)))
+        func completedJobs(for receipt: IngestSourceCaptureReceipt) -> Set<UUID> {
+            var jobs = Set<UUID>()
+            for record in records[receipt.sourceKey] ?? [] where receipt.matches(record.receipt) {
+                let items = record.itemIDs.compactMap { outputs[$0] }
+                guard items.count == record.itemIDs.count, Self.isCompletedIngestCapture(items) else { continue }
+                jobs.insert(record.jobID)
+            }
+            return jobs
+        }
+        var completed = Set<String>()
+        for pair in pairs {
+            try Task.checkCancellation()
+            if !completedJobs(for: pair.raw).isDisjoint(with: completedJobs(for: pair.hif)) { completed.insert(pair.id) }
+        }
+        return completed
     }
 
     private static func isCompletedIngestCapture(_ items: [FileJobItem]) -> Bool {
