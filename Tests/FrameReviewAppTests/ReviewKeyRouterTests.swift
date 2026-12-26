@@ -157,6 +157,13 @@ struct ReviewKeyRouterTests {
                 == .intent(.move(delta: -7, extend: true, browsingStrip: false)))
         #expect(ReviewKeyRouter.route(ReviewKeyEvent(chord: .init(key: "rightArrow")), in: context(.filmstrip))
                 == .intent(.move(delta: 1, extend: false, browsingStrip: true)))
+        for surface in [ReviewKeySurface.canvas, .filmstrip] {
+            let keys = context(surface)
+            #expect(ReviewKeyRouter.route(.init(chord: .init(key: "a", modifiers: .command)), in: keys) == .consumed)
+            #expect(ReviewKeyRouter.route(.init(chord: .init(key: "d", modifiers: .command)), in: keys) == .consumed)
+            #expect(ReviewKeyRouter.route(.init(chord: .init(key: "rightArrow", modifiers: .shift)), in: keys)
+                == .intent(.move(delta: 1, extend: false, browsingStrip: surface == .filmstrip)))
+        }
     }
 
     @Test func shortcutMatchingSharesScopesAndPrefersExplicitAssignmentsToZoomAlias() {

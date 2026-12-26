@@ -50,6 +50,11 @@ enum ReviewTheme {
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
     }
 
+    static func photoCorners(dark: Bool, increasedContrast: Bool) -> (color: NSColor, width: CGFloat) {
+        if increasedContrast { return (dark ? .white : .black, 3) }
+        return (dark ? brackets : lightModeSheetBrackets, 2)
+    }
+
     static func background(_ color: NSColor, in scheme: ColorScheme, light: some ShapeStyle) -> AnyShapeStyle {
         scheme == .dark ? AnyShapeStyle(Color(nsColor: color)) : AnyShapeStyle(light)
     }

@@ -1156,17 +1156,14 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
     func choose(at index: IndexPath, modifiers: NSEvent.ModifierFlags, opensPreview: Bool = false) {
         guard let capture = capture(at: index), tab.position[capture.id] != nil else { return }
         if opensPreview {
-            selectFrame(capture.id, modifiers: modifiers) { [weak self] in self?.workspace.openPreview() }
+            workspace.presentOnePhoto(capture, in: tab)
         } else {
             selectFrame(capture.id, modifiers: modifiers)
         }
     }
 
-    func selectFrame(
-        _ id: PhotoCapture.ID, modifiers: NSEvent.ModifierFlags = [],
-        afterSelection: (@MainActor () -> Void)? = nil
-    ) {
-        workspace.select(id, modifiers: modifiers, surfaceMode: surfaceMode, afterSelection: afterSelection)
+    func selectFrame(_ id: PhotoCapture.ID, modifiers: NSEvent.ModifierFlags = []) {
+        workspace.select(id, modifiers: modifiers, surfaceMode: surfaceMode)
         synchronizeNativeSelection()
     }
 

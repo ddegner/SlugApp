@@ -90,13 +90,10 @@ extension Workspace {
         pasteMetadataAction(in: mode).isEnabled
     }
 
-    /// Details edits a visible group, or the current candidate when there is no group.
+    /// Paste follows the same single-photo or group editor as Details.
     /// A context click can explicitly name a different photo and load it first.
     private func editorialPasteTargets(in mode: ReviewMode, tab: ReviewTab) -> [PhotoCapture] {
-        if tab.selectionSize == .multiple {
-            let selected = tab.selectedCaptures(in: mode)
-            if selected.count > 1 { return selected }
-        }
+        if selectionMetadataScope(in: mode) != nil { return tab.selectedCaptures(in: mode) }
         guard let photo = tab.focused(in: mode), tab.markingTargets(in: mode).first == photo else { return [] }
         return [photo]
     }

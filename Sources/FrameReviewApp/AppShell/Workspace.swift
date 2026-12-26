@@ -1489,17 +1489,13 @@ final class Workspace {
 
     func toggleFocusedSelection(_ id: String, in tab: ReviewTab, mode: ReviewMode) {
         guard activeTab === tab, tab.thumbnailFocus(in: mode) == id, let capture = tab.byID[id] else { return }
-        let selection = tab.selection.symmetricDifference([id])
-        if deferPhotoCommand(retaining: [capture], in: tab,
-                             when: selectionMetadataScopeChanges(in: tab, selectedIDs: selection),
-                             resume: { [weak self, weak tab] photos in
+        if deferPhotoCommand(retaining: [capture], in: tab, when: selectionMetadataScopeChanges(
+            in: tab, selectedIDs: tab.selectionAfterChoosing(id, in: mode, extending: false, toggling: true)
+        ), resume: { [weak self, weak tab] photos in
             if let tab { self?.toggleFocusedSelection(photos[0].id, in: tab, mode: mode) }
         }) { return }
-        tab.cancelPendingReviewPosition()
-        tab.selection = selection
+        tab.choose(id, in: mode, extending: false, toggling: true)
         if tab.scope == .selected {
-            // Keep the current photo available for a second press until the user moves away.
-            if mode == .grid { tab.holdFocusedFrame() }
             tab.updateVisible(marks: marksStore.displaySnapshot, ratings: ratings, labels: portableLabels,
                               knownLabelIDs: knownLabelIDs, surfaceMode: mode)
         }

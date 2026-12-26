@@ -272,9 +272,9 @@ private struct SurveyPhoto: View {
         .overlay {
             if active && !isLifted {
                 let tile = CGRect(origin: .zero, size: size).insetBy(dx: -2, dy: -2)
+                let style = ReviewTheme.photoCorners(dark: true, increasedContrast: contrast == .increased)
                 Path(ContactSheetMounts.cornerPath(for: tile))
-                    .stroke(contrast == .increased ? Color.white : Color(nsColor: ReviewTheme.brackets),
-                            style: StrokeStyle(lineWidth: contrast == .increased ? 3 : 2, lineCap: .round))
+                    .stroke(Color(nsColor: style.color), style: StrokeStyle(lineWidth: style.width, lineCap: .round))
                     .opacity(windowContrast.indicators)
             }
         }
@@ -371,6 +371,7 @@ struct SurveyPointerSurface: NSViewRepresentable {
 
         override func mouseDown(with event: NSEvent) {
             finishDrag()
+            input?.workspace.windowRouter.thumbnailClick.finish(before: event)
             if event.modifierFlags.contains(.control) {
                 if let menu = menu(for: event) { NSMenu.popUpContextMenu(menu, with: event, for: self) }
                 return
@@ -401,6 +402,12 @@ struct SurveyPointerSurface: NSViewRepresentable {
             }
             let tile = input.tiles[index]
             guard tile.contains(point) else { return }
+            if event.clickCount == 1, event.modifierFlags.intersection([.command, .shift, .option]).isEmpty,
+               let window {
+                input.workspace.windowRouter.thumbnailClick.begin(press.photo, in: input.tab, mode: .survey,
+                                                                  workspace: input.workspace, window: window)
+                return
+            }
             let location = CGPoint(x: (point.x - tile.minX) / tile.width, y: (point.y - tile.minY) / tile.height)
             input.workspace.chooseSurvey(press.photo.id, modifiers: event.modifierFlags,
                                          inspectAt: event.clickCount == 2 ? location : nil)

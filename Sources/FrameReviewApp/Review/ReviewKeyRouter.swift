@@ -79,7 +79,7 @@ enum ReviewKeyRouter {
             return event.repeating ? .consumed : .intent(.command(.copyToClipboard))
         }
         if chord == ShortcutCommand.selectAllPhotos.nativeChord {
-            return event.repeating || context.surface == .filmstrip ? .consumed : .intent(.command(.selectAllPhotos))
+            return event.repeating || !context.surface.isThumbnailGrid ? .consumed : .intent(.command(.selectAllPhotos))
         }
         let direction: Int?
         switch (chord.key, chord.modifiers) {
@@ -90,10 +90,10 @@ enum ReviewKeyRouter {
         if let direction {
             let delta = context.surface == .grid && (chord.key == "upArrow" || chord.key == "downArrow")
                 ? context.verticalGridStep ?? direction : direction
-            return .intent(.move(delta: delta, extend: chord.modifiers == .shift && context.surface != .filmstrip,
+            return .intent(.move(delta: delta, extend: chord.modifiers == .shift && context.surface.isThumbnailGrid,
                                  browsingStrip: context.surface == .filmstrip))
         }
-        if context.surface == .filmstrip, context.bindings[.deselectPhotos] == chord { return .consumed }
+        if !context.surface.isThumbnailGrid, context.bindings[.deselectPhotos] == chord { return .consumed }
         let scope: ShortcutScope = context.surface == .grid ? .contactSheet : .preview
         guard let command = ShortcutCommand.matching(chord, in: scope, bindings: context.bindings), !command.usesNativeShortcut(chord) else {
             return .ignored

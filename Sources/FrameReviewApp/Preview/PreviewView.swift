@@ -100,9 +100,6 @@ struct PreviewWindowView: View {
                         PreviewPinReferenceToolbarButton(workspace: workspace)
                     }
                     ToolbarSpacer(.fixed, placement: .automatic)
-                    reviewToolbarItem("preview.tag", in: colorScheme) {
-                        PreviewTagToolbarButton(workspace: workspace)
-                    }
                     fileActions
                     reviewToolbarItem("preview.details", in: colorScheme) {
                         ReviewSidePaneToggle(workspace: workspace, pane: .details, isOn: details)

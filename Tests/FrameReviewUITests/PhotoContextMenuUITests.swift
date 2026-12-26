@@ -9,19 +9,24 @@ final class PhotoContextMenuUITests: XCTestCase {
         try await fixture.start(openPreview: false)
         let contactSheet = fixture.app.windows["review"]
         let buttons = contactSheet.toolbars.buttons
-        let scope = buttons["View Scope Filter"].firstMatch
+        let tagged = buttons["Show Tagged"].firstMatch
+        let untagged = buttons["Show Untagged"].firstMatch
         let two = buttons["2 Stars"].firstMatch
         let unrated = buttons["Unrated"].firstMatch
         let blue = buttons["Blue"].firstMatch
         let red = buttons["Red"].firstMatch
         let photo = fixture.gridPhoto(1)
-        try await fixture.wait { scope.isHittable && two.isEnabled && blue.isEnabled && photo.exists }
+        try await fixture.wait { tagged.isHittable && untagged.isHittable &&
+            two.isEnabled && blue.isEnabled && photo.exists }
+        XCTAssertFalse(buttons["Show Selected"].firstMatch.exists)
 
         // The fixture contains only untagged, unrated photos with no color.
-        scope.click()
-        try await fixture.wait { !photo.exists }
-        scope.click()
-        try await fixture.wait { photo.exists }
+        tagged.click()
+        try await fixture.wait { tagged.isSelected && !photo.exists }
+        untagged.click()
+        try await fixture.wait { untagged.isSelected && !tagged.isSelected && photo.exists }
+        untagged.click()
+        try await fixture.wait { !untagged.isSelected && !tagged.isSelected && photo.exists }
         two.click()
         try await fixture.wait { !two.isSelected && unrated.isSelected }
         blue.click()

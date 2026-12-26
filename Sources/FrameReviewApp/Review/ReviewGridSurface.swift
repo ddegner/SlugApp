@@ -56,7 +56,6 @@ final class GridSurface: NSCollectionView, NSMenuItemValidation {
         let location: NSPoint
         let generation: Int
         let lease: FolderLease
-        let deferredSelection: Bool
         var draggedIDs: Set<String>?
         var pointerLocation: NSPoint?
     }
@@ -66,7 +65,7 @@ final class GridSurface: NSCollectionView, NSMenuItemValidation {
     private var arrangementAutoscroll: Timer?
     private var arrangementIndicator: ArrangementInsertionIndicator?
     private let fileDrag = ReviewPhotoDrag()
-    private var photoPress: (capture: PhotoCapture, point: NSPoint, deferredSelection: Bool)?
+    private var photoPress: (capture: PhotoCapture, point: NSPoint, modifiers: NSEvent.ModifierFlags)?
     weak var owner: GridController?
     override var acceptsFirstResponder: Bool { true }
 
@@ -105,6 +104,7 @@ final class GridSurface: NSCollectionView, NSMenuItemValidation {
     override func mouseDown(with event: NSEvent) {
         cancelArrangementPointer()
         photoPress = nil
+        owner?.workspace.windowRouter.thumbnailClick.finish(before: event)
         guard let owner, !owner.workspace.hasReviewModal else { return }
         if event.modifierFlags.contains(.control) {
             if let menu = menu(for: event) { NSMenu.popUpContextMenu(menu, with: event, for: self) }
@@ -123,20 +123,13 @@ final class GridSurface: NSCollectionView, NSMenuItemValidation {
            owner.beginFilenameEditing(at: index, event: event) { return }
         if event.clickCount < 2, event.modifierFlags.intersection(modifiers).isEmpty,
            window != nil, let id = owner.arrangementItem(at: index) {
-            let selected = owner.tab.selection
-            let deferSelection = selected.count > 1 && selected.contains(id)
-            if !deferSelection { owner.choose(at: index, modifiers: event.modifierFlags) }
             arrangementPress = ArrangementPress(id: id, location: event.locationInWindow,
-                                                generation: owner.tab.layoutGeneration, lease: owner.tab.lease,
-                                                deferredSelection: deferSelection)
+                                                generation: owner.tab.layoutGeneration, lease: owner.tab.lease)
             monitorArrangementPointer()
             return
         }
         if event.clickCount == 1, !event.modifierFlags.contains(.shift) {
-            let alreadySelected = owner.tab.selection.contains(capture.id)
-            let defers = alreadySelected || event.modifierFlags.contains(.command)
-            if !defers { owner.choose(at: index, modifiers: event.modifierFlags) }
-            photoPress = (capture, event.locationInWindow, defers)
+            photoPress = (capture, event.locationInWindow, event.modifierFlags.intersection(modifiers))
             return
         }
         owner.choose(at: index, modifiers: event.modifierFlags, opensPreview: event.clickCount == 2)
@@ -145,8 +138,12 @@ final class GridSurface: NSCollectionView, NSMenuItemValidation {
     override func mouseUp(with event: NSEvent) {
         if let photoPress {
             self.photoPress = nil
-            if photoPress.deferredSelection, let owner, owner.tab === owner.workspace.activeTab {
-                owner.selectFrame(photoPress.capture.id, modifiers: event.modifierFlags)
+            guard let owner, owner.tab === owner.workspace.activeTab else { return }
+            if photoPress.modifiers.isEmpty, let window {
+                owner.workspace.windowRouter.thumbnailClick.begin(photoPress.capture, in: owner.tab,
+                    mode: owner.surfaceMode, workspace: owner.workspace, window: window)
+            } else {
+                owner.selectFrame(photoPress.capture.id, modifiers: photoPress.modifiers)
             }
             return
         }
@@ -165,6 +162,10 @@ final class GridSurface: NSCollectionView, NSMenuItemValidation {
 
     private func beginPhotoDrag(_ capture: PhotoCapture, event: NSEvent, owner: GridController) {
         guard owner.workspace.activeTab === owner.tab, !owner.workspace.hasReviewModal else { return }
+        if !event.modifierFlags.contains(.command), !owner.tab.selection.contains(capture.id) {
+            owner.selectFrame(capture.id)
+            guard owner.tab.selection.contains(capture.id) else { return }
+        }
         fileDrag.begin(from: self, event: event, grabbed: capture, captures: owner.workspace.capturesForDragging(capture, in: .grid),
                        lease: owner.tab.lease, workspace: owner.workspace, image: owner.dragImage(for: capture))
     }
@@ -225,8 +226,9 @@ final class GridSurface: NSCollectionView, NSMenuItemValidation {
             if let target = owner.arrangementTarget(at: point) {
                 owner.workspace.moveArrangement(ids, to: target.boundary, in: owner.tab)
             }
-        } else if press.deferredSelection {
-            owner.workspace.select(press.id, surfaceMode: owner.surfaceMode)
+        } else if let capture = owner.tab.byID[press.id], let window {
+            owner.workspace.windowRouter.thumbnailClick.begin(capture, in: owner.tab, mode: owner.surfaceMode,
+                                                              workspace: owner.workspace, window: window)
         }
     }
 
@@ -234,8 +236,9 @@ final class GridSurface: NSCollectionView, NSMenuItemValidation {
         if let draggedIDs = press.draggedIDs { return draggedIDs }
         guard hypot(location.x - press.location.x, location.y - press.location.y) >= 4,
               owner.tab.position[press.id] != nil else { return nil }
-        let selected = owner.tab.selection
-        return selected.contains(press.id) ? selected.filter { owner.tab.position[$0] != nil } : [press.id]
+        if !owner.tab.selection.contains(press.id) { owner.selectFrame(press.id) }
+        guard owner.tab.selection.contains(press.id) else { return nil }
+        return owner.tab.visibleSelectionIDs
     }
 
     private func updateArrangementFeedback() {

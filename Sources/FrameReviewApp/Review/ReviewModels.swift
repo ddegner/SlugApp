@@ -198,6 +198,9 @@ enum ReviewMode: String, CaseIterable, Identifiable {
     case survey = "Light Table"
     var id: String { rawValue }
     var window: ReviewWindow { self == .grid ? .contactSheet : .preview }
+
+    /// Preview and Compare browse the sheet without managing its working set.
+    var supportsPhotoSelection: Bool { self == .grid || self == .survey }
 }
 
 enum ReviewPreviewLayout: Equatable {

@@ -120,7 +120,7 @@ struct PhotoContextActions {
         } else if tab.survey.grouping.rows != nil {
             layout.append(.item(item(workspace.resetLightTableGroupsTitle, .resetLightTable)))
         }
-        return layout + [
+        layout.append(contentsOf: [
             .item(Item(title: export.title ?? ShortcutCommand.exportPhotos.title, action: .exportPhotos, command: export)),
             .item(item(ShortcutCommand.systemPreview.title, .systemPreview)),
             .item(item(ShortcutCommand.revealInFinder.title, .revealInFinder)),
@@ -128,7 +128,9 @@ struct PhotoContextActions {
             .item(item("Rename \(editSubject)…", .rename)),
             .item(item(count == 1 ? "Copy Metadata" : "Copy Metadata from This Photo", .copyMetadata)),
             .item(item(count == 1 ? "Paste Metadata" : "Paste Metadata to \(subject)", .pasteMetadata)),
-            .item(item("Batch Template…", .batchTemplate)),
+        ])
+        if mode.supportsPhotoSelection { layout.append(.item(item("Batch Template…", .batchTemplate))) }
+        return layout + [
             .separator,
             .item(Item(title: tagTitle, action: .toggleTag, command: tag)),
             .submenu("Set Rating", ShortcutCommand.ratingCommands.map(markItem)),
@@ -160,7 +162,11 @@ struct PhotoContextActions {
             guard canSelect else { return .unavailable }
             return workspace.pasteMetadataAction(in: mode, clicked: captures) { clipboard in
                 let current = tab.selectedIDs(in: mode)
-                let keepSelection = mode == .grid && current.isEmpty || !marksSelection && current.count < 2
+                let keepSelection = switch mode {
+                case .preview, .compare: true
+                case .grid: current.isEmpty
+                case .survey: !marksSelection && current.count < 2
+                }
                 let selection: Set<String> = keepSelection ? current : [capture.id]
                 withEditorSelection(selection) { actions, selection, editor in
                     actions.pasteMetadata(clipboard, selection: selection, in: editor)

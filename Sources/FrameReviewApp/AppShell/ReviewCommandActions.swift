@@ -359,8 +359,9 @@ extension Workspace {
                   windowRouter.window(for: window) === owner, permitsReviewCommands(in: owner) else { return .unavailable }
             return action { self.commandPalette = .manual(window) }
         }
-        if window == .preview, command == .selectAllPhotos || command == .deselectPhotos,
-           windowRouter.previewFocus.target == .filmstrip { return .unavailable }
+        if !surfaceMode.supportsPhotoSelection, command == .selectAllPhotos || command == .deselectPhotos {
+            return .init(isEnabled: false, reason: "Focus a thumbnail in Contact Sheet or Light Table.") {}
+        }
         if command.scope == .preview, window != .preview { return .unavailable }
         if command.scope == .contactSheet, window != .contactSheet { return .unavailable }
         if let override = reviewShortcutSurfaces.action(command, in: window, mode: surfaceMode) { return override }
@@ -533,7 +534,7 @@ extension Workspace {
                 self.moveFocus(by: delta, surfaceMode: surfaceMode)
             }
         case .focusCaption:
-            guard canReview, capture != nil || (tab?.selectedCaptures(in: surfaceMode).count ?? 0) > 1,
+            guard canReview, capture != nil || selectionMetadataScope(in: surfaceMode) != nil,
                   let revealDetails = windowCommands(for: window)?.revealDetails
             else { return .unavailable }
             return action {

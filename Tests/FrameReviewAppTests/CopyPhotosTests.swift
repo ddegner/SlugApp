@@ -155,8 +155,8 @@ struct CopyPhotosTests {
         #expect(try Data(contentsOf: photo.sidecar) == updated)
     }
 
-    @Test(arguments: [ReviewMode.grid, .preview, .compare])
-    func copyAndPrintKeepTheApprovedPhotosAcrossCommandDismissal(_ mode: ReviewMode) async throws {
+    @Test(arguments: [ReviewMode.grid, .preview, .compare], [1, 2])
+    func copyAndPrintKeepTheApprovedPhotosAcrossCommandDismissal(_ mode: ReviewMode, candidate: Int) async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         try fixture.writeSources(["A.JPG": try jpeg(.green), "B.JPG": try jpeg(.blue), "C.JPG": try jpeg(.red)])
@@ -164,16 +164,19 @@ struct CopyPhotosTests {
         defer { workspace.close(tab) }
         workspace.presentPrintLayout = {}
         let frames = tab.visible
+        tab.mode = mode
+        if mode == .compare { tab.reference = frames[0].id }
         tab.selection = [frames[0].id, frames[1].id]
-        tab.focus = frames[0].id
+        tab.focus = frames[candidate].id
+        let expected = mode == .grid ? Array(frames.prefix(2)) : [frames[candidate]]
         let copy = workspace.reviewCommandAction(.copyPhotos, surfaceMode: mode)
         let print = workspace.reviewCommandAction(.printPhotos, surfaceMode: mode)
         try #require(copy.isEnabled && print.isEnabled)
+        #expect(tab.selection == [frames[0].id, frames[1].id])
         tab.selection = [frames[2].id]
-        tab.focus = frames[2].id
+        tab.focus = frames[candidate == 1 ? 2 : 1].id
         print.perform()
         copy.perform()
-        let expected = Array(frames.prefix(2))
         #expect(workspace.copyDraft?.source === tab.lease)
         #expect(workspace.copyDraft?.copyCaptures == expected)
         #expect(workspace.printLayout.selection?.lease === tab.lease)

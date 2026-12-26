@@ -26,7 +26,7 @@ Select A and B. Move the corners to C. Open C in Preview, then browse back to B.
 | Edit metadata in Details with both selected | A and B | A and B | A and B |
 | Export | A and B | A and B | A and B |
 
-I can be **looking at C, rating C and captioning A and B**. Moving one step to B can double the print job. The selection never changed. Keep the first two rows and Export. Make the other two choices explicit.
+**Preview and Compare (implemented).** The table records the original behavior. [Inspection now follows one photo](design-reference.md#targets). [Caption edits and paste](../Tests/FrameReviewAppTests/SurveyTests.swift) and [Copy Photos and Print](../Tests/FrameReviewAppTests/CopyPhotosTests.swift) apply to C, then B. Export keeps A and B.
 
 **Returning to one photo on the Contact Sheet (implemented).** With the grid focused and nothing to close, press Escape or use **Deselect Photos** (⌘D). The gray backgrounds disappear and the corners stay on C. T, stars, colors and metadata edits now affect C alone. There’s no need to select C first.
 
@@ -38,19 +38,19 @@ With A and B selected and C current, Return requests inspection of C. If A and B
 
 The [edit tests](../Tests/FrameReviewAppTests/BatchTemplateReviewTests.swift) verify the default button, the original files and the destination after each choice. Invalid input blocks Apply. The [window tests](../Tests/FrameReviewAppTests/ReviewWindowTests.swift) cover both visible and collapsed Details.
 
-### 2. Details can describe the wrong subject for inspection
+### 2. Details follows the displayed candidate in Preview and Compare (implemented)
 
-[Two or more selected photos in the results](../Sources/FrameReviewApp/Metadata/WorkspaceSelectionMetadata.swift#L144) switch [Details to batch editing](../Sources/FrameReviewApp/Metadata/MetadataInspector.swift#L75), even in Preview and Compare. The batch count helps, but the displayed candidate can disappear from Details while its [mark shortcuts](../Sources/FrameReviewApp/Review/ReviewTab.swift#L194) still apply to it.
+In Preview and Compare, [Details](../Sources/FrameReviewApp/Metadata/WorkspaceSelectionMetadata.swift) follows the same candidate as the mark shortcuts. Select two or more photos on the Contact Sheet or Light Table to edit a group.
 
-The reverse happens on the sheet. With just A selected and C current, [Details disables C’s mark buttons](../Sources/FrameReviewApp/Metadata/InspectorSections.swift#L50) while T still targets A.
+On the sheet, with just A selected and C current, [Details disables C’s mark buttons](../Sources/FrameReviewApp/Metadata/InspectorSections.swift#L50) while T still targets A.
 
-**Proposal.** During single-photo inspection, default Details to the candidate and show its filename. Offer **Edit 2 Selected** alongside it. Show the count on Apply and resolve any pending edit before changing subjects. Keep direct batch editing in the grids. When Details shows C and the grid commands target A, name A in the command help.
+**Remaining question.** How should Details reflect the target when A is selected and C is current on the sheet?
 
-### 3. Copy and Print change scope when I cross a selection boundary
+### 3. Copy and Print follow inspection in Preview and Compare (implemented)
 
-The [file command rules](../Sources/FrameReviewApp/Review/ReviewPhotoDrag.swift#L242) expand [Copy Photos](../Sources/FrameReviewApp/Transfers/WorkspaceHandoff.swift#L20), [Print](../Sources/FrameReviewApp/Printing/PrintLayoutModel.swift#L347) and [Open in macOS Preview](../Sources/FrameReviewApp/AppShell/ReviewCommandActions.swift#L385) when the candidate is selected. During single-photo Light Table inspection, even clipboard Copy and Reveal can still use the table selection. [Copy Photos help](../Sources/FrameReviewApp/AppShell/ReviewToolbar.swift#L556) promises the selection.
+The [file command rules](../Sources/FrameReviewApp/Review/ReviewPhotoDrag.swift) resolve the displayed candidate once for Copy Photos, Print and Open in macOS Preview. Start group work on the Contact Sheet or Light Table.
 
-**Proposal.** Default to the inspected photo in all three inspection views. Keep group work one command away with **Copy 2 Selected** and **Print 2 Selected**. Use the same resolved targets for the title, enabled state, command and setup window. Keep [Export selection-only](../Sources/FrameReviewApp/AppShell/ReviewCommandActions.swift#L553), including its safeguard on an unselected photo’s context menu.
+**Remaining proposal.** Review the targets of Copy, Print and Reveal during single-photo Light Table inspection.
 
 ### 4. Filtering can undo a choice
 
@@ -62,33 +62,36 @@ The [file command rules](../Sources/FrameReviewApp/Review/ReviewPhotoDrag.swift#
 
 ### 5. Preview has two starting points
 
-With only A selected and C current, [Return opens C while the Preview menu can open A](../Tests/FrameReviewAppTests/ReviewWindowTests.swift#L917). [An existing Preview window](../Sources/FrameReviewApp/AppShell/Workspace.swift#L1549) can instead come forward in Compare. [Double-click](../Sources/FrameReviewApp/Review/ReviewGrid.swift#L1139) goes through selection before opening.
+With only A selected and C current, [Return opens C while the Preview menu can open A](../Tests/FrameReviewAppTests/ReviewWindowTests.swift#L917). [An existing Preview window](../Sources/FrameReviewApp/AppShell/Workspace.swift#L1549) can instead come forward in Compare.
 
-**Proposal.** Make **Inspect Current Photo** consistent across Return, the toolbar and Find Commands. Double-click should inspect the clicked photo and preserve the prior group. Keep plain click for choosing. Reserve **Show Preview Window** for raising a window with its layout intact. Keep **Open in macOS Preview** distinct.
+**Double-click (implemented).** [Double-clicking a thumbnail](design-reference.md#keep-the-keyboard-with-the-work) inspects that photo without changing the selection. A single click chooses it. The [pointer tests](../Tests/FrameReviewAppTests/ThumbnailClickTests.swift) cover the sheet, arrangements and the Light Table.
+
+**Remaining proposal.** Make **Inspect Current Photo** consistent across Return, the toolbar and Find Commands. Reserve **Show Preview Window** for raising a window with its layout intact. Keep **Open in macOS Preview** distinct.
 
 ### 6. The keyboard can be hard to locate
 
 [Folders can receive focus](../Sources/FrameReviewApp/Review/ReviewFocusCoordinator.swift#L157) without a navigable row. Its [row shading](../Sources/FrameReviewApp/Folders/FolderSidebarView.swift#L449) depends on a highlighted row. The [grid](../Sources/FrameReviewApp/Review/ReviewGridSurface.swift#L73) uses a thin pane outline. An empty sidebar is a particular visibility risk.
 
-**Proposal.** Keep the Command Bar or editor in control while active. Otherwise skip empty and closed Folders when photos are available. Use one quiet outline around the active pane, including the filmstrip. Keep the corners on the current photo when Tab moves into Details. Check forward and reverse Tab in both windows.
+**Window focus (implemented).** [Corner contrast](design-reference.md#one-meaning-for-each-cue) follows the active window. The corners stay in place when Tab moves into Details. The insertion point identifies the field receiving input. The [window tests](../Tests/FrameReviewAppTests/ReviewWindowTests.swift) cover activation and Increase Contrast.
+
+**Remaining proposal.** Keep the Command Bar or editor in control while active. Otherwise skip empty and closed Folders when photos are available. Check forward and reverse Tab in both windows.
 
 ### 7. Light Table navigation (implemented) and filmstrip selection
 
 The [Light Table](../Sources/FrameReviewApp/Preview/SurveyCanvas.swift) now uses corners and gray like the sheet. Arrows browse, Space toggles one choice, Return inspects it and Escape returns to the arrangement. The [keyboard tests](../Tests/FrameReviewAppTests/SurveyTests.swift) check that inspection waits for a decision on a pending edit to two other photos.
 
-**Remaining proposal.** Keep the [filmstrip](../Sources/FrameReviewApp/Preview/PreviewFilmstrip.swift) for navigation and show selection membership there passively. Announce it independently of the current photo and its saved marks.
+**Filmstrip (implemented).** The [filmstrip](../Sources/FrameReviewApp/Preview/PreviewFilmstrip.swift) shows the current photo and saved marks. Selection stays visible on the sheet.
 
-### 8. Corners sometimes follow something else
+### 8. Current photo and zoom target (implemented)
 
-⌘-clicking B out of A and B can move the corners to A on the [sheet](../Sources/FrameReviewApp/Review/ReviewTab.swift#L690) and [table](../Sources/FrameReviewApp/Review/ReviewTab.swift#L221). Space leaves them on B. During a pinch, the [zoom overlay](../Sources/FrameReviewApp/Review/ContactSheetMounts.swift#L59) gives corners to the [photo under the pointer](../Sources/FrameReviewApp/Review/ReviewGrid.swift#L776).
-
-**Proposal.** Keep B current after either toggle while it remains visible. Anchor zoom under the pointer without moving the current-photo cue. If C scrolls out of view, let its corners go with it.
+With A and B selected and B current, [⌘-clicking B and pressing Space](../Tests/FrameReviewAppTests/SurveyTests.swift) both leave the corners on B. During zoom the [temporary blue corners](design-reference.md#one-meaning-for-each-cue) identify the zoom target. The [zoom tests](../Tests/FrameReviewAppTests/ReviewWindowTests.swift) check that B stays current and the neutral corners return when zoom ends.
 
 ## Make the controls teach the rules
 
+**Toolbar filters (implemented).** The [toolbar](design-reference.md#one-meaning-for-each-cue) shows and toggles filters in one click. Solid symbols indicate inclusion and outlines indicate exclusion. Tagged and Untagged have separate controls. Show Selected stays in the menu and Find Commands. The [toolbar tests](../Tests/FrameReviewAppTests/ReviewWindowTests.swift) cover both windows and saved layouts.
+
 | What collides | Proposed correction |
 | --- | --- |
-| The [tag filter](../Sources/FrameReviewApp/AppShell/WorkspaceView.swift#L635) and [Tag action](../Sources/FrameReviewApp/AppShell/ReviewToolbar.swift#L609) share the same symbols. Selected and Untagged can both look like an empty tag. | Give filters a visible **Show** group with the actual scope. Use **Tag 2 Photos** and **Set Rating** for changes. Carry the same verbs into menus, Find Commands and spoken labels. |
 | [Untag All](../Sources/FrameReviewApp/AppShell/ReviewCommandActions.swift#L482) includes filtered photos. The table’s [× removes one tag](../Sources/FrameReviewApp/Preview/SurveyCanvas.swift#L81). The filmstrip’s [× means rejected](../Sources/FrameReviewApp/Preview/PreviewFilmstrip.swift#L490). | Name **Untag Entire Folder**, show the affected count when known and retain Undo. Use a tag removal symbol and **Untag This Photo** for one. Reserve the rejection mark for a rejected rating. |
 | The [black label is named Trash](../Sources/FrameReviewApp/Review/ReviewModels.swift#L20). **Move to Trash** is a file operation. The open sheet also showed gray swatches described as “None label” alongside photos with “No color label.” | Call the built-in swatch **Black**. Distinguish [custom text](../Sources/FrameReviewApp/Review/ReviewModels.swift#L105) such as **Custom label “None”** from an absent label. Preserve existing metadata. Use **Color Label** consistently, including the filter’s spoken name. |
 | Ingest separates the cursor from checked rows visually, but [announces the cursor as selected](../Sources/FrameReviewApp/Transfers/IngestChoiceList.swift#L122). | Announce the current row and its checked state separately. Verify that arrows leave the chosen sources and destinations intact and Space toggles just one. |

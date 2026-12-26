@@ -64,14 +64,14 @@ struct SurveyTests {
                 workspace.paletteAction(search, surfaceMode: mode)]
     }
 
-    @Test(arguments: [ReviewMode.grid, .preview])
-    func auditPasteIntoCurrentPhotoPreservesEmptySelection(mode: ReviewMode) async throws {
+    @Test(arguments: [(ReviewMode.grid, 0), (.preview, 1), (.preview, 2), (.compare, 2)])
+    func pasteIntoCurrentPhotoPreservesSheetSelection(mode: ReviewMode, selectedCount: Int) async throws {
         let fixture = try await Fixture()
         defer { fixture.close() }
         let (workspace, tab, photo) = (fixture.workspace, fixture.tab, fixture.photos[1])
         tab.mode = mode
-        // Preview may display a different photo from the one selected for Export.
-        let selection: Set<String> = mode == .grid ? [] : [fixture.photos[0].id]
+        if mode == .compare { tab.reference = fixture.photos[0].id }
+        let selection = Set(fixture.photos.prefix(selectedCount).map(\.id))
         tab.selection = selection
         tab.focus = photo.id
         workspace.loadFocusedMetadata()
@@ -109,6 +109,33 @@ struct SurveyTests {
             #expect(saved.metadata.caption == (frame == photo ? "Caption" : nil))
         }
         #expect(tab.selection == selection)
+    }
+
+    @Test(arguments: [ReviewMode.preview, .compare])
+    func inspectionEditsOnlyTheDisplayedCaptionWithTwoPhotosSelected(mode: ReviewMode) async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (workspace, tab, photos) = (fixture.workspace, fixture.tab, fixture.photos)
+        tab.mode = mode
+        if mode == .compare { tab.reference = photos[0].id }
+        let selection: Set<String> = [photos[0].id, photos[1].id]
+        tab.selection = selection
+        tab.anchor = photos[0].id
+        for photo in [photos[1], photos[2]] {
+            tab.inspect(photo.id, in: mode)
+            workspace.loadFocusedMetadata()
+            await workspace.focusedMetadataTask?.value
+            workspace.updateInspectorMetadata(photo, in: tab, surfaceMode: mode) { $0.caption = photo.filename }
+            let save = workspace.metadataSaveAction(in: mode, displayed: photo)
+            try #require(save.isEnabled)
+            save.perform()
+            await workspace.metadataSaves.drainWrites()
+            #expect(tab.selection == selection && tab.anchor == photos[0].id)
+        }
+        for photo in photos {
+            let saved = try await workspace.metadata.read(photo.sidecar)
+            #expect(saved.metadata.caption == (photo == photos[1] || photo == photos[2] ? photo.filename : nil))
+        }
     }
 
     @Test(arguments: [false, true])
@@ -176,8 +203,8 @@ struct SurveyTests {
         workspace.discardEditorialPaste(for: clicked)
     }
 
-    @Test(arguments: [false, true])
-    func pasteOnCompareReferenceFollowsOnlyTheRequestedTransition(browseAway: Bool) async throws {
+    @Test(arguments: [false, true], [false, true])
+    func pasteOnCompareReferenceFollowsOnlyTheRequestedTransition(browseAway: Bool, group: Bool) async throws {
         let fixture = try await Fixture()
         defer { fixture.close() }
         let (workspace, tab, photos) = (fixture.workspace, fixture.tab, fixture.photos)
@@ -185,6 +212,8 @@ struct SurveyTests {
         tab.mode = .compare
         tab.reference = reference.id
         workspace.select(candidate.id, surfaceMode: .compare)
+        if group { tab.selection = [candidate.id, photos[0].id] }
+        let original = tab.selection
         await workspace.focusedMetadataTask?.value
         workspace.editorialClipboard = EditorialClipboard(sourceName: "Source.jpg",
                                                          snapshot: .init(values: XMPMetadata(caption: "Copied"), creators: []))
@@ -208,7 +237,7 @@ struct SurveyTests {
             #expect(workspace.editorialPastes[reference.id]?.origin == .preview)
             workspace.discardEditorialPaste(for: reference)
         }
-        #expect(tab.selection == [candidate.id])
+        #expect(tab.selection == original)
     }
 
     @Test(arguments: [false, true], [false, true])
@@ -361,6 +390,31 @@ struct SurveyTests {
         workspace.setFilenameQuery("", in: tab)
         workspace.select(photos[1].id, modifiers: .shift, surfaceMode: .grid)
         #expect(tab.selection == [photos[0].id, photos[1].id])
+    }
+
+    @Test(arguments: [ReviewMode.grid, .survey])
+    func commandClickTogglesTheCurrentPhotoLikeSpace(mode: ReviewMode) async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (workspace, tab, photos) = (fixture.workspace, fixture.tab, fixture.photos)
+        if mode == .survey {
+            fixture.seedTags(photos)
+            workspace.showSurvey()
+        }
+        let a = photos[0].id, b = photos[1].id
+        workspace.select(a, surfaceMode: mode)
+        workspace.browsePhoto(b, in: tab, mode: mode)
+        try #require(fixture.key("space", mode: mode))
+        try #require(tab.selection == [a, b] && tab.anchor == a)
+        let generation = tab.navigationGeneration
+
+        for expected: Set<String> in [[a], [a, b]] {
+            workspace.select(b, modifiers: .command, surfaceMode: mode)
+            #expect(tab.selection == expected)
+            #expect(tab.focused(in: mode) == photos[1])
+            #expect(tab.anchor == a)
+            #expect(tab.navigationGeneration == generation)
+        }
     }
 
     @Test(arguments: [ReviewMode.grid, .survey])

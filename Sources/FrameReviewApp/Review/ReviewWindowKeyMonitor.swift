@@ -24,9 +24,9 @@ struct ReviewWindowKeyMonitor: NSViewRepresentable {
             super.viewDidMoveToWindow()
             disconnect()
             guard window != nil else { return }
-            let events: NSEvent.EventTypeMask = role == .preview
-                ? [.keyDown, .keyUp, .leftMouseDown, .rightMouseDown, .otherMouseDown] : .keyDown
+            let events: NSEvent.EventTypeMask = [.keyDown, .keyUp, .leftMouseDown, .rightMouseDown, .otherMouseDown]
             monitor = NSEvent.addLocalMonitorForEvents(matching: events) { [weak self] event in
+                if event.type != .keyUp { self?.workspace?.windowRouter.thumbnailClick.finish(before: event) }
                 guard let self, let workspace, let window,
                       window === workspace.windowRouter.window(for: role), window === NSApp.keyWindow,
                       (event.window ?? window) === window else { return event }

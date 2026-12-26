@@ -32,7 +32,7 @@ final class ContactSheetZoomOverlay: NSView {
     private let placeholders = CAShapeLayer()
     private let currentPhoto = NSView()
     private let caption = PhotoTileOverlay()
-    private let mount = ContactSheetMounts()
+    private let mount = ContactSheetMounts(zoomTarget: true)
     private var image: CGImage?
 
     override init(frame frameRect: NSRect) {

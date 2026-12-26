@@ -96,11 +96,14 @@ extension ReviewWindow {
             let key = "NSToolbar Configuration \(window.toolbarIdentifier)"
             guard var configuration = defaults.dictionary(forKey: key) else { continue }
             let oldItem = "\(window.toolbarItemPrefix).filter"
+            let oldTagAction = "\(window.toolbarItemPrefix).tag"
             let newItems = ReviewToolbarFilter.allCases.map { $0.identifier(in: window) }
             var changed = false
             for field in ["TB Item Identifiers", "TB Default Item Identifiers"] {
-                guard let items = configuration[field] as? [String], items.contains(oldItem) else { continue }
-                configuration[field] = items.flatMap { $0 == oldItem ? newItems : [$0] }
+                guard let items = configuration[field] as? [String] else { continue }
+                let updated = items.filter { $0 != oldTagAction }.flatMap { $0 == oldItem ? newItems : [$0] }
+                guard updated != items else { continue }
+                configuration[field] = updated
                 changed = true
             }
             // Teach AppKit the new defaults without inserting items into custom layouts.
@@ -553,7 +556,7 @@ struct ReviewToolbarActionButton: View {
         case .openFolder: ("Open Folder", "folder", "Open Folder")
         case .ingest: ("Ingest", "sdcard", "Ingest")
         case .rename: ("Rename", "pencil.and.outline", workspace.activeTab?.marksSelection(in: mode) == false ? "Rename the displayed photo" : "Rename selected photos")
-        case .copyPhotos: ("Copy Photos", "document.on.document", "Copy the selected photos in view")
+        case .copyPhotos: ("Copy Photos", "document.on.document", mode.supportsPhotoSelection ? "Copy the selected photos in view" : "Copy the displayed photo")
         case .exportPhotos: (command.title ?? "Export Photos", "square.and.arrow.up", command.title ?? "Export Photos")
         case .findFilename: ("Find", "magnifyingglass", query.map { "Find filter (\($0))" } ?? "Find by Filename")
         case .findCommands: ("Find Commands", "command", "Find Commands")
@@ -583,33 +586,6 @@ struct ContactSheetPreviewToolbarButton: View {
         let action = workspace.reviewCommandAction(.showPreview, surfaceMode: .grid)
         ReviewToolbarButton("Preview", systemImage: "photo",
                             help: action.disabledReason ?? workspace.shortcutHelp("Show Preview", for: .showPreview),
-                            action: action.perform)
-            .accessibilityHint(action.disabledReason ?? "")
-            .disabled(!action.isEnabled)
-    }
-}
-
-struct ContactSheetTagToolbarButton: View {
-    let workspace: Workspace
-
-    var body: some View { ReviewTagButton(workspace: workspace, mode: .grid) }
-}
-
-struct PreviewTagToolbarButton: View {
-    let workspace: Workspace
-
-    var body: some View { ReviewTagButton(workspace: workspace, mode: workspace.reviewMode(for: .preview)) }
-}
-
-private struct ReviewTagButton: View {
-    let workspace: Workspace
-    let mode: ReviewMode
-
-    var body: some View {
-        let action = workspace.reviewCommandAction(.toggleTag, surfaceMode: mode)
-        let title = action.title ?? "Tag"
-        ReviewToolbarButton(title, systemImage: action.isChecked ? "tag.fill" : "tag",
-                            help: action.disabledReason ?? workspace.shortcutHelp(title, for: .toggleTag),
                             action: action.perform)
             .accessibilityHint(action.disabledReason ?? "")
             .disabled(!action.isEnabled)

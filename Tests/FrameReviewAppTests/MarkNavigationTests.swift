@@ -65,16 +65,22 @@ struct MarkNavigationTests {
             workspace.preferences.metadataWriteMode = .sidecar
             let photo = try #require(captures.first)
             let jpeg = try #require(photo.raster)
+            tab.replaceCaptures(captures, complete: true, marks: [:], ratings: [:])
+            tab.selection = [photo.id, captures[1].id]
+            tab.focus = photo.id
+            let targets = workspace.fileTargets(in: .preview)
+            try #require(targets == [photo])
             try Data([1, 2]).write(to: photo.sidecar, options: .atomic)
             var opened: [URL] = []
-            await workspace.openPhotosInPreview([photo], lease: tab.lease) { urls, _, _ in
+            let application = tab.lease.url.appending(path: "Preview.app")
+            await workspace.openPhotosInPreview(targets, lease: tab.lease, application: application) { urls, _, _ in
                 opened = urls
                 throw HandoffAdmissionError(reason: "Preview declined the handoff")
             }?.value
             #expect(opened == [jpeg.url])
             #expect(workspace.displayedJobStatus?.message == "Preview declined the handoff")
             try Data([3, 4]).write(to: jpeg.url, options: .atomic)
-            await workspace.openPhotosInPreview([photo], lease: tab.lease) { _, _, _ in
+            await workspace.openPhotosInPreview(targets, lease: tab.lease, application: application) { _, _, _ in
                 Issue.record("Preview received a replacement file")
             }?.value
             #expect(workspace.displayedJobStatus?.phase == .failed)
@@ -173,6 +179,8 @@ struct MarkNavigationTests {
 
             let selectAll = try keyEvent(0, characters: "a", modifiers: .command)
             #expect(workspace.handleReviewShortcut(selectAll, surfaceMode: .preview))
+            #expect(tab.selection == [captures[1].id, captures[2].id])
+            #expect(workspace.handleReviewShortcut(selectAll, surfaceMode: .grid))
             #expect(tab.selection == Set(captures.map(\.id)))
 
             let contactSheet = NSWindow(contentRect: .zero, styleMask: .titled, backing: .buffered, defer: false)

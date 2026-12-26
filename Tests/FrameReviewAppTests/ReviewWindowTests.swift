@@ -107,7 +107,8 @@ struct ReviewWindowTests {
                 #expect(Set(filters).isSubset(of: Set(commands)))
                 #expect(!commands.contains(.init("\(prefix).filter")))
                 #expect(!commands.contains(.init("\(prefix).external-editor")))
-                let sharedCommands = ["folders", "open-folder", "ingest", "sort", "compare", "tag",
+                #expect(!commands.contains(.init("\(prefix).tag")))
+                let sharedCommands = ["folders", "open-folder", "ingest", "sort", "compare",
                                       "rename", "copy-photos", "export-photos", "find-filename", "find-commands", "details"]
                 #expect(Set(sharedCommands.map { NSToolbarItem.Identifier("\(prefix).\($0)") }).isSubset(of: Set(commands)))
                 // AppKit aborts palette presentation when a command identifier appears twice.
@@ -133,6 +134,42 @@ struct ReviewWindowTests {
         }
     }
 
+    @Test func toolbarTagAndRatingSymbolsStayWhiteWhenFiltersChange() async throws {
+        try await withReview { workspace, tab, _ in
+            tab.scope = .picks
+            tab.enabledRatings = [3, 4, 5]
+            // Host the native click area so the rating strip renders as it does in the toolbar.
+            let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 200, height: 40),
+                                  styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            defer { window.close() }
+            for (filter, count) in [(ReviewToolbarFilter.tag, 2), (.stars, 6)] {
+                let host = NSHostingView(rootView: ReviewToolbarFilterControl(filter: filter, workspace: workspace)
+                    .background(Color.black)
+                    .environment(\.colorScheme, .dark)
+                    .environment(\.appearsActive, true))
+                window.contentView = host
+                window.setContentSize(host.fittingSize)
+                host.layoutSubtreeIfNeeded()
+                let image = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                host.cacheDisplay(in: host.bounds, to: image)
+                var brightest = Array(repeating: CGFloat.zero, count: count)
+                var tint: CGFloat = 0
+                for x in 0..<image.pixelsWide {
+                    let cell = x * count / image.pixelsWide
+                    for y in 0..<image.pixelsHigh {
+                        guard let pixel = image.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                        let r = pixel.redComponent, g = pixel.greenComponent, b = pixel.blueComponent
+                        tint = max(tint, max(r, g, b) - min(r, g, b))
+                        brightest[cell] = max(brightest[cell], r)
+                    }
+                }
+                #expect(tint < 0.05)
+                #expect(brightest.allSatisfy { $0 > 0.95 })
+            }
+        }
+    }
+
     @Test(arguments: [ReviewWindow.contactSheet, .preview])
     func toolbarFilterClicksDragsAndMenusOperateOnOneGroupAtATime(in role: ReviewWindow) async throws {
         // The test host runs in the background. Keep focus in the user's application.
@@ -140,14 +177,15 @@ struct ReviewWindowTests {
             var simulateKeyWindow = true
             override var isKeyWindow: Bool { simulateKeyWindow }
         }
-        try await withReview { workspace, tab, _ in
+        try await withReview { workspace, tab, photos in
             let toolbarID = "test-filters-\(UUID())"
             let key = "NSToolbar Configuration \(toolbarID)"
             defer { UserDefaults.standard.removeObject(forKey: key) }
             if role == .preview {
                 // Load an already customized Preview so the strips aren't moving during clicks.
                 let title = role.toolbarTitleIdentifier.rawValue
-                let items = [title, "preview.filter-colors", NSToolbarItem.Identifier.space.rawValue, "preview.filter-stars"]
+                let items = [title, "preview.filter-tag", "preview.filter-colors",
+                             NSToolbarItem.Identifier.space.rawValue, "preview.filter-stars"]
                 UserDefaults.standard.set(["TB Default Item Identifiers": [title], "TB Item Identifiers": items], forKey: key)
             }
             // The Contact Sheet toolbar is already mounted when the first folder opens.
@@ -179,9 +217,11 @@ struct ReviewWindowTests {
                        flags: NSEvent.ModifierFlags = []) throws -> (NSView, NSEvent) {
                 let id = filter.identifier(in: role)
                 let item = toolbar.items.first { $0.itemIdentifier.rawValue == id }?.view
-                let target = item.flatMap { descendants($0).first { $0 is ReviewFilterCommandClickArea.EventView } }
+                let target = filter == .tag ? item : item.flatMap {
+                    descendants($0).first { $0 is ReviewFilterCommandClickArea.EventView }
+                }
                 let area = try #require(target, "Missing click area for \(id)")
-                let count = filter == .stars ? 6 : 9
+                let count = switch filter { case .tag: 2; case .stars: 6; case .colors: 9 }
                 let x = area.bounds.width * (CGFloat(cell) + 0.5) / CGFloat(count)
                 let point = area.convert(NSPoint(x: x, y: area.bounds.midY), to: nil)
                 let mouse = try #require(NSEvent.mouseEvent(
@@ -208,6 +248,18 @@ struct ReviewWindowTests {
                 }
                 try #require(area.menu(for: mouse) != nil)
             }
+            tab.selection = [photos[0].id]
+            workspace.reviewCommandAction(.showSelected, surfaceMode: .grid).perform()
+            #expect(tab.scope == .selected && tab.visible == [photos[0]])
+            for (cell, scope) in [(0, ReviewScope.picks), (1, .untagged), (1, .all), (0, .picks), (0, .all)] {
+                try click(.tag, cell: cell)
+                try await Task.sleep(for: .milliseconds(25))
+                #expect(tab.scope == scope)
+                if scope == .picks { #expect(tab.visible.isEmpty) }
+                #expect(tab.enabledRatings == ReviewTab.allRatings)
+                #expect(tab.enabledColors == ReviewTab.allColors)
+            }
+            #expect(tab.visible == photos)
             for flags in [NSEvent.ModifierFlags.option, .command] {
                 try click(.stars, cell: 4, flags: flags)
                 #expect(tab.enabledRatings == [4])
@@ -318,6 +370,11 @@ struct ReviewWindowTests {
             try send(.leftMouseUp, .colors, 4)
             #expect(tab.enabledColors == [.blue, .pink, .violet, .trash, .none])
             #expect(tab.enabledRatings == [4])
+            await workspace.metadataSaves.drainWrites()
+            for photo in photos {
+                #expect(!workspace.marksStore.entry(for: photo.id).isTagged)
+                #expect(!FileManager.default.fileExists(atPath: photo.sidecar.path))
+            }
         }
     }
 
@@ -337,7 +394,7 @@ struct ReviewWindowTests {
             let spaced = [separate[0], space, separate[1], space, separate[2]]
             let sort = "\(prefix).sort"
             let oldDefault = role == .contactSheet ? [title, combined, sort] : [title]
-            let oldLayout = [sort] + (containsFilter ? [combined] : []) + [title]
+            let oldLayout = [sort, "\(prefix).tag"] + (containsFilter ? [combined] : []) + [title]
             defaults.set(["TB Item Identifiers": oldLayout, "TB Default Item Identifiers": oldDefault,
                           "TB Is Shown": false, "TB Display Mode": 2], forKey: key)
 
@@ -387,7 +444,7 @@ struct ReviewWindowTests {
         let old = start + (role == .contactSheet ? ["contact-sheet.ingest", space, "contact-sheet.export-photos",
                                                     space, "contact-sheet.find-filename"] : [])
         let updated = start + ["\(role.toolbarItemPrefix).find-commands"]
-        let customized = [role.toolbarTitleIdentifier.rawValue, "\(role.toolbarItemPrefix).tag"]
+        let customized = [role.toolbarTitleIdentifier.rawValue, "\(role.toolbarItemPrefix).filter-tag"]
         for (previous, current, expected) in [(old, old, updated), (old, customized, customized), (updated, old, old)] {
             defaults.set(["TB Default Item Identifiers": previous, "TB Item Identifiers": current], forKey: key)
             ReviewWindow.migrateSavedToolbarLayouts(in: defaults)
@@ -526,6 +583,8 @@ struct ReviewWindowTests {
                 let mounts = try #require(grid.backgroundView as? ContactSheetMounts)
                 let inactive = ReviewWindowContrast(active: false, increased: false)
                 let active = ReviewWindowContrast(active: true, increased: false)
+                let corners = try #require(mounts.layer?.sublayers?.last as? CAShapeLayer)
+                let current = try #require(corners.path)
                 @MainActor func verify(_ contrast: ReviewWindowContrast) throws {
                     #expect(abs(mounts.alphaValue - contrast.indicators) < 0.001)
                     let tiles = grid.visibleItems().compactMap { $0 as? PhotoTile }
@@ -543,6 +602,10 @@ struct ReviewWindowTests {
                 try verify(active)
                 controller.windowContrast = inactive
                 try verify(inactive)
+                #expect(corners.path == current)
+                controller.windowContrast = active
+                #expect(corners.path == current)
+                controller.windowContrast = inactive
                 grid.scrollToItems(at: [IndexPath(item: 44, section: 0)], scrollPosition: .bottom)
                 scroll.layoutSubtreeIfNeeded()
                 try #require(scroll.documentVisibleRect.minY > 0)
@@ -930,7 +993,8 @@ struct ReviewWindowTests {
         }
     }
 
-    @Test func showSelectedKeepsTheToggledPhotoUntilFocusMoves() async throws {
+    @Test(arguments: [false, true])
+    func showSelectedKeepsTheToggledPhotoUntilFocusMoves(commandClick: Bool) async throws {
         try await withReview { workspace, tab, captures in
             tab.mode = .grid
             let current = captures[0].id
@@ -941,7 +1005,11 @@ struct ReviewWindowTests {
             workspace.changeFilters()
             let space = try keyEvent(49, characters: " ")
             for selected in [false, true, false] {
-                #expect(workspace.handleReviewShortcut(space, surfaceMode: .grid))
+                if commandClick {
+                    workspace.select(current, modifiers: .command, surfaceMode: .grid)
+                } else {
+                    #expect(workspace.handleReviewShortcut(space, surfaceMode: .grid))
+                }
                 #expect(tab.selection == (selected ? [current, other] : [other]))
                 #expect(tab.visible.map(\.id) == [current, other])
                 #expect(tab.focus == current)
@@ -1276,6 +1344,11 @@ struct ReviewWindowTests {
             for candidate in [c, b] {
                 tab.inspect(candidate.id, in: mode)
                 #expect(tab.markingTargets(in: mode) == [candidate])
+                #expect(workspace.fileTargets(in: mode) == [candidate])
+                #expect(workspace.selectionMetadataScope(in: mode) == nil)
+                #expect(workspace.selectionMetadataScope(in: .grid)?.captureIDs == [a.id, b.id])
+                #expect(!workspace.reviewCommandAction(.selectAllPhotos, surfaceMode: mode).isEnabled)
+                #expect(!workspace.reviewCommandAction(.deselectPhotos, surfaceMode: mode).isEnabled)
                 for view in [ReviewMode.grid, mode] {
                     #expect(workspace.reviewCommandAction(.exportPhotos, surfaceMode: view).title == "Export 2 Selected Photos…")
                 }
@@ -1336,8 +1409,7 @@ struct ReviewWindowTests {
                 workspace.moveFocus(by: -1, surfaceMode: .preview)
                 #expect(tab.selection == original && tab.anchor == selected.first?.id)
             }
-            #expect(workspace.fileTargets(in: .preview) == (count == 2 ? selected : [frames[1]]))
-            #expect(workspace.fileTargets(in: .preview, scope: .copyOrReveal) == [frames[1]])
+            #expect(workspace.fileTargets(in: .preview) == [frames[1]])
             let menu = PhotoContextActions(workspace: workspace, tab: tab, capture: frames[0])
             #expect(menu.revealTargets == [frames[0]])
             #expect(workspace.fileTargets(in: .grid, scope: .copyOrReveal, clicked: frame) == [frame])
@@ -1352,7 +1424,8 @@ struct ReviewWindowTests {
             tab.mode = .preview; tab.focus = captures[0].id; tab.selection = batch
             workspace.preferences.autoAdvance = false
             let context = ReviewWindowCommandContext()
-            #expect(workspace.capturesForDragging(captures[0]).map(\.id) == Array(captures.prefix(2).map(\.id)))
+            #expect(workspace.capturesForDragging(captures[0], in: .preview) == [captures[0]])
+            #expect(workspace.capturesForDragging(captures[0], in: .grid) == Array(captures.prefix(2)))
             #expect(context.handle(ShortcutChord(key: "a", modifiers: .command), workspace: workspace, filmstrip: true))
             #expect(tab.selection == batch)
             let second = FrozenMenuTarget(workspace: workspace, tab: tab, capture: captures[1])
@@ -1364,9 +1437,13 @@ struct ReviewWindowTests {
             #expect(context.handle(ShortcutChord(key: "rightArrow", modifiers: .shift), workspace: workspace, filmstrip: true))
             #expect(tab.focus == captures[1].id && tab.selection == batch)
             tab.focus = captures[0].id; tab.selection = batch
-            // File operations retain the group. Marks require a displayed candidate.
+            // A filmstrip click names one photo. Marks still require a displayed candidate.
             let menu = PhotoContextActions(workspace: workspace, tab: tab, capture: captures[1])
-            #expect(menu.captures == Array(captures.prefix(2)))
+            #expect(menu.captures == [captures[1]])
+            #expect(!menu.entries.contains { entry in
+                if case .item(let item) = entry { return item.action == .batchTemplate }
+                return false
+            })
             #expect(tab.selection == batch)
             menu.perform(.toggleTag)
             await workspace.metadataSaves.drainWrites()
@@ -2553,8 +2630,10 @@ struct ReviewWindowTests {
                 let corners = try #require(mount.layer?.sublayers?.last as? CAShapeLayer)
                 let fill = try #require(mount.layer?.sublayers?.first as? CAShapeLayer)
                 #expect(corners.path == ContactSheetMounts.cornerPath(for: resized))
-                let expectedColor = zoomsIn ? ReviewTheme.lightModeSheetBrackets : ReviewTheme.brackets
-                #expect(corners.strokeColor == expectedColor.cgColor)
+                mount.effectiveAppearance.performAsCurrentDrawingAppearance {
+                    #expect(corners.strokeColor == NSColor.systemBlue.cgColor)
+                }
+                #expect(tab.focus == captures[usesPinch ? 1 : 3].id)
                 #expect((fill.path != nil) == selection.contains(captures[3].id))
                 let outset = OriginalAspectGeometry.spacing / 2
                 let expected = resized.insetBy(dx: -outset, dy: -outset)
@@ -2576,6 +2655,7 @@ struct ReviewWindowTests {
                 let restored = try #require(grid.backgroundView?.layer?.sublayers?.last as? CAShapeLayer)
                 let current = try #require(layout.thumbnailGrid?.frame(at: usesPinch ? 1 : 3))
                 #expect(restored.path == ContactSheetMounts.cornerPath(for: current))
+                let expectedColor = zoomsIn ? ReviewTheme.lightModeSheetBrackets : ReviewTheme.brackets
                 #expect(restored.strokeColor == expectedColor.cgColor)
                 #expect(tab.focus == captures[usesPinch ? 1 : 3].id)
                 #expect(tab.selection == selection)

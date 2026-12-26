@@ -84,9 +84,13 @@ extension Workspace {
         if deferPhotoCommand(retaining: [capture], in: tab, resume: { [weak self] photos in
             self?.chooseSurvey(photos[0].id, modifiers: modifiers, inspectAt: point, afterSelection: afterSelection)
         }) { return }
-        tab.chooseSurvey(id, modifiers: modifiers)
-        if tab.scope == .selected { changeFilters() }
-        if let point { inspectSurvey(at: point) }
+        if let point {
+            tab.inspect(id, in: .survey)
+            inspectSurvey(at: point)
+        } else {
+            tab.chooseSurvey(id, modifiers: modifiers)
+            if tab.scope == .selected { changeFilters() }
+        }
         loadFocusedMetadata()
         afterSelection?()
     }

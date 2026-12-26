@@ -370,6 +370,7 @@ private struct PreviewFilmstripTile: View, Equatable {
     let repeating: Bool
     let current: Bool
     @Environment(\.reviewWindowContrast) private var windowContrast
+    @Environment(\.colorSchemeContrast) private var contrast
     let choose: (Bool, NSEvent.ModifierFlags) -> Void
     let aspect: (CGFloat) -> Void
     @State private var rendition: (request: ReviewImageRequest, image: ReviewImage)?
@@ -410,9 +411,12 @@ private struct PreviewFilmstripTile: View, Equatable {
         .overlay(alignment: .bottomLeading) { filename.padding(3) }
         .overlay {
             if current {
-                FilmstripSelection().stroke(.black.opacity(0.72), lineWidth: 3.5)
-                FilmstripSelection().stroke(Color(nsColor: ReviewTheme.brackets), lineWidth: 2)
-                    .opacity(windowContrast.indicators)
+                let style = ReviewTheme.photoCorners(dark: true, increasedContrast: contrast == .increased)
+                ZStack {
+                    FilmstripCorners().stroke(.black.opacity(0.72), lineWidth: style.width + 1.5)
+                    FilmstripCorners().stroke(Color(nsColor: style.color), lineWidth: style.width)
+                }
+                .opacity(windowContrast.indicators)
             }
         }
         .contentShape(Rectangle())
@@ -535,7 +539,7 @@ private struct PreviewFilmstripTile: View, Equatable {
     }
 }
 
-private struct FilmstripSelection: Shape {
+private struct FilmstripCorners: Shape {
     func path(in rect: CGRect) -> Path {
         let bounds = rect.insetBy(dx: 2, dy: 2)
         let arm = min(12, min(bounds.width, bounds.height) / 3)

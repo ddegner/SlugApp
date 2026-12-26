@@ -241,24 +241,23 @@ extension Workspace {
         !isQuitting && !hasReviewModal && canUseFileWorker && reviewFileReplayID == nil
     }
 
-    enum FileActionScope { case batch, copyOrReveal, marks }
+    enum FileActionScope { case copyOrReveal, marks }
 
     /// Resolve once at the command boundary. An explicit click always owns its target.
-    func fileTargets(in mode: ReviewMode, scope: FileActionScope = .batch, clicked: PhotoCapture? = nil) -> [PhotoCapture] {
+    func fileTargets(in mode: ReviewMode, scope: FileActionScope = .copyOrReveal, clicked: PhotoCapture? = nil) -> [PhotoCapture] {
         guard let tab = activeTab, tab.canReviewPhotos else { return [] }
         // Rename and Trash require a selection among thumbnails. During inspection
         // they use the candidate alone, even when it belongs to a larger selection.
-        let inspecting = scope == .marks ? !tab.marksSelection(in: mode) : mode == .preview || mode == .compare
+        let inspecting = scope == .marks ? !tab.marksSelection(in: mode) : !mode.supportsPhotoSelection
         if let clicked {
             guard tab.byID[clicked.id] == clicked else { return [] }
             if scope == .marks && !tab.isCandidate(clicked, in: mode) { return [] }
-            if inspecting && scope != .batch { return [clicked] }
-            guard tab.selection.contains(clicked.id),
+            guard !inspecting, tab.selection.contains(clicked.id),
                   tab.positions(in: mode)[clicked.id] != nil else { return [clicked] }
         } else if inspecting {
             guard let frame = tab.markingTargets(in: mode).first else { return [] }
             if previewWindow?.isVisible == true, !permitsPreviewMark(in: mode, for: frame) { return [] }
-            if scope != .batch || !tab.selection.contains(frame.id) { return [frame] }
+            return [frame]
         }
         return tab.selectedCaptures(in: mode)
     }
@@ -476,7 +475,7 @@ extension Workspace {
 
     func duplicatePhotosAction(in mode: ReviewMode) -> ReviewCommandAction {
         guard let tab = activeTab, tab.canWrite, canAcceptPhotoDrop else { return .unavailable }
-        let photos = selection(in: mode)
+        let photos = fileTargets(in: mode)
         guard !photos.isEmpty else { return .unavailable }
         let request = PhotoFileSelection(photos, lease: tab.lease, duplicateInPlace: true)
         return .init(isEnabled: true) {

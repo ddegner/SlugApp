@@ -228,11 +228,7 @@ final class ReviewTab: Identifiable {
     }
 
     func chooseSurvey(_ id: String, modifiers: NSEvent.ModifierFlags = []) {
-        guard survey.position[id] != nil else { return }
-        cancelPendingReviewPosition()
-        applySelectionChoice(id, in: .survey, extending: modifiers.contains(.shift), toggling: modifiers.contains(.command))
-        survey.focus = selection.contains(id) ? id : survey.frames.first { selection.contains($0.id) }?.id ?? id
-        if let active = survey.focus, position[active] != nil { focus = active }
+        choose(id, in: .survey, extending: modifiers.contains(.shift), toggling: modifiers.contains(.command))
     }
 
     func refreshSurvey(marks: [String: LocalMark], ratings: [String: Int],
@@ -788,31 +784,29 @@ final class ReviewTab: Identifiable {
         mode != .compare || id != reference
     }
 
-    func choose(_ id: String, extending: Bool, toggling: Bool, focusTarget: Bool = true) {
-        guard position[id] != nil else { return }
-        navigationGeneration &+= 1
+    func choose(_ id: String, in surface: ReviewMode = .grid, extending: Bool, toggling: Bool, focusTarget: Bool = true) {
+        guard positions(in: surface)[id] != nil else { return }
         cancelPendingReviewPosition()
-        applySelectionChoice(id, in: .grid, extending: extending, toggling: toggling)
-        if focusTarget {
-            if toggling, !selection.contains(id), selection.count == 1,
-               let remaining = selection.first, position[remaining] != nil {
-                focus = remaining
-            } else {
-                focus = id
-            }
-            if mode == .survey, selection.contains(id), survey.position[id] != nil { survey.focus = id }
+        let choice = selectionChoice(id, in: surface, extending: extending, toggling: toggling)
+        selection = choice.ids
+        selectionBeforeRange = choice.rangeBase
+
+        // Space and Command-click on the current thumbnail only change its membership.
+        if toggling, !extending, focused(in: surface)?.id == id {
+            if surface == .grid, scope == .selected { holdFocusedFrame() }
+            return
+        }
+        anchor = choice.anchor
+        if surface == .grid { navigationGeneration &+= 1 }
+        guard focusTarget else { return }
+        if position[id] != nil { focus = id }
+        if surface == .survey || (mode == .survey && selection.contains(id) && survey.position[id] != nil) {
+            survey.focus = id
         }
     }
 
-    func selectionAfterChoosing(_ id: String, extending: Bool, toggling: Bool) -> Set<String> {
-        selectionChoice(id, in: .grid, extending: extending, toggling: toggling).ids
-    }
-
-    private func applySelectionChoice(_ id: String, in mode: ReviewMode, extending: Bool, toggling: Bool) {
-        let choice = selectionChoice(id, in: mode, extending: extending, toggling: toggling)
-        anchor = choice.anchor
-        selection = choice.ids
-        selectionBeforeRange = choice.rangeBase
+    func selectionAfterChoosing(_ id: String, in surface: ReviewMode = .grid, extending: Bool, toggling: Bool) -> Set<String> {
+        selectionChoice(id, in: surface, extending: extending, toggling: toggling).ids
     }
 
     private func selectionChoice(_ id: String, in mode: ReviewMode, extending: Bool, toggling: Bool)

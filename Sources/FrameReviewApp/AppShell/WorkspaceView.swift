@@ -171,10 +171,6 @@ struct WorkspaceView: View {
             ReviewComparisonMenu(workspace: workspace, window: .contactSheet)
         }
         .defaultCustomization(.hidden)
-        reviewToolbarItem("contact-sheet.tag", in: colorScheme) {
-            ContactSheetTagToolbarButton(workspace: workspace)
-        }
-        .defaultCustomization(.hidden)
     }
 
     @ToolbarContentBuilder
@@ -596,11 +592,12 @@ struct ReviewToolbarFilterControl: View {
     var body: some View {
         Group {
             switch filter {
-            case .tag: scopeButton
+            case .tag: tagFilters
             case .stars: ratingStrip
             case .colors: colorStrip
             }
         }
+        .foregroundStyle(colorScheme == .dark ? Color.white : Color.primary)
         .padding(.horizontal, 6)
         .controlSize(.small)
         .font(.caption)
@@ -611,29 +608,38 @@ struct ReviewToolbarFilterControl: View {
 
     private var controlHeight: CGFloat { size.symbolSize + 9 }
 
-    private var scopeButton: some View {
-        let scope = tab?.scope ?? .all
-        return Button {
-            apply(.scope(scope == .all ? .picks : .all))
-        } label: {
-            Image(systemName: scope == .picks ? "tag.fill" : "tag")
-                .font(.system(size: size.symbolSize, weight: .medium))
-                .foregroundStyle(scope == .all ? Color.primary : Color.accentColor)
-                .frame(width: size.symbolSize + 4, height: controlHeight)
-                .contentShape(Rectangle())
+    private var tagFilters: some View {
+        HStack(spacing: 0) {
+            tagFilter(.picks, symbol: "tag")
+            tagFilter(.untagged, symbol: "tag.slash")
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("View Scope Filter")
-        .accessibilityValue(scope.title)
-        .accessibilityAddTraits(scope == .picks ? .isSelected : [])
-        .help(scope == .all ? workspace.shortcutHelp("Show tagged photos", for: .showTagged)
-              : workspace.shortcutHelp("Show all photos", for: .showAll))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Tag Filter")
+    }
+
+    private func tagFilter(_ scope: ReviewScope, symbol: String) -> some View {
+        let active = tab?.scope == scope
+        let next = active ? ReviewScope.all : scope
+        let command = ReviewFilterCommand.scope(next)
+        let title = next == .all ? "Show all photos" : "Show \(next.title.lowercased()) photos"
+        return Button {
+            apply(command)
+        } label: {
+            Image(systemName: active ? "\(symbol).fill" : symbol)
+                .font(.system(size: size.symbolSize, weight: .medium))
+                .frame(width: size.symbolSize + 8, height: controlHeight)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Show \(scope.title)")
+        .accessibilityValue(active ? "On" : "Off")
+        .accessibilityAddTraits(active ? .isSelected : [])
+        .help(filterHelp(title, command: command))
     }
 
     private var ratingStrip: some View {
         let stars = 0...5
         let enabled = tab?.enabledRatings ?? ReviewTab.allRatings
-        let allEnabled = tab?.hasRatingFilter != true
         return HStack(spacing: 0) {
             ForEach(stars, id: \.self) { rating in
                 let included = enabled.contains(rating)
@@ -643,13 +649,12 @@ struct ReviewToolbarFilterControl: View {
                     apply(command)
                 } label: {
                     Group {
-                        if rating == 0 { Text("0").monospacedDigit() }
+                        if rating == 0 { Image(systemName: included ? "0.circle.fill" : "0.circle") }
                         else { Image(systemName: included ? "star.fill" : "star") }
                     }
-                        .font(.system(size: size.symbolSize - 1, weight: .medium))
-                        .foregroundStyle(included ? (allEnabled ? Color.primary : Color.accentColor) : Color.secondary)
-                        .frame(width: size.symbolSize + 2, height: controlHeight)
-                        .contentShape(Rectangle())
+                    .font(.system(size: size.symbolSize - 1, weight: .medium))
+                    .frame(width: size.symbolSize + 2, height: controlHeight)
+                    .contentShape(Rectangle())
                 }
                 .accessibilityLabel(command.title)
                 .accessibilityValue(included ? "On" : "Off")
@@ -703,9 +708,7 @@ struct ReviewToolbarFilterControl: View {
             Circle()
                 .fill(included ? swatch : .clear)
                 .overlay {
-                    if option == .none {
-                        noColorPattern.clipShape(Circle()).opacity(included ? 1 : 0.18)
-                    }
+                    if option == .none { noColorPattern.mask { Circle().strokeBorder(lineWidth: included ? diameter / 2 : 2) } }
                 }
                 .overlay { Circle().strokeBorder(included ? .white : unfilledRing, lineWidth: 1) }
                 .frame(width: diameter, height: diameter)
@@ -734,10 +737,11 @@ struct ReviewToolbarFilterControl: View {
         .background(Color.white)
     }
 
-    private func filterHelp(_ title: String, command: ReviewFilterCommand, isolation: String) -> String {
+    private func filterHelp(_ title: String, command: ReviewFilterCommand, isolation: String? = nil) -> String {
         let bindings = ShortcutCommand.filterScopeCommands + ShortcutCommand.filterRatingCommands
             + ShortcutCommand.filterColorCommands
         let help = bindings.first { $0.filter == command }.map { workspace.shortcutHelp(title, for: $0) } ?? title
+        guard let isolation else { return help }
         return "\(help). Drag across to toggle a range. ⌥-click or ⌘-click for \(isolation)."
     }
 

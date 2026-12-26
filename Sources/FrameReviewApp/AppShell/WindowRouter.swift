@@ -20,6 +20,7 @@ final class WindowRouter {
     @ObservationIgnored var didBecomeKey: ((NSWindow) -> Void)?
     @ObservationIgnored let contactSheetFocus = ReviewFocusCoordinator(target: .grid)
     @ObservationIgnored let previewFocus = ReviewFocusCoordinator(target: .canvas)
+    @ObservationIgnored let thumbnailClick = ThumbnailClick()
     private var keyRevision: UInt64 = 0
     private var presentationRevision: UInt64 = 0
 

@@ -77,7 +77,7 @@ final class PhotoTileOverlay: NSView {
     private static let activeBadge = BadgeStyle(text: ReviewTheme.activeText)
     private static let inactiveBadge = BadgeStyle(text: ReviewTheme.inactiveText)
     private static let badgeHeight: CGFloat = 15
-    private static let tagSymbol = NSImage(systemSymbolName: "tag", accessibilityDescription: nil)?
+    private static let tagSymbol = NSImage(systemSymbolName: "tag.fill", accessibilityDescription: nil)?
         .withSymbolConfiguration(.init(pointSize: 10, weight: .regular, scale: .small))?
         .withSymbolConfiguration(.init(paletteColors: [.labelColor]))
     private static let compactTag = tagSymbol?.withSymbolConfiguration(.init(paletteColors: [.white]))

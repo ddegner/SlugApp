@@ -1,8 +1,9 @@
 import AppKit
 
-/// Lives under the collection's reusable items and scrolls with them. The gray
-/// background joins adjacent selections. Only the current tile gets brackets.
+/// The sheet and its temporary zoom overlay have separate mounts. Only the
+/// zoom overlay draws blue corners, so zooming never moves the current photo.
 final class ContactSheetMounts: NSView {
+    private let zoomTarget: Bool
     private let backing = CAShapeLayer()
     private let outline = CAShapeLayer()
     private let corners = CAShapeLayer()
@@ -14,8 +15,9 @@ final class ContactSheetMounts: NSView {
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
+    init(zoomTarget: Bool = false) {
+        self.zoomTarget = zoomTarget
+        super.init(frame: .zero)
         setAccessibilityElement(false)
         wantsLayer = true
         for shape in [backing, outline, corners] {
@@ -48,8 +50,11 @@ final class ContactSheetMounts: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         let edge: NSColor = dark ? .white : .black
-        corners.strokeColor = (contrast ? edge : dark ? ReviewTheme.brackets : ReviewTheme.lightModeSheetBrackets).cgColor
-        corners.lineWidth = contrast ? 3 : 2
+        let style = ReviewTheme.photoCorners(dark: dark, increasedContrast: contrast)
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            corners.strokeColor = (zoomTarget ? NSColor.systemBlue : style.color).cgColor
+        }
+        corners.lineWidth = style.width
         backing.fillColor = NSColor(white: dark ? (contrast ? 0.38 : 0.29) : (contrast ? 0.61 : 0.74), alpha: 1).cgColor
         outline.strokeColor = contrast ? edge.withAlphaComponent(0.85).cgColor : nil
         outline.path = contrast ? backing.path?.normalized(using: .winding) : nil

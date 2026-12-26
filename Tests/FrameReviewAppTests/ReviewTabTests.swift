@@ -134,7 +134,7 @@ struct ReviewTabTests {
             let commandChanged = OSAllocatedUnfairLock(initialState: false)
             let focusChanged = OSAllocatedUnfairLock(initialState: false)
             let clipboardChanged = OSAllocatedUnfairLock(initialState: false)
-            withObservationTracking { _ = workspace.selectionMetadataScope } onChange: {
+            withObservationTracking { _ = workspace.selectionMetadataScope(in: .grid) } onChange: {
                 modeChanged.withLock { $0 = true }
             }
             withObservationTracking {
@@ -160,8 +160,12 @@ struct ReviewTabTests {
 
             tab.selection.insert(captures[2].id)
             #expect(modeChanged.withLock { $0 })
-            #expect(workspace.selectionMetadataScope?.captureIDs == tab.selection)
-            tab.selection.removeAll()
+            #expect(workspace.selectionMetadataScope(in: .grid)?.captureIDs == tab.selection)
+            #expect(workspace.selectionMetadataScope(in: .preview) == nil)
+            #expect(!workspace.reviewCommandAction(.deselectPhotos, surfaceMode: .preview).isEnabled)
+            workspace.reviewCommandAction(.deselectPhotos, surfaceMode: .grid).perform()
+            #expect(tab.selection.isEmpty && tab.anchor == nil)
+            #expect(tab.focus == captures[1].id)
             #expect(commandChanged.withLock { $0 })
             #expect(!workspace.reviewCommandAction(.deselectPhotos, surfaceMode: .grid).isEnabled)
         }

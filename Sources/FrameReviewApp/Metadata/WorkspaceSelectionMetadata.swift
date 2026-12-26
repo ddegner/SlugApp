@@ -189,7 +189,7 @@ extension Workspace {
     var selectionMetadataScope: SelectionMetadataScope? { selectionMetadataScope(in: activeReviewMode) }
 
     func selectionMetadataScope(in mode: ReviewMode) -> SelectionMetadataScope? {
-        guard let tab = activeTab, tab.canReviewPhotos, tab.selectionSize == .multiple else { return nil }
+        guard mode.supportsPhotoSelection, let tab = activeTab, tab.canReviewPhotos, tab.selectionSize == .multiple else { return nil }
         let visibleIDs = tab.selectedIDs(in: mode)
         guard visibleIDs.count >= 2 else { return nil }
         return SelectionMetadataScope(tabID: tab.id, leaseID: ObjectIdentifier(tab.lease), captureIDs: visibleIDs)

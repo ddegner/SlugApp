@@ -14,17 +14,20 @@ Each square on the Contact Sheet represents **one photograph**. It can be a RAW 
 | Where will my next keystroke go? | **Keyboard focus** identifies the active pane or field. |
 | Which photo am I looking at? | The corners identify **the current photo**. It stays current while I type a caption. |
 | Which photos have I chosen to work on? | Gray backgrounds show **selection**, my temporary working set. It can be empty. |
+| Which tags, ratings and colors am I seeing? | The toolbar shows the state of those **filters**. |
 | Which photos do I want to consider together? | **Tags** put candidates on the Light Table. |
 | How strongly do I prefer this photo? | **Stars** rank it. Zero means unrated. |
 | Which category or stage does it belong to? | A **color label** records a meaning I choose. |
 
 **Selection belongs to the task. Tags, stars and colors belong to the photograph.** These marks are saved. An unselected photo can be tagged, have five stars and carry a blue label. Changing one decision should leave the others alone.
 
+**Filters control what I see. Marks record what I’ve decided about a photograph.** Each toolbar filter toggles with one click. Fill alone shows its state. A solid symbol means included. An outline means excluded. Clicking a tag, star or color in the toolbar never changes a photograph’s marks. I can edit those marks in Details or directly on the photograph.
+
 **Focus determines what receives my keystrokes.** Among thumbnails, arrows let me look, Space lets me choose and Return lets me inspect. In a caption, Return starts a new line. Escape leaves the current task first. On the Contact Sheet with nothing to close, it clears my selection and keeps my place.
 
 **Finish the edit before moving on.** Direct edits to one photo save automatically. I can move freely between fields in a batch edit or paste. When I leave, I see how many photos will change and have two choices. **Apply** is the default. Return confirms it and I continue once the save succeeds. **Discard** continues without saving. If a save fails, I stay with the photos and the work I need to fix.
 
-**Views change how I look.** The Contact Sheet gives me an overview of a folder. Preview lets me examine one photo. Compare holds a reference still while I change the candidate. The Light Table brings tagged photos together so I can arrange and narrow the set. The filmstrip lets me browse without disturbing my choices. Details tells me about the photograph. Hover tells me about its files.
+**Views change how I look.** The Contact Sheet gives me an overview of a folder. In Preview I inspect and work on one photograph at a time. My selection stays on the Contact Sheet. Compare holds a reference still while I work on the candidate. The Light Table brings tagged photos together so I can arrange and narrow the set. The filmstrip lets me browse without disturbing my choices. Details tells me about the photograph. Hover tells me about its files.
 
 **Keep the photographs constant.** When I switch between Contact Sheet and Preview, the inactive window softens its controls and markings. I can still see where I was and what I chose. The photographs keep their color and brightness on either display.
 
