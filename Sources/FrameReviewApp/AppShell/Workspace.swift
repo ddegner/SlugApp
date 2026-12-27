@@ -701,7 +701,7 @@ final class Workspace {
             opened.scanDirectoryRevision = nil
             watchFolder(in: opened)
             if let stale = opened.scanTask {
-                opened.pendingFolderRefresh = .fullScan
+                opened.queueFolderRefresh(.fullScan, immediately: true)
                 stale.cancel()
             } else { scan(opened) }
         }
@@ -775,7 +775,7 @@ final class Workspace {
                 watchFolder(in: existing)
                 if let stale = existing.scanTask {
                     // The old task keeps its lease and hands scanning to the new lease when it exits.
-                    existing.pendingFolderRefresh = .fullScan
+                    existing.queueFolderRefresh(.fullScan, immediately: true)
                     stale.cancel()
                 } else {
                     scan(existing)
@@ -845,7 +845,7 @@ final class Workspace {
         tab.debounce = nil
         guard !tab.isDriveDisconnected else { return }
         watchFolder(in: tab)
-        tab.pendingFolderRefresh = .fullScan
+        tab.queueFolderRefresh(.fullScan, immediately: true)
         if let stale = tab.scanTask {
             stale.cancel()
         } else {
@@ -892,7 +892,7 @@ final class Workspace {
         editorialPastes = editorialPastes.filter { $0.value.tabID != tab.id || marksStore.isWriting($0.key) }
         finishMetadataAutosaves(in: tab)
         reviewSessions.saveBeforeClosing(tab)
-        tab.pendingFolderRefresh = nil
+        tab.clearPendingFolderRefresh()
         tab.scanTask?.cancel()
         tab.debounce?.cancel()
         tab.debounce = nil
@@ -935,7 +935,7 @@ final class Workspace {
             tab.isLoading = false
             tab.scanRootIdentity = nil
             tab.scanDirectoryRevision = nil
-            tab.pendingFolderRefresh = nil
+            tab.clearPendingFolderRefresh()
             tab.scanTask?.cancel()
             tab.debounce?.cancel()
             tab.debounce = nil
@@ -1032,8 +1032,13 @@ final class Workspace {
 
     func scheduleRefresh(_ tab: ReviewTab, change: FolderEvents.Change = .fullScan, immediately: Bool = false) {
         guard !browser.isSuspended(tab), !tab.isRenaming, !tab.isDriveDisconnected, tabs.contains(where: { $0.id == tab.id }) else { return }
-        tab.pendingFolderRefresh = tab.pendingFolderRefresh?.including(change) ?? change
-        if immediately {
+        tab.queueFolderRefresh(change, immediately: immediately)
+        schedulePendingFolderRefresh(tab)
+    }
+
+    private func schedulePendingFolderRefresh(_ tab: ReviewTab) {
+        // A verified remount can queue a scan while the canceled scan still owns the task.
+        if tab.pendingImmediateRefresh {
             startFolderRefresh(tab)
             return
         }
@@ -1053,7 +1058,7 @@ final class Workspace {
 
     func scan(_ tab: ReviewTab) {
         guard !tab.isRenaming, tabs.contains(where: { $0.id == tab.id }) else { return }
-        tab.pendingFolderRefresh = .fullScan
+        tab.queueFolderRefresh(.fullScan, immediately: true)
         startFolderRefresh(tab)
     }
 
@@ -1067,7 +1072,7 @@ final class Workspace {
         tab.debounce?.cancel()
         tab.debounce = nil
         guard tab.scanTask == nil else { return }
-        tab.pendingFolderRefresh = nil
+        tab.clearPendingFolderRefresh()
         guard tab.canScanCurrentLease() else { return }
         let changedNames: Set<String>? = if case let .files(names) = change, canRefreshChangedNames(in: tab) { names } else { nil }
         let expectedRoot = tab.scanRootIdentity
@@ -1088,7 +1093,7 @@ final class Workspace {
                 withExtendedLifetime(lease) {}
                 if let tab {
                     tab.scanTask = nil
-                    if tab.pendingFolderRefresh != nil { self?.startFolderRefresh(tab) }
+                    if tab.pendingFolderRefresh != nil { self?.schedulePendingFolderRefresh(tab) }
                 }
             }
             guard !Task.isCancelled else { return }
@@ -1138,7 +1143,9 @@ final class Workspace {
                         self.metadataSaves.write(for: from) ?? self.metadataSaves.write(for: photo.id)
                     }).first {
                         await write.value
-                        if !Task.isCancelled, tab.lease === lease { tab.pendingFolderRefresh = .fullScan }
+                        if !Task.isCancelled, tab.lease === lease {
+                            tab.queueFolderRefresh(.fullScan, immediately: true)
+                        }
                         return
                     }
                     let movedMarks = try followRegroupedPhotos(regrouped, in: tab)
@@ -1752,28 +1759,53 @@ final class Workspace {
         if window == .contactSheet { presentReviewWindow?(.preview) }
     }
 
+    @ObservationIgnored private var pendingContactSheetThumbnailSize: Double?
+    @ObservationIgnored private var pendingContactSheetThumbnailCommit: Task<Void, Never>?
+
     private var activeContactSheetGrid: GridController? {
         activeTab.flatMap { GridSurface.find(in: contactSheetWindow?.contentView, for: $0)?.owner }
     }
 
     var contactSheetZoomSize: Double {
-        activeContactSheetGrid?.liveZoomSize ?? preferences.thumbnailSize
+        activeContactSheetGrid?.liveZoomSize ?? pendingContactSheetThumbnailSize ?? preferences.thumbnailSize
     }
 
     func adjustContactSheetZoom(by steps: Int) {
         if activeContactSheetGrid?.zoomThumbnailsFromKeyboard(by: steps) == true { return }
-        commitContactSheetThumbnailSize(ContactSheetZoomSizing.keyboardSize(from: preferences.thumbnailSize, by: steps))
+        commitContactSheetThumbnailSize(ContactSheetZoomSizing.keyboardSize(from: contactSheetZoomSize, by: steps))
     }
 
     func setContactSheetThumbnailSize(_ size: Double) {
-        activeContactSheetGrid?.prepareSelectionForZoom(to: size)
+        let previous = contactSheetZoomSize
+        let changedPreference = preferences.thumbnailSize != size
+        activeContactSheetGrid?.prepareFocusForZoom(to: size)
         commitContactSheetThumbnailSize(size)
+        if !changedPreference, previous != size, let tab = activeTab {
+            activeContactSheetGrid?.update(generation: tab.layoutGeneration,
+                                           revealRequest: tab.contactSheetReveal,
+                                           ingestPresentation: tab.ingestGridPresentation)
+        }
     }
 
     func commitContactSheetThumbnailSize(_ size: Double) {
+        pendingContactSheetThumbnailCommit?.cancel()
+        pendingContactSheetThumbnailCommit = nil
+        pendingContactSheetThumbnailSize = nil
         guard preferences.thumbnailSize != size else { return }
         preferences.thumbnailSize = size
         savePreferences()
+    }
+
+    func deferContactSheetThumbnailSizeCommit(_ size: Double) {
+        pendingContactSheetThumbnailCommit?.cancel()
+        pendingContactSheetThumbnailSize = size
+        pendingContactSheetThumbnailCommit = Task { [weak self] in
+            guard let self, !Task.isCancelled, let pending = pendingContactSheetThumbnailSize else { return }
+            pendingContactSheetThumbnailCommit = nil
+            pendingContactSheetThumbnailSize = nil
+            guard activeContactSheetGrid?.liveZoomSize == nil else { return }
+            commitContactSheetThumbnailSize(pending)
+        }
     }
 
     func updateVisible(in tab: ReviewTab, afterMark: MarkAdvance? = nil, surfaceMode: ReviewMode? = nil,

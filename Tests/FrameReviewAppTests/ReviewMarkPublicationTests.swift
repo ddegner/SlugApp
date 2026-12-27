@@ -5,6 +5,44 @@ import Testing
 
 @MainActor
 struct ReviewMarkPublicationTests {
+    @Test func folderTagCountRequiresReadableTagsAndIncludesLocalAndQueuedChoices() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (workspace, tab, reader) = (fixture.workspace, fixture.tab, fixture.reader)
+        let photos = Array(tab.captures.prefix(4))
+        tab.replaceCaptures(photos, complete: true, marks: [:], ratings: [:])
+        let store = workspace.marksStore
+        store.setLocalMark(LocalMark(picked: true), for: photos[1].id)
+        workspace.folderTabs.activate(tab.id)
+        let first = Task { await workspace.loadViewportReviewMarks(photos, in: tab) }
+        let batch = try await reader.batch(0)
+        try #require(batch == photos)
+        #expect(workspace.knownTagCount(in: tab) == nil)
+        reader.complete(0, values: [
+            .init(rating: nil, label: nil, tagged: true),
+            .init(rating: nil, label: nil),
+            .init(rating: nil, label: nil, unreadable: [.rating]),
+            .init(rating: nil, label: nil, unreadable: [.tag])
+        ])
+        await first.value
+        #expect(workspace.knownTagCount(in: tab) == nil)
+
+        let last = Task { await workspace.loadViewportReviewMarks([photos[3]], in: tab) }
+        _ = try await reader.batch(1)
+        reader.complete(1, values: [.init(rating: nil, label: nil)])
+        await last.value
+        #expect(workspace.knownTagCount(in: tab) == 2)
+        let command = UUID()
+        store.showQueuedMark(.tag(false), command: command, for: photos[1].id)
+        #expect(workspace.knownTagCount(in: tab) == 1)
+        _ = store.finishQueuedMark(command, for: photos[1].id)
+        #expect(workspace.knownTagCount(in: tab) == 2)
+        try Data([1, 2]).write(to: photos[3].primary.url, options: .atomic)
+        let changed = try await scanTestCaptures(in: fixture.photos)
+        tab.replaceCaptures(Array(changed.prefix(4)), complete: true, marks: [:], ratings: [:])
+        #expect(workspace.knownTagCount(in: tab) == nil)
+    }
+
     @Test(arguments: [false, true], [false, true])
     func tagReadFailureBelongsToTheUnreadablePhoto(unreadableFirst: Bool, clearingFolder: Bool) async throws {
         let fixture = try await Fixture()

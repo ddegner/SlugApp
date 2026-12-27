@@ -42,8 +42,10 @@ final class ReviewFolderMonitor {
             if event.name == NSWorkspace.didMountNotification, let volume {
                 workspace.reviewVolumeDidMount(at: volume)
             }
-            workspace.recheckAfterActivation()
-            if event.name == NSApplication.didBecomeActiveNotification { startPolling(workspace) }
+            if event.name == NSApplication.didBecomeActiveNotification {
+                workspace.recheckAfterActivation()
+                startPolling(workspace)
+            }
         }
         if NSApp?.isActive == true { startPolling(workspace) }
     }

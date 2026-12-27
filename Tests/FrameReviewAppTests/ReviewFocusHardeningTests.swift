@@ -36,6 +36,10 @@ struct ReviewFocusHardeningTests {
         workspace.folderRenameInProgress = true
         #expect(!workspace.handleReviewTab(tab, in: window, role: .contactSheet))
         workspace.folderRenameInProgress = false
+        workspace.commandPalette = .manual(.contactSheet)
+        #expect(!workspace.handleReviewTab(tab, in: window, role: .contactSheet))
+        #expect(first.currentEditor() === window.firstResponder)
+        workspace.commandPalette = nil
         #expect(!workspace.handleReviewTab(tab, in: window, role: .preview))
         #expect(workspace.handleReviewTab(tab, in: window, role: .contactSheet))
         #expect(second.currentEditor() === window.firstResponder)
@@ -44,6 +48,81 @@ struct ReviewFocusHardeningTests {
         #expect(!workspace.handleReviewTab(tab, in: window, role: .contactSheet))
         #expect(second.currentEditor() === window.firstResponder)
         _ = await quit.value
+    }
+
+    @Test func emptyFoldersAreSkippedDuringTabAndOpenFocus() throws {
+        let window = makeWindow()
+        defer { window.close() }
+        let outline = FocusableOutlineView(frame: CGRect(x: 0, y: 0, width: 140, height: 200))
+        let photo = PhotoFocusView(frame: CGRect(x: 150, y: 0, width: 140, height: 200))
+        let caption = NSTextField(string: "Caption")
+        caption.frame = CGRect(x: 10, y: 220, width: 200, height: 24)
+        for view in [outline, photo, caption] { window.contentView?.addSubview(view) }
+        let folders = FolderListFocus()
+        folders.outline = outline
+        folders.hasNavigableRows = false
+
+        let coordinator = ReviewFocusCoordinator(target: .grid)
+        coordinator.folderNavigation = folders
+        let photoOwner = UUID()
+        coordinator.registerPhotoNavigation(owner: photoOwner, isVisible: true, focus: {})
+        coordinator.attachPhotoNavigation(photo, owner: photoOwner)
+        let fieldOwner = UUID()
+        coordinator.register(.metadata(.caption), owner: fieldOwner, order: [0], focus: {})
+        coordinator.attach(caption, to: .metadata(.caption), owner: fieldOwner)
+
+        coordinator.focusFoldersOnOpen(in: window)
+        #expect(window.firstResponder !== outline)
+
+        try #require(window.makeFirstResponder(photo))
+        #expect(coordinator.advanceField(backwards: true, in: window))
+        #expect(caption.currentEditor() === window.firstResponder)
+        #expect(coordinator.advanceField(backwards: false, in: window))
+        #expect(window.firstResponder === photo)
+
+        folders.hasNavigableRows = true
+        #expect(coordinator.advanceField(backwards: true, in: window))
+        #expect(window.firstResponder === outline)
+        #expect(coordinator.advanceField(backwards: false, in: window))
+        #expect(window.firstResponder === photo)
+    }
+
+    @Test func ingestChoiceAccessibilitySeparatesCursorFromCheckedState() {
+        #expect(IngestChoiceAccessibility.label(name: "EOS_DIGITAL", detail: "Card") == "EOS_DIGITAL, Card")
+        #expect(IngestChoiceAccessibility.label(name: "Work", detail: nil) == "Work")
+        #expect(IngestChoiceAccessibility.hint(checked: false, isCursor: false).isEmpty)
+        #expect(IngestChoiceAccessibility.hint(checked: true, isCursor: false).isEmpty)
+        #expect(IngestChoiceAccessibility.hint(checked: false, isCursor: true) == "Current row. Press Space to check.")
+        #expect(IngestChoiceAccessibility.hint(checked: true, isCursor: true) == "Current row. Press Space to uncheck.")
+    }
+
+    @Test func closedWindowIsNotPresentedAndSidebarNodeCancelsClearedAuthorization() async throws {
+        let router = WindowRouter()
+        #expect(router.isPresented(.contactSheet))
+        let window = makeWindow()
+        defer { window.close() }
+        router.register(window, as: .contactSheet)
+        window.orderFront(nil)
+        #expect(router.isPresented(.contactSheet))
+        router.register(nil, as: .contactSheet)
+        #expect(!router.isPresented(.contactSheet))
+
+        let root = testTemporaryDirectory.appending(path: "SidebarNode-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let node = FolderSidebarNode(FolderReference(path: root.path, bookmark: nil))
+        let gate = AsyncStream<Void>.makeStream()
+        // Register the request synchronously before testing cancellation.
+        let pending = Task.immediate {
+            try await node.rootLease(for: AnyHashable("src")) {
+                for await _ in gate.stream {}
+                try Task.checkCancellation()
+                return FolderLease(root)
+            }
+        }
+        node.clearAuthorization()
+        gate.continuation.finish()
+        await #expect(throws: CancellationError.self) { _ = try await pending.value }
     }
 
     @Test func disabledSwiftUIProxiesLeaveTheTabOrderAndRejoinWhenEnabled() async throws {
@@ -206,6 +285,9 @@ struct ReviewFocusHardeningTests {
                     .reviewMetadataFocus(.metadata(.headline), isFocused: false, focus: {})
             }.padding()
         }
+    }
+    private final class FocusableOutlineView: NSOutlineView {
+        override var acceptsFirstResponder: Bool { true }
     }
     private final class PhotoFocusView: NSView {
         override var acceptsFirstResponder: Bool { true }

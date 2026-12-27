@@ -31,16 +31,7 @@ final class GridScrollView: NSScrollView {
 
     @objc func showFolderShelfForAccessibility() -> Bool {
         guard let owner, owner.acceptsContactSheetScrolling, !owner.folderShelfIsOpen else { return false }
-        folderPull = ContactSheetFolderPull()
         owner.setFolderShelfVisible(true)
-        return true
-    }
-
-    @discardableResult
-    func closeFolderShelf() -> Bool {
-        folderPull = ContactSheetFolderPull()
-        guard let owner, owner.folderShelfIsOpen else { return false }
-        owner.setFolderShelfVisible(false)
         return true
     }
 
@@ -51,6 +42,21 @@ final class GridScrollView: NSScrollView {
 
 @MainActor
 final class GridSurface: NSCollectionView, NSMenuItemValidation {
+    private struct PhotoPress {
+        let image: PhotoCapture.ImageIdentity
+        let lease: FolderLease
+        let point: NSPoint
+        let modifiers: NSEvent.ModifierFlags
+
+        @MainActor func currentPhoto(in owner: GridController) -> PhotoCapture? {
+            let tab = owner.tab
+            guard tab === owner.workspace.activeTab, tab.lease === lease, tab.canReviewPhotos,
+                  !owner.workspace.reviewInteractionBlocked, tab.position[image.id] != nil,
+                  let photo = tab.byID[image.id], photo.imageIdentity == image else { return nil }
+            return photo
+        }
+    }
+
     private struct ArrangementPress {
         let id: String
         let location: NSPoint
@@ -65,9 +71,11 @@ final class GridSurface: NSCollectionView, NSMenuItemValidation {
     private var arrangementAutoscroll: Timer?
     private var arrangementIndicator: ArrangementInsertionIndicator?
     private let fileDrag = ReviewPhotoDrag()
-    private var photoPress: (capture: PhotoCapture, point: NSPoint, modifiers: NSEvent.ModifierFlags)?
+    private var photoPress: PhotoPress?
     weak var owner: GridController?
     override var acceptsFirstResponder: Bool { true }
+
+    isolated deinit { cancelArrangementPointer() }
 
     override func becomeFirstResponder() -> Bool {
         guard super.becomeFirstResponder() else { return false }
@@ -85,12 +93,13 @@ final class GridSurface: NSCollectionView, NSMenuItemValidation {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window == nil { cancelArrangementPointer() }
+        if window == nil { cancelPointer() }
         owner?.contactSheetWindowDidChange(to: window)
     }
 
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
+        owner?.refreshContactSheetRenditionIfNeeded()
     }
 
     static func find(in view: NSView?, for tab: ReviewTab) -> GridSurface? {
@@ -102,8 +111,7 @@ final class GridSurface: NSCollectionView, NSMenuItemValidation {
     }
 
     override func mouseDown(with event: NSEvent) {
-        cancelArrangementPointer()
-        photoPress = nil
+        cancelPointer()
         owner?.workspace.windowRouter.thumbnailClick.finish(before: event)
         guard let owner, !owner.workspace.reviewInteractionBlocked else { return }
         if event.modifierFlags.contains(.control) {
@@ -114,7 +122,7 @@ final class GridSurface: NSCollectionView, NSMenuItemValidation {
         owner.finishThumbnailZoomForInteraction()
         let location = convert(event.locationInWindow, from: nil)
         guard let index = indexPathForItem(at: location) else {
-            owner.workspace.clearSelection(surfaceMode: owner.surfaceMode, keepingFocus: true)
+            owner.workspace.clearSelection(surfaceMode: .grid, keepingFocus: true)
             return
         }
         guard let capture = owner.capture(at: index) else { return }
@@ -130,7 +138,8 @@ final class GridSurface: NSCollectionView, NSMenuItemValidation {
             return
         }
         if event.clickCount == 1, !event.modifierFlags.contains(.shift) {
-            photoPress = (capture, event.locationInWindow, flags)
+            photoPress = PhotoPress(image: capture.imageIdentity, lease: owner.tab.lease,
+                                    point: event.locationInWindow, modifiers: flags)
             return
         }
         owner.choose(at: index, modifiers: event.modifierFlags, opensPreview: doubleClick)
@@ -139,12 +148,12 @@ final class GridSurface: NSCollectionView, NSMenuItemValidation {
     override func mouseUp(with event: NSEvent) {
         if let photoPress {
             self.photoPress = nil
-            guard let owner, owner.tab === owner.workspace.activeTab else { return }
+            guard let owner, let capture = photoPress.currentPhoto(in: owner) else { return }
             if photoPress.modifiers.isEmpty, let window {
-                owner.workspace.windowRouter.thumbnailClick.begin(photoPress.capture, in: owner.tab,
-                    mode: owner.surfaceMode, workspace: owner.workspace, window: window)
+                owner.workspace.windowRouter.thumbnailClick.begin(capture, in: owner.tab,
+                    mode: .grid, workspace: owner.workspace, window: window)
             } else {
-                owner.selectFrame(photoPress.capture.id, modifiers: photoPress.modifiers)
+                owner.selectFrame(capture.id, modifiers: photoPress.modifiers)
             }
             return
         }
@@ -155,7 +164,8 @@ final class GridSurface: NSCollectionView, NSMenuItemValidation {
         if let press = photoPress, let owner {
             guard hypot(event.locationInWindow.x - press.point.x, event.locationInWindow.y - press.point.y) >= 5 else { return }
             photoPress = nil
-            beginPhotoDrag(press.capture, event: event, owner: owner)
+            guard let capture = press.currentPhoto(in: owner) else { return }
+            beginPhotoDrag(capture, event: event, owner: owner)
             return
         }
         if !routeArrangementPointer(event) { super.mouseDragged(with: event) }
@@ -228,7 +238,7 @@ final class GridSurface: NSCollectionView, NSMenuItemValidation {
                 owner.workspace.moveArrangement(ids, to: target.boundary, in: owner.tab)
             }
         } else if let capture = owner.tab.byID[press.id], let window {
-            owner.workspace.windowRouter.thumbnailClick.begin(capture, in: owner.tab, mode: owner.surfaceMode,
+            owner.workspace.windowRouter.thumbnailClick.begin(capture, in: owner.tab, mode: .grid,
                                                               workspace: owner.workspace, window: window)
         }
     }
@@ -263,6 +273,12 @@ final class GridSurface: NSCollectionView, NSMenuItemValidation {
         }
     }
 
+    func cancelPointer() {
+        photoPress = nil
+        cancelArrangementPointer()
+    }
+
+    // Layout changes invalidate drop positions. An ordinary press follows its original photo.
     func cancelArrangementPointer() {
         arrangementPress = nil
         if let monitor = arrangementPointerMonitor { NSEvent.removeMonitor(monitor) }
@@ -313,7 +329,7 @@ final class GridSurface: NSCollectionView, NSMenuItemValidation {
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if menuItem.action == #selector(selectAll(_:)), let owner {
-            return owner.workspace.reviewCommandAction(.selectAllPhotos, surfaceMode: owner.surfaceMode).isEnabled
+            return owner.workspace.reviewCommandAction(.selectAllPhotos, surfaceMode: .grid).isEnabled
         }
         return menuItem.action != #selector(copy(_:)) || photoCopy?.isEnabled == true
     }
@@ -323,7 +339,7 @@ final class GridSurface: NSCollectionView, NSMenuItemValidation {
             super.selectAll(sender)
             return
         }
-        owner.workspace.reviewCommandAction(.selectAllPhotos, surfaceMode: owner.surfaceMode).perform()
+        owner.workspace.reviewCommandAction(.selectAllPhotos, surfaceMode: .grid).perform()
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {

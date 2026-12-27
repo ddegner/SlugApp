@@ -9,8 +9,7 @@ extension ReviewMarksEntry {
         case .some(1): "1 star"
         case .some(let number): "\(number) stars"
         }
-        let label = displayedLabel
         return [selected.map { $0 ? "Selected" : "Unselected" }, displayedTag ? "Tagged" : "Untagged", stars,
-                label.isEmpty ? "No color label" : "\(label) label"].compactMap { $0 }.joined(separator: ", ")
+                LocalLabel.accessibilityDescription(for: displayedLabel)].compactMap { $0 }.joined(separator: ", ")
     }
 }

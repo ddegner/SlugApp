@@ -21,7 +21,8 @@ struct EyeFocusInput: Sendable {
         let leaseID = ObjectIdentifier(lease)
         let request: ReviewImageRequest
         if let rendered, rendered.leaseID == leaseID, rendered.belongs(to: capture),
-           rendered.request.url == capture.primary.url, rendered.request.representation != .thumbnail {
+           rendered.request.url == capture.primary.url, rendered.request.representation != .thumbnail,
+           rendered.image.cameraFrame == nil {
             request = rendered.request
             image = rendered.image.image
         } else {

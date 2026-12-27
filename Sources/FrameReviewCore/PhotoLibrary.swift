@@ -157,6 +157,12 @@ private extension Array where Element == PhotoFile {
 }
 
 public struct PhotoCapture: Identifiable, Hashable, Sendable {
+    public struct ImageIdentity: Equatable, Hashable, Sendable {
+        public let id: String
+        public let primary: PhotoFile
+        public let raster: PhotoFile?
+    }
+
     public enum ImageSidecarReason: Sendable {
         case contentCredentials, noEmbeddingSupport
     }
@@ -173,6 +179,7 @@ public struct PhotoCapture: Identifiable, Hashable, Sendable {
 
     public var primary: PhotoFile { files.primaryImage! }
     public var raster: PhotoFile? { files.first { $0.role == .developedImage } }
+    public var imageIdentity: ImageIdentity { ImageIdentity(id: id, primary: primary, raster: raster) }
     public var filename: String { primary.url.lastPathComponent }
     /// Split photographs keep their existing IDs when a companion arrives or leaves.
     public var usesFilenameID: Bool { hasAmbiguousCompanions || isIndependentImage }

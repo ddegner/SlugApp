@@ -4,8 +4,57 @@ import Foundation
 import SwiftUI
 import Testing
 @testable import FrameReviewApp
+@testable import FrameReviewCore
 
 struct InspectorHistogramTests {
+    @MainActor
+    @Test(arguments: [true, false])
+    func pausedHistogramResumesForTheSamePhoto(hideDetails: Bool) async throws {
+        let root = testTemporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let image = try makeImage(width: 1, height: 1, pixels: [64, 128, 196, 255])
+        let data = try #require(NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [:]))
+        try data.write(to: root.appending(path: "photo.jpg"))
+        let photos = try await scanTestCaptures(in: root)
+        let photo = try #require(photos.first)
+        let request = PreviewRequestPlan.quickRequest(for: photo, pairedJPEG: true)
+        let media = MediaPipeline()
+        await media.handleMemoryPressure(.warning)
+        let histogram = InspectorHistogramView(request: request, media: media, lease: FolderLease(root), compact: false)
+        let host = NSHostingView(rootView: histogram.environment(\.reviewPaneIsVisible, true))
+        let window = NSWindow(contentRect: NSRect(x: -2000, y: 0, width: 278, height: 110),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.close() }
+
+        func waitForWaiters(_ count: Int) async throws {
+            let deadline = ContinuousClock.now + .seconds(3)
+            while await media.memoryPressureWaiterCount != count, ContinuousClock.now < deadline {
+                host.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            let waiting = await media.memoryPressureWaiterCount
+            try #require(waiting == count)
+        }
+        try await waitForWaiters(1)
+        #expect(media.peekCachedThumbnail(for: request) == nil)
+        if hideDetails {
+            host.rootView = histogram.environment(\.reviewPaneIsVisible, false)
+            try await waitForWaiters(0)
+        }
+        await media.handleMemoryPressure(.normal)
+        if hideDetails { host.rootView = histogram.environment(\.reviewPaneIsVisible, true) }
+        let deadline = ContinuousClock.now + .seconds(3)
+        while media.peekCachedThumbnail(for: request) == nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(media.peekCachedThumbnail(for: request) != nil)
+        try await waitForWaiters(0)
+    }
+
     @Test func rgbBinsShareThePeakAndExcludeTransparentPixels() throws {
         let image = try makeImage(width: 4, height: 1, pixels: [
             255, 0, 0, 255,

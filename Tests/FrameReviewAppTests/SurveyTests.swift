@@ -1149,6 +1149,25 @@ struct SurveyTests {
         await workspace.writeTask?.value
     }
 
+    @Test func untagFolderCountsAFilteredOutTagAlongsideNeverTaggedPhotos() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (workspace, tab) = (fixture.workspace, fixture.tab)
+        workspace.showSurvey()
+        await tab.allRatingsTask?.value
+        let tagged = try #require(fixture.photos.last)
+        workspace.setPicked(true, for: [tagged], in: tab, surfaceMode: .grid)
+        await workspace.metadataSaves.drainWrites()
+        workspace.setFilenameQuery("portrait", in: tab)
+        #expect(tab.position[tagged.id] == nil)
+        #expect(tab.survey.frames.map(\.id) == [tagged.id])
+        #expect(workspace.reviewCommandAction(.untagAll, surfaceMode: .grid).title == "Untag Entire Folder (1)")
+        #expect(workspace.reviewCommandAction(.untagAll, surfaceMode: .survey).title == "Untag Entire Folder (1)")
+        workspace.select(fixture.photos[0].id, surfaceMode: .grid)
+        try await #require(workspace.rate(3, surfaceMode: .grid)).value
+        #expect(workspace.knownTagCount(in: tab) == 1)
+    }
+
     @Test func emptySurveyFollowsTagsAndUntagAllIsOneUndoableFolderEdit() async throws {
         let fixture = try await Fixture()
         defer { fixture.close() }
@@ -1169,8 +1188,13 @@ struct SurveyTests {
         workspace.setFilenameQuery("portrait", in: tab)
         let selection = tab.selection
         #expect(tab.visible.count == 2)
-        #expect(ShortcutCommand.untagAll.title == "Untag All")
-        workspace.reviewCommandAction(.untagAll, surfaceMode: .grid).perform()
+        #expect(ShortcutCommand.untagAll.title == "Untag Entire Folder")
+        let untagAllAction = workspace.reviewCommandAction(.untagAll, surfaceMode: .grid)
+        #expect(untagAllAction.title == "Untag Entire Folder (\(frames.count))")
+        let bindings = ShortcutPreset.builtIns[0].bindings
+        #expect(CommandSearch.results(for: "untag all", among: ShortcutCommand.allCases, bindings: bindings).first?.command == .untagAll)
+        #expect(CommandSearch.results(for: "untag this photo", among: ShortcutCommand.allCases, bindings: bindings).contains { $0.command == .removeFromSurvey })
+        untagAllAction.perform()
         await workspace.metadataSaves.drainWrites()
         #expect(tab.survey.frames.isEmpty)
         #expect(tab.selection == selection)

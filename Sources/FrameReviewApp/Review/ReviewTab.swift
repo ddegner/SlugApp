@@ -16,6 +16,7 @@ final class ReviewTab: Identifiable {
     private(set) var canWrite: Bool
     private(set) var includesSubfolders: Bool
     private(set) var scannedCaptures: [PhotoCapture] = []
+    private(set) var collidingFilenameStems: Set<String> = []
     private(set) var pendingTrashIDs: Set<String> = []
     var captures: [PhotoCapture] {
         let hidden = pendingTrashIDs
@@ -310,7 +311,18 @@ final class ReviewTab: Identifiable {
     @ObservationIgnored var scanTask: Task<Void, Never>?
     @ObservationIgnored private(set) var folderScopeGeneration = 0
     @ObservationIgnored var publishedFolderScopeGeneration = 0
-    @ObservationIgnored var pendingFolderRefresh: FolderEvents.Change?
+    @ObservationIgnored private(set) var pendingFolderRefresh: FolderEvents.Change?
+    @ObservationIgnored private(set) var pendingImmediateRefresh = false
+
+    func queueFolderRefresh(_ change: FolderEvents.Change = .fullScan, immediately: Bool = false) {
+        pendingFolderRefresh = pendingFolderRefresh?.including(change) ?? change
+        if immediately { pendingImmediateRefresh = true }
+    }
+
+    func clearPendingFolderRefresh() {
+        pendingFolderRefresh = nil
+        pendingImmediateRefresh = false
+    }
     @ObservationIgnored var withheldIngestImages: Set<String> = []
     @ObservationIgnored var scanRootIdentity: FolderScanRootIdentity?
     @ObservationIgnored var scanDirectoryRevision: FolderDirectoryRevision?
@@ -417,6 +429,10 @@ final class ReviewTab: Identifiable {
         guard canReviewPhotos, let reference else { return nil }
         _ = scannedCaptures // A filtered-out reference still needs to update after a scan.
         return byID[reference]
+    }
+
+    func keepsExtensionInTileLabel(for filename: String) -> Bool {
+        collidingFilenameStems.contains((filename as NSString).deletingPathExtension.lowercased())
     }
 
     var visibleSelectionOrFirst: PhotoCapture? {
@@ -634,11 +650,16 @@ final class ReviewTab: Identifiable {
         captureGeneration &+= 1
         var capturesByID = [String: PhotoCapture](minimumCapacity: captures.count)
         var positions = [String: Int](minimumCapacity: captures.count)
+        var stems = Set<String>(minimumCapacity: captures.count)
+        var collisions = Set<String>()
         for (index, capture) in captures.enumerated() {
             let previous = capturesByID.updateValue(capture, forKey: capture.id)
             precondition(previous == nil, "Duplicate capture ID")
             positions[capture.id] = index
+            let stem = (capture.filename as NSString).deletingPathExtension.lowercased()
+            if !stems.insert(stem).inserted { collisions.insert(stem) }
         }
+        collidingFilenameStems = collisions
         let regrouped = matches.moves
         if !matches.replaced.isEmpty { followPhotos { matches.replaced.contains($0) ? nil : $0 } }
         if complete, completedOnce {

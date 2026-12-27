@@ -90,11 +90,16 @@ struct InlineNameEditorTests {
             #expect(!FileManager.default.fileExists(atPath: renamed.path))
             #expect(window.firstResponder === grid)
         case "blur":
-            let otherTarget = NSView()
-            #expect(window.makeFirstResponder(otherTarget) || window.makeFirstResponder(nil))
+            let otherField = NSTextField(string: "Caption")
+            otherField.frame = NSRect(x: 0, y: 0, width: 120, height: 24)
+            scroll.addSubview(otherField)
+            defer { otherField.removeFromSuperview() }
+            #expect(window.makeFirstResponder(otherField))
             try await Task.sleep(for: .milliseconds(25))
             #expect(FileManager.default.fileExists(atPath: alpha.path))
             #expect(!FileManager.default.fileExists(atPath: renamed.path))
+            #expect(window.firstResponder === otherField.currentEditor())
+            #expect(window.firstResponder !== grid)
         default:
             Issue.record("Unexpected finish mode \(finish)")
         }

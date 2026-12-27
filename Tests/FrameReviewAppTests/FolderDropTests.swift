@@ -1220,6 +1220,71 @@ extension FolderDropTests {
         }
     }
 
+    @Test func finderSelectionEndsAnExistingFilenameSearch() async throws {
+        try await withWorkspace { workspace, root in
+            let folder = try makeFolder("Search", in: root)
+            let b = folder.appending(path: "B.JPG")
+            try Data([1]).write(to: folder.appending(path: "A.JPG"))
+            try Data([2]).write(to: b)
+            workspace.openDroppedFolders([FolderLease(folder)])
+            let tab = try #require(workspace.activeTab)
+            await tab.scanTask?.value
+            let window = openDropWindow(workspace)
+            defer { closeDropWindow(window, workspace: workspace) }
+            let field = FilenameFindTextField(frame: NSRect(x: 10, y: 10, width: 240, height: 24))
+            window.contentView?.addSubview(field)
+            field.stringValue = "A.JPG"
+            workspace.setFilenameQuery(field.stringValue, in: tab)
+            try #require(window.makeFirstResponder(field))
+            try #require(window.firstResponder is NSTextView)
+
+            await workspace.openFinderDocuments(FinderDocuments([b]))
+            let opened = try #require(workspace.activeTab)
+            await opened.scanTask?.value
+            let photo = try #require(opened.captures.first { $0.filename == "B.JPG" })
+            #expect(opened.filenameQuery.isEmpty)
+            #expect(opened.focus == photo.id)
+            #expect(opened.selection == [photo.id])
+            #expect(workspace.notice == nil)
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func finishFinderSelectionDoesNotHijackPendingEditOrModal(modal: Bool) async throws {
+        try await withWorkspace { workspace, root in
+            let folder = try makeFolder("Protect", in: root)
+            let a = folder.appending(path: "A.JPG")
+            let b = folder.appending(path: "B.JPG")
+            try Data([1]).write(to: a)
+            try Data([2]).write(to: b)
+            workspace.openDroppedFolders([FolderLease(folder)])
+            let tab = try #require(workspace.activeTab)
+            await tab.scanTask?.value
+            let first = try #require(tab.captures.first { $0.filename == "A.JPG" })
+            tab.choose(first.id, extending: false, toggling: false)
+            workspace.setFilenameQuery("A.JPG", in: tab)
+
+            tab.pendingFinderPhotos = [b]
+            let window = openDropWindow(workspace)
+            defer { closeDropWindow(window, workspace: workspace) }
+            if modal {
+                workspace.folderRenameInProgress = true
+            } else {
+                let editor = NSTextView(frame: window.contentView!.bounds)
+                window.contentView?.addSubview(editor)
+                try #require(window.makeFirstResponder(editor))
+            }
+            workspace.finishFinderSelection(in: tab)
+            #expect(tab.pendingFinderPhotos.isEmpty)
+            #expect(workspace.notice?.contains("try Open With again") == true)
+            if !modal { #expect(window.firstResponder is NSTextView) }
+            #expect(tab.filenameQuery == "A.JPG")
+            #expect(tab.focus == first.id)
+            #expect(tab.selection == [first.id])
+            workspace.folderRenameInProgress = false
+        }
+    }
+
     @Test func newerClipboardContentWinsWhilePhotoCopyWaitsForMetadata() async throws {
         try await withWorkspace { workspace, root in
             let folder = try makeFolder("Pending", in: root)

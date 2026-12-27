@@ -35,12 +35,19 @@ struct FinderDocuments {
 
 extension Workspace {
     func openFinderDocuments(_ documents: FinderDocuments) async {
+        guard !isQuitting, !hasReviewModal else { return }
+        // Only end the search that preceded Open With. An editor opened during
+        // authorization or scanning belongs to a newer interaction.
+        if documents.groups.first?.photos.isEmpty == false {
+            FilenameFindField.endEditing(in: contactSheetWindow)
+        }
         var leases: [FolderLease] = []
         var photos: [String: [URL]] = [:]
         let original = activeID
         let navigation = activeTab?.navigationGeneration
         for group in documents.groups {
-            guard !isQuitting else { return }
+            guard !isQuitting, !hasReviewModal,
+                  activeID == original, activeTab?.navigationGeneration == navigation else { return }
             let lease: FolderLease
             if let grant = group.lease { lease = grant }
             else if let grant = try? await access.open(FolderReference(path: group.folder.path, bookmark: nil)) {
@@ -84,6 +91,12 @@ extension Workspace {
         guard tab === activeTab, !tab.pendingFinderPhotos.isEmpty else { return }
         let requested = tab.pendingFinderPhotos
         tab.pendingFinderPhotos = []
+        guard !isQuitting else { return }
+        guard !hasReviewModal, pendingMetadataEdit(in: tab.id) == nil,
+              !(contactSheetWindow?.firstResponder is NSTextView) else {
+            notice = "Couldn’t select the photos from Finder while a dialog or edit was open. Finish it and try Open With again."
+            return
+        }
         let caseSensitive = PhotoLibrary.caseSensitiveNames(at: tab.lease.url)
         func name(_ file: URL) -> String {
             PhotoLibrary.identifierComponent(file.lastPathComponent, caseSensitive: caseSensitive)

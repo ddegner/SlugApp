@@ -35,6 +35,13 @@ final class FolderSidebarNode: Identifiable {
         return lease
     }
 
+    func clearAuthorization() {
+        authorization?.task.cancel()
+        authorization = nil
+    }
+
+    isolated deinit { authorization?.task.cancel() }
+
     func updateChildren(_ references: [FolderReference]) {
         let existing = Dictionary(uniqueKeysWithValues: children.map { ($0.id, $0) })
         children = references.map { existing[$0.path] ?? FolderSidebarNode($0) }

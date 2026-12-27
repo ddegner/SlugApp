@@ -147,7 +147,7 @@ struct ReviewCustomSort: Sendable {
             case .editorial(let field): field.value(in: metadata)
             case .mark(.rating): rating.map { .number(Decimal($0)) }
             case .mark(.className): label.flatMap { $0 == .none ? nil : .text($0.title) }
-            case .mark(.label): .textValue(portableLabel ?? label.flatMap { $0 == .none ? nil : $0.title })
+            case .mark(.label): .textValue(portableLabel ?? label?.portableValue)
             case .mark(.classNumber): label.map { .number(Decimal($0.photoMechanicClass)) }
             case .mark(.tag): tagged.map { .number(Decimal($0 ? 1 : 0)) }
             case .crop: hasCrop.map { .number(Decimal($0 ? 1 : 0)) }

@@ -33,7 +33,8 @@ final class WindowRouter {
 
     func isPresented(_ role: ReviewWindow) -> Bool {
         _ = presentationRevision
-        guard let window = window(for: role) else { return true }
+        guard let registration = registrations[role] else { return true }
+        guard registration.isActive, let window = registration.window else { return false }
         return window.isVisible && !window.isMiniaturized
     }
 

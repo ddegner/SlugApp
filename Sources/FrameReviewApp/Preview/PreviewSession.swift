@@ -19,6 +19,7 @@ final class PreviewTransform {
     @ObservationIgnored private var pinchStart: (zoom: PreviewMagnification, longSide: CGFloat)?
     @ObservationIgnored private var dragOrigin: CGPoint?
     @ObservationIgnored private var pinchScale: CGFloat = 1
+    var isInteracting: Bool { gestureZoom != nil || pinchStart != nil || dragOrigin != nil }
 
     func cancel() {
         guard gestureZoom != nil || pinchStart != nil || dragOrigin != nil else { return }
@@ -105,6 +106,8 @@ final class PreviewSession {
     let filmstrip = FilmstripViewport()
     let candidateLoader = PreviewLoader()
     let referenceLoader = PreviewLoader()
+    @ObservationIgnored let thumbnailLookahead = PreviewLookahead(.thumbnail)
+    @ObservationIgnored let fitLookahead = PreviewLookahead(.fit)
     @ObservationIgnored var navigationKeys = PreviewNavigationKeys()
     private enum FitNavigation { case idle, single, repeating }
     private var fitNavigation = FitNavigation.idle
@@ -117,7 +120,11 @@ final class PreviewSession {
         self.panes = panes
     }
 
-    isolated deinit { fitSettleTask?.cancel() }
+    isolated deinit {
+        fitSettleTask?.cancel()
+        thumbnailLookahead.cancel()
+        fitLookahead.cancel()
+    }
 
     func loader(isReference: Bool) -> PreviewLoader { isReference ? referenceLoader : candidateLoader }
     var focus: PreviewFocus = .canvas
@@ -152,9 +159,15 @@ final class PreviewSession {
         }
     }
 
+    func cancelEyeZoom(clearingStatus: Bool = true) {
+        eyeZoomRequest = nil
+        if clearingStatus { eyeZoomStatus = nil }
+    }
+
     func cancelInteractions() {
         candidate.cancel()
         reference.cancel()
+        cancelEyeZoom()
     }
 
     func transform(isReference: Bool) -> PreviewTransform { isReference ? reference : candidate }

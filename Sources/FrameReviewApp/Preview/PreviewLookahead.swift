@@ -85,7 +85,13 @@ final class PreviewLookahead {
             guard active[request] == nil, !isCached else { continue }
             let id = UUID()
             let task = Task(priority: .utility) { [weak self] in
-                _ = try? await media.image(for: request, priority: priority)
+                do {
+                    _ = try await media.image(for: request, priority: priority)
+                } catch is CancellationError {
+                    withExtendedLifetime(lease) {}
+                    if self?.active[request]?.id == id { self?.active.removeValue(forKey: request) }
+                    return
+                } catch {}
                 withExtendedLifetime(lease) {}
                 guard let self, active[request]?.id == id else { return }
                 active.removeValue(forKey: request)

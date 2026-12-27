@@ -62,6 +62,7 @@ struct PreviewViewport: View {
                 offset = point
                 // Programmatic anchor placement must not echo a clamped axis back to its peer.
                 guard position.isPositionedByUser, !pinching, !dragging else { return }
+                session.cancelEyeZoom()
                 transform.scrolled(to: point, in: geometry)
                 session.moved(isReference: isReference)
             }
@@ -145,7 +146,7 @@ struct PreviewViewport: View {
                 demandChanged(demand.pixels, demand.immediate)
             }
         }
-        .onChange(of: capture) { _, _ in
+        .onChange(of: capture?.imageIdentity) { _, _ in
             cancel()
             measuredLongSide = originalLongSide ?? provisionalLongSide
         }
@@ -173,7 +174,7 @@ struct PreviewViewport: View {
 
     private var permitsInteraction: Bool {
         guard !workspace.hasReviewModal, !workspace.isQuitting, let tab = workspace.activeTab,
-            let capture, (isReference ? tab.pinned : tab.previewFocused) == capture
+            let capture, (isReference ? tab.pinned : tab.previewFocused)?.imageIdentity == capture.imageIdentity
         else { return false }
         return true
     }
@@ -210,6 +211,7 @@ struct PreviewViewport: View {
         DragGesture(minimumDistance: 3).onChanged { value in
             guard permitsInteraction, canPan, !pinching else { return }
             if !dragging {
+                session.cancelEyeZoom()
                 transform.beginDrag(in: geometry)
                 dragging = true
                 focus.wrappedValue = .canvas

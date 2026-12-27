@@ -5,11 +5,14 @@ import Observation
 @MainActor @Observable
 final class PreviewLoader {
     private struct Target: Equatable {
-        let capture: PhotoCapture
+        let image: PhotoCapture.ImageIdentity
         let tabID: UUID
         let lease: ObjectIdentifier
         let navigation: UInt64
         let traceID: UInt64
+
+        var captureID: String { image.id }
+        var filename: String { image.primary.url.lastPathComponent }
     }
 
     private(set) var rendered: PreviewLoadedFrame?
@@ -29,23 +32,30 @@ final class PreviewLoader {
         cancelWork()
         target = next
         self.lease = lease
-        if rendered?.belongs(to: next.capture) != true || rendered?.leaseID != next.lease { rendered = nil }
-        if quickPreview?.belongs(to: next.capture) != true || quickPreview?.leaseID != next.lease { quickPreview = nil }
+        if rendered?.belongs(to: next.image) != true || rendered?.leaseID != next.lease { rendered = nil }
+        if quickPreview?.belongs(to: next.image) != true || quickPreview?.leaseID != next.lease { quickPreview = nil }
         failure = nil
-        ReviewTrace.record("target_published", id: next.traceID, capture: next.capture.filename, generation: next.navigation)
+        ReviewTrace.record("target_published", id: next.traceID, capture: next.filename, generation: next.navigation)
+    }
+
+    private func publishRendered(_ frame: PreviewLoadedFrame) {
+        rendered = frame
+        cancelQuick()
+        quickPreview = nil
+        cancelFallback()
     }
 
     /// Called by the model at navigation commitment, before SwiftUI constructs the next body.
     func accept(_ capture: PhotoCapture?, in tab: ReviewTab, using media: MediaPipeline, isSteppingFit: Bool = false) {
         guard let capture else { suspend(); return }
-        let next = Target(capture: capture, tabID: tab.id, lease: ObjectIdentifier(tab.lease),
+        let next = Target(image: capture.imageIdentity, tabID: tab.id, lease: ObjectIdentifier(tab.lease),
                           navigation: tab.navigationGeneration, traceID: tab.navigationTraceID)
         guard target != next else { return }
         setTarget(next, lease: tab.lease)
         var original: ReviewImageRequest?
         if demand.wantsOriginal {
-            let detail = reviewRequest(capture, representation: .detail, pixels: 8192, pairedJPEG: false)
-            original = media.peekCachedInspectionRequest(for: detail) ?? detail.cachedInspectionRequest()
+            let detail = PreviewRequestPlan.detailRequest(for: capture)
+            original = PreviewRequestPlan.cachedOriginal(for: detail, in: media)
         }
         let plan = PreviewRequestPlan(capture: capture, demand: demand, knownOriginal: original)
         let request = isSteppingFit ? PreviewRequestPlan.browsingFit(for: plan.fit) : plan.primary
@@ -59,13 +69,14 @@ final class PreviewLoader {
                    request: ReviewImageRequest, quick: ReviewImageRequest?, using media: MediaPipeline,
                    priority: ReviewImagePriority, isReference: Bool) {
         // An old view update must never replace a target already committed by a newer key event.
-        guard tab.byID[capture.id] == capture,
-              (isReference ? tab.pinned : tab.previewFocused) == capture else { return }
+        let image = capture.imageIdentity
+        guard tab.byID[capture.id]?.imageIdentity == image,
+              (isReference ? tab.pinned : tab.previewFocused)?.imageIdentity == image else { return }
         self.demand = demand
         let leaseID = ObjectIdentifier(tab.lease)
-        if target?.capture != capture || target?.lease != leaseID || target?.tabID != tab.id {
+        if target?.image != image || target?.lease != leaseID || target?.tabID != tab.id {
             setTarget(
-                Target(capture: capture, tabID: tab.id, lease: leaseID,
+                Target(image: image, tabID: tab.id, lease: leaseID,
                        navigation: tab.navigationGeneration, traceID: tab.navigationTraceID),
                 lease: tab.lease)
         }
@@ -77,7 +88,7 @@ final class PreviewLoader {
     private func load(_ preferred: ReviewImageRequest, quick quickRequest: ReviewImageRequest?,
                       using media: MediaPipeline, priority: ReviewImagePriority, cachedFit: ReviewImageRequest? = nil) {
         guard let target, let lease else { return }
-        let alreadyLoaded = rendered?.request == preferred && rendered?.captureID == target.capture.id
+        let alreadyLoaded = rendered?.request == preferred && rendered?.captureID == target.captureID
         // A return visit can show the full Fit immediately without starting a larger decode.
         let request: ReviewImageRequest
         let cached: ReviewImage?
@@ -89,13 +100,15 @@ final class PreviewLoader {
             cached = alreadyLoaded ? nil : media.peekCachedImage(for: preferred)
         }
         if let cached {
-            ReviewTrace.record("loader_memory_hit", id: target.traceID, capture: target.capture.filename)
-            rendered = PreviewLoadedFrame(captureID: target.capture.id, request: request,
-                                          image: cached, leaseID: target.lease)
+            ReviewTrace.record("loader_memory_hit", id: target.traceID, capture: target.filename)
+            publishRendered(PreviewLoadedFrame(captureID: target.captureID, request: request,
+                                               image: cached, leaseID: target.lease))
         }
         let stamp = generation
         if primary != request {
             primaryWork?.cancel()
+            primaryWork = nil
+            cancelFallback()
             primary = request
             failure = nil
             if !alreadyLoaded && cached == nil {
@@ -105,9 +118,9 @@ final class PreviewLoader {
                         let image = try await media.image(for: request, priority: priority)
                         guard let self, !Task.isCancelled, self.target == target, generation == stamp,
                               primary == request else { return }
-                        rendered = PreviewLoadedFrame(captureID: target.capture.id, request: request,
-                                                      image: image, leaseID: target.lease)
-                        ReviewTrace.record("image_accepted", id: target.traceID, capture: target.capture.filename,
+                        publishRendered(PreviewLoadedFrame(captureID: target.captureID, request: request,
+                                                           image: image, leaseID: target.lease))
+                        ReviewTrace.record("image_accepted", id: target.traceID, capture: target.filename,
                                            generation: target.navigation)
                         primaryWork = nil
                     } catch is CancellationError {
@@ -120,20 +133,21 @@ final class PreviewLoader {
                 }
             }
         }
-        if quick != quickRequest {
-            quickWork?.cancel()
-            quick = quickRequest
-            if let quickRequest, rendered == nil {
+        let desiredQuick = rendered == nil ? quickRequest : nil
+        if quick != desiredQuick {
+            cancelQuick()
+            quick = desiredQuick
+            if let quickRequest = desiredQuick {
                 if let image = media.peekCachedThumbnail(for: quickRequest) {
-                    quickPreview = PreviewLoadedFrame(captureID: target.capture.id, request: quickRequest,
+                    quickPreview = PreviewLoadedFrame(captureID: target.captureID, request: quickRequest,
                                                       image: image, leaseID: target.lease)
                 } else {
                     quickWork = Task(priority: .userInitiated) { [weak self] in
                         defer { withExtendedLifetime(lease) {} }
                         guard let image = try? await media.image(for: quickRequest, priority: .preview),
                               let self, !Task.isCancelled, self.target == target, generation == stamp,
-                              quick == quickRequest else { return }
-                        quickPreview = PreviewLoadedFrame(captureID: target.capture.id, request: quickRequest,
+                              quick == quickRequest, rendered == nil else { return }
+                        quickPreview = PreviewLoadedFrame(captureID: target.captureID, request: quickRequest,
                                                           image: image, leaseID: target.lease)
                         quickWork = nil
                     }
@@ -144,18 +158,25 @@ final class PreviewLoader {
 
     func loadFallback(detail: ReviewImageRequest, preview: ReviewImageRequest,
                       using media: MediaPipeline, priority: ReviewImagePriority) {
-        fallbackWork?.cancel()
-        guard let target, let lease else { return }
+        cancelFallback()
+        guard let target, let lease, primary == detail else { return }
         let stamp = generation
         fallbackWork = Task(priority: .userInitiated) { [weak self] in
             defer { withExtendedLifetime(lease) {} }
             guard let image = try? await media.image(for: preview, priority: priority),
                   let self, !Task.isCancelled, self.target == target, generation == stamp,
-                  rendered?.request != detail, media.peekCachedImage(for: detail) == nil else { return }
-            rendered = PreviewLoadedFrame(captureID: target.capture.id, request: preview,
+                  primary == detail, rendered?.request != detail, media.peekCachedImage(for: detail) == nil else { return }
+            rendered = PreviewLoadedFrame(captureID: target.captureID, request: preview,
                                           image: image, leaseID: target.lease)
+            cancelQuick()
+            quickPreview = nil
             fallbackWork = nil
         }
+    }
+
+    func cancelFallback() {
+        fallbackWork?.cancel()
+        fallbackWork = nil
     }
 
     func suspend() {
@@ -167,11 +188,17 @@ final class PreviewLoader {
         failure = nil
     }
 
+    private func cancelQuick() {
+        quickWork?.cancel()
+        quickWork = nil
+        quick = nil
+    }
+
     private func cancelWork() {
         generation &+= 1
         primaryWork?.cancel(); primaryWork = nil; primary = nil
-        quickWork?.cancel(); quickWork = nil; quick = nil
-        fallbackWork?.cancel(); fallbackWork = nil
+        cancelQuick()
+        cancelFallback()
     }
 
     isolated deinit { cancelWork() }

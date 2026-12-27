@@ -62,11 +62,19 @@ enum LocalLabel: String, Codable, CaseIterable, Identifiable, Sendable {
         switch self {
         case .amber: "Yellow"
         case .violet: "Purple"
+        case .trash: "Black"
         default: rawValue
         }
     }
 
-    var portableValue: String { self == .none ? "" : title }
+    // Class 8 is called Black in the interface. Keep existing XMP workflows on “Trash”.
+    var portableValue: String {
+        switch self {
+        case .none: ""
+        case .trash: rawValue
+        default: title
+        }
+    }
     var reviewLabel: KnownLabel { KnownLabel(portable: portableValue) }
 
     func matches(_ portable: String) -> Bool {
@@ -119,6 +127,14 @@ enum LocalLabel: String, Codable, CaseIterable, Identifiable, Sendable {
     static func swatchColor(for label: String) -> NSColor? {
         guard !label.isEmpty else { return nil }
         return allCases.first(where: { $0.matches(label) })?.swatchColor ?? .systemGray
+    }
+
+    static func accessibilityDescription(for label: String) -> String {
+        guard !label.isEmpty else { return "No color label" }
+        if let builtIn = matchingPortableLabel(label), builtIn != .none {
+            return "\(builtIn.title) label"
+        }
+        return "Custom label “\(label)”"
     }
 }
 

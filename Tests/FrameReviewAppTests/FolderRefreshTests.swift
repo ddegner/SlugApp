@@ -75,6 +75,44 @@ struct FolderRefreshTests {
         #expect(tab.pendingFolderRefresh == nil && tab.debounce == nil && tab.scanTask == nil)
     }
 
+    @Test func queuedFullScanDuringActiveScanUsesDebounceWhileImmediateScanRunsImmediately() async throws {
+        let root = try makeFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data([1]).write(to: root.appending(path: "A.JPG"))
+        let gate = AsyncStream<Void>.makeStream()
+        let entered = OSAllocatedUnfairLock(initialState: false)
+        defer { gate.continuation.finish() }
+        let workspace = testWorkspace(supportDirectory: root.appending(path: "Support")) { url, previous, observe in
+            AsyncThrowingStream { continuation in
+                Task {
+                    entered.withLock { $0 = true }
+                    for await _ in gate.stream {}
+                    do {
+                        for try await batch in PhotoLibrary.scan(url, previousCaptures: previous, observe: observe) {
+                            continuation.yield(batch)
+                        }
+                        continuation.finish()
+                    } catch {
+                        continuation.finish(throwing: error)
+                    }
+                }
+            }
+        }
+        let tab = addUnwatchedTab(for: root, to: workspace)
+        defer { workspace.close(tab) }
+        workspace.scan(tab)
+        try #require(await eventually { entered.withLock { $0 } })
+        // Queue a non-immediate fullScan while the first scan is running.
+        workspace.scheduleRefresh(tab, change: .fullScan, immediately: false)
+        gate.continuation.finish()
+        await tab.scanTask?.value
+        // Follow-up fullScan must be debounced instead of immediately restarting a second scan.
+        #expect(tab.debounce != nil)
+        #expect(tab.scanTask == nil)
+        tab.debounce?.cancel()
+        tab.debounce = nil
+    }
+
     @Test func backgroundChecksFindExternalEditsWithNoFolderWatcher() async throws {
         let root = try makeFolder()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -190,7 +228,8 @@ struct FolderRefreshTests {
         #expect(tab.byID[captureC.id]?.primary.revision != captureC.primary.revision)
     }
 
-    @Test func driveEjectionRejectsAnOldScanAndWaitsForTheFreshCompleteListing() async throws {
+    @Test(arguments: [false, true])
+    func driveEjectionRejectsAnOldScanAndWaitsForTheFreshCompleteListing(remountBeforeScanExits: Bool) async throws {
         let root = try makeFolder()
         defer { try? FileManager.default.removeItem(at: root) }
         let volume = root.appending(path: "Volume", directoryHint: .isDirectory)
@@ -232,10 +271,18 @@ struct FolderRefreshTests {
         #expect(workspace.currentSelection.isEmpty)
         #expect(!workspace.reviewCommandAction(.tag, surfaceMode: .grid).isEnabled)
         #expect(outdated.isCancelled)
+        if remountBeforeScanExits {
+            workspace.reviewVolumeDidMount(at: volume)
+            #expect(tab.pendingImmediateRefresh)
+        }
         feed.requests[1].stream.yield(original)
         feed.requests[1].stream.finish()
         await outdated.value
         #expect(tab.isDriveDisconnected)
+        if remountBeforeScanExits {
+            try #require(tab.scanTask != nil)
+            #expect(tab.debounce == nil)
+        }
 
         try FileManager.default.removeItem(at: removed)
         let added = photos.appending(path: "03 Arrived.JPG")
@@ -246,7 +293,7 @@ struct FolderRefreshTests {
         let batches = try await snapshots(in: photos)
         let partial = try #require(batches.first { !$0.isComplete })
         let fresh = try #require(batches.last)
-        workspace.reviewVolumeDidMount(at: volume)
+        if !remountBeforeScanExits { workspace.reviewVolumeDidMount(at: volume) }
         try #require(await eventually { feed.requests.count == 3 })
         #expect(feed.requests[2].previous == nil)
         feed.requests[2].stream.yield(partial)

@@ -10,9 +10,9 @@ This review compares the [design reference](design-reference.md#one-meaning-for-
 
 The grid had keyboard focus. The fourth photo was the focused image. All six photos were unselected. That distinction worked. Three things were harder to read.
 
-- **Which version is this?** An adjacent JPEG and TIFF showed the same name because the [caption drops the extension first](../Sources/FrameReviewApp/Review/ReviewPhotoTileOverlay.swift#L20). When names would collide, shorten the middle and keep the unique suffix and extension, such as `…0218_AtEdge.jpg` and `…0218_AtEdge.tif`. Keep the full file list on hover.
-- **What is the rating?** All six photos had three stars. The sheet mixed ★★★ and 3★ [according to filename length](../Sources/FrameReviewApp/Review/ReviewPhotoTileOverlay.swift#L197). Choose one rating style per thumbnail size. In the [toolbar](design-reference.md#one-meaning-for-each-cue), five filled stars mean all five ratings are included.
-- **Why is Find Commands unavailable?** Its toolbar help said “Select a photo in this view.” The [availability check](../Sources/FrameReviewApp/AppShell/ReviewCommandActions.swift#L349) depends on the active window and command palette. A [generic fallback](../Sources/FrameReviewApp/AppShell/ReviewCommandActions.swift#L329) can suggest selection. Explain the actual condition. Reserve selection advice for actions that require it.
+- **Which version is this? (implemented)** When adjacent photos in a folder share a stem (such as a JPEG and a TIFF), [PhotoTileFilename](../Sources/FrameReviewApp/Review/ReviewPhotoTileOverlay.swift) shortens the middle while preserving the unique suffix and extension (such as `…0218_AtEdge.jpg` and `…0218_AtEdge.tif`). Hover keeps the full file list.
+- **What is the rating? (implemented)** [PhotoTileOverlay](../Sources/FrameReviewApp/Review/ReviewPhotoTileOverlay.swift) chooses one rating style (`★★★` or `3★`) per thumbnail width rather than varying by filename length.
+- **Why is Find Commands unavailable? (implemented)** [ReviewCommandActions](../Sources/FrameReviewApp/AppShell/ReviewCommandActions.swift) reports the actual window or palette condition for Find Commands and reserves `"Select a photo in this view."` for commands that require a selection.
 
 ## One sequence exposes the problem
 
@@ -42,15 +42,11 @@ The [edit tests](../Tests/FrameReviewAppTests/BatchTemplateReviewTests.swift) ve
 
 In Preview and Compare, [Details](../Sources/FrameReviewApp/Metadata/WorkspaceSelectionMetadata.swift) follows the same candidate as the mark shortcuts. Select two or more photos on the Contact Sheet or Light Table to edit a group.
 
-On the sheet, with just A selected and C as the focused image, [Details disables C’s mark buttons](../Sources/FrameReviewApp/Metadata/InspectorSections.swift#L50) while T still targets A.
-
-**Remaining question.** How should Details reflect the target when A is selected and C is the focused image on the sheet?
+**Details target on the Contact Sheet (implemented).** Details follows `editingTarget` in both windows, showing the selected photo’s filename and marks when A is selected and C is focused, matching **T**.
 
 ### 3. Copy and Print follow inspection in Preview and Compare (implemented)
 
-The [file command rules](../Sources/FrameReviewApp/Review/ReviewPhotoDrag.swift) resolve the displayed candidate once for Copy Photos, Print and Open in macOS Preview. Start group work on the Contact Sheet or Light Table.
-
-**Remaining proposal.** Review the targets of Copy, Print and Reveal during single-photo Light Table inspection.
+The [file command rules](../Sources/FrameReviewApp/Review/ReviewPhotoDrag.swift) resolve the displayed candidate once for Copy Photos, Print, Reveal and Open in macOS Preview, including during single-photo Light Table inspection. Start group work on the Contact Sheet or Light Table overview.
 
 ### 4. Filtering narrows the selection (implemented)
 
@@ -58,21 +54,17 @@ Select A and B. Scrolling past B keeps it selected. [Filtering B out of the Cont
 
 ## Make movement predictable
 
-### 5. Preview has two starting points
+### 5. Preview entry points (implemented)
 
-With only A selected and C as the focused image, [Return opens C while the Preview menu can open A](../Tests/FrameReviewAppTests/ReviewWindowTests.swift#L917). [An existing Preview window](../Sources/FrameReviewApp/AppShell/Workspace.swift#L1549) can instead come forward in Compare.
+When Preview is closed, `showPreview` opens the focused image via `openPreview`, matching Return and double-click. When Preview is already open, `showPreview` raises the window with its layout intact.
 
 **Double-click (implemented).** [Double-clicking a thumbnail](design-reference.md#keep-the-keyboard-with-the-work) inspects that photo without changing the selection. A single click chooses it. The [pointer tests](../Tests/FrameReviewAppTests/ThumbnailClickTests.swift) cover the sheet, arrangements and the Light Table.
 
-**Remaining proposal.** Make **Inspect Focused Image** consistent across Return, the toolbar and Find Commands. Reserve **Show Preview Window** for raising a window with its layout intact. Keep **Open in macOS Preview** distinct.
+### 6. Keyboard focus visibility and empty Folders (implemented)
 
-### 6. The keyboard can be hard to locate
-
-[Folders can receive focus](../Sources/FrameReviewApp/Review/ReviewFocusCoordinator.swift#L157) without a navigable row. Its [row shading](../Sources/FrameReviewApp/Folders/FolderSidebarView.swift#L449) depends on a highlighted row. The [grid](../Sources/FrameReviewApp/Review/ReviewGridSurface.swift#L73) uses a thin pane outline. An empty sidebar is a particular visibility risk.
+[ReviewFocusCoordinator](../Sources/FrameReviewApp/Review/ReviewFocusCoordinator.swift) skips an empty or closed Folders sidebar when there are no navigable rows, and [handleReviewTab](../Sources/FrameReviewApp/Review/ReviewWindowKeyMonitor.swift) yields Tab while Find Commands is active.
 
 **Window focus (implemented).** [Corner contrast](design-reference.md#one-meaning-for-each-cue) follows the active window. The corners stay in place when Tab moves into Details. The insertion point identifies the field receiving input. The [window tests](../Tests/FrameReviewAppTests/ReviewWindowTests.swift) cover activation and Increase Contrast.
-
-**Remaining proposal.** Keep the Command Bar or editor in control while active. Otherwise skip empty and closed Folders when photos are available. Check forward and reverse Tab in both windows.
 
 ### 7. Light Table navigation (implemented) and filmstrip selection
 
@@ -88,12 +80,12 @@ With A and B selected and B as the focused image, [⌘-clicking B and pressing S
 
 **Toolbar filters (implemented).** The [toolbar](design-reference.md#one-meaning-for-each-cue) shows and toggles filters in one click. Solid symbols indicate inclusion and outlines indicate exclusion. Tagged and Untagged have separate controls. Show Selected stays in the menu and Find Commands. The [toolbar tests](../Tests/FrameReviewAppTests/ReviewWindowTests.swift) cover both windows and saved layouts.
 
-| What collides | Proposed correction |
+| What collided | Correction (implemented) |
 | --- | --- |
-| [Untag All](../Sources/FrameReviewApp/AppShell/ReviewCommandActions.swift#L482) includes filtered photos. The table’s [× removes one tag](../Sources/FrameReviewApp/Preview/SurveyCanvas.swift#L81). The filmstrip’s [× means rejected](../Sources/FrameReviewApp/Preview/PreviewFilmstrip.swift#L490). | Name **Untag Entire Folder**, show the affected count when known and retain Undo. Use a tag removal symbol and **Untag This Photo** for one. Reserve the rejection mark for a rejected rating. |
-| The [black label is named Trash](../Sources/FrameReviewApp/Review/ReviewModels.swift#L20). **Move to Trash** is a file operation. The open sheet also showed gray swatches described as “None label” alongside photos with “No color label.” | Call the built-in swatch **Black**. Distinguish [custom text](../Sources/FrameReviewApp/Review/ReviewModels.swift#L105) such as **Custom label “None”** from an absent label. Preserve existing metadata. Use **Color Label** consistently, including the filter’s spoken name. |
-| Ingest separates the cursor from checked rows visually, but [announces the cursor as selected](../Sources/FrameReviewApp/Transfers/IngestChoiceList.swift#L122). | Announce the current row and its checked state separately. Verify that arrows leave the chosen sources and destinations intact and Space toggles just one. |
-| At the time of review, the [guide](guide.md#choosing-photos) called the tag a checkmark and grouped Export, Rename and Trash under the Copy Photos rule. | Check the guide, shortcut help and [command titles](../Sources/FrameReviewApp/AppShell/ShortcutCatalog.swift#L469) against the [current targets](design-reference.md#targets), active view and shortcut preset. |
+| Untag All included filtered photos; the table’s × removed one tag while the filmstrip’s × meant rejected. | Named **Untag Entire Folder** with the known tagged count and Undo. The Light Table hover control uses `tag.slash` with **Untag This Photo**. |
+| The black label was named Trash, colliding with **Move to Trash**, and custom `"None"` text read as “None label.” | Built-in swatch is named **Black** while preserving legacy `"Trash"` XMP reads. VoiceOver distinguishes **Custom label “None”** from **No color label** and announces **Color Label Filter**. |
+| Ingest announced the keyboard cursor row as selected via `.isSelected`. | [IngestChoiceList](../Sources/FrameReviewApp/Transfers/IngestChoiceList.swift) keeps checkbox state separate from cursor navigation and announces the current row via hint. |
+| Guide and command text previously referred to Untag All and the table’s × button. | Updated [guide.md](guide.md) and [design-reference.md](design-reference.md) to match current targets and labels. |
 
 ## Keep what already works
 

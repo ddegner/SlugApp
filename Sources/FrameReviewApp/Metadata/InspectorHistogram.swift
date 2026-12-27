@@ -94,25 +94,33 @@ struct InspectorHistogramView: View {
     let lease: FolderLease
     let compact: Bool
     @Environment(\.reviewPaneIsVisible) private var isPaneVisible
-    @State private var finished: (work: Work, state: InspectorHistogramState)?
+    @State private var result: (work: Work, state: InspectorHistogramState)?
 
     var body: some View {
         let work = isPaneVisible ? request.map { Work(request: $0, lease: ObjectIdentifier(lease)) } : nil
         let state: InspectorHistogramState = if let work {
-            finished?.work == work ? finished?.state ?? .loading : .loading
+            result?.work == work ? result?.state ?? .loading : .loading
         } else { .paused }
         InspectorHistogramGraph(state: state, compact: compact)
             .task(id: work, priority: .utility) {
-                guard let work, finished?.work != work else { return }
+                guard let work else { return }
+                if let result, result.work == work {
+                    guard case .paused = result.state else { return }
+                }
                 defer { withExtendedLifetime(lease) {} }
-                do {
-                    let state = try await load(work.request)
-                    guard !Task.isCancelled else { return }
-                    finished = (work, state)
-                } catch is CancellationError {
-                    return
-                } catch {
-                    if !Task.isCancelled { finished = (work, .unavailable) }
+                while !Task.isCancelled {
+                    do {
+                        let state = try await load(work.request)
+                        if !Task.isCancelled { result = (work, state) }
+                        return
+                    } catch is CancellationError {
+                        guard !Task.isCancelled else { return }
+                        result = (work, .paused)
+                        await media.waitForMemoryPressureRelief()
+                    } catch {
+                        if !Task.isCancelled { result = (work, .unavailable) }
+                        return
+                    }
                 }
             }
     }

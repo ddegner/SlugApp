@@ -469,7 +469,7 @@ private struct PreviewFilmstripTile: View, Equatable {
                 if let cached { cached } else {
                     try? await workspace.media.image(for: request, priority: priority)
                 }
-            guard !Task.isCancelled, tab.lease === lease, tab.byID[capture.id] == capture else { return }
+            guard !Task.isCancelled, tab.lease === lease, tab.byID[capture.id]?.imageIdentity == capture.imageIdentity else { return }
             guard let value else { failedRequest = request; return }
             failedRequest = nil
             rendition = (request, value)

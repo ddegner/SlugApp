@@ -6,18 +6,42 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct FolderSidebarAppearanceTests {
-    @Test func folderIconIsGrayAtRestAndColoredWhenHovered() async throws {
+    @Test func folderIconsUseTheirNaturalColorForKeyboardFocusOrHover() throws {
         _ = NSApplication.shared
         // AppKit cacheDisplay omits SwiftUI compositor effects such as saturation.
         let resting = try iconBitmap(includesSubfolders: false)
         let hovered = try iconBitmap(includesSubfolders: false, isHovered: true)
+        let focused = try iconBitmap(includesSubfolders: false, sidebarFocused: true)
         let stacked = try iconBitmap(includesSubfolders: true)
+        let focusedStack = try iconBitmap(includesSubfolders: true, sidebarFocused: true)
 
         #expect(chromaticPixels(resting) == 0)
         #expect(chromaticPixels(hovered) > 10)
+        #expect(chromaticPixels(focused) == chromaticPixels(hovered))
         #expect(chromaticPixels(stacked) == 0)
+        #expect(chromaticPixels(focusedStack) > 10)
         try save(resting, name: "icon-resting")
         try save(hovered, name: "icon-hovered")
+    }
+
+    @Test func keyboardHighlightMovesIndependentlyOfTheOpenFolder() {
+        let root = UUID()
+        let opened = FolderSidebarView.RowID.open(root)
+        let child = FolderSidebarView.RowID.openChild(parent: root, path: "/Shoot/Edited")
+        let favorite = FolderSidebarView.RowID.favorite("/Shoot/Edited")
+        let active = Color(nsColor: .selectedContentBackgroundColor)
+        let current = Color(nsColor: .unemphasizedSelectedContentBackgroundColor)
+        var highlights = FolderSidebarHighlights(opened: opened, selection: opened)
+        #expect(highlights.background(for: opened) == current)
+        highlights.hasFocus = true
+        #expect(highlights.background(for: opened) == active)
+        highlights.selection = child
+        #expect(highlights.background(for: child) == active)
+        #expect(highlights.background(for: opened) == current)
+        #expect(highlights.background(for: favorite) == .clear)
+        highlights.hasFocus = false
+        #expect(highlights.background(for: child) == .clear)
+        #expect(highlights.background(for: opened) == current)
     }
 
     @Test func sidebarRendersBothAppearancesAndKeepsLegacyLocationsReachable() async throws {
@@ -43,6 +67,7 @@ struct FolderSidebarAppearanceTests {
         for scheme in [ColorScheme.light, .dark] {
             let view = FolderSidebarView(workspace: workspace)
                 .defaultAppStorage(defaults)
+                .environment(\.appearsActive, true)
                 .preferredColorScheme(scheme)
                 .frame(width: 250, height: 280)
                 .background(scheme == .dark ? Color(nsColor: ReviewTheme.sidebar) : Color(nsColor: .windowBackgroundColor))
@@ -53,13 +78,24 @@ struct FolderSidebarAppearanceTests {
             window.contentView = host
             await layout(host)
             let outline = try #require(descendants(host).compactMap { $0 as? NSOutlineView }.first)
-            #expect(outline.selectionHighlightStyle == .none) // Preserve the neutral sidebar selection.
+            #expect(outline.selectionHighlightStyle == .none) // Slug draws the two highlights.
             // Two section groups, two draggable header rows, and three folder rows.
             #expect(outline.numberOfRows == 7)
             try save(bitmap(host), name: scheme == .light ? "sidebar-light" : "sidebar-dark")
             #expect(window.makeFirstResponder(outline))
             await layout(host)
+            try save(bitmap(host), name: scheme == .light ? "sidebar-current-light" : "sidebar-current-dark")
+            let otherRow = outline.selectedRow == 2 ? outline.numberOfRows - 1 : 2
+            outline.selectRowIndexes(IndexSet(integer: otherRow), byExtendingSelection: false)
+            await layout(host)
+            #expect(outline.selectedRow == otherRow)
+            #expect(workspace.browser.current?.reference.path == open.path)
             try save(bitmap(host), name: scheme == .light ? "sidebar-keyboard-light" : "sidebar-keyboard-dark")
+            outline.selectRowIndexes(IndexSet(integer: 4), byExtendingSelection: false)
+            await layout(host)
+            #expect(outline.selectedRow == 4)
+            #expect(workspace.folderPicker == nil)
+            try save(bitmap(host), name: scheme == .light ? "sidebar-add-light" : "sidebar-add-dark")
             window.close()
         }
     }
@@ -167,9 +203,9 @@ struct FolderSidebarAppearanceTests {
 
     }
 
-    private func iconBitmap(includesSubfolders: Bool, isHovered: Bool = false) throws -> NSBitmapImageRep {
+    private func iconBitmap(includesSubfolders: Bool, isHovered: Bool = false, sidebarFocused: Bool = false) throws -> NSBitmapImageRep {
         let renderer = ImageRenderer(content: FolderSidebarIcon(
-            includesSubfolders: includesSubfolders, isHovered: isHovered
+            includesSubfolders: includesSubfolders, isHovered: isHovered, sidebarFocused: sidebarFocused
         ).padding(8))
         renderer.scale = 2
         return NSBitmapImageRep(cgImage: try #require(renderer.cgImage))

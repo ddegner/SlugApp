@@ -9,13 +9,14 @@ import Testing
 @Suite(.serialized)
 struct FolderSidebarNavigationTests {
     @Test(arguments: [ReviewWindow.contactSheet, .preview])
-    func visibleFoldersStartTheWindowAndKeepFocusThroughReturn(role: ReviewWindow) async throws {
+    func visibleFoldersStartTheWindowAndReturnFocusesTheContactSheetGrid(role: ReviewWindow) async throws {
         _ = NSApplication.shared
         let fixture = try Fixture()
         defer { fixture.remove() }
         let root = try fixture.folder("Shoot")
         let child = try fixture.folder("Shoot/Selects")
         for folder in [root, child] { try Data([1]).write(to: folder.appending(path: "A.JPG")) }
+        try Data([2]).write(to: child.appending(path: "B.JPG"))
         let workspace = fixture.workspace()
         defer { for tab in workspace.tabs { workspace.close(tab) } }
         let foldersKey = role == .contactSheet ? "reviewContactSheetShowsSources" : "reviewPreviewShowsFolders"
@@ -27,7 +28,9 @@ struct FolderSidebarNavigationTests {
         workspace.activeTab?.mode = role == .contactSheet ? .grid : .preview
         let view = role == .contactSheet ? AnyView(WorkspaceView(workspace: workspace))
                                         : AnyView(PreviewWindowView(workspace: workspace))
-        let host = NSHostingController(rootView: view)
+        // SwiftPM's offscreen host may not be the foreground app. Model an active window
+        // without stealing focus from the desktop. The UI test covers native key delivery.
+        let host = NSHostingController(rootView: view.environment(\.appearsActive, true))
         let window = NSWindow(contentViewController: host)
         window.isReleasedWhenClosed = false
         window.setContentSize(NSSize(width: 1120, height: 720))
@@ -47,10 +50,10 @@ struct FolderSidebarNavigationTests {
         try key(125, in: window)
         try await wait(host.view) { outline.selectedRow == 3 }
         #expect(workspace.browser.current?.reference.path == root.path)
+        #expect(window.firstResponder === outline)
         try key(36, characters: "\r", in: window)
         await settle(workspace)
         try await wait(host.view) { workspace.browser.current?.reference.path == child.path }
-        #expect(window.firstResponder === outline)
 
         let coordinator = workspace.focusCoordinator(for: role)
         let photo: ReviewFocusTarget = role == .contactSheet ? .grid : .filmstrip
@@ -62,7 +65,33 @@ struct FolderSidebarNavigationTests {
             #expect(workspace.handleReviewTab(event, in: window, role: role))
             await layout(host.view)
         }
-        try await tab()
+        if role == .contactSheet {
+            let opened = try #require(workspace.activeTab)
+            let grid = try #require(GridSurface.find(in: host.view, for: opened))
+            let mounts = try #require(grid.backgroundView as? ContactSheetMounts)
+            let inactive = ReviewWindowContrast(active: false, increased: NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast)
+            #expect(window.firstResponder === grid)
+            #expect(mounts.alphaValue == 1)
+            let right = try keyEvent(124, in: window)
+            #expect(workspace.handleReviewShortcut(right, surfaceMode: .grid))
+            #expect(opened.focus == opened.visible.last?.id)
+            let focused = opened.focus
+            let selection = opened.selection
+            try await tab(backwards: true)
+            #expect(window.firstResponder === outline)
+            #expect(abs(mounts.alphaValue - inactive.indicators) < 0.001)
+            // Reopening the same folder keeps the grid and the photographer's place.
+            try key(76, characters: "\u{3}", in: window)
+            await settle(workspace)
+            await layout(host.view)
+            #expect(window.firstResponder === grid)
+            #expect(mounts.alphaValue == 1)
+            #expect(opened.focus == focused)
+            #expect(opened.selection == selection)
+        } else {
+            #expect(window.firstResponder === outline)
+            try await tab()
+        }
         #expect(coordinator.actualTarget(in: window) == photo)
         workspace.windowRouter.register(window, as: role)
         await layout(host.view)
@@ -193,9 +222,23 @@ struct FolderSidebarNavigationTests {
         outline.selectRowIndexes(IndexSet(integer: 2), byExtendingSelection: false)
         try #require(window.makeFirstResponder(outline))
         await layout(host)
+        try key(126, in: window)
+        try await wait(host) { outline.selectedRow == 1 } // Open Folder…
+        try key(125, in: window)
+        try await wait(host) { outline.selectedRow == 2 }
         try key(125, in: window)
         try await wait(host) { outline.selectedRow == 3 }
         try key(125, in: window)
+        try await wait(host) { outline.selectedRow == 4 }
+        try key(125, in: window)
+        try await wait(host) { outline.selectedRow == 6 } // Add Favorite…
+        try key(125, in: window)
+        try await wait(host) { outline.selectedRow == 7 }
+        try key(126, in: window)
+        try await wait(host) { outline.selectedRow == 6 }
+        #expect(workspace.folderPicker == nil)
+        #expect(window.firstResponder === outline)
+        try key(126, in: window)
         try await wait(host) { outline.selectedRow == 4 }
         try key(126, in: window)
         try await wait(host) { outline.selectedRow == 3 }
@@ -256,6 +299,35 @@ struct FolderSidebarNavigationTests {
         try await wait(host) { outline.selectedRow == outline.numberOfRows - 1 && outline.numberOfRows >= 10 }
         #expect(workspace.browser.current?.reference.path == delivery.path)
         #expect(workspace.sidebarRoots.roots.count == 2)
+    }
+
+    @Test func addButtonsFollowReorderedSectionsAndRemainReachableWhenCollapsed() async throws {
+        _ = NSApplication.shared
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        fixture.defaults.set("favorites,open", forKey: "reviewFolderSidebarSectionOrder")
+        fixture.defaults.set(false, forKey: "reviewFolderSidebarFavoritesExpanded")
+        let workspace = fixture.workspace()
+        defer { for tab in workspace.tabs { workspace.close(tab) } }
+        let shoot = try fixture.folder("Shoot")
+        workspace.addTab(FolderLease(shoot))
+        await settle(workspace)
+        let (host, window) = sidebar(workspace, defaults: fixture.defaults)
+        defer { window.close() }
+        let outline = try await outline(in: host)
+        try await wait(host) { outline.selectedRow == 4 }
+        try #require(window.makeFirstResponder(outline))
+        await layout(host)
+        for row in [3, 1, 1] {
+            try key(126, in: window)
+            try await wait(host) { outline.selectedRow == row }
+        }
+        try key(125, in: window)
+        try await wait(host) { outline.selectedRow == 3 }
+        try key(1, characters: "s", in: window)
+        try await wait(host) { outline.selectedRow == 4 }
+        #expect(workspace.folderPicker == nil)
+        #expect(workspace.browser.current?.reference.path == shoot.path)
     }
 
     @Test(arguments: [ReviewWindow.contactSheet, .preview])
@@ -382,6 +454,10 @@ struct FolderSidebarNavigationTests {
     }
 
     private func key(_ code: UInt16, characters: String? = nil, in window: NSWindow) throws {
+        window.sendEvent(try keyEvent(code, characters: characters, in: window))
+    }
+
+    private func keyEvent(_ code: UInt16, characters: String? = nil, in window: NSWindow) throws -> NSEvent {
         let arrow: Int = switch code {
         case 123: NSLeftArrowFunctionKey
         case 124: NSRightArrowFunctionKey
@@ -389,12 +465,11 @@ struct FolderSidebarNavigationTests {
         default: NSUpArrowFunctionKey
         }
         let text = characters ?? String(UnicodeScalar(arrow)!)
-        let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
-                                                 timestamp: ProcessInfo.processInfo.systemUptime,
-                                                 windowNumber: window.windowNumber, context: nil,
-                                                 characters: text, charactersIgnoringModifiers: text,
-                                                 isARepeat: false, keyCode: code))
-        window.sendEvent(event)
+        return try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                            timestamp: ProcessInfo.processInfo.systemUptime,
+                                            windowNumber: window.windowNumber, context: nil,
+                                            characters: text, charactersIgnoringModifiers: text,
+                                            isARepeat: false, keyCode: code))
     }
 
     private func settle(_ workspace: Workspace) async {

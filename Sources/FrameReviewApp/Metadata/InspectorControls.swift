@@ -12,18 +12,25 @@ struct PaneIconButton: View {
     let title: String
     let symbol: String
     var help: String? = nil
+    var isHighlighted = false
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(isHighlighted ? Color(nsColor: .alternateSelectedControlTextColor) : .secondary)
                 .frame(width: Self.size, height: Self.size)
+                .background {
+                    if isHighlighted {
+                        Circle().fill(Color(nsColor: .selectedContentBackgroundColor)).padding(3)
+                    }
+                }
                 .contentShape(Rectangle())
         }
         .buttonStyle(ReviewToolbarPressStyle())
         .controlSize(.small)
         .accessibilityLabel(title)
+        .accessibilityAddTraits(isHighlighted ? .isSelected : [])
         .help(help ?? title)
     }
 }
@@ -153,7 +160,7 @@ struct InspectorLabelPicker: View {
         .buttonStyle(.borderless)
         .controlSize(.small)
         .accessibilityLabel("Color label")
-        .accessibilityValue(current.isEmpty ? "No color label" : current)
+        .accessibilityValue(LocalLabel.accessibilityDescription(for: current))
         .help("Choose a color label")
         .popover(isPresented: $isShowing, arrowEdge: .bottom) {
             LazyVGrid(columns: Array(repeating: GridItem(.fixed(28), spacing: 3), count: 4), spacing: 3) {

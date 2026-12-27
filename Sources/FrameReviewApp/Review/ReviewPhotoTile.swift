@@ -37,6 +37,7 @@ final class PhotoTile: NSCollectionViewItem {
 
     private struct Presentation: Equatable {
         let filename: String
+        let keepExtension: Bool
         let picked: Bool
         let label: String
         let rating: Int?
@@ -172,8 +173,9 @@ final class PhotoTile: NSCollectionViewItem {
             guard let self, activeNameField == nil else { return nil }
             return workspace?.photoToolTip(for: capture, in: tab, thumbnailUnavailable: imageState == .failed)
         }
-        updatePresentation(filename: workspace.displayFilename(for: capture), entry: workspace.marksStore.entry(for: capture.id),
-                           selected: selected, focused: focused)
+        let filename = workspace.displayFilename(for: capture)
+        updatePresentation(filename: filename, keepExtension: tab?.keepsExtensionInTileLabel(for: filename) ?? false,
+                           entry: workspace.marksStore.entry(for: capture.id), selected: selected, focused: focused)
         guard let request else { return }
         let renewedAccess = imageLease !== lease
         imageLease = lease
@@ -238,16 +240,16 @@ final class PhotoTile: NSCollectionViewItem {
         }
     }
 
-    private func updatePresentation(filename: String, entry: ReviewMarksEntry, selected: Bool, focused: Bool) {
+    private func updatePresentation(filename: String, keepExtension: Bool, entry: ReviewMarksEntry, selected: Bool, focused: Bool) {
         let presentation = Presentation(
-            filename: filename, picked: entry.displayedTag, label: entry.displayedLabel, rating: entry.displayedRating,
-            selected: selected, focused: focused
+            filename: filename, keepExtension: keepExtension, picked: entry.displayedTag, label: entry.displayedLabel,
+            rating: entry.displayedRating, selected: selected, focused: focused
         )
         guard presentation != lastPresentation else { return }
         lastPresentation = presentation
 
         overlay.metadata = PhotoTileOverlay.Metadata(
-            filename: filename, rating: presentation.rating ?? 0, tagged: presentation.picked,
+            filename: filename, keepExtension: keepExtension, rating: presentation.rating ?? 0, tagged: presentation.picked,
             label: LocalLabel.swatchColor(for: presentation.label), focused: focused, selected: selected
         )
         surface.setAccessibilitySelected(selected)

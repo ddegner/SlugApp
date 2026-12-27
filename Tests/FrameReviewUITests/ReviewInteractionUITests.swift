@@ -707,7 +707,7 @@ final class ReviewInteractionUITests: XCTestCase {
         try await fixture.wait { title("ISO").frame.minY < title("Aperture").frame.minY }
     }
 
-    func testFolderArrowsWaitForReturnAndTabMovesIntoTheOpenedFolder() async throws {
+    func testOpeningAFolderByReturnOrClickMovesFocusToTheGrid() async throws {
         let fixture = try ReviewUIFixture()
         defer { fixture.stop() }
         let child = fixture.root.appending(path: "Child")
@@ -723,17 +723,19 @@ final class ReviewInteractionUITests: XCTestCase {
         try await fixture.wait { folders.buttons["Child"].exists }
         fixture.app.typeKey(.downArrow, modifierFlags: [])
         XCTAssertEqual(contact.title, fixture.root.lastPathComponent)
+        XCTAssertTrue(folders.debugDescription.contains("Keyboard Focused"))
         fixture.app.typeKey(.return, modifierFlags: [])
         let second = fixture.gridPhoto(named: "Select_2.jpg")
         try await fixture.wait { contact.title == "Child" && second.exists }
-        XCTAssertTrue(folders.debugDescription.contains("Keyboard Focused"))
-        fixture.app.typeKey(.tab, modifierFlags: [])
         try await fixture.moveInGrid(.rightArrow, to: second)
         fixture.app.typeKey(.tab, modifierFlags: .shift)
+        try await fixture.wait { folders.debugDescription.contains("Keyboard Focused") }
         fixture.app.typeKey(.upArrow, modifierFlags: [])
         XCTAssertEqual(contact.title, "Child")
-        fixture.app.typeKey(.return, modifierFlags: [])
-        try await fixture.wait { contact.title == fixture.root.lastPathComponent }
+        folders.buttons[fixture.root.lastPathComponent].click()
+        let rootSecond = fixture.gridPhoto(2)
+        try await fixture.wait { contact.title == fixture.root.lastPathComponent && rootSecond.exists }
+        try await fixture.moveInGrid(.rightArrow, to: rootSecond)
     }
 
     func testContactSheetTabCyclesThroughFoldersPhotosAndMetadata() async throws {

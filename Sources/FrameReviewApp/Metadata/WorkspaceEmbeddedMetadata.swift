@@ -103,6 +103,7 @@ extension Workspace {
     private func receiveMetadataWrite(_ event: CaptureMetadataWriter.Event, in tab: ReviewTab, lease: FolderLease) async {
         switch event {
         case .sidecar(let capture, let commit):
+            advanceTagRead(for: capture, after: commit)
             let update: (PhotoCapture) -> PhotoCapture = { commit.publishingSidecar(in: $0, reviewed: capture) }
             for tab in tabs { tab.publishMetadataCapture(capture.id, updating: update) }
             advanceHandoffMetadataCapture(capture.id, updating: update)

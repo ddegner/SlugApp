@@ -2,7 +2,7 @@ import CoreGraphics
 
 enum PreviewRendition {
     static func detailPixels(for size: CGSize, displayScale: CGFloat) -> Int {
-        bucket(max(size.width, size.height) * displayScale, minimum: 256, maximum: 8192)
+        bucket(max(size.width, size.height) * displayScale, minimum: 256, maximum: PreviewRequestPlan.originalDetailPixels)
     }
 
     static func fitPixels(for size: CGSize, displayScale: CGFloat) -> Int {

@@ -7,13 +7,15 @@ struct ContactSheetFolderPull {
     private var distance: CGFloat = 0
     private var lastWheelTime: TimeInterval?
     private var revealedDuringGesture = false
+    private var wasOpen = false
 
     mutating func scroll(delta: CGFloat, isAtTop: Bool, isOpen: Bool, phase: NSEvent.Phase,
                          momentum: Bool, time: TimeInterval) -> Bool? {
-        if phase == .began || phase == .cancelled || phase == .ended ||
+        if isOpen != wasOpen || phase == .began || phase == .cancelled || phase == .ended ||
             (phase.isEmpty && lastWheelTime.map { time - $0 > 0.35 } == true) {
             distance = 0
             revealedDuringGesture = false
+            wasOpen = isOpen
         }
         guard !momentum, phase != .cancelled, phase != .ended else { return nil }
         lastWheelTime = time
@@ -22,6 +24,7 @@ struct ContactSheetFolderPull {
             distance = min(0, distance + delta)
             if distance <= -Self.closeDistance {
                 distance = 0
+                wasOpen = false
                 return false
             }
         } else if isAtTop {
@@ -29,6 +32,7 @@ struct ContactSheetFolderPull {
             if distance >= Self.pullDistance {
                 revealedDuringGesture = true
                 distance = 0
+                wasOpen = true
                 return true
             }
         } else {

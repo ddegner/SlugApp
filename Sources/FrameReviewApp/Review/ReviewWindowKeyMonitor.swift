@@ -59,7 +59,7 @@ struct ReviewWindowKeyMonitor: NSViewRepresentable {
 extension Workspace {
     /// All review-window Tab routing passes through the same interaction policy.
     func handleReviewTab(_ event: NSEvent, in window: NSWindow, role: ReviewWindow) -> Bool {
-        guard window === windowRouter.window(for: role), !isQuitting,
+        guard window === windowRouter.window(for: role), !isQuitting, commandPalette == nil,
               permitsReviewInteraction(in: window) else { return false }
         let template = batchEditor.window == role ? batchEditor.tabNavigation : nil
         return focusCoordinator(for: role).handleTab(event, in: window, template: template)

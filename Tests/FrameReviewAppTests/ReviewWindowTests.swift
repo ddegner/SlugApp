@@ -629,6 +629,50 @@ struct ReviewWindowTests {
         #expect(PhotoTileFilename.label("IMG_123456789.tif", fits: { $0.count <= 5 }).lineBreakMode == .byTruncatingHead)
     }
 
+    @Test func collidingTileFilenamesKeepExtensionsAndRatingsStayUniformPerTileSize() async throws {
+        let fitsSuffix: (String) -> Bool = { $0.count <= 16 }
+        #expect(PhotoTileFilename.label("20260405_0218_AtEdge.jpg", keepExtension: true, fits: fitsSuffix).text == "…0218_AtEdge.jpg")
+        #expect(PhotoTileFilename.label("20260405_0218_AtEdge.tif", keepExtension: true, fits: fitsSuffix).text == "…0218_AtEdge.tif")
+        #expect(PhotoTileFilename.label("20260405_0218_AtEdge.tif", keepExtension: true, fits: { $0.count <= 9 }).text == "0218.tif")
+        #expect(PhotoTileOverlay.ratingText(for: 3, tileWidth: 160) == "★★★")
+        #expect(PhotoTileOverlay.ratingText(for: 3, tileWidth: 148) == "★★★")
+        #expect(PhotoTileOverlay.ratingText(for: 3, tileWidth: 147) == "3★")
+        #expect(PhotoTileOverlay.ratingText(for: -1, tileWidth: 160) == "Rejected")
+        #expect(PhotoTileOverlay.ratingText(for: -1, tileWidth: 120) == "×")
+
+        try await withReview(photoNames: ["20260405_0218_AtEdge.jpg", "20260405_0218_AtEdge.tif", "Unique_0219.jpg"]) { _, tab, photos in
+            #expect(tab.keepsExtensionInTileLabel(for: "20260405_0218_AtEdge.jpg"))
+            #expect(tab.keepsExtensionInTileLabel(for: "20260405_0218_AtEdge.tif"))
+            #expect(!tab.keepsExtensionInTileLabel(for: "Unique_0219.jpg"))
+            tab.replaceCaptures(photos.filter { $0.filename.hasSuffix(".jpg") }, complete: true, marks: [:], ratings: [:])
+            #expect(!tab.keepsExtensionInTileLabel(for: "20260405_0218_AtEdge.jpg"))
+        }
+    }
+
+    @Test func disabledReasonsExplainNonSelectionCommandsWithoutAskingForSelection() async throws {
+        try await withReview { workspace, tab, _ in
+            tab.selection = []
+            tab.focus = nil
+            let inactivePalette = workspace.reviewCommandAction(.findCommands, surfaceMode: .grid)
+            #expect(!inactivePalette.isEnabled)
+            #expect(inactivePalette.disabledReason == "Activate this window to open Find Commands.")
+
+            workspace.commandPalette = .manual(.contactSheet)
+            let openPalette = workspace.reviewCommandAction(.findCommands, surfaceMode: .grid)
+            #expect(!openPalette.isEnabled)
+            #expect(openPalette.disabledReason == "Find Commands is already open.")
+            workspace.commandPalette = nil
+
+            let preview = workspace.reviewCommandAction(.showPreview, surfaceMode: .grid)
+            #expect(!preview.isEnabled)
+            #expect(preview.disabledReason == "Focus a photo to inspect it.")
+
+            let deselect = workspace.reviewCommandAction(.deselectPhotos, surfaceMode: .grid)
+            #expect(!deselect.isEnabled)
+            #expect(deselect.disabledReason == "No selected photos.")
+        }
+    }
+
     @Test func reconnectFocusChangesInvalidateTheCommandScope() async throws {
         try await withReview { workspace, _, captures in
             let log = NSWindow()
@@ -1492,7 +1536,6 @@ struct ReviewWindowTests {
                 #expect(workspace.marksStore.entry(for: reference.id).isTagged != true)
             } else {
                 try await withPinchGrid(workspace, tab) { controller, _, _, _ in
-                    controller.surfaceMode = .grid
                     workspace.setContactSheetThumbnailSize(106)
                     controller.update(generation: tab.layoutGeneration)
                     let pin = IndexPath(item: try #require(tab.position[reference.id]), section: 0)
@@ -2273,7 +2316,7 @@ struct ReviewWindowTests {
                 let first = IndexPath(item: 0, section: 0)
                 let deep = IndexPath(item: 7_500, section: 0)
                 try checkViewport(at: first, withOffscreen: deep)
-                controller.collectionView(grid, prefetchItemsAt: [deep])
+                controller.prefetchThumbnails(at: [deep], limit: 20)
                 try checkViewport(at: deep, withOffscreen: first)
                 #expect(tab.selection.isEmpty)
             }
@@ -2737,6 +2780,105 @@ struct ReviewWindowTests {
         }
     }
 
+    @Test func contactSheetZoomAnchorsAnUnselectedFocusedPhoto() async throws {
+        let names = (0..<24).map { String(format: "Frame_%03d.JPG", $0) }
+        try await withReview(photoNames: names) { workspace, tab, captures in
+            try await withPinchGrid(workspace, tab) { controller, scroll, _, layout in
+                let targetIndex = 16
+                let target = captures[targetIndex]
+                tab.selection = []
+                tab.focus = target.id
+                let frameBefore = try #require(layout.frame(at: IndexPath(item: targetIndex, section: 0)))
+                scroll.contentView.scroll(to: CGPoint(x: 0, y: max(0, frameBefore.minY - 60)))
+                scroll.reflectScrolledClipView(scroll.contentView)
+                try #require(scroll.documentVisibleRect.intersects(frameBefore))
+
+                let zoom = ReviewKeyEvent(chord: ShortcutChord(key: "=", modifiers: .command))
+                try #require(workspace.routeReviewKey(zoom, surface: .grid, mode: .grid))
+                try #require(workspace.routeReviewKey(zoom, surface: .grid, mode: .grid))
+                controller.finishThumbnailZoomForInteraction()
+
+                let frameAfter = try #require(layout.frame(at: IndexPath(item: targetIndex, section: 0)))
+                #expect(tab.selection.isEmpty)
+                #expect(tab.focus == target.id)
+                #expect(scroll.documentVisibleRect.intersects(frameAfter))
+            }
+        }
+    }
+
+    @Test func contactSheetKeyboardZoomInterruptedByUpdateKeepsZoomAndNeverOverwritesNewerSize() async throws {
+        try await withReview { workspace, tab, _ in
+            try await withPinchGrid(workspace, tab) { controller, _, _, layout in
+                let zoomIn = ReviewKeyEvent(chord: ShortcutChord(key: "=", modifiers: .command))
+                try #require(workspace.routeReviewKey(zoomIn, surface: .grid, mode: .grid))
+                let firstZoom = Double(layout.preferredWidth)
+                #expect(firstZoom > 176)
+
+                // Interrupting during a layout update must neither mutate preferences synchronously nor snap back.
+                tab.layoutGeneration += 1
+                controller.update(generation: tab.layoutGeneration)
+                #expect(workspace.preferences.thumbnailSize == 176)
+                #expect(Double(layout.preferredWidth) == firstZoom)
+                #expect(workspace.contactSheetZoomSize == firstZoom)
+
+                await Task.yield()
+                #expect(workspace.preferences.thumbnailSize == firstZoom)
+
+                // A newer explicit size change before the deferred commit runs must win.
+                try #require(workspace.routeReviewKey(zoomIn, surface: .grid, mode: .grid))
+                let staleZoom = Double(layout.preferredWidth)
+                #expect(staleZoom > firstZoom)
+                tab.layoutGeneration += 1
+                controller.update(generation: tab.layoutGeneration)
+                workspace.setContactSheetThumbnailSize(120)
+                await Task.yield()
+                #expect(workspace.preferences.thumbnailSize == 120)
+
+                // Returning to the already-saved preference while a deferred commit is pending must also resync the grid.
+                controller.update(generation: tab.layoutGeneration)
+                #expect(layout.preferredWidth == 120)
+                try #require(workspace.routeReviewKey(zoomIn, surface: .grid, mode: .grid))
+                #expect(layout.preferredWidth > 120)
+                tab.layoutGeneration += 1
+                controller.update(generation: tab.layoutGeneration)
+                workspace.setContactSheetThumbnailSize(120)
+                #expect(layout.preferredWidth == 120)
+                await Task.yield()
+                #expect(workspace.preferences.thumbnailSize == 120)
+                #expect(layout.preferredWidth == 120)
+            }
+        }
+    }
+
+    @Test func contactSheetSliderZoomAnchorsCenterPhotoWhenFocusedPhotoIsOffscreen() async throws {
+        let names = (1...160).map { String(format: "Frame%03d.JPG", $0) }
+        try await withReview(photoNames: names) { workspace, tab, captures in
+            workspace.select(captures[0].id, surfaceMode: .grid)
+            try await withPinchGrid(workspace, tab) { controller, scroll, grid, layout in
+                workspace.setContactSheetThumbnailSize(152)
+                controller.update(generation: tab.layoutGeneration)
+                let focusedFrame = try #require(layout.frame(at: IndexPath(item: 0, section: 0)))
+                controller.scrollContactSheet(by: 900)
+                scroll.layoutSubtreeIfNeeded()
+                let viewport = scroll.documentVisibleRect
+                try #require(!viewport.intersects(focusedFrame))
+
+                let center = CGPoint(x: viewport.midX, y: viewport.midY)
+                let centerIndex = try #require(grid.indexPathForItem(at: center))
+                let before = try #require(layout.frame(at: centerIndex))
+                let fraction = (center.y - before.minY) / before.height
+                let startingY = center.y - viewport.minY
+
+                workspace.setContactSheetThumbnailSize(120)
+                controller.update(generation: tab.layoutGeneration)
+                let after = try #require(layout.frame(at: centerIndex))
+                #expect(abs(after.minY + fraction * after.height - scroll.documentVisibleRect.minY - startingY) <= 1)
+                #expect(tab.focus == captures[0].id)
+                #expect(tab.selection == [captures[0].id])
+            }
+        }
+    }
+
     @Test func contactSheetPinchCountsAReversalBeforeTheNextDisplayFrame() async throws {
         try await withReview { workspace, tab, _ in
             try await withPinchGrid(workspace, tab) { _, scroll, grid, layout in
@@ -2883,6 +3025,80 @@ struct ReviewWindowTests {
             windowNumber: 0, context: nil, characters: characters, charactersIgnoringModifiers: characters,
             isARepeat: isRepeat, keyCode: code
         ))
+    }
+
+    @Test(arguments: [false, true])
+    func commandClickSurvivesAnArrivalOnlyForTheOriginalPhoto(replacePressedPhoto: Bool) async throws {
+        let bitmap = try #require(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 8, pixelsHigh: 8,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ))
+        let jpeg = try #require(bitmap.representation(using: .jpeg, properties: [:]))
+        try await withReview(photoData: jpeg, sidecarTags: true) { workspace, tab, photos in
+            tab.mode = .grid
+            tab.replaceCaptures(Array(photos.dropLast()), complete: true, marks: [:], ratings: [:])
+            workspace.select(photos[0].id, surfaceMode: .grid)
+            try await withPinchGrid(workspace, tab) { controller, scroll, grid, layout in
+                let window = try #require(grid.window)
+                let index = IndexPath(item: 1, section: 0)
+                let frame = try #require(layout.frame(at: index))
+                let point = NSPoint(x: frame.midX, y: frame.midY)
+                @MainActor func event(_ type: NSEvent.EventType) throws -> NSEvent {
+                    try #require(grid.indexPathForItem(at: point) == index)
+                    return try #require(NSEvent.mouseEvent(
+                        with: type, location: grid.convert(point, to: nil), modifierFlags: .command,
+                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                        context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+                }
+                grid.mouseDown(with: try event(.leftMouseDown))
+                var incoming = photos
+                if replacePressedPhoto {
+                    try (jpeg + Data([0])).write(to: photos[1].primary.url, options: .atomic)
+                    incoming = try await scanTestCaptures(in: tab.lease.url)
+                    try #require(incoming[1].id == photos[1].id && incoming[1].primary != photos[1].primary)
+                }
+                tab.replaceCaptures(incoming, complete: true, marks: [:], ratings: [:])
+                controller.update(generation: tab.layoutGeneration)
+                scroll.layoutSubtreeIfNeeded()
+                grid.mouseUp(with: try event(.leftMouseUp))
+                let targets = replacePressedPhoto ? [photos[0].id] : [photos[0].id, photos[1].id]
+                #expect(tab.selection == Set(targets))
+                try await #require(workspace.rate(3, surfaceMode: .grid)).value
+                for photo in incoming {
+                    let saved = try await workspace.metadata.read(photo.sidecar)
+                    #expect(saved.metadata.rating == (targets.contains(photo.id) ? 3 : nil))
+                }
+            }
+        }
+    }
+
+    @Test func emptyViewportDefersFocusUntilLayoutWithoutQueuingRetries() async throws {
+        let names = (1...48).map { String(format: "Frame%03d.JPG", $0) }
+        try await withReview(photoNames: names) { workspace, tab, photos in
+            tab.mode = .grid
+            workspace.select(photos[0].id, surfaceMode: .grid)
+            try await withPinchGrid(workspace, tab) { controller, scroll, _, layout in
+                let size = scroll.frame.size
+                scroll.autoresizingMask = []
+                scroll.setFrameSize(NSSize(width: size.width, height: 0))
+                scroll.layoutSubtreeIfNeeded()
+                try #require(scroll.contentView.documentVisibleRect.isEmpty)
+                for photo in photos.suffix(2) {
+                    tab.focus = photo.id
+                    controller.update(generation: tab.layoutGeneration)
+                    #expect(controller.pendingFocusReveal == photo.id)
+                    #expect(!controller.scheduledFocusReveal)
+                }
+                scroll.setFrameSize(size)
+                scroll.layoutSubtreeIfNeeded()
+                controller.viewDidLayout()
+                let last = try #require(layout.frame(at: IndexPath(item: photos.count - 1, section: 0)))
+                #expect(scroll.documentVisibleRect.intersects(last))
+                #expect(controller.pendingFocusReveal == nil)
+                #expect(tab.selection == [photos[0].id])
+            }
+        }
     }
 
     private func withPinchGrid(
@@ -3595,6 +3811,44 @@ struct ReviewWindowTests {
         drag.finish(.marks, session: session, at: CGPoint(x: 80, y: 140))
         #expect(moves == 0)
         #expect(window.firstResponder === grid)
+    }
+
+    @Test func disabledZoomReasonsFollowTheCurrentView() async throws {
+        try await withReview { workspace, tab, photos in
+            let range = ReviewPreferences.thumbnailSizeRange
+            workspace.preferences.thumbnailSize = range.lowerBound
+            #expect(workspace.reviewCommandAction(.zoomOut, surfaceMode: .grid).disabledReason ==
+                    "Already at the minimum thumbnail size.")
+            workspace.preferences.thumbnailSize = range.upperBound
+            #expect(workspace.reviewCommandAction(.zoomIn, surfaceMode: .grid).disabledReason ==
+                    "Already at the maximum thumbnail size.")
+            tab.mode = .preview
+            tab.focus = nil
+            let host = NSHostingController(rootView: PreviewWindowView(workspace: workspace))
+            let window = NSWindow(contentViewController: host)
+            window.isReleasedWhenClosed = false
+            window.setContentSize(NSSize(width: 1120, height: 720))
+            window.setFrameOrigin(NSPoint(x: -2000, y: -2000))
+            window.orderBack(nil)
+            defer { window.close() }
+            @MainActor func settle() async {
+                for _ in 0..<8 {
+                    host.view.layoutSubtreeIfNeeded()
+                    await Task.yield()
+                }
+            }
+            await settle()
+            for command in [ShortcutCommand.zoomIn, .zoomOut] {
+                #expect(workspace.reviewCommandAction(command, surfaceMode: .preview).disabledReason == "Focus a photo to zoom.")
+            }
+            tab.focus = photos[0].id
+            await settle()
+            #expect(workspace.reviewCommandAction(.zoomIn, surfaceMode: .preview).isEnabled)
+            tab.mode = .survey
+            await settle()
+            #expect(workspace.reviewCommandAction(.zoomOut, surfaceMode: .survey).disabledReason ==
+                    "Already showing the Light Table overview.")
+        }
     }
 
     @Test func previewCommandsReflectPanelVisibilityAndFilmstripPosition() async throws {

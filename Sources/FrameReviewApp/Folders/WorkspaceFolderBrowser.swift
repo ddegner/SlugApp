@@ -69,29 +69,31 @@ extension Workspace {
         trimFolderBrowserContexts()
     }
 
-    func openSidebarRoot(_ root: SidebarFolderRoot, selectionPath: String? = nil) {
+    func openSidebarRoot(_ root: SidebarFolderRoot, selectionPath: String? = nil, from window: ReviewWindow = .contactSheet) {
         guard sidebarRoots.root(id: root.id) != nil else { return }
         let target = FolderReference(path: selectionPath ?? root.path, bookmark: selectionPath == nil ? root.reference.bookmark : nil)
         guard target.url.standardizedFileURL.pathComponents.starts(with: root.url.standardizedFileURL.pathComponents) else { return }
         requestFolderNavigation(
             FolderBrowserLocation(reference: target, authorization: root.reference),
             origin: .folders(rootID: root.id, path: target.url.standardizedFileURL.path),
+            sidebarWindow: window,
             available: { [weak self] in self?.sidebarRoots.root(id: root.id)?.path == root.path }
         )
     }
 
-    func openSidebarFavorite(_ reference: FolderReference, within root: FolderReference? = nil) {
+    func openSidebarFavorite(_ reference: FolderReference, within root: FolderReference? = nil,
+                             from window: ReviewWindow = .contactSheet) {
         let root = root ?? reference
         guard favorites.contains(where: { $0.path == root.path }),
               reference.url.standardizedFileURL.pathComponents.starts(with: root.url.standardizedFileURL.pathComponents) else { return }
         if reference == root, access.needsInitialAccess(reference) {
-            requestSidebarFavoriteAccess(reference)
+            requestSidebarFavoriteAccess(reference, from: window)
             return
         }
         requestFolderNavigation(
             FolderBrowserLocation(reference: reference, authorization: root),
             origin: .favorite(rootPath: root.path, path: reference.url.standardizedFileURL.path),
-            addRoot: root,
+            addRoot: root, sidebarWindow: window,
             available: { [weak self] in self?.favorites.contains { $0.path == root.path } == true }
         )
     }
@@ -172,7 +174,8 @@ extension Workspace {
         }
     }
 
-    func requestSidebarFavoriteAccess(_ reference: FolderReference, onExpand: (@MainActor () -> Void)? = nil) {
+    func requestSidebarFavoriteAccess(_ reference: FolderReference, from window: ReviewWindow? = nil,
+                                      onExpand: (@MainActor () -> Void)? = nil) {
         guard favorites.contains(where: { $0.path == reference.path }), !hasReviewModal, !isQuitting else { return }
         let action = access.needsInitialAccess(reference) ? "Open" : "Reconnect"
         pickFolders("\(action) “\(reference.name)”", prompt: action, startingAt: reference.url,
@@ -181,7 +184,7 @@ extension Workspace {
                   let selected = urls.first, let lease = FolderLease.droppedFolder(selected),
                   FolderAccess.reconnectSelection(selected, matches: reference) else { return }
             if selected.standardizedFileURL.path != reference.path {
-                reconnectMovedBrowserFolder(reference, favorite: true)
+                reconnectMovedBrowserFolder(reference, favorite: true, sidebarWindow: window)
                 return
             }
             let renewed = access.remember(lease, asRecent: onExpand == nil)
@@ -192,7 +195,7 @@ extension Workspace {
             }
             requestFolderNavigation(FolderBrowserLocation(reference: renewed, authorization: renewed),
                                     origin: .favorite(rootPath: renewed.path, path: renewed.path),
-                                    addRoot: renewed, forceAuthorization: true)
+                                    addRoot: renewed, forceAuthorization: true, sidebarWindow: window)
         }
     }
 
@@ -217,7 +220,8 @@ extension Workspace {
         }
     }
 
-    private func reconnectMovedBrowserFolder(_ reference: FolderReference, favorite: Bool = false) {
+    private func reconnectMovedBrowserFolder(_ reference: FolderReference, favorite: Bool = false,
+                                              sidebarWindow: ReviewWindow? = nil) {
         let current = browser.current.flatMap {
             $0.reference.url.pathComponents.starts(with: reference.url.pathComponents) ? $0 : nil
         }
@@ -225,7 +229,8 @@ extension Workspace {
             ?? FolderBrowserLocation(reference: reference, authorization: reference)
         let origin: FolderBrowserOrigin = current != nil ? browser.preferredSelection ?? .external
             : favorite ? .favorite(rootPath: reference.path, path: reference.path) : .external
-        requestFolderNavigation(location, origin: origin, addRoot: favorite ? reference : nil, forceAuthorization: true)
+        requestFolderNavigation(location, origin: origin, addRoot: favorite ? reference : nil,
+                                forceAuthorization: true, sidebarWindow: sidebarWindow)
     }
 
     func restoreFolderBrowserIfNeeded() {
@@ -237,7 +242,7 @@ extension Workspace {
     func requestFolderNavigation(
         _ location: FolderBrowserLocation, origin: FolderBrowserOrigin,
         history: FolderHistoryMove = .visit, addRoot: FolderReference? = nil,
-        forceAuthorization: Bool = false,
+        forceAuthorization: Bool = false, sidebarWindow: ReviewWindow? = nil,
         available: @escaping @MainActor () -> Bool = { true },
         resolve: (@MainActor () async throws -> FolderLease)? = nil,
         onFailure: (@MainActor () -> Void)? = nil
@@ -245,7 +250,7 @@ extension Workspace {
         guard !hasReviewModal, !isQuitting, available() else { return }
         let resumeNavigation: @MainActor () -> Void = { [weak self] in
             self?.requestFolderNavigation(location, origin: origin, history: history, addRoot: addRoot,
-                                          forceAuthorization: forceAuthorization, available: available,
+                                          forceAuthorization: forceAuthorization, sidebarWindow: sidebarWindow, available: available,
                                           resolve: resolve, onFailure: onFailure)
         }
         if deferSelectionMetadataDeparture(resume: resumeNavigation) { return }
@@ -287,7 +292,7 @@ extension Workspace {
                 commitFolderNavigation(lease, location: location, origin: origin, history: history,
                                        addRoot: addRoot, request: request,
                                        reauthorizing: forceAuthorization || existing?.canReviewPhotos == false,
-                                       move: move,
+                                       move: move, sidebarWindow: sidebarWindow,
                                        resumeNavigation: resumeNavigation)
             } catch {
                 guard !Task.isCancelled, let self, browser.isCurrentRequest(request), available() else { return }
@@ -301,7 +306,7 @@ extension Workspace {
     private func commitFolderNavigation(
         _ lease: FolderLease, location: FolderBrowserLocation, origin: FolderBrowserOrigin,
         history: FolderHistoryMove, addRoot: FolderReference?, request: UUID, reauthorizing: Bool = false,
-        move: BrowserFolderMove? = nil,
+        move: BrowserFolderMove? = nil, sidebarWindow: ReviewWindow?,
         resumeNavigation: @escaping @MainActor () -> Void
     ) {
         guard browser.isCurrentRequest(request), !hasReviewModal, !isQuitting else { return }
@@ -343,6 +348,9 @@ extension Workspace {
         browser.commit(resolved, origin: origin, history: history)
         revealCurrentBrowserFolder()
         trimFolderBrowserContexts()
+        if sidebarWindow == .contactSheet, let window = contactSheetWindow, permitsReviewInteraction(in: window) {
+            focusCoordinator(for: .contactSheet).returnFromFolders(in: window)
+        }
     }
 
     private func prepareBrowserFolderMove(_ proposed: BrowserFolderMove) async throws -> BrowserFolderMove {
@@ -406,7 +414,7 @@ extension Workspace {
 
     func suspendFolderBrowserContext(_ tab: ReviewTab) {
         browser.suspend(tab)
-        tab.pendingFolderRefresh = nil
+        tab.clearPendingFolderRefresh()
         tab.scanTask?.cancel()
         tab.debounce?.cancel()
         tab.debounce = nil
@@ -426,7 +434,7 @@ extension Workspace {
         guard browser.resume(tab) else { return }
         watchFolder(in: tab)
         // Events were suspended while away; refresh through the existing revision-aware scanner.
-        if tab.scanTask != nil { tab.pendingFolderRefresh = .fullScan }
+        if tab.scanTask != nil { tab.queueFolderRefresh(.fullScan, immediately: true) }
         else { scan(tab) }
     }
 

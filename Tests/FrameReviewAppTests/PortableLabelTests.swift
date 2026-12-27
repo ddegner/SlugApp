@@ -20,6 +20,52 @@ struct PortableLabelTests {
         store.setLabel(LocalLabel.none.reviewLabel, for: entry.captureID)
         #expect(entry.displayedLabel.isEmpty)
         #expect(entry.accessibilityValue(selected: false).hasSuffix("No color label"))
+
+        store.setLabel(KnownLabel(portable: "None"), for: entry.captureID)
+        #expect(LocalLabel.swatchColor(for: entry.displayedLabel) == .systemGray)
+        #expect(entry.accessibilityValue(selected: false).hasSuffix("Custom label “None”"))
+
+        #expect(LocalLabel.trash.title == "Black")
+        #expect(LocalLabel.trash.portableValue == "Trash")
+        for value in ["Trash", "Black"] {
+            store.setLabel(KnownLabel(portable: value), for: entry.captureID)
+            #expect(entry.displayedColor == .trash)
+            #expect(LocalLabel.swatchColor(for: entry.displayedLabel) == .black)
+            #expect(entry.accessibilityValue(selected: false).hasSuffix("Black label"))
+        }
+
+        let bindings = ShortcutPreset.builtIns[0].bindings
+        #expect(CommandSearch.results(for: "black label", among: ShortcutCommand.allCases, bindings: bindings).contains { $0.command == .colorTrash })
+        #expect(CommandSearch.results(for: "trash label", among: ShortcutCommand.allCases, bindings: bindings).contains { $0.command == .colorTrash })
+        #expect(CommandSearch.results(for: "black filter", among: ShortcutCommand.allCases, bindings: bindings).contains { $0.command == .filterTrash })
+    }
+
+    @Test(arguments: ["Trash", "Black"])
+    func captionEditsPreserveTheOriginalLabelAndApplyingBlackWritesTrash(_ value: String) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let image = try fixture.makeJPEG("Frame")
+        _ = try await fixture.writeSidecar(XMPPatch(label: .set(value)), for: image)
+        let (workspace, tab) = try await fixture.open()
+        defer { workspace.close(tab) }
+        workspace.preferences.metadataWriteMode = .sidecar
+        workspace.preferences.metadataReadOrder = .sidecarRAWJPEG
+        let photo = try #require(tab.captures.first)
+        workspace.select(photo.id, surfaceMode: .grid)
+        await workspace.focusedMetadataTask?.value
+        #expect(workspace.marksStore.entry(for: photo.id).displayedColor == .trash)
+        workspace.updateMetadata(photo) { $0.caption = "Caption only" }
+        workspace.saveMetadata(photo)
+        await workspace.metadataSaves.drainWrites()
+        let saved = try await workspace.metadata.read(photo.sidecar)
+        #expect(saved.metadata.label == value)
+        #expect(saved.metadata.caption == "Caption only")
+        try await #require(workspace.setLabel(.red, surfaceMode: .grid)).value
+        try await #require(workspace.setLabel(.trash, surfaceMode: .grid)).value
+        let labeled = try await workspace.metadata.read(photo.sidecar)
+        #expect(labeled.metadata.label == "Trash")
+        #expect(labeled.metadata.caption == "Caption only")
+        #expect(workspace.marksStore.entry(for: photo.id).accessibilityValue(selected: true).hasSuffix("Black label"))
     }
 
     @Test func verifiedSettingAndClearingKeepThePickAndUnsavedCaption() async throws {

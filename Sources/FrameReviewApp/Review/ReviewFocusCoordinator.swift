@@ -168,7 +168,8 @@ final class ReviewFocusCoordinator {
     }
 
     private func availableFolders(in window: NSWindow) -> NSOutlineView? {
-        guard let outline = folderNavigation?.outline, outline.window === window,
+        guard let folderNavigation, folderNavigation.hasNavigableRows,
+              let outline = folderNavigation.outline, outline.window === window,
               !outline.isHiddenOrHasHiddenAncestor, outline.isEnabled else { return nil }
         return outline
     }
@@ -178,6 +179,12 @@ final class ReviewFocusCoordinator {
               !(window.firstResponder is NSTextView), !(window.firstResponder is NSControl),
               let outline = availableFolders(in: window), window.makeFirstResponder(outline) else { return }
         record(.folders)
+    }
+
+    func returnFromFolders(in window: NSWindow) {
+        // Authorization may have taken long enough for the photographer to move elsewhere.
+        guard actualTarget(in: window) == .folders else { return }
+        moveToPhoto(in: window)
     }
 
     private func isAvailable(_ field: Field, in window: NSWindow) -> Bool {

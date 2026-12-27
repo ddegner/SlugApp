@@ -387,9 +387,7 @@ private struct PreviewPaneContents: View {
                     workspace: workspace, tab: tab,
                     mode: tab.previewMode, session: session, colorScheme: colorScheme) : nil
         }
-        PreviewFocusScope(
-            workspace: workspace, session: session, position: input.configuration.position
-        ) { focus in
+        PreviewFocusScope(workspace: workspace, session: session) { focus in
             ReviewPanes(
                 configuration: input.configuration, presentation: splitPresentation,
                 folders: {
@@ -405,7 +403,9 @@ private struct PreviewPaneContents: View {
                             position: input.configuration.position, focus: focus, session: session
                         ).id(content.tab.id)
                     }
-                }, sizeChanged: input.sizeChanged)
+                },
+                onHidePanes: { hidden, _, _ in workspace.prepareFocusForHiding(hidden, in: .preview) },
+                sizeChanged: input.sizeChanged)
         }
         .foregroundStyle(ReviewTheme.text(in: colorScheme))
     }
@@ -493,10 +493,10 @@ private struct PreviewContent {
         return layout {
             if mode == .compare {
                 PreviewPane(
-                    workspace: workspace, capture: focusIsReference ? nil : tab.pinned, lease: tab.lease,
+                    workspace: workspace, capture: tab.pinned, lease: tab.lease,
                     title: "Reference",
                     magnification: session.linked ? $session.magnification : $session.referenceMagnification,
-                    acceptsKeys: false, session: session, focus: focus
+                    acceptsKeys: false, session: session, focus: focus, isHidden: focusIsReference
                 )
                 // Keep the reference's independent pan position when the Contact Sheet focuses the pin.
                 .frame(width: focusIsReference ? 0 : nil, height: focusIsReference ? 0 : nil)
@@ -532,27 +532,29 @@ private struct PreviewContent {
             do { try await Task.sleep(for: .seconds(3)) } catch { return }
             if session.eyeZoomStatus == message { session.eyeZoomStatus = nil }
         }
-        .onChange(of: tab.previewFocused?.primary) { _, _ in resetInspectionGestures() }
-        .onChange(of: tab.pinned) { _, _ in session.cancelInteractions() }
-        .onChange(of: ObjectIdentifier(tab.lease)) { _, _ in resetInspectionGestures() }
-        .onChange(of: session.magnification) { _, _ in resetEyeZoom() }
-        .onChange(of: mode) { _, _ in resetEyeZoom() }
+        .onChange(of: tab.previewFocused?.primary) { _, _ in session.cancelInteractions() }
+        .onChange(of: tab.pinned?.imageIdentity) { _, _ in session.cancelInteractions() }
+        .onChange(of: ObjectIdentifier(tab.lease)) { _, _ in session.cancelInteractions() }
+        .onChange(of: session.magnification) { _, _ in session.cancelEyeZoom() }
+        .onChange(of: mode) { _, _ in session.cancelEyeZoom() }
     }
 
     var shortcutActions: [ShortcutCommand: ReviewCommandAction] {
         let hasPhoto = tab.previewFocused != nil
+        let needsPhoto = "Focus a photo to zoom."
         if mode == .survey {
-            let zoom = ReviewCommandAction(isEnabled: hasPhoto) { workspace.inspectSurvey() }
-            let restore = ReviewCommandAction(isEnabled: tab.survey.isInspecting) { workspace.restoreSurvey() }
+            let zoom = ReviewCommandAction(isEnabled: hasPhoto, reason: needsPhoto) { workspace.inspectSurvey() }
+            let restore = ReviewCommandAction(isEnabled: tab.survey.isInspecting,
+                                              reason: "Already showing the Light Table overview.") { workspace.restoreSurvey() }
             return [.zoomIn: zoom, .actualSize: zoom, .zoomOut: restore, .fit: restore,
                     .toggleFit: tab.survey.isInspecting ? restore : zoom, .zoomToEye: .unavailable]
         }
         return [
-            .zoomIn: .init(isEnabled: hasPhoto) { stepZoom(by: 1) },
-            .zoomOut: .init(isEnabled: hasPhoto) { stepZoom(by: -1) },
-            .toggleFit: .init(isEnabled: hasPhoto) { setZoom(session.magnification == .fit ? .pixels : .fit) },
-            .fit: .init(isEnabled: hasPhoto, perform: fit),
-            .actualSize: .init(isEnabled: hasPhoto) { setZoom(.pixels) },
+            .zoomIn: .init(isEnabled: hasPhoto, reason: needsPhoto) { stepZoom(by: 1) },
+            .zoomOut: .init(isEnabled: hasPhoto, reason: needsPhoto) { stepZoom(by: -1) },
+            .toggleFit: .init(isEnabled: hasPhoto, reason: needsPhoto) { setZoom(session.magnification == .fit ? .pixels : .fit) },
+            .fit: .init(isEnabled: hasPhoto, reason: needsPhoto, perform: fit),
+            .actualSize: .init(isEnabled: hasPhoto, reason: needsPhoto) { setZoom(.pixels) },
             .zoomToEye: .init(isEnabled: canZoomToEye, perform: zoomToEye),
             .linkZoom: .init(isEnabled: mode == .compare, isChecked: session.linked) { setLinked(!session.linked) },
         ]
@@ -651,13 +653,7 @@ private struct PreviewContent {
     }
 
     private func fit() {
-        resetInspectionGestures()
         session.fit()
-    }
-
-    private func resetInspectionGestures() {
-        session.cancelInteractions()
-        resetEyeZoom()
     }
 
     private var canZoomToEye: Bool {
@@ -669,15 +665,9 @@ private struct PreviewContent {
             let capture = tab.previewFocused
         else { return }
         session.cancelInteractions()
-        session.eyeZoomStatus = nil
         session.eyeZoomRequest = EyeZoomRequest(
             capture: capture, leaseID: ObjectIdentifier(tab.lease), navigation: tab.navigationGeneration,
             magnification: session.magnification, anchor: session.candidate.anchor)
-    }
-
-    private func resetEyeZoom() {
-        session.eyeZoomRequest = nil
-        session.eyeZoomStatus = nil
     }
 
     private func completeEyeZoom(_ request: EyeZoomRequest, _ result: EyeZoomResult) {
@@ -687,6 +677,7 @@ private struct PreviewContent {
             tab.previewFocused?.id == request.capture.id, tab.previewFocused?.primary == request.capture.primary,
             ObjectIdentifier(tab.lease) == request.leaseID, tab.navigationGeneration == request.navigation,
             !workspace.hasReviewModal, !workspace.isQuitting,
+            !session.candidate.isInteracting,
             session.magnification == request.magnification, session.candidate.anchor == request.anchor
         else { return }
 
@@ -808,6 +799,7 @@ private struct PreviewPane: View {
         let capture: PhotoFile?
         let lease: ObjectIdentifier
         let resizing: Bool
+        let active: Bool
     }
 
     private struct FitExtent: Equatable {
@@ -823,11 +815,6 @@ private struct PreviewPane: View {
     private struct DetailFallback: Equatable {
         let detail: ReviewImageRequest
         let preview: ReviewImageRequest
-    }
-
-    private struct FitPrefetch: Equatable {
-        let current: ReviewImageRequest
-        let neighbors: [ReviewImageRequest]
     }
 
     private struct LookaheadKey: Equatable {
@@ -847,10 +834,21 @@ private struct PreviewPane: View {
         let request: ReviewImageRequest?
         let quick: ReviewImageRequest?
         let active: Bool
+        let isHidden: Bool
         let fitPixels: Int
         let prefersPairedJPEG: Bool
         let wantsOriginal: Bool
         let allowsBrowsingFit: Bool
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.capture?.imageIdentity == rhs.capture?.imageIdentity
+                && lhs.request == rhs.request && lhs.quick == rhs.quick
+                && lhs.active == rhs.active && lhs.isHidden == rhs.isHidden
+                && lhs.fitPixels == rhs.fitPixels
+                && lhs.prefersPairedJPEG == rhs.prefersPairedJPEG
+                && lhs.wantsOriginal == rhs.wantsOriginal
+                && lhs.allowsBrowsingFit == rhs.allowsBrowsingFit
+        }
     }
 
     let workspace: Workspace
@@ -861,6 +859,7 @@ private struct PreviewPane: View {
     let acceptsKeys: Bool
     let session: PreviewSession
     let focus: FocusState<PreviewFocus?>.Binding
+    var isHidden = false
     var onFitPercentageChange: ((CGFloat?) -> Void)? = nil
     var eyeZoom: EyeZoomRequest? = nil
     var onEyeZoomComplete: ((EyeZoomRequest, EyeZoomResult) -> Void)? = nil
@@ -880,8 +879,6 @@ private struct PreviewPane: View {
     private var quickPreview: PreviewLoadedFrame? { loader.quickPreview }
     private var failure: (request: ReviewImageRequest, message: String)? { loader.failure }
     @State private var inspection: (work: ScopedWork<ReviewImageRequest>, request: ReviewImageRequest)?
-    @State private var thumbnailLookahead = PreviewLookahead(.thumbnail)
-    @State private var fitLookahead = PreviewLookahead(.fit)
 
     private var eyePreparation: EyeFocusInput? {
         guard acceptsKeys, navigation?.mode != .survey, magnification == .fit, !isInteracting,
@@ -927,12 +924,19 @@ private struct PreviewPane: View {
             session.eyeFocus.prepare(preparation, using: workspace.media)
         }
         .onDisappear {
-            if acceptsKeys { session.eyeFocus.cancel() }
+            if acceptsKeys {
+                session.eyeFocus.cancel()
+                session.cancelEyeZoom()
+            }
         }
         .task(id: eyeZoom) {
-            guard let work = eyeZoom, capture?.id == work.capture.id, capture?.primary == work.capture.primary,
+            guard let work = eyeZoom else { return }
+            guard capture?.id == work.capture.id, capture?.primary == work.capture.primary,
                 ObjectIdentifier(lease) == work.leaseID
-            else { return }
+            else {
+                if session.eyeZoomRequest?.token == work.token { session.cancelEyeZoom(clearingStatus: false) }
+                return
+            }
             do {
                 let input = EyeFocusInput(capture: work.capture, lease: lease, rendered: rendered)
                 let eye = try await session.eyeFocus.locate(input, using: workspace.media)
@@ -957,20 +961,17 @@ private struct PreviewPane: View {
                 reviewRequest($0, representation: .fit, pixels: fitBucket, pairedJPEG: pairedJPEG)
             }
             let detailWork = ScopedWork(
-                request: capture.map {
-                    reviewRequest($0, representation: .detail, pixels: 8192, pairedJPEG: false)
-                }, lease: ObjectIdentifier(lease))
+                request: capture.map { PreviewRequestPlan.detailRequest(for: $0) }, lease: ObjectIdentifier(lease))
             let inspecting = (magnification.inspectsPixels || isInteracting) && detailWork.request != nil
             let allowsBrowsingFit = navigation?.mode == .preview && magnification == .fit && !isInteracting
             let isSteppingFit = allowsBrowsingFit && session.isSteppingFit
             let browsingFit = allowsBrowsingFit ? fitRequest.map(PreviewRequestPlan.browsingFit(for:)) : nil
             let inspectionWork = ScopedWork(
-                request: (magnification == .fit && !isInteracting) || !workspace.previewPresentation.isActive
+                request: isHidden || (magnification == .fit && !isInteracting) || !workspace.previewPresentation.isActive
                     ? nil : detailWork.request, lease: detailWork.lease)
             let knownDetail =
                 (inspection?.work == detailWork ? inspection?.request : nil)
-                ?? detailWork.request.flatMap { workspace.media.peekCachedInspectionRequest(for: $0) }
-                ?? detailWork.request?.cachedInspectionRequest()
+                ?? detailWork.request.flatMap { PreviewRequestPlan.cachedOriginal(for: $0, in: workspace.media) }
             let wantsOriginal: Bool =
                 switch magnification {
                 case .pixels, .beyondPixels: true
@@ -985,9 +986,7 @@ private struct PreviewPane: View {
                 ? knownDetail : nil
             let bounded =
                 inspecting && !wantsOriginal && (detailPixels ?? 0) > fitBucket
-                ? capture.map {
-                    reviewRequest($0, representation: .detail, pixels: detailPixels ?? fitBucket, pairedJPEG: false)
-                } : nil
+                ? capture.map { PreviewRequestPlan.detailRequest(for: $0, pixels: detailPixels ?? fitBucket) } : nil
             let currentFit = isSteppingFit ? browsingFit : fitRequest
             let planned = prepared ?? bounded ?? currentFit
             let retained = capture.flatMap { capture in
@@ -995,8 +994,8 @@ private struct PreviewPane: View {
             }
             // A sharper current rendition can satisfy a smaller request without another decode.
             let request = planned.flatMap { planned -> ReviewImageRequest in
-                if !wantsOriginal, let retained, PreviewRequestPlan.canReuse(retained.request, for: planned),
-                    max(retained.image.pixelWidth, retained.image.pixelHeight) >= planned.maximumPixelSize
+                if !wantsOriginal, let retained,
+                    PreviewRequestPlan.canReuse(retained.request, for: planned, fitPixels: fitBucket)
                 {
                     return retained.request
                 }
@@ -1019,10 +1018,10 @@ private struct PreviewPane: View {
                 ? (alternate ?? browsingFit).flatMap { workspace.media.peekCachedImage(for: $0) }
                 : nil
             let quickRequest = capture.map {
-                navigationThumbnail($0, pairedJPEG: pairedJPEG)
+                PreviewRequestPlan.quickRequest(for: $0, pairedJPEG: pairedJPEG)
             }
             let nearbyKey =
-                workspace.previewPresentation.isActive
+                acceptsKeys && workspace.previewPresentation.isActive
                 ? quickRequest.flatMap { lookaheadKey(for: $0, pairedJPEG: pairedJPEG) } : nil
             let draft =
                 (exact ?? fullFallback ?? retained?.image ?? fitFallback) == nil
@@ -1034,20 +1033,15 @@ private struct PreviewPane: View {
                 : nil
             let display = exact ?? fullFallback ?? retained?.image ?? fitFallback ?? draft
             let quickWork = ScopedWork(
-                request: display == nil && workspace.previewPresentation.isActive ? quickRequest : nil,
+                request: display == nil && !isHidden && workspace.previewPresentation.isActive ? quickRequest : nil,
                 lease: detailWork.lease)
             let markTarget = capture.flatMap { capture in
                 navigation.map { PreviewMarkTarget(tabID: $0.tab.id, lease: lease, capture: capture) }
             }
             let fullRendition = (!wantsOriginal || prepared != nil) && (exact != nil || fullFallback != nil)
-            let fitKey = workspace.previewPresentation.isActive && !workspace.runningTransfer && !isSplitResizing
-                ? browsingFit.flatMap { lookaheadKey(for: $0, pairedJPEG: pairedJPEG) } : nil
-            let prefetchWork = ScopedWork(
-                request: navigation != nil && !allowsBrowsingFit && fullRendition && !inspecting && !workspace.runningTransfer
-                    && workspace.previewPresentation.isActive
-                    ? fitRequest.flatMap { fitPrefetch(current: $0, pairedJPEG: pairedJPEG) } : nil,
-                lease: detailWork.lease
-            )
+            let fitLookaheadTarget = browsingFit ?? (!inspecting && fullRendition ? fitRequest : nil)
+            let fitKey = acceptsKeys && workspace.previewPresentation.isActive && !workspace.runningTransfer && !isSplitResizing
+                ? fitLookaheadTarget.flatMap { lookaheadKey(for: $0, pairedJPEG: pairedJPEG) } : nil
             let pixelStatus: PixelInspectionStatus =
                 if !wantsOriginal {
                     .ready
@@ -1099,7 +1093,7 @@ private struct PreviewPane: View {
                             detail: request,
                             preview: ReviewImageRequest(
                                 url: alternate.url, revision: alternate.revision, isRAW: true,
-                                representation: .thumbnail, maximumPixelSize: 384
+                                representation: .thumbnail, maximumPixelSize: PreviewRequestPlan.quickPixels
                             ))
                     } else if display == nil {
                         DetailFallback(detail: request, preview: alternate)
@@ -1122,7 +1116,7 @@ private struct PreviewPane: View {
                     title: title, viewerValue: viewerValue, viewerHelp: viewerHelp,
                     markTarget: markTarget, focus: focus,
                     demandChanged: { pixels, settled in
-                        demandedPixels = min(8192, max(256, ((pixels + 255) / 256) * 256))
+                        demandedPixels = pixels
                         isInteracting = !settled
                     }
                 )
@@ -1147,17 +1141,20 @@ private struct PreviewPane: View {
             }
             .onChange(of: fitPercentage, initial: true) { _, percentage in onFitPercentageChange?(percentage) }
             .onChange(of: nearbyKey, initial: true) { _, key in
+                guard acceptsKeys else { return }
                 let work = key == nil ? nil : quickRequest.flatMap {
                     neighborWork(current: $0, pairedJPEG: pairedJPEG, distance: PreviewLookahead.thumbnailDistance)
                 }
-                thumbnailLookahead.update(work, using: workspace.media, lease: lease)
+                session.thumbnailLookahead.update(work, using: workspace.media, lease: lease)
             }
             .onDisappear {
-                thumbnailLookahead.cancel()
-                fitLookahead.cancel()
+                if acceptsKeys {
+                    session.thumbnailLookahead.cancel()
+                    session.fitLookahead.cancel()
+                }
                 loader.suspend()
             }
-            .onChange(of: capture) { _, _ in
+            .onChange(of: capture?.imageIdentity) { _, _ in
                 inspection = nil
             }
             .onChange(of: ObjectIdentifier(lease)) { _, _ in
@@ -1166,7 +1163,7 @@ private struct PreviewPane: View {
             }
             .onChange(of: LoadDemand(
                 capture: capture, request: request, quick: quickWork.request,
-                active: workspace.previewPresentation.isActive, fitPixels: fitBucket,
+                active: workspace.previewPresentation.isActive, isHidden: isHidden, fitPixels: fitBucket,
                 prefersPairedJPEG: pairedJPEG, wantsOriginal: wantsOriginal,
                 allowsBrowsingFit: allowsBrowsingFit), initial: true) { _, work in
                 guard work.active, let capture = work.capture, let request = work.request,
@@ -1175,6 +1172,7 @@ private struct PreviewPane: View {
                     loader.suspend()
                     return
                 }
+                guard !work.isHidden else { return }
                 if acceptsKeys, tab.previewFocused == capture {
                     session.updateFitNavigation(work.allowsBrowsingFit ? PreviewMarkTarget(tab: tab, capture: capture) : nil)
                 }
@@ -1185,26 +1183,29 @@ private struct PreviewPane: View {
                                  priority: acceptsKeys ? .preview : .visible, isReference: !acceptsKeys)
             }
             .onChange(of: fitKey, initial: true) { _, key in
-                let work = key == nil ? nil : browsingFit.flatMap {
-                    neighborWork(current: $0, pairedJPEG: pairedJPEG, distance: PreviewLookahead.fitDistance)
+                guard acceptsKeys else { return }
+                let distance = allowsBrowsingFit ? PreviewLookahead.fitDistance : 1
+                let work = key == nil ? nil : fitLookaheadTarget.flatMap {
+                    neighborWork(current: $0, pairedJPEG: pairedJPEG, distance: distance)
                 }
-                fitLookahead.update(work, using: workspace.media, lease: lease)
+                session.fitLookahead.update(work, using: workspace.media, lease: lease)
             }
             .task(
                 id: DetailExtent(
                     pixels: demandedPixels, zoom: magnification, command: session.commandGeneration,
-                    capture: capture?.primary, lease: ObjectIdentifier(lease), resizing: isSplitResizing)
+                    capture: capture?.primary, lease: ObjectIdentifier(lease), resizing: isSplitResizing,
+                    active: workspace.previewPresentation.isActive)
             ) {
-                guard !isSplitResizing, workspace.previewPresentation.isActive else { return }
+                guard !isSplitResizing, workspace.previewPresentation.isActive, isCurrentCapture else { return }
                 // Explicit commands and navigation bypass coalescing. Gesture/resize upgrades wait for quiet.
                 let intent = DetailIntent(
                     command: session.commandGeneration, capture: capture?.primary, lease: ObjectIdentifier(lease))
                 let immediate = lastDetailIntent != intent
-                lastDetailIntent = intent
                 if detailPixels != nil && !immediate {
                     do { try await Task.sleep(for: .milliseconds(160)) } catch { return }
                 }
                 guard !Task.isCancelled, isCurrentCapture else { return }
+                lastDetailIntent = intent
                 detailPixels = demandedPixels
                 settledDetailZoom = magnification
             }
@@ -1223,15 +1224,11 @@ private struct PreviewPane: View {
                 guard !Task.isCancelled, isCurrentCapture else { return }
                 inspection = (inspectionWork, detail)
             }
-            .task(id: prefetchWork, priority: .utility) {
-                guard let work = prefetchWork.request, currentNavigation != nil, !Task.isCancelled,
-                    !magnification.inspectsPixels, !workspace.runningTransfer
-                else { return }
-                defer { withExtendedLifetime(lease) {} }
-                await prefetch(work.neighbors)
-            }
-            .onChange(of: ScopedWork(request: fallback, lease: ObjectIdentifier(lease)), initial: true) { _, work in
-                guard let fallback = work.request, isCurrentCapture else { return }
+            .onChange(of: ScopedWork(request: isHidden ? nil : fallback, lease: ObjectIdentifier(lease)), initial: true) { _, work in
+                guard let fallback = work.request, isCurrentCapture else {
+                    loader.cancelFallback()
+                    return
+                }
                 loader.loadFallback(detail: fallback.detail, preview: fallback.preview, using: workspace.media,
                                     priority: acceptsKeys ? .preview : .visible)
             }
@@ -1240,7 +1237,7 @@ private struct PreviewPane: View {
 
     private var isCurrentCapture: Bool {
         guard let tab = workspace.activeTab, tab.lease === lease else { return false }
-        return (acceptsKeys ? tab.previewFocused : tab.pinned) == capture
+        return (acceptsKeys ? tab.previewFocused : tab.pinned)?.imageIdentity == capture?.imageIdentity
     }
 
     private func viewerDescription(for display: ReviewImage?, isOriginal: Bool) -> String? {
@@ -1254,15 +1251,10 @@ private struct PreviewPane: View {
 
     private var currentNavigation: (tab: ReviewTab, mode: ReviewMode)? {
         guard let capture, let navigation, workspace.activeTab === navigation.tab,
-            navigation.tab.lease === lease, navigation.tab.previewFocused == capture,
+            navigation.tab.lease === lease, navigation.tab.previewFocused?.imageIdentity == capture.imageIdentity,
             navigation.mode == navigation.tab.previewMode
         else { return nil }
         return navigation
-    }
-
-    private func navigationThumbnail(_ capture: PhotoCapture, pairedJPEG: Bool) -> ReviewImageRequest {
-        reviewRequest(
-            capture, representation: .thumbnail, pixels: PreviewRequestPlan.quickPixels, pairedJPEG: pairedJPEG)
     }
 
     private func lookaheadKey(for current: ReviewImageRequest, pairedJPEG: Bool) -> LookaheadKey? {
@@ -1297,29 +1289,6 @@ private struct PreviewPane: View {
                          layout: mode == .survey ? tab.survey.layoutGeneration : tab.layoutGeneration,
                          mode: mode, prefersPairedJPEG: pairedJPEG, pixels: current.maximumPixelSize),
             position: position, current: current, forward: nearby(by: 1), backward: nearby(by: -1))
-    }
-
-    private func fitPrefetch(current: ReviewImageRequest, pairedJPEG: Bool) -> FitPrefetch? {
-        guard let (tab, mode) = currentNavigation else { return nil }
-        let neighbors = [1, -1].compactMap { delta -> ReviewImageRequest? in
-            guard let neighbor = tab.navigationTarget(by: delta, surfaceMode: mode) else { return nil }
-            return reviewRequest(
-                neighbor, representation: .fit, pixels: current.maximumPixelSize, pairedJPEG: pairedJPEG)
-        }
-        return neighbors.isEmpty ? nil : FitPrefetch(current: current, neighbors: neighbors)
-    }
-
-    private func prefetch(_ requests: [ReviewImageRequest]) async {
-        let pipeline = workspace.media
-        let uncached = requests.filter { pipeline.peekCachedImage(for: $0) == nil }
-        guard !uncached.isEmpty else { return }
-        await withTaskGroup(of: Void.self) { group in
-            for request in uncached {
-                group.addTask(priority: .utility) {
-                    _ = try? await pipeline.image(for: request, priority: .prefetch)
-                }
-            }
-        }
     }
 
     static func label(_ source: ReviewImageSource) -> String {

@@ -19,6 +19,7 @@ struct ReviewKeyContext: Sendable {
     var composing = false
     var completing = false
     var activityIsOpen = false
+    var folderShelfIsOpen = false
     var findIsOpen = false
     var awaitingPasteFocus = false
     var hasFocusedPhoto = false
@@ -31,7 +32,7 @@ struct ReviewKeyContext: Sendable {
 enum ReviewKeyIntent: Equatable, Sendable {
     case command(ShortcutCommand)
     case move(delta: Int, extend: Bool, browsingStrip: Bool)
-    case inspectCurrentPhoto, closePreview, closeFind, dismissActivity, focusPhoto
+    case inspectCurrentPhoto, closePreview, closeFolderShelf, closeFind, dismissActivity, focusPhoto
 }
 
 enum ReviewKeyResult: Equatable, Sendable {
@@ -59,6 +60,7 @@ enum ReviewKeyRouter {
             if event.repeating { return .consumed }
             if context.activityIsOpen { return .intent(.dismissActivity) }
             if context.surface == .grid {
+                if context.folderShelfIsOpen { return .intent(.closeFolderShelf) }
                 if context.findIsOpen { return .intent(.closeFind) }
                 return context.canReview ? .intent(.command(.deselectPhotos)) : .ignored
             }

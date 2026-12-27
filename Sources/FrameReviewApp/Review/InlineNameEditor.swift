@@ -103,30 +103,30 @@ final class InlineNameField: NSTextField, NSTextFieldDelegate {
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         if selector == #selector(NSResponder.insertNewline(_:)) {
-            finish(with: textView.string)
+            finish(with: textView.string, restoresFocus: true)
             return true
         }
         if selector == #selector(NSResponder.cancelOperation(_:)) {
-            finish(with: nil)
+            finish(with: nil, restoresFocus: true)
             return true
         }
         return false
     }
 
     func controlTextDidEndEditing(_ notification: Notification) {
-        finish(with: nil)
+        finish(with: nil, restoresFocus: false)
     }
 
     func cancelEditing() {
-        finish(with: nil)
+        finish(with: nil, restoresFocus: true)
     }
 
-    private func finish(with proposed: String?) {
+    private func finish(with proposed: String?, restoresFocus: Bool) {
         guard !finished else { return }
         finished = true
         // Capture and submit before resigning focus; end-editing must not cancel Return.
         let editingWindow = window
-        let shouldRestoreFocus = currentEditor().map { editingWindow?.firstResponder === $0 } ?? false
+        let shouldRestoreFocus = restoresFocus && (currentEditor().map { editingWindow?.firstResponder === $0 } ?? false)
         if let proposed {
             onCommit?(proposed)
         } else {

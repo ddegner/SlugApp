@@ -5,10 +5,11 @@ import UniformTypeIdentifiers
 struct FolderSidebarIcon: View {
     let includesSubfolders: Bool
     var isHovered = false
+    var sidebarFocused = false
     @State private var isPointerHovered = false
     private static let image = NSWorkspace.shared.icon(for: .folder)
 
-    private var showsColor: Bool { isHovered || isPointerHovered }
+    private var showsColor: Bool { sidebarFocused || isHovered || isPointerHovered }
 
     var body: some View {
         ZStack {

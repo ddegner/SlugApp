@@ -138,7 +138,7 @@ extension CommandSearch {
         case .untag:
             return entry(.culling, "tag.slash", "remove tag", "unpick", "remove pick", "untag selected in view",
                          aliases: [Alias(lightroom, "Unflag", "Remove Pick Flag")])
-        case .untagAll: return entry(.culling, "tag.slash", "clear all tags", "remove all picks")
+        case .untagAll: return entry(.culling, "tag.slash", "untag all", "clear all tags", "remove all picks")
         case .clearFilters: return entry(.culling, "line.3.horizontal.decrease.circle", "reset filters", "remove filters",
                                         "clear all filters", "show all photos", "where did my photos go")
         case .copyToClipboard: return entry(.organizing, "doc.on.doc", "copy filenames", "copy photos to clipboard", "command c")
@@ -169,7 +169,7 @@ extension CommandSearch {
         case .surveyOnSecondDisplay:
             return entry(.comparing, "display.2", "light table second monitor",
                          aliases: [Alias(lightroom, "Survey on Second Monitor", "Second Monitor Survey")])
-        case .removeFromSurvey: return entry(.comparing, "minus.square", "remove from survey")
+        case .removeFromSurvey: return entry(.comparing, "tag.slash", "untag this photo", "remove from survey")
 
         case .focusCaption: return entry(.captioning, "pencil", "add caption", "write caption", "edit description", "caption selected")
         case .toggleDetails:

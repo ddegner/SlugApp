@@ -82,6 +82,17 @@ struct IngestChoiceList<Choice: Identifiable, Row: View>: View where Choice.ID =
     }
 }
 
+enum IngestChoiceAccessibility {
+    static func label(name: String, detail: String?) -> String {
+        detail.map { "\(name), \($0)" } ?? name
+    }
+
+    static func hint(checked: Bool, isCursor: Bool) -> String {
+        guard isCursor else { return "" }
+        return "Current row. Press Space to \(checked ? "uncheck" : "check")."
+    }
+}
+
 struct IngestChoiceRow<Actions: View, Feedback: View>: View {
     let path: String
     let name: String
@@ -122,8 +133,8 @@ struct IngestChoiceRow<Actions: View, Feedback: View>: View {
                 .toggleStyle(.checkbox)
                 .tint(Color(nsColor: .systemGray))
                 .focusable(false)
-                .accessibilityLabel(detail.map { "\(name), \($0)" } ?? name)
-                .accessibilityAddTraits(isCursor ? .isSelected : [])
+                .accessibilityLabel(IngestChoiceAccessibility.label(name: name, detail: detail))
+                .accessibilityHint(IngestChoiceAccessibility.hint(checked: checked, isCursor: isCursor))
                 .help(path)
                 actions()
             }

@@ -67,6 +67,7 @@ extension Workspace {
             surface: target, canReview: activeTab?.canReviewPhotos == true,
             blocked: isQuitting || hasReviewModal, composing: composing, completing: completing,
             activityIsOpen: activityPresentation?.window == role,
+            folderShelfIsOpen: activeTab?.folderDrawer.isOpen == true,
             findIsOpen: activeTab?.showsFilenameFind == true,
             awaitingPasteFocus: event.chord.key == "return" && awaitingPasteFocus(in: mode),
             hasFocusedPhoto: target.isThumbnailGrid && event.chord.key == "return" && activeTab?.thumbnailFocus(in: mode) != nil,
@@ -120,6 +121,8 @@ extension Workspace {
             case .closePreview:
                 if mode == .survey, activeTab?.survey.isInspecting == true { restoreSurvey(); return true }
                 closePreview()
+            case .closeFolderShelf:
+                activeTab?.folderDrawer.hide()
             case .closeFind:
                 if let tab = activeTab { closeFilenameFind(in: tab) }
             case .dismissActivity: dismissActivityDetailsFromKeyboard(in: role)

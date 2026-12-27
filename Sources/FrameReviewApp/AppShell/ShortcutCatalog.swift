@@ -456,7 +456,7 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
         case .resetLightTable: "Reset Light Table Groups"
         case .survey: ReviewMode.survey.rawValue
         case .surveyOnSecondDisplay: "\(Self.survey.title) on Second Display"
-        case .untagAll: "Untag All"
+        case .untagAll: "Untag Entire Folder"
         case .removeFromSurvey: "Remove from \(Self.survey.title)"
         case .singlePhoto: "Single Photo"
         case .compareHorizontally: "Compare Horizontally"

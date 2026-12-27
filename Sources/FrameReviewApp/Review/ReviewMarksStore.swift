@@ -52,6 +52,8 @@ final class ReviewMarksEntry {
     fileprivate(set) var localMark: LocalMark?
     /// A nil flag still allows a pick saved by an older version of Slug: to appear.
     fileprivate(set) var portableTag: Bool?
+    /// A readable file without a tag counts as untagged unless there is a local pick.
+    fileprivate var tagVersion: String?
     /// nil is unread; zero is a verified unrated value.
     fileprivate(set) var rating: Int?
     fileprivate(set) var savedLabel: KnownLabel?
@@ -115,6 +117,19 @@ final class ReviewMarksStore {
     func hasTags(in photos: [PhotoCapture]) -> Bool {
         _ = (localRevision, tagRevision, queuedRevision)
         return photos.contains { entries[$0.id]?.displayedTag == true }
+    }
+
+    func knownTagCount(in photos: [PhotoCapture], version: (PhotoCapture) -> String) -> Int? {
+        _ = (localRevision, tagRevision, queuedRevision)
+        var count = 0
+        for photo in photos {
+            guard let entry = entries[photo.id] else { return nil }
+            if entry.pendingTag == nil {
+                guard let read = entry.tagVersion, read == version(photo) else { return nil }
+            }
+            if entry.displayedTag { count += 1 }
+        }
+        return count
     }
 
     var unresolvedFiles: [String: [URL: MetadataWriteIssue]] {
@@ -231,14 +246,24 @@ final class ReviewMarksStore {
     }
 
     @discardableResult
-    func setPortableTag(_ value: Bool?, for id: String) -> Bool {
+    func setPortableTag(_ value: Bool?, for id: String, version: String? = nil) -> Bool {
         let entry = entry(for: id)
+        entry.tagVersion = version
         guard entry.portableTag != value else { return false }
         let wasTagged = entry.isTagged
         entry.portableTag = value
         let changed = wasTagged != entry.isTagged
         if changed { tagRevision &+= 1 }
         return changed
+    }
+
+    func invalidateTagRead(for id: String) {
+        entries[id]?.tagVersion = nil
+    }
+
+    func advanceTagRead(for id: String, from previous: String, to current: String) {
+        guard let entry = entries[id], entry.tagVersion == previous else { return }
+        entry.tagVersion = current
     }
 
     func setError(_ value: String?, for id: String) {

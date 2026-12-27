@@ -419,9 +419,8 @@ struct MetadataInspector: View {
 
     private func histogram(for capture: PhotoCapture, compact: Bool) -> some View {
         InspectorHistogramView(
-            request: defersPhotoAnalysis ? nil : reviewRequest(
-                capture, representation: .thumbnail, pixels: PreviewRequestPlan.quickPixels,
-                pairedJPEG: workspace.preferences.preferPairedJPEG),
+            request: defersPhotoAnalysis ? nil : PreviewRequestPlan.quickRequest(
+                for: capture, pairedJPEG: workspace.preferences.preferPairedJPEG),
             media: workspace.media, lease: tab.lease, compact: compact)
     }
 

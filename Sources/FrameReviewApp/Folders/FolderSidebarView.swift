@@ -4,9 +4,8 @@ import SwiftUI
 struct FolderSidebarView: View {
     let workspace: Workspace
     var window: ReviewWindow = .contactSheet
-    var onFocusChange: (Bool) -> Void = { _ in }
 
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.appearsActive) private var appearsActive
     @Environment(\.reviewPaneIsVisible) private var isPaneVisible
     @Environment(\.reviewFocusCoordinator) private var coordinator
     @State private var navigation = FolderListFocus()
@@ -24,7 +23,7 @@ struct FolderSidebarView: View {
 
     var body: some View {
         let rows = sidebarRows
-        let visibleIDs = rows.visibleIDs
+        let visibleIDs = Set(orderedRows(rows))
         folderList(rows, visibleIDs: visibleIDs)
             .onChange(of: rootLocations, initial: true) { _, _ in
                 synchronizeRoots()
@@ -44,8 +43,22 @@ struct FolderSidebarView: View {
             }
             .disabled(isInteractionBlocked)
             .onChange(of: listFocused) { _, focused in
-                if !focused { typeahead = "" }
-                onFocusChange(focused)
+                if !focused {
+                    typeahead = ""
+                    if !isInteractionBlocked, highlightedRow != nil {
+                        highlightedRow = nil
+                        scheduleSelectionSynchronization()
+                    }
+                }
+            }
+            .onChange(of: rows.hasVisibleFolders, initial: true) { _, hasFolders in
+                navigation.hasNavigableRows = hasFolders
+                if !hasFolders, listFocused || navigation.outline.map({ $0.window?.firstResponder === $0 }) == true {
+                    listFocused = false
+                    highlightedRow = nil
+                    typeahead = ""
+                    workspace.focusPhoto(in: window)
+                }
             }
             .onChange(of: isPaneVisible && !isInteractionBlocked, initial: true) { _, available in
                 if available { coordinator?.folderNavigation = navigation }
@@ -54,18 +67,23 @@ struct FolderSidebarView: View {
             .onChange(of: isPaneVisible) { _, visible in
                 if !visible {
                     listFocused = false
+                    highlightedRow = nil
+                    typeahead = ""
                     sectionDrag.cancel()
                 }
             }
             .onChange(of: isInteractionBlocked) { _, blocked in
                 if blocked { sectionDrag.cancel() }
-                else { scheduleSelectionSynchronization() }
+                else {
+                    if !listFocused { highlightedRow = nil }
+                    scheduleSelectionSynchronization()
+                }
             }
             .onDisappear {
                 if coordinator?.folderNavigation === navigation { coordinator?.folderNavigation = nil }
                 selectionRecovery?.cancel()
                 sectionDrag.cancel()
-                if listFocused { onFocusChange(false) }
+                for node in roots.values { node.clearAuthorization() }
             }
     }
 
@@ -90,25 +108,11 @@ struct FolderSidebarView: View {
     }
 
     enum RowID: Hashable {
+        case add(FolderSection)
         case open(UUID)
         case openChild(parent: UUID, path: String)
         case favorite(String)
         case favoriteChild(root: String, path: String)
-
-        var savedPath: String? {
-            switch self {
-            case .open: nil
-            case .openChild(_, let path): URL(filePath: path, directoryHint: .isDirectory).standardizedFileURL.path
-            case .favorite(let path), .favoriteChild(_, let path): path
-            }
-        }
-
-        var belongsToOpenFolder: Bool {
-            switch self {
-            case .open, .openChild: true
-            case .favorite, .favoriteChild: false
-            }
-        }
 
         var root: Self {
             switch self {
@@ -136,27 +140,14 @@ struct FolderSidebarView: View {
         let openExpanded: Bool
         let favoritesExpanded: Bool
 
-        var visibleIDs: Set<RowID> {
-            var ids: Set<RowID> = []
-            if favoritesExpanded {
-                for reference in favorites {
-                    ids.insert(.favorite(reference.path))
-                    for child in favoriteNodes[reference.path]?.visibleDescendants ?? [] {
-                        ids.insert(.favoriteChild(root: reference.path, path: child.id))
-                    }
-                }
-            }
-            if openExpanded {
-                for folder in open {
-                    ids.insert(.open(folder.id))
-                    ids.formUnion((folder.node?.visibleDescendants ?? []).map { folder.rowID(for: $0.reference) })
-                }
-            }
-            return ids
+        // Keep empty panes out of the window's Tab cycle even though their buttons are visible.
+        var hasVisibleFolders: Bool {
+            (openExpanded && !open.isEmpty) || (favoritesExpanded && !favorites.isEmpty)
         }
 
         func node(for row: RowID) -> FolderSidebarNode? {
             switch row {
+            case .add: nil
             case .open(let id): open.first { $0.id == id }?.node
             case .favorite(let path): favoriteNodes[path]
             case .openChild(let id, let path):
@@ -186,6 +177,7 @@ struct FolderSidebarView: View {
     }
 
     private var isInteractionBlocked: Bool { workspace.hasReviewModal || workspace.isQuitting }
+    private var showsKeyboardFocus: Bool { listFocused && appearsActive && isPaneVisible && !isInteractionBlocked }
 
     private var sectionOrder: [FolderSection] {
         Self.visibleSections(storedOrder: storedSectionOrder)
@@ -290,15 +282,16 @@ struct FolderSidebarView: View {
 
     private func orderedRows(_ rows: SidebarRows) -> [RowID] {
         sectionOrder.flatMap { section -> [RowID] in
+            let header = RowID.add(section)
             switch section {
             case .open:
-                guard rows.openExpanded else { return [] }
-                return rows.open.flatMap { folder in
+                guard rows.openExpanded else { return [header] }
+                return [header] + rows.open.flatMap { folder in
                     [.open(folder.id)] + (folder.node?.visibleDescendants ?? []).map { folder.rowID(for: $0.reference) }
                 }
             case .favorites:
-                guard rows.favoritesExpanded else { return [] }
-                return rows.favorites.flatMap { reference in
+                guard rows.favoritesExpanded else { return [header] }
+                return [header] + rows.favorites.flatMap { reference in
                     [.favorite(reference.path)] + (rows.favoriteNodes[reference.path]?.visibleDescendants ?? []).map {
                         .favoriteChild(root: reference.path, path: $0.id)
                     }
@@ -325,6 +318,10 @@ struct FolderSidebarView: View {
             }
         }
         .listStyle(.sidebar)
+        .environment(\.folderSidebarHighlights, FolderSidebarHighlights(
+            opened: preferredRow(in: rows), selection: selection,
+            hasFocus: showsKeyboardFocus
+        ))
         .scrollContentBackground(.hidden)
         .paneDropContainer(sectionDrag)
         .focused($listFocused)
@@ -387,6 +384,7 @@ struct FolderSidebarView: View {
     private func sectionContent(
         _ section: FolderSection, rows: SidebarRows, favoritePaths: Set<String>
     ) -> some View {
+        let observesWindow = isPaneVisible && workspace.windowRouter.isPresented(window) && !workspace.isQuitting
         switch section {
         case .open:
             ForEach(rows.open) { folder in
@@ -394,8 +392,8 @@ struct FolderSidebarView: View {
                     let source = AnyHashable(FavoriteListingSource(bookmark: folder.root.reference.bookmark,
                                                                   revision: workspace.browseFolderRevision))
                     FolderSidebarBranch(node: node, source: source,
-                                        observesListings: isPaneVisible && openExpanded && !workspace.isQuitting,
-                                        selected: selection, listFocused: listFocused, rowID: folder.rowID(for:),
+                                        observesListings: observesWindow && openExpanded,
+                                        rowID: folder.rowID(for:),
                                         expand: { node, expanded in
                         setFolderExpanded(expanded, node: node, row: folder.rowID(for: node.reference))
                     }, observe: { child in
@@ -404,7 +402,12 @@ struct FolderSidebarView: View {
                     }) { child in
                         Group {
                             if child.id == folder.root.path { openRow(folder, favoritePaths: favoritePaths) }
-                            else { openChildRow(child.reference, of: folder.root, problem: child.problem) }
+                            else {
+                                childRow(child.reference, row: .openChild(parent: folder.root.id, path: child.reference.path),
+                                         within: folder.root.reference, problem: child.problem) {
+                                    workspace.openSidebarRoot(folder.root, selectionPath: child.reference.path, from: window)
+                                }
+                            }
                         }
                         .paneSectionMember(.open, id: folder.rowID(for: child.reference), drag: sectionDrag)
                     }
@@ -418,9 +421,8 @@ struct FolderSidebarView: View {
                 if let rootNode = rows.favoriteNodes[reference.path] {
                     let source = AnyHashable(FavoriteListingSource(bookmark: reference.bookmark, revision: workspace.browseFolderRevision))
                     FolderSidebarBranch(node: rootNode, source: source,
-                                        observesListings: isPaneVisible && favoritesExpanded && !workspace.isQuitting,
+                                        observesListings: observesWindow && favoritesExpanded,
                                         needsInitialAccess: workspace.access.needsInitialAccess(reference),
-                                        selected: selection, listFocused: listFocused,
                                         rowID: { favoriteRowID($0, within: reference) }, expand: { node, expanded in
                         setFolderExpanded(expanded, node: node, row: favoriteRowID(node.reference, within: reference))
                     }, observe: { node in
@@ -428,7 +430,12 @@ struct FolderSidebarView: View {
                     }) { node in
                         Group {
                             if node.id == reference.path { favoriteRow(reference, listingProblem: node.problem) }
-                            else { favoriteChildRow(node.reference, within: reference, problem: node.problem) }
+                            else {
+                                childRow(node.reference, row: .favoriteChild(root: reference.path, path: node.reference.path),
+                                         within: reference, problem: node.problem) {
+                                    workspace.openSidebarFavorite(node.reference, within: reference, from: window)
+                                }
+                            }
                         }
                         .paneSectionMember(.favorites, id: favoriteRowID(node.reference, within: reference), drag: sectionDrag)
                     }
@@ -441,15 +448,7 @@ struct FolderSidebarView: View {
     }
 
     private func selectableRow<Content: View>(_ row: RowID, @ViewBuilder content: () -> Content) -> some View {
-        content()
-            .foregroundStyle(ReviewTheme.text(in: colorScheme, selected: selection == row))
-            .tag(row)
-            .listRowBackground(
-                RoundedRectangle(cornerRadius: 7)
-                    .fill(Color.primary.opacity(selection == row ? (listFocused ? 0.17 : 0.10) : 0))
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 1)
-            )
+        content().modifier(FolderSidebarRowStyle(row: row)).tag(row)
     }
 
     private func sectionHeader(_ section: FolderSection) -> some View {
@@ -466,7 +465,8 @@ struct FolderSidebarView: View {
             EmptyView()
         } actions: {
             PaneIconButton(title: section.addTitle, symbol: "plus",
-                                help: section == .open && window == .contactSheet ? workspace.shortcutHelp("Open Folder", for: .openFolder) : nil) {
+                           help: section == .open && window == .contactSheet ? workspace.shortcutHelp("Open Folder", for: .openFolder) : nil,
+                           isHighlighted: showsKeyboardFocus && selection == .add(section)) {
                 addFolder(to: section)
             }
             .accessibilityIdentifier("folders-add-\(section.rawValue)")
@@ -480,6 +480,7 @@ struct FolderSidebarView: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("folders-section-\(section.rawValue)")
         .listRowInsets(EdgeInsets())
+        .tag(RowID.add(section))
         .selectionDisabled()
     }
 
@@ -568,11 +569,12 @@ struct FolderSidebarView: View {
 
     private func selectMatching(_ characters: String, rows: SidebarRows) -> KeyPress.Result {
         guard !isInteractionBlocked else { return .ignored }
+        let ids = orderedRows(rows)
+        guard !ids.isEmpty else { return .ignored }
         let now = ContinuousClock.now
         if lastTypeahead.map({ now - $0 > .seconds(1) }) ?? true { typeahead = "" }
         lastTypeahead = now
         typeahead += characters
-        let ids = orderedRows(rows)
         func match(_ query: String) -> RowID? {
             ids.first { row in
                 guard let name = reference(for: row, rows: rows)?.name else { return false }
@@ -597,6 +599,7 @@ struct FolderSidebarView: View {
 
     private func reference(for row: RowID, rows: SidebarRows) -> FolderReference? {
         switch row {
+        case .add: nil
         case .open(let id): rows.open.first { $0.id == id }?.root.reference
         case .openChild(_, _), .favoriteChild(_, _): rows.node(for: row)?.reference
         case .favorite(let path): rows.favorites.first { $0.path == path }
@@ -608,19 +611,21 @@ struct FolderSidebarView: View {
         highlightedRow = nil
         typeahead = ""
         switch row {
+        case .add(let section):
+            addFolder(to: section)
         case .open(let id):
             guard let root = rows.open.first(where: { $0.id == id })?.root else { return .ignored }
-            workspace.openSidebarRoot(root)
+            workspace.openSidebarRoot(root, from: window)
         case .openChild(let id, let path):
             guard let root = rows.open.first(where: { $0.id == id })?.root else { return .ignored }
-            workspace.openSidebarRoot(root, selectionPath: path)
+            workspace.openSidebarRoot(root, selectionPath: path, from: window)
         case .favoriteChild(let root, let path):
             guard let reference = rows.favorites.first(where: { $0.path == root }),
                   let child = rows.favoriteNodes[root]?.visibleDescendants.first(where: { $0.id == path }) else { return .ignored }
-            workspace.openSidebarFavorite(child.reference, within: reference)
+            workspace.openSidebarFavorite(child.reference, within: reference, from: window)
         case .favorite(let path):
             guard let reference = rows.favorites.first(where: { $0.path == path }) else { return .ignored }
-            workspace.openSidebarFavorite(reference)
+            workspace.openSidebarFavorite(reference, from: window)
         }
         return .handled
     }
@@ -657,7 +662,7 @@ struct FolderSidebarView: View {
             await Task.yield()
             guard !Task.isCancelled else { return }
             let rows = sidebarRows
-            let ids = rows.visibleIDs
+            let ids = Set(orderedRows(rows))
             var row = highlightedRow ?? preferredRow(in: rows)
             var visited: Set<RowID> = []
             while let current = row, !ids.contains(current) {
@@ -732,7 +737,7 @@ struct FolderSidebarView: View {
         let row = RowID.open(root.id)
         let url = root.url
         let problem = workspace.folderReconnectProblems[root.path] ?? folder.node?.problem
-        let open = { activateRow(row) { workspace.openSidebarRoot(root) } }
+        let open = { activateRow(row) { workspace.openSidebarRoot(root, from: window) } }
         let favorite = favoriteAction(url, isFavorite: favoritePaths.contains(root.path))
         let remove = FolderSidebarAction(id: .close, title: "Remove from Folders", symbol: "minus.circle") {
             workspace.removeSidebarRoot(root.id)
@@ -740,11 +745,9 @@ struct FolderSidebarView: View {
         let openIDs = workspace.sidebarRoots.roots.map(\.id)
         let moveUp = moveAction(for: root.id, offset: -1, in: openIDs) { workspace.moveSidebarRoots([root.id], before: $0) }
         let moveDown = moveAction(for: root.id, offset: 1, in: openIDs) { workspace.moveSidebarRoots([root.id], before: $0) }
-        return FolderSidebarRow(name: root.name, path: root.path, problem: problem,
-                                active: selection == row,
+        return FolderSidebarRow(row: row, name: root.name, path: root.path, problem: problem,
                                 includesSubfolders: workspace.folderIncludesSubfolders(at: url),
                                 hoverActions: [favorite, remove],
-                                revealsActionsForKeyboard: listFocused && selection == row,
                                 moveUp: moveUp, moveDown: moveDown, activate: open) {
             if problem != nil {
                 Button("Reconnect \(root.name)", systemImage: "link") { workspace.reconnectSidebarRoot(root) }
@@ -762,28 +765,14 @@ struct FolderSidebarView: View {
         }
     }
 
-    private func openChildRow(_ child: FolderReference, of root: SidebarFolderRoot, problem: String?) -> some View {
-        let row = RowID.openChild(parent: root.id, path: child.path)
-        let open = { activateRow(row) { workspace.openSidebarRoot(root, selectionPath: child.path) } }
+    private func childRow(
+        _ child: FolderReference, row: RowID, within root: FolderReference, problem: String?,
+        open action: @escaping () -> Void
+    ) -> some View {
+        let open = { activateRow(row, action: action) }
         let problem = workspace.folderReconnectProblems[child.path] ?? problem
-        return FolderSidebarRow(name: child.name, path: child.path,
+        return FolderSidebarRow(row: row, name: child.name, path: child.path,
                                 problem: problem,
-                                active: selection == row,
-                                includesSubfolders: workspace.folderIncludesSubfolders(at: child.url),
-                                activate: open) { EmptyView() }
-        .reviewPhotoDrop(workspace: workspace, into: child.url)
-        .contextMenu {
-            folderMenuActions(child, within: root.reference, open: open, unavailable: problem != nil)
-        }
-    }
-
-    private func favoriteChildRow(_ child: FolderReference, within root: FolderReference, problem: String?) -> some View {
-        let row = RowID.favoriteChild(root: root.path, path: child.path)
-        let open = { activateRow(row) { workspace.openSidebarFavorite(child, within: root) } }
-        let problem = workspace.folderReconnectProblems[child.path] ?? problem
-        return FolderSidebarRow(name: child.name, path: child.path,
-                                problem: problem,
-                                active: selection == row,
                                 includesSubfolders: workspace.folderIncludesSubfolders(at: child.url),
                                 activate: open) { EmptyView() }
         .reviewPhotoDrop(workspace: workspace, into: child.url)
@@ -796,16 +785,16 @@ struct FolderSidebarView: View {
         let row = RowID.favorite(reference.path)
         let url = URL(filePath: reference.path, directoryHint: .isDirectory)
         let problem = savedProblem(at: reference.path) ?? listingProblem
-        let open = { activateRow(row) { workspace.openSidebarFavorite(reference) } }
+        let open = { activateRow(row) { workspace.openSidebarFavorite(reference, from: window) } }
         let favoritePaths = workspace.favorites.map(\.path)
         let moveUp = moveAction(for: reference.path, offset: -1, in: favoritePaths) { workspace.moveFavorites([reference.path], before: $0) }
         let moveDown = moveAction(for: reference.path, offset: 1, in: favoritePaths) { workspace.moveFavorites([reference.path], before: $0) }
 
         return FolderSidebarRow(
+            row: row,
             name: reference.name,
             path: reference.path,
             problem: problem,
-            active: selection == row,
             includesSubfolders: workspace.folderIncludesSubfolders(at: url),
             moveUp: moveUp,
             moveDown: moveDown,
@@ -859,7 +848,6 @@ struct FolderSidebarView: View {
     private func folderMenu<Actions: View>(_ name: String, @ViewBuilder actions: () -> Actions) -> some View {
         Menu(content: actions) {
             Image(systemName: "ellipsis")
-                .foregroundStyle(.secondary)
                 .accessibilityLabel("Actions for \(name)")
         }
         .menuStyle(.borderlessButton)
@@ -912,28 +900,33 @@ private struct FolderSidebarAction: Identifiable {
 }
 
 private struct FolderSidebarRow<Actions: View>: View {
+    let row: FolderSidebarView.RowID
     let name: String
     let path: String
     let problem: String?
-    var active = false
     var includesSubfolders = false
     var hoverActions: [FolderSidebarAction] = []
-    var revealsActionsForKeyboard = false
     var moveUp: (() -> Void)? = nil
     var moveDown: (() -> Void)? = nil
     let activate: () -> Void
     @ViewBuilder let actions: () -> Actions
 
+    @Environment(\.folderSidebarHighlights) private var highlights
     @State private var isHovered = false
     @FocusState private var focusedAction: FolderSidebarAction.ID?
 
     var body: some View {
+        let opened = highlights.opened == row
+        let keyboard = highlights.keyboard == row
+        let actionColor = keyboard ? Color(nsColor: .alternateSelectedControlTextColor) : .secondary
+        let value = problem.map { "\(path), \($0)" } ?? path
         HStack(spacing: 4) {
             Button(action: activate) {
                 HStack(spacing: 6) {
-                    FolderSidebarIcon(includesSubfolders: includesSubfolders)
+                    FolderSidebarIcon(includesSubfolders: includesSubfolders, sidebarFocused: highlights.hasFocus)
                     Text(verbatim: name)
                         .font(SidebarTypography.item)
+                        .fontWeight(opened ? .semibold : nil)
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
@@ -943,8 +936,8 @@ private struct FolderSidebarRow<Actions: View>: View {
             .buttonStyle(.plain)
             .focusable(false)
             .accessibilityLabel(Text(verbatim: name))
-            .accessibilityValue(Text(verbatim: problem.map { "\(path), \($0)" } ?? path))
-            .accessibilityAddTraits(active ? .isSelected : [])
+            .accessibilityValue(Text(verbatim: opened ? "Current folder, \(value)" : value))
+            .accessibilityAddTraits(highlights.selection == row ? .isSelected : [])
             .accessibilityActions {
                 if let moveUp { Button("Move Up", action: moveUp) }
                 if let moveDown { Button("Move Down", action: moveDown) }
@@ -956,11 +949,12 @@ private struct FolderSidebarRow<Actions: View>: View {
                 .imageScale(.small)
                 .buttonStyle(.borderless)
                 .controlSize(.small)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(actionColor)
 
-            if isHovered || revealsActionsForKeyboard || focusedAction != nil {
+            if isHovered || keyboard || focusedAction != nil {
                 ForEach(hoverActions) { action in
                     SidebarRowIconButton(title: action.title, symbol: action.symbol, action: action.perform)
+                        .foregroundStyle(actionColor)
                         .focused($focusedAction, equals: action.id)
                 }
             }
@@ -981,7 +975,6 @@ private struct SidebarRowIconButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .foregroundStyle(.secondary)
                 .frame(width: Self.size, height: Self.size)
                 .contentShape(Rectangle())
         }
@@ -997,6 +990,7 @@ private struct SidebarRowIconButton: View {
 @MainActor
 final class FolderListFocus {
     weak var outline: NSOutlineView?
+    var hasNavigableRows = true
 }
 
 private struct FolderSidebarSelectionStyle: NSViewRepresentable {

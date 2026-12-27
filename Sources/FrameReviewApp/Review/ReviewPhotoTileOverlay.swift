@@ -17,33 +17,49 @@ struct PhotoTileGeometry {
 }
 
 enum PhotoTileFilename {
-    static func label(_ filename: String, fits: (String) -> Bool) -> (text: String, lineBreakMode: NSLineBreakMode) {
+    static func label(
+        _ filename: String, keepExtension: Bool = false, fits: (String) -> Bool
+    ) -> (text: String, lineBreakMode: NSLineBreakMode) {
         if fits(filename) { return (filename, .byTruncatingMiddle) }
 
-        let stem = (filename as NSString).deletingPathExtension
-        if fits(stem) { return (stem, .byTruncatingMiddle) }
+        let path = filename as NSString
+        let stem = path.deletingPathExtension
+        let ext = path.pathExtension
+        let suffix = keepExtension && !ext.isEmpty ? "." + ext : ""
+
+        if suffix.isEmpty, fits(stem) { return (stem, .byTruncatingMiddle) }
 
         let numbers = stem.matches(of: /\d+/)
         // Prefer a frame-sized number over a short edit or copy suffix.
         guard let number = numbers.last(where: { $0.output.count >= 3 }) ?? numbers.last else {
-            return (stem, .byTruncatingMiddle)
+            return (stem + suffix, .byTruncatingMiddle)
         }
 
-        if fits(stem[..<number.range.upperBound] + "…") {
-            return (stem, .byTruncatingTail)
-        }
         let numberAndSuffix = stem[number.range.lowerBound...]
         let digits = String(number.output)
-        for abbreviation in ["…" + numberAndSuffix, String(numberAndSuffix), "…" + digits + "…", digits] {
+        if suffix.isEmpty {
+            if fits(stem[..<number.range.upperBound] + "…") {
+                return (stem, .byTruncatingTail)
+            }
+            for abbreviation in ["…" + numberAndSuffix, String(numberAndSuffix), "…" + digits + "…", digits] {
+                if fits(abbreviation) { return (abbreviation, .byTruncatingMiddle) }
+            }
+            return (digits, .byTruncatingHead)
+        }
+
+        // Preserve the unique suffix and extension when adjacent photos share a stem.
+        for abbreviation in ["…" + numberAndSuffix + suffix, String(numberAndSuffix) + suffix,
+                             "…" + digits + "…" + suffix, digits + suffix] {
             if fits(abbreviation) { return (abbreviation, .byTruncatingMiddle) }
         }
-        return (digits, .byTruncatingHead)
+        return (filename, .byTruncatingMiddle)
     }
 }
 
 final class PhotoTileOverlay: NSView {
     struct Metadata {
         let filename: String
+        var keepExtension = false
         let rating: Int
         let tagged: Bool
         let label: NSColor?
@@ -90,7 +106,7 @@ final class PhotoTileOverlay: NSView {
     private var fittedTitle: (width: CGFloat, text: NSString, textWidth: CGFloat, mode: NSLineBreakMode)?
     var metadata: Metadata? {
         didSet {
-            if oldValue?.filename != metadata?.filename {
+            if oldValue?.filename != metadata?.filename || oldValue?.keepExtension != metadata?.keepExtension {
                 fullTitleWidth = nil
                 fittedTitle = nil
                 filenameHitFrame = nil
@@ -130,32 +146,40 @@ final class PhotoTileOverlay: NSView {
         case (_, true, true): Self.activeBadge
         case (_, true, false): Self.inactiveBadge
         }
-        let nameInsets: CGFloat = geometry.compact ? 8 : 2
-        let titleWidth = fullTitleWidth ?? style.filenameWidth(metadata.filename)
-        fullTitleWidth = titleWidth
         let marksWidth = drawMarks(metadata, right: right, bottom: bottom, available: available,
-                                   filenameWidth: titleWidth + nameInsets, narrow: narrow, style: style)
+                                   narrow: narrow, style: style)
         let nameWidth = available - (marksWidth > 0 ? marksWidth + 4 : 0)
 
         if nameWidth >= (geometry.compact ? 35 : 20) {
-            drawFilename(metadata.filename, at: CGPoint(x: bounds.minX + inset, y: bottom),
-                         width: nameWidth, style: style)
+            drawFilename(metadata.filename, keepExtension: metadata.keepExtension,
+                         at: CGPoint(x: bounds.minX + inset, y: bottom), width: nameWidth, style: style)
         } else if available >= 29, bounds.height >= 39 {
             let top = bounds.maxY - inset - Self.badgeHeight
-            drawFilename(metadata.filename, at: CGPoint(x: bounds.minX + inset, y: top),
-                         width: available, style: style)
+            drawFilename(metadata.filename, keepExtension: metadata.keepExtension,
+                         at: CGPoint(x: bounds.minX + inset, y: top), width: available, style: style)
         }
     }
 
-    private func drawFilename(_ filename: String, at origin: CGPoint, width: CGFloat, style: BadgeStyle) {
+    static func ratingText(for rating: Int, tileWidth: CGFloat) -> String {
+        let compact = tileWidth < 148
+        return switch rating {
+        case ..<0: compact ? "×" : "Rejected"
+        case 0: ""
+        case let number: compact ? "\(number)★" : String(repeating: "★", count: min(5, number))
+        }
+    }
+
+    private func drawFilename(_ filename: String, keepExtension: Bool, at origin: CGPoint, width: CGFloat, style: BadgeStyle) {
         let padding: CGFloat = style.background == nil ? 1 : 4
         let contentWidth = width - 2 * padding
         if fittedTitle?.width != contentWidth {
-            let label = PhotoTileFilename.label(filename) { candidate in
-                if candidate == filename, let fullTitleWidth { return fullTitleWidth <= contentWidth }
+            let fullWidth = fullTitleWidth ?? style.filenameWidth(filename)
+            fullTitleWidth = fullWidth
+            let label = PhotoTileFilename.label(filename, keepExtension: keepExtension) { candidate in
+                if candidate == filename { return fullWidth <= contentWidth }
                 return style.filenameWidth(candidate) <= contentWidth
             }
-            let textWidth = label.text == filename ? fullTitleWidth ?? contentWidth : style.filenameWidth(label.text)
+            let textWidth = label.text == filename ? fullWidth : style.filenameWidth(label.text)
             fittedTitle = (contentWidth, label.text as NSString, textWidth, label.lineBreakMode)
         }
         guard let label = fittedTitle else { return }
@@ -174,33 +198,20 @@ final class PhotoTileOverlay: NSView {
     }
 
     private func drawMarks(_ metadata: Metadata, right: CGFloat, bottom: CGFloat, available: CGFloat,
-                           filenameWidth: CGFloat, narrow: Bool, style: BadgeStyle) -> CGFloat {
+                           narrow: Bool, style: BadgeStyle) -> CGFloat {
         guard metadata.tagged || metadata.label != nil || metadata.rating != 0 else { return 0 }
-        let (standardRating, compactRating): (String, String) = switch metadata.rating {
-        case ..<0: ("Rejected", "×")
-        case 0: ("", "")
-        case let number: (String(repeating: "★", count: min(5, number)), "\(number)★")
-        }
+        let rating = Self.ratingText(for: metadata.rating, tileWidth: bounds.width)
         let tagSide: CGFloat = narrow ? 8 : 10
         let swatchSide: CGFloat = narrow ? 7 : 8
         let tight = available < 38
         let padding: CGFloat = tight || style.background == nil ? 1 : (narrow ? 2 : 4)
         let spacing: CGFloat = tight ? 0 : (available < 96 ? 1 : 4)
         let symbolWidths = [metadata.tagged ? tagSide : 0, metadata.label == nil ? 0 : swatchSide].filter { $0 > 0 }
-        func badgeWidth(_ rating: String) -> CGFloat {
-            let ratingWidth = ceil((rating as NSString).size(withAttributes: style.rating).width)
-            let widths = rating.isEmpty ? symbolWidths : symbolWidths + [ratingWidth]
-            guard !widths.isEmpty else { return 0 }
-            return 2 * padding + widths.reduce(0, +) + CGFloat(widths.count - 1) * spacing
-        }
-
-        let standardWidth = badgeWidth(standardRating)
-        let needsCompact = bounds.width < 148 || standardWidth + 4 + filenameWidth > available
-        let compactWidth = needsCompact ? badgeWidth(compactRating) : standardWidth
-        let compact = bounds.width < 148 || compactWidth < standardWidth
-        let naturalWidth = compact ? compactWidth : standardWidth
+        let ratingWidth = ceil((rating as NSString).size(withAttributes: style.rating).width)
+        let widths = rating.isEmpty ? symbolWidths : symbolWidths + [ratingWidth]
+        guard !widths.isEmpty else { return 0 }
+        let naturalWidth = 2 * padding + widths.reduce(0, +) + CGFloat(widths.count - 1) * spacing
         guard naturalWidth > 0 else { return 0 }
-        let rating = compact ? compactRating : standardRating
         let rect = NSRect(x: right - min(available, naturalWidth), y: bottom,
                           width: min(available, naturalWidth), height: Self.badgeHeight)
         if let background = style.background { drawBackground(rect, color: background) }

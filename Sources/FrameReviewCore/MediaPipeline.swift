@@ -192,6 +192,13 @@ public struct ReviewImage: Sendable {
     fileprivate let decoderBuild: String?
     fileprivate let skipsDiskCache: Bool
 
+    package init(
+        image: CGImage, source: ReviewImageSource, isNativeResolution: Bool = false, cameraFrame: CGRect? = nil
+    ) {
+        self.init(image: image, source: source, isNativeResolution: isNativeResolution,
+                  decoderBuild: nil, skipsDiskCache: false, cameraFrame: cameraFrame)
+    }
+
     fileprivate init(
         image: CGImage, source: ReviewImageSource, isNativeResolution: Bool = false, decoderBuild: String? = nil,
         skipsDiskCache: Bool = false, cameraFrame: CGRect? = nil
@@ -502,6 +509,8 @@ public actor MediaPipeline {
     private var localGridWorkers = 0
     private var rawWorkers = 0
     private var memoryPressure = ReviewMemoryPressure.normal
+    private var pressureWaiters: [UUID: AsyncStream<Void>.Continuation] = [:]
+    var memoryPressureWaiterCount: Int { pressureWaiters.count }
 
     public init(
         cacheDirectory: URL? = nil,
@@ -647,11 +656,26 @@ public actor MediaPipeline {
         withExtendedLifetime(discarded) {}
     }
 
+    /// A visible inspector can wait for capacity without keeping a decode or polling timer alive.
+    /// If its view disappears, task cancellation ends the stream iteration and drops the waiter.
+    package func waitForMemoryPressureRelief() async {
+        guard memoryPressure != .normal, !Task.isCancelled else { return }
+        let id = UUID()
+        let (stream, continuation) = AsyncStream<Void>.makeStream()
+        pressureWaiters[id] = continuation
+        defer { pressureWaiters[id] = nil }
+        for await _ in stream {}
+    }
+
     /// Displayed images have their own strong references. Pressure removes cache ownership and
     /// speculative subscribers while preserving visible and foreground requests and decode capacity.
     public func handleMemoryPressure(_ pressure: ReviewMemoryPressure) {
         memoryPressure = pressure
-        guard pressure != .normal else { schedule(); return }
+        guard pressure != .normal else {
+            for continuation in pressureWaiters.values { continuation.finish() }
+            schedule()
+            return
+        }
         let speculative = jobs.flatMap { request, job in
             job.subscribers.compactMap { id, subscriber in
                 subscriber.priority.isSpeculative ? (request, id) : nil
@@ -708,7 +732,7 @@ public actor MediaPipeline {
             evictDecodedImages(toFit: request.reservation)
             reservedCost += request.reservation
             let worker = UUID()
-            let decodeInterest = job.lane == .rawPreviewFallback || priority == .previewFitLookahead
+            let decodeInterest = job.lane == .rawPreviewFallback || priority.isSpeculative
                 || (priority == .visible && request.representation == .thumbnail)
                 ? OSAllocatedUnfairLock(initialState: true) : nil
             job.worker = worker
@@ -885,11 +909,12 @@ public actor MediaPipeline {
 
     private func persist(_ value: ReviewImage, for request: ReviewImageRequest, preparesFit: Bool) {
         // A disposable cache must never back-pressure review or retain a write backlog.
-        guard let disk, !value.skipsDiskCache, diskWriteCost == 0, request.representation != .detail,
+        guard let disk, !value.skipsDiskCache, memoryPressure == .normal, diskWriteCost == 0,
+              request.representation != .detail,
               value.cost <= memoryLimit - reservedCost - memory.withLock({ $0.cost })
         else { return }
 
-        let usePreparedFit = preparesFit && memoryPressure == .normal && request.supportsPreparedFit
+        let usePreparedFit = preparesFit && request.supportsPreparedFit
             && ReviewPreviewDiskCache.supportsUncompressedTIFF(value.image)
             && value.cost <= request.reservation / 2
         let format: ReviewPreviewDiskCache.Format = usePreparedFit ? .tiff : .png

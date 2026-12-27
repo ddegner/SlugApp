@@ -215,6 +215,19 @@ extension ShortcutCommand {
         }
     }
 
+    var requiresPhotoSelection: Bool {
+        switch self {
+        case .rename, .moveToTrash, .copyToClipboard, .revealInFinder, .systemPreview,
+             .copyPhotos, .duplicatePhotos, .printPhotos,
+             .exportPhotos, .exportPrimaryDestination, .exportSecondaryDestination,
+             .exportThirdDestination, .exportFourthDestination,
+             .deselectPhotos, .removeFromSurvey:
+            true
+        default:
+            false
+        }
+    }
+
     /// Scoped shortcuts stay out of native menu key-equivalent lookup, which can consume even a
     /// disabled item's key. Only these modifier-based commands have a native registration.
     func usesNativeShortcut(_ chord: ShortcutChord) -> Bool {
@@ -317,6 +330,10 @@ extension Workspace {
         case .togglePanels: result.title = result.isChecked ? "Show Preview Panels" : "Hide Preview Panels"
         case .toggleTag:
             result.title = result.isChecked ? "Untag" : "Tag"
+        case .untagAll:
+            if let tab, let count = knownTagCount(in: tab), count > 0 {
+                result.title = "\(ShortcutCommand.untagAll.title) (\(count.formatted()))"
+            }
         default: break
         }
         if !result.isEnabled, result.disabledReason == nil {
@@ -334,7 +351,17 @@ extension Workspace {
             else if command.scope == .preview && surfaceMode == .grid { result.disabledReason = "Open Preview first." }
             else if tab?.isLoading == true { result.disabledReason = "Wait for this folder to finish loading." }
             else if command == .toggleFocusedSelection { result.disabledReason = "Focus a thumbnail in Contact Sheet or Light Table." }
-            else if tab?.hasSelection(in: surfaceMode) == false { result.disabledReason = "Select a photo in this view." }
+            else if command == .showPreview { result.disabledReason = "Focus a photo to inspect it." }
+            else if command == .deselectPhotos { result.disabledReason = "No selected photos." }
+            else if command == .untagAll {
+                result.disabledReason = tab?.canWrite == false ? "This folder can’t be edited." : "No photos in this folder."
+            } else if command == .focusCaption {
+                result.disabledReason = tab?.canWrite == false ? "This folder can’t be edited." : "Focus or select a photo first."
+            } else if command == .copyMetadata {
+                result.disabledReason = "Focus or select a photo first."
+            } else if command.requiresPhotoSelection, tab?.hasSelection(in: surfaceMode) == false {
+                result.disabledReason = "Select a photo in this view."
+            }
             if result.disabledReason == nil { result.disabledReason = "Unavailable in the current view." }
         }
         return result
@@ -355,8 +382,13 @@ extension Workspace {
         guard !reviewInteractionBlocked else { return .unavailable }
         let window = surfaceMode.window
         if command == .findCommands {
-            guard commandPalette == nil, let owner = windowRouter.keyWindow,
-                  windowRouter.window(for: window) === owner, permitsReviewCommands(in: owner) else { return .unavailable }
+            guard commandPalette == nil else {
+                return .init(isEnabled: false, reason: "Find Commands is already open.") {}
+            }
+            guard let owner = windowRouter.keyWindow,
+                  windowRouter.window(for: window) === owner, permitsReviewCommands(in: owner) else {
+                return .init(isEnabled: false, reason: "Activate this window to open Find Commands.") {}
+            }
             return action { self.commandPalette = .manual(window) }
         }
         if command == .selectAllPhotos || command == .deselectPhotos,
@@ -512,7 +544,8 @@ extension Workspace {
             let range = ReviewPreferences.thumbnailSizeRange
             let size = contactSheetZoomSize
             let canStep = direction > 0 ? size < range.upperBound : size > range.lowerBound
-            return action(canStep) { self.adjustContactSheetZoom(by: direction) }
+            let limit = direction > 0 ? "Already at the maximum thumbnail size." : "Already at the minimum thumbnail size."
+            return .init(isEnabled: canStep, reason: limit) { self.adjustContactSheetZoom(by: direction) }
         case .clearFilters:
             guard let tab, canReview else { return .unavailable }
             return action(tab.filterSummary != nil) { self.clearReviewFilters(in: tab) }

@@ -249,7 +249,9 @@ extension Workspace {
                 let reason = "Couldn’t read the tag on \(photo.filename). Refresh the folder and try again."
                 throw XMPStore.PlanningFailure(capture: photo, cause: HandoffAdmissionError(reason: reason))
             }
-            if order == preferences.metadataReadOrder { marksStore.setPortableTag(marks.tagged, for: photo.id) }
+            if order == preferences.metadataReadOrder {
+                marksStore.setPortableTag(marks.tagged, for: photo.id, version: metadataSignature(photo))
+            }
             return marks.tagged ?? marksStore.entry(for: photo.id).localMark?.picked ?? false
         }
     }
@@ -491,7 +493,13 @@ extension Workspace {
         let previousLabel = entry.savedLabel
         if !read.unreadable.contains(.rating) { marksStore.setRating(read.rating ?? 0, for: id) }
         if let label = read.knownLabel { marksStore.setLabel(label, for: id) }
-        let tagChanged = !read.unreadable.contains(.tag) && marksStore.setPortableTag(read.tagged, for: id)
+        let tagChanged: Bool
+        if read.unreadable.contains(.tag) {
+            marksStore.invalidateTagRead(for: id)
+            tagChanged = false
+        } else {
+            tagChanged = marksStore.setPortableTag(read.tagged, for: id, version: version)
+        }
         ratingVersions[id] = read.unreadable.isEmpty ? version : nil
         guard let tab else { return false }
         return (tagChanged && (tab.scope.filtersByTag || tab.mode == .survey))
@@ -589,6 +597,7 @@ extension Workspace {
         }
         draftStore.session(for: id).revision = nil
         ratingVersions[id] = nil
+        marksStore.invalidateTagRead(for: id)
         invalidateReadSelectionMetadata(for: id)
     }
 
@@ -617,7 +626,9 @@ extension Workspace {
                     }
                 }
             }
-            if ratingVersions[id] == metadataSignature(previous) { ratingVersions[id] = metadataSignature(current) }
+            let before = metadataSignature(previous), after = metadataSignature(current)
+            if ratingVersions[id] == before { ratingVersions[id] = after }
+            marksStore.advanceTagRead(for: id, from: before, to: after)
         }
     }
 
@@ -940,8 +951,8 @@ extension Workspace {
             let draft = draftStore.draft(for: capture.id)
             let saved = write.imageOnlyCapture ?? capture
             certifyDraftWrite(for: saved, sidecarRevision: write.sidecarRevision)
-            displaySavedMark(write.snapshot, mark: mark, for: saved)
             let current = write.publishingSidecar(in: saved, reviewed: capture)
+            displaySavedMark(write.snapshot, mark: mark, for: current)
             // Follow only the version this mark actually replaced. An intervening
             // outside edit must still conflict when the photographer applies the paste.
             if let paste = editorialPastes[capture.id], paste.capture == capture || paste.capture == current {
@@ -988,7 +999,7 @@ extension Workspace {
         case .label:
             marksStore.setLabel(KnownLabel(portable: snapshot.metadata.label ?? ""), for: id)
             if retireLocalLabel(for: id) { saveWorkspace() }
-        case .tag(let tag): marksStore.setPortableTag(tag, for: id)
+        case .tag(let tag): marksStore.setPortableTag(tag, for: id, version: metadataSignature(capture))
         }
         guard var draft = draftStore.draft(for: id), draft.matches(capture) else { return }
         draft.snapshot = snapshot
@@ -1075,7 +1086,9 @@ extension Workspace {
             if marksStore.setLabel(written.label, for: id) { changedLabelIDs.insert(id) }
             if written.isExplicit, retireLocalLabel(for: id) { retiredLabels = true }
         }
-        let changedTagIDs = effects.tags.compactMap { id, value in marksStore.setPortableTag(value, for: id) ? id : nil }
+        let changedTagIDs = effects.tags.compactMap { id, value in
+            marksStore.setPortableTag(value, for: id, version: tab.byID[id].map(metadataSignature)) ? id : nil
+        }
         if retiredLabels { saveWorkspace() }
         for affectedTab in tabs {
             let refreshRatings = affectedTab.usesRatings
@@ -1088,6 +1101,20 @@ extension Workspace {
             updateVisible(in: affectedTab, afterMark: affectedTab === tab ? .removedSelection : nil)
         }
         if let id = metadataReadPhoto?.id, metadataSaves.batchSidecarsReady.contains(id) { loadFocusedMetadata() }
+    }
+
+    func knownTagCount(in tab: ReviewTab) -> Int? {
+        guard !tab.isLoading, tab.canReviewPhotos else { return nil }
+        return marksStore.knownTagCount(in: tab.captures, version: metadataSignature)
+    }
+
+    /// Keep a known tag through our own unrelated edits only if we wrote over the
+    /// exact sidecar that was read. An outside edit still needs a new read.
+    func advanceTagRead(for capture: PhotoCapture, after commit: CaptureMetadataSidecarResult) {
+        guard let sidecar = commit.sidecarFile,
+              capture.files.first(where: { $0.kind == .xmp }) == commit.previousSidecar else { return }
+        marksStore.advanceTagRead(for: capture.id, from: metadataSignature(capture),
+                                  to: metadataSignature(capture, sidecarRevision: sidecar.revision))
     }
 
     private func metadataSignature(_ capture: PhotoCapture) -> String {

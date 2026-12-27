@@ -160,6 +160,50 @@ extension EyeFocusDetectorTests {
     }
 
     @MainActor
+    @Test func croppedDetailFrameFallsBackToPrimaryFitPreview() async throws {
+        try await withPreview { photo, lease, frame, _ in
+            let detailRequest = reviewRequest(photo, representation: .detail, pixels: 8192, pairedJPEG: false)
+            let croppedImage = ReviewImage(
+                image: frame.image.image, source: frame.image.source, isNativeResolution: true,
+                cameraFrame: CGRect(x: 0.1, y: 0.1, width: 0.8, height: 0.8)
+            )
+            let croppedDetail = PreviewLoadedFrame(
+                captureID: photo.id, request: detailRequest, image: croppedImage, leaseID: ObjectIdentifier(lease)
+            )
+            let input = EyeFocusInput(capture: photo, lease: lease, rendered: croppedDetail)
+            #expect(input.image == nil)
+            #expect(input.key.request.representation == .fit)
+            #expect(input.key.request.maximumPixelSize == 1536)
+        }
+    }
+
+    @MainActor
+    @Test func sessionFitAndInteractionsClearPendingEyeZoom() async throws {
+        try await withPreview { photo, lease, _, _ in
+            let session = PreviewSession()
+            let request = EyeZoomRequest(
+                capture: photo, leaseID: ObjectIdentifier(lease), navigation: 1,
+                magnification: .fit, anchor: .center
+            )
+            session.eyeZoomRequest = request
+            session.eyeZoomStatus = "No eye found"
+            session.fit()
+            #expect(session.eyeZoomRequest == nil)
+            #expect(session.eyeZoomStatus == nil)
+
+            session.eyeZoomRequest = request
+            let geometry = PreviewGeometry(viewport: CGSize(width: 400, height: 300),
+                                           pixels: CGSize(width: 800, height: 600),
+                                           backingScale: 2, magnification: .fit)
+            session.candidate.beginPinch(zoom: .fit, geometry: geometry, location: CGPoint(x: 200, y: 150))
+            #expect(session.candidate.isInteracting)
+            session.cancelInteractions()
+            #expect(!session.candidate.isInteracting)
+            #expect(session.eyeZoomRequest == nil)
+        }
+    }
+
+    @MainActor
     @Test func failedPreparationLeavesTheForegroundCommandAvailable() async throws {
         try await withPreview { photo, lease, _, media in
             let input = EyeFocusInput(capture: photo, lease: lease, rendered: nil)

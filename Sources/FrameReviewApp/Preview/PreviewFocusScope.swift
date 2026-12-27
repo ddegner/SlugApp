@@ -4,7 +4,6 @@ import SwiftUI
 struct PreviewFocusScope<Content: View>: View {
     let workspace: Workspace
     let session: PreviewSession
-    let position: FilmstripPosition
     @ViewBuilder let content: (FocusState<PreviewFocus?>.Binding) -> Content
     @FocusState private var focus: PreviewFocus?
 
@@ -27,20 +26,6 @@ struct PreviewFocusScope<Content: View>: View {
                 if let value {
                     session.focus = value
                     workspace.focusCoordinator(for: .preview).record(value == .canvas ? .canvas : .filmstrip)
-                }
-            }
-            .onChange(of: session.panes.visible) { old, visible in
-                guard let window = workspace.previewWindow else { return }
-                let owner = workspace.focusCoordinator(for: .preview).actualTarget(in: window)
-                let mustMove: Bool = switch owner {
-                case .filmstrip: !visible.contains(position == .left ? .filmstripLeft : .filmstripBottom)
-                case .metadata: old.contains(.details) && !visible.contains(.details)
-                case .folders: !visible.contains(.folders)
-                default: false
-                }
-                if mustMove {
-                    window.makeFirstResponder(nil)
-                    focus = .canvas
                 }
             }
     }

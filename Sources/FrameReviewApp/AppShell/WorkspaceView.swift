@@ -227,6 +227,7 @@ private struct ContactSheetPaneHost: View, Equatable {
 private struct ContactSheetPaneContents: View {
     let input: ContactSheetPaneHost
     @Environment(\.colorScheme) private var colorScheme
+    @FocusState private var foldersFocused: Bool
     private var workspace: Workspace { input.workspace }
 
     var body: some View {
@@ -236,10 +237,14 @@ private struct ContactSheetPaneContents: View {
             presentation: input.presentation,
             folders: {
                 FolderSidebarView(workspace: workspace)
+                    .focused($foldersFocused)
                     .background(ReviewTheme.sidebarBackground(in: colorScheme))
             },
             canvas: {
                 centerPane(tab)
+                    .transformEnvironment(\.appearsActive) { active in
+                        if foldersFocused { active = false }
+                    }
                     .foregroundStyle(ReviewTheme.text(in: colorScheme))
                     .reviewPhotoDrop(workspace: workspace, into: workspace.activeTab?.lease.url, opensFolders: true)
             },
@@ -372,7 +377,7 @@ private struct ContactSheetGridHost: View {
                 .accessibilityHidden(!tab.folderDrawer.isOpen)
         ZStack {
             ReviewGrid(
-                workspace: workspace, tab: tab, lease: tab.lease, surfaceMode: .grid, layout: tab.layoutGeneration,
+                workspace: workspace, tab: tab, lease: tab.lease, layout: tab.layoutGeneration,
                 selected: tab.selection, focus: tab.focus, revealRequest: tab.contactSheetReveal,
                 marks: workspace.marksStore.tileRevision,
                 rename: workspace.transferWorkflow.renames,
@@ -690,7 +695,7 @@ struct ReviewToolbarFilterControl: View {
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Color Class Filter")
+        .accessibilityLabel("Color Label Filter")
         .accessibilityValue(tab?.colorFilterSummary ?? ReviewFilterCommand.allColors.title)
     }
 

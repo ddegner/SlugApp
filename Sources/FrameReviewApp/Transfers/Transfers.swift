@@ -421,7 +421,7 @@ extension Workspace {
     func holdReviewForChanges(in tab: ReviewTab) {
         // Keep the last complete snapshot until all companions have settled.
         tab.fileChangeHolds += 1
-        tab.pendingFolderRefresh = nil
+        tab.clearPendingFolderRefresh()
         tab.scanTask?.cancel()
         tab.debounce?.cancel()
         tab.debounce = nil

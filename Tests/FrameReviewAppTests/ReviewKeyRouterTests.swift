@@ -111,9 +111,12 @@ struct ReviewKeyRouterTests {
         let escape = ReviewKeyEvent(chord: .init(key: "escape"))
         var grid = context(.grid)
         grid.activityIsOpen = true
+        grid.folderShelfIsOpen = true
         grid.findIsOpen = true
         #expect(ReviewKeyRouter.route(escape, in: grid) == .intent(.dismissActivity))
         grid.activityIsOpen = false
+        #expect(ReviewKeyRouter.route(escape, in: grid) == .intent(.closeFolderShelf))
+        grid.folderShelfIsOpen = false
         #expect(ReviewKeyRouter.route(escape, in: grid) == .intent(.closeFind))
         grid.findIsOpen = false
         #expect(ReviewKeyRouter.route(.init(chord: escape.chord, repeating: true), in: grid) == .consumed)

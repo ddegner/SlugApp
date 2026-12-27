@@ -80,14 +80,14 @@ struct SurveyCanvas: View {
                     Button {
                         workspace.removeSurveyAction(capture).perform()
                     } label: {
-                        Image(systemName: "xmark").font(.system(size: 11, weight: .bold))
+                        Image(systemName: "tag.slash").font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(.white).frame(width: 24, height: 24)
                             .background(.black.opacity(0.7), in: Circle())
                     }
                     .buttonStyle(.plain)
                     .reviewWindowControl()
                     .accessibilityLabel("Untag \(workspace.displayFilename(for: capture))")
-                    .help(workspace.shortcutHelp(ShortcutCommand.removeFromSurvey.title, for: .removeFromSurvey))
+                    .help(workspace.shortcutHelp("Untag This Photo", for: .removeFromSurvey))
                     .position(x: tiles[i].maxX - 18, y: tiles[i].maxY - 18)
                 }
             }
@@ -308,7 +308,7 @@ private struct SurveyPhoto: View {
 
     private func publish(_ image: ReviewImage, for request: ReviewImageRequest) {
         guard !Task.isCancelled, workspace.activeTab === tab, tab.lease === lease, tab.mode == .survey,
-              tab.byID[capture.id] == capture, tab.survey.position[capture.id] != nil else { return }
+              tab.byID[capture.id]?.imageIdentity == capture.imageIdentity, tab.survey.position[capture.id] != nil else { return }
         frame = PreviewLoadedFrame(captureID: capture.id, request: request, image: image, leaseID: ObjectIdentifier(lease))
         measured(CGFloat(image.pixelWidth) / CGFloat(max(1, image.pixelHeight)))
     }
