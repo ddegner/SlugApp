@@ -179,7 +179,7 @@ struct MetadataBackgroundWritesTests {
             let saved = try await workspace.metadata.read(frame.sidecar)
             #expect(saved.metadata.label == "Red")
             #expect(saved.metadata.rating == 2)
-            #expect(workspace.portableLabels[frame.id] == "Red")
+            #expect(workspace.reviewLabels[frame.id]?.portable == "Red")
             #expect(workspace.ratings[frame.id] == 2)
             #expect(workspace.marksStore.entry(for: frame.id).queuedRating == nil)
             let reason = "The photo’s drive is disconnected."

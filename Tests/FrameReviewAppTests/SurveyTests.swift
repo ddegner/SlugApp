@@ -1643,7 +1643,7 @@ struct SurveyTests {
                 workspace.marksStore.setLocalMark(mark, for: capture.id)
             }
             tab.updateVisible(marks: workspace.marksStore.displaySnapshot, ratings: workspace.ratings,
-                              labels: workspace.portableLabels, knownLabelIDs: workspace.knownLabelIDs)
+                              labels: workspace.reviewLabels)
         }
 
         func key(_ key: String, _ modifiers: ShortcutModifiers = [], mode: ReviewMode) -> Bool {

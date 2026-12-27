@@ -68,7 +68,8 @@ struct ExactReviewFilterTests {
             ids[5]: LocalMark(picked: false, label: .red),
         ]
         let ratings = [ids[0]: 2, ids[1]: 5, ids[2]: 2, ids[3]: 0, ids[4]: 2, ids[5]: 2, ids[7]: 4]
-        let labels = [ids[0]: "red", ids[1]: "ViOlEt", ids[4]: "", ids[5]: "Client green", ids[6]: "Red", ids[7]: "Red"]
+        var labels = [ids[0]: "red", ids[1]: "ViOlEt", ids[4]: "", ids[5]: "Client green", ids[6]: "Red", ids[7]: "Red"]
+            .mapValues { KnownLabel(portable: $0) }
         let tab = ReviewTab(lease: FolderLease(folder))
         tab.isLoading = false
         tab.replaceCaptures(captures, complete: true, marks: marks, ratings: ratings, labels: labels)
@@ -76,17 +77,19 @@ struct ExactReviewFilterTests {
 
         tab.enabledRatings = [2, 5]
         tab.enabledColors = [.red, .violet]
-        tab.updateVisible(marks: marks, ratings: ratings, labels: labels, knownLabelIDs: [ids[2]])
+        labels[ids[2]] = KnownLabel(portable: nil)
+        tab.updateVisible(marks: marks, ratings: ratings, labels: labels)
         #expect(tab.visible.map(\.id) == [ids[0], ids[1], ids[2]])
         #expect(tab.filterSummary == "2 Stars, 5 Stars · Red, Purple")
 
         tab.enabledRatings = [0, 2]
         tab.enabledColors = [.none]
-        tab.updateVisible(marks: marks, ratings: ratings, labels: labels, knownLabelIDs: [ids[3]])
+        labels[ids[3]] = KnownLabel(portable: nil)
+        tab.updateVisible(marks: marks, ratings: ratings, labels: labels)
         #expect(tab.visible.map(\.id) == [ids[3], ids[4]])
 
         tab.enabledRatings = []
-        tab.updateVisible(marks: marks, ratings: ratings, labels: labels, knownLabelIDs: [ids[3]])
+        tab.updateVisible(marks: marks, ratings: ratings, labels: labels)
         #expect(tab.visible.isEmpty)
         #expect(tab.hasRatingFilter)
         #expect(tab.ratingFilterSummary == "No Ratings Shown")

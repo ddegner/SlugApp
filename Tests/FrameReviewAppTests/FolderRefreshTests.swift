@@ -545,7 +545,8 @@ struct FolderRefreshTests {
             owner.photoToolTip(at: .zero)?.accessibilityLabel ?? owner.toolTip ?? ""
         }
         func show(_ photo: PhotoCapture) {
-            tile.show(capture: photo, request: nil, mark: LocalMark(), rating: 3,
+            workspace.marksStore.setRating(3, for: photo.id)
+            tile.show(capture: photo, request: nil,
                       selected: tab.selection.contains(photo.id), focused: tab.focus == photo.id,
                       workspace: workspace, lease: tab.lease, tab: tab)
         }
@@ -641,13 +642,13 @@ struct FolderRefreshTests {
         let original = FolderLease(root)
         let pixels = try #require(tile.view.subviews.first?.layer)
         let imageBackground = pixels.backgroundColor
-        tile.show(capture: capture, request: nil, mark: LocalMark(), rating: nil,
+        tile.show(capture: capture, request: nil,
                   selected: false, focused: false, workspace: workspace, lease: original)
         #expect(tile.view.accessibilityLabel()?.contains("Photo.jpg") == true)
         #expect(tile.view.accessibilityHelp() == "Thumbnail loading")
         #expect(pixels.backgroundColor != imageBackground)
 
-        tile.show(capture: capture, request: request, mark: LocalMark(), rating: nil,
+        tile.show(capture: capture, request: request,
                   selected: false, focused: false, workspace: workspace, lease: original)
         #expect(pixels.contents == nil)
         try #require(await eventually { tile.imageState == .failed })
@@ -663,11 +664,11 @@ struct FolderRefreshTests {
         CGImageDestinationAddImage(writer, image, nil)
         try #require(CGImageDestinationFinalize(writer))
 
-        tile.show(capture: capture, request: request, mark: LocalMark(), rating: nil,
+        tile.show(capture: capture, request: request,
                   selected: false, focused: false, workspace: workspace, lease: original)
         #expect(tile.imageState == .failed)
         let renewed = FolderLease(root)
-        tile.show(capture: capture, request: request, mark: LocalMark(), rating: nil,
+        tile.show(capture: capture, request: request,
                   selected: true, focused: true, workspace: workspace, lease: renewed)
         #expect(tile.view.accessibilityHelp() == "Current photo, Thumbnail loading")
         try #require(await eventually { tile.imageState == .displayed })
@@ -707,12 +708,12 @@ struct FolderRefreshTests {
         let imageBackground = pixels.backgroundColor
         var displayed = 0
         tile.imageReady = { displayed += 1 }
-        tile.show(capture: capture, request: larger, mark: LocalMark(), rating: nil,
+        tile.show(capture: capture, request: larger,
                   selected: false, focused: false, workspace: workspace, lease: lease)
         #expect(tile.imageState == .displayed)
 
         let upgrade = reviewRequest(capture, representation: .thumbnail, pixels: 576, pairedJPEG: true)
-        tile.show(capture: capture, request: upgrade, mark: LocalMark(), rating: nil,
+        tile.show(capture: capture, request: upgrade,
                   selected: false, focused: false, workspace: workspace, lease: lease)
         #expect(tile.imageState == .needsLoad)
         #expect(pixels.contents != nil)
@@ -721,7 +722,7 @@ struct FolderRefreshTests {
 
         let smaller = reviewRequest(capture, representation: .thumbnail, pixels: 320, pairedJPEG: true)
         #expect(workspace.media.peekCachedImage(for: smaller) == nil)
-        tile.show(capture: capture, request: smaller, mark: LocalMark(), rating: nil,
+        tile.show(capture: capture, request: smaller,
                   selected: false, focused: false, workspace: workspace, lease: lease)
         #expect(tile.imageState == .displayed)
         #expect(displayed == 2)
@@ -807,7 +808,7 @@ struct FolderRefreshTests {
         #expect(workspace.draftStore.session(for: focused.id).revision == cleanVersion)
         #expect(workspace.ratingVersions[unread.id] != nil)
         #expect(workspace.ratings[unread.id] == 4)
-        #expect(workspace.portableLabels[unread.id] == "Red")
+        #expect(workspace.reviewLabels[unread.id]?.portable == "Red")
         #expect(!tab.metadataLoading)
     }
 

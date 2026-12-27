@@ -77,7 +77,7 @@ struct ReviewMarkPublicationTests {
 
         workspace.metadataSaves.advance(saved.id)
         workspace.marksStore.setRating(2, for: saved.id)
-        workspace.marksStore.setPortableLabel("Amber", for: saved.id)
+        workspace.marksStore.setLabel(KnownLabel(portable: "Amber"), for: saved.id)
         workspace.marksStore.beginWrite(pending.id)
         try Data("externally replaced".utf8).write(to: edited.sidecar, options: .atomic)
         try fixture.writePhoto(41)
@@ -99,7 +99,7 @@ struct ReviewMarkPublicationTests {
         #expect(recheck.first?.files.first(where: { $0.kind == .xmp })?.revision == editedRevision)
         #expect(workspace.ratings[edited.id] == nil)
         #expect(workspace.ratings[saved.id] == 2)
-        #expect(workspace.portableLabels[saved.id] == "Amber")
+        #expect(workspace.reviewLabels[saved.id]?.portable == "Amber")
         #expect(workspace.ratings[pending.id] == nil)
         #expect(workspace.ratings.count == 38)
 
@@ -107,7 +107,7 @@ struct ReviewMarkPublicationTests {
         let arrivals = try await reader.batch(4)
         #expect(arrivals.map(\.filename) == ["Frame_041.jpg", "Frame_042.jpg"])
         #expect(workspace.ratings[edited.id] == 1)
-        #expect(workspace.portableLabels[edited.id] == "Red")
+        #expect(workspace.reviewLabels[edited.id]?.portable == "Red")
         #expect(tab.metadataLoading)
         reader.complete(4)
         await sweep.value

@@ -17,8 +17,7 @@ extension Workspace {
 
     private func updateTrashPresentation(_ selection: PhotoFileSelection, restoring: Bool = false) {
         for tab in tabs where tab.projectTrash(selection, restoring: restoring) {
-            tab.updateVisible(marks: marksStore.displaySnapshot, ratings: ratings, labels: portableLabels,
-                              knownLabelIDs: knownLabelIDs, afterMark: .removedSelection)
+            updateVisible(in: tab, afterMark: .removedSelection)
             if tab === activeTab { loadFocusedMetadata() }
         }
     }

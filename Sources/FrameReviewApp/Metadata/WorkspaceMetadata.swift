@@ -29,6 +29,10 @@ struct InterruptedSidecarWrite {
     static let message = "\(AppMetadata.displayName) couldn’t confirm this XMP save. Check Result before writing again."
 }
 
+extension XMPReviewMarks {
+    var knownLabel: KnownLabel? { unreadable.contains(.label) ? nil : KnownLabel(portable: label) }
+}
+
 typealias ReviewMarkRead = XMPReviewMarks
 typealias ReviewMarkBatchReader = @MainActor ([PhotoCapture]) async throws -> [ReviewMarkRead?]
 
@@ -227,10 +231,10 @@ extension Workspace {
             if mode == .survey, !clearingFolder, !picked { tab.removeFromSelection(Set(targets.map(\.id))) }
             refreshTagProjection(in: tab, surfaceMode: mode, advance: clearingFolder ? nil : advance)
         case .rating:
-            updateAfterMark(in: tab, refresh: tab.hasRatingFilter || tab.sort == .rating, advance: advance,
+            updateAfterMark(in: tab, refresh: tab.usesRatings, advance: advance,
                             surfaceMode: mode, willHide: visible.hidesFrame(in: tab))
         case .label:
-            if tab.hasColorFilter || tab.sort == .colorClass {
+            if tab.usesColors {
                 updateAfterMark(in: tab, refresh: true, advance: .removedSelection, surfaceMode: mode)
             }
         }
@@ -409,7 +413,7 @@ extension Workspace {
             tab.metadataLoading = false
             let previousPhoto = metadataReadPhoto?.id
             // An overlapping tab can fill the shared cache while this pass is waiting for its reader.
-            tab.updateVisible(marks: marksStore.displaySnapshot, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs)
+            updateVisible(in: tab)
             resolveReviewPosition(in: tab)
             if tab.id == activeID, metadataReadPhoto?.id != previousPhoto { loadFocusedMetadata() }
         }
@@ -484,20 +488,15 @@ extension Workspace {
     private func publishReviewMarks(_ read: ReviewMarkRead, for id: String, version: String, in tab: ReviewTab? = nil) -> Bool {
         let entry = marksStore.entry(for: id)
         let previousRating = entry.rating
-        let previousLabel = entry.portableLabel
-        let wasKnown = knownLabelIDs.contains(id)
+        let previousLabel = entry.savedLabel
         if !read.unreadable.contains(.rating) { marksStore.setRating(read.rating ?? 0, for: id) }
-        if !read.unreadable.contains(.label) {
-            knownLabelIDs.insert(id)
-            marksStore.setPortableLabel(read.label, for: id)
-        }
+        if let label = read.knownLabel { marksStore.setLabel(label, for: id) }
         let tagChanged = !read.unreadable.contains(.tag) && marksStore.setPortableTag(read.tagged, for: id)
         ratingVersions[id] = read.unreadable.isEmpty ? version : nil
         guard let tab else { return false }
         return (tagChanged && (tab.scope.filtersByTag || tab.mode == .survey))
             || ratingChangesProjection(from: previousRating, to: entry.rating, in: tab)
-            || (!read.unreadable.contains(.label)
-                && colorChangesProjection(from: previousLabel, wasKnown: wasKnown, to: entry.portableLabel, id: id, in: tab))
+            || colorChangesProjection(from: previousLabel, to: entry.savedLabel, local: entry.localMark?.label ?? .none, in: tab)
     }
 
     private func publishReviewMarks(_ pending: [PendingReviewMark], in tab: ReviewTab) {
@@ -518,7 +517,7 @@ extension Workspace {
         }
         if needsProjection {
             let previousPhoto = metadataReadPhoto?.id
-            tab.updateVisible(marks: marksStore.displaySnapshot, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs)
+            updateVisible(in: tab)
             if tab.id == activeID, metadataReadPhoto?.id != previousPhoto { loadFocusedMetadata() }
         }
         #if FRAME_REVIEW_PROFILE_PREVIEW
@@ -532,15 +531,13 @@ extension Workspace {
             || tab.includesRating(old) != tab.includesRating(new)
     }
 
-    private func colorChangesProjection(from old: String?, wasKnown: Bool, to new: String?, id: String, in tab: ReviewTab) -> Bool {
-        guard tab.hasColorFilter || tab.sort == .colorClass else { return false }
-        let local = marksStore.entry(for: id).localMark?.label ?? .none
+    private func colorChangesProjection(from old: KnownLabel?, to new: KnownLabel?, local: LocalLabel, in tab: ReviewTab) -> Bool {
+        guard old != new, tab.usesColors else { return false }
         if tab.sort == .colorClass,
-           LocalLabel.effectiveClass(portable: old, local: local) != LocalLabel.effectiveClass(portable: new, local: local) {
+           LocalLabel.effectiveClass(portable: old?.portable, local: local) != LocalLabel.effectiveClass(portable: new?.portable, local: local) {
             return true
         }
-        return tab.includesColor(old, local: local, isKnown: wasKnown)
-            != tab.includesColor(new, local: local, isKnown: true)
+        return tab.includesColor(old, local: local) != tab.includesColor(new, local: local)
     }
 
     private func retireLocalLabel(for id: String) -> Bool {
@@ -906,31 +903,21 @@ extension Workspace {
         if write.previousVersion != source.snapshot.version {
             invalidateAfterOutsideEdit(id, original: source.snapshot)
         }
-        var writtenLabel: WrittenReviewLabel?
-        if patch.label != .unchanged || patch.iptc[.photoMechanicColorClass] != nil {
-            writtenLabel = await writtenReviewLabel(result, applying: patch, to: savedCapture)
-        }
+        let writtenLabel = await writtenReviewLabel(result, applying: patch, to: savedCapture)
         let previousRating = marksStore.entry(for: id).rating
         let rating = expected.rating ?? 0
         marksStore.setRating(rating, for: id)
-        var labelChanged = false
-        if let writtenLabel {
-            let becameKnown = knownLabelIDs.insert(id).inserted
-            labelChanged = marksStore.entry(for: id).portableLabel != writtenLabel.value || becameKnown
-            if marksStore.entry(for: id).portableLabel != writtenLabel.value { marksStore.setPortableLabel(writtenLabel.value, for: id) }
-            if writtenLabel.isExplicit, retireLocalLabel(for: id) { saveWorkspace() }
-        }
+        let labelChanged = writtenLabel.map { marksStore.setLabel($0.label, for: id) } ?? false
+        if writtenLabel?.isExplicit == true, retireLocalLabel(for: id) { saveWorkspace() }
         let refilterLabel = labelChanged && tab.hasColorFilter
         let reorderLabel = labelChanged && tab.sort == .colorClass
         let refilterRating = ratingChangesProjection(from: previousRating, to: rating, in: tab)
-        let label = marksStore.entry(for: id).portableLabel
-        let local = marksStore.entry(for: id).localMark?.label ?? .none
+        let entry = marksStore.entry(for: id)
         let willHideCurrent = (refilterLabel || refilterRating)
-            && (!tab.includesRating(rating) || !tab.includesColor(label, local: local, isKnown: knownLabelIDs.contains(id)))
+            && (!tab.includesRating(rating) || !tab.includesColor(entry.savedLabel, local: entry.localMark?.label ?? .none))
         if refilterRating || refilterLabel || reorderLabel {
             let previousPhoto = metadataReadPhoto?.id
-            tab.updateVisible(marks: marksStore.displaySnapshot, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs,
-                              afterMark: willHideCurrent && tab.focus == id ? .removedSelection : nil, surfaceMode: sourceMode)
+            updateVisible(in: tab, afterMark: willHideCurrent && tab.focus == id ? .removedSelection : nil, surfaceMode: sourceMode)
             if tab.id == activeID, metadataReadPhoto?.id != previousPhoto { loadFocusedMetadata() }
         }
     }
@@ -999,7 +986,7 @@ extension Workspace {
         switch mark {
         case .rating: marksStore.setRating(snapshot.metadata.rating ?? 0, for: id)
         case .label:
-            marksStore.setPortableLabel(snapshot.metadata.label ?? "", for: id)
+            marksStore.setLabel(KnownLabel(portable: snapshot.metadata.label ?? ""), for: id)
             if retireLocalLabel(for: id) { saveWorkspace() }
         case .tag(let tag): marksStore.setPortableTag(tag, for: id)
         }
@@ -1052,10 +1039,7 @@ extension Workspace {
     ) async {
         let patch = edit.patch
         if patch.rating != .unchanged || edit.fractionalRating != nil { effects.ratings[capture.id] = snapshot.metadata.rating ?? 0 }
-        if patch.label != .unchanged || patch.iptc[.photoMechanicColorClass] != nil,
-           let label = await writtenReviewLabel(snapshot, applying: patch, to: capture) {
-            effects.labels[capture.id] = label
-        }
+        if let label = await writtenReviewLabel(snapshot, applying: patch, to: capture) { effects.labels[capture.id] = label }
         if let tag = patch.iptc[.photoMechanicTag], tag != .unchanged {
             switch snapshot.metadata.iptc[.photoMechanicTag] {
             case .text(let value): effects.tags.updateValue(value.lowercased() == "true", forKey: capture.id)
@@ -1072,39 +1056,36 @@ extension Workspace {
     private func writtenReviewLabel(
         _ snapshot: XMPSnapshot, applying patch: XMPPatch, to capture: PhotoCapture
     ) async -> WrittenReviewLabel? {
-        if snapshot.hasExplicitLabel { return WrittenReviewLabel(value: snapshot.metadata.label ?? "", isExplicit: true) }
+        guard patch.label != .unchanged || patch.iptc[.photoMechanicColorClass] != nil else { return nil }
+        if snapshot.hasExplicitLabel {
+            return WrittenReviewLabel(label: KnownLabel(portable: snapshot.metadata.label ?? ""), isExplicit: true)
+        }
         guard let colorClass = patch.iptc[.photoMechanicColorClass], colorClass != .unchanged,
-              let result = (try? await readReviewMarkBatch([capture]))?.first ?? nil else { return nil }
+              let result = (try? await readReviewMarkBatch([capture]))?.first ?? nil,
+              let label = result.knownLabel else { return nil }
         // The reader also checks for an embedded label on either member of a RAW+JPEG pair.
-        return WrittenReviewLabel(value: result.label, isExplicit: false)
+        return WrittenReviewLabel(label: label, isExplicit: false)
     }
 
     func finishBatchTemplateMetadata(_ effects: BatchTemplateMetadataEffects, in tab: ReviewTab) {
         marksStore.mergeRatings(effects.ratings)
-        var updatedLabels = portableLabels
         var changedLabelIDs = Set<String>()
         var retiredLabels = false
-        for (id, label) in effects.labels {
-            let becameKnown = knownLabelIDs.insert(id).inserted
-            if updatedLabels[id] != label.value || becameKnown {
-                updatedLabels[id] = label.value
-                changedLabelIDs.insert(id)
-            }
-            if label.isExplicit, retireLocalLabel(for: id) { retiredLabels = true }
+        for (id, written) in effects.labels {
+            if marksStore.setLabel(written.label, for: id) { changedLabelIDs.insert(id) }
+            if written.isExplicit, retireLocalLabel(for: id) { retiredLabels = true }
         }
-        if !changedLabelIDs.isEmpty { marksStore.replaceLabels(updatedLabels) }
         let changedTagIDs = effects.tags.compactMap { id, value in marksStore.setPortableTag(value, for: id) ? id : nil }
         if retiredLabels { saveWorkspace() }
         for affectedTab in tabs {
-            let refreshRatings = (affectedTab.hasRatingFilter || affectedTab.sort == .rating)
+            let refreshRatings = affectedTab.usesRatings
                 && effects.ratings.keys.contains { affectedTab.byID[$0] != nil }
-            let refreshLabels = (affectedTab.hasColorFilter || affectedTab.sort == .colorClass)
+            let refreshLabels = affectedTab.usesColors
                 && changedLabelIDs.contains { affectedTab.byID[$0] != nil }
             let refreshTags = (affectedTab.scope.filtersByTag || affectedTab.mode == .survey)
                 && changedTagIDs.contains { affectedTab.byID[$0] != nil }
             guard refreshRatings || refreshLabels || refreshTags else { continue }
-            affectedTab.updateVisible(marks: marksStore.displaySnapshot, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs,
-                                      afterMark: affectedTab === tab ? .removedSelection : nil)
+            updateVisible(in: affectedTab, afterMark: affectedTab === tab ? .removedSelection : nil)
         }
         if let id = metadataReadPhoto?.id, metadataSaves.batchSidecarsReady.contains(id) { loadFocusedMetadata() }
     }

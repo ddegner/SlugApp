@@ -17,6 +17,17 @@ enum ReviewSort: String, Codable, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+/// A missing entry is unread. A known label with no portable value allows
+/// the older local color to show through. An empty string explicitly clears it.
+struct KnownLabel: Equatable, Sendable {
+    let portable: String?
+
+    func matches(_ enabled: Set<LocalLabel>, local: LocalLabel) -> Bool {
+        guard let portable else { return enabled.contains(local) }
+        return LocalLabel.matchingPortableLabel(portable).map(enabled.contains) == true
+    }
+}
+
 enum LocalLabel: String, Codable, CaseIterable, Identifiable, Sendable {
     case none = "None"
     case red = "Red"
@@ -55,6 +66,9 @@ enum LocalLabel: String, Codable, CaseIterable, Identifiable, Sendable {
         }
     }
 
+    var portableValue: String { self == .none ? "" : title }
+    var reviewLabel: KnownLabel { KnownLabel(portable: portableValue) }
+
     func matches(_ portable: String) -> Bool {
         if self == .none { return portable.isEmpty }
         return portable.caseInsensitiveCompare(title) == .orderedSame ||
@@ -73,11 +87,11 @@ enum LocalLabel: String, Codable, CaseIterable, Identifiable, Sendable {
     }
 
     static func capturesByClass(
-        _ filenameOrder: [PhotoCapture], labels: [String: String], marks: [String: LocalMark]
+        _ filenameOrder: [PhotoCapture], labels: [String: KnownLabel], marks: [String: LocalMark]
     ) -> [PhotoCapture] {
         var classes = Array(repeating: [PhotoCapture](), count: classOrder.count)
         for capture in filenameOrder {
-            let label = effectiveClass(portable: labels[capture.id], local: marks[capture.id]?.label ?? .none)
+            let label = effectiveClass(portable: labels[capture.id]?.portable, local: marks[capture.id]?.label ?? .none)
             classes[label.photoMechanicClass].append(capture)
         }
         // Each group retains filename order. The unclassified group follows the numbered classes.

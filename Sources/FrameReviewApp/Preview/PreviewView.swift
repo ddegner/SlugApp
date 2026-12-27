@@ -741,11 +741,10 @@ private struct PreviewMarkOverlay: View {
     }
 
     private func tagAndColor() -> some View {
-        let mark = workspace.marksStore.entry(for: capture.id).displayMark ?? LocalMark()
-        let label = workspace.marksStore.entry(for: capture.id).displayedLabel ?? (mark.label == .none ? "" : mark.label.title)
+        let entry = workspace.marksStore.entry(for: capture.id)
         return HStack(spacing: 8) {
-            ReviewMarkTagButton(workspace: workspace, picked: mark.picked) { self.mark(.toggleTag) }
-            InspectorLabelPicker(workspace: workspace, current: label, choose: self.mark)
+            ReviewMarkTagButton(workspace: workspace, picked: entry.displayedTag) { self.mark(.toggleTag) }
+            InspectorLabelPicker(workspace: workspace, current: entry.displayedLabel, choose: self.mark)
                 .id(capture.id)
         }
         .reviewWindowControl()

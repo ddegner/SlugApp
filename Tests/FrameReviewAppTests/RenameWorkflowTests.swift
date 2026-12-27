@@ -121,7 +121,7 @@ struct RenameWorkflowTests {
         tab.choose(first.id, extending: false, toggling: false)
         let tile = PhotoTile(nibName: nil, bundle: nil)
         func label(_ capture: PhotoCapture) -> String? {
-            tile.show(capture: capture, request: nil, mark: LocalMark(), rating: nil, selected: true, focused: true,
+            tile.show(capture: capture, request: nil, selected: true, focused: true,
                       workspace: workspace, lease: tab.lease, tab: tab)
             return tile.thumbnailMetadata?.filename
         }

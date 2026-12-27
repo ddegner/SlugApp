@@ -176,9 +176,7 @@ struct SurveyMarkFeedback: View {
 
     private var marks: Marks {
         let entry = workspace.marksStore.entry(for: captureID)
-        return Marks(rating: entry.displayedRating ?? 0,
-                     label: .effectiveClass(portable: entry.displayedLabel, local: entry.localMark?.label ?? .none),
-                     tagged: entry.displayedTag)
+        return Marks(rating: entry.displayedRating ?? 0, label: entry.displayedColor, tagged: entry.displayedTag)
     }
 
     var body: some View {
@@ -283,9 +281,7 @@ private struct SurveyPhoto: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(workspace.displayFilename(for: capture))
-        .accessibilityValue(PhotoAccessibilityDescription(
-            selected: selected, tagged: entry.displayedTag, rating: entry.displayedRating,
-            label: entry.displayedLabel ?? entry.displayMark?.label.title ?? "").value)
+        .accessibilityValue(entry.accessibilityValue(selected: selected))
         .accessibilityHint(active ? "Current photo" : "")
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction { workspace.chooseSurvey(capture.id) }

@@ -11,6 +11,32 @@ import UniformTypeIdentifiers
 
 @MainActor
 struct BatchTemplateReviewTests {
+    @Test func failedColorAfterBatchReturnsToThePhotosSavedColor() async throws {
+        let gate = EmbeddingGate(failingCalls: [4])
+        try await withMetadataFrames(count: 3, writer: XMPStore(), sidecars: XMPStore(beforePublish: gate.pause)) {
+            workspace, tab, frames, _ in
+            workspace.preferences.metadataWriteMode = .sidecar
+            let other = frames[2]
+            workspace.select(other.id, surfaceMode: .grid)
+            workspace.reviewCommandAction(.colorBlue, surfaceMode: .grid).perform()
+            await workspace.metadataSaves.drainWrites()
+            try #require(workspace.reviewCommandAction(.colorBlue, surfaceMode: .grid).isChecked)
+
+            tab.selection = [frames[0].id, frames[1].id]
+            let patch = XMPPatch(iptc: [.photoMechanicColorClass: .set(.text("1"))])
+            let batch = try workspace.startBatchTemplate(CaptionTemplate(importing: patch))
+            workspace.select(other.id, surfaceMode: .grid)
+            workspace.reviewCommandAction(.colorRed, surfaceMode: .grid).perform()
+            #expect(workspace.reviewCommandAction(.colorRed, surfaceMode: .grid).isChecked)
+
+            await workspace.metadataSaves.drainWrites()
+            #expect(batch.result?.outcomes.map(\.status) == [.saved, .saved])
+            #expect(workspace.marksStore.hasFailedWrite(for: other.id))
+            #expect(try await workspace.metadata.read(other.sidecar).metadata.label == "Blue")
+            #expect(workspace.reviewCommandAction(.colorBlue, surfaceMode: .grid).isChecked)
+        }
+    }
+
     @Test func retryAfterPartialBatchRepairsOnlyTheFailedPhoto() async throws {
         let gate = EmbeddingGate(failingCalls: [2])
         try await withMetadataFrames(count: 3, writer: XMPStore(beforePublish: gate.pause)) { workspace, tab, frames, _ in
@@ -1640,8 +1666,7 @@ struct BatchTemplateReviewTests {
             mirror.enabledColors = [.red]
             mirror.isLoading = false
             mirror.replaceCaptures(tab.captures, complete: true, marks: workspace.marksStore.localSnapshot,
-                                   ratings: workspace.ratings, labels: workspace.portableLabels,
-                                   knownLabelIDs: workspace.knownLabelIDs)
+                                   ratings: workspace.ratings, labels: workspace.reviewLabels)
             workspace.folderTabs.append(mirror)
             defer { workspace.close(mirror) }
             #expect(mirror.visible.isEmpty)
@@ -1651,9 +1676,9 @@ struct BatchTemplateReviewTests {
             let execution = try workspace.startBatchTemplate(CaptionTemplate(importing: patch))
             let result = try await waitForResult(execution, in: workspace)
             #expect(result.outcomes.map(\.status) == [.saved, .saved, .saved])
-            #expect(workspace.portableLabels[first.id] == "Red")
-            #expect(workspace.portableLabels[explicit.id] == "Blue")
-            #expect(workspace.portableLabels[third.id] == "Red")
+            #expect(workspace.reviewLabels[first.id]?.portable == "Red")
+            #expect(workspace.reviewLabels[explicit.id]?.portable == "Blue")
+            #expect(workspace.reviewLabels[third.id]?.portable == "Red")
             #expect(tab.visible.map(\.id) == [first.id, third.id, explicit.id] + frames.dropFirst(3).map(\.id))
             #expect(mirror.visible.map(\.id) == [first.id, third.id])
         }
@@ -1674,7 +1699,7 @@ struct BatchTemplateReviewTests {
             let task = try #require(workspace.metadataSaves.write(for: capture.id))
             await task.value
 
-            #expect(workspace.portableLabels[capture.id] == "Red")
+            #expect(workspace.reviewLabels[capture.id]?.portable == "Red")
             #expect(tab.visible.map(\.id) == frames.dropFirst().map(\.id))
             #expect(tab.focus == frames[1].id)
         }

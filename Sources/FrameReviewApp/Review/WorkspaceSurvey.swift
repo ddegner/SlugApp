@@ -17,8 +17,8 @@ extension Workspace {
 
     func refreshSurvey(in tab: ReviewTab) {
         guard tab.mode == .survey else { return }
-        tab.refreshSurvey(marks: marksStore.displaySnapshot, ratings: ratings, labels: portableLabels,
-                          knownLabelIDs: knownLabelIDs)
+        tab.refreshSurvey(marks: marksStore.displaySnapshot, ratings: tab.sort == .rating ? ratings : [:],
+                          labels: tab.sort == .colorClass ? reviewLabels : [:])
         if tab.survey.frames.isEmpty, previewSession?.magnification != .fit { previewSession?.fit() }
     }
 

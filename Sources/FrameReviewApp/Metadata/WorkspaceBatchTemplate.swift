@@ -436,6 +436,6 @@ struct BatchTemplateMetadataEffects {
 }
 
 struct WrittenReviewLabel {
-    let value: String?
+    let label: KnownLabel
     let isExplicit: Bool
 }

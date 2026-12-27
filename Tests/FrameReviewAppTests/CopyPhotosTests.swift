@@ -168,7 +168,7 @@ struct CopyPhotosTests {
         if mode == .compare { tab.reference = frames[0].id }
         if mode == .survey {
             let marks = Dictionary(uniqueKeysWithValues: frames.map { ($0.id, LocalMark(picked: true)) })
-            tab.refreshSurvey(marks: marks, ratings: [:], labels: [:], knownLabelIDs: [])
+            tab.refreshSurvey(marks: marks, ratings: [:], labels: [:])
             tab.survey.focus = frames[candidate].id
             tab.survey.isInspecting = true
         }

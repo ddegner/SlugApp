@@ -156,7 +156,7 @@ final class PhotoTile: NSCollectionViewItem {
     }
 
     func show(
-        capture: PhotoCapture, request: ReviewImageRequest?, mark: LocalMark, rating: Int?, selected: Bool, focused: Bool,
+        capture: PhotoCapture, request: ReviewImageRequest?, selected: Bool, focused: Bool,
         workspace: Workspace, lease: FolderLease, tab: ReviewTab? = nil, retainedThumbnail: CGImage? = nil,
         deferThumbnailUpgrade: @escaping () -> Bool = { false }
     ) {
@@ -172,9 +172,8 @@ final class PhotoTile: NSCollectionViewItem {
             guard let self, activeNameField == nil else { return nil }
             return workspace?.photoToolTip(for: capture, in: tab, thumbnailUnavailable: imageState == .failed)
         }
-        let label = workspace.marksStore.entry(for: capture.id).displayedLabel ?? (mark.label == .none ? "" : mark.label.title)
-        updatePresentation(filename: workspace.displayFilename(for: capture), mark: mark, label: label,
-                           rating: rating, selected: selected, focused: focused)
+        updatePresentation(filename: workspace.displayFilename(for: capture), entry: workspace.marksStore.entry(for: capture.id),
+                           selected: selected, focused: focused)
         guard let request else { return }
         let renewedAccess = imageLease !== lease
         imageLease = lease
@@ -239,23 +238,20 @@ final class PhotoTile: NSCollectionViewItem {
         }
     }
 
-    private func updatePresentation(
-        filename: String, mark: LocalMark, label: String, rating: Int?, selected: Bool, focused: Bool
-    ) {
+    private func updatePresentation(filename: String, entry: ReviewMarksEntry, selected: Bool, focused: Bool) {
         let presentation = Presentation(
-            filename: filename, picked: mark.picked, label: label, rating: rating, selected: selected, focused: focused
+            filename: filename, picked: entry.displayedTag, label: entry.displayedLabel, rating: entry.displayedRating,
+            selected: selected, focused: focused
         )
         guard presentation != lastPresentation else { return }
         lastPresentation = presentation
 
         overlay.metadata = PhotoTileOverlay.Metadata(
-            filename: filename, rating: rating ?? 0, tagged: mark.picked,
-            label: LocalLabel.swatchColor(for: label), focused: focused, selected: selected
+            filename: filename, rating: presentation.rating ?? 0, tagged: presentation.picked,
+            label: LocalLabel.swatchColor(for: presentation.label), focused: focused, selected: selected
         )
-        let description = PhotoAccessibilityDescription(
-            selected: selected, tagged: mark.picked, rating: rating, label: label)
         surface.setAccessibilitySelected(selected)
-        surface.setAccessibilityValue(description.value)
+        surface.setAccessibilityValue(entry.accessibilityValue(selected: selected))
         updateThumbnailPresentation()
     }
 

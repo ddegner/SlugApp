@@ -455,10 +455,7 @@ private struct PreviewFilmstripTile: View, Equatable {
         // Keep a single photo button until the inline editor needs its own focus.
         .accessibilityElement(children: renameSession == nil ? .ignore : .contain)
         .accessibilityLabel(workspace.displayFilename(for: capture))
-        .accessibilityValue(PhotoAccessibilityDescription(
-            selected: nil, tagged: entry.displayedTag,
-            rating: entry.displayedRating,
-            label: entry.displayedLabel ?? entry.displayMark?.label.title ?? "").value)
+        .accessibilityValue(entry.accessibilityValue(selected: nil))
         .accessibilityHint(current ? "Current photo" : "")
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { choose(false, []) }
@@ -486,13 +483,11 @@ private struct PreviewFilmstripTile: View, Equatable {
     }
 
     @ViewBuilder private func badges(for entry: ReviewMarksEntry) -> some View {
-        let mark = entry.displayMark ?? LocalMark()
         let rating = entry.displayedRating ?? 0
-        let color = LocalLabel.swatchColor(
-            for: entry.displayedLabel ?? (mark.label == .none ? "" : mark.label.title))
-        if mark.picked || color != nil || rating != 0 {
+        let color = LocalLabel.swatchColor(for: entry.displayedLabel)
+        if entry.displayedTag || color != nil || rating != 0 {
             HStack(spacing: 3) {
-                if mark.picked { Image(systemName: "tag.fill") }
+                if entry.displayedTag { Image(systemName: "tag.fill") }
                 if let color { Circle().fill(Color(nsColor: color)).frame(width: 8, height: 8) }
                 if rating < 0 { Text("×") }
                 if rating > 0 {

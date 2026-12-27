@@ -269,9 +269,9 @@ final class ReviewTab: Identifiable {
     }
 
     func refreshSurvey(marks: [String: LocalMark], ratings: [String: Int],
-                       labels: [String: String], knownLabelIDs: Set<String>) {
+                       labels: [String: KnownLabel]) {
         guard mode == .survey else { return }
-        let order = unfilteredOrder(marks: marks, ratings: ratings, labels: labels, knownLabelIDs: knownLabelIDs)
+        let order = unfilteredOrder(marks: marks, ratings: ratings, labels: labels)
         survey.replace(order, marks: marks)
     }
 
@@ -360,6 +360,8 @@ final class ReviewTab: Identifiable {
     var isRestoringReviewPosition: Bool { pendingReviewPosition != nil }
     var hasRatingFilter: Bool { enabledRatings != Self.allRatings }
     var hasColorFilter: Bool { enabledColors != Self.allColors }
+    var usesRatings: Bool { hasRatingFilter || sort == .rating }
+    var usesColors: Bool { hasColorFilter || sort == .colorClass }
 
     func isFilterEnabled(_ command: ReviewFilterCommand) -> Bool {
         switch command {
@@ -373,7 +375,7 @@ final class ReviewTab: Identifiable {
 
     var usesFolderReviewMarks: Bool {
         scope.filtersByTag || mode == .survey || (!enabledRatings.isEmpty && !enabledColors.isEmpty
-            && (hasRatingFilter || hasColorFilter || sort == .rating || sort == .colorClass))
+            && (usesRatings || usesColors))
     }
 
     var ratingFilterSummary: String {
@@ -403,8 +405,8 @@ final class ReviewTab: Identifiable {
         !hasRatingFilter || ReviewProjection.matchesRating(rating, in: enabledRatings)
     }
 
-    func includesColor(_ portable: String?, local: LocalLabel, isKnown: Bool) -> Bool {
-        !hasColorFilter || ReviewProjection.matchesColor(portable, local: local, isKnown: isKnown, in: enabledColors)
+    func includesColor(_ label: KnownLabel?, local: LocalLabel) -> Bool {
+        !hasColorFilter || label?.matches(enabledColors, local: local) == true
     }
     var focused: PhotoCapture? {
         guard canReviewPhotos else { return nil }
@@ -616,7 +618,7 @@ final class ReviewTab: Identifiable {
     @discardableResult
     func replaceCaptures(
         _ captures: [PhotoCapture], complete: Bool, marks: [String: LocalMark], ratings: [String: Int],
-        labels: [String: String] = [:], knownLabelIDs: Set<String> = [], reviewMarks: [String: LocalMark]? = nil,
+        labels: [String: KnownLabel] = [:], reviewMarks: [String: LocalMark]? = nil,
         matches: PhotoLibrary.ReviewMatches = .init(), pendingTrash: [PhotoFileSelection] = []
     ) -> [String: LocalMark]? {
         if let searchableFilenames, !filenameQuery.isEmpty, pendingTrashIDs.isEmpty {
@@ -669,7 +671,7 @@ final class ReviewTab: Identifiable {
             if let reference, byID[reference] == nil { self.reference = nil }
         }
         let migratedMarks = complete ? migrateAmbiguousMarks(marks) : nil
-        updateVisible(marks: reviewMarks ?? migratedMarks ?? marks, ratings: ratings, labels: labels, knownLabelIDs: knownLabelIDs)
+        updateVisible(marks: reviewMarks ?? migratedMarks ?? marks, ratings: ratings, labels: labels)
         if complete { completedOnce = true }
         return migratedMarks
     }
@@ -715,12 +717,11 @@ final class ReviewTab: Identifiable {
     }
 
     func updateVisible(
-        marks: [String: LocalMark], ratings: [String: Int], labels: [String: String] = [:],
-        knownLabelIDs: Set<String> = [],
+        marks: [String: LocalMark], ratings: [String: Int], labels: [String: KnownLabel] = [:],
         afterMark: MarkAdvance? = nil, surfaceMode: ReviewMode? = nil,
         focusFirstVisibleIfNeeded: Bool = false
     ) {
-        refreshSurvey(marks: marks, ratings: ratings, labels: labels, knownLabelIDs: knownLabelIDs)
+        refreshSurvey(marks: marks, ratings: ratings, labels: labels)
         let requestedMode = surfaceMode ?? mode
         let focusMode: ReviewMode = requestedMode == .survey ? .grid : requestedMode
         let previousIndex = afterMark.flatMap { _ in focus.flatMap { position[$0] } }
@@ -736,7 +737,7 @@ final class ReviewTab: Identifiable {
         let filters = ReviewProjection.Filters(scope: scope, selectedIDs: selection,
                                                ratings: enabledRatings, colors: enabledColors)
         let result = ReviewProjection.calculate(
-            captures, filters: filters, marks: marks, ratings: ratings, labels: labels, knownLabelIDs: knownLabelIDs,
+            captures, filters: filters, marks: marks, ratings: ratings, labels: labels,
             query: query, names: query.isEmpty ? nil : searchableFilenames,
             sort: sort, dates: dates, orderedIDs: orderedReviewIDs, reverse: reverse
         )
@@ -778,12 +779,11 @@ final class ReviewTab: Identifiable {
     }
 
     /// Keep sorting identical to the sheet while ignoring all browsing filters.
-    func unfilteredOrder(marks: [String: LocalMark], ratings: [String: Int], labels: [String: String],
-                         knownLabelIDs: Set<String>) -> [PhotoCapture] {
+    func unfilteredOrder(marks: [String: LocalMark], ratings: [String: Int], labels: [String: KnownLabel]) -> [PhotoCapture] {
         ReviewProjection.calculate(
             captures, filters: .init(scope: .all, selectedIDs: [],
                                      ratings: Self.allRatings, colors: Self.allColors),
-            marks: marks, ratings: ratings, labels: labels, knownLabelIDs: knownLabelIDs,
+            marks: marks, ratings: ratings, labels: labels,
             query: makeFilenameFindQuery(""), names: nil, sort: sort, dates: dates,
             orderedIDs: orderedReviewIDs, reverse: reverse
         ).captures

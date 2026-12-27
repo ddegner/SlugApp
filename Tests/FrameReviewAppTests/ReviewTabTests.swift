@@ -346,7 +346,7 @@ struct ReviewTabTests {
             let tab = ReviewTab(lease: FolderLease(root))
             let marks = [first.id: LocalMark(picked: true), last.id: LocalMark(picked: true, label: .red)]
             let ratings = [middle.id: 3, last.id: 5]
-            let knownLabelIDs = Set(captures.map(\.id))
+            let labels = Dictionary(uniqueKeysWithValues: captures.map { ($0.id, KnownLabel(portable: nil)) })
             tab.isLoading = false
             tab.replaceCaptures(captures, complete: true, marks: marks, ratings: ratings)
             expectVisible(tab, captures)
@@ -371,12 +371,12 @@ struct ReviewTabTests {
             expectVisible(tab, [middle, last])
 
             tab.enabledColors = [.red]
-            tab.updateVisible(marks: marks, ratings: ratings, knownLabelIDs: knownLabelIDs)
+            tab.updateVisible(marks: marks, ratings: ratings, labels: labels)
             expectVisible(tab, [last])
 
             tab.enabledRatings = ReviewTab.allRatings
             tab.enabledColors = [.none]
-            tab.updateVisible(marks: marks, ratings: ratings, knownLabelIDs: knownLabelIDs)
+            tab.updateVisible(marks: marks, ratings: ratings, labels: labels)
             expectVisible(tab, [first, middle])
             #expect(tab.focus == first.id)
             #expect(tab.selection.isEmpty)
@@ -715,7 +715,8 @@ struct ReviewTabTests {
             tab.enabledColors = [.red]
             tab.enabledRatings = Set(4...5)
             tab.filenameQuery = "jpg"
-            tab.updateVisible(marks: marks, ratings: ratings, knownLabelIDs: [pair.id, selected.id])
+            tab.updateVisible(marks: marks, ratings: ratings,
+                              labels: [pair.id: KnownLabel(portable: nil), selected.id: KnownLabel(portable: nil)])
             expectVisible(tab, [pair])
             #expect(tab.selection.isEmpty)
         }

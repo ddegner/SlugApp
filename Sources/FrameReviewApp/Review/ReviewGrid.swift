@@ -1040,12 +1040,11 @@ final class GridController: NSViewController, NSCollectionViewDelegate, NSCollec
         }
         configureAccessibilitySelection(item, id: id)
         let previewImage = thumbnailZoomPreview?.anchor?.id == id ? thumbnailZoomPreview?.thumbnail : nil
-        let entry = workspace.marksStore.entry(for: id)
         let selected = tab.selection.contains(id)
         let focused = tab.focus == id
         item.show(
-            capture: capture, request: request, mark: entry.displayMark ?? LocalMark(),
-            rating: entry.displayedRating, selected: selected, focused: focused, workspace: workspace, lease: lease, tab: tab,
+            capture: capture, request: request, selected: selected, focused: focused,
+            workspace: workspace, lease: lease, tab: tab,
             retainedThumbnail: previewImage?.request == request ? previewImage?.image : nil,
             deferThumbnailUpgrade: { [weak self] in
                 guard let time = self?.lastSweepTime else { return false }

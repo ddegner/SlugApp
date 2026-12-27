@@ -27,7 +27,7 @@ enum ReviewMarkValue: Equatable {
     @MainActor func hidesFrame(in tab: ReviewTab) -> Bool {
         switch self {
         case .rating(let rating): !tab.includesRating(rating)
-        case .label(let label): !tab.includesColor(label == .none ? "" : label.title, local: .none, isKnown: true)
+        case .label(let label): !tab.includesColor(label.reviewLabel, local: .none)
         case .tag(let tagged): tab.scope.filtersByTag && tagged != (tab.scope == .picks)
         }
     }

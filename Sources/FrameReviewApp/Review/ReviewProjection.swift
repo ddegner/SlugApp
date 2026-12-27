@@ -23,7 +23,7 @@ struct ReviewProjection {
 
     static func calculate(
         _ captures: [PhotoCapture], filters: Filters, marks: [String: LocalMark], ratings: [String: Int],
-        labels: [String: String], knownLabelIDs: Set<String>, query: FilenameFindQuery, names: [FilenameFindNames]?,
+        labels: [String: KnownLabel], query: FilenameFindQuery, names: [FilenameFindNames]?,
         sort: ReviewSort, dates: [String: Date], orderedIDs: [String], reverse: Bool
     ) -> Self {
         let filtersRatings = filters.ratings != allRatings
@@ -40,8 +40,7 @@ struct ReviewProjection {
                 let inScope = (!filters.scope.filtersByTag || (marks[id]?.picked == true) == (filters.scope == .picks))
                     && (filters.scope != .selected || filters.selectedIDs.contains(id))
                     && (!filtersRatings || matchesRating(ratings[id], in: filters.ratings))
-                    && (!filtersColors || matchesColor(labels[id], local: marks[id]?.label ?? .none,
-                                                      isKnown: knownLabelIDs.contains(id), in: filters.colors))
+                    && (!filtersColors || labels[id]?.matches(filters.colors, local: marks[id]?.label ?? .none) == true)
                 guard let names else { return inScope ? capture : nil }
                 let filename = names[index]
                 if query.referenceCount > 0 {
@@ -86,11 +85,6 @@ struct ReviewProjection {
 
     static func matchesRating(_ rating: Int?, in enabled: Set<Int>) -> Bool {
         rating.map(enabled.contains) == true
-    }
-
-    static func matchesColor(_ portable: String?, local: LocalLabel, isKnown: Bool, in enabled: Set<LocalLabel>) -> Bool {
-        if let portable { return LocalLabel.matchingPortableLabel(portable).map(enabled.contains) == true }
-        return isKnown && enabled.contains(local)
     }
 
     private static func orderCaptures(_ captures: [PhotoCapture], by ids: [String]) -> [PhotoCapture] {

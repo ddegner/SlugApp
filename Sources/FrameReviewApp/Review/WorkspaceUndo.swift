@@ -488,7 +488,7 @@ extension Workspace {
     private func refreshReviewHistoryViews(_ targets: Set<String>) {
         // Selection and scroll position belong to the current review, not the history action.
         for tab in tabs where targets.contains(where: { tab.byID[$0] != nil }) {
-            tab.updateVisible(marks: marksStore.displaySnapshot, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs)
+            updateVisible(in: tab)
             if tab.sort == .custom { synchronizeCustomSort(in: tab, forceRefresh: true) }
         }
         loadFocusedMetadata()

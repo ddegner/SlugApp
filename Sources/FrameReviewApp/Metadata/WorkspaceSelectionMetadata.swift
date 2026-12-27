@@ -363,7 +363,7 @@ extension Workspace {
             filters: .init(scope: scope ?? tab.scope, selectedIDs: ids,
                            ratings: enabledRatings ?? tab.enabledRatings, colors: enabledColors ?? tab.enabledColors),
             marks: marks, ratings: ratings,
-            labels: portableLabels, knownLabelIDs: knownLabelIDs,
+            labels: reviewLabels,
             query: query, names: query.isEmpty ? nil : captures.map(FilenameFindNames.init),
             sort: .filename, dates: [:], orderedIDs: [], reverse: false
         )

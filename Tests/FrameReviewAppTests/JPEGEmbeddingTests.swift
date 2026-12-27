@@ -772,9 +772,9 @@ struct JPEGEmbeddingTests {
         await workspace.loadViewportReviewMarks(tab.captures, in: tab)
 
         #expect(tab.captures.count == 17)
-        #expect(tab.captures.dropLast().allSatisfy { workspace.ratings[$0.id] == 2 && workspace.portableLabels[$0.id] == "Blue" })
+        #expect(tab.captures.dropLast().allSatisfy { workspace.ratings[$0.id] == 2 && workspace.reviewLabels[$0.id]?.portable == "Blue" })
         #expect(workspace.ratings[last.id] == 5)
-        #expect(workspace.portableLabels[last.id] == "")
+        #expect(workspace.reviewLabels[last.id]?.portable == "")
         #expect(tab.captures.allSatisfy { workspace.ratingVersions[$0.id] != nil })
 
         let canceled = Task { try await workspace.ratingReader.readReviewMarks(for: tab.captures) }

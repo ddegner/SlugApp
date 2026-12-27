@@ -210,13 +210,13 @@ struct MetadataDraftRecoveryTests {
             tab.choose(id, extending: false, toggling: false)
             await workspace.loadViewportReviewMarks([damaged], in: tab)
             #expect(workspace.ratings[id] == 4 && tab.visible == [damaged])
-            #expect(workspace.portableLabels[id] == "Blue")
+            #expect(workspace.reviewLabels[id]?.portable == "Blue")
             #expect(workspace.ratingVersions[id] == nil)
             workspace.loadFocusedMetadata(force: true)
             await workspace.focusedMetadataTask?.value
             #expect(workspace.sidecarWriteProblem(for: damaged) != nil)
             #expect(workspace.ratings[id] == 4 && tab.visible == [damaged])
-            #expect(workspace.portableLabels[id] == "Blue")
+            #expect(workspace.reviewLabels[id]?.portable == "Blue")
 
             let absent = try await replaceSidecar(rating: nil, label: "Blue")
             await workspace.loadViewportReviewMarks([absent], in: tab)
@@ -224,7 +224,7 @@ struct MetadataDraftRecoveryTests {
             let repaired = try await replaceSidecar(rating: "4", label: "Green")
             await workspace.loadViewportReviewMarks([repaired], in: tab)
             #expect(workspace.ratings[id] == 4 && tab.visible == [repaired])
-            #expect(workspace.portableLabels[id] == "Green")
+            #expect(workspace.reviewLabels[id]?.portable == "Green")
         }
     }
 
@@ -839,7 +839,7 @@ struct MetadataDraftRecoveryTests {
         }
         workspace.saveMetadata(capture)
         try await flush(workspace)
-        #expect(workspace.portableLabels[capture.id] == "Desk priority")
+        #expect(workspace.reviewLabels[capture.id]?.portable == "Desk priority")
 
         let (reopened, restoredCapture) = try await fixture.open()
         #expect(try await reopened.metadata.read(restoredCapture.sidecar).metadata.iptc[.city] == .text(""))
@@ -853,7 +853,7 @@ struct MetadataDraftRecoveryTests {
         let saved = try await reopened.metadata.read(restoredCapture.sidecar)
         #expect(saved.hasExplicitLabel)
         #expect(saved.metadata.label == nil)
-        #expect(reopened.portableLabels[restoredCapture.id] == "")
+        #expect(reopened.reviewLabels[restoredCapture.id]?.portable == "")
     }
 
     @Test func closedTabStillWarnsAboutIncompleteKeywordsAndQuitAnywayDoesNotWrite() async throws {

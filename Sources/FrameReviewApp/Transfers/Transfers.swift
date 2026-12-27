@@ -600,10 +600,9 @@ extension Workspace {
     }
 
     @discardableResult
-    private func takePortableMarks(for id: String) -> (Int?, String?, Bool?, Bool) {
+    private func takePortableMarks(for id: String) -> (rating: Int?, label: KnownLabel?, tag: Bool?) {
         invalidateReviewRead(for: id)
-        let marks = marksStore.removePortableMarks(for: id)
-        return (marks.rating, marks.label, marks.tag, knownLabelIDs.remove(id) != nil)
+        return marksStore.removePortableMarks(for: id)
     }
 
     func moveReviewValues(_ ids: some Sequence<String>, scanned: [String: PhotoCapture],
@@ -611,24 +610,23 @@ extension Workspace {
         // Detach every source before filling any destination. Undoing a rename
         // can give one photo the ID another has just relinquished.
         var changed = false
-        let values = ids.compactMap { source -> (String, LocalMark?, Int?, String?, Bool?, Bool)? in
+        let values = ids.compactMap { source -> (String, LocalMark?, Int?, KnownLabel?, Bool?)? in
             let id = destination(source)
             guard id != source else { return nil }
             var mark = marksStore.removeLocalMark(for: source)
             if mark != nil { changed = true }
             if let photo = scanned[source] { mark = mark?.followingGrouping(of: photo) }
-            let (rating, label, tag, known) = takePortableMarks(for: source)
+            let (rating, label, tag) = takePortableMarks(for: source)
             guard let id else { return nil }
-            return (id, mark, rating, label, tag, known)
+            return (id, mark, rating, label, tag)
         }
-        for (id, mark, rating, label, tag, known) in values {
+        for (id, mark, rating, label, tag) in values {
             invalidateReviewRead(for: id)
             if marksStore.entry(for: id).localMark != nil { changed = true }
             marksStore.setLocalMark(mark, for: id)
             marksStore.setRating(rating, for: id)
-            marksStore.setPortableLabel(label, for: id)
+            marksStore.setLabel(label, for: id)
             marksStore.setPortableTag(tag, for: id)
-            if known { knownLabelIDs.insert(id) } else { knownLabelIDs.remove(id) }
         }
         return changed
     }

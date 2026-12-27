@@ -8,6 +8,20 @@ import UniformTypeIdentifiers
 
 @MainActor
 struct PortableLabelTests {
+    @Test func taggedPhotoUsesTheSameLabelForDisplayAndVoiceOver() {
+        let store = ReviewMarksStore()
+        let entry = store.entry(for: "photo")
+        store.setPortableTag(true, for: entry.captureID)
+        #expect(entry.accessibilityValue(selected: nil) == "Tagged, Rating unread, No color label")
+
+        store.setLocalMark(LocalMark(label: .amber), for: entry.captureID)
+        #expect(entry.displayedLabel == "Yellow")
+        #expect(entry.accessibilityValue(selected: true).hasSuffix("Yellow label"))
+        store.setLabel(LocalLabel.none.reviewLabel, for: entry.captureID)
+        #expect(entry.displayedLabel.isEmpty)
+        #expect(entry.accessibilityValue(selected: false).hasSuffix("No color label"))
+    }
+
     @Test func verifiedSettingAndClearingKeepThePickAndUnsavedCaption() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
@@ -25,7 +39,7 @@ struct PortableLabelTests {
         let initial = try await workspace.metadata.read(capture.sidecar)
         workspace.loadFocusedMetadata()
         await workspace.focusedMetadataTask?.value
-        #expect(workspace.portableLabels[capture.id] == "Blue")
+        #expect(workspace.reviewLabels[capture.id]?.portable == "Blue")
         #expect(workspace.drafts[capture.id]?.snapshot == initial)
 
         workspace.updateMetadata(capture) { $0.caption = "Unsaved editorial caption" }
@@ -44,7 +58,7 @@ struct PortableLabelTests {
         let cleared = try await workspace.metadata.read(capture.sidecar)
         #expect(cleared.hasExplicitLabel)
         #expect(cleared.metadata.label == nil)
-        #expect(workspace.portableLabels[capture.id] == "")
+        #expect(workspace.reviewLabels[capture.id]?.portable == "")
         #expect(workspace.marksStore.entry(for: capture.id).isTagged)
         #expect(workspace.drafts[capture.id]?.snapshot.version == cleared.version)
         #expect(workspace.drafts[capture.id]?.value.caption == "Unsaved editorial caption")
@@ -96,7 +110,7 @@ struct PortableLabelTests {
         let new = try await workspace.metadata.read(captures[0].sidecar)
         #expect(new.hasExplicitLabel)
         #expect(new.metadata.label == "Purple")
-        #expect(workspace.portableLabels[captures[0].id] == "Purple")
+        #expect(workspace.reviewLabels[captures[0].id]?.portable == "Purple")
         #expect(try await workspace.metadata.read(captures[1].sidecar) == customSnapshot)
         #expect(try await workspace.metadata.readReviewMetadata(for: captures[1]).portableLabel == customText)
         #expect(try await workspace.metadata.read(captures[2].sidecar) == clearSnapshot)
@@ -126,9 +140,9 @@ struct PortableLabelTests {
         }
 
         await workspace.loadViewportReviewMarks(Array(captures.prefix(2)), in: tab)
-        #expect(workspace.portableLabels[captures[0].id] == "Outside workflow")
-        #expect(workspace.portableLabels[captures[1].id] == "")
-        #expect(workspace.portableLabels[captures[2].id] == nil)
+        #expect(workspace.reviewLabels[captures[0].id]?.portable == "Outside workflow")
+        #expect(workspace.reviewLabels[captures[1].id]?.portable == "")
+        #expect(workspace.reviewLabels[captures[2].id] == nil)
         #expect(tab.visible == captures)
 
         tab.enabledColors = [.red]
@@ -136,7 +150,7 @@ struct PortableLabelTests {
         let readAll = try #require(tab.allRatingsTask)
         await readAll.value
         #expect(tab.visible == [captures[2]])
-        #expect(workspace.portableLabels[captures[2].id] == "Red")
+        #expect(workspace.reviewLabels[captures[2].id]?.portable == "Red")
         #expect(!tab.metadataLoading)
 
         tab.enabledColors = [.none]

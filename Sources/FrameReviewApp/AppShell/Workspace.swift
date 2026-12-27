@@ -90,7 +90,7 @@ final class Workspace {
                 prepareFinderSelection(in: tab)
                 // A parent Contact Sheet and an open subfolder can contain the same captures.
                 if tab.completedOnce, tab.canReviewPhotos, tab.scope.filtersByTag || tab.usesFolderReviewMarks || tab.mode == .survey {
-                    tab.updateVisible(marks: marksStore.displaySnapshot, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs)
+                    updateVisible(in: tab)
                 }
                 synchronizeCustomSort(in: tab)
             }
@@ -112,8 +112,7 @@ final class Workspace {
     @ObservationIgnored let draftStore: MetadataDraftStore
     // Snapshot forwarding remains for projection and persistence boundaries only.
     var ratings: [String: Int] { marksStore.ratingSnapshot }
-    // An empty value is an explicit XMP clear. Missing values may use legacy local labels.
-    var portableLabels: [String: String] { marksStore.labelSnapshot }
+    var reviewLabels: [String: KnownLabel] { marksStore.labelSnapshot }
     var drafts: [String: MetadataDraft] { draftStore.draftSnapshot }
     var editorialClipboard: EditorialClipboard?
     var editorialPastes: [String: SingleEditorialPaste] = [:]
@@ -186,7 +185,6 @@ final class Workspace {
     @ObservationIgnored var sidebarFolderTask: Task<Void, Never>?
     @ObservationIgnored var jobLeases: [UUID: [FolderLease]] = [:]
     @ObservationIgnored var ratingVersions: [String: String] = [:]
-    @ObservationIgnored var knownLabelIDs: Set<String> = []
     @ObservationIgnored var presentReviewWindow: ((ReviewWindow) -> Void)?
     @ObservationIgnored var presentTransferWindow: ((TransferWindow) -> Void)?
     let batchEditor = BatchTemplateSession()
@@ -1145,13 +1143,13 @@ final class Workspace {
                     }
                     let movedMarks = try followRegroupedPhotos(regrouped, in: tab)
                     if changed, let marks = tab.replaceCaptures(
-                        captures, complete: result.isComplete, marks: marksStore.localSnapshot, ratings: ratings,
-                        labels: portableLabels, knownLabelIDs: knownLabelIDs, reviewMarks: marksStore.displaySnapshot,
+                        captures, complete: result.isComplete, marks: marksStore.localSnapshot,
+                        ratings: tab.usesRatings ? ratings : [:], labels: tab.usesColors ? reviewLabels : [:],
+                        reviewMarks: marksStore.displaySnapshot,
                         matches: matches, pendingTrash: transferWorkflow.pendingTrash
                     ) {
                         marksStore.replaceLocalMarks(marks)
-                        tab.updateVisible(marks: marksStore.displaySnapshot, ratings: ratings, labels: portableLabels,
-                                          knownLabelIDs: knownLabelIDs)
+                        updateVisible(in: tab)
                         saveWorkspace()
                     }
                     if movedMarks { saveTagChanges() }
@@ -1320,8 +1318,7 @@ final class Workspace {
         } else if tab.metadataLoading {
             cancelAllReviewMarks(in: tab)
         }
-        tab.updateVisible(marks: marksStore.displaySnapshot, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs,
-                          focusFirstVisibleIfNeeded: interruptedRestore)
+        updateVisible(in: tab, focusFirstVisibleIfNeeded: interruptedRestore)
         loadFocusedMetadata()
     }
 
@@ -1421,8 +1418,7 @@ final class Workspace {
         tab.filenameQuery = query
         let interruptedRestore = tab.cancelPendingReviewPosition()
         let isFinding = tab.hasFilenameQuery
-        tab.updateVisible(marks: marksStore.displaySnapshot, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs,
-                          focusFirstVisibleIfNeeded: interruptedRestore || isFinding)
+        updateVisible(in: tab, focusFirstVisibleIfNeeded: interruptedRestore || isFinding)
         loadFocusedMetadata()
     }
 
@@ -1445,7 +1441,7 @@ final class Workspace {
             let previousFocus = tab.focus
             tab.dates.merge(dates) { _, latest in latest }
             for photo in new { tab.datedRevisions[photo.id] = photo.primary.revision }
-            tab.updateVisible(marks: marksStore.displaySnapshot, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs)
+            updateVisible(in: tab)
             resolveReviewPosition(in: tab)
             if tab.id == activeID, tab.focus != previousFocus { loadFocusedMetadata() }
         }
@@ -1484,7 +1480,7 @@ final class Workspace {
         }) { return }
         tab.choose(id, extending: extending, toggling: toggling, focusTarget: canFocus)
         if tab.scope == .selected {
-            tab.updateVisible(marks: marksStore.displaySnapshot, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs, surfaceMode: surfaceMode)
+            updateVisible(in: tab, surfaceMode: surfaceMode)
         }
         loadFocusedMetadata()
         afterSelection?()
@@ -1499,8 +1495,7 @@ final class Workspace {
         }) { return }
         tab.choose(id, in: mode, extending: false, toggling: true)
         if tab.scope == .selected {
-            tab.updateVisible(marks: marksStore.displaySnapshot, ratings: ratings, labels: portableLabels,
-                              knownLabelIDs: knownLabelIDs, surfaceMode: mode)
+            updateVisible(in: tab, surfaceMode: mode)
         }
         loadFocusedMetadata()
     }
@@ -1548,7 +1543,7 @@ final class Workspace {
             else if tab.scope == .selected { tab.holdFocusedFrame() }
         }
         if tab.scope == .selected {
-            tab.updateVisible(marks: marksStore.displaySnapshot, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs, surfaceMode: surfaceMode)
+            updateVisible(in: tab, surfaceMode: surfaceMode)
         }
         loadFocusedMetadata()
     }
@@ -1713,8 +1708,7 @@ final class Workspace {
             // navigation, without clearing the photographer's filters.
             tab.focus = id
             tab.holdFocusedFrame()
-            tab.updateVisible(marks: marksStore.displaySnapshot, ratings: ratings, labels: portableLabels,
-                              knownLabelIDs: knownLabelIDs, surfaceMode: .preview)
+            updateVisible(in: tab, surfaceMode: .preview)
         } else { tab.inspect(id) }
         tab.mode = .preview
         loadFocusedMetadata()
@@ -1782,6 +1776,13 @@ final class Workspace {
         savePreferences()
     }
 
+    func updateVisible(in tab: ReviewTab, afterMark: MarkAdvance? = nil, surfaceMode: ReviewMode? = nil,
+                       focusFirstVisibleIfNeeded: Bool = false) {
+        tab.updateVisible(marks: marksStore.displaySnapshot, ratings: tab.usesRatings ? ratings : [:],
+                          labels: tab.usesColors ? reviewLabels : [:], afterMark: afterMark,
+                          surfaceMode: surfaceMode, focusFirstVisibleIfNeeded: focusFirstVisibleIfNeeded)
+    }
+
     func updateAfterMark(in tab: ReviewTab, refresh: Bool, advance: MarkAdvance?, surfaceMode: ReviewMode? = nil,
                          willHide: Bool = false) {
         let mode = surfaceMode ?? tab.mode
@@ -1796,8 +1797,7 @@ final class Workspace {
         // The Light Table has its own order, independent of sheet filters.
         let next = mode == .survey && movement == .focusedFrame ? tab.navigationTarget(by: 1, surfaceMode: mode) : nil
         if refresh {
-            tab.updateVisible(marks: marksStore.displaySnapshot, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs,
-                              afterMark: mode == .survey && movement == .focusedFrame ? nil : movement, surfaceMode: mode)
+            updateVisible(in: tab, afterMark: mode == .survey && movement == .focusedFrame ? nil : movement, surfaceMode: mode)
             if let next { tab.inspect(next.id, in: .survey) }
         } else if movement == .focusedFrame {
             let step = willHide && tab.navigationTarget(by: 1, surfaceMode: mode) == nil ? -1 : 1

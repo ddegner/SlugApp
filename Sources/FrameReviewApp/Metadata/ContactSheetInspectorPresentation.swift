@@ -22,10 +22,11 @@ struct InspectorPresentationSnapshot: Equatable {
         #if FRAME_REVIEW_PROFILE_PREVIEW
         profileIndex = id.flatMap { tab.position[$0] } ?? -1
         #endif
-        mark = id.flatMap { workspace.marksStore.entry(for: $0).displayMark } ?? LocalMark()
-        label = id.flatMap { workspace.marksStore.entry(for: $0).displayedLabel } ?? (mark.label == .none ? "" : mark.label.title)
-        rating = id.flatMap { workspace.marksStore.entry(for: $0).displayedRating } ?? 0
-        pending = id.map { workspace.marksStore.entry(for: $0).isPending } ?? false
+        let entry = id.map { workspace.marksStore.entry(for: $0) }
+        mark = entry?.displayMark ?? LocalMark()
+        label = entry?.displayedLabel ?? ""
+        rating = entry?.displayedRating ?? 0
+        pending = entry?.isPending ?? false
         draft = id.flatMap { workspace.draftStore.session(for: $0).draft }
         let verifiedDraft = capture.flatMap { workspace.inspectorDraft(for: $0) }
         availableDraft = verifiedDraft

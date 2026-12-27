@@ -54,8 +54,7 @@ final class ReviewMarksEntry {
     fileprivate(set) var portableTag: Bool?
     /// nil is unread; zero is a verified unrated value.
     fileprivate(set) var rating: Int?
-    /// An empty string is a verified clear; nil permits a legacy local-label fallback.
-    fileprivate(set) var portableLabel: String?
+    fileprivate(set) var savedLabel: KnownLabel?
     fileprivate(set) var isLoading = false
     fileprivate(set) var isPending = false
     fileprivate(set) var error: String?
@@ -68,12 +67,14 @@ final class ReviewMarksEntry {
 
     // A completed save must never erase a later correction to the same field.
     fileprivate var pendingRating: (id: UUID, value: Int)?
-    fileprivate var pendingLabel: (id: UUID, value: String)?
+    fileprivate var pendingLabel: (id: UUID, value: KnownLabel)?
     fileprivate var pendingTag: (id: UUID, value: Bool)?
     var hasQueuedMark: Bool { pendingRating != nil || pendingLabel != nil || pendingTag != nil }
     var queuedRating: Int? { pendingRating?.value }
     var displayedRating: Int? { queuedRating ?? rating }
-    var displayedLabel: String? { pendingLabel?.value ?? portableLabel }
+    fileprivate var reviewLabel: KnownLabel? { pendingLabel?.value ?? savedLabel }
+    var displayedLabel: String { reviewLabel?.portable ?? localMark?.label.portableValue ?? "" }
+    var displayedColor: LocalLabel { LocalLabel.matchingPortableLabel(displayedLabel) ?? .none }
     private var savedTag: Bool? { portableTag ?? localMark?.picked }
     fileprivate var knownTag: Bool? { pendingTag?.value ?? savedTag }
     var isTagged: Bool { savedTag ?? false }
@@ -192,7 +193,7 @@ final class ReviewMarksStore {
         let entry = entry(for: id)
         switch value {
         case .rating(let number): entry.pendingRating = (command, number)
-        case .label(let label): entry.pendingLabel = (command, label == .none ? "" : label.title)
+        case .label(let label): entry.pendingLabel = (command, label.reviewLabel)
         case .tag(let tag): entry.pendingTag = (command, tag)
         }
         queuedRevision &+= 1
@@ -205,7 +206,7 @@ final class ReviewMarksStore {
             changed = entry.displayedRating != entry.rating
             entry.pendingRating = nil
         } else if entry.pendingLabel?.id == command {
-            changed = entry.displayedLabel != entry.portableLabel
+            changed = entry.reviewLabel != entry.savedLabel
             entry.pendingLabel = nil
         } else if entry.pendingTag?.id == command {
             changed = entry.displayedTag != entry.isTagged
@@ -220,9 +221,13 @@ final class ReviewMarksStore {
         if entry.rating != value { entry.rating = value; ratingRevision &+= 1 }
     }
 
-    func setPortableLabel(_ value: String?, for id: String) {
+    @discardableResult
+    func setLabel(_ label: KnownLabel?, for id: String) -> Bool {
         let entry = entry(for: id)
-        if entry.portableLabel != value { entry.portableLabel = value; labelRevision &+= 1 }
+        guard entry.savedLabel != label else { return false }
+        entry.savedLabel = label
+        labelRevision &+= 1
+        return true
     }
 
     @discardableResult
@@ -327,7 +332,7 @@ final class ReviewMarksStore {
 
     var sortSnapshot: [String: SortMarks] {
         entries.mapValues { entry in
-            SortMarks(local: entry.localMark, rating: entry.displayedRating, label: entry.displayedLabel,
+            SortMarks(local: entry.localMark, rating: entry.displayedRating, label: entry.reviewLabel?.portable,
                       tagged: entry.knownTag)
         }
     }
@@ -337,16 +342,12 @@ final class ReviewMarksStore {
         return entries.compactMapValues(\.displayMark)
     }
     var ratingSnapshot: [String: Int] { _ = (ratingRevision, queuedRevision); return entries.compactMapValues(\.displayedRating) }
-    var labelSnapshot: [String: String] { _ = (labelRevision, queuedRevision); return entries.compactMapValues(\.displayedLabel) }
+    var labelSnapshot: [String: KnownLabel] { _ = (labelRevision, queuedRevision); return entries.compactMapValues(\.reviewLabel) }
     var tagSnapshot: [String: Bool] { entries.compactMapValues(\.portableTag) }
     var errorSnapshot: [String: String] { _ = errorRevision; return entries.compactMapValues(\.error) }
 
     func replaceLocalMarks(_ values: [String: LocalMark]) {
         for id in Set(entries.keys).union(values.keys) { setLocalMark(values[id], for: id) }
-    }
-
-    func replaceLabels(_ values: [String: String]) {
-        for id in Set(entries.keys).union(values.keys) { setPortableLabel(values[id], for: id) }
     }
 
     func mergeRatings(_ values: [String: Int]) {
@@ -359,11 +360,11 @@ final class ReviewMarksStore {
         return previous
     }
 
-    func removePortableMarks(for id: String) -> (rating: Int?, label: String?, tag: Bool?) {
+    func removePortableMarks(for id: String) -> (rating: Int?, label: KnownLabel?, tag: Bool?) {
         guard let entry = entries[id] else { return (nil, nil, nil) }
-        let previous = (entry.rating, entry.portableLabel, entry.portableTag)
+        let previous = (entry.rating, entry.savedLabel, entry.portableTag)
         setRating(nil, for: id)
-        setPortableLabel(nil, for: id)
+        setLabel(nil, for: id)
         setPortableTag(nil, for: id)
         return previous
     }

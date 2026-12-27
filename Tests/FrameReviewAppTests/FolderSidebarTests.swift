@@ -324,8 +324,7 @@ struct FolderSidebarTests {
         tab.reverse = true
         tab.scope = .selected
         workspace.marksStore.setRating(4, for: first.id)
-        workspace.marksStore.setPortableLabel(LocalLabel.amber.title, for: first.id)
-        workspace.knownLabelIDs.insert(first.id)
+        workspace.marksStore.setLabel(KnownLabel(portable: LocalLabel.amber.title), for: first.id)
         tab.enabledRatings = Set(3...5)
         tab.enabledColors = [.amber]
         tab.showsFilenameFind = true

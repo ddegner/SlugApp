@@ -226,7 +226,7 @@ struct PairedJPEGImportWorkflowTests {
         tab.choose(capture.id, extending: false, toggling: false)
         await workspace.loadViewportReviewMarks([capture], in: tab)
         #expect(workspace.ratings[capture.id] == 0)
-        #expect(workspace.portableLabels[capture.id] == "")
+        #expect(workspace.reviewLabels[capture.id]?.portable == "")
         workspace.loadFocusedMetadata()
         await workspace.focusedMetadataTask?.value
         #expect(workspace.drafts[capture.id]?.baseline.rating == 0)
@@ -252,7 +252,7 @@ struct PairedJPEGImportWorkflowTests {
         workspace.loadFocusedMetadata(force: true)
         await workspace.focusedMetadataTask?.value
         #expect(workspace.ratings[capture.id] == 5)
-        #expect(workspace.portableLabels[capture.id] == "Purple")
+        #expect(workspace.reviewLabels[capture.id]?.portable == "Purple")
         #expect(workspace.drafts[capture.id]?.baseline.rating == 5)
         #expect(workspace.drafts[capture.id]?.baseline.caption == "JPEG caption")
         workspace.close(tab)

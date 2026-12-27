@@ -1060,16 +1060,14 @@ struct PhotoTrashSerializationTests {
         try #require(workspace.marksStore.entry(for: selected.id).isTagged)
         let tagged = try #require(tab.byID[selected.id])
         workspace.marksStore.setRating(4, for: selected.id)
-        workspace.marksStore.setPortableLabel("Red", for: selected.id)
-        workspace.knownLabelIDs.insert(selected.id)
+        workspace.marksStore.setLabel(KnownLabel(portable: "Red"), for: selected.id)
         workspace.requestPhotoTrash([tagged], in: tab, window: .contactSheet)
         await workspace.dropTransferTask?.value
         await tab.scanTask?.value
         try #require(workspace.displayedJobStatus?.phase == .done)
         try #require(tab.captures.isEmpty)
         #expect(workspace.marksStore.entry(for: selected.id).rating == nil)
-        #expect(workspace.marksStore.entry(for: selected.id).portableLabel == nil)
-        #expect(!workspace.knownLabelIDs.contains(selected.id))
+        #expect(workspace.marksStore.entry(for: selected.id).savedLabel == nil)
         try Data("unreviewed replacement".utf8).write(to: selected.primary.url, options: .atomic)
         workspace.scan(tab)
         await tab.scanTask?.value

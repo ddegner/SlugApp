@@ -3154,7 +3154,7 @@ struct ReviewWindowTests {
 
             workspace.marksStore.setLocalMark(LocalMark(picked: true, label: .red), for: captures[0].id)
             workspace.marksStore.setRating(4, for: captures[0].id)
-            workspace.marksStore.setPortableLabel("Red", for: captures[0].id)
+            workspace.marksStore.setLabel(KnownLabel(portable: "Red"), for: captures[0].id)
             workspace.select(captures[1].id, surfaceMode: .grid)
 
             let deadline = ContinuousClock.now + .seconds(3)

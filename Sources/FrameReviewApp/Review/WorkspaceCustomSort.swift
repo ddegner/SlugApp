@@ -92,7 +92,7 @@ extension Workspace {
            tab.customSortRequest == nil, tab.customSortTask == nil, !tab.isRestoringReviewPosition {
             tab.customSortRequest = request
             if updatesVisible {
-                tab.updateVisible(marks: marksStore.displaySnapshot, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs)
+                updateVisible(in: tab)
             }
             return
         }
@@ -107,7 +107,7 @@ extension Workspace {
         let previous = cached.flatMap { $0.preset.hasSameOrdering(as: preset) ? $0.entries : nil } ?? [:]
         if updatesVisible, let cached, cached.preset.slot == preset.slot, !cached.preset.hasSameOrdering(as: preset) {
             // An edited preset can start here without going through changeFilters().
-            tab.updateVisible(marks: marksStore.displaySnapshot, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs)
+            updateVisible(in: tab)
         }
         tab.customSortTask = Task { [weak self, weak tab] in
             let worker = Task.detached(priority: .utility) {
@@ -138,7 +138,7 @@ extension Workspace {
                 let previousFocus = tab.focus
                 tab.customSortResult = result
                 tab.customSortPending = false
-                tab.updateVisible(marks: marksStore.displaySnapshot, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs)
+                updateVisible(in: tab)
                 let restored = resolveReviewPosition(in: tab)
                 if restored || tab.focus != previousFocus { loadFocusedMetadata() }
             } catch is CancellationError {
@@ -205,15 +205,14 @@ extension Workspace {
                 let rating = readMarks?.unreadable.contains(.rating) == false ? (readMarks?.rating ?? 0) : displayed?.rating
                 let tagged = readMarks?.unreadable.contains(.tag) == false
                     ? (readMarks?.tagged ?? displayed?.local?.picked ?? false) : displayed?.tagged
-                let knowsLabel = readMarks?.unreadable.contains(.label) == false
-                let portable = knowsLabel ? readMarks?.label : displayed?.label
-                let label = knowsLabel
-                    ? LocalLabel.effectiveClass(portable: portable, local: displayed?.local?.label ?? .none)
-                    : displayed?.color
+                let label = readMarks?.knownLabel
+                let color = label.map {
+                    LocalLabel.effectiveClass(portable: $0.portable, local: displayed?.local?.label ?? .none)
+                } ?? displayed?.color
                 let keys = sort.keys(
                     for: capture, metadata: info?.values, camera: camera, captureDate: dates[capture.id],
-                    rating: rating, label: label, tagged: tagged,
-                    hasCrop: crop, portableLabel: portable
+                    rating: rating, label: color, tagged: tagged,
+                    hasCrop: crop, portableLabel: label == nil ? displayed?.label : label?.portable
                 )
                 let row = ReviewCustomSort.Row(capture: capture, keys: keys)
                 if (!sort.needsEditorialMetadata || info != nil)

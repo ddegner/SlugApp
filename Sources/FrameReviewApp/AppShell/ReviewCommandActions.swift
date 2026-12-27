@@ -684,10 +684,7 @@ extension Workspace {
             checked = targets.allSatisfy { marksStore.entry(for: $0.id).displayedRating == rating }
             value = .rating(rating)
         } else if let color = command.color {
-            checked = targets.allSatisfy {
-                let entry = marksStore.entry(for: $0.id)
-                return LocalLabel.effectiveClass(portable: entry.displayedLabel, local: entry.localMark?.label ?? .none) == color
-            }
+            checked = targets.allSatisfy { marksStore.entry(for: $0.id).displayedColor == color }
             value = .label(color)
         } else {
             checked = targets.allSatisfy { marksStore.entry(for: $0.id).displayedTag }

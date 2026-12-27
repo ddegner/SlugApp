@@ -254,7 +254,7 @@ extension Workspace {
         tab.arrangementIDs = ids
         tab.arrangementGeneration = tab.captureGeneration
         if tab.sort == .arrangement {
-            tab.updateVisible(marks: marksStore.displaySnapshot, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs)
+            updateVisible(in: tab)
         }
     }
 
@@ -294,11 +294,11 @@ extension Workspace {
                 resetArrangement(in: tab)
                 if tab.sort == .arrangement {
                     tab.sort = .filename
-                    tab.updateVisible(marks: marksStore.displaySnapshot, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs)
+                    updateVisible(in: tab)
                 }
             }
             if change.surveySort != nil, tab.sort != .arrangement {
-                tab.updateVisible(marks: marksStore.displaySnapshot, ratings: ratings, labels: portableLabels, knownLabelIDs: knownLabelIDs)
+                updateVisible(in: tab)
                 synchronizeCustomSort(in: tab)
             }
         }

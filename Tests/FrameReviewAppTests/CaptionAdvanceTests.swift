@@ -1348,7 +1348,7 @@ struct CaptionAdvanceTests {
                 #expect(metadata.iptc[.photoMechanicTag] == .text("False"))
                 #expect(workspace.marksStore.localSnapshot[capture.id]?.picked == true)
                 #expect(workspace.ratings[capture.id] == 0)
-                #expect(workspace.portableLabels[capture.id] == "Night desk")
+                #expect(workspace.reviewLabels[capture.id]?.portable == "Night desk")
             }
             #expect(!FileManager.default.fileExists(atPath: intervening.sidecar.path))
             #expect(!FileManager.default.fileExists(atPath: hidden.sidecar.path))
@@ -1365,12 +1365,11 @@ struct CaptionAdvanceTests {
                 let prior = try await workspace.metadata.read(capture.sidecar)
                 _ = try await workspace.metadata.apply(XMPPatch(label: .set("Blue")),
                                                        to: capture.sidecar, expected: prior.version)
-                workspace.marksStore.setPortableLabel("Blue", for: capture.id)
-                workspace.knownLabelIDs.insert(capture.id)
+                workspace.marksStore.setLabel(KnownLabel(portable: "Blue"), for: capture.id)
             }
             tab.enabledColors = [.blue]
             tab.updateVisible(marks: workspace.marksStore.localSnapshot, ratings: workspace.ratings,
-                              labels: workspace.portableLabels, knownLabelIDs: workspace.knownLabelIDs)
+                              labels: workspace.reviewLabels)
             try #require(tab.visible.prefix(3).map(\.id) == [first.id, unselected.id, next.id])
             workspace.loadFocusedMetadata(force: true)
             await workspace.focusedMetadataTask?.value
@@ -1384,7 +1383,7 @@ struct CaptionAdvanceTests {
             #expect(tab.position[first.id] == nil)
             #expect(tab.position[unselected.id] != nil)
             #expect(tab.selection == selection.subtracting([first.id]))
-            #expect(workspace.portableLabels[first.id] == "Night desk")
+            #expect(workspace.reviewLabels[first.id]?.portable == "Night desk")
         }
     }
 

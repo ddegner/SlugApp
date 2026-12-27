@@ -13,10 +13,9 @@ struct MarkNavigationTests {
             tab.mode = mode
             if mode == .compare { tab.reference = captures[0].id }
             let current = captures[1]
-            workspace.knownLabelIDs = Set(captures.map(\.id))
+            for capture in captures { workspace.marksStore.setLabel(KnownLabel(portable: nil), for: capture.id) }
             tab.enabledColors = [.none]
-            tab.replaceCaptures(captures, complete: true, marks: [:], ratings: [:], labels: [:],
-                                knownLabelIDs: workspace.knownLabelIDs)
+            tab.replaceCaptures(captures, complete: true, marks: [:], ratings: [:], labels: workspace.reviewLabels)
             tab.choose(current.id, extending: false, toggling: false)
             let preview = try makePresentedPreviewWindow(workspace, tab: tab, capture: current)
             defer { preview.contentView = nil }
@@ -371,10 +370,12 @@ struct MarkNavigationTests {
             let unrated = captures[3]
             workspace.marksStore.replaceLocalMarks([tagged.id: LocalMark(picked: true)])
             workspace.marksStore.mergeRatings([tagged.id: 5, chosen.id: 2, other.id: 4, unrated.id: 0])
-            workspace.marksStore.replaceLabels([tagged.id: "Trash", chosen.id: "", other.id: "Red"])
-            workspace.knownLabelIDs = Set(captures.map(\.id))
+            workspace.marksStore.setLabel(LocalLabel.trash.reviewLabel, for: tagged.id)
+            workspace.marksStore.setLabel(LocalLabel.none.reviewLabel, for: chosen.id)
+            workspace.marksStore.setLabel(LocalLabel.red.reviewLabel, for: other.id)
+            workspace.marksStore.setLabel(KnownLabel(portable: nil), for: unrated.id)
             tab.replaceCaptures(captures, complete: true, marks: workspace.marksStore.localSnapshot, ratings: workspace.ratings,
-                                labels: workspace.portableLabels, knownLabelIDs: workspace.knownLabelIDs)
+                                labels: workspace.reviewLabels)
             let all = try functionKey(1)
             let selected = try functionKey(2)
             let taggedOnly = try functionKey(3)
