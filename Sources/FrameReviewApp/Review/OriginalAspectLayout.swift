@@ -42,6 +42,7 @@ struct OriginalAspectGeometry {
 
     static let spacing: CGFloat = 6
     static let inset: CGFloat = 6
+    static let filmstripNameHeight: CGFloat = 18
     static let fallbackRatio: CGFloat = 1.5
     private static let minimumTileWidth: CGFloat = 44
 
@@ -85,10 +86,13 @@ struct OriginalAspectGeometry {
         let crossInset = min(Self.inset, max(0, (crossAxisExtent - 1) / 2))
         let tileExtent = crossAxisExtent - 2 * crossInset
         let horizontal = position.scrollsHorizontally
+        // The filename has its own line. Only the photo area follows the aspect ratio.
+        let photoHeight = max(1, tileExtent - Self.filmstripNameHeight)
         var origin = Self.inset
         for index in 0..<count {
             let ratio = Self.ratio(aspectRatioAtIndex(index))
-            let length = max(Self.minimumTileWidth, horizontal ? tileExtent * ratio : tileExtent / ratio)
+            let length = horizontal ? max(Self.minimumTileWidth, photoHeight * ratio)
+                : max(Self.minimumTileWidth, tileExtent / ratio) + Self.filmstripNameHeight
             let frame = horizontal
                 ? CGRect(x: origin, y: crossInset, width: length, height: tileExtent)
                 : CGRect(x: crossInset, y: origin, width: tileExtent, height: length)

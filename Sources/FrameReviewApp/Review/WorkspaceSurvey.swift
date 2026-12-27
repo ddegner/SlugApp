@@ -38,8 +38,7 @@ extension Workspace {
         default: false
         }
         guard let tab = activeTab, let id = tab.survey.destination(delta, acrossGroups: acrossGroups, orientation: orientation) else { return }
-        if extend { chooseSurvey(id, modifiers: .shift) }
-        else { browsePhoto(id, in: tab, mode: .survey) }
+        browsePhoto(id, in: tab, mode: .survey, extend: extend)
     }
 
     func showSurvey(onSecondDisplay: Bool = false) {
@@ -82,8 +81,8 @@ extension Workspace {
         guard let tab = activeTab, tab.mode == .survey, tab.survey.position[id] != nil,
               let capture = tab.byID[id] else { return }
         if deferPhotoCommand(retaining: [capture], in: tab, when: point != nil || afterSelection != nil || selectionLeavesEdit(
-            in: tab, mode: .survey, selecting: tab.selectionAfterChoosing(id, in: .survey, extending: modifiers.contains(.shift),
-                                                                        toggling: modifiers.contains(.command)), focus: capture
+            in: tab, mode: .survey, selecting: tab.selectionAfterChoosing(id, in: .survey, gesture: .init(modifiers: modifiers)),
+            focus: capture
         ), resume: { [weak self] photos in
             self?.chooseSurvey(photos[0].id, modifiers: modifiers, inspectAt: point, afterSelection: afterSelection)
         }) { return }

@@ -10,6 +10,7 @@ struct PreviewFilmstrip: View {
     @Environment(\.reviewPaneIsVisible) private var isVisible
     @Environment(\.reviewSplitIsResizing) private var isResizing
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.colorScheme) private var colorScheme
     let session: PreviewSession
     @State private var renditionPixels: Int?
     @State private var geometryCache = FilmstripGeometryCache()
@@ -20,6 +21,7 @@ struct PreviewFilmstrip: View {
         GeometryReader { proxy in
             let captures = tab.previewFrames
             let positions = tab.previewPosition
+            let currentID = tab.previewFocus
             let lease = tab.lease
             let cross = position.crossAxisExtent(of: proxy.size)
             let frames = FilmstripFrames(tab)
@@ -50,7 +52,7 @@ struct PreviewFilmstrip: View {
                                 pixels: renditionPixels ?? bucket,
                                 priority: active ? window.priority(at: index, repeating: repeating) : nil,
                                 repeating: repeating,
-                                current: tab.previewFocus == capture.id,
+                                current: currentID == capture.id, width: rect.width,
                                 choose: { opensReference, modifiers in
                                     // Inspect immediately, but keep the off-center tile under
                                     // the pointer so a second click hits the same filename.
@@ -69,6 +71,13 @@ struct PreviewFilmstrip: View {
                             .frame(width: rect.width, height: rect.height)
                             .offset(x: rect.minX, y: rect.minY)
                         }
+                    }
+                    // Draw once above the thumbnails, independently of image loading and tile reuse.
+                    if let currentID, let index = positions[currentID], window.mounted.contains(index),
+                       let rect = geometry.frame(at: index) {
+                        FilmstripFocusIndicator()
+                            .frame(width: rect.width, height: max(0, rect.height - OriginalAspectGeometry.filmstripNameHeight))
+                            .offset(x: rect.minX, y: rect.minY)
                     }
                 }
                 .frame(
@@ -103,7 +112,7 @@ struct PreviewFilmstrip: View {
             .onChange(of: focus.wrappedValue) { _, focused in
                 if focused == .filmstrip { viewport.follow(tab, force: true) }
             }
-            .onChange(of: tab.previewFocus) { _, _ in viewport.follow(tab) }
+            .onChange(of: currentID) { _, _ in viewport.follow(tab) }
             .task(id: viewport.clickedID) {
                 guard let id = viewport.clickedID else { return }
                 do { try await Task.sleep(for: .seconds(NSEvent.doubleClickInterval)) }
@@ -128,7 +137,7 @@ struct PreviewFilmstrip: View {
                 await workspace.loadViewportReviewMarks(visibleCaptures, in: tab)
             }
         }
-        .background(.black.opacity(0.15))
+        .background(ReviewTheme.background(ReviewTheme.canvas, in: colorScheme, light: Color(nsColor: .windowBackgroundColor)))
         .reviewPhotoDrop(workspace: workspace, into: tab.lease.url)
         .onDisappear { geometryCache.cancelPending() }
     }
@@ -369,8 +378,8 @@ private struct PreviewFilmstripTile: View, Equatable {
     let priority: ReviewImagePriority?
     let repeating: Bool
     let current: Bool
+    let width: CGFloat
     @Environment(\.reviewWindowContrast) private var windowContrast
-    @Environment(\.colorSchemeContrast) private var contrast
     let choose: (Bool, NSEvent.ModifierFlags) -> Void
     let aspect: (CGFloat) -> Void
     @State private var rendition: (request: ReviewImageRequest, image: ReviewImage)?
@@ -386,7 +395,7 @@ private struct PreviewFilmstripTile: View, Equatable {
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.workspace === rhs.workspace && lhs.tab === rhs.tab && lhs.capture == rhs.capture && lhs.lease === rhs.lease
             && lhs.pixels == rhs.pixels && lhs.priority == rhs.priority && lhs.current == rhs.current
-            && lhs.mode == rhs.mode && lhs.repeating == rhs.repeating
+            && lhs.mode == rhs.mode && lhs.repeating == rhs.repeating && lhs.width == rhs.width
     }
 
     var body: some View {
@@ -401,23 +410,15 @@ private struct PreviewFilmstripTile: View, Equatable {
         // A cached thumbnail from this revision is sufficient until the arrow is released.
         let loadPriority = repeating && image != nil ? nil : priority
         let entry = workspace.marksStore.entry(for: capture.id)
-        ZStack {
+        VStack(spacing: 0) {
             Rectangle().fill(.black.opacity(0.25))
-            if let image {
-                Image(decorative: image.image, scale: 1).resizable().scaledToFit()
-            }
-        }
-        .overlay(alignment: .topTrailing) { badges(for: entry).padding(6) }
-        .overlay(alignment: .bottomLeading) { filename.padding(3) }
-        .overlay {
-            if current {
-                let style = ReviewTheme.photoCorners(dark: true, increasedContrast: contrast == .increased)
-                ZStack {
-                    FilmstripCorners().stroke(.black.opacity(0.72), lineWidth: style.width + 1.5)
-                    FilmstripCorners().stroke(Color(nsColor: style.color), lineWidth: style.width)
+                .overlay {
+                    if let image {
+                        Image(decorative: image.image, scale: 1).resizable().scaledToFit()
+                    }
                 }
-                .opacity(windowContrast.indicators)
-            }
+                .overlay(alignment: .topTrailing) { FilmstripMarks(entry: entry, width: width).padding(6) }
+            filename.frame(height: OriginalAspectGeometry.filmstripNameHeight)
         }
         .contentShape(Rectangle())
         .background {
@@ -482,29 +483,6 @@ private struct PreviewFilmstripTile: View, Equatable {
         let priority: ReviewImagePriority?
     }
 
-    @ViewBuilder private func badges(for entry: ReviewMarksEntry) -> some View {
-        let rating = entry.displayedRating ?? 0
-        let color = LocalLabel.swatchColor(for: entry.displayedLabel)
-        if entry.displayedTag || color != nil || rating != 0 {
-            HStack(spacing: 3) {
-                if entry.displayedTag { Image(systemName: "tag.fill") }
-                if let color { Circle().fill(Color(nsColor: color)).frame(width: 8, height: 8) }
-                if rating < 0 { Text("×") }
-                if rating > 0 {
-                    ViewThatFits(in: .horizontal) {
-                        Text(String(repeating: "★", count: min(5, rating))).fixedSize()
-                        Text("\(rating)★").fixedSize()
-                    }
-                }
-            }
-            .font(.system(size: 10, weight: .semibold))
-            .foregroundStyle(.white)
-            .opacity(windowContrast.controls)
-            .padding(.horizontal, 4).padding(.vertical, 2)
-            .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 3))
-        }
-    }
-
     @ViewBuilder private var filename: some View {
         if let session = renameSession {
             InlineNameEditor(
@@ -521,10 +499,20 @@ private struct PreviewFilmstripTile: View, Equatable {
             .padding(3)
             .background(.background)
         } else {
-            Text(workspace.displayFilename(for: capture)).font(.system(size: 11)).lineLimit(1).truncationMode(.middle)
-                .foregroundStyle(.white).opacity(windowContrast.controls)
-                .padding(.horizontal, 4).padding(.vertical, 2)
-                .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 3))
+            let name = workspace.displayFilename(for: capture)
+            let font = NSFont.systemFont(ofSize: 11, weight: current ? .semibold : .regular)
+            let label = PhotoTileFilename.label(name, keepExtension: tab.keepsExtensionInTileLabel(for: name)) {
+                ($0 as NSString).size(withAttributes: [.font: font]).width <= width - 4
+            }
+            Text(verbatim: label.text)
+                .font(Font(font)).lineLimit(1)
+                .truncationMode(label.lineBreakMode == .byTruncatingHead ? .head :
+                                label.lineBreakMode == .byTruncatingTail ? .tail : .middle)
+                .foregroundStyle(.primary)
+                .opacity(windowContrast.controls * (current ? 1 : 0.78))
+                .padding(.horizontal, 2)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
                 .onTapGesture(count: 2) {
                     guard workspace.canRenamePreviewPhoto(capture, in: tab) else { return }
                     choose(false, [])
@@ -534,18 +522,63 @@ private struct PreviewFilmstripTile: View, Equatable {
     }
 }
 
-private struct FilmstripCorners: Shape {
-    func path(in rect: CGRect) -> Path {
-        let bounds = rect.insetBy(dx: 2, dy: 2)
-        let arm = min(12, min(bounds.width, bounds.height) / 3)
-        var path = Path()
-        for (x, dx) in [(bounds.minX, 1.0), (bounds.maxX, -1.0)] {
-            for (y, dy) in [(bounds.minY, 1.0), (bounds.maxY, -1.0)] {
-                path.move(to: CGPoint(x: x, y: y + dy * arm))
-                path.addLine(to: CGPoint(x: x, y: y))
-                path.addLine(to: CGPoint(x: x + dx * arm, y: y))
+struct FilmstripMarks: View {
+    let entry: ReviewMarksEntry
+    let width: CGFloat
+    @Environment(\.reviewWindowContrast) private var windowContrast
+
+    var body: some View {
+        let rating = entry.displayedRating ?? 0
+        let color = LocalLabel.swatchColor(for: entry.displayedLabel)
+        if entry.displayedTag || color != nil || rating != 0 {
+            // A narrow portrait can have only 32 points between the corners.
+            let compact = width < 68
+            let tagSize: CGFloat = compact ? 8 : 11
+            let swatchSize: CGFloat = compact ? 6 : 8
+            HStack(spacing: compact ? 1 : 3) {
+                if entry.displayedTag {
+                    Image(systemName: "tag.fill").resizable().scaledToFit().frame(width: tagSize, height: tagSize)
+                }
+                if let color { Circle().fill(Color(nsColor: color)).frame(width: swatchSize, height: swatchSize) }
+                if rating < 0 { Text("×") }
+                if rating > 0 {
+                    ViewThatFits(in: .horizontal) {
+                        Text(String(repeating: "★", count: min(5, rating))).fixedSize()
+                        Text("\(rating)★").lineLimit(1).minimumScaleFactor(0.75)
+                    }
+                }
             }
+            .font(.system(size: compact ? 9 : 10, weight: .semibold))
+            .foregroundStyle(.white)
+            .opacity(windowContrast.controls)
+            .padding(.horizontal, compact ? 1 : 4).padding(.vertical, 2)
+            .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 3))
         }
-        return path
+    }
+}
+
+struct FilmstripFocusIndicator: View {
+    @Environment(\.reviewWindowContrast) private var windowContrast
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        let width: CGFloat = contrast == .increased ? 4 : 3
+        ZStack {
+            FilmstripCorners().stroke(.black.opacity(0.85), style: StrokeStyle(lineWidth: width + 2, lineCap: .round))
+            FilmstripCorners().stroke(.white, style: StrokeStyle(lineWidth: width, lineCap: .round))
+        }
+        .opacity(windowContrast.indicators)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+struct FilmstripCorners: Shape {
+    func path(in rect: CGRect) -> Path {
+        let bounds = rect.insetBy(dx: 3, dy: 3)
+        guard !bounds.isEmpty else { return Path() }
+        let shortSide = min(bounds.width, bounds.height)
+        let arm = min(shortSide / 4, max(15, shortSide * 0.18), 22)
+        return Path(ContactSheetMounts.cornerPath(in: bounds, arm: arm))
     }
 }

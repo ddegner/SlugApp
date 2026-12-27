@@ -131,12 +131,16 @@ final class ContactSheetMounts: NSView {
     }
 
     static func cornerPath(for tile: CGRect) -> CGPath {
-        let path = CGMutablePath()
         // Leave one point of the mount visible outside the stroke.
         let inset = 2 - OriginalAspectGeometry.spacing / 2
         let rect = tile.insetBy(dx: inset, dy: inset)
         // Keep most of each edge open, even on the smallest thumbnails.
         let arm = min(tile.width / 5, max(12, tile.width * 0.11), 20)
+        return cornerPath(in: rect, arm: arm)
+    }
+
+    nonisolated static func cornerPath(in rect: CGRect, arm: CGFloat) -> CGPath {
+        let path = CGMutablePath()
         let radius = min(5.5, arm / 2)
 
         func corner(_ x: CGFloat, _ y: CGFloat, _ dx: CGFloat, _ dy: CGFloat) {

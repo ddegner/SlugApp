@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import Testing
 @testable import FrameReviewApp
 
@@ -99,6 +100,58 @@ struct ContactSheetMountTests {
         let middle = mount.width / 4
         #expect(!stroke.intersects(CGPath(rect: mount.insetBy(dx: middle, dy: 0), transform: nil)))
         #expect(!stroke.intersects(CGPath(rect: mount.insetBy(dx: 0, dy: middle), transform: nil)))
+    }
+
+    @Test(arguments: FilmstripPosition.allCases)
+    func filmstripUsesRoundedFocusCornersInsideEachPhoto(_ position: FilmstripPosition) throws {
+        let layout = OriginalAspectGeometry(itemCount: 3, viewportExtent: 112, preferredWidth: 106,
+                                            filmstrip: true, filmstripPosition: position) { [0.5, 1, 3][$0] }
+        let frames = layout.frames.map { $0.divided(atDistance: OriginalAspectGeometry.filmstripNameHeight, from: .maxYEdge).remainder }
+        try #require(frames.count == 3 && frames[1].width == frames[1].height)
+        for frame in frames {
+            let path = FilmstripCorners().path(in: frame).cgPath
+            #expect(elementCount(.moveToPoint, in: path) == 4)
+            #expect(elementCount(.addQuadCurveToPoint, in: path) == 4)
+            #expect(path.boundingBoxOfPath == frame.insetBy(dx: 3, dy: 3))
+            let outline = path.copy(strokingWithWidth: 6, lineCap: .round, lineJoin: .round, miterLimit: 1)
+            #expect(frame.contains(outline.boundingBoxOfPath))
+        }
+        let square = frames[1].insetBy(dx: 3, dy: 3)
+        let arm = max(15, square.width * 0.18)
+        #expect(FilmstripCorners().path(in: frames[1]).cgPath == ContactSheetMounts.cornerPath(in: square, arm: arm))
+    }
+
+    @Test(arguments: [false, true])
+    func filmstripFocusRemainsVisibleOnBlackAndWhitePhotos(bright: Bool) throws {
+        let renderer = ImageRenderer(content: FilmstripFocusIndicator()
+            .frame(width: 120, height: 80)
+            .background(bright ? Color.white : Color.black)
+            .environment(\.appearsActive, true))
+        renderer.scale = 2
+        let bitmap = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+        for x in [20, bitmap.pixelsWide - 21] {
+            for y in [6, bitmap.pixelsHigh - 7] {
+                let white = try #require(bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
+                let edge = try #require(bitmap.colorAt(x: x, y: y < 10 ? 1 : bitmap.pixelsHigh - 2)?.usingColorSpace(.sRGB))
+                #expect(white.redComponent > 0.95)
+                #expect(edge.redComponent < 0.5)
+            }
+        }
+        let middle = try #require(bitmap.colorAt(x: bitmap.pixelsWide / 2, y: 6)?.usingColorSpace(.sRGB))
+        #expect(bright ? middle.redComponent > 0.95 : middle.redComponent < 0.05)
+    }
+
+    @Test(arguments: [44, 55, 68, 123])
+    func filmstripMarksFitBetweenTheFocusCorners(_ width: Int) throws {
+        let store = ReviewMarksStore()
+        store.setLocalMark(LocalMark(picked: true, label: .blue), for: "photo")
+        store.setRating(5, for: "photo")
+        let renderer = ImageRenderer(content: FilmstripMarks(entry: store.entry(for: "photo"), width: CGFloat(width))
+            .padding(6))
+        renderer.proposedSize = ProposedViewSize(width: CGFloat(width), height: 42)
+        let marks = try #require(renderer.cgImage)
+        #expect(marks.width <= width)
+        #expect(marks.height <= 42)
     }
 
     @Test func increasedContrastOutlinesTheGroupAndPreservesTheCurrentFrame() throws {

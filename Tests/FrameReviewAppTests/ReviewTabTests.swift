@@ -112,8 +112,8 @@ struct ReviewTabTests {
             #expect(folder.generation == survey.generation)
             #expect(folder != survey)
             let updated = cache.geometry(frames: survey, cross: 112, position: .bottom, revision: 0) { _ in 0.75 }
-            #expect(original.frame(at: 0)?.width == 200)
-            #expect(updated.frame(at: 0)?.width == 75)
+            #expect(original.frame(at: 0)?.width == 164)
+            #expect(updated.frame(at: 0)?.width == 61.5)
         }
     }
 

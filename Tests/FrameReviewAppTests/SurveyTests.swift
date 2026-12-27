@@ -666,6 +666,62 @@ struct SurveyTests {
     }
 
     @Test(arguments: [ReviewMode.grid, .survey])
+    func shiftArrowsAddSeparateGroupsForOneCaption(mode: ReviewMode) async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (workspace, tab, photos) = (fixture.workspace, fixture.tab, fixture.photos)
+        if mode == .survey {
+            fixture.seedTags(photos)
+            workspace.showSurvey()
+        }
+        tab.inspect(photos[0].id, in: mode)
+        try #require(fixture.key("rightArrow", .shift, mode: mode))
+        try #require(fixture.key("rightArrow", mode: mode))
+        try #require(fixture.key("rightArrow", mode: mode))
+        #expect(tab.focused(in: mode) == photos[3])
+        #expect(tab.selection == [photos[0].id, photos[1].id])
+
+        try #require(fixture.key("rightArrow", .shift, mode: mode))
+        let chosen = [photos[0], photos[1], photos[3], photos[4]]
+        #expect(tab.editingTargets(in: mode) == chosen)
+        #expect(tab.anchor == photos[3].id)
+        try #require(fixture.key("leftArrow", .shift, mode: mode))
+        #expect(tab.selection == [photos[0].id, photos[1].id, photos[3].id])
+        try #require(fixture.key("rightArrow", .shift, mode: mode))
+
+        workspace.refreshSelectionMetadata(in: mode)
+        await workspace.selectionMetadataLoadTask?.value
+        let session = try #require(workspace.selectionMetadataSession)
+        try #require(session.scope.captureIDs == Set(chosen.map(\.id)))
+        workspace.editSelectionMetadata(.metadata(.caption), value: .text("Team photo"), in: session.scope)
+        workspace.saveSelectionMetadata(in: session.scope)
+        try await #require(session.saveTask).value
+        for photo in chosen {
+            #expect(try await workspace.metadata.read(photo.sidecar).metadata.caption == "Team photo")
+        }
+        #expect(!FileManager.default.fileExists(atPath: photos[2].sidecar.path))
+    }
+
+    @Test func browsingEndsKeyboardExtensionButKeepsTheShiftClickAnchor() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (workspace, tab, photos) = (fixture.workspace, fixture.tab, fixture.photos)
+        tab.inspect(photos[4].id, in: .grid)
+        try #require(fixture.key("leftArrow", .shift, mode: .grid))
+        try #require(fixture.key("leftArrow", mode: .grid))
+        try #require(fixture.key("rightArrow", mode: .grid))
+        #expect(tab.anchor == photos[4].id)
+
+        // Returning to D with plain arrows must not reopen the E–D range.
+        try #require(fixture.key("rightArrow", .shift, mode: .grid))
+        #expect(tab.selection == [photos[3].id, photos[4].id])
+        #expect(tab.anchor == photos[3].id)
+        for _ in 0..<4 { try #require(fixture.key("leftArrow", mode: .grid)) }
+        workspace.select(photos[2].id, modifiers: .shift, surfaceMode: .grid)
+        #expect(tab.selection == [photos[2].id, photos[3].id, photos[4].id])
+    }
+
+    @Test(arguments: [ReviewMode.grid, .survey])
     func lightTableRangesShrinkLikeSheetRangesAndKeepSeparatePicks(mode: ReviewMode) async throws {
         let fixture = try await Fixture()
         defer { fixture.close() }

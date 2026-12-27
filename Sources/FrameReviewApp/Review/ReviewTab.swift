@@ -82,7 +82,7 @@ final class ReviewTab: Identifiable {
     private(set) var selectionSize: SelectionSize = .empty
     var selection: Set<String> = [] {
         didSet {
-            selectionBeforeRange = nil
+            activeRange = nil
             updateSelectionSize()
         }
     }
@@ -139,7 +139,12 @@ final class ReviewTab: Identifiable {
     var contactSheetReveal: ContactSheetRevealRequest?
     @ObservationIgnored var contactSheetViewportY: CGFloat?
     var anchor: String?
-    @ObservationIgnored private var selectionBeforeRange: Set<String>?
+    private struct SelectionRange {
+        let base: Set<String>
+        let surface: ReviewMode
+        var endpoint: String?
+    }
+    @ObservationIgnored private var activeRange: SelectionRange?
     var reference: String?
     var scope: ReviewScope = .all { didSet { if oldValue != scope { heldFrame = nil } } }
     var sort: ReviewSort = .filename
@@ -266,7 +271,7 @@ final class ReviewTab: Identifiable {
     }
 
     func chooseSurvey(_ id: String, modifiers: NSEvent.ModifierFlags = []) {
-        choose(id, in: .survey, extending: modifiers.contains(.shift), toggling: modifiers.contains(.command))
+        choose(id, in: .survey, gesture: .init(modifiers: modifiers))
     }
 
     func refreshSurvey(marks: [String: LocalMark], ratings: [String: Int],
@@ -535,9 +540,11 @@ final class ReviewTab: Identifiable {
     /// A new RAW can take a stem just vacated by a TIFF. Translate all the
     /// old IDs together so neither photo can take the other's selection.
     func followPhotos(_ mapped: (String) -> String?) {
-        let range = selectionBeforeRange
+        let range = activeRange
         selection = Set(selection.compactMap(mapped))
-        selectionBeforeRange = range.map { Set($0.compactMap(mapped)) }
+        activeRange = range.map {
+            SelectionRange(base: Set($0.base.compactMap(mapped)), surface: $0.surface, endpoint: $0.endpoint.flatMap(mapped))
+        }
         if let pending = pendingReviewPosition {
             pendingReviewPosition = pending.following(mapped)
         } else if let focus, let destination = mapped(focus), destination != focus, let index = position[focus] {
@@ -851,15 +858,31 @@ final class ReviewTab: Identifiable {
         mode != .compare || id != reference
     }
 
+    enum SelectionGesture {
+        case replace, toggle, shiftClick, shiftArrow
+
+        init(extending: Bool, toggling: Bool) {
+            self = extending ? .shiftClick : (toggling ? .toggle : .replace)
+        }
+
+        init(modifiers: NSEvent.ModifierFlags) {
+            self.init(extending: modifiers.contains(.shift), toggling: modifiers.contains(.command))
+        }
+    }
+
     func choose(_ id: String, in surface: ReviewMode = .grid, extending: Bool, toggling: Bool, focusTarget: Bool = true) {
+        choose(id, in: surface, gesture: .init(extending: extending, toggling: toggling), focusTarget: focusTarget)
+    }
+
+    func choose(_ id: String, in surface: ReviewMode = .grid, gesture: SelectionGesture, focusTarget: Bool = true) {
         guard positions(in: surface)[id] != nil else { return }
         cancelPendingReviewPosition()
-        let choice = selectionChoice(id, in: surface, extending: extending, toggling: toggling)
+        let choice = selectionChoice(id, in: surface, gesture: gesture)
         selection = choice.ids
-        selectionBeforeRange = choice.rangeBase
+        activeRange = choice.range
 
         // Space and Command-click on the current thumbnail only change its membership.
-        if toggling, !extending, focused(in: surface)?.id == id {
+        if gesture == .toggle, focused(in: surface)?.id == id {
             if surface == .grid, scope == .selected { holdFocusedFrame() }
             return
         }
@@ -872,22 +895,30 @@ final class ReviewTab: Identifiable {
         }
     }
 
-    func selectionAfterChoosing(_ id: String, in surface: ReviewMode = .grid, extending: Bool, toggling: Bool) -> Set<String> {
-        selectionChoice(id, in: surface, extending: extending, toggling: toggling).ids
+    func selectionAfterChoosing(_ id: String, in surface: ReviewMode = .grid, gesture: SelectionGesture) -> Set<String> {
+        selectionChoice(id, in: surface, gesture: gesture).ids
     }
 
-    private func selectionChoice(_ id: String, in mode: ReviewMode, extending: Bool, toggling: Bool)
-        -> (ids: Set<String>, anchor: String?, rangeBase: Set<String>?) {
+    private func selectionChoice(_ id: String, in mode: ReviewMode, gesture: SelectionGesture)
+        -> (ids: Set<String>, anchor: String?, range: SelectionRange?) {
         let position = positions(in: mode)
-        guard let index = position[id] else { return (selection, anchor, selectionBeforeRange) }
-        if extending, let start = anchor.flatMap({ position[$0] }) ?? focused(in: mode).flatMap({ position[$0.id] }) {
+        guard let index = position[id] else { return (selection, anchor, activeRange) }
+        switch gesture {
+        case .replace: return ([id], id, nil)
+        case .toggle: return (selection.symmetricDifference([id]), id, nil)
+        case .shiftClick, .shiftArrow:
+            let focus = focused(in: mode)?.id
+            // A click can still reach the saved anchor after browsing. An arrow
+            // can resize a range only while focus is at its active end.
+            let atEndpoint = activeRange?.surface == mode && focus != nil && activeRange?.endpoint == focus
+            let origin = gesture == .shiftClick || atEndpoint ? anchor.flatMap { position[$0] } : nil
+            let start = origin ?? focus.flatMap { position[$0] } ?? index
+            let base = origin == nil ? selection : (activeRange?.base ?? selection)
             let visible = results(in: mode)
             let range = min(index, start)...max(index, start)
-            // Moving the endpoint can shrink the range while retaining separate Command-click picks.
-            let base = selectionBeforeRange ?? selection
-            return (base.union(visible[range].lazy.map(\.id)), visible[start].id, base)
+            return (base.union(visible[range].lazy.map(\.id)), visible[start].id,
+                    SelectionRange(base: base, surface: mode, endpoint: id))
         }
-        return (toggling ? selection.symmetricDifference([id]) : [id], id, nil)
     }
 
     func navigationTarget(by delta: Int, surfaceMode: ReviewMode, allowsCurrent: Bool = false,
@@ -913,8 +944,8 @@ final class ReviewTab: Identifiable {
     func advance(by delta: Int, extend: Bool = false, surfaceMode: ReviewMode? = nil) {
         let mode = surfaceMode ?? self.mode
         guard let target = navigationTarget(by: delta, surfaceMode: mode, allowsCurrent: true) else { return }
-        if mode == .grid && extend {
-            choose(target.id, extending: true, toggling: false)
+        if extend && usesThumbnailSelection(in: mode) {
+            choose(target.id, in: mode, gesture: .shiftArrow)
         } else {
             inspect(target.id, in: mode)
         }
@@ -969,6 +1000,7 @@ final class ReviewTab: Identifiable {
     func inspect(_ id: String, in surface: ReviewMode = .preview) {
         guard let capture = byID[id], positions(in: surface)[id] != nil, isCandidate(capture, in: surface) else { return }
         cancelPendingReviewPosition()
+        if focused(in: surface)?.id != id { activeRange?.endpoint = nil }
         if surface == .survey { survey.focus = id }
         if position[id] != nil { focus = id }
     }

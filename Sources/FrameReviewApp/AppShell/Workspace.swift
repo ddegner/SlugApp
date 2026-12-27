@@ -1478,18 +1478,17 @@ final class Workspace {
         }
         guard let tab = activeTab, tab.canReviewPhotos, tab.position[id] != nil, let capture = tab.byID[id] else { return }
         let canFocus = tab.isCandidateID(id, in: surfaceMode ?? tab.mode)
-        let extending = modifiers.contains(.shift)
-        let toggling = modifiers.contains(.command)
-        guard canFocus || extending || toggling else { return }
+        let gesture = ReviewTab.SelectionGesture(modifiers: modifiers)
+        guard canFocus || gesture != .replace else { return }
         if deferPhotoCommand(retaining: [capture], in: tab,
                              when: afterSelection != nil || selectionLeavesEdit(
             in: tab, mode: surfaceMode ?? tab.mode,
-            selecting: tab.selectionAfterChoosing(id, extending: extending, toggling: toggling),
+            selecting: tab.selectionAfterChoosing(id, gesture: gesture),
             focus: canFocus ? capture : tab.focused
         ), resume: { [weak self] photos in
             self?.select(photos[0].id, modifiers: modifiers, surfaceMode: surfaceMode, afterSelection: afterSelection)
         }) { return }
-        tab.choose(id, extending: extending, toggling: toggling, focusTarget: canFocus)
+        tab.choose(id, gesture: gesture, focusTarget: canFocus)
         if tab.scope == .selected {
             updateVisible(in: tab, surfaceMode: surfaceMode)
         }
@@ -1500,11 +1499,11 @@ final class Workspace {
     func toggleFocusedSelection(_ id: String, in tab: ReviewTab, mode: ReviewMode) {
         guard activeTab === tab, tab.thumbnailFocus(in: mode) == id, let capture = tab.byID[id] else { return }
         if deferPhotoCommand(retaining: [capture], in: tab, when: selectionLeavesEdit(
-            in: tab, mode: mode, selecting: tab.selectionAfterChoosing(id, in: mode, extending: false, toggling: true), focus: capture
+            in: tab, mode: mode, selecting: tab.selectionAfterChoosing(id, in: mode, gesture: .toggle), focus: capture
         ), resume: { [weak self, weak tab] photos in
             if let tab { self?.toggleFocusedSelection(photos[0].id, in: tab, mode: mode) }
         }) { return }
-        tab.choose(id, in: mode, extending: false, toggling: true)
+        tab.choose(id, in: mode, gesture: .toggle)
         if tab.scope == .selected {
             updateVisible(in: tab, surfaceMode: mode)
         }
@@ -1584,10 +1583,6 @@ final class Workspace {
     func moveFocus(by delta: Int, extend: Bool = false, surfaceMode: ReviewMode? = nil) {
         guard let tab = activeTab, tab.canReviewPhotos else { return }
         let mode = surfaceMode ?? tab.mode
-        if extend && mode == .survey {
-            if let id = tab.survey.destination(delta) { chooseSurvey(id, modifiers: .shift) }
-            return
-        }
         guard let target = tab.navigationTarget(by: delta, surfaceMode: mode, allowsCurrent: extend) else { return }
         browsePhoto(target.id, in: tab, mode: mode, extend: extend)
     }
@@ -1595,13 +1590,21 @@ final class Workspace {
     /// A save can affect the sort order. Keep the photo requested at the keystroke.
     func browsePhoto(_ id: String, in tab: ReviewTab, mode: ReviewMode, extend: Bool = false) {
         guard activeTab === tab, tab.canReviewPhotos, let capture = tab.byID[id] else { return }
+        let selecting = extend && tab.usesThumbnailSelection(in: mode)
         if deferPhotoCommand(retaining: [capture], in: tab,
-                             when: extend || tab.browsingLeavesEdit(in: mode, movingTo: id),
+                             when: selecting ? selectionLeavesEdit(
+                                in: tab, mode: mode, selecting: tab.selectionAfterChoosing(id, in: mode, gesture: .shiftArrow),
+                                focus: capture
+                             ) : tab.browsingLeavesEdit(in: mode, movingTo: id),
                              resume: { [weak self, weak tab] photos in
             if let tab { self?.browsePhoto(photos[0].id, in: tab, mode: mode, extend: extend) }
         }) { return }
-        if extend && mode == .grid { tab.choose(id, extending: true, toggling: false) }
-        else { tab.inspect(id, in: mode) }
+        if selecting {
+            tab.choose(id, in: mode, gesture: .shiftArrow)
+            if mode == .survey, tab.scope == .selected { changeFilters() }
+        } else {
+            tab.inspect(id, in: mode)
+        }
         loadFocusedMetadata()
     }
 

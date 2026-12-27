@@ -75,11 +75,12 @@ struct OriginalAspectLayoutTests {
         let geometry = OriginalAspectGeometry(itemCount: 5, viewportExtent: 112, preferredWidth: 174, filmstrip: true) { ratios[$0] }
         let frames = geometry.frames
         #expect(frames.map(\.height) == Array(repeating: 100, count: 5))
-        #expect(frames[0].width == 150)
-        #expect(abs(frames[1].width - 200.0 / 3.0) < 0.01)
-        #expect(frames[2].width == 150)
-        #expect(frames[3].width == 300)
-        #expect(frames[4].width == 50)
+        // 82 points of photograph and an 18-point filename below it.
+        #expect(frames[0].width == 123)
+        #expect(abs(frames[1].width - 164.0 / 3.0) < 0.01)
+        #expect(frames[2].width == 123)
+        #expect(frames[3].width == 246)
+        #expect(frames[4].width == 44)
         #expect(geometry.items(in: frames[2].insetBy(dx: 1, dy: 1)) == [2])
         #expect(geometry.verticalDestination(from: 2, step: 1) == nil)
     }
@@ -91,7 +92,7 @@ struct OriginalAspectLayoutTests {
         let frames = geometry.frames
         #expect(geometry.contentSize.width == 144)
         #expect(frames.map(\.width) == Array(repeating: 132, count: 5))
-        #expect(frames.map(\.height) == [88, 198, 88, 44, 264])
+        #expect(frames.map { $0.height - OriginalAspectGeometry.filmstripNameHeight } == [88, 198, 88, 44, 264])
         #expect(frames.allSatisfy { $0.minX == 6 })
         #expect(geometry.contentSize.height == frames[4].maxY + 6)
         #expect(geometry.items(in: frames[2].insetBy(dx: 1, dy: 1)) == [2])
