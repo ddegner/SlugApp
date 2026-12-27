@@ -253,10 +253,8 @@ struct PhotoContextActions {
             await workspace.focusedMetadataTask?.value
             guard targetsAreCurrent(in: mode), tab.navigationGeneration == generation,
                   frozen.isStillFocused(capture, in: window),
-                  tab.selectedIDs(in: mode) == selection, workspace.editorialClipboard === clipboard else { return }
-            let paste = workspace.pasteMetadataAction(in: mode)
-            if paste.isEnabled { paste.perform() }
-            else { workspace.notice = paste.disabledReason }
+                  tab.selectedIDs(in: mode) == selection else { return }
+            workspace.pasteAfterFocus(clipboard, to: capture, in: mode, tab: tab)
         }
     }
 }

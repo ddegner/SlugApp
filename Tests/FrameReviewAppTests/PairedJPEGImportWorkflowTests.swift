@@ -258,6 +258,250 @@ struct PairedJPEGImportWorkflowTests {
         workspace.close(tab)
     }
 
+    @Test(arguments: [ReviewMode.grid, .preview, .compare])
+    func delayedImportActionForARejectsPresentationAfterEditorChangesToBAndAppliesOnlyAWhenUnchanged(mode: ReviewMode) async throws {
+        try await withMetadataFrames(count: 4, writer: XMPStore()) { workspace, tab, frames, _ in
+            for (index, caption) in [(0, "Camera A"), (1, "Camera B")] {
+                let jpeg = try #require(frames[index].pairedJPEGMetadataSource)
+                let original = try await workspace.metadata.readJPEG(jpeg)
+                _ = try await workspace.metadata.embedJPEG(.init(caption: .set(caption)), in: jpeg, expected: original.version)
+            }
+            let photos = try await scanTestCaptures(in: tab.lease.url)
+            tab.replaceCaptures(photos, complete: true, marks: [:], ratings: [:])
+            let (a, b, c, d) = (photos[0], photos[1], photos[2], photos[3])
+            let jpegABytes = try Data(contentsOf: try #require(a.pairedJPEGMetadataSource).url)
+            let jpegBBytes = try Data(contentsOf: try #require(b.pairedJPEGMetadataSource).url)
+            let jpegCBytes = try Data(contentsOf: try #require(c.pairedJPEGMetadataSource).url)
+
+            tab.mode = mode
+            if mode == .compare { tab.reference = c.id }
+            tab.focus = a.id
+            tab.selection = mode == .grid ? [a.id] : [c.id]
+
+            // Capture delayed actions for A (menu/shortcut route + Find Commands route).
+            let commandAction = workspace.reviewCommandAction(.importPairedJPEG, surfaceMode: mode)
+            let paletteResult = try #require(CommandSearch.results(for: "import paired", among: [.importPairedJPEG], bindings: [:]).first)
+            let paletteAction = workspace.paletteAction(paletteResult, surfaceMode: mode)
+            try #require(commandAction.isEnabled && paletteAction.isEnabled)
+
+            // Change editor target from A to B BEFORE performing the action.
+            tab.focus = b.id
+            if mode == .grid { tab.selection = [b.id] }
+            commandAction.perform()
+            #expect(workspace.pairedJPEGImport == nil)
+            paletteAction.perform()
+            #expect(workspace.pairedJPEGImport == nil)
+            #expect(workspace.reviewUndoHistory.next(.undo) == nil)
+            #expect(photos.allSatisfy { !FileManager.default.fileExists(atPath: $0.sidecar.path) })
+
+            // Resolving a valid import for A, then setting tab.isLoading = true while retaining the same
+            // photos and lease, must block the delayed action without opening a sheet or creating work;
+            // a fresh action must succeed once loading ends.
+            tab.focus = a.id
+            tab.selection = mode == .grid ? [a.id] : [c.id]
+            let beforeLoading = workspace.reviewCommandAction(.importPairedJPEG, surfaceMode: mode)
+            try #require(beforeLoading.isEnabled)
+            tab.isLoading = true
+            beforeLoading.perform()
+            #expect(workspace.pairedJPEGImport == nil)
+            #expect(workspace.reviewUndoHistory.next(.undo) == nil)
+            #expect(!workspace.canBeginPairedJPEGMetadataImport(in: mode))
+            tab.isLoading = false
+
+            // In grid mode with A and B selected and C focused, moving focus alone (C -> D) must NOT invalidate [A, B].
+            if mode == .grid {
+                tab.selection = [a.id, b.id]
+                tab.focus = c.id
+                let groupAction = workspace.reviewCommandAction(.importPairedJPEG, surfaceMode: .grid)
+                try #require(groupAction.isEnabled)
+                tab.focus = d.id
+                groupAction.perform()
+                let groupRequest = try #require(workspace.pairedJPEGImport)
+                #expect(groupRequest.input.selected == [a, b])
+                workspace.pairedJPEGImport = nil
+            }
+
+            // Valid import for A through Apply writes only A's sidecar and leaves A's JPEG, B, and C untouched.
+            tab.focus = a.id
+            tab.selection = mode == .grid ? [a.id] : [c.id]
+            let freshAction = workspace.reviewCommandAction(.importPairedJPEG, surfaceMode: mode)
+            try #require(freshAction.isEnabled)
+            freshAction.perform()
+            let request = try #require(workspace.pairedJPEGImport)
+            #expect(request.input.selected == [a])
+            let review = try await workspace.preparePairedJPEGMetadataImport(.fillMissing, request: request)
+            let execution = try workspace.applyBatchTemplate(review)
+            workspace.pairedJPEGImport = nil
+            await execution.waitForCompletion()
+
+            #expect(execution.result?.isSuccessful == true)
+            #expect(try await workspace.metadata.read(a.sidecar).metadata.caption == "Camera A")
+            #expect(!FileManager.default.fileExists(atPath: b.sidecar.path))
+            #expect(!FileManager.default.fileExists(atPath: c.sidecar.path))
+            #expect(try Data(contentsOf: try #require(a.pairedJPEGMetadataSource).url) == jpegABytes)
+            #expect(try Data(contentsOf: try #require(b.pairedJPEGMetadataSource).url) == jpegBBytes)
+            #expect(try Data(contentsOf: try #require(c.pairedJPEGMetadataSource).url) == jpegCBytes)
+        }
+    }
+
+    @Test func staleReviewedImportCannotBeAppliedToAReplacementPhoto() async throws {
+        try await withMetadataFrames(count: 1, writer: XMPStore()) { workspace, tab, frames, _ in
+            let jpeg = try #require(frames[0].pairedJPEGMetadataSource)
+            let original = try await workspace.metadata.readJPEG(jpeg)
+            _ = try await workspace.metadata.embedJPEG(.init(caption: .set("Original camera")), in: jpeg, expected: original.version)
+            let photos = try await scanTestCaptures(in: tab.lease.url)
+            tab.replaceCaptures(photos, complete: true, marks: [:], ratings: [:])
+            let photo = try #require(photos.first)
+            tab.choose(photo.id, extending: false, toggling: false)
+
+            let action = workspace.reviewCommandAction(.importPairedJPEG, surfaceMode: .grid)
+            try #require(action.isEnabled)
+            action.perform()
+            let request = try #require(workspace.pairedJPEGImport)
+            let review = try await workspace.preparePairedJPEGMetadataImport(.fillMissing, request: request)
+
+            // Replace the JPEG on disk with a different file at the same path and rescan.
+            let replacementURL = jpeg.url
+            try Data("Replacement bytes with different size".utf8).write(to: photo.primary.url)
+            let replacementBytes = try Data(contentsOf: photo.primary.url)
+            let jpegBytes = try Data(contentsOf: replacementURL)
+            let rescanned = try await scanTestCaptures(in: tab.lease.url)
+            tab.replaceCaptures(rescanned, complete: true, marks: [:], ratings: [:])
+
+            #expect(throws: BatchTemplateReviewError.self) { try workspace.applyBatchTemplate(review) }
+            #expect(workspace.reviewUndoHistory.next(.undo) == nil)
+            #expect(!FileManager.default.fileExists(atPath: photo.sidecar.path))
+            #expect(try Data(contentsOf: photo.primary.url) == replacementBytes)
+            #expect(try Data(contentsOf: replacementURL) == jpegBytes)
+        }
+    }
+
+    @Test func allThreeMetadataCommandsAndExportAgreeAcrossSelectionFocusAndInspectionRoutes() async throws {
+        try await withMetadataFrames(count: 3, writer: XMPStore()) { workspace, tab, frames, _ in
+            for frame in frames {
+                _ = try await workspace.metadata.apply(.init(rating: .set(3)), to: frame.sidecar, expected: .missing)
+            }
+            let photos = try await scanTestCaptures(in: tab.lease.url)
+            tab.replaceCaptures(photos, complete: true, marks: [:], ratings: [:])
+            let (a, b, c) = (photos[0], photos[1], photos[2])
+            for photo in photos {
+                var mark = workspace.marksStore.entry(for: photo.id).localMark ?? LocalMark()
+                mark.picked = true
+                workspace.marksStore.setLocalMark(mark, for: photo.id)
+            }
+            workspace.editorialClipboard = EditorialClipboard(
+                sourceName: "Source.jpg",
+                snapshot: .init(values: XMPMetadata(caption: "Matrix paste"), creators: [])
+            )
+            workspace.rememberMetadataPasteFields([.metadata(.caption)])
+
+            let importSearch = try #require(CommandSearch.results(for: "import paired", among: [.importPairedJPEG], bindings: [:]).first)
+            let embedSearch = try #require(CommandSearch.results(for: "embed jpeg", among: [.embedJPEG], bindings: [:]).first)
+            let pasteSearch = try #require(CommandSearch.results(for: "paste metadata", among: [.pasteMetadata], bindings: [:]).first)
+
+            // 1. Contact Sheet & Light Table overview: A and B selected, C focused -> [A, B] in display order.
+            for mode in [ReviewMode.grid, .survey] {
+                if mode == .survey { workspace.showSurvey(); tab.survey.isInspecting = false }
+                else { tab.mode = .grid }
+                tab.selection = [a.id, b.id]
+                tab.focus = c.id
+                if mode == .survey { tab.survey.focus = c.id }
+                workspace.refreshSelectionMetadata(in: mode)
+                await workspace.selectionMetadataLoadTask?.value
+
+                #expect(tab.editingTargets(in: mode) == [a, b])
+                #expect(workspace.selectionMetadataScope(in: mode)?.captureIDs == [a.id, b.id])
+                #expect(workspace.embeddingRequest(in: .jpeg, surfaceMode: mode)?.captures == [a, b])
+                #expect(workspace.reviewCommandAction(.importPairedJPEG, surfaceMode: mode).isEnabled)
+                #expect(workspace.paletteAction(importSearch, surfaceMode: mode).isEnabled)
+                #expect(workspace.reviewCommandAction(.embedJPEG, surfaceMode: mode).isEnabled)
+                #expect(workspace.paletteAction(embedSearch, surfaceMode: mode).isEnabled)
+                #expect(workspace.reviewCommandAction(.pasteMetadata, surfaceMode: mode).isEnabled)
+                #expect(workspace.paletteAction(pasteSearch, surfaceMode: mode).isEnabled)
+                #expect(workspace.exportAction(in: mode).isEnabled)
+                #expect(workspace.selection(in: mode) == [a, b])
+
+                let menuOnA = PhotoContextActions(workspace: workspace, tab: tab, capture: a,
+                                                  window: mode == .grid ? .contactSheet : .preview)
+                #expect(menuOnA.captures == [a, b])
+            }
+
+            // 2. Empty selection, C focused among thumbnails -> [C], selection stays empty, Export stays disabled.
+            for mode in [ReviewMode.grid, .survey] {
+                if mode == .survey { workspace.showSurvey(); tab.survey.isInspecting = false }
+                else { tab.mode = .grid }
+                tab.selection = []
+                tab.focus = c.id
+                if mode == .survey { tab.survey.focus = c.id }
+                workspace.loadFocusedMetadata()
+                await workspace.focusedMetadataTask?.value
+
+                #expect(tab.editingTargets(in: mode) == [c])
+                #expect(InspectorPresentationSnapshot(workspace: workspace, tab: tab, mode: mode).capture == c)
+                #expect(workspace.embeddingRequest(in: .jpeg, surfaceMode: mode)?.captures == [c])
+                #expect(workspace.reviewCommandAction(.importPairedJPEG, surfaceMode: mode).isEnabled)
+                #expect(workspace.paletteAction(importSearch, surfaceMode: mode).isEnabled)
+                #expect(workspace.reviewCommandAction(.embedJPEG, surfaceMode: mode).isEnabled)
+                #expect(workspace.paletteAction(embedSearch, surfaceMode: mode).isEnabled)
+                #expect(workspace.reviewCommandAction(.pasteMetadata, surfaceMode: mode).isEnabled)
+                #expect(workspace.paletteAction(pasteSearch, surfaceMode: mode).isEnabled)
+                #expect(!workspace.exportAction(in: mode).isEnabled)
+                #expect(tab.selection.isEmpty)
+            }
+
+            // 3. Empty selection, no focus -> all three disabled with consistent disabled reasons across routes.
+            tab.mode = .grid
+            tab.selection = []
+            tab.focus = nil
+            for (cmd, search) in [(ShortcutCommand.importPairedJPEG, importSearch), (.embedJPEG, embedSearch), (.pasteMetadata, pasteSearch)] {
+                let menuAction = workspace.reviewCommandAction(cmd, surfaceMode: .grid)
+                let palAction = workspace.paletteAction(search, surfaceMode: .grid)
+                #expect(!menuAction.isEnabled && !palAction.isEnabled)
+                #expect(menuAction.disabledReason == palAction.disabledReason)
+                #expect(menuAction.disabledReason != nil)
+            }
+
+            // 4. Inspecting C in Preview, Compare (with A pinned), and Light Table inspection while A & B remain selected:
+            //    Import, Embed, and Paste target [C] alone; selection-only Export control case still targets [A, B]!
+            for mode in [ReviewMode.preview, .compare, .survey] {
+                tab.selection = [a.id, b.id]
+                if mode == .survey {
+                    workspace.showSurvey()
+                    tab.survey.isInspecting = true
+                    tab.survey.focus = c.id
+                } else {
+                    tab.mode = mode
+                    if mode == .compare { tab.reference = a.id }
+                    tab.focus = c.id
+                }
+                workspace.loadFocusedMetadata()
+                await workspace.focusedMetadataTask?.value
+
+                #expect(tab.editingTargets(in: mode) == [c])
+                #expect(workspace.embeddingRequest(in: .jpeg, surfaceMode: mode)?.captures == [c])
+                let importAct = workspace.reviewCommandAction(.importPairedJPEG, surfaceMode: mode)
+                let importPal = workspace.paletteAction(importSearch, surfaceMode: mode)
+                try #require(importAct.isEnabled && importPal.isEnabled)
+                importAct.perform()
+                let req = try #require(workspace.pairedJPEGImport)
+                #expect(req.input.selected == [c])
+                workspace.pairedJPEGImport = nil
+
+                let pasteAct = workspace.reviewCommandAction(.pasteMetadata, surfaceMode: mode)
+                let pastePal = workspace.paletteAction(pasteSearch, surfaceMode: mode)
+                try #require(pasteAct.isEnabled && pastePal.isEnabled)
+                pasteAct.perform()
+                #expect(workspace.editorialPastes.keys.sorted() == [c.id])
+                workspace.discardEditorialPaste(for: c)
+
+                // Control case: Export remains selection-only ([A, B]) while C is inspected!
+                #expect(workspace.exportAction(in: mode).isEnabled)
+                #expect(workspace.selection(in: mode) == [a, b])
+                #expect(tab.selection == [a.id, b.id])
+            }
+        }
+    }
+
     private func makeJPEG(_ url: URL) throws -> PhotoFile {
         let imageContext = try #require(CGContext(
             data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 0,

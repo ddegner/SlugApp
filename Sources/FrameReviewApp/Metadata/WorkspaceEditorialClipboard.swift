@@ -100,37 +100,56 @@ extension Workspace {
         let needsFocus = targets != current
         guard !needsFocus || (targets.count == 1 && choose != nil) else { return .unavailable }
         let lease = tab.lease
+        // Only a single clicked photo can need a change of focus. A group already
+        // belongs to this editor, so keep its scope with the captured photos.
+        let scope = targets.count > 1 ? selectionMetadataScope(in: mode) : nil
         func problem() -> String? {
-            guard !isQuitting, !hasReviewModal, !transferReconnectIsKey else { return "Finish the open dialog first." }
-            guard editorialCopyRequest == nil else { return "Wait for Copy Metadata to finish." }
-            guard let first = targets.first else { return "Choose a photo to receive metadata." }
-            for photo in targets {
-                guard tab.byID[photo.id] == photo else { return XMPStoreError.sourceChanged.localizedDescription }
-                if let problem = metadataWriteProblem(for: photo, in: tab) { return "\(photo.filename). \(problem)" }
-                if marksStore.isWriting(photo.id) && !marksStore.entry(for: photo.id).hasQueuedMark {
-                    return "Wait for \(photo.filename) to finish saving."
-                }
-                if editorialPastes[photo.id] != nil || draftStore.draft(for: photo.id)?.isDirty == true {
-                    return "Finish editing \(photo.filename) first."
-                }
-            }
-            if targets.count > 1 {
-                guard let scope = selectionMetadataScope(in: mode) else { return "Check the selected photos." }
-                if let session = selectionMetadataSession(for: scope), !session.canStagePaste {
-                    return session.message ?? "Finish editing the selected photos first."
-                }
-            } else if !needsFocus && inspectorDraft(for: first) == nil {
-                return "Wait for the photo’s metadata to load."
-            }
-            return nil
+            editorialPasteProblem(for: targets, in: tab, scope: scope, needsFocus: needsFocus)
         }
         let reason = problem()
         return .init(isEnabled: reason == nil, reason: reason) {
             guard self.activeTab === tab, tab.lease === lease, self.editorialClipboard === clipboard,
                   tab.editingTargets(in: mode) == current, problem() == nil else { return }
             if needsFocus { choose?(clipboard) }
-            else { self.stageEditorialPaste(clipboard, in: mode, tab: tab) }
+            else { self.stageEditorialPaste(clipboard, targets: targets, scope: scope, in: mode, tab: tab) }
         }
+    }
+
+    /// A menu that moved focus can only finish in the clicked photo's editor.
+    func pasteAfterFocus(_ clipboard: EditorialClipboard, to photo: PhotoCapture, in mode: ReviewMode, tab: ReviewTab) {
+        guard editorialClipboard === clipboard, tab.editingTarget(in: mode).photo == photo else { return }
+        if let reason = editorialPasteProblem(for: [photo], in: tab, scope: nil, needsFocus: false) {
+            notice = reason
+            return
+        }
+        stageEditorialPaste(clipboard, targets: [photo], scope: nil, in: mode, tab: tab)
+    }
+
+    private func editorialPasteProblem(
+        for targets: [PhotoCapture], in tab: ReviewTab, scope: SelectionMetadataScope?, needsFocus: Bool
+    ) -> String? {
+        guard !reviewInteractionBlocked else { return "Finish the open dialog first." }
+        guard editorialCopyRequest == nil else { return "Wait for Copy Metadata to finish." }
+        guard let first = targets.first else { return "Choose a photo to receive metadata." }
+        for photo in targets {
+            guard tab.byID[photo.id] == photo else { return XMPStoreError.sourceChanged.localizedDescription }
+            if let problem = metadataWriteProblem(for: photo, in: tab) { return "\(photo.filename). \(problem)" }
+            if marksStore.isWriting(photo.id) && !marksStore.entry(for: photo.id).hasQueuedMark {
+                return "Wait for \(photo.filename) to finish saving."
+            }
+            if editorialPastes[photo.id] != nil || draftStore.draft(for: photo.id)?.isDirty == true {
+                return "Finish editing \(photo.filename) first."
+            }
+        }
+        if targets.count > 1 {
+            guard let scope else { return "Check the selected photos." }
+            if let session = selectionMetadataSession(for: scope), !session.canStagePaste {
+                return session.message ?? "Finish editing the selected photos first."
+            }
+        } else if !needsFocus && inspectorDraft(for: first) == nil {
+            return "Wait for the photo’s metadata to load."
+        }
+        return nil
     }
 
     @discardableResult
@@ -172,15 +191,19 @@ extension Workspace {
         pasteMetadataAction(in: surface ?? activeReviewMode).perform()
     }
 
-    private func stageEditorialPaste(_ clipboard: EditorialClipboard, in mode: ReviewMode, tab: ReviewTab) {
+    private func stageEditorialPaste(
+        _ clipboard: EditorialClipboard, targets: [PhotoCapture], scope: SelectionMetadataScope?,
+        in mode: ReviewMode, tab: ReviewTab
+    ) {
         let role = mode.window
         let staged: EditorialMetadataDraft
-        if let scope = selectionMetadataScope(in: mode) {
+        if let scope {
             refreshSelectionMetadata(in: mode)
             guard stageSelectionMetadataPaste(clipboard, in: scope),
                   let session = selectionMetadataSession(for: scope) else { return }
             staged = session.draft
-        } else if let capture = tab.editingTarget(in: mode).photo, let draft = inspectorDraft(for: capture) {
+        } else if let capture = targets.first, targets.count == 1,
+                  let draft = inspectorDraft(for: capture) {
             let paste = SingleEditorialPaste(
                 tabID: tab.id, capture: capture, expectedSidecarVersion: draft.snapshot.version,
                 clipboard: clipboard, fields: clipboard.initialChecks(preferences.metadataPasteFields), origin: mode

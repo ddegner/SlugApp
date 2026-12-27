@@ -11,18 +11,38 @@ extension Workspace {
     var canBeginPairedJPEGMetadataImport: Bool { canBeginPairedJPEGMetadataImport(in: activeReviewMode) }
 
     func canBeginPairedJPEGMetadataImport(in mode: ReviewMode) -> Bool {
-        pairedJPEGInput(in: mode) != nil
+        pairedJPEGImportAction(in: mode).isEnabled
+    }
+
+    func pairedJPEGImportAction(in mode: ReviewMode) -> ReviewCommandAction {
+        guard let input = pairedJPEGInput(in: mode) else { return .unavailable }
+        let window = mode.window
+        return ReviewCommandAction(isEnabled: true) {
+            self.beginPairedJPEGMetadataImport(input, in: window)
+        }
     }
 
     private func pairedJPEGInput(in mode: ReviewMode) -> MetadataBatchInput? {
-        guard !hasReviewModal, let input = MetadataBatchInput(self, surface: mode, scope: .editing) else { return nil }
+        guard !isQuitting, !hasReviewModal, !transferReconnectIsKey,
+              let input = MetadataBatchInput(self, surface: mode, scope: .editing) else { return nil }
         let targets = input.pairedJPEGTargets
         guard !targets.isEmpty, batchScopeIssue(input.tab, lease: input.lease, captures: targets) == nil else { return nil }
         return input
     }
 
     func beginPairedJPEGMetadataImport(in window: ReviewWindow) {
-        guard let input = pairedJPEGInput(in: reviewMode(for: window)) else { return }
+        pairedJPEGImportAction(in: reviewMode(for: window)).perform()
+    }
+
+    /// Validate that the originating editor still owns the resolved targets before presenting.
+    /// Rejects stale actions instead of choosing a new target.
+    func beginPairedJPEGMetadataImport(_ input: MetadataBatchInput, in window: ReviewWindow) {
+        guard !isQuitting, !hasReviewModal, !transferReconnectIsKey,
+              !input.tab.isLoading, input.tab.canReviewPhotos,
+              reviewMode(for: window) == input.surface,
+              input.matches(activeTab),
+              batchScopeIssue(input.tab, lease: input.lease, captures: input.pairedJPEGTargets) == nil
+        else { return }
         pairedJPEGImport = PairedJPEGImportRequest(window: window, input: input)
     }
 

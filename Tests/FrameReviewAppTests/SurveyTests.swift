@@ -339,6 +339,13 @@ struct SurveyTests {
         #expect(tab.focus == clicked.id)
         #expect(workspace.editorialPastes.values.map(\.capture) == [clicked])
         workspace.discardEditorialPaste(for: clicked)
+
+        // Repeat the completion with a clipboard that was superseded during the load.
+        let original = try #require(workspace.editorialClipboard)
+        workspace.editorialClipboard = EditorialClipboard(sourceName: "New.jpg", snapshot: original.snapshot)
+        workspace.pasteAfterFocus(original, to: clicked, in: .grid, tab: tab)
+        #expect(workspace.editorialPastes.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: clicked.sidecar.path))
     }
 
     @Test(arguments: [false, true], [false, true])
@@ -375,6 +382,11 @@ struct SurveyTests {
             #expect(workspace.editorialPastes.values.map(\.capture) == [reference])
             #expect(workspace.editorialPastes[reference.id]?.origin == .preview)
             workspace.discardEditorialPaste(for: reference)
+
+            let original = try #require(workspace.editorialClipboard)
+            workspace.editorialClipboard = EditorialClipboard(sourceName: "New.jpg", snapshot: original.snapshot)
+            workspace.pasteAfterFocus(original, to: reference, in: .preview, tab: tab)
+            #expect(workspace.editorialPastes.isEmpty)
         }
         #expect(tab.selection == original)
     }
@@ -1876,6 +1888,15 @@ extension SurveyTests {
         #expect(w.editorialPastes.values.map(\.capture) == [p[1]])
         #expect(tab.selection == [p[0].id, p[1].id] && tab.anchor == p[0].id)
         w.discardEditorialPaste(for: p[1])
+
+        // A late completion for the same frame must never fall back to the group.
+        let clipboard = try #require(w.editorialClipboard)
+        w.restoreSurvey()
+        try #require(tab.editingTargets(in: .survey) == [p[0], p[1]])
+        w.pasteAfterFocus(clipboard, to: p[1], in: .survey, tab: tab)
+        #expect(w.editorialPastes.isEmpty)
+        #expect(w.selectionMetadataSession?.draft.isPaste != true)
+        #expect(p.allSatisfy { !FileManager.default.fileExists(atPath: $0.sidecar.path) })
     }
 
     @Test func filteredCompareReferenceOpensUntilTheNextNavigation() async throws {
@@ -2050,5 +2071,106 @@ extension SurveyTests {
         #expect(!FileManager.default.fileExists(atPath: photos[0].sidecar.path))
         #expect(!FileManager.default.fileExists(atPath: photos[1].sidecar.path))
         w.discardSelectionMetadata(in: tab.id)
+    }
+
+    @Test func delayedPasteKeepsTheGroupAcrossFocusChangesButRejectsNewTargetsOrClipboard() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (w, tab, photos) = (fixture.workspace, fixture.tab, fixture.photos)
+        let (a, b, c) = (photos[0], photos[1], photos[2])
+        let snapshot = EditorialMetadataSnapshot(values: XMPMetadata(caption: "Copied"), creators: [])
+        w.editorialClipboard = EditorialClipboard(sourceName: "Source.jpg", snapshot: snapshot)
+        tab.selection = [a.id, b.id]
+        tab.focus = a.id
+        let groupPaste = w.reviewCommandAction(.pasteMetadata, surfaceMode: .grid)
+        try #require(groupPaste.isEnabled)
+        tab.focus = c.id
+        groupPaste.perform()
+        let scope = try #require(w.selectionMetadataScope(in: .grid))
+        #expect(scope.captureIDs == [a.id, b.id])
+        #expect(w.selectionMetadataSession(for: scope)?.draft.isPaste == true)
+        w.discardSelectionMetadataEdits(in: scope)
+
+        tab.selection = []
+        tab.focus = a.id
+        w.loadFocusedMetadata()
+        await w.focusedMetadataTask?.value
+        let paste = w.reviewCommandAction(.pasteMetadata, surfaceMode: .grid)
+        try #require(paste.isEnabled)
+        tab.focus = b.id
+        paste.perform()
+        #expect(w.editorialPastes.isEmpty)
+
+        tab.focus = a.id
+        w.editorialClipboard = EditorialClipboard(sourceName: "Another.jpg", snapshot: snapshot)
+        paste.perform()
+        #expect(w.editorialPastes.isEmpty)
+        #expect(w.reviewUndoHistory.next(.undo) == nil)
+    }
+
+    @Test func singlePhotoPasteWritesOnlyCheckedFieldsAtApply() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (w, tab, photos) = (fixture.workspace, fixture.tab, fixture.photos)
+        let target = photos[0]
+        tab.focus = target.id
+        w.loadFocusedMetadata()
+        await w.focusedMetadataTask?.value
+        w.editorialClipboard = EditorialClipboard(sourceName: "Source.jpg",
+            snapshot: .init(values: XMPMetadata(caption: "Copied", credit: "Unchecked"), creators: []))
+        w.rememberMetadataPasteFields([.metadata(.caption)])
+
+        w.pasteEditorialMetadata(surface: .grid)
+        try #require(w.editorialPastes[target.id]?.draft.checked == [.metadata(.caption)])
+        #expect(!FileManager.default.fileExists(atPath: target.sidecar.path))
+        w.discardEditorialPaste(for: target)
+        #expect(w.editorialPastes.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: target.sidecar.path))
+
+        w.pasteEditorialMetadata(surface: .grid)
+        let apply = w.metadataSaveAction(in: .grid, displayed: target)
+        try #require(apply.isEnabled)
+        apply.perform()
+        await w.metadataSaves.drainWrites()
+        let saved = try await w.metadata.read(target.sidecar).metadata
+        #expect(saved.caption == "Copied")
+        #expect(saved.credit == nil)
+        #expect(photos.dropFirst().allSatisfy { !FileManager.default.fileExists(atPath: $0.sidecar.path) })
+    }
+
+    @Test func failedSinglePhotoPasteRetainsDraftForCorrection() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (workspace, tab, photos) = (fixture.workspace, fixture.tab, fixture.photos)
+        workspace.preferences.metadataWriteMode = .sidecar
+        let target = photos[0]
+        tab.choose(target.id, extending: false, toggling: false)
+        workspace.loadFocusedMetadata()
+        await workspace.focusedMetadataTask?.value
+        workspace.editorialClipboard = EditorialClipboard(
+            sourceName: "Source.jpg",
+            snapshot: .init(values: XMPMetadata(caption: "Retained paste", credit: "Unchecked"), creators: [])
+        )
+        workspace.rememberMetadataPasteFields([.metadata(.caption)])
+        let paste = workspace.reviewCommandAction(.pasteMetadata, surfaceMode: .grid)
+        try #require(paste.isEnabled)
+        paste.perform()
+        let staged = try #require(workspace.editorialPastes[target.id])
+
+        // Introduce an external edit before Apply so the save fails on conflict.
+        let external = XMPStore()
+        _ = try await external.apply(.init(caption: .set("Outside edit")), to: target.sidecar, expected: .missing)
+
+        let apply = workspace.metadataSaveAction(in: .grid, displayed: target)
+        try #require(apply.isEnabled)
+        apply.perform()
+        await workspace.metadataSaves.drainWrites()
+
+        // Failed paste must stay staged for correction and preserve the newer on-disk file.
+        #expect(workspace.editorialPastes[target.id] === staged)
+        #expect(staged.draft.checked == [.metadata(.caption)])
+        #expect(try await external.read(target.sidecar).metadata.caption == "Outside edit")
+        #expect(!FileManager.default.fileExists(atPath: photos[1].sidecar.path))
+        workspace.discardEditorialPaste(for: target)
     }
 }

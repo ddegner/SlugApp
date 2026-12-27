@@ -425,7 +425,7 @@ extension Workspace {
             guard let tab else { return .unavailable }
             return systemPreviewAction(for: fileTargets(in: surfaceMode), in: tab)
         case .importPairedJPEG:
-            return action(canBeginPairedJPEGMetadataImport(in: surfaceMode)) { self.beginPairedJPEGMetadataImport(in: window) }
+            return pairedJPEGImportAction(in: surfaceMode)
         case .lightTableRows, .lightTableColumns:
             return action { self.setLightTableOrientation(command == .lightTableRows ? .rows : .columns) }
         case .resetLightTable:

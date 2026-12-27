@@ -220,7 +220,8 @@ extension Workspace {
     /// A separately previewed import has not been accepted until this click.
     func applyBatchTemplate(_ review: BatchTemplateReview) throws -> BatchTemplateExecution {
         let tab = review.input.tab
-        guard review.input.matches(activeTab) else {
+        guard review.input.matches(activeTab),
+              review.importMode == nil || reviewMode(for: review.input.surface.window) == review.input.surface else {
             throw BatchTemplateReviewError("The folder or selection changed. Check the selection and try again.")
         }
         let targets = review.targets.map(\.capture)

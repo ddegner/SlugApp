@@ -1372,6 +1372,64 @@ struct JPEGEmbeddingTests {
         }
     }
 
+    @Test func capturedEmbedActionTargetsOriginalPhotoAfterSelectionChangesAndRespectsMixedOrIneligibleFormats() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let jpegA = try fixture.makeJPEG("A.jpg", caption: "Old A", rating: 1)
+        let jpegB = try fixture.makeJPEG("B.jpg", caption: "Old B", rating: 1)
+        let tiffC = try fixture.makeJPEG("C.tif", caption: "Old C", rating: 1, type: .tiff)
+        try await fixture.writeSidecar(XMPPatch(rating: .set(5), caption: .set("Saved A")), for: jpegA)
+        try await fixture.writeSidecar(XMPPatch(rating: .set(4), caption: .set("Saved B")), for: jpegB)
+        try await fixture.writeSidecar(XMPPatch(rating: .set(3), caption: .set("Saved C")), for: tiffC)
+        let originalB = try Data(contentsOf: jpegB)
+        let originalC = try Data(contentsOf: tiffC)
+
+        let (workspace, tab) = try await fixture.open(metadataWriteMode: .sidecar)
+        defer { workspace.close(tab) }
+        let photoA = try #require(tab.captures.first { $0.primary.url == jpegA })
+        let photoB = try #require(tab.captures.first { $0.primary.url == jpegB })
+        let photoC = try #require(tab.captures.first { $0.primary.url == tiffC })
+
+        // 1. Capture Embed JPEG action for A, change selection to B BEFORE performing -> A embeds, B untouched.
+        tab.selection = [photoA.id]
+        tab.focus = photoA.id
+        let embedAction = workspace.reviewCommandAction(.embedJPEG, surfaceMode: .grid)
+        try #require(embedAction.isEnabled)
+        tab.selection = [photoB.id]
+        tab.focus = photoB.id
+        embedAction.perform()
+        await workspace.metadataSaves.drainWrites()
+
+        #expect(try await workspace.metadata.readEmbedded(jpegA).caption == "Saved A")
+        #expect(try await workspace.metadata.readEmbedded(jpegA).rating == 5)
+        #expect(try Data(contentsOf: jpegB) == originalB)
+        #expect(try Data(contentsOf: tiffC) == originalC)
+
+        // 2. Mixed formats (B JPEG + C TIFF selected): .embedJPEG targets only [B], .embedTIFF targets only [C].
+        tab.selection = [photoB.id, photoC.id]
+        tab.focus = photoA.id
+        #expect(workspace.embeddingRequest(in: .jpeg, surfaceMode: .grid)?.captures == [photoB])
+        #expect(workspace.embeddingRequest(in: .tiff, surfaceMode: .grid)?.captures == [photoC])
+
+        // 3. Ineligible selection (only TIFF C selected, JPEG A focused): .embedJPEG is disabled and never falls back to A.
+        tab.selection = [photoC.id]
+        tab.focus = photoA.id
+        #expect(workspace.embeddingRequest(in: .jpeg, surfaceMode: .grid) == nil)
+        #expect(!workspace.reviewCommandAction(.embedJPEG, surfaceMode: .grid).isEnabled)
+
+        // 4. Changed capture after capturing Embed request: replacing B on disk before running fails before overwriting.
+        tab.selection = [photoB.id]
+        let staleRequest = try #require(workspace.embeddingRequest(in: .jpeg, surfaceMode: .grid))
+        let replacement = try fixture.makeJPEG("B-replacement.jpg", caption: "External replacement", rating: 2)
+        let replacementBytes = try Data(contentsOf: replacement)
+        try FileManager.default.removeItem(at: replacement)
+        try replacementBytes.write(to: jpegB)
+        let write = try #require(workspace.embedMetadata(staleRequest))
+        await write.value
+        #expect(try Data(contentsOf: jpegB) == replacementBytes)
+        #expect(try await workspace.metadata.readEmbedded(jpegB).caption == "External replacement")
+    }
+
     private struct Fixture {
         let root: URL
         let photos: URL
