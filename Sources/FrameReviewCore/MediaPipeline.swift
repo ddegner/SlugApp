@@ -658,7 +658,7 @@ public actor MediaPipeline {
 
     /// A visible inspector can wait for capacity without keeping a decode or polling timer alive.
     /// If its view disappears, task cancellation ends the stream iteration and drops the waiter.
-    package func waitForMemoryPressureRelief() async {
+    public func waitForMemoryPressureRelief() async {
         guard memoryPressure != .normal, !Task.isCancelled else { return }
         let id = UUID()
         let (stream, continuation) = AsyncStream<Void>.makeStream()
