@@ -105,6 +105,22 @@ struct InspectorLayoutTests {
         #expect(drops[0].source == "favorites" && drops[0].destination == "open" && drops[0].edge == .bottom)
     }
 
+    @MainActor @Test func offsetPaneUsesWindowCoordinatesForDropsAndLocalCoordinatesForTheIndicator() {
+        let drag = PaneDragController<String>()
+        drag.setViewport(CGRect(x: 700, y: 40, width: 220, height: 300))
+        drag.register(item: "folders", isEnabled: true, spansListSection: true) { _, _ in }
+        drag.updateGeometry(CGRect(x: 725, y: 52, width: 170, height: 30), for: "folders", spansListSection: true)
+        let session = UUID()
+        drag.begin("favorites", session: session, window: nil)
+        defer { drag.cancel() }
+        drag.track("favorites", session: session, at: CGPoint(x: 760, y: 60))
+        #expect(drag.target == PaneDragController.Target(item: "folders", edge: .top))
+        #expect(drag.indicatorFrame == CGRect(x: 25, y: 12, width: 170, height: 30))
+        drag.track("favorites", session: session, at: CGPoint(x: 60, y: 20))
+        #expect(drag.target == nil)
+        #expect(drag.indicatorFrame == nil)
+    }
+
     @MainActor @Test func paneDragScrollDeltaFollowsYDownViewportEdges() {
         let viewport = CGRect(x: 0, y: 0, width: 240, height: 200)
         #expect(PaneDragController<InspectorSection>.scrollDelta(at: CGPoint(x: 80, y: 8), in: viewport) < 0)

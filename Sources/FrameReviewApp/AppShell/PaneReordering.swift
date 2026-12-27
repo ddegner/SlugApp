@@ -24,10 +24,9 @@ struct PaneReordering<Item: Hashable>: ViewModifier {
 
     func body(content: Content) -> some View {
         let _ = drag.register(item: item, isEnabled: isEnabled, spansListSection: spansListSection, move: move)
-        let spaceName = drag.spaceName
         content
             .onGeometryChange(for: CGRect.self) { geometry in
-                geometry.frame(in: .named(spaceName))
+                geometry.frame(in: .global)
             } action: { rect in
                 drag.updateGeometry(rect, for: item, spansListSection: spansListSection)
             }
@@ -49,10 +48,9 @@ extension View {
         _ item: Item, id: MemberID, drag: PaneDragController<Item>
     ) -> some View {
         let key = AnyHashable(id)
-        let spaceName = drag.spaceName
         return self
             .onGeometryChange(for: CGRect.self) { geometry in
-                geometry.frame(in: .named(spaceName))
+                geometry.frame(in: .global)
             } action: { rect in
                 drag.setMemberFrame(rect, for: item, member: key)
             }
@@ -85,18 +83,17 @@ private struct PaneDropContainerModifier<Item: Hashable>: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .coordinateSpace(name: drag.spaceName)
             .scrollPosition($scrollPosition)
             .onScrollGeometryChange(for: PaneScrollMetrics.self) { geometry in
                 PaneScrollMetrics(geometry: geometry)
             } action: { _, metrics in
                 drag.updateScrollMetrics(metrics)
             }
-            .onGeometryChange(for: CGSize.self) { geometry in
-                geometry.size
-            } action: { size in
-                viewportHeight = size.height
-                drag.setViewport(CGRect(origin: .zero, size: size))
+            .onGeometryChange(for: CGRect.self) { geometry in
+                geometry.frame(in: .global)
+            } action: { frame in
+                viewportHeight = frame.height
+                drag.setViewport(frame)
             }
             .overlay(alignment: .topLeading) {
                 PaneDropIndicatorOverlay(drag: drag, viewportHeight: viewportHeight)
@@ -117,7 +114,7 @@ private struct PaneDropIndicatorOverlay<Item: Hashable>: View {
     let viewportHeight: CGFloat
 
     var body: some View {
-        if let target = drag.target, let frame = drag.targetFrame, !frame.isEmpty {
+        if let target = drag.target, let frame = drag.indicatorFrame, !frame.isEmpty {
             let y = target.edge == .top
                 ? max(1, frame.minY + 1)
                 : min(max(1, viewportHeight - 1), frame.maxY - 1)
@@ -138,11 +135,10 @@ private struct PaneDropIndicatorOverlay<Item: Hashable>: View {
     }
 
     private(set) var target: Target?
-    private(set) var targetFrame: CGRect?
+    private(set) var indicatorFrame: CGRect?
     private(set) var isDragging = false
     private(set) var activeSource: Item?
 
-    @ObservationIgnored let spaceName = UUID()
     private let canMove: (Item, Item) -> Bool
 
     // Store geometry and routing outside Observation so scrolling/resizing never invalidates SwiftUI views.
@@ -320,7 +316,7 @@ private struct PaneDropIndicatorOverlay<Item: Hashable>: View {
     private func updateTarget(at point: CGPoint, for source: Item) {
         guard viewport.contains(point) else {
             target = nil
-            targetFrame = nil
+            indicatorFrame = nil
             return
         }
         let sectionDrag = spanningItems.contains(source)
@@ -336,7 +332,8 @@ private struct PaneDropIndicatorOverlay<Item: Hashable>: View {
             for: source, at: point.y, in: rows, snapToSectionEdges: sectionDrag, canMove: canMove
         )
         target = nextTarget
-        targetFrame = nextTarget.flatMap { candidateFrames[$0.item] }
+        // Only the indicator is drawn in the pane's local coordinates.
+        indicatorFrame = nextTarget.flatMap { candidateFrames[$0.item]?.offsetBy(dx: -viewport.minX, dy: -viewport.minY) }
     }
 
     static func dropTarget(for source: Item, at y: CGFloat, in rows: [(Item, CGRect)],
@@ -375,7 +372,7 @@ private struct PaneDropIndicatorOverlay<Item: Hashable>: View {
         activeSource = nil
         activeSession = nil
         target = nil
-        targetFrame = nil
+        indicatorFrame = nil
         pointer = nil
         isDragging = false
         scrollTask?.cancel()
@@ -403,19 +400,19 @@ private struct PaneDragSurface<Item: Hashable>: View {
     @State private var surfaceFrame: CGRect = .zero
 
     var body: some View {
-        let spaceName = drag.spaceName
         Color.clear
             .contentShape(Rectangle())
             .pointerStyle(isEnabled ? (drag.activeSource == item ? .grabActive : .grabIdle) : .default)
             .help(isEnabled ? help : "")
             .allowsHitTesting(isEnabled)
             .onGeometryChange(for: CGRect.self) { geometry in
-                geometry.frame(in: .named(spaceName))
+                geometry.frame(in: .global)
             } action: { rect in
                 surfaceFrame = rect
             }
             .highPriorityGesture(
-                DragGesture(minimumDistance: 0, coordinateSpace: .named(spaceName))
+                // A List row can resolve a named gesture space differently from its frame.
+                DragGesture(minimumDistance: 0, coordinateSpace: .global)
                     .onChanged { value in
                         guard isEnabled else { return }
                         var state = pressState ?? PressState()
