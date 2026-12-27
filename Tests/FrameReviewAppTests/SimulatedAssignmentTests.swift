@@ -255,13 +255,16 @@ struct SimulatedAssignmentTests {
         if let unsaved {
             for discard in [false, true] {
                 var warning = ""
-                let quit = await app.prepareToQuit(confirmUnsavedMetadata: { warning = $0; return discard },
-                                                   confirmStop: { true }).value
+                let quit = await app.prepareToQuit { prompt in
+                    guard case .unsavedMetadata(let message) = prompt else { return false }
+                    warning = message
+                    return discard
+                }.value
                 try #require(warning.contains(unsaved))
                 try #require(quit == discard)
             }
         } else {
-            try #require(await app.prepareToQuit(confirmStop: { true }).value)
+            try #require(await app.prepareToQuit().value)
         }
         let before = await app.jobLog.snapshot()
         try #require(before.storageError == nil)

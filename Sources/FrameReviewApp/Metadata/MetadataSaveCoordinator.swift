@@ -297,8 +297,7 @@ final class MetadataSaveCoordinator {
 
     func retainRetry(_ failure: MetadataProjectionFailure) {
         let record = failure.record
-        guard !record.imageOnly else { return }
-        pendingEmbeddings[record.id] = failure.outcome == .failed ? record : nil
+        pendingEmbeddings[record.id] = failure.canRetry ? record : nil
     }
 
     /// Settle the writer's results before closing the Undo step or releasing any target.
@@ -306,8 +305,10 @@ final class MetadataSaveCoordinator {
     /// the remaining files of that photo are part of the same outstanding edit.
     private func settleWrites(_ result: MetadataBatch.Result, marks: ReviewMarksStore, embeddedSavedMetadata: Bool) {
         for outcome in result.outcomes {
+            // A preflight failure belongs to the rejected photo. The rest of a
+            // stopped batch has no result to settle, even though it lists files.
             guard outcome.status.needsAttention || marks.hasFailedWrite(for: outcome.id),
-                  outcome.files.contains(where: { $0.outcome != .unattempted }) else { continue }
+                  outcome.status != .unwritten || outcome.files.contains(where: { $0.outcome != .unattempted }) else { continue }
             let message = interruptedSidecars[outcome.id] == nil ? outcome.detail : InterruptedSidecarWrite.message
             marks.recordWrite(fields: outcome.edit?.writtenTemplateFields ?? [], for: outcome.id, files: outcome.files,
                               message: message, sidecarJob: outcome.sidecarJob, embeddedSavedMetadata: embeddedSavedMetadata)

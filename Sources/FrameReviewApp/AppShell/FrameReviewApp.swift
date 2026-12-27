@@ -326,32 +326,7 @@ private final class ReviewApplicationDelegate: NSObject, NSApplicationDelegate, 
             return .terminateCancel
         }
         isWaitingToQuit = true
-        let preparation = workspace.prepareToQuit(
-            confirmExport: { includesTransfer in
-                Self.confirmInterruptingExport(includesTransfer: includesTransfer,
-                                                isRename: workspace.currentJob?.kind == .rename)
-            },
-            confirmFinishMove: Self.confirmFinishingMove,
-            confirmCaptureOne: Self.confirmLeavingCaptureOne,
-            confirmDiscardTemplate: {
-                let alert = NSAlert()
-                alert.messageText = "Discard unsaved template changes and quit?"
-                alert.addButton(withTitle: "Keep Editing").keyEquivalent = "\u{1b}"
-                alert.addButton(withTitle: "Discard and Quit").hasDestructiveAction = true
-                return alert.runModal() == .alertSecondButtonReturn
-            },
-            confirmUnsavedReviewState: Self.confirmQuittingWithUnsavedReviewState,
-            confirmUnsavedMetadata: { message in
-                let alert = NSAlert()
-                alert.alertStyle = .warning
-                alert.messageText = "Quit with unfinished metadata edits?"
-                alert.informativeText = message
-                alert.addButton(withTitle: "Keep Working")
-                alert.addButton(withTitle: "Quit Anyway").hasDestructiveAction = true
-                return alert.runModal() == .alertSecondButtonReturn
-            },
-            confirmStop: { Self.confirmStoppingTransfer(isRename: workspace.currentJob?.kind == .rename) }
-        )
+        let preparation = workspace.prepareToQuit(confirm: Self.confirmQuit)
         Task { @MainActor in
             let finished = await preparation.value
             isWaitingToQuit = false
@@ -360,59 +335,59 @@ private final class ReviewApplicationDelegate: NSObject, NSApplicationDelegate, 
         return .terminateLater
     }
 
-    private static func confirmInterruptingExport(includesTransfer: Bool, isRename: Bool) -> Bool {
+    private static func confirmQuit(_ prompt: Workspace.QuitPrompt) -> Bool {
         let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = includesTransfer ? "An export and a transfer are in progress." : "An export is in progress."
-        alert.informativeText = "The exporter may still deliver photos. After reopening the app, check the result in Log or inspect the destination before resending."
-        if includesTransfer {
-            let transferMessage = isRename
-                ? " Completed renames stay in place. Check the Log for any unfinished files."
-                : " Finished copies stay where they are. Start a new transfer from the original files."
-            alert.informativeText += transferMessage
+        var cancel = "Keep Working"
+        var action = "Quit Anyway"
+        var destructive = true
+        switch prompt {
+        case .finishTemplate:
+            alert.messageText = "Finish applying the template before quitting?"
+            alert.informativeText = "Slug: will continue applying the template to the selected photos either way."
+            action = "Finish and Quit"
+            destructive = false
+        case .discardTemplate:
+            alert.messageText = "Discard unsaved template changes and quit?"
+            cancel = "Keep Editing"
+            action = "Discard and Quit"
+        case .finishMove:
+            alert.messageText = "Finish Move and Open before quitting?"
+            alert.informativeText = "Slug: will finish moving the photos and open them in the selected application before quitting."
+            action = "Finish and Quit"
+            destructive = false
+        case .interruptExport(let includesTransfer, let isRename):
+            alert.messageText = includesTransfer ? "An export and a transfer are in progress." : "An export is in progress."
+            alert.informativeText = "The exporter may still deliver photos. After reopening the app, check the result in Log or inspect the destination before resending."
+            if includesTransfer {
+                alert.informativeText += isRename
+                    ? " Completed renames stay in place. Check the Log for any unfinished files."
+                    : " Finished copies stay where they are. Start a new transfer from the original files."
+            }
+        case .stopTransfer(let isRename):
+            alert.messageText = "A transfer is in progress."
+            alert.informativeText = isRename
+                ? "Completed renames stay in place. Check the Log for any unfinished files after reopening the app."
+                : "Finished copies stay where they are. Start a new transfer from the original files after reopening the app."
+            action = "Stop and Quit"
+        case .stopPrint(let settingsOpen):
+            alert.messageText = "Stop printing and quit?"
+            alert.informativeText = settingsOpen
+                ? "The print settings will close without sending the photos."
+                : "Pages already sent to macOS may still print. Check the Log before printing again."
+            action = "Stop and Quit"
+        case .leaveCaptureOne:
+            alert.messageText = "Waiting for Capture One"
+            alert.informativeText = "Capture One may continue importing after you quit. Check the catalog from Log when you reopen the app."
+            destructive = false
+        case .unsavedReviewState(let reason):
+            alert.messageText = "Quit with unsaved local review changes?"
+            alert.informativeText = reason + "\n\nAny unsaved changes to this review state will be lost when you quit."
+        case .unsavedMetadata(let reason):
+            alert.messageText = "Quit with unfinished metadata edits?"
+            alert.informativeText = reason
         }
-        alert.addButton(withTitle: "Keep Working").keyEquivalent = "\u{1b}"
-        alert.addButton(withTitle: "Quit Anyway").hasDestructiveAction = true
-        return alert.runModal() == .alertSecondButtonReturn
-    }
-
-    private static func confirmFinishingMove() -> Bool {
-        let alert = NSAlert()
-        alert.messageText = "Finish Move and Open before quitting?"
-        alert.informativeText = "Slug: will finish moving the photos and open them in the selected application before quitting."
-        alert.addButton(withTitle: "Keep Working").keyEquivalent = "\u{1b}"
-        alert.addButton(withTitle: "Finish and Quit")
-        return alert.runModal() == .alertSecondButtonReturn
-    }
-
-    private static func confirmStoppingTransfer(isRename: Bool) -> Bool {
-        let alert = NSAlert()
-        alert.messageText = "A transfer is in progress."
-        alert.informativeText = isRename
-            ? "Completed renames stay in place. Check the Log for any unfinished files after reopening the app."
-            : "Finished copies stay where they are. Start a new transfer from the original files after reopening the app."
-        alert.addButton(withTitle: "Keep Working").keyEquivalent = "\u{1b}"
-        alert.addButton(withTitle: "Stop and Quit").hasDestructiveAction = true
-        return alert.runModal() == .alertSecondButtonReturn
-    }
-
-    private static func confirmLeavingCaptureOne() -> Bool {
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Waiting for Capture One"
-        alert.informativeText = "Capture One may continue importing after you quit. Check the catalog from Log when you reopen the app."
-        alert.addButton(withTitle: "Keep Working").keyEquivalent = "\u{1b}"
-        alert.addButton(withTitle: "Quit Anyway")
-        return alert.runModal() == .alertSecondButtonReturn
-    }
-
-    private static func confirmQuittingWithUnsavedReviewState(_ reason: String) -> Bool {
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Quit with unsaved local review changes?"
-        alert.informativeText = reason + "\n\nAny unsaved changes to this review state will be lost when you quit."
-        alert.addButton(withTitle: "Keep Working").keyEquivalent = "\u{1b}"
-        alert.addButton(withTitle: "Quit Anyway").hasDestructiveAction = true
+        alert.addButton(withTitle: cancel).keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle: action).hasDestructiveAction = destructive
         return alert.runModal() == .alertSecondButtonReturn
     }
 }
@@ -803,7 +778,7 @@ struct ReviewWindowRegistration: NSViewRepresentable {
 
         func windowShouldClose(_ sender: NSWindow) -> Bool {
             if let workspace, !workspace.isQuitting,
-               workspace.deferSelectionMetadataDeparture(window: role, resume: { [weak sender] in
+               workspace.deferReviewWindowClose(role, resume: { [weak sender] in
                    sender?.performClose(nil)
                }) { return false }
             return original?.windowShouldClose?(sender) ?? true

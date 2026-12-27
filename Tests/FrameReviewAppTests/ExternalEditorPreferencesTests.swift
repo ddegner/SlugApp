@@ -574,7 +574,10 @@ struct ExternalEditorPreferencesTests {
                 #expect(urls.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
                 #expect(!FileManager.default.fileExists(atPath: fixture.photos.appending(path: name).path))
                 if choice == "reject" {
-                    quit = workspace.prepareToQuit(confirmFinishMove: { prompts += 1; return true }, confirmStop: { false })
+                    quit = workspace.prepareToQuit { prompt in
+                        prompts += 1
+                        return prompt == .finishMove
+                    }
                     await Task.yield()
                     throw CocoaError(.fileReadUnknown)
                 }
@@ -584,8 +587,11 @@ struct ExternalEditorPreferencesTests {
         if choice != "reject" {
             for _ in 0..<100 where workspace.exports.applicationMoveTask == nil { await Task.yield() }
             try #require(workspace.exports.applicationMoveTask != nil)
-            quit = workspace.prepareToQuit(confirmFinishMove: { prompts += 1; return choice != "keep" }, confirmStop: { false })
-            _ = workspace.prepareToQuit(confirmFinishMove: { Issue.record("Duplicate quit prompt"); return false }, confirmStop: { false })
+            quit = workspace.prepareToQuit { prompt in
+                prompts += 1
+                return prompt == .finishMove && choice != "keep"
+            }
+            _ = workspace.prepareToQuit { _ in Issue.record("Duplicate quit prompt"); return false }
             #expect(await quit?.value == (choice == "finish"))
             if choice == "diskFull" {
                 await #expect(throws: HandoffAdmissionError.self) { try await send.value }

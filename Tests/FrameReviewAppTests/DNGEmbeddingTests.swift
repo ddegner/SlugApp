@@ -63,7 +63,7 @@ struct DNGEmbeddingTests {
 
         #expect(workspace.metadataPending.isEmpty)
         #expect(workspace.metadataEmbeddingProgress == nil)
-        #expect(workspace.displayedJobStatus?.phase == .needsAttention)
+        #expect(workspace.displayedJobStatus?.phase == .failed)
         #expect(workspace.displayedJobStatus?.message?.contains("D.DNG") == true)
         #expect(tab.captures.map(\.id) == originalCaptures.map(\.id))
         #expect(tab.selection == Set(originalCaptures.map(\.id)))

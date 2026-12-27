@@ -128,6 +128,17 @@ struct CaptureGPSReportTests {
         }
     }
 
+    @Test func storedXMPDoesNotAuthorizeEnrichmentWhenLegacyPropertiesAreUnavailable() throws {
+        try withFixture { root in
+            let raw = root.appending(path: "Frame.CR3")
+            try canonRAW(gps: nil, xmp: packet("<photoshop:City>Boston</photoshop:City>")).write(to: raw)
+            let place = try report(raw)
+            #expect(place.savedPlaceValue(for: .city) == "Boston")
+            #expect(!place.canReadExistingLocation)
+            #expect(place.editableLocationCreated == nil)
+        }
+    }
+
     @Test func readsMetadataOnlyCameraFilesAndExistingPlaceTextWithoutGPS() throws {
         try withFixture { root in
             let canon = root.appending(path: "Canon.CR3")

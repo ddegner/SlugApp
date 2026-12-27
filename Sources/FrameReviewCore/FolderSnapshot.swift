@@ -37,13 +37,14 @@ struct FolderSnapshot: Codable, Equatable, Sendable {
     }
 
     func copy(from source: JobDirectory, into target: JobDirectory, under parent: JobDirectory,
-              verified: inout FolderSnapshot) throws -> JobDirectory {
-        try copyMembers(from: source, into: target, prefix: "", verified: &verified)
+              verified: inout FolderSnapshot) throws -> (folder: JobDirectory, digests: [String: String]) {
+        var digests: [String: String] = [:]
+        try copyMembers(from: source, into: target, prefix: "", verified: &verified, digests: &digests)
         guard verified.files.keys == files.keys, verified.directories.keys == directories.keys,
               let staged = try parent.openSubfolderIfPresent(target.url.lastPathComponent),
               staged.identity == verified.directories[""] else { throw FileOperationError.unverified(target.url) }
         // The full staged tree is checked immediately before its exclusive rename.
-        return staged
+        return (staged, digests)
     }
 
     init() {}
@@ -70,7 +71,7 @@ struct FolderSnapshot: Codable, Equatable, Sendable {
     }
 
     private func copyMembers(from source: JobDirectory, into target: JobDirectory, prefix: String,
-                             verified: inout FolderSnapshot) throws {
+                             verified: inout FolderSnapshot, digests: inout [String: String]) throws {
         verified.directories[prefix] = target.identity
         guard directories[prefix] == source.identity else { throw FileOperationError.changed(source.url) }
         try source.forEachLeaf(requiringValidNames: true) { name in
@@ -81,14 +82,14 @@ struct FolderSnapshot: Codable, Equatable, Sendable {
             if let expected = files[path] {
                 let input = try ReadFile(folder: source, name: name)
                 guard input.version == expected else { throw FileOperationError.changed(url) }
-                verified.files[path] = try input.copyVerified(to: target, name: name)
+                (verified.files[path], digests[path]) = try input.copyVerified(to: target, name: name)
             } else {
                 guard directories[path + "/"] != nil,
                       let child = try source.openSubfolderIfPresent(name, writable: false) else {
                     throw FileOperationError.changed(url)
                 }
                 let output = try target.createSubfolder(name)
-                try copyMembers(from: child, into: output, prefix: path + "/", verified: &verified)
+                try copyMembers(from: child, into: output, prefix: path + "/", verified: &verified, digests: &digests)
             }
         }
         try source.checkPathIdentity()
@@ -108,7 +109,7 @@ struct FolderSnapshot: Codable, Equatable, Sendable {
 
 extension ReadFile {
     /// Use descriptor-based copying to retain resource forks, Finder tags and permissions.
-    func copyVerified(to target: JobDirectory, name: String) throws -> FileVersion {
+    func copyVerified(to target: JobDirectory, name: String) throws -> (FileVersion, String) {
         let output = target.url.appendingPathComponent(name)
         let descriptor = openat(target.descriptor, name, O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
         guard descriptor >= 0 else { throw ioError(output) }
@@ -122,10 +123,11 @@ extension ReadFile {
         var state = stat()
         guard fstat(descriptor, &state) == 0 else { throw ioError(output) }
         let reopened = try ReadFile(folder: target, name: name)
+        let digest = try consume()
         guard try reopened.version == FileVersion(state: state, url: output),
-              try consume() == reopened.consume() else { throw FileOperationError.unverified(output) }
+              try reopened.consume() == digest else { throw FileOperationError.unverified(output) }
         verified = true
-        return reopened.version
+        return (reopened.version, digest)
     }
 }
 
@@ -135,20 +137,29 @@ public struct FolderLocationReceipt: Codable, Sendable {
     public internal(set) var trash: URL?
     let parent: FileIdentity
     let volume: String?
-    let snapshot: FolderSnapshot
+    private(set) var snapshot: FolderSnapshot
     var supportsRestore: Bool?
+    // Only copies have a digest. Carry it through Trash and restore for the next reversal.
+    var copyDigests: [String: String]?
     public var byteCount: Int {
-        512 + snapshot.files.keys.reduce(0) { $0 + 256 + $1.utf8.count }
+        512 + (copyDigests?.count ?? 0) * 128 + snapshot.files.keys.reduce(0) { $0 + 256 + $1.utf8.count }
             + snapshot.directories.keys.reduce(0) { $0 + 128 + $1.utf8.count }
     }
 
-    func validate(forReversal: Bool = true) throws -> JobDirectory {
+    func checkedParent(writable: Bool) throws -> JobDirectory {
         // Finder can move to Trash on volumes that do not support our exclusive restore operation.
-        let root = try JobDirectory(url: original.deletingLastPathComponent(), writable: forReversal)
-        let vacant = try !root.contains(original.lastPathComponent)
-        guard root.identity == parent, root.volumeUUID == volume, (trash != nil) == vacant else {
+        let root = try JobDirectory(url: original.deletingLastPathComponent(), writable: writable)
+        guard root.identity == parent, root.volumeUUID == volume,
+              try root.contains(original.lastPathComponent) == (trash == nil) else {
             throw FileOperationError.changed(original)
         }
+        return root
+    }
+
+    /// Resolve status changes once for the whole Undo set. Carry the exact
+    /// verified versions into the move and the next history receipt.
+    func validated(forReversal: Bool) throws -> Self {
+        let root = try checkedParent(writable: forReversal)
         let current = trash ?? original
         let folder: JobDirectory?
         if let trash {
@@ -156,11 +167,31 @@ public struct FolderLocationReceipt: Codable, Sendable {
         } else {
             folder = try root.openSubfolderIfPresent(original.lastPathComponent, writable: false)
         }
-        guard let folder, folder.device == root.device, folder.identity == snapshot.directories[""],
-              try FolderSnapshot(folder) == snapshot else {
+        guard let folder, folder.device == root.device, folder.identity == snapshot.directories[""] else {
             throw FileOperationError.changed(current)
         }
-        return root
+        let observed = try FolderSnapshot(folder)
+        guard forReversal else {
+            guard observed == snapshot else { throw FileOperationError.changed(current) }
+            return self
+        }
+        guard observed.directories == snapshot.directories, observed.files.count == snapshot.files.count else {
+            throw FileOperationError.changed(current)
+        }
+        for (path, expected) in snapshot.files {
+            try Task.checkCancellation()
+            guard let file = observed.files[path], file.matchesAfterRename(expected) else {
+                throw FileOperationError.changed(current.appendingPathComponent(path))
+            }
+            if file != expected, let copyDigests {
+                let url = current.appendingPathComponent(path)
+                guard let digest = copyDigests[path] else { throw FileOperationError.changed(url) }
+                try file.checkHistoryDigest(digest, at: url)
+            }
+        }
+        var verified = self
+        verified.snapshot = observed
+        return verified
     }
 }
 

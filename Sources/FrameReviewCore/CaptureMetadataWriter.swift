@@ -48,6 +48,7 @@ public struct MetadataProjectionFailure: LocalizedError {
     public let detail: String
     public let record: PendingMetadataEmbedding
     public let outcome: OperationOutcome
+    public let canRetry: Bool
     let verified: [URL]
     public var errorDescription: String? { "\(file.lastPathComponent). \(detail)" }
 }
@@ -143,7 +144,10 @@ public struct CaptureMetadataWriter: Sendable {
                 var record = original
                 record.expectedImages = current.files.filter { $0.kind.isImage }
                 record.remaining.removeFirst(verified.count)
-                throw MetadataProjectionFailure(file: file.url, detail: detail, record: record, outcome: state, verified: verified)
+                let error = reason as? XMPStoreError
+                let canRetry = state == .failed && !record.imageOnly && error != .sourceChanged && error != .conflict
+                throw MetadataProjectionFailure(file: file.url, detail: detail, record: record, outcome: state,
+                                                canRetry: canRetry, verified: verified)
             }
         }
         return (current, snapshot)

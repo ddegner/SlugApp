@@ -316,7 +316,7 @@ extension Workspace {
         let capture = target.capture
         let message: String
         if let failure = error as? MetadataProjectionFailure {
-            if writtenDraftValue != nil { metadataSaves.retainRetry(failure) }
+            metadataSaves.retainRetry(failure)
             message = failure.detail
             if failure.record.imageOnly { marksStore.setError(message, for: capture.id) }
         } else {
@@ -325,7 +325,7 @@ extension Workspace {
                 metadataSaves.interruptedSidecars[capture.id] = InterruptedSidecarWrite(
                     id: id, folder: lease.url, capture: capture, intendedVersion: intended,
                     writtenDraftValue: writtenDraftValue, fields: target.edit.writtenTemplateFields, batch: batch,
-                    images: outcome.files.dropFirst().map(\.url)
+                    embedding: target.interruptedEmbedding(failure, jobID: id, folder: lease.url)
                 )
                 message = InterruptedSidecarWrite.message
             } else {
@@ -358,13 +358,11 @@ extension Workspace {
             }
             summary = metadataFileSummary(counts)
         }
-        if let format {
-            let failed = issue == nil ? 0 : 1
-            let untouched = result.outcomes.count - saved - unchanged - failed
+        if let format, result.isSuccessful || result.stopped {
+            let untouched = result.outcomes.count - saved - unchanged
             let noun = format.rawValue + (saved == 1 ? "" : "s")
-            let reason = issue?.status == .uncertain ? "couldn’t be confirmed" : "couldn’t be updated"
             summary = (result.stopped ? "Embedding stopped. " : "")
-                + "\(saved) \(noun) updated, \(unchanged) unchanged, \(failed) \(reason)."
+                + "\(saved) \(noun) updated, \(unchanged) unchanged, 0 couldn’t be updated."
                 + (untouched > 0 ? " \(untouched) not attempted." : "")
         }
         if let issue {
@@ -376,7 +374,7 @@ extension Workspace {
             catch { summary += "\nCould not record file results. " + error.localizedDescription }
         }
         let status = JobStatus(id: result.jobID, workflow: workflow,
-                               phase: result.stopped ? .stopped : result.isSuccessful ? .done : format == nil ? .failed : .needsAttention,
+                               phase: result.stopped ? .stopped : result.isSuccessful ? .done : .failed,
                                progress: .init(completed: saved + unchanged, total: result.outcomes.count),
                                destination: issue?.affectedFile?.path ?? folder.path, message: summary)
         showJobOutcome(status)

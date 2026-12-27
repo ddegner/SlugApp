@@ -568,10 +568,7 @@ struct RenameWorkflowTests {
         fixture.workspace.select(capture.id)
         if !selected { tab.selection.removeAll() }
         let request = try #require(fixture.workspace.renamePhotoInline(capture, name: "A new name.NEF", in: tab))
-        await request.value
-        await fixture.workspace.transferTask?.value
-        await tab.scanTask?.value
-        #expect(fixture.workspace.currentJob?.isComplete == true)
+        await fixture.finishRename(request, in: tab)
         #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.source.path).sorted()
             == ["A new name.JPG", "A new name.NEF", "A new name.xmp"])
         #expect(tab.focused?.filename == "A new name.NEF")
@@ -595,10 +592,7 @@ struct RenameWorkflowTests {
         #expect(capture.files.count == 3)
         fixture.workspace.select(capture.id)
         let request = try #require(fixture.workspace.renamePhotoInline(capture, stem: stem, in: tab))
-        await request.value
-        await fixture.workspace.transferTask?.value
-        await tab.scanTask?.value
-        #expect(fixture.workspace.currentJob?.isComplete == true)
+        await fixture.finishRename(request, in: tab)
         #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.source.path).sorted()
                 == [stem + ".NEF", stem + "." + suffix, stem + ".xmp"].sorted())
         for (ext, bytes) in originals {
@@ -1185,6 +1179,14 @@ struct RenameWorkflowTests {
             let url = source.appending(path: name)
             try Data([1]).write(to: url)
             return url
+        }
+
+        func finishRename(_ request: Task<Void, Never>, in tab: ReviewTab) async {
+            await request.value
+            await workspace.transferTask?.value
+            // A scan finishing after Rename may start the queued refresh.
+            while let scan = tab.scanTask { await scan.value }
+            #expect(workspace.currentJob?.isComplete == true)
         }
 
         func open() async -> ReviewTab {

@@ -11,6 +11,34 @@ import UniformTypeIdentifiers
 
 @MainActor
 struct BatchTemplateReviewTests {
+    @Test func retryAfterPartialBatchRepairsOnlyTheFailedPhoto() async throws {
+        let gate = EmbeddingGate(failingCalls: [2])
+        try await withMetadataFrames(count: 3, writer: XMPStore(beforePublish: gate.pause)) { workspace, tab, frames, _ in
+            tab.selection = Set(frames.map(\.id))
+            tab.focus = frames[0].id
+            let session = try await readySelection(in: workspace)
+            workspace.editSelectionMetadata(.metadata(.caption), value: .text("Batch caption"))
+            workspace.saveSelectionMetadata()
+            try await #require(session.saveTask).value
+            try #require(session.execution?.result?.outcomes.map(\.status) == [.saved, .partial, .unwritten])
+            let partial = frames[1]
+            let saved = try await workspace.metadata.read(partial.sidecar)
+            workspace.discardSelectionMetadataEdits()
+            await workspace.selectionMetadataLoadTask?.value
+            workspace.select(partial.id, surfaceMode: .grid)
+            await workspace.focusedMetadataTask?.value
+            let photo = try #require(workspace.focusedCapture)
+            try #require(photo.id == partial.id && workspace.retryableInspectorWrite(for: photo) != nil)
+            workspace.saveMetadata(photo)
+            await workspace.metadataSaves.drainWrites()
+            #expect(try await workspace.metadata.readEmbedded(photo.raster!.url).caption == "Batch caption")
+            #expect(try await workspace.metadata.read(partial.sidecar) == saved)
+            #expect(gate.calls == 3)
+            #expect(!FileManager.default.fileExists(atPath: frames[2].sidecar.path))
+            #expect(workspace.marksStore.unresolvedFiles.isEmpty)
+        }
+    }
+
     @Test func failedBatchPasteDoesNotRememberAClearAfterOneVerifiedPhoto() async throws {
         let gate = EmbeddingGate(failingCalls: [2])
         try await withMetadataFrames(count: 3, writer: XMPStore(), sidecars: XMPStore(beforePublish: gate.pause)) {
@@ -240,9 +268,14 @@ struct BatchTemplateReviewTests {
             tab.selection = Set(frames.prefix(2).map(\.id))
             let session = try await readySelection(in: workspace)
             workspace.editSelectionMetadata(.metadata(.caption), value: .text("Still here"))
+            let deferred = workspace.deferReviewWindowClose(.preview) { Issue.record("Unexpected departure") }
+            #expect(!deferred)
+            #expect(workspace.selectionMetadataState.departure == nil && session.isDirty)
+            workspace.refreshSelectionMetadata(in: .preview)
             workspace.reviewWindowDidBecomeKey(preview)
             let decision = try #require(workspace.selectionMetadataState.departure)
             #expect(decision.window == .contactSheet)
+            #expect(workspace.departureApplyAction(decision).isEnabled)
             workspace.resolveSelectionMetadataDeparture(decision, decision: .cancel)
             #expect(session.isDirty && !workspace.surveyHasFocus)
             workspace.reviewWindowDidBecomeKey(preview)
@@ -1226,7 +1259,10 @@ struct BatchTemplateReviewTests {
         }
     }
 
-    @Test func templateApplySurvivesClosingItsTabBeforePlanning() async throws {
+    enum Departure { case closeTab, keepWorking, finishAndQuit }
+
+    @Test(arguments: [Departure.closeTab, .keepWorking, .finishAndQuit])
+    func acceptedTemplateKeepsItsPhotosDuringCloseAndQuit(_ departure: Departure) async throws {
         try await withFrames { workspace, tab, frames in
             tab.selection = [frames[0].id, frames[1].id]
             let selection = try #require(BatchTemplateSelection(tab: tab))
@@ -1238,9 +1274,21 @@ struct BatchTemplateReviewTests {
             let untouched = try Data(contentsOf: frames[2].sidecar)
             editor.apply(fields, to: selection, in: workspace)
             let preparation = try #require(editor.preparation)
-            workspace.close(tab)
+            if departure == .closeTab {
+                workspace.close(tab)
+                #expect(workspace.activeTab == nil)
+            } else {
+                var prompts: [Workspace.QuitPrompt] = []
+                let finished = await workspace.prepareToQuit { prompt in
+                    prompts.append(prompt)
+                    return departure == .finishAndQuit
+                }.value
+                #expect(prompts == [.finishTemplate])
+                #expect(finished == (departure == .finishAndQuit))
+                #expect(workspace.isQuitting == finished)
+                if finished { #expect(!editor.busy) }
+            }
             await preparation.value
-            #expect(workspace.activeTab == nil)
             #expect(editor.status == nil && editor.issues == nil)
             #expect(try await workspace.metadata.read(frames[0].sidecar).metadata.caption == "Original selection")
             #expect(try await workspace.metadata.read(frames[1].sidecar).metadata.caption == "Original selection")

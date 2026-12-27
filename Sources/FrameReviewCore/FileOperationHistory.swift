@@ -172,7 +172,7 @@ extension FileOperations {
     }
 
     private func trashFolder(_ source: URL, identity: FolderScanRootIdentity,
-                             expected: FolderSnapshot?, write: FolderPublication) throws {
+                             expected: FolderLocationReceipt?, write: FolderPublication) throws {
         let parent = try JobDirectory(url: source.deletingLastPathComponent(), writable: false)
         let (folder, state) = try checkedReviewFolder(source, in: parent, identity: identity)
         try checkUnfinishedJobs(affecting: folder,
@@ -183,7 +183,7 @@ extension FileOperations {
         let reviewed = try JobDirectory(url: folder, writable: false)
         try reviewed.checkCaptureOne()
         let snapshot = try FolderSnapshot(reviewed)
-        if let expected, expected != snapshot { throw FileOperationError.changed(folder) }
+        if let expected, snapshot != expected.snapshot { throw FileOperationError.changed(folder) }
         try write.prepare(nil)
         try parent.checkPathIdentity()
         guard let current = try parent.state(folder.lastPathComponent), FileIdentity(current) == FileIdentity(state) else {
@@ -193,7 +193,8 @@ extension FileOperations {
         write.item.outcome = .uncertain
         let trash = try moveItemToTrash(folder)
         let receipt = FolderLocationReceipt(original: folder, trash: trash, parent: parent.identity,
-                                            volume: parent.volumeUUID, snapshot: snapshot, supportsRestore: parent.canPublish)
+                                            volume: parent.volumeUUID, snapshot: snapshot, supportsRestore: parent.canPublish,
+                                            copyDigests: expected?.copyDigests)
         try write.finish(trash: receipt, syncing: parent)
     }
 
@@ -202,9 +203,9 @@ extension FileOperations {
             guard let identity = FolderScanRootIdentity.identity(at: receipt.original) else {
                 throw FileOperationError.changed(receipt.original)
             }
-            return try trashFolder(receipt.original, identity: identity, expected: receipt.snapshot, write: write)
+            return try trashFolder(receipt.original, identity: identity, expected: receipt, write: write)
         }
-        let parent = try receipt.validate()
+        let parent = try receipt.checkedParent(writable: true)
         guard let expected = receipt.snapshot.directories[""] else {
             throw FileOperationError.changed(trash)
         }
@@ -235,9 +236,9 @@ extension FileOperations {
         guard plan.isCurrent else { throw FileOperationError.changed(plan.source) }
         let reviewed = try FolderSnapshot(source)
         let staged = try staging.createSubfolder(leaf)
-        let copy = try reviewed.copy(from: source, into: staged, under: staging, verified: &verified)
+        let (copy, digests) = try reviewed.copy(from: source, into: staged, under: staging, verified: &verified)
         let receipt = FolderLocationReceipt(original: plan.destination, trash: nil, parent: output.identity,
-                                            volume: output.volumeUUID, snapshot: verified)
+                                            volume: output.volumeUUID, snapshot: verified, copyDigests: digests)
         try write.prepare(.location(receipt))
         guard plan.isCurrent, try FolderSnapshot(source) == reviewed else {
             throw FileOperationError.changed(plan.source)

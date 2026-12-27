@@ -37,13 +37,29 @@ enum PrintNative {
 
     static func chooseSettings(_ info: NSPrintInfo, in window: NSWindow, isRoll: Bool) async -> Bool {
         let panel = settingsPanel(isRoll: isRoll)
-        let accepted = await withCheckedContinuation { continuation in
-            panel.beginSheet(using: info, on: window) { result in
-                continuation.resume(returning: result == .printed)
-            }
+        defer { withExtendedLifetime(panel) {} }
+        return await waitForSettings(in: window) { reply in
+            panel.beginSheet(using: info, on: window) { reply($0 == .printed) }
         }
-        withExtendedLifetime(panel) {}
-        return accepted
+    }
+
+    static func waitForSettings(in window: NSWindow, present: (@escaping (Bool) -> Void) -> Void) async -> Bool {
+        guard !Task.isCancelled, window.attachedSheet == nil else { return false }
+        // AppKit may reply after Quit. Cancellation ends this wait independently
+        // of that reply, and can dismiss only the sheet we just presented.
+        let (answers, reply) = AsyncStream.makeStream(of: Bool.self)
+        present { accepted in
+            reply.yield(accepted)
+            reply.finish()
+        }
+        let sheet = window.attachedSheet
+        var iterator = answers.makeAsyncIterator()
+        let accepted = await iterator.next()
+        if Task.isCancelled {
+            if let sheet, sheet.sheetParent === window { window.endSheet(sheet, returnCode: .cancel) }
+            return false
+        }
+        return accepted == true
     }
 
     static func applyStripDefaults(_ info: NSPrintInfo, roll: PrintRoll?) {

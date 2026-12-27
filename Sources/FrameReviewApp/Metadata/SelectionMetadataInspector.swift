@@ -62,6 +62,12 @@ struct EditorialMetadataInspector<Status: View>: View {
         .font(SidebarTypography.item)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("editorial-metadata-editor")
+        .onExitCommand {
+            guard let window = workspace.windowRouter.window(for: windowRole), window.isKeyWindow else { return }
+            workspace.focusCoordinator(for: windowRole).handleMetadataEscape(
+                in: window, repeating: NSApp.currentEvent?.isARepeat == true
+            )
+        }
         .onChange(of: ObjectIdentifier(draft)) { replacing.removeAll() }
         .onChange(of: extendedMetadataExpanded) { retainedRows.removeAll() }
         .task(id: isVisible) {

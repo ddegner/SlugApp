@@ -24,7 +24,7 @@ struct InterruptedSidecarWrite {
     let writtenDraftValue: XMPMetadata?
     let fields: Set<MetadataTemplateField>
     var batch = false
-    var images: [URL] = []
+    var embedding: PendingMetadataEmbedding?
 
     static let message = "\(AppMetadata.displayName) couldn’t confirm this XMP save. Check Result before writing again."
 }
@@ -219,6 +219,9 @@ extension Workspace {
         let advance: MarkAdvance = inspecting ? .focusedFrame : .removedSelection
         if inspecting { tab.cancelPendingReviewPosition() }
         if holdFrame, mode != .survey { tab.holdFocusedFrame() }
+        if visible.tag == nil, tab.sort == .custom, (try? tab.customSortPreset?.compiled().needsMarks) == true {
+            synchronizeCustomSort(in: tab, forceRefresh: true)
+        }
         switch visible {
         case .tag(let picked):
             if mode == .survey, !clearingFolder, !picked { tab.removeFromSelection(Set(targets.map(\.id))) }
@@ -664,23 +667,26 @@ extension Workspace {
                     return InspectorEdits(from: baseline, to: draft.value).applying(to: review.values)
                 }
                 let paste = editorialPastes[id]
-                paste?.capture = update(current)
+                let verified = update(current)
+                paste?.capture = verified
                 paste?.expectedSidecarVersion = review.snapshot.version
-                setMetadataDraft(MetadataDraft(capture: current, snapshot: review.snapshot, baseline: review.values,
+                setMetadataDraft(MetadataDraft(capture: verified, snapshot: review.snapshot, baseline: review.values,
                                                value: paste == nil ? retained ?? review.values : review.values,
                                                invalidKeywordInput: latest?.invalidKeywordInput), for: id)
-                let signature = metadataSignature(update(current))
+                let signature = metadataSignature(verified)
                 draftStore.session(for: id).revision = MetadataDraftRevision(verified: signature)
                 let needsProjection = publishReviewMarks(review.marks, for: id, version: signature, in: tab)
                 if review.snapshot.hasExplicitLabel, retireLocalLabel(for: id) { saveWorkspace() }
                 if needsProjection { updateAfterMark(in: tab, refresh: true, advance: nil) }
                 metadataSaves.interruptedSidecars.removeValue(forKey: id)
+                let images = write.embedding?.remaining.map(\.image.url) ?? []
                 marksStore.recordWrite(fields: write.fields, for: id, files: [(capture.sidecar, .verified)] +
-                                      write.images.map { ($0, .unattempted) }, sidecarJob: write.id)
+                                      images.map { ($0, .unattempted) }, sidecarJob: write.id)
                 marksStore.removeError(for: id)
-                if !write.images.isEmpty {
+                if let embedding = write.embedding, let first = images.first {
+                    metadataSaves.reconcileRetries([write.id: embedding], for: marksStore.entry(for: id))
                     let message = "XMP sidecar saved. Embedding was not attempted."
-                    reportMetadataSaveIssue(message, at: write.images[0], jobID: write.id)
+                    reportMetadataSaveIssue(message, at: first, jobID: write.id)
                 } else if write.batch {
                     recordJobLog(jobID: write.id, workflow: .batchMetadata, step: "Sidecar saved",
                                  message: "XMP sidecar saved. The rest of the batch was left as recorded.",

@@ -510,7 +510,10 @@ struct CaptureOneCatalogWorkflowTests {
         try #require(gate.entered)
         let active = try #require(workspace.displayedJobStatus)
 
-        let keepWorking = await workspace.prepareToQuit(confirmCaptureOne: { false }, confirmStop: { true }).value
+        let keepWorking = await workspace.prepareToQuit { prompt in
+            #expect(prompt == .leaveCaptureOne)
+            return false
+        }.value
         #expect(!keepWorking)
         #expect(workspace.captureOneCatalogTask != nil)
 
@@ -519,7 +522,7 @@ struct CaptureOneCatalogWorkflowTests {
             if !Task.isCancelled { gate.release() }
         }
         defer { watchdog.cancel() }
-        let quit = await workspace.prepareToQuit(confirmCaptureOne: { true }, confirmStop: { true }).value
+        let quit = await workspace.prepareToQuit { $0 == .leaveCaptureOne }.value
         #expect(quit)
         #expect(!gate.released)
         #expect(workspace.captureOneCatalogTask == nil)
@@ -648,7 +651,7 @@ struct CaptureOneCatalogWorkflowTests {
         try #require(gate.entered)
 
         let active = try #require(workspace.displayedJobStatus)
-        let quit = await workspace.prepareToQuit(confirmCaptureOne: { true }, confirmStop: { true }).value
+        let quit = await workspace.prepareToQuit { $0 == .leaveCaptureOne }.value
         #expect(quit)
         #expect(workspace.handoffAdmissionCaptureIDs.isEmpty)
 
@@ -719,7 +722,7 @@ struct CaptureOneCatalogWorkflowTests {
             try await Task.sleep(for: .milliseconds(5))
         }
         try #require(workspace.captureOneCatalogReceipts[request.receiptID]?.phase == expected)
-        let quit = workspace.prepareToQuit(confirmCaptureOne: { true }, confirmStop: { true })
+        let quit = workspace.prepareToQuit { $0 == .leaveCaptureOne }
         for _ in 0..<200 where workspace.captureOneCatalogTask != nil { try await Task.sleep(for: .milliseconds(5)) }
         release.signal()
         #expect(await quit.value)

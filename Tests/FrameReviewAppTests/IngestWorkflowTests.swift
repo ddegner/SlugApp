@@ -2699,10 +2699,10 @@ struct IngestWorkflowTests {
         let start = try #require(workspace.startIngest(draft))
         if quitting {
             var confirmed = false
-            let quit = workspace.prepareToQuit(confirmStop: {
+            let quit = workspace.prepareToQuit { prompt in
                 confirmed = true
-                return true
-            })
+                return prompt == .stopTransfer(isRename: false)
+            }
             #expect(await quit.value)
             #expect(confirmed)
         } else {

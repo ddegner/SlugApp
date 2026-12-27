@@ -164,6 +164,15 @@ final class Workspace {
     var readingFolderListings: [UUID: String] = [:]
     var runningTransfer: Bool { transferTask != nil || exports.applicationMoveTask != nil }
 
+    enum QuitPrompt: Equatable {
+        case finishTemplate, discardTemplate, finishMove
+        case interruptExport(includesTransfer: Bool, isRename: Bool)
+        case stopTransfer(isRename: Bool)
+        case stopPrint(settingsOpen: Bool)
+        case leaveCaptureOne
+        case unsavedReviewState(String), unsavedMetadata(String)
+    }
+
     private enum QuitPhase { case idle, confirming, stopping }
     @ObservationIgnored private var quitPhase = QuitPhase.idle
     @ObservationIgnored private var quitPreparation: Task<Bool, Never>?
@@ -489,43 +498,37 @@ final class Workspace {
         }
     }
 
-    func prepareToQuit(
-        confirmExport: @escaping @MainActor (_ includesTransfer: Bool) -> Bool = { _ in true },
-        confirmFinishMove: @escaping @MainActor () -> Bool = { false },
-        confirmCaptureOne: @escaping @MainActor () -> Bool = { true },
-        confirmDiscardTemplate: @escaping @MainActor () -> Bool = { false },
-        confirmUnsavedReviewState: (@MainActor (String) -> Bool)? = nil,
-        confirmUnsavedMetadata: @escaping @MainActor (String) -> Bool = { _ in false },
-        confirmStop: @escaping @MainActor () -> Bool
-    ) -> Task<Bool, Never> {
+    func prepareToQuit(confirm: @escaping @MainActor (QuitPrompt) -> Bool = { _ in false }) -> Task<Bool, Never> {
         if let quitPreparation { return quitPreparation }
         let move = exports.applicationMoveTask
         quitPhase = .confirming
         let preparation = Task {
-            defer { quitPreparation = nil }
-            guard !batchEditor.busy, (!batchEditor.editing.hasChanges || confirmDiscardTemplate()),
-                  selectionMetadataState.departure == nil, pendingMetadataEdit() == nil else {
-                resumeAfterCancelledQuit()
-                return false
+            var ready = false
+            defer {
+                quitPreparation = nil
+                if !ready { quitPhase = .idle }
             }
+            if let application = batchEditor.preparation {
+                guard confirm(.finishTemplate) else { return false }
+                await application.value
+            }
+            guard !batchEditor.editing.hasChanges || confirm(.discardTemplate),
+                  selectionMetadataState.departure == nil, pendingMetadataEdit() == nil else { return false }
             if let move {
-                guard confirmFinishMove(), case .success = await move.result else {
-                    resumeAfterCancelledQuit()
-                    return false
-                }
+                guard confirm(.finishMove), case .success = await move.result else { return false }
             }
             let hasTransfer = transferTask != nil || transferCommitTask != nil || dialog?.acceptedInputs != nil
                 || !transferWorkflow.inlinePreparations.isEmpty || dialog?.isStartingIngest == true
-                || dropTransferTask != nil || reviewUndoTask != nil || printTask != nil
-            let confirmed = if exports.isWorking {
-                confirmExport(hasTransfer)
-            } else {
-                !hasTransfer || confirmStop()
+                || dropTransferTask != nil || reviewUndoTask != nil
+            let isRename = currentJob?.kind == .rename
+            if exports.isWorking {
+                guard confirm(.interruptExport(includesTransfer: hasTransfer, isRename: isRename)) else { return false }
+            } else if hasTransfer {
+                guard confirm(.stopTransfer(isRename: isRename)) else { return false }
             }
-            guard confirmed, captureOneCatalogTask == nil || confirmCaptureOne() else {
-                resumeAfterCancelledQuit()
-                return false
-            }
+            guard printTask == nil || confirm(.stopPrint(settingsOpen: printLayout.activity == .panel)),
+                  captureOneCatalogTask == nil || confirm(.leaveCaptureOne) else { return false }
+
             quitPhase = .stopping
             cancelPhotoTransferConflict()
             for request in transferWorkflow.fileJobs { request.task.cancel() }
@@ -544,13 +547,11 @@ final class Workspace {
             await reviewUndoTask?.value
             await printTask?.value
             await drainMetadataAutosaves()
-            let saved = await flushPendingSaves(confirmUnsavedReviewState: confirmUnsavedReviewState)?.value ?? true
+            let saved = await flushPendingSaves { confirm(.unsavedReviewState($0)) }?.value ?? true
             await jobLog.flush()
-            guard saved, unsavedMetadataWarning.map(confirmUnsavedMetadata) ?? true else {
-                resumeAfterCancelledQuit()
-                return false
-            }
-            return true
+            guard saved else { return false }
+            ready = unsavedMetadataWarning.map { confirm(.unsavedMetadata($0)) } ?? true
+            return ready
         }
         quitPreparation = preparation
         return preparation
@@ -569,10 +570,6 @@ final class Workspace {
             + "Changes already saved will stay in the files. If you quit, Slug: will discard unfinished edits and won’t retry any saves."
     }
 
-    private func resumeAfterCancelledQuit() {
-        quitPhase = .idle
-    }
-
     func flushPendingSaves(confirmUnsavedReviewState: (@MainActor (String) -> Bool)? = nil) -> Task<Bool, Never>? {
         let sessions = flushReviewSessions()
         if writeTask == nil, workspaceSaveError != nil, tagSaveIssue == nil { saveWorkspace() }
@@ -588,19 +585,11 @@ final class Workspace {
                 await metadataSaves.drainWrites()
                 await writeTask?.value
             } while writeTask != nil || metadataSaves.hasWork
-            guard await flushArrangementSaves() else { return false }
-            if let workspaceSaveError, store.workspaceWriteBlock == nil {
-                if tagSaveIssue == nil { notice = workspaceSaveError }
-                return false
-            }
-            let sessionsError = reviewSessions.unsavedError
-            if let sessionsError, store.reviewSessionsWriteBlock == nil {
-                notice = sessionsError
-                return false
-            }
-            let blockedSaves = [workspaceSaveError, sessionsError].compactMap { $0 }
-            guard !blockedSaves.isEmpty else { return true }
-            let message = blockedSaves.joined(separator: "\n\n")
+            let arrangementsSaved = await flushArrangementSaves()
+            let errors = [workspaceSaveError, reviewSessions.unsavedError,
+                          arrangementsSaved ? nil : "Couldn’t save the folder arrangement."].compactMap { $0 }
+            guard !errors.isEmpty else { return true }
+            let message = errors.joined(separator: "\n\n")
             if let confirmUnsavedReviewState { return confirmUnsavedReviewState(message) }
             notice = message
             return false
@@ -1220,24 +1209,36 @@ final class Workspace {
             if let tab { return tab.reviewPhotos[id] }
             return tabs.lazy.compactMap { $0.reviewPhotos[id] }.first
         }
-        func hasEdit(_ key: String) -> Bool {
-            draftStore.draft(for: key)?.isDirty == true || hasPendingEditorialPaste(for: key)
-                || marksStore.hasFailedWrite(for: key) || metadataSaves.interruptedSidecars[key] != nil
-        }
-        let renamed = Set(rename?.captures.map(\.id) ?? [])
-        let moves = pending.filter { renamed.contains($0.key) }
-        for (id, photo) in pending {
-            // Never replace an unresolved edit on a departed sibling, or move one
-            // to a sidecar that has changed owners.
-            if (pending[photo.id] == nil && hasEdit(photo.id)) ||
-                (moves[id] == nil && hasEdit(id) && original(id)?.reviewSidecar != photo.reviewSidecar) {
+        // A paste or write belongs to its reviewed sidecar. Only unsent text
+        // can stay with the same primary when another photo takes that sidecar.
+        func protectEdit(_ id: String, keeping primary: PhotoFile? = nil) throws {
+            let draft = draftStore.draft(for: id)
+            if hasPendingEditorialPaste(for: id) || marksStore.hasFailedWrite(for: id)
+                || metadataSaves.interruptedSidecars[id] != nil || (draft?.isDirty == true && draft?.source != primary) {
                 throw XMPStoreError.sourceChanged
             }
         }
+        let renamed = Set(rename?.captures.map(\.id) ?? [])
+        let moves = pending.filter { renamed.contains($0.key) }
+        var regrouped: [String: PhotoCapture] = [:]
+        var changedSidecars: [String] = []
+        for (id, photo) in pending {
+            if pending[photo.id] == nil { try protectEdit(photo.id) }
+            guard moves[id] == nil else { continue }
+            let previous = original(id)
+            if previous?.primary == photo.primary { regrouped[id] = photo }
+            if previous?.reviewSidecar != photo.reviewSidecar {
+                try protectEdit(id, keeping: regrouped[id]?.primary)
+                changedSidecars.append(id)
+            }
+        }
+        // Validate the whole set before canceling timers or moving drafts.
+        for id in changedSidecars { cancelMetadataAutosave(for: id) }
+        for id in pending.keys where moves[id] == nil && regrouped[id] == nil { setMetadataDraft(nil, for: id) }
+        draftStore.followPhotos(pending, renamed: renamed)
         let movedMarks = moveReviewValues(pending.keys, scanned: pending) { pending[$0]?.id }
         reviewUndoHistory.followRegroupedPhotos(pending)
         if let rename, !moves.isEmpty {
-            draftStore.followRename(moves)
             metadataSaves.followRename(moves, from: rename, marks: marksStore)
             exports.followRename(moves, from: rename)
             transferWorkflow.pendingDrop?.followRename(moves, from: rename)
@@ -1251,11 +1252,7 @@ final class Workspace {
                 }
             }
         }
-        for (id, photo) in pending where moves[id] == nil && original(id)?.primary != photo.primary {
-            setMetadataDraft(nil, for: id)
-        }
-        for (id, photo) in pending where original(id)?.primary == photo.primary {
-            draftStore.followPhoto(from: id, to: photo)
+        for (id, photo) in regrouped {
             advanceHandoffPhoto(id) { $0.primary == photo.primary ? $0.followingGrouping(of: photo) : $0 }
             if let paste = editorialPastes[id], paste.capture.primary == photo.primary {
                 editorialPastes[id] = nil
@@ -1478,8 +1475,10 @@ final class Workspace {
         let toggling = modifiers.contains(.command)
         guard canFocus || extending || toggling else { return }
         if deferPhotoCommand(retaining: [capture], in: tab,
-                             when: id != tab.focus || afterSelection != nil || selectionMetadataScopeChanges(
-            in: tab, selectedIDs: tab.selectionAfterChoosing(id, extending: extending, toggling: toggling)
+                             when: afterSelection != nil || selectionLeavesEdit(
+            in: tab, mode: surfaceMode ?? tab.mode,
+            selecting: tab.selectionAfterChoosing(id, extending: extending, toggling: toggling),
+            focus: canFocus ? capture : tab.focused
         ), resume: { [weak self] photos in
             self?.select(photos[0].id, modifiers: modifiers, surfaceMode: surfaceMode, afterSelection: afterSelection)
         }) { return }
@@ -1493,8 +1492,8 @@ final class Workspace {
 
     func toggleFocusedSelection(_ id: String, in tab: ReviewTab, mode: ReviewMode) {
         guard activeTab === tab, tab.thumbnailFocus(in: mode) == id, let capture = tab.byID[id] else { return }
-        if deferPhotoCommand(retaining: [capture], in: tab, when: selectionMetadataScopeChanges(
-            in: tab, selectedIDs: tab.selectionAfterChoosing(id, in: mode, extending: false, toggling: true)
+        if deferPhotoCommand(retaining: [capture], in: tab, when: selectionLeavesEdit(
+            in: tab, mode: mode, selecting: tab.selectionAfterChoosing(id, in: mode, extending: false, toggling: true), focus: capture
         ), resume: { [weak self, weak tab] photos in
             if let tab { self?.toggleFocusedSelection(photos[0].id, in: tab, mode: mode) }
         }) { return }
@@ -1514,15 +1513,15 @@ final class Workspace {
             return
         }
         let selection = tab.selection.subtracting(tab.visibleSelectionIDs).union(ids)
-        if deferPhotoCommand(retaining: ids.compactMap { tab.byID[$0] }, in: tab,
-                             when: selectionMetadataScopeChanges(in: tab, selectedIDs: selection),
-                             resume: { [weak self, weak tab] photos in
-            if let tab { self?.applySheetSelection(Set(photos.map(\.id)), in: tab) }
-        }) { return }
         let added = ids.subtracting(tab.selection)
         let target = tab.visible.first { added.contains($0.id) }?.id
             ?? tab.focus.flatMap { ids.contains($0) ? $0 : nil }
             ?? tab.visible.first { ids.contains($0.id) }?.id
+        if deferPhotoCommand(retaining: ids.compactMap { tab.byID[$0] }, in: tab,
+                             when: selectionLeavesEdit(in: tab, mode: .grid, selecting: selection, focus: target.flatMap { tab.byID[$0] }),
+                             resume: { [weak self, weak tab] photos in
+            if let tab { self?.applySheetSelection(Set(photos.map(\.id)), in: tab) }
+        }) { return }
         tab.cancelPendingReviewPosition()
         tab.selection = selection
         tab.anchor = target
@@ -1536,7 +1535,8 @@ final class Workspace {
         let mode = surfaceMode ?? tab.mode
         let targets = ids ?? tab.selectedIDs(in: mode)
         if deferPhotoCommand(retaining: targets.compactMap { tab.byID[$0] }, in: tab,
-                             when: !targets.isEmpty || !keepingFocus,
+                             when: selectionLeavesEdit(in: tab, mode: mode, selecting: tab.selection.subtracting(targets),
+                                                       focus: keepingFocus || mode != .grid ? tab.focused(in: mode) : nil),
                              resume: { [weak self, weak tab, selection = tab.selection, anchor = tab.anchor] photos in
             guard let tab, tab.selection == selection, tab.anchor == anchor, photos.count == targets.count else { return }
             self?.clearSelection(surfaceMode: mode, keepingFocus: keepingFocus, removing: Set(photos.map(\.id)))
@@ -1565,7 +1565,7 @@ final class Workspace {
         guard photos.allSatisfy({ positions[$0.id] != nil && tab.byID[$0.id] == $0 }) else { return }
         let selection = tab.selection.subtracting(tab.selectedIDs(in: surfaceMode)).union(photos.lazy.map(\.id))
         if deferPhotoCommand(retaining: photos, in: tab,
-                             when: survey || selectionMetadataScopeChanges(in: tab, selectedIDs: selection),
+                             when: selectionLeavesEdit(in: tab, mode: surfaceMode, selecting: selection, focus: tab.focused(in: surfaceMode)),
                              resume: { [weak self, weak tab] current in
             if let tab { self?.selectAll(current, in: tab, surfaceMode: surfaceMode) }
         }) { return }
@@ -1607,7 +1607,7 @@ final class Workspace {
     }
 
     func closePreview() {
-        if deferSelectionMetadataDeparture(window: .preview, resume: { [weak self] in self?.closePreview() }) { return }
+        if deferReviewWindowClose(.preview, resume: { [weak self] in self?.closePreview() }) { return }
         if let previewWindow {
             let needsContactSheet = contactSheetWindow?.isVisible != true
             if let dismissPreviewWindow { dismissPreviewWindow() }
@@ -1632,7 +1632,7 @@ final class Workspace {
             restoreSurvey()
             tab.mode = .grid
             let presentedCapture = lastPresented.flatMap { $0.captureIfVisible(in: tab) }
-            if !wasSurvey, revealInContactSheet, tab.canReviewPhotos,
+            if !wasSurvey, revealInContactSheet, tab.canReviewPhotos, pendingMetadataEdit(in: tab.id) == nil,
                let capture = presentedCapture ?? tab.focused ?? tab.visibleSelectionOrFirst {
                 if tab.focus != capture.id {
                     tab.cancelPendingReviewPosition()

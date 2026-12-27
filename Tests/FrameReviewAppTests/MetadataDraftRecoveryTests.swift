@@ -419,6 +419,36 @@ struct MetadataDraftRecoveryTests {
         #expect(beforeCheck.metadata.caption == "A caption saved before verification failed")
     }
 
+    @Test func confirmingInterruptedSidecarOffersOnlyTheUnattemptedJPEG() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let original = fixture.photos
+        try Data([1]).write(to: original.appending(path: "A.NEF"))
+        let moved = fixture.root.appending(path: "Offline")
+        let writer = XMPStore(beforePublish: {}, afterExchange: {
+            try? FileManager.default.moveItem(at: original, to: moved)
+        })
+        let (workspace, photo) = try await fixture.open(metadataWriter: writer)
+        let jpeg = try #require(photo.raster).url
+        workspace.preferences.metadataWriteMode = .sidecarAndJPEG
+        workspace.updateMetadata(photo) { $0.caption = "After interruption" }
+        workspace.saveMetadata(photo)
+        await workspace.metadataSaves.drainWrites()
+        let interrupted = try #require(workspace.metadataSaves.interruptedSidecars[photo.id])
+        #expect(workspace.retryableInspectorWrite(for: photo) == nil)
+        try FileManager.default.moveItem(at: moved, to: original)
+        let published = try await writer.read(photo.sidecar)
+        try await #require(workspace.checkInterruptedSidecar(interrupted)).value
+        let verified = try #require(workspace.focusedCapture)
+        try #require(workspace.retryableInspectorWrite(for: verified) != nil)
+        #expect(try await writer.readEmbedded(jpeg).caption == nil)
+        workspace.saveMetadata(verified)
+        await workspace.metadataSaves.drainWrites()
+        #expect(try await writer.readEmbedded(jpeg).caption == "After interruption")
+        #expect(try await writer.read(photo.sidecar) == published)
+        #expect(!workspace.marksStore.hasFailedWrite(for: photo.id))
+    }
+
     @Test func verifyingInterruptedCaptionPreservesAnEarlierFailedRating() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
@@ -650,8 +680,11 @@ struct MetadataDraftRecoveryTests {
         await workspace.focusedMetadataTask?.value
         workspace.updateInspectorMetadata(second, in: tab, surfaceMode: .grid) { $0.caption = "Caption before quit" }
         var warnings = [String]()
-        let stay = await workspace.prepareToQuit(confirmUnsavedMetadata: { warnings.append($0); return false },
-                                                 confirmStop: { true }).value
+        let stay = await workspace.prepareToQuit { prompt in
+            guard case .unsavedMetadata(let message) = prompt else { return false }
+            warnings.append(message)
+            return false
+        }.value
         #expect(!stay && !workspace.isQuitting)
         #expect(warnings.count == 1 && warnings[0].contains(first.filename))
         #expect(!FileManager.default.fileExists(atPath: first.sidecar.path))
@@ -660,8 +693,11 @@ struct MetadataDraftRecoveryTests {
         workspace.select(first.id)
         await workspace.focusedMetadataTask?.value
         workspace.updateInspectorKeywords("\"Cambridge, MA\"", in: first, tab: tab, surfaceMode: .grid)
-        let quit = await workspace.prepareToQuit(confirmUnsavedMetadata: { warnings.append($0); return false },
-                                                 confirmStop: { true }).value
+        let quit = await workspace.prepareToQuit { prompt in
+            guard case .unsavedMetadata(let message) = prompt else { return false }
+            warnings.append(message)
+            return false
+        }.value
         #expect(quit && warnings.count == 1)
         #expect(try await workspace.metadata.read(first.sidecar).metadata.keywords == ["Cambridge, MA"])
     }
@@ -830,8 +866,11 @@ struct MetadataDraftRecoveryTests {
         workspace.close(tab)
         try #require(workspace.tabs.isEmpty)
         var warnings = [String]()
-        let quit = await workspace.prepareToQuit(confirmUnsavedMetadata: { warnings.append($0); return true },
-                                                 confirmStop: { true }).value
+        let quit = await workspace.prepareToQuit { prompt in
+            guard case .unsavedMetadata(let message) = prompt else { return false }
+            warnings.append(message)
+            return true
+        }.value
         #expect(quit && warnings.count == 1)
         #expect(try Data(contentsOf: photo.primary.url) == original)
         #expect(!FileManager.default.fileExists(atPath: photo.sidecar.path))
@@ -868,7 +907,7 @@ struct MetadataDraftRecoveryTests {
         #expect(fresh.drafts[current.id]?.isDirty == false)
         #expect(fresh.metadataSaves.pendingEmbeddings.isEmpty && fresh.metadataSaves.interruptedSidecars.isEmpty)
         #expect(fresh.jobOutcomes.isEmpty && fresh.notice == nil)
-        #expect(await fresh.prepareToQuit(confirmStop: { true }).value)
+        #expect(await fresh.prepareToQuit().value)
         #expect(try files.map { try Data(contentsOf: $0) } == original)
     }
 

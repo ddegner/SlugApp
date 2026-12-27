@@ -338,9 +338,10 @@ struct MetadataBackgroundWritesTests {
                     #expect(try await workspace.metadata.read(frame.sidecar).metadata.caption == "Batch caption")
                 }
             }
-            #expect(workspace.metadataSaves.pendingEmbeddings.isEmpty)
-
             let failed = try #require(tab.byID[frames[1].id])
+            let retry = try #require(workspace.metadataSaves.pendingEmbeddings[batch.jobID])
+            #expect(retry.captureID == failed.id)
+            #expect(retry.remaining.map(\.image) == [failed.raster!])
             let issues = workspace.marksStore.unresolvedFiles
             #expect(Set(issues.keys) == [failed.id])
             #expect(issues[failed.id]?.count == 1)
@@ -360,6 +361,7 @@ struct MetadataBackgroundWritesTests {
             let repaired = try #require(tab.byID[failed.id])
             #expect(try await workspace.metadata.readEmbedded(repaired.raster!.url).caption == "Batch caption")
             #expect(workspace.deliveryHandoffBlock(for: repaired) == nil)
+            #expect(workspace.metadataSaves.pendingEmbeddings.isEmpty)
             #expect(!FileManager.default.fileExists(atPath: frames[2].sidecar.path))
         }
     }
@@ -597,7 +599,7 @@ struct MetadataBackgroundWritesTests {
             }
             #expect(workspace.metadataSaves.pendingEmbeddings.isEmpty)
             #expect(try await workspace.metadata.readEmbedded(image).caption == "Caption to retry")
-            #expect(await workspace.prepareToQuit(confirmStop: { true }).value)
+            #expect(await workspace.prepareToQuit().value)
         }
     }
 
@@ -615,8 +617,11 @@ struct MetadataBackgroundWritesTests {
             #expect(workspace.retryableInspectorWrite(for: capture) != nil)
             workspace.close(tab)
             var warning = ""
-            let quit = await workspace.prepareToQuit(confirmUnsavedMetadata: { warning = $0; return true },
-                                                     confirmStop: { true }).value
+            let quit = await workspace.prepareToQuit { prompt in
+                guard case .unsavedMetadata(let message) = prompt else { return false }
+                warning = message
+                return true
+            }.value
             #expect(quit && warning.contains(image.lastPathComponent))
             #expect(gate.calls == 1)
             let store = XMPStore()
@@ -637,7 +642,7 @@ struct MetadataBackgroundWritesTests {
             #expect(fresh.drafts[current.id]?.isDirty == false)
             #expect(!fresh.marksStore.hasFailedWrite(for: current.id))
             #expect(fresh.retryableInspectorWrite(for: current) == nil)
-            #expect(await fresh.prepareToQuit(confirmStop: { true }).value)
+            #expect(await fresh.prepareToQuit().value)
             #expect(try urls.map { try Data(contentsOf: $0) } == before)
             for name in ["MetadataDrafts.json", "MetadataWrites", "BatchUndo"] {
                 #expect(!FileManager.default.fileExists(atPath: support.appending(path: name).path))
@@ -1238,7 +1243,7 @@ extension MetadataBackgroundWritesTests {
                 #expect(try Data(contentsOf: frame.primary.url) == original)
             } else {
                 #expect(identical)
-                #expect(outcome.step == JobStatus.Phase.needsAttention.title)
+                #expect(outcome.step == JobStatus.Phase.failed.title)
                 #expect(workspace.reviewUndoHistory.next(.undo) == nil)
             }
         }

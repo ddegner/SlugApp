@@ -45,10 +45,10 @@ public struct FolderJob: Sendable {
             }
         }
 
-        func verify(forReversal: Bool = false) throws {
+        func verified(forReversal: Bool) throws -> Self {
             switch self {
             case .location(let receipt):
-                _ = try receipt.validate(forReversal: forReversal)
+                return .location(try receipt.validated(forReversal: forReversal))
             case .relocation(let plan):
                 let original = try JobDirectory(url: plan.source.deletingLastPathComponent(), writable: false)
                 let moved = try JobDirectory(url: plan.destination.deletingLastPathComponent(), writable: false)
@@ -59,6 +59,7 @@ public struct FolderJob: Sendable {
                       FolderScanRootIdentity.identity(at: folder.url) == plan.sourceIdentity else {
                     throw FileOperationError.unverified(plan.destination)
                 }
+                return self
             }
         }
     }
@@ -170,7 +171,10 @@ extension FileOperations {
         let lease = try journal.acquireExecutionLease()
         defer { withExtendedLifetime(lease) {} }
         // Reject a changed Undo set before reversing even its first folder.
-        for case .reverse(let receipt) in requests { try receipt.verify(forReversal: true) }
+        let requests = try requests.map { request in
+            guard case .reverse(let receipt) = request else { return request }
+            return .reverse(try receipt.verified(forReversal: true))
+        }
         var job = FolderJob(id: id, items: requests.map(\.intent))
         try journal.beginFolderJob(job)
         for (index, request) in requests.enumerated() {
@@ -230,7 +234,7 @@ extension FileOperations {
                     continue
                 }
                 do {
-                    try receipt.verify()
+                    _ = try receipt.verified(forReversal: false)
                     result.items[index].outcome = .verified
                 } catch is CancellationError { throw CancellationError() }
                 catch {

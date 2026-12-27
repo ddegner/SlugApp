@@ -1023,12 +1023,14 @@ struct JPEGEmbeddingTests {
         await embedding.value
 
         let error = XMPStoreError.unsupportedProperty("dc:title").localizedDescription
-        #expect(workspace.displayedJobStatus?.message == "A malformed.jpg. \(error)\n0 JPEGs updated, 0 unchanged, 1 couldn’t be updated. 1 not attempted.")
-        #expect(workspace.displayedJobStatus?.id == jobID && workspace.displayedJobStatus?.phase == .needsAttention)
+        #expect(workspace.displayedJobStatus?.message == "A malformed.jpg. \(error)\n0 saved, 0 failed, 0 uncertain, 2 unattempted.")
+        #expect(workspace.displayedJobStatus?.id == jobID && workspace.displayedJobStatus?.phase == .failed)
         #expect(workspace.displayedJobStatus?.progressLabel == "0 of 2 files saved" && workspace.notice == nil)
         await workspace.jobLog.flush()
         let log = await workspace.jobLog.snapshot(matching: .init(jobID: jobID, errorsOnly: true, order: .oldestFirst))
-        #expect(log.entries.map(\.step) == ["Needs attention"])
+        #expect(log.entries.map(\.step) == ["Failed"])
+        #expect(workspace.marksStore.hasFailedWrite(for: request.captures[0].id))
+        #expect(!workspace.marksStore.hasFailedWrite(for: request.captures[1].id))
         let details = await workspace.jobLog.snapshot(matching: .init(jobID: jobID, order: .oldestFirst))
         #expect(details.entries.filter { $0.step.hasPrefix("Embed · ") }.map(\.step) == ["Embed · unattempted", "Embed · unattempted"])
         #expect(log.entries.first?.affectedPath == request.captures.first?.primary.url.path)
@@ -1059,7 +1061,7 @@ struct JPEGEmbeddingTests {
         try bytes.write(to: image, options: .atomic)
         await job.value
 
-        #expect(workspace.displayedJobStatus?.phase == .needsAttention)
+        #expect(workspace.displayedJobStatus?.phase == .failed)
         #expect(workspace.displayedJobStatus?.progressLabel == "0 of 1 file saved")
         #expect(try Data(contentsOf: image) == bytes)
         #expect(workspace.notice == nil)
@@ -1231,7 +1233,7 @@ struct JPEGEmbeddingTests {
             #expect(workspace.metadataEmbeddingProgress?.verified == 0)
             release.signal()
             await task.value
-            #expect(workspace.displayedJobStatus?.message?.contains("0 JPEGs updated, 0 unchanged, 1 couldn’t be confirmed.") == true)
+            #expect(workspace.displayedJobStatus?.message?.contains("0 saved, 0 failed, 1 uncertain, 0 unattempted.") == true)
             #expect(tab.byID[before.id]?.primary == outside.primary)
             #expect(try Data(contentsOf: jpeg) == replacementBytes)
         }

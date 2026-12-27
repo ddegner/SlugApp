@@ -202,13 +202,22 @@ final class ReviewFocusCoordinator {
             ReviewKeyEvent(chord: .init(key: "escape"), repeating: repeating),
             in: ReviewKeyContext(surface: .metadata,
                 composing: (window.firstResponder as? NSTextView)?.hasMarkedText() == true, bindings: [:]))
-        if result == .intent(.focusPhoto) { returnToPhoto(in: window); return true }
+        if result == .intent(.focusPhoto) {
+            // The editor received Escape. Its buttons and checkboxes don't have field identities.
+            leaveMetadata(in: window)
+            return true
+        }
         return result == .consumed
     }
 
     func returnToPhoto(in window: NSWindow, stagingPaste: Bool = false) {
         guard case .metadata = actualTarget(in: window) else { return }
-        if !stagingPaste, deferLeavingMetadata?({ [weak self, weak window] in
+        if stagingPaste { moveToPhoto(in: window) }
+        else { leaveMetadata(in: window) }
+    }
+
+    private func leaveMetadata(in window: NSWindow) {
+        if deferLeavingMetadata?({ [weak self, weak window] in
             if let window { self?.moveToPhoto(in: window) }
         }) == true { return }
         moveToPhoto(in: window)

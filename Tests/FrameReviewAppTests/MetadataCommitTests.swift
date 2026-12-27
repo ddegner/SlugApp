@@ -368,6 +368,39 @@ struct MetadataCommitTests {
         }
     }
 
+    @Test func acceptingLostReviewStateStillRequiresASeparateMetadataDecision() async throws {
+        try await withPhotos(.sidecarOnly) { context in
+            let workspace = context.workspace
+            workspace.updateMetadata(context.photo) { $0.caption = "Still editing" }
+            let blocked = context.support.appending(path: "Workspace.json")
+            let manager = FileManager.default
+            if manager.fileExists(atPath: blocked.path) { try manager.removeItem(at: blocked) }
+            try manager.createDirectory(at: blocked, withIntermediateDirectories: true)
+            try Data([1]).write(to: blocked.appending(path: "Keep"))
+            workspace.saved.renamePrefix = "Unsaved_"
+            workspace.saveWorkspace()
+            var prompts: [String] = []
+            let quit = await workspace.prepareToQuit { prompt in
+                switch prompt {
+                case .unsavedReviewState:
+                    prompts.append("state")
+                    return true
+                case .unsavedMetadata(let message):
+                    #expect(message.contains(context.photo.filename))
+                    prompts.append("photo")
+                    return false
+                default:
+                    Issue.record("Unexpected quit prompt")
+                    return false
+                }
+            }.value
+            #expect(!quit && !workspace.isQuitting)
+            #expect(prompts == ["state", "photo"])
+            #expect(workspace.drafts[context.photo.id]?.value.caption == "Still editing")
+            #expect(!manager.fileExists(atPath: context.photo.sidecar.path))
+        }
+    }
+
     @Test func failedRatingDoesNotDisableLaterCaptionAutosave() async throws {
         let gate = EmbeddingGate(failingCalls: [1])
         try await withPhotos(.sidecarOnly, gate: gate) { context in
@@ -381,13 +414,19 @@ struct MetadataCommitTests {
             try #require(workspace.drafts[id]?.value.caption == "New caption")
             workspace.select(context.other.id)
             var warnings: [String] = []
-            let stay = await workspace.prepareToQuit(confirmUnsavedMetadata: { warnings.append($0); return false },
-                                                     confirmStop: { true }).value
+            let stay = await workspace.prepareToQuit { prompt in
+                guard case .unsavedMetadata(let message) = prompt else { return false }
+                warnings.append(message)
+                return false
+            }.value
             #expect(!stay && !workspace.isQuitting)
             #expect(warnings.count == 1)
             let writes = gate.calls
-            let quit = await workspace.prepareToQuit(confirmUnsavedMetadata: { warnings.append($0); return true },
-                                                     confirmStop: { true }).value
+            let quit = await workspace.prepareToQuit { prompt in
+                guard case .unsavedMetadata(let message) = prompt else { return false }
+                warnings.append(message)
+                return true
+            }.value
             #expect(quit && warnings.count == 2)
             #expect(gate.calls == writes)
             let restored = testWorkspace(supportDirectory: context.support).drafts[id]
@@ -414,13 +453,19 @@ struct MetadataCommitTests {
             await workspace.metadataSaves.drainWrites()
             workspace.select(context.other.id)
             var warnings: [String] = []
-            let stay = await workspace.prepareToQuit(confirmUnsavedMetadata: { warnings.append($0); return false },
-                                                     confirmStop: { true }).value
+            let stay = await workspace.prepareToQuit { prompt in
+                guard case .unsavedMetadata(let message) = prompt else { return false }
+                warnings.append(message)
+                return false
+            }.value
             #expect(!stay && !workspace.isQuitting)
             #expect(warnings.count == 1)
             let writes = gate.calls
-            let quit = await workspace.prepareToQuit(confirmUnsavedMetadata: { warnings.append($0); return true },
-                                                     confirmStop: { true }).value
+            let quit = await workspace.prepareToQuit { prompt in
+                guard case .unsavedMetadata(let message) = prompt else { return false }
+                warnings.append(message)
+                return true
+            }.value
             #expect(quit && warnings.count == 2)
             #expect(gate.calls == writes)
             let restored = testWorkspace(supportDirectory: context.support).drafts[id]
@@ -515,6 +560,42 @@ struct MetadataCommitTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    func explicitSaveRepairsOnlyTheMissingImageAfterMarkOrPaste(paste: Bool) async throws {
+        let gate = EmbeddingGate(failingCalls: [1])
+        try await withPhotos(.rawPlusJPEG, gate: gate) { context in
+            let w = context.workspace
+            if paste {
+                w.editorialClipboard = EditorialClipboard(sourceName: "Source.jpg",
+                    snapshot: .init(values: XMPMetadata(caption: "New caption"), creators: []))
+                w.rememberMetadataPasteFields([.metadata(.caption)])
+                try context.command(.pasteMetadata)
+                try context.command(.saveMetadata)
+            } else {
+                try context.command(.rate3)
+            }
+            await w.metadataSaves.drainWrites()
+            let current = try context.current()
+            let sidecar = try Data(contentsOf: current.sidecar)
+            let key = paste ? "description" : "Rating"
+            let expected = paste ? "New caption" : "3"
+            try #require(try field(key, in: current.sidecar) == expected)
+            try #require(try field(key, in: context.jpeg) == nil)
+            if paste {
+                try #require(w.editorialPastes[current.id] != nil)
+                w.discardEditorialPaste(for: current)
+                await w.focusedMetadataTask?.value
+            }
+            try #require(w.retryableInspectorWrite(for: current) != nil)
+            try context.command(.saveMetadata)
+            await w.metadataSaves.drainWrites()
+            #expect(try Data(contentsOf: current.sidecar) == sidecar)
+            #expect(try field(key, in: context.jpeg) == expected)
+            #expect(!w.marksStore.hasFailedWrite(for: current.id))
+            #expect(gate.calls == 2)
+        }
+    }
+
     @Test func explicitSaveRetriesOnlyTheCurrentCaptionAfterTwoJPEGFailures() async throws {
         let gate = EmbeddingGate(failingCalls: [1, 2])
         try await withPhotos(.rawPlusJPEG, gate: gate) { context in
@@ -575,6 +656,7 @@ struct MetadataCommitTests {
             try context.command(.saveMetadata)
             await workspace.metadataSaves.drainWrites()
             #expect(try context.outputs.map { try Data(contentsOf: $0) } == before)
+            #expect(workspace.retryableInspectorWrite(for: try context.current()) == nil)
             #expect(try field("description", in: context.jpeg) == nil)
             #expect(workspace.deliveryHandoffBlock(for: try context.current()) != nil)
             #expect(gate.calls == 1)
@@ -702,7 +784,7 @@ struct MetadataCommitTests {
         }
 
         @MainActor func quit() async -> Bool {
-            await workspace.prepareToQuit(confirmStop: { true }).value
+            await workspace.prepareToQuit().value
         }
     }
 

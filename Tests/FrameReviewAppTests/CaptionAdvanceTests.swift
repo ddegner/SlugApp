@@ -239,10 +239,10 @@ struct CaptionAdvanceTests {
             let request = try #require(workspace.selectionMetadataState.departure)
             workspace.resolveSelectionMetadataDeparture(request, decision: .cancel)
             #expect(!quitRequested && !workspace.isQuitting)
-            let quit = await workspace.prepareToQuit(confirmStop: {
+            let quit = await workspace.prepareToQuit { _ in
                 Issue.record("The active edit must be resolved before stopping the transfer.")
                 return false
-            }).value
+            }.value
             #expect(!quit && !workspace.isQuitting)
             #expect(!transfer.isCancelled && workspace.editorialPastes[target.id] != nil)
             #expect(workspace.selectionMetadataState.departure == nil)
@@ -284,7 +284,9 @@ struct CaptionAdvanceTests {
                 }
             case "mark": workspace.registerReviewMark(.tag(false), for: [original], in: tab, mode: .grid)
             case "inspect": workspace.presentOnePhoto(original, in: tab)
-            case "deselect": workspace.clearSelection(surfaceMode: .grid, keepingFocus: true)
+            case "deselect":
+                tab.focus = captures[1].id
+                workspace.clearSelection(surfaceMode: .grid, keepingFocus: true)
             case "browse":
                 // A pending paste follows focus only when the selection is empty.
                 tab.selection = []

@@ -55,7 +55,7 @@ struct SurveyTests {
             #expect(workspace.selectionMetadataState.departure == nil)
             #expect(tab.focused(in: mode) == photos[3])
         }
-        let apply = workspace.metadataSaveAction(in: mode, displayed: try #require(tab.byID[target.id]))
+        let apply = workspace.metadataSaveAction(in: mode, displayed: tab.byID[target.id])
         try #require(apply.isEnabled)
         apply.perform()
         await workspace.metadataSaves.drainWrites()
@@ -377,6 +377,75 @@ struct SurveyTests {
             workspace.discardEditorialPaste(for: reference)
         }
         #expect(tab.selection == original)
+    }
+
+    @Test(arguments: [false, true])
+    func tiffCaptionSurvivesSidecarRegroupingWithoutBlockingTheFolder(legacySidecar: Bool) async throws {
+        let clock = ReviewDebounceClock { _ in try await Task.sleep(for: .seconds(60)) }
+        let fixture = try await Fixture(firstAsTIFF: true, metadataClock: clock)
+        defer { fixture.close() }
+        let (workspace, tab) = (fixture.workspace, fixture.tab)
+        let image = fixture.photos[0]
+        let stem = image.primary.url.deletingPathExtension()
+        let sidecar = legacySidecar ? stem.appendingPathExtension("xmp") : image.sidecar
+        _ = try await XMPStore().apply(.init(caption: .set("Saved")), to: sidecar, expected: .missing)
+        let bytes = try Data(contentsOf: sidecar)
+        workspace.scan(tab)
+        while let scan = tab.scanTask { await scan.value }
+        let original = try #require(tab.visible.first { $0.primary == image.primary })
+        try #require(original.reviewSidecar == sidecar)
+        workspace.select(original.id, surfaceMode: .grid)
+        await workspace.focusedMetadataTask?.value
+        workspace.updateInspectorMetadata(original, in: tab, surfaceMode: .grid) { $0.caption = "Keep me" }
+        try #require(workspace.hasScheduledMetadataAutosave(for: original))
+
+        let raw = stem.appendingPathExtension("NEF")
+        try Data([1]).write(to: raw)
+        workspace.scan(tab)
+        while let scan = tab.scanTask { await scan.value }
+        try #require(tab.canReviewPhotos && tab.scanError == nil)
+        let tiff = try #require(tab.visible.first { $0.primary == original.primary })
+        let arrival = try #require(tab.visible.first { $0.primary.url == raw })
+        #expect(tab.focused == tiff)
+        #expect(workspace.drafts[arrival.id]?.isDirty != true)
+        #expect(workspace.drafts[tiff.id]?.value.caption == "Keep me")
+        #expect(workspace.hasScheduledMetadataAutosave(for: tiff) == !legacySidecar)
+        if legacySidecar {
+            #expect(arrival.reviewSidecar == sidecar)
+            #expect(!workspace.metadataSaveAction(in: .grid, displayed: tiff).isEnabled)
+            workspace.saveMetadata(tiff, in: tab, surfaceMode: .grid)
+            #expect(workspace.metadataErrors[tiff.id] == XMPStoreError.sourceChanged.localizedDescription)
+            #expect(!FileManager.default.fileExists(atPath: tiff.sidecar.path))
+        }
+        await workspace.drainMetadataAutosaves()
+        if !legacySidecar {
+            #expect(try await workspace.metadata.read(sidecar).metadata.caption == "Keep me")
+            #expect(!FileManager.default.fileExists(atPath: arrival.sidecar.path))
+            return
+        }
+
+        let other = fixture.photos[1]
+        workspace.select(other.id, surfaceMode: .grid)
+        await workspace.focusedMetadataTask?.value
+        workspace.updateInspectorMetadata(other, in: tab, surfaceMode: .grid) { $0.caption = "Independent" }
+        await workspace.drainMetadataAutosaves()
+        #expect(try await workspace.metadata.read(other.sidecar).metadata.caption == "Independent")
+        #expect(try Data(contentsOf: sidecar) == bytes)
+        #expect(try Data(contentsOf: raw) == Data([1]))
+
+        try FileManager.default.removeItem(at: raw)
+        workspace.scan(tab)
+        while let scan = tab.scanTask { await scan.value }
+        let restored = try #require(tab.byID[original.id])
+        workspace.select(restored.id, surfaceMode: .grid)
+        await workspace.focusedMetadataTask?.value
+        #expect(workspace.inspectorDraft(for: restored)?.value.caption == "Keep me")
+        #expect(try Data(contentsOf: sidecar) == bytes)
+        let save = workspace.metadataSaveAction(in: .grid, displayed: restored)
+        try #require(save.isEnabled)
+        save.perform()
+        await workspace.metadataSaves.drainWrites()
+        #expect(try await workspace.metadata.read(sidecar).metadata.caption == "Keep me")
     }
 
     @Test(arguments: [false, true], [false, true])
@@ -1538,7 +1607,7 @@ struct SurveyTests {
         let tab: ReviewTab
         let photos: [PhotoCapture]
 
-        init(firstAsTIFF: Bool = false) async throws {
+        init(firstAsTIFF: Bool = false, metadataClock: ReviewDebounceClock = .continuous) async throws {
             root = testTemporaryDirectory.appending(path: "Survey-" + UUID().uuidString)
             let folder = root.appending(path: "Photos", directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -1555,7 +1624,8 @@ struct SurveyTests {
                 CGImageDestinationAddImage(image, try #require(context.makeImage()), nil)
                 try #require(CGImageDestinationFinalize(image))
             }
-            workspace = testWorkspace(supportDirectory: root.appending(path: "Support", directoryHint: .isDirectory))
+            workspace = testWorkspace(supportDirectory: root.appending(path: "Support", directoryHint: .isDirectory),
+                                      metadataClock: metadataClock)
             workspace.transferWorkflow.reservations = [:]
             workspace.preferences.metadataWriteMode = .sidecar
             workspace.addTab(FolderLease(folder))
@@ -1624,6 +1694,40 @@ extension SurveyTests {
         #expect(menu.numberOfItems > 0)
         #expect(tab.selection == selection)
         #expect(tab.survey.focus == focus)
+    }
+
+    @Test(arguments: [ReviewMode.grid, .survey])
+    func selectionChangesKeepingTheSamePasteTargetDoNotPrompt(mode: ReviewMode) async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (w, tab, photos) = (fixture.workspace, fixture.tab, fixture.photos)
+        if mode == .survey {
+            fixture.seedTags(photos)
+            w.showSurvey()
+            w.surveyHasFocus = true
+        }
+        let target = photos[0]
+        w.select(target.id, surfaceMode: mode)
+        await w.focusedMetadataTask?.value
+        w.editorialClipboard = EditorialClipboard(sourceName: "Source.jpg",
+            snapshot: .init(values: XMPMetadata(caption: "Pending"), creators: []))
+        w.rememberMetadataPasteFields([.metadata(.caption)])
+        w.pasteEditorialMetadata(surface: mode)
+        let paste = try #require(w.editorialPastes[target.id])
+        try #require(paste.draft.hasPendingChanges)
+        w.select(target.id, surfaceMode: mode)
+        try #require(w.selectionMetadataState.departure == nil)
+        w.clearSelection(surfaceMode: mode, keepingFocus: true)
+        try #require(w.selectionMetadataState.departure == nil && tab.selection.isEmpty)
+        w.select(target.id, surfaceMode: mode)
+        try #require(w.selectionMetadataState.departure == nil && tab.selection == [target.id])
+        #expect(w.editorialPastes[target.id] === paste)
+        w.select(photos[1].id, surfaceMode: mode)
+        let departure = try #require(w.selectionMetadataState.departure)
+        #expect(w.departureApplyAction(departure).isEnabled)
+        w.resolveSelectionMetadataDeparture(departure, decision: .discard)
+        #expect(tab.selection == [photos[1].id])
+        #expect(!FileManager.default.fileExists(atPath: target.sidecar.path))
     }
 
     @Test func selectAllKeepsPicksOutsideTheOriginatingView() async throws {

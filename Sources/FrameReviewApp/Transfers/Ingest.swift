@@ -1074,7 +1074,8 @@ extension Workspace {
         try Task.checkCancellation()
         try await Self.recheckIngestSources(sources, captures: !skipped.isEmpty || locations != nil || metadata.needsPlace)
         let (groups, locationSummary, sequenceNumbers) = try await Self.makeIngestGroups(
-            incoming, options: options, metadata: metadata, date: date, writePolicy: writePolicy, locations: locations
+            incoming, options: options, metadata: metadata, date: date, writePolicy: writePolicy, locations: locations,
+            lookupAllowed: preferences.automaticLocationLookupEnabled
         )
         guard !groups.isEmpty || !skipped.isEmpty else { throw IngestInputError.noMatchingFiles }
         try Task.checkCancellation()
@@ -1225,7 +1226,7 @@ extension Workspace {
 
     @concurrent nonisolated private static func makeIngestGroups(
         _ sources: [IngestSourceEntry], options: IngestOptions, metadata: MetadataTemplatePreparation, date: Date,
-        writePolicy: MetadataWritePolicy, locations: IngestPlaceResults?
+        writePolicy: MetadataWritePolicy, locations: IngestPlaceResults?, lookupAllowed: Bool = false
     ) async throws -> ([IngestGroup], IngestLocationSummary, IngestSequenceNumbers) {
         try Task.checkCancellation()
         let run = MetadataTemplateRun(date: date, slug: options.slug,
@@ -1275,7 +1276,7 @@ extension Workspace {
                 ))
             }
         }
-        locationSummary.templateWarning = warnings.message(lookupAllowed: true, results: nil)
+        locationSummary.templateWarning = warnings.message(lookupAllowed: lookupAllowed, results: nil)
         return (groups, locationSummary, numbers)
     }
 }

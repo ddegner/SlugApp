@@ -41,7 +41,7 @@ struct ARWEmbeddingTests {
 
         #expect(workspace.metadataEmbeddingProgress == nil)
         #expect(workspace.metadataPending.isEmpty)
-        #expect(workspace.displayedJobStatus?.message?.contains("0 Sony ARWs updated, 0 unchanged, 1 couldn’t be updated. 1 not attempted.") == true)
+        #expect(workspace.displayedJobStatus?.message?.contains("0 saved, 0 failed, 0 uncertain, 2 unattempted.") == true)
         #expect(workspace.displayedJobStatus?.message?.contains("A.ARW.") == true)
         #expect(try untouched.map { try Data(contentsOf: $0) } == before)
         #expect(!FileManager.default.fileExists(atPath: fixture.sidecar(for: noSidecar).path))
@@ -191,7 +191,7 @@ struct ARWEmbeddingTests {
             #expect(workspace.metadataEmbeddingProgress?.verified == 0)
             release.signal()
             await task.value
-            #expect(workspace.displayedJobStatus?.message?.contains("0 Sony ARWs updated, 0 unchanged, 1 couldn’t be confirmed.") == true)
+            #expect(workspace.displayedJobStatus?.message?.contains("0 saved, 0 failed, 1 uncertain, 0 unattempted.") == true)
             #expect(tab.byID[before.id]?.primary == outside.primary)
             expectCachedPreviews(outsidePreviews, for: outside, in: workspace)
             #expect(try Data(contentsOf: arw) == originalBytes)

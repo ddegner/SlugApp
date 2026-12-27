@@ -65,6 +65,29 @@ final class PrintLayoutUITests: XCTestCase {
         XCTAssertFalse(window.staticTexts["32 photos"].exists)
     }
 
+    func testQuitWithPrintSettingsOpenCanStayOrExitWithoutPrinting() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        try await fixture.start(openPreview: false)
+        let app = fixture.app
+        let window = try await openPrint(in: fixture)
+        let printButton = window.buttons["Print…"]
+        try await fixture.wait { printButton.isEnabled }
+        printButton.click()
+        let cancel = window.sheets.buttons["Cancel"].firstMatch
+        try await fixture.wait { cancel.isHittable }
+        app.typeKey("q", modifierFlags: .command)
+        let keepWorking = app.buttons["Keep Working"].firstMatch
+        try await fixture.wait { keepWorking.isHittable }
+        keepWorking.click()
+        try await fixture.wait { cancel.isHittable }
+        app.typeKey("q", modifierFlags: .command)
+        let stop = app.buttons["Stop and Quit"].firstMatch
+        try await fixture.wait { stop.isHittable }
+        stop.click()
+        try await fixture.wait { app.state == .notRunning }
+    }
+
     func testNativePDFMenuSavesTheApprovedContinuousRollAndClosesLayout() async throws {
         let fixture = try ReviewUIFixture()
         defer { fixture.stop() }

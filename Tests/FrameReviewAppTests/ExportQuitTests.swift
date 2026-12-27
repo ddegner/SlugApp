@@ -13,14 +13,14 @@ struct ExportQuitTests {
         let transfer = fixture.startTransfer(if: includesTransfer)
         defer { transfer?.cancel() }
 
-        var warnings: [Bool] = []
-        let quit = await fixture.workspace.prepareToQuit(confirmExport: { hasTransfer in
-            warnings.append(hasTransfer)
+        var warnings: [Workspace.QuitPrompt] = []
+        let quit = await fixture.workspace.prepareToQuit { prompt in
+            warnings.append(prompt)
             return false
-        }, confirmStop: unexpectedTransferWarning).value
+        }.value
 
         #expect(!quit)
-        #expect(warnings == [includesTransfer])
+        #expect(warnings == [.interruptExport(includesTransfer: includesTransfer, isRename: false)])
         #expect(!fixture.workspace.isQuitting)
         #expect(fixture.workflow.isWorking)
         if let transfer { #expect(!transfer.isCancelled) }
@@ -39,10 +39,10 @@ struct ExportQuitTests {
         #expect(settled.pending == 1)
         #expect(!fixture.hasStaging(id))
 
-        let settledQuit = await fixture.workspace.prepareToQuit(confirmExport: { _ in
+        let settledQuit = await fixture.workspace.prepareToQuit { _ in
             Issue.record("Quit requested an export warning after its helper returned.")
             return false
-        }, confirmStop: unexpectedTransferWarning).value
+        }.value
         #expect(settledQuit)
         #expect(try await fixture.reopened.record(id).outcomes == settled.outcomes)
     }
@@ -59,14 +59,14 @@ struct ExportQuitTests {
         let activeID = try await fixture.start(hold: true)
         let transfer = fixture.startTransfer(if: includesTransfer)
         defer { transfer?.cancel() }
-        var warnings: [Bool] = []
-        let quit = await fixture.workspace.prepareToQuit(confirmExport: { hasTransfer in
-            warnings.append(hasTransfer)
+        var warnings: [Workspace.QuitPrompt] = []
+        let quit = await fixture.workspace.prepareToQuit { prompt in
+            warnings.append(prompt)
             return true
-        }, confirmStop: unexpectedTransferWarning).value
+        }.value
 
         #expect(quit)
-        #expect(warnings == [includesTransfer])
+        #expect(warnings == [.interruptExport(includesTransfer: includesTransfer, isRename: false)])
         #expect(fixture.workspace.isQuitting)
         #expect(fixture.workflow.isWorking)
         if let transfer { #expect(transfer.isCancelled) }
@@ -90,11 +90,6 @@ struct ExportQuitTests {
         #expect(!fixture.hasStaging(activeID))
         #expect(try await fixture.reopened.record(earlierID).outcomes == earlier.outcomes)
         #expect(!fixture.hasStaging(earlierID))
-    }
-
-    private func unexpectedTransferWarning() -> Bool {
-        Issue.record("Quit requested a separate transfer warning.")
-        return false
     }
 
     private static func waitUntil(_ predicate: () -> Bool) async throws {

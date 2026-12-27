@@ -129,13 +129,13 @@ struct TransferReservationTests {
             }
             var events = paused.makeAsyncIterator()
             try #require(await events.next() != nil)
-            let keepWorking = workspace.prepareToQuit { false }
+            let keepWorking = workspace.prepareToQuit()
             #expect(!(await keepWorking.value))
             #expect(!workspace.isQuitting)
             #expect(!transfer.isCancelled)
             #expect(workspace.runningTransfer)
 
-            let quit = workspace.prepareToQuit { true }
+            let quit = workspace.prepareToQuit { $0 == .stopTransfer(isRename: true) }
             #expect(workspace.isQuitting)
             let stopDeadline = ContinuousClock.now + .seconds(5)
             while !transfer.isCancelled, ContinuousClock.now < stopDeadline {
@@ -188,8 +188,8 @@ struct TransferReservationTests {
         }
     }
 
-    @Test(arguments: ["Workspace.json", "ReviewSessions.json"])
-    func quitRetriesLocalStateAfterAWriteFailure(filename: String) async throws {
+    @Test(arguments: ["Workspace.json", "ReviewSessions.json"], [false, true])
+    func quitRetriesLocalStateAfterAWriteFailure(filename: String, quitAnyway: Bool) async throws {
         let manager = FileManager.default
         let root = testTemporaryDirectory.appendingPathComponent("FrameReviewQuitSave-\(UUID().uuidString)")
         let workspace = testWorkspace(supportDirectory: root)
@@ -202,16 +202,34 @@ struct TransferReservationTests {
         let tab = ReviewTab(lease: FolderLease(root))
         tab.enabledRatings = Set(3...5)
         workspace.folderTabs.append(tab)
-        let rejected = workspace.prepareToQuit {
-            Issue.record("Quit should only ask about an active transfer.")
-            return false
-        }
+        let rejected = workspace.prepareToQuit()
         #expect(!(await rejected.value))
         #expect(!workspace.isQuitting)
         #expect(try Data(contentsOf: blocked.appendingPathComponent("Keep")) == Data([1]))
 
+        var warnings: [String] = []
+        let keepWorking = workspace.prepareToQuit { prompt in
+            guard case .unsavedReviewState(let reason) = prompt else { return false }
+            warnings.append(reason)
+            return false
+        }
+        #expect(!(await keepWorking.value))
+        #expect(!workspace.isQuitting && warnings.count == 1)
+        #expect(warnings.first?.isEmpty == false)
+        if quitAnyway {
+            let quit = workspace.prepareToQuit { prompt in
+                guard case .unsavedReviewState(let reason) = prompt else { return false }
+                warnings.append(reason)
+                return true
+            }
+            #expect(await quit.value)
+            #expect(warnings.count == 2)
+            #expect(try Data(contentsOf: blocked.appendingPathComponent("Keep")) == Data([1]))
+            return
+        }
+
         try manager.removeItem(at: blocked)
-        let retry = workspace.prepareToQuit { false }
+        let retry = workspace.prepareToQuit()
         #expect(await retry.value)
         let state = try JSONDecoder().decode(
             SavedWorkspace.self, from: Data(contentsOf: root.appendingPathComponent("Workspace.json"))

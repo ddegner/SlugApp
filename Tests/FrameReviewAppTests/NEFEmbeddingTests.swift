@@ -34,7 +34,7 @@ struct NEFEmbeddingTests {
         #expect(workspace.metadataEmbeddingProgress?.total == 2)
         await operation.value
 
-        #expect(workspace.displayedJobStatus?.message?.contains("0 Nikon NEFs updated, 0 unchanged, 1 couldn’t be updated. 1 not attempted.") == true)
+        #expect(workspace.displayedJobStatus?.message?.contains("0 saved, 0 failed, 0 uncertain, 2 unattempted.") == true)
         #expect(workspace.displayedJobStatus?.message?.contains("A.NEF.") == true)
         #expect(workspace.metadataPending.isEmpty)
         #expect(workspace.metadataEmbeddingProgress == nil)

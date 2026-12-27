@@ -113,40 +113,27 @@ final class MetadataDraftStore {
     func existingSession(for id: String) -> MetadataEditSession? { sessions[id] }
     func draft(for id: String) -> MetadataDraft? { existingSession(for: id)?.draft }
 
-    /// A worker receipt has proved the move. Keep the same edit sessions,
-    /// including unsubmitted typing and writes accepted during the move.
-    func followRename(_ changes: [String: PhotoCapture]) {
+    /// Detach every source before reusing any ID. A verified rename advances
+    /// the reviewed files. A scan may only change the grouping of the same photo.
+    func followPhotos(_ changes: [String: PhotoCapture], renamed: Set<String>) {
         let moving = changes.compactMap { id, photo -> (MetadataEditSession, MetadataAutosave?, PhotoCapture)? in
-            guard let session = sessions.removeValue(forKey: id) else { return nil }
+            let moved = renamed.contains(id)
+            guard let session = sessions[id], moved || session.draft?.source == photo.primary else { return nil }
+            sessions[id] = nil
+            if var draft = session.draft {
+                draft.capture = moved ? photo : draft.capture.followingGrouping(of: photo)
+                session.replaceDraft(draft)
+            }
             return (session, autosaves.removeValue(forKey: id), photo)
         }
         for (session, request, photo) in moving {
             session.captureID = photo.id
-            if var draft = session.draft {
-                draft.capture = photo
-                session.replaceDraft(draft)
-            }
             sessions[photo.id] = session
             if let request {
                 request.capture = photo
                 request.history.targets = [photo.id]
                 autosaves[photo.id] = request
             }
-        }
-    }
-
-    func followPhoto(from id: String, to photo: PhotoCapture) {
-        guard let session = sessions[id], var draft = session.draft, draft.source == photo.primary else { return }
-        sessions[id] = nil
-        session.captureID = photo.id
-        // Follow the new ID without adopting any replacement companion.
-        draft.capture = draft.capture.followingGrouping(of: photo)
-        session.replaceDraft(draft)
-        sessions[photo.id] = session
-        if let request = autosaves.removeValue(forKey: id) {
-            request.capture = photo
-            request.history.targets = [photo.id]
-            autosaves[photo.id] = request
         }
     }
 

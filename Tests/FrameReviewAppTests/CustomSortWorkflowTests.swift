@@ -2,7 +2,7 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
-import FrameReviewCore
+@testable import FrameReviewCore
 import Testing
 @testable import FrameReviewApp
 
@@ -249,6 +249,56 @@ struct CustomSortWorkflowTests {
         #expect(tab.visible.map(\.filename) == ["take B.jpg", "take C.jpg", "take A.jpg", "Pair.ARW"])
     }
 
+    @Test func unreadableRatingUsesLastKnownMarkWithoutCachingIt() async throws {
+        try await withMetadataFrames(count: 3, paired: false, writer: XMPStore()) { workspace, tab, frames, _ in
+            let invalid = """
+            <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+              <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="bad"/>
+            </rdf:RDF>
+            """
+            try Data(invalid.utf8).write(to: frames[0].sidecar)
+            try Data(invalid.utf8).write(to: frames[2].sidecar)
+            workspace.marksStore.setRating(4, for: frames[0].id)
+            var presets = workspace.saved.reviewSortPresets
+            presets[0].primary = "{rating}"
+            try workspace.saveCustomSorts(presets)
+            workspace.selectCustomSort(presets[0], in: tab)
+            await tab.customSortTask?.value
+            // Missing sort key, verified zero, last readable rating.
+            #expect(tab.visible.map(\.id) == [frames[2].id, frames[1].id, frames[0].id])
+            #expect(tab.customSortResult?.entries.count == 1)
+            #expect(tab.customSortResult?.entries[frames[1].id] != nil)
+        }
+    }
+
+    @Test(arguments: ["{rating}", "{colorclassval}"])
+    func sortFollowsDisplayedMarkWhileWriteIsPending(_ variable: String) async throws {
+        let gate = EmbeddingGate(pauses: 1)
+        try await withMetadataFrames(count: 3, paired: false, writer: XMPStore(),
+                                     sidecars: XMPStore(beforePublish: gate.pause)) { workspace, tab, frames, _ in
+            defer { gate.resumeAll() }
+            workspace.preferences.metadataWriteMode = .sidecar
+            var presets = workspace.saved.reviewSortPresets
+            presets[0].primary = variable
+            try workspace.saveCustomSorts(presets)
+            workspace.selectCustomSort(presets[0], in: tab)
+            await tab.customSortTask?.value
+            let target = frames[0]
+            tab.choose(target.id, extending: false, toggling: false)
+            let mark: ReviewMarkValue = variable == "{rating}" ? .rating(4) : .label(.red)
+            let task = try #require(workspace.registerReviewMark(mark, for: [target], in: tab, mode: .grid))
+            try await gate.wait(for: 1)
+            await tab.customSortTask?.value
+            #expect(tab.visible.last?.id == target.id)
+            #expect(tab.customSortResult?.entries[target.id] == nil)
+            gate.resume()
+            await task.value
+            await tab.customSortTask?.value
+            #expect(tab.visible.last?.id == target.id)
+            #expect(tab.customSortResult?.entries[target.id] != nil)
+        }
+    }
+
     @Test func fileSizeResolvesAgainForPendingWritesAndAnIncompleteOrder() async throws {
         let (root, photos, support) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -265,7 +315,9 @@ struct CustomSortWorkflowTests {
         workspace.selectCustomSort(fileSize, in: tab)
         let partial = try #require(tab.customSortTask)
         await partial.value
-        #expect(tab.customSortResult?.orderedIDs.count == 2)
+        #expect(tab.customSortResult?.orderedIDs.count == 3)
+        #expect(tab.customSortResult?.entries[writing] == nil)
+        #expect(tab.customSortResult?.completeFileSizeCacheKey == nil)
 
         tab.sort = .filename
         workspace.changeFilters()

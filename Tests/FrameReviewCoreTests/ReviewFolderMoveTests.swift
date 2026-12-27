@@ -79,17 +79,62 @@ struct ReviewFolderMoveTests {
         #expect(FolderScanRootIdentity.identity(at: fixture.source) == identity)
     }
 
+    private func changeStatusOnly(_ file: URL) throws {
+        let before = try FileVersion.read(file)
+        let manager = FileManager.default
+        let mode = try #require(manager.attributesOfItem(atPath: file.path)[.posixPermissions] as? NSNumber)
+        try manager.setAttributes([.posixPermissions: mode.intValue ^ 0o100], ofItemAtPath: file.path)
+        try manager.setAttributes([.posixPermissions: mode], ofItemAtPath: file.path)
+        let after = try FileVersion.read(file)
+        try #require(after.matchesAfterRename(before) && after.changed != before.changed)
+    }
+
+    @Test func folderCopyHistoryRejectsChangedBytesEvenWithTheOriginalSizeAndDate() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let nested = fixture.source.appending(path: "Nested")
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: false)
+        let source = nested.appending(path: "Keep.JPG")
+        try fixture.bytes.write(to: source)
+        let modified = Date(timeIntervalSince1970: 1_000_000_000)
+        try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: source.path)
+        let ops = try FileOperations(journalURL: fixture.root.appending(path: "Transfers.sqlite"))
+        let plan = try FileOperations.previewReviewFolderTransfer(fixture.source, into: fixture.output, action: .copy)
+        let receipt = try await ops.copyReviewFolder(plan)
+        let other = try await ops.duplicateFolderReceipt(fixture.source, identity: plan.sourceIdentity)
+        let copy = receipt.original.appending(path: "Nested/Keep.JPG")
+        let original = try FileVersion.read(copy)
+        let writer = try FileHandle(forWritingTo: copy)
+        try writer.write(contentsOf: Data([4, 5, 6]))
+        try writer.close()
+        try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: copy.path)
+        try #require(try FileVersion.read(copy).matchesAfterRename(original))
+        // Undo visits the intact duplicate first. A conflict must stop the whole set.
+        await #expect(throws: FileOperationError.self) {
+            _ = try await ops.reverseFolderLocations([receipt, other]) { _ in Issue.record("Partially undid the folder set") }
+        }
+        #expect(try Data(contentsOf: other.original.appending(path: "Keep.JPG")) == fixture.bytes)
+        #expect(try Data(contentsOf: copy) == Data([4, 5, 6]))
+        #expect(try Data(contentsOf: source) == fixture.bytes)
+    }
+
     @Test func copyUndoAndRedoVerifyTheWholeFolderBeforeTouchingIt() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let identity = try #require(FolderScanRootIdentity.identity(at: fixture.source))
         let ops = try FileOperations(journalURL: fixture.root.appending(path: "Transfers.sqlite"))
         let original = try await ops.duplicateFolderReceipt(fixture.source, identity: identity)
+        try changeStatusOnly(original.original.appending(path: "Keep.JPG"))
+        #expect(throws: FileOperationError.self) { _ = try original.validated(forReversal: false) }
         let trashed = try await ops.reverseFolderLocations([original]) { _ in }
-        #expect(trashed.first?.trash != nil)
+        let trash = try #require(trashed.first?.trash)
+        try changeStatusOnly(trash.appending(path: "Keep.JPG"))
         #expect(!FileManager.default.fileExists(atPath: original.original.path))
         let restored = try await ops.reverseFolderLocations(trashed) { _ in }
-        #expect(try Data(contentsOf: original.original.appending(path: "Keep.JPG")) == fixture.bytes)
+        let copy = original.original.appending(path: "Keep.JPG")
+        #expect(try Data(contentsOf: copy) == fixture.bytes)
+        #expect(try restored.first?.snapshot.files["Keep.JPG"] == FileVersion.read(copy))
+        #expect(restored.first?.copyDigests == original.copyDigests)
         let later = original.original.appending(path: "Later.txt")
         try Data([22]).write(to: later)
         await #expect(throws: (any Error).self) { try await ops.reverseFolderLocations(restored) { _ in } }
@@ -117,6 +162,7 @@ struct ReviewFolderMoveTests {
         let ops = try FileOperations(journalURL: fixture.root.appending(path: "Files.sqlite"))
         let request = FolderRequest.reverse(.location(receipt))
         if scenario == "exact item" {
+            try changeStatusOnly(trash.appending(path: "Keep.JPG"))
             let undo = try await ops.performFolderJob(id: UUID(), requests: [request])
             #expect(undo.complete)
             #expect(try Data(contentsOf: fixture.source.appending(path: "Keep.JPG")) == fixture.bytes)

@@ -121,7 +121,7 @@ extension Workspace {
         }
     }
 
-    /// Only an explicit Save may retry a direct edit whose publication failed.
+    /// Only an explicit Save may retry the remaining images of a verified sidecar edit.
     func retryableInspectorWrite(for capture: PhotoCapture) -> PendingMetadataEmbedding? {
         guard !metadataSaves.pendingEmbeddings.isEmpty, let draft = draftStore.draft(for: capture.id),
               draft.matches(capture) else { return nil }

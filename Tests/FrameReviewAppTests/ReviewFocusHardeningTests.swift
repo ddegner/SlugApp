@@ -39,7 +39,7 @@ struct ReviewFocusHardeningTests {
         #expect(!workspace.handleReviewTab(tab, in: window, role: .preview))
         #expect(workspace.handleReviewTab(tab, in: window, role: .contactSheet))
         #expect(second.currentEditor() === window.firstResponder)
-        let quit = workspace.prepareToQuit(confirmStop: { true })
+        let quit = workspace.prepareToQuit()
         #expect(workspace.isQuitting)
         #expect(!workspace.handleReviewTab(tab, in: window, role: .contactSheet))
         #expect(second.currentEditor() === window.firstResponder)
@@ -98,6 +98,24 @@ struct ReviewFocusHardeningTests {
         #expect(!attachment.acceptsFirstResponder)
         attachment.layout()
         #expect(connected === rename)
+    }
+
+    @Test func escapeFromAnEditorButtonWaitsForTheDepartureDecision() throws {
+        let window = makeWindow()
+        defer { window.close() }
+        let button = NSButton(title: "Apply", target: nil, action: nil)
+        window.contentView?.addSubview(button)
+        try #require(window.makeFirstResponder(button))
+        let coordinator = ReviewFocusCoordinator(target: .grid)
+        var resume: (@MainActor () -> Void)?
+        coordinator.deferLeavingMetadata = { action in resume = action; return true }
+        var returned = false
+        coordinator.focusPhoto = { returned = true }
+        #expect(coordinator.handleMetadataEscape(in: window))
+        #expect(!returned && window.firstResponder === button)
+        let finish = try #require(resume)
+        finish()
+        #expect(returned)
     }
 
     @Test func metadataCommandsAcceptFocusedChoiceControls() throws {

@@ -74,13 +74,13 @@ final class ReviewMarksEntry {
     var queuedRating: Int? { pendingRating?.value }
     var displayedRating: Int? { queuedRating ?? rating }
     var displayedLabel: String? { pendingLabel?.value ?? portableLabel }
-    var displayedTag: Bool { pendingTag?.value ?? isTagged }
-    var isTagged: Bool { portableTag ?? localMark?.picked ?? false }
-    var displayMark: LocalMark? { mark(showing: pendingTag?.value ?? portableTag) }
+    private var savedTag: Bool? { portableTag ?? localMark?.picked }
+    fileprivate var knownTag: Bool? { pendingTag?.value ?? savedTag }
+    var isTagged: Bool { savedTag ?? false }
+    var displayedTag: Bool { knownTag ?? false }
 
-    private func mark(showing value: Bool?) -> LocalMark? {
-        guard let tag = value else { return localMark }
-        guard tag || localMark != nil else { return nil }
+    var displayMark: LocalMark? {
+        guard let tag = knownTag, tag || localMark != nil else { return nil }
         var mark = localMark ?? LocalMark()
         mark.picked = tag
         return mark
@@ -313,6 +313,25 @@ final class ReviewMarksStore {
     }
 
     var localSnapshot: [String: LocalMark] { _ = localRevision; return entries.compactMapValues(\.localMark) }
+    struct SortMarks: Sendable {
+        let local: LocalMark?
+        let rating: Int?
+        let label: String?
+        let tagged: Bool?
+
+        var color: LocalLabel? {
+            guard label != nil || local != nil else { return nil }
+            return LocalLabel.effectiveClass(portable: label, local: local?.label ?? .none)
+        }
+    }
+
+    var sortSnapshot: [String: SortMarks] {
+        entries.mapValues { entry in
+            SortMarks(local: entry.localMark, rating: entry.displayedRating, label: entry.displayedLabel,
+                      tagged: entry.knownTag)
+        }
+    }
+
     var displaySnapshot: [String: LocalMark] {
         _ = (localRevision, tagRevision, queuedRevision)
         return entries.compactMapValues(\.displayMark)

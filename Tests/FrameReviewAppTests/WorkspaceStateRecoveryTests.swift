@@ -136,12 +136,19 @@ struct WorkspaceStateRecoveryTests {
         #expect(workspace.workspaceRecoveryNotices.count == 1)
         workspace.saved.renamePrefix = "Do not publish"
         await save(workspace)
-        let keptOpen = workspace.prepareToQuit(confirmUnsavedReviewState: { reason in
+        let keptOpen = workspace.prepareToQuit { prompt in
+            guard case .unsavedReviewState(let reason) = prompt else {
+                Issue.record("Expected a workspace warning")
+                return false
+            }
             #expect(reason.contains("Saving workspace state is paused"))
             return false
-        }, confirmStop: { false })
+        }
         #expect(!(await keptOpen.value))
-        let confirmed = workspace.prepareToQuit(confirmUnsavedReviewState: { _ in true }, confirmStop: { false })
+        let confirmed = workspace.prepareToQuit { prompt in
+            if case .unsavedReviewState = prompt { return true }
+            return false
+        }
         #expect(await confirmed.value)
         #expect(try Data(contentsOf: fixture.workspace.url) == original)
         #expect(!FileManager.default.fileExists(atPath: fixture.workspace.backupURL.path))

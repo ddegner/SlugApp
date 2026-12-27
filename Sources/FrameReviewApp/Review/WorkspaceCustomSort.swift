@@ -102,7 +102,7 @@ extension Workspace {
         let lease = tab.lease
         let readOrder = preferences.metadataReadOrder
         let captures = tab.captures
-        let marks = sort.needsMarks ? marksStore.displaySnapshot : [:]
+        let marks = sort.needsMarks ? marksStore.sortSnapshot : [:]
         let writeGenerations = metadataSaves.generations
         let previous = cached.flatMap { $0.preset.hasSameOrdering(as: preset) ? $0.entries : nil } ?? [:]
         if updatesVisible, let cached, cached.preset.slot == preset.slot, !cached.preset.hasSameOrdering(as: preset) {
@@ -156,7 +156,7 @@ extension Workspace {
     }
 
     nonisolated private static func resolveCustomSort(
-        preset: ReviewCustomSortPreset, sort: ReviewCustomSort, captures: [PhotoCapture], marks: [String: LocalMark],
+        preset: ReviewCustomSortPreset, sort: ReviewCustomSort, captures: [PhotoCapture], marks: [String: ReviewMarksStore.SortMarks],
         writeGenerations: [String: Int], pending: Set<String>, previous: [String: CustomSortResult.Entry],
         fileSizeCacheKey: CustomSortResult.FileSizeCacheKey?, readOrder: MetadataReadOrder
     ) async throws -> CustomSortResult {
@@ -170,11 +170,22 @@ extension Workspace {
             var missing: [PhotoCapture] = []
             for capture in group {
                 let id = capture.id
-                if let cached = previous[id], cached.files == capture.files,
-                   pending.contains(id) || (cached.writeGeneration == (writeGenerations[id] ?? 0) && cached.mark == marks[id]) {
+                let displayed = marks[id]
+                if pending.contains(id) {
+                    // Include the photo without racing the writer or caching provisional values.
+                    if !sort.needsMarks, let cached = previous[id], cached.files == capture.files {
+                        rows.append(cached.row)
+                    } else {
+                        let keys = sort.keys(for: capture, rating: displayed?.rating,
+                                             label: displayed?.color, tagged: displayed?.tagged,
+                                             portableLabel: displayed?.label)
+                        rows.append(.init(capture: capture, keys: keys))
+                    }
+                } else if let cached = previous[id], cached.files == capture.files,
+                          cached.writeGeneration == (writeGenerations[id] ?? 0), cached.mark == displayed?.local {
                     entries[id] = cached
                     rows.append(cached.row)
-                } else if !pending.contains(id) {
+                } else {
                     missing.append(capture)
                 }
             }
@@ -186,23 +197,29 @@ extension Workspace {
             for (index, capture) in missing.enumerated() {
                 try Task.checkCancellation()
                 let info = sort.needsEditorialMetadata ? try? await metadata.readReviewMetadata(for: capture, readOrder: readOrder) : nil
-                let readMarks = reviewMarks.indices.contains(index) ? reviewMarks[index] : nil
+                let readMarks = info?.marks ?? (reviewMarks.indices.contains(index) ? reviewMarks[index] : nil)
                 let camera = await sort.readCameraFacts(for: capture)
                 let crop = sort.needsCrop ? XMPStore.readCrop(for: capture, readOrder: readOrder) : nil
-                let mark = marks[capture.id]
-                let portable = info?.portableLabel ?? readMarks?.label
-                let label = portable.map { LocalLabel.matchingPortableLabel($0) ?? LocalLabel.none } ?? mark?.label ?? .none
+                let displayed = marks[capture.id]
+                // Only a readable absence permits a zero, an untagged value or a local color.
+                let rating = readMarks?.unreadable.contains(.rating) == false ? (readMarks?.rating ?? 0) : displayed?.rating
+                let tagged = readMarks?.unreadable.contains(.tag) == false
+                    ? (readMarks?.tagged ?? displayed?.local?.picked ?? false) : displayed?.tagged
+                let knowsLabel = readMarks?.unreadable.contains(.label) == false
+                let portable = knowsLabel ? readMarks?.label : displayed?.label
+                let label = knowsLabel
+                    ? LocalLabel.effectiveClass(portable: portable, local: displayed?.local?.label ?? .none)
+                    : displayed?.color
                 let keys = sort.keys(
                     for: capture, metadata: info?.values, camera: camera, captureDate: dates[capture.id],
-                    rating: info?.values.rating ?? readMarks?.rating ?? 0, label: label,
-                    tagged: info?.tagged ?? readMarks?.tagged ?? mark?.picked ?? false,
+                    rating: rating, label: label, tagged: tagged,
                     hasCrop: crop, portableLabel: portable
                 )
                 let row = ReviewCustomSort.Row(capture: capture, keys: keys)
                 if (!sort.needsEditorialMetadata || info != nil)
-                    && (!sort.needsMarks || info != nil || readMarks != nil) {
+                    && (!sort.needsMarks || readMarks?.unreadable.isEmpty == true) {
                     entries[capture.id] = CustomSortResult.Entry(
-                        files: capture.files, writeGeneration: writeGenerations[capture.id] ?? 0, mark: mark, row: row
+                        files: capture.files, writeGeneration: writeGenerations[capture.id] ?? 0, mark: displayed?.local, row: row
                     )
                 }
                 rows.append(row)
@@ -211,7 +228,7 @@ extension Workspace {
         try Task.checkCancellation()
         let orderLocale = fileSizeCacheKey.map { _ in Locale.current }
         let orderedIDs = sort.ordered(rows)
-        // Even a numeric sort uses localized filename ties, and a pending write can omit a row.
+        // Even a numeric sort uses localized filename ties.
         let completeFileSizeCacheKey = fileSizeCacheKey.flatMap { key in
             rows.count == captures.count && key.locale == orderLocale && key.locale == .current ? key : nil
         }

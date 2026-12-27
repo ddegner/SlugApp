@@ -176,9 +176,9 @@ private struct GPSMetadata {
             CGImageSourceCopyPropertiesAtIndex($0, index, imageOptions) as? [CFString: Any]
         }
         let nativeGPS = includesGPS ? properties.map(imageGPS) : nil
-        let readable = includesGPS ? properties != nil : source.map {
+        let readable = properties != nil && (includesGPS || source.map {
             CGImageSourceGetStatusAtIndex($0, index) == .statusComplete
-        } ?? false
+        } == true)
         var result = Self(gps: nativeGPS ?? (includesGPS ? .unavailable : .missing), locationReadable: readable)
         let iptc = properties?[kCGImagePropertyIPTCDictionary] as? [String: Any] ?? [:]
         for field in locationFields {
@@ -199,7 +199,7 @@ private struct GPSMetadata {
         do {
             let packet = try XMPStore.storedImagePacket(file.url)
             if let packet, try !packet.referencesExtendedJPEGPacket() {
-                result.locationReadable = true
+                // XMP can supply a place even when we couldn't check the image's legacy IPTC.
                 result.apply(packet, includesGPS: includesGPS)
             } else if let source, let native = CGImageSourceCopyMetadataAtIndex(source, index, imageOptions),
                       let bytes = CGImageMetadataCreateXMPData(native, nil) {
@@ -238,7 +238,7 @@ private struct GPSMetadata {
         if includesGPS { gps = gps.combined(with: Self.packetGPS(packet)) }
         for field in Self.locationFields {
             do {
-                if let text = try packet.templateFieldValues(field, array: nil)?.first { legacyLocation[field] = text }
+                if case .text(let text)? = try packet.editorialValue(field) { legacyLocation[field] = text }
             } catch {
                 legacyLocation.removeValue(forKey: field)
                 locationReadable = false

@@ -230,15 +230,21 @@ final class ReviewTab: Identifiable {
     }
 
     func editingTarget(in surface: ReviewMode) -> EditingTarget {
+        editingTarget(in: surface, selection: selection, focus: focused(in: surface))
+    }
+
+    /// Use the same rule before a selection change as Details uses afterwards.
+    func editingTarget(in surface: ReviewMode, selection: Set<String>, focus: PhotoCapture?) -> EditingTarget {
         guard canReviewPhotos, surface != .survey || mode == .survey else { return .none }
         if usesThumbnailSelection(in: surface), !selection.isEmpty {
-            let ids = selectedIDs(in: surface)
+            let positions = positions(in: surface)
+            let ids = selection.filter { positions[$0] != nil }
             if ids.count > 1 { return .group(ids) }
-            if let id = ids.first, let index = positions(in: surface)[id] {
+            if let id = ids.first, let index = positions[id] {
                 return .single(results(in: surface)[index])
             }
         }
-        guard let photo = focused(in: surface), isCandidate(photo, in: surface) else { return .none }
+        guard let photo = focus, isCandidate(photo, in: surface) else { return .none }
         return .single(photo)
     }
 

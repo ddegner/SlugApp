@@ -22,6 +22,17 @@ public struct MetadataBatchTarget: Sendable {
         jpegImport = nil
     }
 
+    /// Keep the rendered values from the interrupted attempt. A later check
+    /// must verify this exact sidecar before making the retry available.
+    public func interruptedEmbedding(_ failure: XMPSidecarWriteFailure, jobID: UUID, folder: URL) -> PendingMetadataEmbedding? {
+        guard failure.publication == .uncertain, let version = failure.intendedVersion else { return nil }
+        let remaining = write.projections(for: failure.projection, version: version)
+        guard !remaining.isEmpty else { return nil }
+        return PendingMetadataEmbedding(id: jobID, folder: folder, captureID: capture.id,
+                                        expectedImages: capture.files.filter { $0.kind.isImage },
+                                        remaining: remaining, imageOnly: false, requestedEdit: edit)
+    }
+
     public init(capture: PhotoCapture, jpegImport: PairedJPEGMetadataImportPlan) {
         self.capture = capture
         write = jpegImport.write

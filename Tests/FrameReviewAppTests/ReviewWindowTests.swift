@@ -2866,7 +2866,7 @@ struct ReviewWindowTests {
             try await withPinchGrid(workspace, tab) { controller, _, grid, _ in
                 let location = grid.convert(CGPoint(x: 100, y: 80), to: nil)
                 let event = TestPinchEvent(phase: .began, amount: 0.25, location: location)
-                quit = workspace.prepareToQuit { true }
+                quit = workspace.prepareToQuit()
                 try #require(workspace.isQuitting)
                 #expect(!controller.handleThumbnailPinch(event))
                 #expect(workspace.preferences.thumbnailSize == 176)

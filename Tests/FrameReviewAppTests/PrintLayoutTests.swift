@@ -57,6 +57,35 @@ struct PrintLayoutTests {
         #expect(PrintLengthUnit.inches.parse("nan") == nil)
     }
 
+    @Test func quitCanLeavePrintSettingsOpenOrStopWithoutWaitingForAppKit() async throws {
+        _ = NSApplication.shared
+        let root = testTemporaryDirectory.appending(path: UUID().uuidString)
+        let workspace = testWorkspace(supportDirectory: root)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let window = NSWindow(contentRect: .zero, styleMask: [], backing: .buffered, defer: true)
+        var reply: ((Bool) -> Void)?
+        var accepted: Bool?
+        await withCheckedContinuation { presented in
+            workspace.printTask = Task {
+                defer { workspace.printTask = nil }
+                accepted = await PrintNative.waitForSettings(in: window) { callback in
+                    reply = callback
+                    presented.resume()
+                }
+            }
+        }
+        defer { workspace.printTask?.cancel() }
+        let answer = try #require(reply)
+        var prompts: [Workspace.QuitPrompt] = []
+        let stay = await workspace.prepareToQuit { prompts.append($0); return false }.value
+        #expect(!stay && !workspace.isQuitting && accepted == nil)
+        let quit = await workspace.prepareToQuit { prompts.append($0); return true }.value
+        #expect(quit && prompts == [.stopPrint(settingsOpen: false), .stopPrint(settingsOpen: false)])
+        #expect(accepted == false && workspace.printTask == nil)
+        answer(true)
+        #expect(accepted == false)
+    }
+
     @Test func onlySheetsOfferPaperSizeAndOrientationInThePrintPanel() {
         _ = NSApplication.shared
         let roll = PrintNative.settingsPanel(isRoll: true).options

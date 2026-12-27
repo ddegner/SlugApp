@@ -132,9 +132,9 @@ struct ReviewCustomSort: Sendable {
         metadata: XMPMetadata? = nil,
         camera: ReviewSortCameraFacts? = nil,
         captureDate: Date? = nil,
-        rating: Int = 0,
-        label: LocalLabel = .none,
-        tagged: Bool = false,
+        rating: Int? = 0,
+        label: LocalLabel? = LocalLabel.none,
+        tagged: Bool? = false,
         hasCrop: Bool? = nil,
         portableLabel: String? = nil
     ) -> Keys {
@@ -145,11 +145,11 @@ struct ReviewCustomSort: Sendable {
             case .file(let field): field.value(for: capture, captureDate: captureDate)
             case .camera(let field): camera?[field]
             case .editorial(let field): field.value(in: metadata)
-            case .mark(.rating): .number(Decimal(rating))
-            case .mark(.className): label == .none ? nil : .text(label.title)
-            case .mark(.label): .textValue(portableLabel ?? (label == .none ? nil : label.title))
-            case .mark(.classNumber): .number(Decimal(label.photoMechanicClass))
-            case .mark(.tag): .number(Decimal(tagged ? 1 : 0))
+            case .mark(.rating): rating.map { .number(Decimal($0)) }
+            case .mark(.className): label.flatMap { $0 == .none ? nil : .text($0.title) }
+            case .mark(.label): .textValue(portableLabel ?? label.flatMap { $0 == .none ? nil : $0.title })
+            case .mark(.classNumber): label.map { .number(Decimal($0.photoMechanicClass)) }
+            case .mark(.tag): tagged.map { .number(Decimal($0 ? 1 : 0)) }
             case .crop: hasCrop.map { .number(Decimal($0 ? 1 : 0)) }
             }
         }

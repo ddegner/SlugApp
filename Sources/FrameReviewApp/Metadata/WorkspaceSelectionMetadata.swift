@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import FrameReviewCore
 import Observation
 
@@ -140,6 +140,13 @@ struct SelectionMetadataDeparture {
     enum Edit {
         case selection(SelectionMetadataSession)
         case paste(SingleEditorialPaste)
+
+        @MainActor var origin: ReviewMode {
+            switch self {
+            case .selection(let session): session.origin
+            case .paste(let paste): paste.origin
+            }
+        }
     }
 
     let id = UUID()
@@ -258,8 +265,19 @@ extension Workspace {
         when leaves: @autoclosure () -> Bool = true,
         window: ReviewWindow? = nil, resume: @escaping @MainActor () -> Void
     ) -> Bool {
-        deferDeparture(in: tabID, matching: includes, when: leaves) { edit in
+        deferDeparture(in: tabID, matching: includes, when: { _ in leaves() }) { edit in
             SelectionMetadataDeparture(edit: edit, window: window ?? keyReviewWindow, resume: resume)
+        }
+    }
+
+    /// Closing the other window leaves the editor open. If its window is
+    /// already gone, resolve the edit before closing the last review window.
+    func deferReviewWindowClose(_ role: ReviewWindow, resume: @escaping @MainActor () -> Void) -> Bool {
+        deferDeparture(in: activeID, matching: { _ in true }, when: { edit in
+            let owner = edit.origin.window
+            return owner == role || windowRouter.window(for: owner)?.isVisible != true
+        }) { edit in
+            SelectionMetadataDeparture(edit: edit, window: role, resume: resume)
         }
     }
 
@@ -271,7 +289,7 @@ extension Workspace {
         window: ReviewWindow? = nil, resume: @escaping @MainActor ([PhotoCapture]) -> Void
     ) -> Bool {
         // Destructive commands must resolve overlapping edits even in a different tab.
-        deferDeparture(in: affected == nil ? tab.id : nil, matching: affected ?? { _ in true }, when: leaves) { edit in
+        deferDeparture(in: affected == nil ? tab.id : nil, matching: affected ?? { _ in true }, when: { _ in leaves() }) { edit in
             let selection = PhotoFileSelection(photos(), lease: tab.lease)
             return SelectionMetadataDeparture(edit: edit, window: window ?? keyReviewWindow, resume: { [weak self, weak tab] in
                 guard let self, let tab, activeTab === tab, tab.lease === selection.lease else { return }
@@ -285,12 +303,12 @@ extension Workspace {
     }
 
     private func deferDeparture(
-        in tabID: UUID?, matching includes: (String) -> Bool, when leaves: () -> Bool,
+        in tabID: UUID?, matching includes: (String) -> Bool, when leaves: (SelectionMetadataDeparture.Edit) -> Bool,
         request: (SelectionMetadataDeparture.Edit) -> SelectionMetadataDeparture
     ) -> Bool {
         let state = selectionMetadataState
         if state.departure != nil { return true }
-        guard let edit = pendingMetadataEdit(in: tabID, matching: includes), leaves() else { return false }
+        guard let edit = pendingMetadataEdit(in: tabID, matching: includes), leaves(edit) else { return false }
         let departure = request(edit)
         // Apply and ⌘S already made the decision. Never present a choice while waiting for their write.
         if !waitForDepartureSave(departure) { state.departure = departure }
@@ -317,13 +335,22 @@ extension Workspace {
         }
     }
 
+    func selectionLeavesEdit(in tab: ReviewTab, mode: ReviewMode, selecting ids: Set<String>, focus: PhotoCapture?) -> Bool {
+        let next = tab.editingTarget(in: mode, selection: ids, focus: focus)
+        switch pendingMetadataEdit(in: tab.id) {
+        case .selection(let session): return session.origin != mode || next != .group(session.scope.captureIDs)
+        case .paste(let paste): return paste.origin != mode || next != .single(paste.capture)
+        case nil: return false
+        }
+    }
+
     func selectionMetadataScopeChanges(
-        in tab: ReviewTab, scope: ReviewScope? = nil, selectedIDs: Set<String>? = nil,
+        in tab: ReviewTab, scope: ReviewScope? = nil,
         ratings enabledRatings: Set<Int>? = nil, colors enabledColors: Set<LocalLabel>? = nil,
         filenameQuery: String? = nil, marks projectedMarks: [String: LocalMark]? = nil
     ) -> Bool {
         let paste = editorialPastes.values.first { $0.tabID == tab.id && $0.draft.hasPendingChanges }
-        let ids = selectedIDs ?? tab.selection
+        let ids = tab.selection
         // Test the current photo against the proposed filters even when it isn't selected.
         // Keep the actual selection separate so Show Selected still excludes it.
         var candidates = ids
@@ -575,17 +602,17 @@ extension Workspace {
     private func synchronizeSelectionMetadataScope(_ scope: SelectionMetadataScope?) {
         let state = selectionMetadataState
         guard scope != state.presentedScope else { return }
-        if let previous = state.presentedScope, let session = state.sessions[previous], session.isDirty,
-           selectionMetadataScope(in: session.origin) == previous { return }
-        cancelSelectionMetadataLoad()
-        if let previous = state.presentedScope, let session = state.sessions[previous] {
-            if session.isDirty {
+        if let previous = state.presentedScope, let session = state.sessions[previous], session.isDirty {
+            if !isCurrentSelectionMetadataSession(session) {
                 deferSelectionMetadataDeparture(in: previous.tabID, resume: { [weak self] in
                     self?.refreshSelectionMetadata()
                 })
-            } else if !session.isSaving {
-                state.sessions.removeValue(forKey: previous)
             }
+            return
+        }
+        cancelSelectionMetadataLoad()
+        if let previous = state.presentedScope, let session = state.sessions[previous], !session.isSaving {
+            state.sessions.removeValue(forKey: previous)
         }
         state.presentedScope = scope
     }

@@ -1413,7 +1413,9 @@ final class XMPStoreTests: XCTestCase {
     func testExplicitPortableLabelsAndClearsWinOverNumericFallback() async throws {
         try await withFixture { sidecar in
             let jpeg = sidecar.deletingPathExtension().appendingPathExtension("jpg")
-            try writeJPEGWithReviewColor(classPacket("5", label: "Desk color"), to: jpeg)
+            let packet = String(decoding: classPacket("5", label: "Desk color"), as: UTF8.self)
+                .replacingOccurrences(of: "/>", with: #" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" photoshop:Credit="Agency"/>"#)
+            try writeJPEGWithReviewColor(Data(packet.utf8), to: jpeg)
             let sidecar = jpeg.appendingPathExtension("xmp")
             try classPacket("7").write(to: sidecar)
             let store = XMPStore()
@@ -1450,6 +1452,24 @@ final class XMPStoreTests: XCTestCase {
             XCTAssertNil(rejectedFocused.portableLabel)
             XCTAssertNil(rejectedFocused.values.label)
             XCTAssertNotNil(rejectedFocused.sidecarWriteError)
+            XCTAssertEqual(rejectedFocused.values.credit, "Agency")
+            let selection = try await store.readSelectionEditorialMetadata(for: capture)
+            XCTAssertEqual(selection.values.credit, rejectedFocused.values.credit)
+            XCTAssertNil(selection.values.label)
+        }
+    }
+
+    func testBrokenEmbeddedPacketKeepsIndependentSidecarMarksAndBlocksFallback() async throws {
+        try await withFixture { sidecar in
+            let jpeg = sidecar.deletingPathExtension().appendingPathExtension("jpg")
+            try writeJPEGWithReviewColor(Data("<x:xmpmeta".utf8), to: jpeg)
+            let raw = sidecar.deletingPathExtension().appendingPathExtension("nef")
+            try Data([0]).write(to: raw)
+            let store = XMPStore()
+            _ = try await store.apply(.init(rating: .set(4)), to: sidecar, expected: .missing)
+            let marks = try await store.readReviewMarks(sidecar: sidecar, embedded: raw, pairedJPEG: jpeg)
+            XCTAssertEqual(marks.rating, 4)
+            XCTAssertEqual(marks.unreadable, [.tag, .label])
         }
     }
 

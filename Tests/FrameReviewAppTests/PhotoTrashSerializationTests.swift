@@ -532,7 +532,7 @@ struct PhotoTrashSerializationTests {
         #expect(workspace.pendingTrashCaptureIDs == Set(photos.prefix(2).map(\.id)))
         #expect(workspace.trashingPhotoIDs == [photos[0].id])
         if stop == "quit" {
-            let quit = workspace.prepareToQuit { true }
+            let quit = workspace.prepareToQuit { $0 == .stopTransfer(isRename: false) }
             let deadline = ContinuousClock.now + .seconds(3)
             while workspace.transferWorkflow.fileJobs.contains(where: { !$0.task.isCancelled }),
                   ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }

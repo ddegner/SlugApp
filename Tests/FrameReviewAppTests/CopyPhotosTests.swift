@@ -1534,7 +1534,8 @@ struct CopyPhotosTests {
 
         _ = try #require(workspace.commitTransfer(draft))
         var stopConfirmed = false
-        let quit = workspace.prepareToQuit {
+        let quit = workspace.prepareToQuit { prompt in
+            #expect(prompt == .stopTransfer(isRename: false))
             stopConfirmed = true
             return true
         }

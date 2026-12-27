@@ -81,7 +81,10 @@ extension Workspace {
                       afterSelection: (@MainActor () -> Void)? = nil) {
         guard let tab = activeTab, tab.mode == .survey, tab.survey.position[id] != nil,
               let capture = tab.byID[id] else { return }
-        if deferPhotoCommand(retaining: [capture], in: tab, resume: { [weak self] photos in
+        if deferPhotoCommand(retaining: [capture], in: tab, when: point != nil || afterSelection != nil || selectionLeavesEdit(
+            in: tab, mode: .survey, selecting: tab.selectionAfterChoosing(id, in: .survey, extending: modifiers.contains(.shift),
+                                                                        toggling: modifiers.contains(.command)), focus: capture
+        ), resume: { [weak self] photos in
             self?.chooseSurvey(photos[0].id, modifiers: modifiers, inspectAt: point, afterSelection: afterSelection)
         }) { return }
         if let point {
