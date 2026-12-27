@@ -20,7 +20,7 @@ final class MetadataReadCache {
         fileprivate init(_ capture: PhotoCapture, lease: FolderLease, workspace: Workspace, reader: XMPStore) {
             self.capture = capture
             self.lease = lease
-            generation = workspace.metadataSaves.generations[capture.id, default: 0]
+            generation = workspace.metadataSaves.generation(for: capture.id)
             order = workspace.preferences.metadataReadOrder
             pending = Task.immediate { [order] in
                 defer { withExtendedLifetime(lease) {} }
@@ -32,7 +32,7 @@ final class MetadataReadCache {
 
         fileprivate func matches(_ photo: PhotoCapture, lease: FolderLease, workspace: Workspace) -> Bool {
             capture == photo && self.lease === lease && order == workspace.preferences.metadataReadOrder
-                && generation == workspace.metadataSaves.generations[photo.id, default: 0]
+                && generation == workspace.metadataSaves.generation(for: photo.id)
         }
 
         func value() async -> XMPReviewMetadata? {

@@ -406,16 +406,17 @@ extension Workspace {
         }
         let history = beginReviewAction("Receive Drop", leases: [destination.lease].compactMap { $0 }, targets: [])
         let id = history.id
-        func dropSources(_ files: [FolderLease]) -> PhotoFileSelection? {
+        func dropSourceCandidates(_ files: [FolderLease]) -> PhotoFileSelection? {
             guard let first = files.first else { return nil }
-            let matches = reviewedSources(for: files.map(\.url))
+            let matches = reviewedSourceCandidates(for: files.map(\.url))
             return matches.isEmpty ? nil : PhotoFileSelection(matches, lease: first)
         }
-        let initial = selection ?? dropSources(files)
-        func accept(_ inputs: PhotoFileSelection) {
-            acceptFileCommand(inputs, transferID: id, access: move ? .removal : .read, explicitFiles: selection == nil)
+        let initial = selection ?? dropSourceCandidates(files)
+        func accept(_ inputs: PhotoFileSelection, provisional: Bool = false) {
+            acceptFileCommand(inputs, transferID: id, access: move ? .removal : .read,
+                              explicitFiles: selection == nil, provisional: provisional)
         }
-        if let initial { accept(initial) }
+        if let initial { accept(initial, provisional: selection == nil && !files.isEmpty) }
         let status = JobStatus(id: id, workflow: .application, phase: .preparing, destination: folder?.path,
                                   titleOverride: move && selection != nil ? "Moving Photos" : "Receiving Drop")
         transferWorkflow.enqueueFileJob(status) { [self] in
@@ -426,16 +427,50 @@ extension Workspace {
                 if let inputs { finishFileCommand(inputs) }
                 if let staging { try? FileManager.default.removeItem(at: staging) }
             }
+            if selection == nil, let preliminary = inputs, !files.isEmpty {
+                let exact = await Self.filterMatchingMembersOffMain(candidates: preliminary.captures, files: files.map(\.url))
+                if exact.isEmpty {
+                    finishFileCommand(preliminary)
+                    inputs = nil
+                } else {
+                    let exactIDs = Set(exact.map(\.id))
+                    let targetSelection = exact == preliminary.captures ? preliminary : PhotoFileSelection(exact, lease: preliminary.lease)
+                    if let cmd = metadataSaves.fileCommands.removeValue(forKey: ObjectIdentifier(preliminary)) {
+                        let recomputedProblem = exact.lazy.compactMap { cmd.provisionalProblems[$0.id] }.first
+                        // Narrow barrier first (releases any waiters only on non-matching same-name photos).
+                        metadataSaves.worker.narrowFileBarrier(cmd.barrier, to: exact, problem: recomputedProblem)
+                        // Filter the frozen admission-time selection writes (never re-read live writes after await).
+                        let filteredEarlier = cmd.earlierByCapture.filter { !$0.captureIDs.isDisjoint(with: exactIDs) }
+                        metadataSaves.fileCommands[ObjectIdentifier(targetSelection)] = .init(
+                            targetSelection, barrier: cmd.barrier, earlierByCapture: filteredEarlier
+                        )
+                        // Release frozen autosave snapshots for excluded same-name candidates (zero premature flush),
+                        // and flush ONLY the pre-existing snapshots frozen at admission for confirmed drop targets.
+                        for (captureID, snapshot) in cmd.provisionalAutosaves {
+                            if exactIDs.contains(captureID) {
+                                submitFrozenProvisionalAutosave(snapshot, aheadOfBarrier: cmd.barrier.id)
+                            } else {
+                                releaseProvisionalAutosave(snapshot, barrierID: cmd.barrier.id)
+                            }
+                        }
+                    }
+                    inputs = targetSelection
+                }
+            }
             var received = await receive()
             // Providers can identify their files only on delivery. A queued
             // successor cannot be made a dependency of the current worker.
-            if files.isEmpty, inputs == nil, let delivered = dropSources(received.files) {
-                accept(delivered)
-                inputs = delivered
-                if transferWorkflow.fileJobs.count > 1,
-                   let command = metadataSaves.fileCommands[ObjectIdentifier(delivered)],
-                   !command.files.isEmpty || !command.edits.isEmpty || !command.earlier.isEmpty {
-                    received.failures.append("The dropped files arrived during another change to these photos. Check the files before dropping them again.")
+            if files.isEmpty, inputs == nil, let first = received.files.first {
+                let matches = await reviewedSourcesOffMain(for: received.files.map(\.url))
+                if !matches.isEmpty {
+                    let delivered = PhotoFileSelection(matches, lease: first)
+                    accept(delivered)
+                    inputs = delivered
+                    if transferWorkflow.fileJobs.count > 1,
+                       let command = metadataSaves.fileCommands[ObjectIdentifier(delivered)],
+                       command.hasEarlierDependencies {
+                        received.failures.append("The dropped files arrived during another change to these photos. Check the files before dropping them again.")
+                    }
                 }
             }
             let folders = await received.folders()
@@ -481,10 +516,10 @@ extension Workspace {
         }
     }
 
-    func reserveDrop(_ plan: FileJob, for drop: PhotoDropPlan) throws {
+    func reserveDrop(_ plan: FileJob, for drop: PhotoDropPlan) async throws {
         let paths = plan.items.flatMap { [$0.source, $0.destination] }
         if let reason = newTransferPlanBlock(for: paths, excluding: plan.id) { throw HandoffAdmissionError(reason: reason) }
-        if hasUnfinishedMetadataEdit(removing: drop.filesToRemove(in: plan)) {
+        if await hasUnfinishedMetadataEditOffMain(removing: drop.filesToRemove(in: plan)) {
             throw HandoffAdmissionError(reason: "Finish the metadata edits before moving or replacing these files.")
         }
         transferWorkflow.reservations?[plan.id] = TransferReservation(

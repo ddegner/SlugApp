@@ -66,9 +66,9 @@ struct CopyPhotosTests {
             if batch { workspace.discardSelectionMetadataEdits() }
             else { workspace.discardEditorialPaste(for: frame) }
         }
-        #expect(workspace.hasUnfinishedMetadataEdit(removing: [frame.sidecar]))
-        #expect(workspace.hasUnfinishedMetadataEdit(removing: [PhotoLibrary.resolvedMemberURL(frame.sidecar)]))
-        #expect(!workspace.hasUnfinishedMetadataEdit(removing: [PhotoLibrary.resolvedMemberURL(raw.primary.url)]))
+        #expect(await workspace.hasUnfinishedMetadataEditOffMain(removing: [frame.sidecar]))
+        #expect(await workspace.hasUnfinishedMetadataEditOffMain(removing: [PhotoLibrary.resolvedMemberURL(frame.sidecar)]))
+        #expect(await !workspace.hasUnfinishedMetadataEditOffMain(removing: [PhotoLibrary.resolvedMemberURL(raw.primary.url)]))
         let output = fixture.root.appending(path: "Copies", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         _ = workspace.access.authorize(fixture.root)
@@ -83,7 +83,7 @@ struct CopyPhotosTests {
         #expect(try await operations.job(id: id) == nil)
         #expect(try fixture.contents(of: output).isEmpty)
         #expect(try Data(contentsOf: frame.sidecar) == Data(Self.sidecar.utf8))
-        #expect(!workspace.hasUnfinishedMetadataEdit(removing: [raw.primary.url]))
+        #expect(await !workspace.hasUnfinishedMetadataEditOffMain(removing: [raw.primary.url]))
 
         // Replace and Keep Both resolve the same conflict to different files.
         let incoming = try frame.files.map { file in
@@ -109,6 +109,201 @@ struct CopyPhotosTests {
         let copy = try await operations.confirmPhotoTransfer(preview, choices: preview.keepBothChoices, beforeCommit: reserve)
         #expect(copy != nil)
         #expect(workspace.pendingMetadataEdit(matching: { $0 == frame.id }) != nil)
+    }
+
+    @Test func droppingPhotoInFolderAIgnoresFailedEditOnSameNamedPhotoInFolderBWhileProtectingExactSidecarAndParentAlias() async throws {
+        let root = testPrivateDirectory.appending(path: "same-name-drop-\(UUID())", directoryHint: .isDirectory)
+        let folderA = root.appending(path: "A", directoryHint: .isDirectory)
+        let folderB = root.appending(path: "B", directoryHint: .isDirectory)
+        let aliasA = root.appending(path: "AliasA", directoryHint: .isDirectory)
+        let output = root.appending(path: "Output", directoryHint: .isDirectory)
+        let support = root.appending(path: "Support", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folderA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: folderB, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: aliasA, withDestinationURL: folderA)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let imageBytes = try jpeg(.green)
+        let fileA = folderA.appending(path: "photo.jpg")
+        let fileB = folderB.appending(path: "photo.jpg")
+        try imageBytes.write(to: fileA)
+        try imageBytes.write(to: fileB)
+        // Standalone JPEGs own <filename>.xmp (photo.jpg.xmp).
+        let sidecarAURL = folderA.appending(path: "photo.jpg.xmp")
+        let sidecarBURL = folderB.appending(path: "photo.jpg.xmp")
+        try Data(Self.sidecar.utf8).write(to: sidecarAURL)
+        try Data(Self.sidecar.utf8).write(to: sidecarBURL)
+
+        let longDebounce = ReviewDebounceClock { _ in try await Task.sleep(for: .seconds(60)) }
+        let workspace = testWorkspace(supportDirectory: support, metadataClock: longDebounce)
+        workspace.preferences.metadataWriteMode = .sidecar
+        workspace.refreshHistory()
+        await workspace.historyTask?.value
+        _ = workspace.access.authorize(root)
+        workspace.addTab(FolderLease(folderA))
+        await workspace.activeTab?.scanTask?.value
+        let tabA = try #require(workspace.activeTab)
+        let photoA = try #require(tabA.captures.first)
+        try #require(photoA.sidecar == sidecarAURL)
+        workspace.addTab(FolderLease(folderB))
+        await workspace.activeTab?.scanTask?.value
+        let tabB = try #require(workspace.activeTab)
+        let photoB = try #require(tabB.captures.first)
+        try #require(photoB.sidecar == sidecarBURL)
+        defer {
+            workspace.close(tabA)
+            workspace.close(tabB)
+        }
+
+        // 1. Record a failed write AND start a pending autosave via updateInspectorMetadata on B/photo.jpg
+        // while A/photo.jpg is clean. Dropping A/photo.jpg must ignore B's failed edit and leave B's pending
+        // autosave and sidecar untouched.
+        workspace.marksStore.recordRejectedEdit(XMPPatch(rating: .set(4)), for: photoB, policy: .sidecar, reason: "Simulated failure on B")
+        workspace.folderTabs.activate(tabB.id)
+        tabB.choose(photoB.id, extending: false, toggling: false)
+        workspace.loadFocusedMetadata()
+        await workspace.focusedMetadataTask?.value
+        workspace.updateInspectorMetadata(photoB, in: tabB, surfaceMode: .grid) { $0.caption = "Mid-typing on B" }
+        try #require(workspace.drafts[photoB.id]?.isDirty == true)
+        try #require(workspace.hasScheduledMetadataAutosave(for: photoB))
+        let sidecarBBytesBeforeDrop = try Data(contentsOf: photoB.sidecar)
+
+        // Exact alias / sidecar protection: B's draft blocks B's owned sidecar, NOT A/photo.jpg or AliasA/photo.jpg!
+        #expect(await workspace.hasUnfinishedMetadataEditOffMain(removing: [photoB.sidecar]))
+        #expect(await !workspace.hasUnfinishedMetadataEditOffMain(removing: [fileA]))
+        #expect(await !workspace.hasUnfinishedMetadataEditOffMain(removing: [aliasA.appending(path: "photo.jpg")]))
+
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        try #require(board.writeObjects([fileA as NSURL]))
+        try #require(workspace.receivePhotoDrop(board, into: output, opensFolders: false, move: false))
+        await workspace.dropTransferTask?.value
+        #expect(FileManager.default.fileExists(atPath: output.appending(path: "photo.jpg").path))
+        #expect(workspace.hasScheduledMetadataAutosave(for: photoB))
+        #expect(try Data(contentsOf: photoB.sidecar) == sidecarBBytesBeforeDrop)
+
+        // 2. Now switch to tabA (which legitimately flushes B on focus departure), start a REAL pending
+        // autosave on A/photo.jpg, and drop A/photo.jpg into a second output folder. Flushing A's real
+        // pending autosave ahead of the provisional drop barrier must NEVER deadlock.
+        let output2 = root.appending(path: "Output2", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: output2, withIntermediateDirectories: true)
+        workspace.folderTabs.activate(tabA.id)
+        tabA.choose(photoA.id, extending: false, toggling: false)
+        workspace.loadFocusedMetadata()
+        await workspace.focusedMetadataTask?.value
+        await workspace.metadataSaves.drainWrites()
+        let sidecarBBytesBeforeSecondDrop = try Data(contentsOf: photoB.sidecar)
+        let refreshedA = try #require(tabA.byID[photoA.id])
+        workspace.updateInspectorMetadata(refreshedA, in: tabA, surfaceMode: .grid) { $0.caption = "Pre-barrier flushed A" }
+        try #require(workspace.hasScheduledMetadataAutosave(for: refreshedA))
+        #expect(await workspace.hasUnfinishedMetadataEditOffMain(removing: [refreshedA.sidecar]))
+        #expect(await workspace.hasUnfinishedMetadataEditOffMain(removing: [aliasA.appending(path: "photo.jpg")]))
+        #expect(await workspace.hasUnfinishedMetadataEditOffMain(removing: [aliasA.appending(path: refreshedA.sidecar.lastPathComponent)]))
+
+        let board2 = NSPasteboard.withUniqueName()
+        defer { board2.releaseGlobally() }
+        try #require(board2.writeObjects([fileA as NSURL]))
+        try #require(workspace.receivePhotoDrop(board2, into: output2, opensFolders: false, move: false))
+        await workspace.dropTransferTask?.value
+        #expect(FileManager.default.fileExists(atPath: output2.appending(path: "photo.jpg").path))
+        #expect(!workspace.hasScheduledMetadataAutosave(for: refreshedA))
+        #expect(try await workspace.metadata.read(refreshedA.sidecar).metadata.caption == "Pre-barrier flushed A")
+        #expect(try Data(contentsOf: photoB.sidecar) == sidecarBBytesBeforeSecondDrop)
+    }
+
+    @Test(arguments: [(false, "After copy"), (true, "After copy"), (true, "")])
+    func provisionalDropFreezesOnlyPreExistingTypingAndSeparatesSynchronousPostDropEdits(
+        _ hasEarlierTyping: Bool, _ replacement: String
+    ) async throws {
+        let root = testPrivateDirectory.appending(path: "drop-ordering-\(UUID())", directoryHint: .isDirectory)
+        let folderA = root.appending(path: "A", directoryHint: .isDirectory)
+        let folderB = root.appending(path: "B", directoryHint: .isDirectory)
+        let output = root.appending(path: "Output", directoryHint: .isDirectory)
+        let support = root.appending(path: "Support", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folderA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: folderB, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let imageBytes = try jpeg(.green)
+        let fileA = folderA.appending(path: "photo.jpg")
+        let fileB = folderB.appending(path: "photo.jpg")
+        try imageBytes.write(to: fileA)
+        try imageBytes.write(to: fileB)
+
+        let longDebounce = ReviewDebounceClock { _ in try await Task.sleep(for: .seconds(60)) }
+        let workspace = testWorkspace(supportDirectory: support, metadataClock: longDebounce)
+        workspace.preferences.metadataWriteMode = .sidecarAndJPEG
+        workspace.refreshHistory()
+        await workspace.historyTask?.value
+        _ = workspace.access.authorize(root)
+
+        workspace.addTab(FolderLease(folderA))
+        await workspace.activeTab?.scanTask?.value
+        let tabA = try #require(workspace.activeTab)
+        let photoA = try #require(tabA.captures.first)
+
+        workspace.addTab(FolderLease(folderB))
+        await workspace.activeTab?.scanTask?.value
+        let tabB = try #require(workspace.activeTab)
+        let photoB = try #require(tabB.captures.first)
+        defer {
+            workspace.close(tabA)
+            workspace.close(tabB)
+        }
+
+        // Active B, B focused and loaded.
+        workspace.folderTabs.activate(tabB.id)
+        tabB.choose(photoB.id, extending: false, toggling: false)
+        workspace.loadFocusedMetadata()
+        await workspace.focusedMetadataTask?.value
+
+        if hasEarlierTyping {
+            workspace.updateInspectorMetadata(photoB, in: tabB, surfaceMode: .grid) { $0.caption = "Before copy" }
+            try #require(workspace.hasScheduledMetadataAutosave(for: photoB))
+        }
+
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        try #require(board.writeObjects([fileB as NSURL]))
+
+        // Edit or clear the caption before the asynchronous drop can resolve its targets.
+        try #require(workspace.receivePhotoDrop(board, into: output, opensFolders: false, move: false))
+        let laterCaption = replacement.isEmpty ? nil : replacement
+        workspace.updateInspectorMetadata(photoB, in: tabB, surfaceMode: .grid) { $0.caption = laterCaption }
+        if laterCaption != nil { try #require(workspace.hasScheduledMetadataAutosave(for: photoB)) }
+
+        await workspace.dropTransferTask?.value
+
+        let copied = output.appending(path: "photo.jpg")
+        try #require(FileManager.default.fileExists(atPath: copied.path))
+        let copiedEmbedded = try await workspace.metadata.readEmbedded(copied)
+        let expectedCopiedCaption: String? = hasEarlierTyping ? "Before copy" : nil
+        #expect(copiedEmbedded.caption == expectedCopiedCaption)
+
+        // Post-drop typing must still be pending on B (never promoted ahead of the copy barrier) and A untouched.
+        let currentB = try #require(tabB.byID[photoB.id])
+        #expect(workspace.hasScheduledMetadataAutosave(for: currentB))
+        #expect(workspace.drafts[photoB.id]?.value.caption == laterCaption)
+        #expect(try Data(contentsOf: fileA) == imageBytes)
+        #expect(!FileManager.default.fileExists(atPath: photoA.sidecar.path))
+
+        // The later edit belongs only to the source.
+        workspace.finishMetadataAutosave(for: photoB.id)
+        await workspace.metadataSaves.drainWrites()
+        #expect(!workspace.hasScheduledMetadataAutosave(for: try #require(tabB.byID[photoB.id])))
+
+        let sourceEmbedded = try await workspace.metadata.readEmbedded(fileB)
+        #expect((sourceEmbedded.caption ?? "") == replacement)
+        #expect(try await workspace.metadata.readEmbedded(copied).caption == expectedCopiedCaption)
+
+        // Undo must revert just the later edit.
+        let undo = workspace.reviewCommandAction(.undoReview, surfaceMode: .grid)
+        try #require(undo.isEnabled)
+        undo.perform()
+        await workspace.reviewUndoTask?.value
+        #expect(try await workspace.metadata.readEmbedded(fileB).caption == expectedCopiedCaption)
     }
 
     @Test(arguments: [false, true])

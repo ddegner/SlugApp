@@ -85,26 +85,52 @@ extension Workspace {
         return transferBlock(for: capture)
     }
 
-    /// File lists protect the supplied members, including a lone sidecar.
-    /// Filter by name before resolving parent aliases in a large open folder.
-    func matchingMembers(of files: [URL]) -> (PhotoCapture) -> Bool {
-        func key(_ value: String) -> String { PhotoLibrary.identifierComponent(value, caseSensitive: false) }
-        let names = Set(files.map { key($0.lastPathComponent) })
-        let paths = Set(files.map { key(PhotoLibrary.resolvedMemberURL($0).path) })
-        return { photo in
-            photo.files.contains { file in
-                names.contains(key(file.url.lastPathComponent)) && paths.contains(key(PhotoLibrary.resolvedMemberURL(file.url).path))
-            }
+    /// Pure in-memory filename pre-filter (zero syscalls on `@MainActor`) for synchronous
+    /// barrier reservation before resolving aliases off the main actor.
+    func reviewedSourceCandidates(for files: [URL]) -> [PhotoCapture] {
+        guard !files.isEmpty else { return [] }
+        let names = Set(files.map { PhotoLibrary.identifierComponent($0.lastPathComponent, caseSensitive: false) })
+        return collectReviewedCandidates { photo in
+            photo.files.contains { names.contains(PhotoLibrary.identifierComponent($0.url.lastPathComponent, caseSensitive: false)) }
         }
     }
 
-    func reviewedSources(for files: [URL]) -> [PhotoCapture] {
-        guard !files.isEmpty else { return [] }
-        let matches = matchingMembers(of: files)
+    /// Resolve parent aliases off `@MainActor`, keeping exact Finder members.
+    func reviewedSourcesOffMain(for files: [URL]) async -> [PhotoCapture] {
+        let candidates = reviewedSourceCandidates(for: files)
+        guard !candidates.isEmpty else { return [] }
+        return await Self.filterMatchingMembersOffMain(candidates: candidates, files: files)
+    }
+
+    static func filterMatchingMembersOffMain(candidates: [PhotoCapture], files: [URL]) async -> [PhotoCapture] {
+        guard !candidates.isEmpty, !files.isEmpty else { return [] }
+        return await Task.detached(priority: .utility) {
+            func key(_ value: String) -> String { PhotoLibrary.identifierComponent(value, caseSensitive: false) }
+            var resolvedParents: [URL: URL] = [:]
+            func resolvedPath(for url: URL) -> String {
+                let parent = url.deletingLastPathComponent()
+                let resolvedParent = resolvedParents[parent] ?? {
+                    let resolved = parent.resolvingSymlinksInPath()
+                    resolvedParents[parent] = resolved
+                    return resolved
+                }()
+                return key(resolvedParent.appending(path: url.lastPathComponent).path)
+            }
+            let names = Set(files.map { key($0.lastPathComponent) })
+            let paths = Set(files.map(resolvedPath))
+            return candidates.filter { photo in
+                photo.files.contains { file in
+                    names.contains(key(file.url.lastPathComponent)) && paths.contains(resolvedPath(for: file.url))
+                }
+            }
+        }.value
+    }
+
+    private func collectReviewedCandidates(_ include: (PhotoCapture) -> Bool) -> [PhotoCapture] {
         var seen = Set<String>()
         var photos = [PhotoCapture]()
         func consider(_ photo: PhotoCapture) {
-            if !seen.contains(photo.id), matches(photo) {
+            if !seen.contains(photo.id), include(photo) {
                 seen.insert(photo.id)
                 photos.append(photo)
             }
@@ -118,7 +144,8 @@ extension Workspace {
     /// control to the UI. Waiting on a live queue here would include later edits.
     func acceptFileCommand(
         _ inputs: PhotoFileSelection, transferID: UUID? = nil,
-        access: MetadataSaveCoordinator.FileCommand.Access = .read, roots: [URL] = [], explicitFiles: Bool = false
+        access: MetadataSaveCoordinator.FileCommand.Access = .read, roots: [URL] = [],
+        explicitFiles: Bool = false, provisional: Bool = false
     ) {
         let key = ObjectIdentifier(inputs)
         precondition(metadataSaves.fileCommands[key] == nil)
@@ -130,33 +157,52 @@ extension Workspace {
             })
         }
         let readsMetadata = access.pairedJPEG == nil && access != .editorialSnapshot
-        if readsMetadata {
-            for id in draftStore.pendingAutosaveIDs where ids.contains(id) { finishMetadataAutosave(for: id) }
-        } else if let pairedJPEG = access.pairedJPEG {
-            for photo in captures where preferences.metadataWriteMode.requestsProjection(of: reviewSource(photo, pairedJPEG: pairedJPEG), in: photo) {
-                finishMetadataAutosave(for: photo.id)
+        if !provisional {
+            if readsMetadata {
+                for id in draftStore.pendingAutosaveIDs where ids.contains(id) { finishMetadataAutosave(for: id) }
+            } else if let pairedJPEG = access.pairedJPEG {
+                for photo in captures where preferences.metadataWriteMode.requestsProjection(of: reviewSource(photo, pairedJPEG: pairedJPEG), in: photo) {
+                    finishMetadataAutosave(for: photo.id)
+                }
             }
         }
-        let earlier = readsMetadata ? selectionMetadataWrites(for: ids) + ids.compactMap { metadataSaves.sidecarChecks[$0] } : []
-        let files = metadataSaves.fileCommands.values.filter { file in
-            (access == .journal && file.access == .journal) || ids.contains(where: file.includes) || file.selection.captureIDs.contains { id in
-                roots.contains { PhotoLibrary.captureID(id, isWithin: $0) }
-            }
-        }
+        let earlierByCapture = readsMetadata ? selectionMetadataWritesByScope(for: ids) : []
         // Finder and Continue supply individual files. Only final conflict choices identify removals.
-        var problem = ids.lazy.compactMap { self.pendingMutationBlock(for: $0) }.first
-        if problem == nil, readsMetadata && !explicitFiles {
-            problem = captures.lazy.compactMap { self.unsubmittedProblem(for: $0) }.first
+        var problem: String? = nil
+        var provisionalProblems: [String: String] = [:]
+        if provisional {
+            // Snapshot per-capture admission-time problems before registering this provisional barrier
+            // so narrowing after off-main alias resolution never inspects itself or races with finishing saves.
+            for photo in captures {
+                if let issue = pendingMutationBlock(for: photo.id) {
+                    provisionalProblems[photo.id] = issue
+                } else if explicitFiles, hasUnorderedWrite(for: photo.id) {
+                    provisionalProblems[photo.id] = "Wait for the metadata save for \(photo.filename)."
+                }
+            }
+        } else {
+            problem = ids.lazy.compactMap { self.pendingMutationBlock(for: $0) }.first
+            if problem == nil, readsMetadata && !explicitFiles {
+                problem = captures.lazy.compactMap { self.unsubmittedProblem(for: $0) }.first
+            }
+            if explicitFiles, let photo = captures.first(where: { hasUnorderedWrite(for: $0.id) }) {
+                problem = "Wait for the metadata save for \(photo.filename)."
+            }
+            if !roots.isEmpty, problem == nil {
+                problem = folderMetadataBlock(for: roots, at: .accepting)
+            }
         }
-        if explicitFiles, let photo = captures.first(where: { hasUnorderedWrite(for: $0.id) }) {
-            problem = "Wait for the metadata save for \(photo.filename)."
-        }
-        if !roots.isEmpty, problem == nil {
-            problem = folderMetadataBlock(for: roots, at: .accepting)
-        }
-        metadataSaves.fileCommands[key] = .init(inputs, access: access, roots: roots, transferID: transferID,
-                                               earlier: earlier, files: files, problem: problem,
-                                               explicitFiles: explicitFiles, candidates: metadataSaves.acceptedEdits)
+        let barrier = metadataSaves.worker.acceptFileBarrier(
+            captures: captures, access: access, roots: roots, transferID: transferID,
+            problem: problem, explicitFiles: explicitFiles
+        )
+        let provisionalAutosaves = (provisional && readsMetadata)
+            ? freezeProvisionalAutosaves(for: ids, barrierID: barrier.id)
+            : [:]
+        metadataSaves.fileCommands[key] = .init(
+            inputs, barrier: barrier, earlierByCapture: earlierByCapture,
+            provisionalProblems: provisionalProblems, provisionalAutosaves: provisionalAutosaves
+        )
     }
 
     func hasUnorderedWrite(for id: String) -> Bool {
@@ -196,56 +242,24 @@ extension Workspace {
     func awaitEarlierMetadata(for inputs: PhotoFileSelection) async throws {
         guard let command = metadataSaves.fileCommands[ObjectIdentifier(inputs)] else { throw CancellationError() }
         if let problem = command.problem { throw HandoffAdmissionError(reason: problem) }
-        for file in command.files {
-            try Task.checkCancellation()
-            await file.wait()
-            if let photo = inputs.captures.first(where: { file.failedRenames.contains($0.id) }) {
-                throw HandoffAdmissionError(reason: "\(photo.filename). The earlier rename did not finish. Review the name before continuing.")
-            }
-        }
-        if let original = command.explicitSources, original != inputs.captures.map(\.primary.url) {
-            throw HandoffAdmissionError(reason: "A supplied file moved. Check the source files before continuing.")
-        }
         for task in command.earlier {
             try Task.checkCancellation()
             await task.value
         }
-        for edit in command.edits { await edit.task?.value }
-        try Task.checkCancellation()
-        // A rejected input (for example an unsaved caption) cannot be
-        // presented as the approved version. A partial publication instead
-        // needs the per-destination check in executionHandoffBlock.
-        if let pairedJPEG = command.access.pairedJPEG {
-            for photo in inputs.captures {
-                let image = reviewSource(photo, pairedJPEG: pairedJPEG)
-                if let issue = marksStore.entry(for: photo.id).failedWrites[image.url] {
-                    throw HandoffAdmissionError(reason: issue.message)
-                }
-                let last = command.edits.last { $0.writes(image, in: photo) }
-                if let outcome = last?.result?.outcomes.first(where: { $0.id == photo.id }),
-                   outcome.files.first(where: { $0.url == image.url })?.outcome != .verified {
-                    throw HandoffAdmissionError(reason: "Couldn’t confirm the metadata for \(image.url.lastPathComponent).")
-                }
-                guard image.isCurrent() else { throw FileOperationError.changed(image.url) }
-            }
-            return
-        }
-        var required = command.ids
-        if !command.roots.isEmpty {
-            for edit in command.edits { required.formUnion(edit.positions.keys.filter { command.includes($0) }) }
-        }
-        for edit in command.edits.reversed() {
-            guard let result = edit.result else { throw CancellationError() }
-            for outcome in result.outcomes where required.remove(outcome.id) != nil {
-                if outcome.status.needsAttention && outcome.status != .partial {
-                    throw HandoffAdmissionError(reason: "\(outcome.filename). \(outcome.detail ?? "The metadata save did not finish.")")
-                }
-            }
+        do {
+            try await metadataSaves.worker.awaitFileBarrier(command.barrier)
+        } catch let error as MetadataPlanningError {
+            throw HandoffAdmissionError(reason: error.message)
         }
     }
 
     func finishFileCommand(_ inputs: PhotoFileSelection) {
-        metadataSaves.fileCommands.removeValue(forKey: ObjectIdentifier(inputs))?.finish()
+        if let command = metadataSaves.fileCommands.removeValue(forKey: ObjectIdentifier(inputs)) {
+            for snapshot in command.provisionalAutosaves.values {
+                releaseProvisionalAutosave(snapshot, barrierID: command.barrier.id)
+            }
+            metadataSaves.worker.finishFileBarrier(command.barrier)
+        }
     }
 
     func needsDeliveryMetadataWait(for captures: [PhotoCapture]) -> Bool {
@@ -257,15 +271,17 @@ extension Workspace {
 
     /// Every frozen selection follows the same image through verified writes
     /// and grouping changes. File commands discover their sidecars at execution.
-    func advanceHandoffPhoto(_ id: String, updating update: (PhotoCapture) -> PhotoCapture) {
-        advanceHandoffMetadataCapture(id, updating: update)
+    func advanceHandoffPhoto(_ id: String, updating update: @escaping @Sendable (PhotoCapture) -> PhotoCapture,
+                             workerAlreadyAdvanced: Bool = false) {
+        advanceHandoffMetadataCapture(id, updating: update, workerAlreadyAdvanced: workerAlreadyAdvanced)
         transferWorkflow.pendingDrop?.advance(id, updating: update)
         presentedRenameDraft?.selection?.advance(id, updating: update)
     }
 
-    func advanceHandoffMetadataCapture(_ id: String, updating update: (PhotoCapture) -> PhotoCapture) {
+    func advanceHandoffMetadataCapture(_ id: String, updating update: @escaping @Sendable (PhotoCapture) -> PhotoCapture,
+                                       workerAlreadyAdvanced: Bool = false) {
         selectionMetadataState.departure?.targets?.advance(id, updating: update)
-        metadataSaves.advanceAcceptedCapture(id, updating: update)
+        if !workerAlreadyAdvanced { metadataSaves.worker.advanceCapture(id, updating: update) }
         for command in metadataSaves.fileCommands.values { command.selection.advance(id, updating: update) }
         copyDraft?.selection?.advance(id, updating: update)
         printLayout.selection?.inputs.advance(id, updating: update)

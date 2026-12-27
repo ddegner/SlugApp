@@ -343,7 +343,7 @@ struct JPEGEmbeddingTests {
         let capture = try #require(tab.captures.first)
         let plan = try await workspace.metadata.planCaptureWrite(XMPPatch(), to: capture, policy: .jpeg)
         #expect(plan.mode == .verifyImageOnly)
-        let writer = workspace.metadataWriter(in: tab, lease: tab.lease, recordingChanges: nil)
+        let writer = CaptureMetadataWriter(store: workspace.metadata, images: workspace.embeddingMetadataWriter, folder: tab.lease.url)
         let (result, pending) = try await writer.commit(plan, for: capture, jobID: UUID())
         #expect(try await workspace.metadata.readReviewMetadata(for: capture).values.caption == "Embedded caption")
         #expect(result.imageOnlyCapture == capture)

@@ -332,6 +332,8 @@ public actor XMPStore {
     private let queue: DispatchSerialQueue
     private let beforePublish: (@Sendable () throws -> Void)?
     private let afterExchange: (@Sendable () -> Void)?
+    private let beforeVerify: (@Sendable () throws -> Void)?
+    private let beforeRead: (@Sendable () throws -> Void)?
     private var selectionEditorialCache: (digest: Data, values: XMPMetadata, snapshot: XMPSnapshot)?
     private var emptyEditorialPasteCache: (patch: XMPPatch, creators: [String], write: PreparedSidecarWrite)?
     private var emptyLiteralSidecarCache: (patch: XMPPatch, preparesProjection: Bool, write: PreparedSidecarWrite)?
@@ -344,18 +346,25 @@ public actor XMPStore {
         queue = DispatchSerialQueue(label: "FrameReviewCore.XMP", qos: qos)
         beforePublish = nil
         afterExchange = nil
+        beforeVerify = nil
+        beforeRead = nil
     }
 
     init(beforePublish: @escaping @Sendable () throws -> Void) {
         queue = DispatchSerialQueue(label: "FrameReviewCore.XMP", qos: .userInitiated)
         self.beforePublish = beforePublish
         afterExchange = nil
+        beforeVerify = nil
+        beforeRead = nil
     }
 
-    init(beforePublish: @escaping @Sendable () throws -> Void, afterExchange: @escaping @Sendable () -> Void) {
+    init(beforePublish: @escaping @Sendable () throws -> Void, afterExchange: @escaping @Sendable () -> Void,
+         beforeVerify: (@Sendable () throws -> Void)? = nil, beforeRead: (@Sendable () throws -> Void)? = nil) {
         queue = DispatchSerialQueue(label: "FrameReviewCore.XMP", qos: .userInitiated)
         self.beforePublish = beforePublish
         self.afterExchange = afterExchange
+        self.beforeVerify = beforeVerify
+        self.beforeRead = beforeRead
     }
 
     public func read(_ sidecar: URL) throws -> XMPSnapshot {
@@ -395,6 +404,7 @@ public actor XMPStore {
     ) throws -> XMPReviewMetadata {
         ReviewTrace.record("metadata_read_begin")
         defer { ReviewTrace.record("metadata_read_end") }
+        try beforeRead?()
         return try readReviewMetadata(for: capture, requiresExistingSidecar: requiresExistingSidecar,
                                       metadataReaderVersion: .current, readOrder: readOrder)
     }
@@ -449,6 +459,7 @@ public actor XMPStore {
     public func verifyInterruptedSidecar(
         for capture: PhotoCapture, intended: XMPVersion, readOrder: MetadataReadOrder = .default
     ) throws -> VerifiedInterruptedSidecar {
+        try beforeVerify?()
         guard intended.exists else { throw XMPStoreError.conflict }
         guard try !PhotoLibrary.captureGroupHasChanged(capture) else { throw XMPStoreError.sourceChanged }
         let review = try readReviewMetadata(for: capture, requiresExistingSidecar: false, readOrder: readOrder)

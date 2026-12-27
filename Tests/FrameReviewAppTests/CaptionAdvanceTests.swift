@@ -1656,11 +1656,14 @@ struct CaptionAdvanceTests {
             #expect(workspace.metadataPending.contains(photo.id))
 
             workspace.updateInspectorMetadata(photo, in: tab, surfaceMode: .grid) { $0.caption = "Second caption" }
+            let secondEdit = try #require(workspace.reviewUndoHistory.next(.undo))
             workspace.runReviewHistory(.undo)
             await workspace.reviewUndoTask?.value
             let undone = try await workspace.metadata.readEmbedded(photo.primary.url)
             #expect(undone.caption == "First caption")
             #expect(workspace.reviewUndoHistory.next(.undo) != nil)
+            #expect(!workspace.hasScheduledMetadataAutosave(for: photo))
+            #expect(workspace.reviewUndoHistory.next(.redo)?.id == secondEdit.id)
 
             workspace.runReviewHistory(.redo)
             await workspace.reviewUndoTask?.value

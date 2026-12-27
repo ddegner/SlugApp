@@ -39,4 +39,12 @@ enum ReviewMarkValue: Equatable {
         case .tag(let picked): XMPPatch(iptc: [.photoMechanicTag: .set(.text(picked ? "True" : "False"))])
         }
     }
+
+    var coreValue: MetadataMarkValue {
+        switch self {
+        case .rating(let number): .rating(number)
+        case .label(let label): .label(label == .none ? nil : label.portableValue)
+        case .tag(let picked): .tag(picked)
+        }
+    }
 }

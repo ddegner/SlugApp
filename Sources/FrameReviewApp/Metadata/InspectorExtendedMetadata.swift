@@ -1,3 +1,4 @@
+import FrameReviewCore
 import SwiftUI
 
 /// All Details editors use the same main and extended grids, including their tab order.

@@ -48,8 +48,9 @@ actor LocationPackLibrary {
         return try installed()
     }
 
-    func places(for coordinates: Set<GPSCoordinate>) throws -> [GPSCoordinate: OfflinePlace] {
+    func places(for coordinates: Set<GPSCoordinate>, stop: @Sendable () -> Bool = { false }) throws -> [GPSCoordinate: OfflinePlace] {
         guard !coordinates.isEmpty else { return [:] }
+        if stop() { throw CancellationError() }
         try Task.checkCancellation()
         let resolver: OfflinePlaceLookup
         if let lookup {
@@ -60,6 +61,7 @@ actor LocationPackLibrary {
         }
         var places: [GPSCoordinate: OfflinePlace] = [:]
         for coordinate in coordinates {
+            if stop() { throw CancellationError() }
             try Task.checkCancellation()
             places[coordinate] = try resolver.place(latitude: coordinate.latitude, longitude: coordinate.longitude)
         }

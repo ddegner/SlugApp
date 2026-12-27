@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 @testable import FrameReviewApp
 @testable import FrameReviewCore
@@ -736,6 +737,665 @@ struct MetadataCommitTests {
             gate.resume()
             await workspace.metadataSaves.drainWrites()
             #expect(try field("description", in: context.photo.sidecar) == "Sidecar")
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func chainedToggleTagAfterFirstFailureLeavesPhotoUntagged(interveningRating: Bool) async throws {
+        let gate = EmbeddingGate(failingCalls: [1])
+        try await withPhotos(.sidecarOnly, gate: gate) { context in
+            let workspace = context.workspace
+            workspace.preferences.autoAdvance = false
+            let photo = context.photo
+            try context.command(.toggleTag)
+            let firstAction = try #require(workspace.reviewUndoHistory.next(.undo))
+            if interveningRating {
+                try context.command(.rate4)
+            }
+            try context.command(.toggleTag)
+            let secondAction = try #require(workspace.reviewUndoHistory.next(.undo))
+            #expect(secondAction !== firstAction)
+            await workspace.metadataSaves.drainWrites()
+            #expect(gate.calls == (interveningRating ? 3 : 2))
+            let reader = XMPStore()
+            let marks = try await reader.readReviewMarks(for: [try context.current()],
+                                                         readOrder: workspace.preferences.metadataReadOrder).first ?? nil
+            #expect(marks?.tagged == false)
+            #expect(try field("Tagged", in: photo.sidecar) == "False")
+            #expect(!workspace.marksStore.entry(for: photo.id).displayedTag)
+            if interveningRating {
+                #expect(try field("Rating", in: photo.sidecar) == "4")
+                #expect(workspace.ratings[photo.id] == 4)
+            }
+            #expect(firstAction.settled && secondAction.settled)
+            #expect(workspace.reviewUndoHistory.next(.undo) === secondAction)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func chainedToggleTagOnUnreadTaggedJPEGPreservesTag(failFirst: Bool) async throws {
+        let gate = EmbeddingGate(failingCalls: failFirst ? [1] : [])
+        try await withPhotos(.standaloneJPEG, gate: gate) { context in
+            let workspace = context.workspace
+            workspace.preferences.autoAdvance = false
+            let photo = context.photo
+            // Write Tagged=True directly to the JPEG and clear any cached tag read so it is genuinely unread.
+            let direct = XMPStore()
+            let existing = try await direct.readJPEG(photo.primary)
+            _ = try await direct.embedJPEG(ReviewMarkValue.tag(true).patch, in: photo.primary, expected: existing.version)
+            let refreshed = try await scanTestCaptures(in: context.tab.lease.url)
+            context.tab.replaceCaptures(refreshed, complete: true, marks: [:], ratings: [:])
+            let unread = try context.current()
+            workspace.marksStore.setPortableTag(nil, for: unread.id, version: nil)
+            try #require(!workspace.marksStore.entry(for: unread.id).displayedTag)
+            context.tab.choose(unread.id, extending: false, toggling: false)
+
+            try context.command(.toggleTag)
+            let firstAction = try #require(workspace.reviewUndoHistory.next(.undo))
+            try context.command(.toggleTag)
+            let secondAction = try #require(workspace.reviewUndoHistory.next(.undo))
+            #expect(secondAction !== firstAction)
+            await workspace.metadataSaves.drainWrites()
+            let saved = try await direct.readReviewMarks(for: [try context.current()],
+                                                         readOrder: workspace.preferences.metadataReadOrder).first ?? nil
+            #expect(saved?.tagged == true)
+            #expect(try field("Tagged", in: context.jpeg) == "True")
+            #expect(workspace.marksStore.entry(for: unread.id).displayedTag)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func chainedToggleTagAcrossMixedOverlappingGroupsAndExplicitCommands(thirdTagged: Bool) async throws {
+        let gate = EmbeddingGate(failingCalls: [1])
+        try await withMetadataFrames(count: 3, paired: false, writer: XMPStore(),
+                                     sidecars: XMPStore(beforePublish: gate.pause)) { workspace, tab, frames, _ in
+            workspace.preferences.autoAdvance = false
+            workspace.preferences.metadataWriteMode = .sidecar
+            let direct = XMPStore()
+            let a = frames[0], b = frames[1], c = frames[2]
+            _ = try await direct.apply(ReviewMarkValue.tag(true).patch, to: a.sidecar, expected: .missing, sourceFiles: [a.primary])
+            if thirdTagged {
+                _ = try await direct.apply(ReviewMarkValue.tag(true).patch, to: c.sidecar, expected: .missing, sourceFiles: [c.primary])
+            }
+            let refreshed = try await scanTestCaptures(in: tab.lease.url)
+            tab.replaceCaptures(refreshed, complete: true, marks: [:], ratings: [:])
+            let curA = try #require(tab.byID[a.id])
+            let curB = try #require(tab.byID[b.id])
+            let curC = try #require(tab.byID[c.id])
+
+            // Group 1: [A(tagged), B(untagged)] -> resolves to tag(true), fails on first sidecar publish.
+            tab.selection = [curA.id, curB.id]
+            tab.focus = curA.id
+            let first = try #require(workspace.registerReviewMark(nil, for: [curA, curB], in: tab, mode: .grid))
+            // Group 2: [B, C] overlapping on B -> B's earlier accepted intent is true; C's disk value decides!
+            tab.selection = [curB.id, curC.id]
+            tab.focus = curB.id
+            let second = try #require(workspace.registerReviewMark(nil, for: [curB, curC], in: tab, mode: .grid))
+            await first.value
+            await second.value
+            await workspace.metadataSaves.drainWrites()
+
+            let expected = !thirdTagged
+            let bMarks = try await direct.readReviewMarks(for: [try #require(tab.byID[curB.id])], readOrder: .default).first ?? nil
+            let cMarks = try await direct.readReviewMarks(for: [try #require(tab.byID[curC.id])], readOrder: .default).first ?? nil
+            #expect(bMarks?.tagged == expected)
+            #expect(cMarks?.tagged == expected)
+
+            // Explicit Tag followed immediately by Toggle Tag on B (even if explicit fails) -> toggles to untagged.
+            let failExplicit = EmbeddingGate(failingCalls: [1])
+            try await withPhotos(.sidecarOnly, gate: failExplicit) { ctx in
+                ctx.workspace.preferences.autoAdvance = false
+                try ctx.command(.tag)
+                try ctx.command(.toggleTag)
+                await ctx.workspace.metadataSaves.drainWrites()
+                let marks = try await direct.readReviewMarks(for: [try ctx.current()], readOrder: .default).first ?? nil
+                #expect(marks?.tagged == false)
+                #expect(!ctx.workspace.marksStore.entry(for: ctx.photo.id).displayedTag)
+            }
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func partialRatingFailureUnderJPEGFirstReadOrderMatchesNormalReader(jpegHasInitialRating: Bool) async throws {
+        let gate = EmbeddingGate(failingCalls: jpegHasInitialRating ? [2] : [1])
+        try await withPhotos(.rawPlusJPEG, gate: gate) { context in
+            let workspace = context.workspace
+            let photo = context.photo
+            workspace.preferences.autoAdvance = false
+            workspace.preferences.metadataReadOrder = .jpegSidecarRAW
+            if jpegHasInitialRating {
+                try context.command(.rate2)
+                await workspace.metadataSaves.drainWrites()
+                try #require(try field("Rating", in: context.jpeg) == "2")
+                try #require(try field("Rating", in: photo.sidecar) == "2")
+                try #require(workspace.ratings[photo.id] == 2)
+            }
+
+            try context.command(.rate5)
+            await workspace.metadataSaves.drainWrites()
+
+            let current = try context.current()
+            let normalMarks = try await XMPStore().readReviewMarks(for: [current], readOrder: .jpegSidecarRAW).first ?? nil
+            let expectedAfterFailure = jpegHasInitialRating ? 2 : 5
+            try #require(try field("Rating", in: photo.sidecar) == "5")
+            try #require(try field("Rating", in: context.jpeg) == (jpegHasInitialRating ? "2" : nil))
+            #expect(normalMarks?.rating == expectedAfterFailure)
+            #expect(workspace.ratings[photo.id] == expectedAfterFailure)
+            #expect(workspace.marksStore.entry(for: photo.id).displayedRating == expectedAfterFailure)
+            #expect(workspace.marksStore.entry(for: photo.id).rating == expectedAfterFailure)
+            #expect(workspace.retryableInspectorWrite(for: current) != nil)
+
+            // Explicit Save repairs the failed JPEG and updates display to 5.
+            try context.command(.saveMetadata)
+            await workspace.metadataSaves.drainWrites()
+            #expect(try field("Rating", in: context.jpeg) == "5")
+            #expect(try field("Rating", in: photo.sidecar) == "5")
+            #expect(workspace.ratings[photo.id] == 5)
+            #expect(!workspace.marksStore.hasFailedWrite(for: photo.id))
+
+            // Undo repair returns JPEG to its prior state and display matches the normal reader.
+            workspace.runReviewHistory(.undo)
+            await workspace.reviewUndoTask?.value
+            #expect(try field("Rating", in: context.jpeg) == (jpegHasInitialRating ? "2" : nil))
+            #expect(try field("Rating", in: photo.sidecar) == "5")
+            #expect(workspace.ratings[photo.id] == expectedAfterFailure)
+
+            // Redo repair restores 5 on both files and display.
+            workspace.runReviewHistory(.redo)
+            await workspace.reviewUndoTask?.value
+            #expect(try field("Rating", in: context.jpeg) == "5")
+            #expect(try field("Rating", in: photo.sidecar) == "5")
+            #expect(workspace.ratings[photo.id] == 5)
+        }
+    }
+
+    @Test func rapidFourThenFivePreservesDisplayedAndDraftRatingThroughDelayedFirstCompletion() async throws {
+        let gate = EmbeddingGate(pauses: 2)
+        try await withPhotos(.rawPlusJPEG, gate: gate, pauseSidecar: true) { context in
+            let workspace = context.workspace
+            let photo = context.photo
+            workspace.preferences.autoAdvance = false
+            context.tab.selection = [photo.id]
+
+            // Queue 4 stars (pauses at sidecar gate 1), then immediately queue 5 stars while 4 is waiting,
+            // and type an unsaved caption edit while both ratings are in flight.
+            try context.command(.rate4)
+            try await gate.wait(for: 1)
+            try context.command(.rate5)
+            workspace.updateMetadata(try context.current()) { $0.caption = "Draft in progress" }
+            #expect(workspace.ratings[photo.id] == 5)
+            #expect(workspace.marksStore.entry(for: photo.id).displayedRating == 5)
+
+            // Release 4 so its sidecar + JPEG finish while 5 pauses at sidecar gate 2.
+            gate.resume()
+            try await gate.wait(for: 2)
+
+            // Inspect transient state WHILE 5 is still paused after 4 has completed:
+            // 4 must never flash back onto displayed rating or draft, and newer typing stays intact with no spurious dirty fields.
+            #expect(workspace.ratings[photo.id] == 5)
+            #expect(workspace.marksStore.entry(for: photo.id).displayedRating == 5)
+            #expect(workspace.marksStore.entry(for: photo.id).rating == 4)
+            #expect(workspace.drafts[photo.id]?.value.rating == 5)
+            #expect(workspace.drafts[photo.id]?.value.caption == "Draft in progress")
+            #expect(Array(workspace.drafts[photo.id]?.edits.keys ?? [:].keys) == [.metadata(.caption)])
+            #expect(context.tab.focus == photo.id)
+            #expect(context.tab.selection == [photo.id])
+            #expect(try field("Rating", in: photo.sidecar) == "4")
+
+            // Release 5 and verify final files and clean draft separation.
+            gate.resume()
+            await workspace.metadataSaves.drainWrites()
+            #expect(workspace.ratings[photo.id] == 5)
+            #expect(workspace.marksStore.entry(for: photo.id).rating == 5)
+            #expect(workspace.drafts[photo.id]?.value.rating == 5)
+            #expect(workspace.drafts[photo.id]?.value.caption == "Draft in progress")
+            #expect(Array(workspace.drafts[photo.id]?.edits.keys ?? [:].keys) == [.metadata(.caption)])
+            #expect(try field("Rating", in: photo.sidecar) == "5")
+            #expect(try field("Rating", in: context.jpeg) == "5")
+            #expect(context.tab.focus == photo.id)
+            #expect(context.tab.selection == [photo.id])
+        }
+    }
+
+    @Test func queuedColorChangeKeepsDraftCleanWithoutSpuriousLabelEdit() async throws {
+        let gate = EmbeddingGate(pauses: 1)
+        try await withPhotos(.sidecarOnly, gate: gate) { context in
+            let workspace = context.workspace
+            let photo = context.photo
+            workspace.preferences.autoAdvance = false
+            try context.command(.colorRed)
+            try await gate.wait(for: 1)
+            try context.command(.colorBlue)
+            #expect(workspace.marksStore.entry(for: photo.id).displayedLabel == "Blue")
+            gate.resume()
+            await workspace.metadataSaves.drainWrites()
+            let draft = try #require(workspace.drafts[photo.id])
+            #expect(draft.baseline.label == "Blue")
+            #expect(draft.value.label == "Blue")
+            #expect(!draft.isDirty)
+            #expect(try field("Label", in: photo.sidecar) == "Blue")
+        }
+    }
+
+    @Test func failedSecondRatingRevertsOptimisticDraftRatingWithoutLosingEdits() async throws {
+        let gate = EmbeddingGate(pauses: 1, failingCalls: [2])
+        try await withPhotos(.sidecarOnly, gate: gate) { context in
+            let workspace = context.workspace
+            let photo = context.photo
+            workspace.preferences.autoAdvance = false
+            try context.command(.rate4)
+            try await gate.wait(for: 1)
+            try context.command(.rate5)
+            workspace.updateMetadata(try context.current()) { $0.caption = "Keep this draft" }
+            gate.resume()
+            await workspace.metadataSaves.drainWrites()
+            let draft = try #require(workspace.drafts[photo.id])
+            #expect(try field("Rating", in: photo.sidecar) == "4")
+            #expect(workspace.ratings[photo.id] == 4)
+            #expect(workspace.marksStore.entry(for: photo.id).rating == 4)
+            #expect(draft.baseline.rating == 4)
+            #expect(draft.value.rating == 4)
+            #expect(draft.value.caption == "Keep this draft")
+            #expect(Array(draft.edits.keys) == [.metadata(.caption)])
+        }
+    }
+
+    @Test func secondCaptionSaveAfterRawPlusJPEGProjectionSucceeds() async throws {
+        try await withPhotos(.rawPlusJPEG) { context in
+            let workspace = context.workspace
+            let photo = context.photo
+            workspace.preferences.autoAdvance = false
+            try context.edit { $0.caption = "First caption" }
+            try context.command(.saveMetadata)
+            await workspace.metadataSaves.drainWrites()
+            let current = try context.current()
+            let draft = try #require(workspace.drafts[photo.id])
+            #expect(draft.matches(current))
+            #expect(workspace.inspectorDraft(for: current) != nil)
+            try context.edit { $0.caption = "Second caption" }
+            let action = workspace.metadataSaveAction(in: .grid, displayed: current)
+            #expect(action.isEnabled)
+            action.perform()
+            await workspace.metadataSaves.drainWrites()
+            for file in context.outputs {
+                #expect(try field("description", in: file) == "Second caption")
+            }
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func partialInspectorSavePreservesNewerTypingDuringDelayedRereadAndDoesNotStampOnThrownRead(failReadback: Bool) async throws {
+        // Gate the actual reread inside reconcilePartialInspectorWrite (loadFocusedMetadata uses
+        // focusedMetadataReader, so call 1 on sidecarStore is the reread after JPEG fails).
+        let embedGate = EmbeddingGate(failingCalls: [1])
+        let readCalls = OSAllocatedUnfairLock(initialState: 0)
+        let readEntered = DispatchSemaphore(value: 0)
+        let readRelease = DispatchSemaphore(value: 0)
+        let sidecarStore = XMPStore(beforePublish: {}, afterExchange: {}, beforeRead: {
+            let call = readCalls.withLock { count in
+                count += 1
+                return count
+            }
+            if call == 1 {
+                readEntered.signal()
+                _ = readRelease.wait(timeout: .now() + .seconds(10))
+                if failReadback { throw CocoaError(.fileReadCorruptFile) }
+            }
+        })
+        let clock = ReviewDebounceClock { _ in try await Task.sleep(for: .seconds(60)) }
+        try await withMetadataFrames(count: 2, paired: true,
+                                     writer: XMPStore(beforePublish: embedGate.pause),
+                                     sidecars: sidecarStore, clock: clock) { workspace, tab, photos, _ in
+            defer { readRelease.signal() }
+            workspace.preferences.autoAdvance = false
+            workspace.preferences.metadataWriteMode = .sidecarAndJPEG
+            workspace.preferences.metadataReadOrder = .jpegSidecarRAW
+            let photo = photos[0]
+            let jpeg = try #require(photo.raster?.url)
+            // Write initial caption "Old on JPEG" to JPEG directly before loading draft.
+            let direct = XMPStore()
+            let existing = try await direct.readJPEG(photo.raster!)
+            _ = try await direct.embedJPEG(XMPPatch(caption: .set("Old on JPEG")), in: photo.raster!, expected: existing.version)
+            let scanned = try await scanTestCaptures(in: tab.lease.url)
+            tab.replaceCaptures(scanned, complete: true, marks: [:], ratings: [:])
+            let current = try #require(tab.byID[photo.id])
+            tab.choose(current.id, extending: false, toggling: false)
+            workspace.loadFocusedMetadata()
+            await workspace.focusedMetadataTask?.value
+            try #require(workspace.drafts[photo.id]?.value.caption == "Old on JPEG")
+
+            workspace.updateInspectorMetadata(current, in: tab, surfaceMode: .grid) { $0.caption = "Submitted caption" }
+            workspace.saveMetadata(current, in: tab, surfaceMode: .grid)
+
+            // Wait until reconcilePartialInspectorWrite has actually entered readReviewMetadata (call 1 on sidecarStore).
+            try await waitUntil { readCalls.withLock { $0 } >= 1 }
+            // Type newer text DURING the reread suspension; moving draft sampling above the await would lose this!
+            workspace.updateMetadata(try #require(tab.byID[photo.id])) { $0.caption = "Edited during reread" }
+            readRelease.signal()
+            await workspace.metadataSaves.drainWrites()
+
+            let draft = try #require(workspace.drafts[photo.id])
+            #expect(draft.value.caption == "Edited during reread")
+            #expect(draft.isDirty)
+            #expect(try field("description", in: photo.sidecar) == "Submitted caption")
+            #expect(try field("description", in: jpeg) == "Old on JPEG")
+            #expect(workspace.marksStore.hasFailedWrite(for: photo.id))
+            let presentation = InspectorPresentationSnapshot(workspace: workspace, tab: tab).save
+            if failReadback {
+                #expect(workspace.draftStore.session(for: photo.id).revision == nil)
+                #expect(workspace.ratingVersions[photo.id] == nil)
+                #expect(draft.baseline.caption == "Old on JPEG")
+                #expect(presentation?.conflict?.isKnown == false)
+                #expect(presentation?.conflict?.readError != nil)
+            } else {
+                #expect(draft.baseline.caption == "Old on JPEG")
+                #expect(presentation?.conflict?.isKnown == true)
+                #expect(presentation?.conflict?.currentValues?.caption == "Old on JPEG")
+            }
+        }
+    }
+
+    @Test func conflictSnapshotExposesKnownOnDiskValuesWithoutStealingDraft() async throws {
+        try await withPhotos(.sidecarOnly) { context in
+            let workspace = context.workspace
+            let photo = context.photo
+            workspace.preferences.autoAdvance = false
+            try context.edit { $0.caption = "Initial" }
+            try context.command(.saveMetadata)
+            await workspace.metadataSaves.drainWrites()
+            let saved = try await workspace.metadata.read(photo.sidecar)
+
+            // User starts editing local draft, while an outside app changes the sidecar on disk.
+            try context.edit { $0.caption = "Local draft" }
+            _ = try await XMPStore().apply(XMPPatch(caption: .set("Outside caption")),
+                                           to: photo.sidecar, expected: saved.version, sourceFiles: [photo.primary])
+            try context.command(.saveMetadata)
+            await workspace.metadataSaves.drainWrites()
+
+            let presentation = InspectorPresentationSnapshot(workspace: workspace, tab: context.tab).save
+            let conflict = try #require(presentation?.conflict)
+            #expect(conflict.isKnown)
+            #expect(conflict.currentValues?.caption == "Outside caption")
+            #expect(conflict.differences.contains {
+                $0.field == .common(.caption) && $0.inFile == "Outside caption" && $0.proposed == "Local draft"
+            })
+            #expect(workspace.drafts[photo.id]?.value.caption == "Local draft")
+            #expect(workspace.drafts[photo.id]?.isDirty == true)
+            #expect(workspace.focusedCapture?.id == photo.id)
+
+            // A non-throwing damaged sidecar (e.g., malformed caption container) must report unknown, never a verified blank.
+            let damaged = Data("""
+            <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+              <rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/">
+                <dc:description><rdf:Bag><rdf:li>Malformed caption</rdf:li></rdf:Bag></dc:description>
+              </rdf:Description>
+            </rdf:RDF>
+            """.utf8)
+            try damaged.write(to: photo.sidecar, options: .atomic)
+            try context.command(.saveMetadata)
+            await workspace.metadataSaves.drainWrites()
+            let damagedPresentation = InspectorPresentationSnapshot(workspace: workspace, tab: context.tab).save
+            let damagedConflict = try #require(damagedPresentation?.conflict)
+            #expect(!damagedConflict.isKnown)
+            #expect(damagedConflict.readError != nil)
+            #expect(workspace.drafts[photo.id]?.value.caption == "Local draft")
+        }
+    }
+
+    @Test func partialSaveRespectsExplicitClearUnreadableAndSidecarRequiredResolver() async throws {
+        // Explicit clear on JPEG blocks XMP fallback under jpegSidecarRAW.
+        let gate = EmbeddingGate(failingCalls: [2])
+        try await withPhotos(.rawPlusJPEG, gate: gate) { context in
+            let workspace = context.workspace
+            let photo = context.photo
+            workspace.preferences.autoAdvance = false
+            workspace.preferences.metadataReadOrder = .jpegSidecarRAW
+            try context.command(.colorNone)
+            await workspace.metadataSaves.drainWrites()
+            try #require(try field("Label", in: context.jpeg) == "")
+            try context.command(.colorRed)
+            await workspace.metadataSaves.drainWrites()
+            let current = try context.current()
+            let normal = try await XMPStore().readReviewMarks(for: [current], readOrder: .jpegSidecarRAW).first ?? nil
+            #expect((normal?.label ?? "") == "")
+            #expect(workspace.marksStore.entry(for: photo.id).displayedLabel == "")
+            #expect(try field("Label", in: photo.sidecar) == "Red")
+        }
+
+        // Unreadable tag on disk fails cleanly for both chained toggles without fabricating an intent.
+        try await withPhotos(.sidecarOnly) { context in
+            let workspace = context.workspace
+            let photo = context.photo
+            workspace.preferences.autoAdvance = false
+            let damaged = Data("""
+            <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+              <rdf:Description rdf:about="" xmlns:photomechanic="http://ns.camerabits.com/photomechanic/1.0/"
+                photomechanic:Tagged="not-a-bool"/>
+            </rdf:RDF>
+            """.utf8)
+            try damaged.write(to: photo.sidecar, options: .atomic)
+            let scanned = try await scanTestCaptures(in: context.tab.lease.url)
+            context.tab.replaceCaptures(scanned, complete: true, marks: [:], ratings: [:])
+            let refreshed = try context.current()
+            context.tab.choose(refreshed.id, extending: false, toggling: false)
+            _ = workspace.registerReviewMark(nil, for: [refreshed], in: context.tab, mode: .grid)
+            _ = workspace.registerReviewMark(nil, for: [refreshed], in: context.tab, mode: .grid)
+            await workspace.metadataSaves.drainWrites()
+            #expect(try Data(contentsOf: photo.sidecar) == damaged)
+            #expect(workspace.marksStore.error(for: photo.id) != nil)
+        }
+    }
+
+    @Test func recheckingReleasedPhotosPreservesNewerSaveAcceptedDuringOnFinished() async throws {
+        try await withPhotos(.sidecarOnly) { context in
+            let workspace = context.workspace
+            let photo = context.photo
+            let (firstHookEnteredStream, firstHookEntered) = AsyncStream<Void>.makeStream()
+            let (firstHookReleaseStream, firstHookRelease) = AsyncStream<Void>.makeStream()
+            let (secondExecReleaseStream, secondExecRelease) = AsyncStream<Void>.makeStream()
+
+            let firstID = UUID()
+            let firstEdit = PendingMetadataEdit(.save(firstID, .sidecar), captures: [photo])
+            let firstHooks = MetadataWriteHooks(
+                onFinished: { _, _, _ in
+                    firstHookEntered.yield()
+                    firstHookEntered.finish()
+                    var it = firstHookReleaseStream.makeAsyncIterator()
+                    _ = await it.next()
+                }
+            )
+            let firstTask = workspace.metadataSaves.register(
+                firstEdit, marks: workspace.marksStore, hooks: firstHooks,
+                submit: { hooks in
+                    workspace.metadataSaves.worker.enqueue(
+                        id: firstID, captures: [photo],
+                        writesImage: { _, _ in false },
+                        execute: { (_, _: Void?, _, _) in MetadataBatch.Result(jobID: firstID, outcomes: []) },
+                        failedPreparation: { e, p in .rejected(e, jobID: firstID, captures: p, policy: .sidecar) },
+                        stoppedWhileQueued: { p in .rejected(CancellationError(), jobID: firstID, captures: p, policy: .sidecar) },
+                        hooks: hooks
+                    )
+                },
+                complete: { _ in },
+                finished: { _ in }
+            )
+
+            // Wait until first job is paused inside its onFinished hook (after Core already computed `released`).
+            var enteredIterator = firstHookEnteredStream.makeAsyncIterator()
+            _ = await enteredIterator.next()
+
+            // Accept a second save on the SAME photo while first's onFinished is suspended, keeping second's execute paused.
+            let secondID = UUID()
+            let secondEdit = PendingMetadataEdit(.save(secondID, .sidecar), captures: [photo])
+            let secondTask = workspace.metadataSaves.register(
+                secondEdit, marks: workspace.marksStore,
+                submit: { hooks in
+                    workspace.metadataSaves.worker.enqueue(
+                        id: secondID, captures: [photo],
+                        writesImage: { _, _ in false },
+                        execute: { (_, _: Void?, _, _) in
+                            var it = secondExecReleaseStream.makeAsyncIterator()
+                            _ = await it.next()
+                            return MetadataBatch.Result(jobID: secondID, outcomes: [])
+                        },
+                        failedPreparation: { e, p in .rejected(e, jobID: secondID, captures: p, policy: .sidecar) },
+                        stoppedWhileQueued: { p in .rejected(CancellationError(), jobID: secondID, captures: p, policy: .sidecar) },
+                        hooks: hooks
+                    )
+                },
+                complete: { _ in },
+                finished: { _ in }
+            )
+
+            // Let first finish completely while second is still paused.
+            firstHookRelease.yield()
+            firstHookRelease.finish()
+            await firstTask.value
+
+            // Both isWriting and hasAdmission MUST remain true because second is still active!
+            #expect(workspace.marksStore.isWriting(photo.id))
+            #expect(workspace.metadataSaves.hasAdmission(for: photo.id))
+            #expect(workspace.metadataSaves.write(for: photo.id) != nil)
+
+            // Release second and verify full cleanup.
+            secondExecRelease.yield()
+            secondExecRelease.finish()
+            await secondTask.value
+            await workspace.metadataSaves.drainWrites()
+            #expect(!workspace.marksStore.isWriting(photo.id))
+            #expect(!workspace.metadataSaves.hasAdmission(for: photo.id))
+            #expect(workspace.metadataSaves.write(for: photo.id) == nil)
+        }
+    }
+
+    @Test func autosaveBoundariesAreIdempotentAcrossViewRecreationFieldDepartureSaveAndNextCloseAndQuit() async throws {
+        let clock = ReviewDebounceClock { _ in try await Task.sleep(for: .seconds(60)) }
+        try await withMetadataFrames(count: 2, paired: false, writer: XMPStore(), clock: clock) { workspace, tab, photos, _ in
+            workspace.preferences.metadataWriteMode = .sidecar
+            workspace.preferences.autoAdvance = false
+            let photo = photos[0]
+            let other = photos[1]
+            tab.choose(photo.id, extending: false, toggling: false)
+            workspace.loadFocusedMetadata()
+            await workspace.focusedMetadataTask?.value
+
+            // 1. Edit caption and fire multiple overlapping autosave flush boundaries (view recreation + onDisappear + onSubmit + field departure).
+            workspace.updateInspectorMetadata(photo, in: tab, surfaceMode: .grid) { $0.caption = "Idempotent caption" }
+            #expect(workspace.hasScheduledMetadataAutosave(for: photo))
+            workspace.finishMetadataAutosave(for: photo.id, in: tab.id)
+            workspace.finishMetadataAutosave(for: photo.id, in: tab.id)
+            workspace.finishMetadataAutosave(for: photo.id)
+            workspace.finishMetadataAutosaves(in: tab)
+            await workspace.metadataSaves.drainWrites()
+
+            #expect(try field("description", in: photo.sidecar) == "Idempotent caption")
+            // Only ONE Undo step must exist for that edit (no duplicate submits or split Undo steps).
+            #expect(workspace.reviewUndoHistory.next(.undo) != nil)
+            let undo = workspace.reviewCommandAction(.undoReview, surfaceMode: .grid)
+            try #require(undo.isEnabled)
+            undo.perform()
+            await workspace.reviewUndoTask?.value
+            #expect(workspace.reviewUndoHistory.next(.undo) == nil)
+            #expect(!FileManager.default.fileExists(atPath: photo.sidecar.path))
+
+            // 2. Edit again and trigger Save & Next (flushes photo and advances cleanly to other).
+            let refreshedPhoto = try #require(tab.byID[photo.id])
+            workspace.updateInspectorMetadata(refreshedPhoto, in: tab, surfaceMode: .grid) { $0.caption = "Saved before next" }
+            let action = workspace.metadataSaveAction(in: .grid, displayed: refreshedPhoto) {
+                workspace.saveMetadata(refreshedPhoto, advance: true, surfaceMode: .grid)
+            }
+            try #require(action.isEnabled)
+            action.perform()
+            await workspace.focusedMetadataTask?.value
+            #expect(workspace.focusedCapture?.id == other.id)
+            // Edit second photo, then close tab (finishes autosave cleanly) and Quit (drains cleanly).
+            let currentOther = try #require(tab.byID[other.id])
+            workspace.updateInspectorMetadata(currentOther, in: tab, surfaceMode: .grid) { $0.caption = "Saved on close" }
+            workspace.close(tab)
+            let quitReady = await workspace.prepareToQuit().value
+            #expect(quitReady)
+            #expect(try field("description", in: photo.sidecar) == "Saved before next")
+            #expect(try field("description", in: other.sidecar) == "Saved on close")
+        }
+    }
+
+    @Test func paneRecreationWithSameActiveTargetAndDetailsVisibleKeepsTypingPendingWhileGenuineDepartureFlushesOnce() async throws {
+        let clock = ReviewDebounceClock { _ in try await Task.sleep(for: .seconds(60)) }
+        try await withMetadataFrames(count: 2, paired: false, writer: XMPStore(), clock: clock) { workspace, tab, photos, _ in
+            workspace.preferences.metadataWriteMode = .sidecar
+            workspace.preferences.autoAdvance = false
+            let photo = photos[0]
+            let other = photos[1]
+            tab.choose(photo.id, extending: false, toggling: false)
+            workspace.loadFocusedMetadata()
+            await workspace.focusedMetadataTask?.value
+
+            // 1. Start typing, then simulate SwiftUI pane layout/recreation (.onDisappear while Details stays visible
+            // and the same photo remains the active editing target). Must keep typing pending with zero writes and
+            // keep the same unsettled Undo reservation (no premature save or history boundary).
+            workspace.updateInspectorMetadata(photo, in: tab, surfaceMode: .grid) { $0.caption = "Part one" }
+            #expect(workspace.hasScheduledMetadataAutosave(for: photo))
+            let reservedUndo = try #require(workspace.reviewUndoHistory.next(.undo))
+            #expect(!reservedUndo.settled)
+            workspace.finishMetadataAutosaveIfDeparting(for: photo.id, in: tab.id, surfaceMode: .grid, detailsVisible: true)
+            workspace.finishMetadataAutosaveIfDeparting(for: photo.id, in: tab.id, surfaceMode: .grid, detailsVisible: true)
+            #expect(workspace.hasScheduledMetadataAutosave(for: photo))
+            #expect(!workspace.metadataSaves.hasWork)
+            #expect(!FileManager.default.fileExists(atPath: photo.sidecar.path))
+            #expect(workspace.reviewUndoHistory.next(.undo)?.id == reservedUndo.id)
+            #expect(!reservedUndo.settled)
+
+            // 2. Make a second edit before genuine departure and recreate the pane again: still pending in the same edit session.
+            workspace.updateInspectorMetadata(photo, in: tab, surfaceMode: .grid) { $0.caption = "Part one + Part two" }
+            workspace.finishMetadataAutosaveIfDeparting(for: photo.id, in: tab.id, surfaceMode: .grid, detailsVisible: true)
+            #expect(workspace.hasScheduledMetadataAutosave(for: photo))
+            #expect(!workspace.metadataSaves.hasWork)
+            #expect(!FileManager.default.fileExists(atPath: photo.sidecar.path))
+            #expect(workspace.reviewUndoHistory.next(.undo)?.id == reservedUndo.id)
+            #expect(!reservedUndo.settled)
+
+            // 3. Genuine hide Details (overlapping prepareFocusForHiding + onChange(isPaneVisible: false) + onDisappear)
+            // flushes ONCE with the combined edit and settles that single Undo step.
+            workspace.prepareFocusForHiding([.details], in: .contactSheet)
+            workspace.finishMetadataAutosaveIfDeparting(for: photo.id, in: tab.id, surfaceMode: .grid, detailsVisible: false)
+            workspace.finishMetadataAutosaveIfDeparting(for: photo.id, in: tab.id, surfaceMode: .grid, detailsVisible: false)
+            await workspace.metadataSaves.drainWrites()
+            #expect(!workspace.hasScheduledMetadataAutosave(for: photo))
+            #expect(reservedUndo.settled)
+            #expect(try field("description", in: photo.sidecar) == "Part one + Part two")
+            let undo = workspace.reviewCommandAction(.undoReview, surfaceMode: .grid)
+            try #require(undo.isEnabled)
+            undo.perform()
+            await workspace.reviewUndoTask?.value
+            #expect(workspace.reviewUndoHistory.next(.undo) == nil)
+            #expect(!FileManager.default.fileExists(atPath: photo.sidecar.path))
+
+            // 4. Genuine navigation (Details still visible, active editing target changed) flushes ONCE.
+            let refreshedPhoto = try #require(tab.byID[photo.id])
+            workspace.updateInspectorMetadata(refreshedPhoto, in: tab, surfaceMode: .grid) { $0.caption = "Flushed on navigate" }
+            #expect(workspace.hasScheduledMetadataAutosave(for: refreshedPhoto))
+            tab.choose(other.id, extending: false, toggling: false)
+            workspace.finishMetadataAutosaveIfDeparting(for: refreshedPhoto.id, in: tab.id, surfaceMode: .grid, detailsVisible: true)
+            workspace.finishMetadataAutosaveIfDeparting(for: refreshedPhoto.id, in: tab.id, surfaceMode: .grid, detailsVisible: true)
+            await workspace.metadataSaves.drainWrites()
+            #expect(!workspace.hasScheduledMetadataAutosave(for: refreshedPhoto))
+            #expect(try field("description", in: photo.sidecar) == "Flushed on navigate")
+
+            // 5. Genuine field departure, tab close, and Quit each flush once cleanly.
+            workspace.loadFocusedMetadata()
+            await workspace.focusedMetadataTask?.value
+            let currentOther = try #require(tab.byID[other.id])
+            workspace.updateInspectorMetadata(currentOther, in: tab, surfaceMode: .grid) { $0.caption = "Field depart" }
+            workspace.finishMetadataAutosave(for: currentOther.id, in: tab.id)
+            await workspace.metadataSaves.drainWrites()
+            #expect(try field("description", in: other.sidecar) == "Field depart")
+
+            let updatedOther = try #require(tab.byID[other.id])
+            workspace.updateInspectorMetadata(updatedOther, in: tab, surfaceMode: .grid) { $0.caption = "Flushed on close" }
+            workspace.close(tab)
+            let quitReady = await workspace.prepareToQuit().value
+            #expect(quitReady)
+            #expect(try field("description", in: other.sidecar) == "Flushed on close")
         }
     }
 

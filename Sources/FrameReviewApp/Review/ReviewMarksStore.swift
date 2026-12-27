@@ -2,15 +2,6 @@ import Foundation
 import FrameReviewCore
 import Observation
 
-struct MetadataWriteIssue: Equatable {
-    var message: String
-    var publicationUncertain: Bool
-    var fields: Set<MetadataTemplateField> = []
-    var needsSavedEmbedding = false
-    // Only a verified embed or Undo of this XMP change settles a companion failure.
-    var sidecarEdits: [MetadataTemplateField: UUID] = [:]
-}
-
 /// Restoring an XMP can also restore a failed companion write. A subsequent
 /// repair has its own receipt on the image that it actually changed.
 struct MetadataIssueChange {
@@ -60,6 +51,7 @@ final class ReviewMarksEntry {
     fileprivate(set) var isLoading = false
     fileprivate(set) var isPending = false
     fileprivate(set) var error: String?
+    fileprivate(set) var conflict: MetadataConflictSnapshot?
     // A reread can clear the inspector message. Only a verified write settles failed fields.
     var failedWrites: [URL: MetadataWriteIssue] = [:]
     var failedFields: Set<MetadataTemplateField> {
@@ -72,9 +64,12 @@ final class ReviewMarksEntry {
     fileprivate var pendingLabel: (id: UUID, value: KnownLabel)?
     fileprivate var pendingTag: (id: UUID, value: Bool)?
     var hasQueuedMark: Bool { pendingRating != nil || pendingLabel != nil || pendingTag != nil }
+    func hasNewerPendingRating(than command: UUID?) -> Bool { pendingRating != nil && pendingRating?.id != command }
+    func hasNewerPendingLabel(than command: UUID?) -> Bool { pendingLabel != nil && pendingLabel?.id != command }
+    func hasNewerPendingTag(than command: UUID?) -> Bool { pendingTag != nil && pendingTag?.id != command }
     var queuedRating: Int? { pendingRating?.value }
     var displayedRating: Int? { queuedRating ?? rating }
-    fileprivate var reviewLabel: KnownLabel? { pendingLabel?.value ?? savedLabel }
+    var reviewLabel: KnownLabel? { pendingLabel?.value ?? savedLabel }
     var displayedLabel: String { reviewLabel?.portable ?? localMark?.label.portableValue ?? "" }
     var displayedColor: LocalLabel { LocalLabel.matchingPortableLabel(displayedLabel) ?? .none }
     private var savedTag: Bool? { portableTag ?? localMark?.picked }
@@ -138,6 +133,19 @@ final class ReviewMarksStore {
 
     func hasFailedWrite(for id: String) -> Bool { entries[id]?.failedWrites.isEmpty == false }
 
+    var onFailedWritesChanged: ((String, [URL: MetadataWriteIssue]) -> Void)?
+
+    func setFailedWrites(_ writes: [URL: MetadataWriteIssue], for id: String) {
+        let existing = entries[id]
+        if existing == nil && writes.isEmpty { return }
+        let entry = entry(for: id)
+        let hadFailures = !entry.failedWrites.isEmpty
+        if entry.failedWrites != writes {
+            entry.failedWrites = writes
+        }
+        if hadFailures && writes.isEmpty { removeError(for: id) }
+    }
+
     func recordWrite(_ patch: XMPPatch, for id: String, files: [(url: URL, outcome: OperationOutcome)],
                      message: String? = nil) {
         recordWrite(fields: patch.writtenTemplateFields, for: id, files: files, message: message)
@@ -179,6 +187,7 @@ final class ReviewMarksStore {
             }
         }
         if hadFailures && entry.failedWrites.isEmpty { removeError(for: id) }
+        onFailedWritesChanged?(id, entry.failedWrites)
     }
 
     func recordRejectedEdit(_ patch: XMPPatch, for capture: PhotoCapture, policy: MetadataWritePolicy, reason: String) {
@@ -269,8 +278,17 @@ final class ReviewMarksStore {
     func setError(_ value: String?, for id: String) {
         guard entries[id]?.error != value else { return }
         entry(for: id).error = value
+        if value == nil { entries[id]?.conflict = nil }
         errorRevision &+= 1
     }
+
+    func setConflict(_ value: MetadataConflictSnapshot?, for id: String) {
+        guard entries[id]?.conflict != value else { return }
+        entry(for: id).conflict = value
+        errorRevision &+= 1
+    }
+
+    func conflict(for id: String) -> MetadataConflictSnapshot? { entries[id]?.conflict }
 
     func setLoading(_ value: Bool, for id: String) {
         let entry = entry(for: id)

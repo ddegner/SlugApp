@@ -40,40 +40,6 @@ struct IngestMetadataRules {
 
 }
 
-extension XMPPatch {
-    /// The caller selects one source for each field before combining these changes.
-    func fillingTemplateFields(from inherited: XMPPatch) -> Self {
-        var patch = self
-        var inherited = inherited
-        if patch.templateVariableStyle == .frameReview || inherited.templateVariableStyle == .frameReview {
-            patch = patch.convertingPhotoMechanicDateAlias()
-            inherited = inherited.convertingPhotoMechanicDateAlias()
-        }
-        func take<Value>(_ key: WritableKeyPath<XMPPatch, XMPChange<Value>>) {
-            if patch[keyPath: key] == .unchanged { patch[keyPath: key] = inherited[keyPath: key] }
-        }
-        if patch.caption == .unchanged { patch.captionPlacement = inherited.captionPlacement }
-        take(\.caption)
-        take(\.headline)
-        take(\.creator)
-        take(\.credit)
-        take(\.copyright)
-        take(\.rating)
-        take(\.label)
-        if patch.keywords == .unchanged { patch.keywords = inherited.keywords }
-        patch.iptc.merge(inherited.iptc) { assignment, _ in assignment }
-        patch.iptcAppends.merge(inherited.iptcAppends) { assignment, _ in assignment }
-        patch.dateCreatedSource = patch.dateCreatedSource ?? inherited.dateCreatedSource
-        patch.templateVariableValues = patch.templateVariableValues ?? inherited.templateVariableValues
-        patch.supplementalCategoryEdits.merge(inherited.supplementalCategoryEdits) { assignment, _ in assignment }
-        if patch.templateVariableStyle == nil { patch.templateVariableStyle = inherited.templateVariableStyle }
-        else if patch.templateVariableStyle == .photoMechanic, inherited.templateVariableStyle == .photoMechanicExtended {
-            patch.templateVariableStyle = .photoMechanicExtended
-        }
-        return patch
-    }
-}
-
 struct IngestSample: Sendable {
     let sourceName: String
     let relativeName: String

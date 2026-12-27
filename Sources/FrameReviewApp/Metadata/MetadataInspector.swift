@@ -101,6 +101,12 @@ struct MetadataInspector: View {
         }
         .onChange(of: isPaneVisible) { _, visible in
             if !visible {
+                if let captureID = currentEditingField?.captureID ?? displayedCapture?.id {
+                    workspace.finishMetadataAutosaveIfDeparting(
+                        for: captureID, in: currentEditingField?.tabID ?? tab.id,
+                        surfaceMode: editorMode, detailsVisible: false
+                    )
+                }
                 resetFieldFocus()
                 revealsCaption = false
                 sectionDrag.cancel()
@@ -108,8 +114,11 @@ struct MetadataInspector: View {
             synchronizePresentation()
         }
         .onDisappear {
-            if let field = currentEditingField {
-                workspace.finishMetadataAutosave(for: field.captureID, in: field.tabID)
+            if let captureID = currentEditingField?.captureID ?? displayedCapture?.id {
+                workspace.finishMetadataAutosaveIfDeparting(
+                    for: captureID, in: currentEditingField?.tabID ?? tab.id,
+                    surfaceMode: editorMode, detailsVisible: isPaneVisible
+                )
             }
             presentation.resumeLiveUpdates()
             sectionDrag.cancel()
@@ -155,7 +164,11 @@ struct MetadataInspector: View {
             }
         }
         .onChange(of: snapshot.capture?.id) { previous, id in
-            if let previous { workspace.finishMetadataAutosave(for: previous, in: tab.id) }
+            if let previous, previous != id {
+                workspace.finishMetadataAutosaveIfDeparting(
+                    for: previous, in: tab.id, surfaceMode: editorMode, detailsVisible: isPaneVisible
+                )
+            }
             if keywordEdit?.field.captureID != id { keywordEdit = nil }
             sectionDrag.cancel()
             if let focusRestoration, id != focusRestoration.target.captureID { self.focusRestoration = nil }

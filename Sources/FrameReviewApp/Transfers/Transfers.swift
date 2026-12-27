@@ -483,7 +483,7 @@ extension Workspace {
                 let preview = try await operations.prepareIngestContinuation(original)
                 try Task.checkCancellation()
                 let primary = FolderLease(preview.primary)
-                let photos = reviewedSources(for: preview.items.map(\.source))
+                let photos = await reviewedSourcesOffMain(for: preview.items.map(\.source))
                 let inputs = PhotoFileSelection(photos, lease: grants.first ?? primary)
                 acceptFileCommand(inputs, transferID: preview.jobID, access: .journal, explicitFiles: true)
                 var started = false
@@ -787,7 +787,7 @@ extension Workspace {
         // An Export registered behind this command cannot claim its source first.
         // Its destination stays exclusive even when both commands share inputs.
         let subsequent = export.flatMap { metadataSaves.fileCommands[ObjectIdentifier($0.selection)] }
-        let orderedRead = jobID != nil && subsequent?.files.contains(where: { $0.transferID == jobID }) == true
+        let orderedRead = jobID != nil && subsequent?.earlierTransferIDs.contains(jobID!) == true
         guard !reservations.isEmpty || !pending.isEmpty || export != nil else { return nil }
         let occupied = metadataTransferReservations(pending)
         for path in paths {

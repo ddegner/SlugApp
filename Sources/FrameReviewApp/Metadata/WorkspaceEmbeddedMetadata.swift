@@ -61,21 +61,13 @@ extension Workspace {
         let history = beginReviewAction("metadata embedding on \(ids.count) \(ids.count == 1 ? "photo" : "photos")",
                                         leases: [lease], targets: ids, id: progress.jobID)
         let command = PendingMetadataEdit(.embed(progress), captures: request.captures)
-        return enqueueMetadata(command, history: history) { [self] captures in
-            prepareMetadataReviewAction(history, captures: captures)
-            defer { withExtendedLifetime(lease) {} }
-            let writer = metadataWriter(in: tab, lease: lease, recordingChanges: history.recorder)
-            var blocked: [String: String] = [:]
-            for capture in captures {
-                if let issue = sidecarWriteProblem(for: capture) { blocked[capture.id] = issue }
-                else if metadataEmbeddingIssue(for: capture, format: request.format)?.publicationUncertain == true {
-                    blocked[capture.id] = XMPStoreError.conflict.localizedDescription
-                }
-            }
-            let result = await writer.embedSavedMetadata(
-                captures, format: request.format, jobID: progress.jobID,
-                blocked: blocked, stopped: progress.shouldStop
-            ) { @MainActor [self] capture, file, updated in
+        let hooks = makeMetadataWriteHooks(
+            in: tab,
+            lease: lease,
+            onPreWrite: { [self] captures in
+                prepareMetadataReviewAction(history, captures: captures)
+            },
+            onEmbedVerified: { [self] capture, file, updated in
                 progress.verified += 1
                 let id = capture.id
                 if updated != file {
@@ -83,42 +75,19 @@ extension Workspace {
                     draftStore.session(for: id).revision = nil
                     ratingVersions.removeValue(forKey: id)
                 }
+            },
+            onFinished: { [self] result, _ in
+                withExtendedLifetime(lease) {}
+                if result.outcomes.contains(where: { $0.status == .uncertain }), tab.lease === lease,
+                   tabs.contains(where: { $0 === tab }) { scan(tab) }
+                await finishMetadataBatch(result, folder: lease.url, workflow: .embedMetadata, format: request.format)
             }
-            if result.outcomes.contains(where: { $0.status == .uncertain }), tab.lease === lease,
-               tabs.contains(where: { $0 === tab }) { scan(tab) }
-            await finishMetadataBatch(result, folder: lease.url, workflow: .embedMetadata, format: request.format)
-            return result
-        }
-    }
-
-    func metadataWriter(
-        in tab: ReviewTab, lease: FolderLease, recordingChanges: MetadataChangeRecorder?
-    ) -> CaptureMetadataWriter {
-        CaptureMetadataWriter(store: metadata, images: embeddingMetadataWriter,
-                              folder: lease.url, recordingChanges: recordingChanges) { [self] event in
-            await receiveMetadataWrite(event, in: tab, lease: lease)
-        }
-    }
-
-    private func receiveMetadataWrite(_ event: CaptureMetadataWriter.Event, in tab: ReviewTab, lease: FolderLease) async {
-        switch event {
-        case .sidecar(let capture, let commit):
-            advanceTagRead(for: capture, after: commit)
-            let update: (PhotoCapture) -> PhotoCapture = { commit.publishingSidecar(in: $0, reviewed: capture) }
-            for tab in tabs { tab.publishMetadataCapture(capture.id, updating: update) }
-            advanceHandoffMetadataCapture(capture.id, updating: update)
-        case .preparingImages:
-            await prepareArrangementForEmbedding(in: tab, lease: lease)
-        case .exchanging(let exchange):
-            metadataSaves.beginExchange(exchange)
-        case .finished(let exchange, let capture, let file, let updated):
-            defer { finishMetadataExchange(exchange) }
-            guard let updated, let staged = exchange.staged else { return }
-            media.promoteCachedRenditions(from: staged, to: updated)
-            if staged.representsExchange(from: file, to: updated) {
-                retainArrangementAfterEmbedding(original: file, published: updated, capture: capture, in: tab, lease: lease)
-                publishMetadataImageRevision(updated, replacing: file, for: capture.id, in: tab)
-            }
+        )
+        return registerMetadataWork(command, history: history, hooks: hooks) { workerHooks in
+            metadataSaves.worker.submitEmbed(
+                jobID: progress.jobID, captures: request.captures, folder: lease.url,
+                format: request.format, recorder: history.recorder, hooks: workerHooks
+            )
         }
     }
 
@@ -126,15 +95,7 @@ extension Workspace {
     func retryableInspectorWrite(for capture: PhotoCapture) -> PendingMetadataEmbedding? {
         guard !metadataSaves.pendingEmbeddings.isEmpty, let draft = draftStore.draft(for: capture.id),
               draft.matches(capture) else { return nil }
-        let issues = marksStore.entry(for: capture.id).failedWrites
-        return metadataSaves.pendingEmbeddings.values.first { record in
-            record.captureID == capture.id && !record.remaining.isEmpty
-                && record.expectedImages == capture.files.filter({ $0.kind.isImage })
-                && record.remaining.allSatisfy {
-                    $0.sidecar == capture.reviewSidecar && $0.sidecarVersion == draft.snapshot.version
-                        && record.stillOwes($0, in: issues)
-                }
-        }
+        return metadataSaves.worker.retryableEmbedding(for: capture, sidecarVersion: draft.snapshot.version)
     }
 
     /// Save acts on the current editor. A new draft or paste takes precedence over a retry.
@@ -146,22 +107,34 @@ extension Workspace {
     }
 
     func retryInspectorWrite(_ record: PendingMetadataEmbedding, for capture: PhotoCapture, in tab: ReviewTab) {
-        let lease = tab.lease
+        let lease = metadataSaves.recoveryLeases[record.id] ?? tab.lease
+        metadataSaves.retainRecoveryLease(lease, for: record.id)
+        let readOrder = preferences.metadataReadOrder
         let history = beginReviewAction("metadata edit", leases: [lease], targets: [capture.id])
         let command = PendingMetadataEdit(.retry(history.id, record), captures: [capture])
-        enqueueMetadata(command, history: history) { [self] photos in
-            let current = photos[0]
-            prepareMetadataReviewAction(history, captures: photos)
-            let allowed = tab.lease === lease && !tab.isDriveDisconnected
-                && retryableInspectorWrite(for: current)?.id == record.id
-            let writer = metadataWriter(in: tab, lease: lease, recordingChanges: history.recorder)
-            let result = await writer.retry(record, for: current, jobID: history.id, allowed: allowed) { @MainActor [self] failure in
-                metadataSaves.retainRetry(failure)
+        let hooks = makeMetadataWriteHooks(
+            in: tab,
+            lease: lease,
+            onPreWrite: { [self] photos in
+                prepareMetadataReviewAction(history, captures: photos)
+            },
+            onFinished: { [self] result, _ in
+                withExtendedLifetime(lease) {}
+                let current = tabs.lazy.compactMap { $0.byID[capture.id] }.first ?? capture
+                if result.isSuccessful {
+                    await reconcilePartialMarks(for: current, sidecarSnapshot: nil, readOrder: readOrder,
+                                                commandID: history.id, in: tabs.first(where: { $0.byID[capture.id] != nil }))
+                }
+                if let problem = result.outcomes.first, let message = problem.detail {
+                    reportMetadataSaveIssue(message, at: problem.affectedFile ?? current.primary.url, jobID: history.id)
+                }
             }
-            if let problem = result.outcomes.first, let message = problem.detail {
-                reportMetadataSaveIssue(message, at: problem.affectedFile ?? current.primary.url, jobID: history.id)
-            }
-            return result
+        )
+        registerMetadataWork(command, history: history, hooks: hooks) { workerHooks in
+            metadataSaves.worker.submitRetry(
+                jobID: history.id, record: record, capture: capture, folder: lease.url,
+                recorder: history.recorder, hooks: workerHooks
+            )
         }
     }
 

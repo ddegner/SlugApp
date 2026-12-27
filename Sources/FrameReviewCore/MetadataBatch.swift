@@ -101,16 +101,27 @@ public struct MetadataBatch: Sendable {
                                     policy: MetadataWritePolicy, patch: XMPPatch? = nil,
                                     reviewed: [MetadataBatchTarget]? = nil) -> Self {
             let edit = patch.map { MetadataProjectionRecipe(requesting: $0) }
+            let failingCaptureID = (error as? XMPStore.PlanningFailure)?.capture.id
             let outcomes = reviewed?.map { target in
-                Outcome(target.capture, .unwritten, error.localizedDescription,
-                        files: target.write.destinationURLs.map { ($0, .unattempted) }, edit: target.edit)
+                let detail = failingCaptureID == nil || failingCaptureID == target.capture.id ? error.localizedDescription : nil
+                return Outcome(target.capture, .unwritten, detail,
+                               files: target.write.destinationURLs.map { ($0, .unattempted) }, edit: target.edit)
             } ?? captures.map { capture in
-                Outcome(capture, .unwritten, error.localizedDescription,
-                        files: policy.destinationURLs(for: capture).map { ($0, .unattempted) }, edit: edit)
+                let detail = failingCaptureID == nil || failingCaptureID == capture.id ? error.localizedDescription : nil
+                return Outcome(capture, .unwritten, detail,
+                               files: policy.destinationURLs(for: capture).map { ($0, .unattempted) }, edit: edit)
             }
             let stopped = error is CancellationError
             return Self(jobID: jobID, outcomes: outcomes, stopped: stopped,
                         preparationError: stopped ? "Stopped before writing." : error.localizedDescription)
+        }
+
+        public static func stoppedEmbedding(jobID: UUID, captures: [PhotoCapture], format: MetadataEmbeddingFormat) -> Self {
+            let outcomes = captures.map { capture in
+                let url = format.member(of: capture)?.url ?? capture.primary.url
+                return Outcome(capture, .unwritten, "Stopped before writing.", files: [(url, .unattempted)])
+            }
+            return Self(jobID: jobID, outcomes: outcomes, stopped: true, preparationError: "Stopped before writing.")
         }
 
         public init(jobID: UUID, locationWarning: String? = nil, outcomes: [Outcome], stopped: Bool = false,

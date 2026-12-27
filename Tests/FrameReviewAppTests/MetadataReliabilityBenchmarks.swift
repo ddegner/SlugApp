@@ -101,6 +101,31 @@ struct MetadataReliabilityBenchmarks {
         }
     }
 
+    // Hold independent edits behind a read so this measures revision propagation
+    // through a full queue without timing the filesystem or view rendering.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["SLUG_METADATA_BENCHMARK"] == "1"))
+    func advancingQueuedMetadataCaptures() async throws {
+        try await withFrames(count: 500, writer: XMPStore()) { workspace, tab, frames in
+            let saves = workspace.metadataSaves
+            let barrier = saves.worker.acceptFileBarrier(captures: frames)
+            for photo in frames {
+                workspace.enqueueMetadata(.save(UUID(), .sidecar), captures: [photo]) { _ in }
+            }
+            let start = ContinuousClock.now
+            for photo in frames {
+                workspace.advanceHandoffMetadataCapture(photo.id) { $0 }
+            }
+            let elapsed = start.duration(to: .now)
+            let waiting = saves.acceptedEdits.count
+            saves.worker.finishFileBarrier(barrier)
+            await saves.drainWrites()
+            #expect(waiting == frames.count)
+            #expect(!saves.hasWork)
+            print("SLUG advance 500 \(elapsed)")
+            workspace.close(tab)
+        }
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["SLUG_CACHE_BENCHMARK"] == "1"))
     func cacheWorkloads() async throws {
         let clock = ContinuousClock()

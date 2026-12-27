@@ -352,9 +352,26 @@ extension Workspace {
         _ operation: PendingMetadataEdit.Operation, captures: [PhotoCapture],
         perform: @escaping @MainActor ([PhotoCapture]) async -> Void
     ) -> Task<Void, Never> {
-        enqueueMetadata(PendingMetadataEdit(operation, captures: captures)) { photos in
-            await perform(photos)
-            return .init(jobID: operation.id, outcomes: [])
+        let edit = PendingMetadataEdit(operation, captures: captures)
+        let jobID = operation.id
+        let policy = edit.policy
+        return registerMetadataWork(edit) { hooks in
+            metadataSaves.worker.enqueue(
+                id: jobID,
+                captures: captures,
+                writesImage: { image, capture in policy.requestsProjection(of: image, in: capture) },
+                execute: { (photos, _: Void?, _, _) in
+                    await perform(photos)
+                    return MetadataBatch.Result(jobID: jobID, outcomes: [])
+                },
+                failedPreparation: { error, photos in
+                    MetadataBatch.Result.rejected(error, jobID: jobID, captures: photos, policy: policy)
+                },
+                stoppedWhileQueued: { photos in
+                    MetadataBatch.Result.rejected(CancellationError(), jobID: jobID, captures: photos, policy: policy)
+                },
+                hooks: hooks
+            )
         }
     }
 }

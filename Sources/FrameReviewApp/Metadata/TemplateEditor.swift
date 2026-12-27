@@ -88,7 +88,7 @@ struct TemplateEditor: View {
             Text("Template").font(.callout).foregroundStyle(.secondary)
             savedTemplatesMenu
         }
-        .disabled(session.busy || isFileOperationActive)
+        .disabled(!session.canEditTemplate || isFileOperationActive)
     }
 
     private func attachFileDialogs<Content: View>(_ view: Content) -> some View {
@@ -127,7 +127,7 @@ struct TemplateEditor: View {
                     Spacer()
                     MetadataTemplateApplySummary(template: session.editing.draft, fields: fields)
                     InspectorEditButton(title: "Choose fields for Metadata") { editingFields = true }
-                        .disabled(session.busy || isFileOperationActive)
+                        .disabled(!session.canEditTemplate || isFileOperationActive)
                 }
                 selector
             }
@@ -162,7 +162,7 @@ struct TemplateEditor: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 8).padding(.vertical, 4)
-                .disabled(session.busy || isFileOperationActive)
+                .disabled(!session.canEditTemplate || isFileOperationActive)
             }
             Divider()
             VStack(alignment: .leading, spacing: 5) {
@@ -177,7 +177,7 @@ struct TemplateEditor: View {
                     Button("Revert") {
                         session.editing.restoreSaved()
                         session.reset()
-                    }.disabled(!session.editing.hasChanges || session.busy || isFileOperationActive)
+                    }.disabled(!session.editing.hasChanges || !session.canEditTemplate || isFileOperationActive)
                     Spacer(minLength: 0)
                     if session.busy || isFileOperationActive {
                         ProgressView().accessibilityLabel(session.busy ? "Applying template" : "Template file operation")

@@ -4,6 +4,8 @@ import Observation
 
 /// One reusable draft follows the photographer, even if a pane is hidden, a tab
 /// is closed or a new folder has no selection. Only Apply captures a target.
+/// Submitted runs execute independently in `MetadataWorker` and never lock out
+/// editing, loading a newer template, or applying to another selection.
 @MainActor @Observable
 final class BatchTemplateSession {
     enum Origin: Equatable {
@@ -20,16 +22,31 @@ final class BatchTemplateSession {
     var revision = UUID()
     var accepted: HiddenMetadataChanges?
     var applyingTo: BatchTemplateSelection?
-    var preparation: Task<Void, Never>?
+    @ObservationIgnored private var activeRuns: [UUID: Task<Void, Never>] = [:]
+    private var activeRunCount = 0
+    @ObservationIgnored private var latestRunID: UUID?
     var execution: BatchTemplateExecution?
     var locationWarning: String?
     var status: String?
     var issues: BatchTemplateResult?
 
-    var busy: Bool { preparation != nil || execution != nil }
+    var hasActiveRuns: Bool { activeRunCount > 0 }
+    var busy: Bool { hasActiveRuns }
+    /// Editing and loading the reusable template stay enabled while submitted runs execute in `MetadataWorker`.
+    var canEditTemplate: Bool { true }
+
+    var preparation: Task<Void, Never>? {
+        _ = activeRunCount
+        return latestRunID.flatMap { activeRuns[$0] } ?? activeRuns.values.first
+    }
+
+    func waitForAllRuns() async {
+        while let next = activeRuns.values.first {
+            await next.value
+        }
+    }
 
     func load(_ saved: CaptionTemplate, origin: Origin, details: CaptionTemplate) {
-        guard !busy else { return }
         editing = CaptionTemplateEditSession(saved: saved, details: details)
         self.origin = origin
         initialized = true
@@ -38,6 +55,7 @@ final class BatchTemplateSession {
 
     func reset() {
         revision = UUID()
+        latestRunID = nil
         accepted = nil
         status = nil
         issues = nil
@@ -65,7 +83,7 @@ final class BatchTemplateSession {
             ? "Enter a valid starting sequence." : nil
         let issue = fields.templateToApply.validationError?.localizedDescription
             ?? fields.preparation.inputIssue(slug: slug) ?? workspace.batchTemplateConflict(for: selection) ?? sequenceIssue
-        let ready = enabled && issue == nil && (selection?.scope.count ?? 0) > 0 && !busy && !workspace.hasReviewModal
+        let ready = enabled && issue == nil && (selection?.scope.count ?? 0) > 0 && !workspace.hasReviewModal
             && !fields.checked.isEmpty && fields.preparation.hasWork && !hidden(fields, for: selection).requiresReview(accepted)
         return ReviewCommandAction(isEnabled: ready, reason: issue) {
             self.apply(fields, to: selection, in: workspace)
@@ -80,17 +98,34 @@ final class BatchTemplateSession {
         locationWarning = nil
         issues = nil
         applyingTo = selection
+        let submittedOrigin = origin
+        let submittedSaved = editing.saved
+        let submittedDraft = editing.draft
+        let submittedRevision = revision
         do {
             let job = try workspace.startBatchTemplate(fields.templateToApply, slug: slug, sequenceStart: sequenceStart ?? 1,
                                                         matching: selection)
+            let runID = job.jobID
+            latestRunID = runID
             execution = job
-            preparation = Task {
+            let task = Task {
                 defer {
-                    preparation = nil
-                    applyingTo = nil
-                    execution = nil
+                    activeRuns.removeValue(forKey: runID)
+                    activeRunCount = activeRuns.count
+                    if execution?.jobID == runID {
+                        execution = nil
+                        applyingTo = nil
+                    }
                 }
                 await job.waitForCompletion()
+                // Never let a late run reset a newer loaded template, clear newer edits,
+                // or overwrite a newer run's status and issues.
+                let editorMatchesSubmission = latestRunID == runID
+                    && revision == submittedRevision
+                    && origin == submittedOrigin
+                    && editing.saved == submittedSaved
+                    && editing.draft == submittedDraft
+                guard editorMatchesSubmission else { return }
                 if let error = job.preparationError { status = error; return }
                 guard let result = job.result else { return }
                 if result.isSuccessful {
@@ -107,6 +142,8 @@ final class BatchTemplateSession {
                     locationWarning = result.locationWarning
                 }
             }
+            activeRuns[runID] = task
+            activeRunCount = activeRuns.count
         } catch {
             applyingTo = nil
             status = error.localizedDescription
@@ -142,7 +179,6 @@ final class BatchTemplateLoad {
     }
 
     func problem(in editor: BatchTemplateSession, direction: ReviewHistoryDirection) -> String? {
-        if editor.busy { return "Wait for the template to finish applying." }
         let expected = direction == .undo ? after : before
         if editor.editing.hasChanges && editor.editing.differs(from: expected.editing.draft) {
             return "Save or revert the newer template edits first."
@@ -160,7 +196,6 @@ final class BatchTemplateLoad {
 
 extension Workspace {
     func loadBatchTemplate(_ template: CaptionTemplate, origin: BatchTemplateSession.Origin) {
-        guard !batchEditor.busy else { return }
         let previous = batchEditor.initialized ? BatchTemplateLoad.State(batchEditor) : nil
         batchEditor.load(template, origin: origin, details: ingestCreatorDefaults)
         guard let previous, previous.origin != origin || previous.editing.hasChanges
@@ -176,7 +211,6 @@ extension Workspace {
             guard let self, !self.isQuitting else { return }
             let session = self.batchEditor
             if let loading {
-                guard !session.busy else { return }
                 loading()
             } else if !session.initialized {
                 let current = self.templateLibrary.current

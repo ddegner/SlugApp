@@ -93,6 +93,102 @@ struct BatchTemplateReviewTests {
         }
     }
 
+    @Test(arguments: ["offlineLookup", "onlineLookup", "queued"])
+    func stoppingBatchTemplateDuringLookupOrWhileQueuedStopsImmediately(_ mode: String) async throws {
+        let gate = EmbeddingGate(pauses: mode == "queued" ? 1 : 0)
+        try await withMetadataFrames(count: 2, paired: false, writer: XMPStore(),
+                                     sidecars: XMPStore(beforePublish: gate.pause)) { workspace, tab, frames, _ in
+            defer { gate.resumeAll() }
+            workspace.preferences.metadataWriteMode = .sidecar
+            workspace.preferences.automaticLocationLookupEnabled = true
+            tab.selection = Set(frames.map(\.id))
+            tab.focus = frames[0].id
+
+            if mode == "queued" {
+                let first = try workspace.startBatchTemplate(CaptionTemplate(caption: "First batch"))
+                try await gate.wait(for: 1)
+                let second = try workspace.startBatchTemplate(CaptionTemplate(headline: "Queued batch"))
+                let queuedStatus = try #require(workspace.jobStatuses(includingBriefMetadataJobs: true).first { $0.id == second.jobID })
+                #expect(queuedStatus.isQueued)
+                #expect(queuedStatus.canStop)
+                workspace.stopJob(queuedStatus)
+                #expect(second.stopRequested)
+                #expect(second.jobStatus.phase == .stopping)
+                #expect(!second.jobStatus.canStop)
+                // Second batch settles immediately as stopped while first is STILL paused at gate 1!
+                await second.waitForCompletion()
+                #expect(second.result?.stopped == true)
+                #expect(second.result?.outcomes.allSatisfy { $0.status == .unwritten } == true)
+                #expect(workspace.reviewActivity.outcomes.first(where: { $0.id == second.jobID })?.phase == .stopped)
+                // First batch is still running: live reservations must remain intact for every photo!
+                for frame in frames {
+                    #expect(workspace.metadataSaves.write(for: frame.id) != nil)
+                    #expect(workspace.metadataSaves.hasAdmission(for: frame.id))
+                    #expect(workspace.marksStore.isWriting(frame.id))
+                }
+                gate.resume()
+                await first.waitForCompletion()
+                #expect(first.result?.isSuccessful == true)
+                for frame in frames {
+                    #expect(workspace.metadataSaves.write(for: frame.id) == nil)
+                    #expect(!workspace.metadataSaves.hasAdmission(for: frame.id))
+                    #expect(!workspace.marksStore.isWriting(frame.id))
+                }
+                #expect(try await workspace.metadata.read(frames[0].sidecar).metadata.caption == "First batch")
+                #expect(try await workspace.metadata.read(frames[0].sidecar).metadata.headline == nil)
+                return
+            }
+
+            let lookupEntered = OSAllocatedUnfairLock(initialState: false)
+            let coordinate = try #require(GPSCoordinate(latitude: 42.3601, longitude: -71.0589))
+            workspace.metadataLocationResolverOverride = MetadataLocationResolver(
+                readGPSReport: { _, _, _ in
+                    CaptureGPSReport(availability: .embedded, coordinate: coordinate,
+                                     hasExistingLocation: false, hasExistingCity: false,
+                                     existingLocationCreated: nil, existingLegacyLocation: [:],
+                                     hasConflictingLocations: false, canReadExistingLocation: true)
+                },
+                offlinePlaces: { _, stop in
+                    if mode == "offlineLookup" {
+                        lookupEntered.withLock { $0 = true }
+                        while !stop() && !Task.isCancelled {
+                            try await Task.sleep(for: .milliseconds(5))
+                        }
+                        throw CancellationError()
+                    }
+                    return [coordinate: OfflinePlace(country: "United States", countryCode: "US", region: "Massachusetts", city: nil)]
+                },
+                onlineCities: { _, stop in
+                    lookupEntered.withLock { $0 = true }
+                    while !stop() && !Task.isCancelled {
+                        try await Task.sleep(for: .milliseconds(5))
+                    }
+                    throw CancellationError()
+                }
+            )
+            var template = CaptionTemplate(caption: "With GPS")
+            template.editLocation(.city, .automatic(true))
+            let execution = try workspace.startBatchTemplate(template)
+            let deadline = ContinuousClock.now + .seconds(5)
+            while !lookupEntered.withLock({ $0 }), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            try #require(lookupEntered.withLock { $0 })
+            let status = try #require(workspace.jobStatuses(includingBriefMetadataJobs: true).first { $0.id == execution.jobID })
+            #expect(status.canStop)
+            workspace.stopJob(status)
+            #expect(execution.jobStatus.phase == .stopping)
+            #expect(!execution.jobStatus.canStop)
+            await execution.waitForCompletion()
+            #expect(execution.result?.stopped == true)
+            #expect(execution.result?.outcomes.allSatisfy { $0.status == .unwritten } == true)
+            #expect(workspace.reviewActivity.outcomes.first(where: { $0.id == execution.jobID })?.phase == .stopped)
+            for frame in frames {
+                #expect(!FileManager.default.fileExists(atPath: frame.sidecar.path))
+            }
+        }
+    }
+
     @Test func auditCopyRespectsCheckedBatchCaptionOnCurrentPhoto() async throws {
         try await withFrames { workspace, tab, frames in
             let source = frames[0]
@@ -1702,6 +1798,68 @@ struct BatchTemplateReviewTests {
             #expect(workspace.reviewLabels[capture.id]?.portable == "Red")
             #expect(tab.visible.map(\.id) == frames.dropFirst().map(\.id))
             #expect(tab.focus == frames[1].id)
+        }
+    }
+
+    @Test func reusableBatchTemplateSessionAllowsEditingAndApplyingSecondRunWhileFirstIsPausedWithoutLateReset() async throws {
+        let gate = EmbeddingGate(pauses: 1)
+        try await withMetadataFrames(count: 2, paired: false, writer: XMPStore(),
+                                     sidecars: XMPStore(beforePublish: gate.pause)) { workspace, tab, frames, _ in
+            defer { gate.resumeAll() }
+            workspace.preferences.metadataWriteMode = .sidecar
+            let editor = workspace.batchEditor
+            let layout = workspace.metadataLayout(for: .batch)
+            let lookup = workspace.preferences.automaticLocationLookupEnabled
+
+            // 1. Load Template 1 and apply to frames[0] — pauses inside gate call 1.
+            tab.selection = [frames[0].id]
+            let firstSelection = try #require(BatchTemplateSelection(tab: tab))
+            let template1 = CaptionTemplate(caption: "Template One")
+            editor.load(template1, origin: .current, details: CaptionTemplate())
+            let fields1 = BatchTemplateFields(layout: layout, template: template1, lookupAllowed: lookup)
+            editor.apply(fields1, to: firstSelection, in: workspace)
+            try await gate.wait(for: 1)
+            #expect(editor.busy)
+            #expect(editor.canEditTemplate)
+
+            // 2. While Run 1 is paused, immediately load Template 2, apply to frames[1], then type a newer edit!
+            tab.selection = [frames[1].id]
+            let secondSelection = try #require(BatchTemplateSelection(tab: tab))
+            let template2 = CaptionTemplate(caption: "Template Two")
+            workspace.loadBatchTemplate(template2, origin: .detached("Second"))
+            #expect(editor.editing.draft.caption == "Template Two")
+            let fields2 = BatchTemplateFields(layout: layout, template: editor.editing.draft, lookupAllowed: lookup)
+            #expect(editor.applyAction(fields2, to: secondSelection, in: workspace).isEnabled)
+            editor.apply(fields2, to: secondSelection, in: workspace)
+
+            // Make a newer unsaved edit in the template editor BEFORE Run 1 finishes!
+            editor.editing.draft.editTemplateText("Newer unsaved edit", for: .headline)
+            let savedRevision = editor.revision
+
+            // 3. Release Run 1 and let both runs complete -> Run 1's late result MUST NOT reset Template 2 or clear newer edits!
+            gate.resumeAll()
+            await editor.waitForAllRuns()
+            await workspace.metadataSaves.drainWrites()
+
+            #expect(!editor.busy)
+            #expect(editor.canEditTemplate)
+            #expect(editor.origin == .detached("Second"))
+            #expect(editor.editing.draft.caption == "Template Two")
+            #expect(editor.editing.draft.headline == "Newer unsaved edit")
+            #expect(editor.revision == savedRevision)
+            #expect(editor.status == nil && editor.issues == nil)
+            #expect(try await workspace.metadata.read(frames[0].sidecar).metadata.caption == "Template One")
+            #expect(try await workspace.metadata.read(frames[1].sidecar).metadata.caption == "Template Two")
+
+            // 4. Real pending template edits still prompt Discard on Quit, and declining keeps the app open.
+            var quitPrompts: [Workspace.QuitPrompt] = []
+            let declinedQuit = await workspace.prepareToQuit { prompt in
+                quitPrompts.append(prompt)
+                return false
+            }.value
+            #expect(!declinedQuit)
+            #expect(quitPrompts == [.discardTemplate])
+            #expect(editor.editing.draft.headline == "Newer unsaved edit")
         }
     }
 

@@ -8,11 +8,13 @@ struct MetadataSavePresentation: Equatable {
     let warning: String?
     let keywordWarning: String?
     let activityMessage: String?
+    let conflict: MetadataConflictSnapshot?
 
     @MainActor init(workspace: Workspace, capture: PhotoCapture, draft: MetadataDraft?) {
         let id = capture.id
         let marks = workspace.marksStore.entry(for: id)
         metadataError = marks.error
+        conflict = marks.conflict
         sidecarWriteProblem = workspace.sidecarWriteProblem(for: capture)
 
         // Only the writer knows which destinations succeeded. Keep its explanation,

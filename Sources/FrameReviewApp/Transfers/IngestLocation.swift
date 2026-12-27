@@ -134,9 +134,24 @@ extension Workspace {
 
     func resolveTemplateLocations(
         _ reports: [CaptureGPSReport], onlineCity: Bool, reusing offline: IngestPlaceResults? = nil,
+        stop: @escaping @Sendable () -> Bool = { false },
         configuredOnlineKey: @escaping @Sendable () throws -> String? = { try GeoapifySettings.configuredAPIKey() },
         didResolveOffline: ((IngestPlaceResults) -> Void)? = nil
     ) async -> IngestPlaceResults {
+        (try? await resolveTemplateLocationsThrowing(
+            reports, onlineCity: onlineCity, reusing: offline, stop: stop,
+            configuredOnlineKey: configuredOnlineKey, didResolveOffline: didResolveOffline
+        )) ?? IngestPlaceResults()
+    }
+
+    func resolveTemplateLocationsThrowing(
+        _ reports: [CaptureGPSReport], onlineCity: Bool, reusing offline: IngestPlaceResults? = nil,
+        stop: @escaping @Sendable () -> Bool = { false },
+        configuredOnlineKey: @escaping @Sendable () throws -> String? = { try GeoapifySettings.configuredAPIKey() },
+        didResolveOffline: ((IngestPlaceResults) -> Void)? = nil
+    ) async throws -> IngestPlaceResults {
+        if stop() { throw CancellationError() }
+        try Task.checkCancellation()
         guard preferences.automaticLocationLookupEnabled else { return IngestPlaceResults() }
         var result = IngestPlaceResults(includesCityLookup: onlineCity)
         if let offline, offline.isCurrent, offline.error == nil {
@@ -145,14 +160,20 @@ extension Workspace {
             let coordinates = Set(reports.compactMap(\.coordinate))
             guard !coordinates.isEmpty else { return result }
             do {
-                result.places = try await locationPackLibrary.places(for: coordinates)
+                if let override = metadataLocationResolverOverride {
+                    result.places = try await override.offlinePlaces(coordinates, stop)
+                } else {
+                    result.places = try await locationPackLibrary.places(for: coordinates, stop: stop)
+                }
             } catch is CancellationError {
-                return result
+                throw CancellationError()
             } catch {
                 result.error = "Could not read offline location data. Check Location Data in Settings."
             }
         }
-        guard !Task.isCancelled, preferences.automaticLocationLookupEnabled else { return IngestPlaceResults() }
+        if stop() { throw CancellationError() }
+        try Task.checkCancellation()
+        guard preferences.automaticLocationLookupEnabled else { return IngestPlaceResults() }
         guard onlineCity else { return result }
 
         let onlineCandidates = Set(reports.compactMap(\.coordinateForOnlineCityLookup))
@@ -164,25 +185,35 @@ extension Workspace {
         guard !targets.isEmpty else { return result }
         didResolveOffline?(result)
         do {
+            if stop() { throw CancellationError() }
             try Task.checkCancellation()
-            let key = try await Task.detached(operation: configuredOnlineKey).value
+            let online: GeoapifyCityLookup.Result?
+            if let override = metadataLocationResolverOverride {
+                online = try await override.onlineCities(targets, stop)
+            } else {
+                let key = try await Task.detached(operation: configuredOnlineKey).value
+                if stop() { throw CancellationError() }
+                try Task.checkCancellation()
+                guard preferences.automaticLocationLookupEnabled else { return IngestPlaceResults() }
+                guard let key else {
+                    geoapifySession = nil
+                    return result
+                }
+                if geoapifySession?.key != key {
+                    geoapifySession = (key, GeoapifyCityLookup(apiKey: key))
+                }
+                guard let lookup = geoapifySession?.lookup else { return result }
+                online = try await lookup.suggestions(for: targets)
+            }
+            if stop() { throw CancellationError() }
             try Task.checkCancellation()
             guard preferences.automaticLocationLookupEnabled else { return IngestPlaceResults() }
-            guard let key else {
-                geoapifySession = nil
-                return result
+            if let online {
+                result.onlineSuggestions = online.suggestions.filter { $0.value.isHighConfidence }
+                result.onlineLookupError = online.issue?.localizedDescription
             }
-            if geoapifySession?.key != key {
-                geoapifySession = (key, GeoapifyCityLookup(apiKey: key))
-            }
-            guard let lookup = geoapifySession?.lookup else { return result }
-            let online = try await lookup.suggestions(for: targets)
-            try Task.checkCancellation()
-            guard preferences.automaticLocationLookupEnabled else { return IngestPlaceResults() }
-            result.onlineSuggestions = online.suggestions.filter { $0.value.isHighConfidence }
-            result.onlineLookupError = online.issue?.localizedDescription
         } catch is CancellationError {
-            return result
+            throw CancellationError()
         } catch {
             result.onlineLookupError = "Could not look up cities online. Check Geoapify in Location Data settings."
         }
@@ -190,24 +221,7 @@ extension Workspace {
     }
 }
 
-extension CaptureGPSReport {
-    var coordinateForOnlineCityLookup: GPSCoordinate? {
-        guard canReadExistingLocation, !hasExistingCity, !hasConflictingLocations,
-              !preservesLocationClear(for: .city) else { return nil }
-        return coordinate
-    }
-}
-
-struct IngestPlaceResults: Sendable {
-    var includesCityLookup = false
-    var places: [GPSCoordinate: OfflinePlace] = [:]
-    var error: String?
-    var onlineSuggestions: [GPSCoordinate: GeoapifyCitySuggestion] = [:]
-    var onlineLookupError: String?
-    let startedAt = ContinuousClock.now
-
-    var isCurrent: Bool { startedAt.duration(to: .now) < .seconds(30 * 60) }
-
+extension IngestPlaceResults {
     func examples(from sources: [IngestSourceEntry], metadata: MetadataTemplatePreparation) -> IngestLocationExamples {
         var examples = IngestLocationExamples()
         var seen: [IPTCField: Set<String>] = [:]
@@ -225,27 +239,5 @@ struct IngestPlaceResults: Sendable {
             }
         }
         return examples
-    }
-
-    func resolution(for report: CaptureGPSReport?) -> (place: OfflinePlace?, attribution: String?) {
-        guard let report, let coordinate = report.coordinate else { return (nil, nil) }
-        let offline = places[coordinate]
-        guard offline?.city == nil, report.coordinateForOnlineCityLookup != nil,
-              let online = onlineSuggestions[coordinate], online.isHighConfidence else { return (offline, nil) }
-        return (OfflinePlace(country: offline?.country ?? online.country, countryCode: offline?.countryCode ?? online.countryCode,
-                             region: offline?.region ?? online.region, city: online.city), online.attribution)
-    }
-}
-
-struct IngestLocationSummary: Equatable, Sendable {
-    var unresolved = 0
-    var firstUnresolvedPath: String?
-    var lookupError: String?
-    var onlineLookupError: String?
-    var templateWarning: String?
-
-    mutating func requiresLocation(_ url: URL) {
-        unresolved += 1
-        if firstUnresolvedPath == nil { firstUnresolvedPath = url.path }
     }
 }

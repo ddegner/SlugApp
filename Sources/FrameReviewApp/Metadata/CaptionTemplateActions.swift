@@ -13,12 +13,7 @@ enum CaptionTemplateAction: String, Codable {
     case clear = "Clear"
 }
 
-enum CaptionTemplateField: String, CaseIterable, Codable, CodingKeyRepresentable, Identifiable {
-    case caption, headline, keywords, creator, credit, copyright
-
-    var id: Self { self }
-    var title: String { rawValue.capitalized }
-
+extension CaptionTemplateField {
     var text: WritableKeyPath<CaptionTemplate, String> {
         switch self {
         case .caption: \.caption

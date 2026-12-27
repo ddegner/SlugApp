@@ -26,10 +26,7 @@ enum SelectionMetadataFieldEdit: Equatable {
 }
 
 struct SelectionMetadataBaseline: Sendable {
-    struct Target: Sendable {
-        let capture: PhotoCapture
-        let snapshot: XMPSnapshot
-    }
+    typealias Target = MetadataBaselineTarget
 
     let fields: [InspectorField: SelectionMetadataFieldState]
     var targets: [String: Target]
@@ -249,12 +246,31 @@ extension Workspace {
     }
 
     /// Finder can remove a single member of an edited photo. Compare the
-    /// actual filenames, including owned sidecars, without expanding the drop.
-    func hasUnfinishedMetadataEdit(removing files: [URL]) -> Bool {
+    /// actual filenames, including owned sidecars, resolving aliases off `@MainActor`.
+    func hasUnfinishedMetadataEditOffMain(removing files: [URL]) async -> Bool {
         guard !files.isEmpty else { return false }
-        let overlaps = matchingMembers(of: files)
-        return draftStore.hasDirtyDraft(where: overlaps) ||
-            pendingMetadataEdit(in: nil, matchingTarget: { _, photo in photo.map(overlaps) == true }) != nil
+        let names = Set(files.map { PhotoLibrary.identifierComponent($0.lastPathComponent, caseSensitive: false) })
+        var candidates: [PhotoCapture] = []
+        var seen = Set<String>()
+        func addIfNameMatches(_ photo: PhotoCapture?) {
+            guard let photo, !seen.contains(photo.id),
+                  photo.files.contains(where: { names.contains(PhotoLibrary.identifierComponent($0.url.lastPathComponent, caseSensitive: false)) })
+            else { return }
+            seen.insert(photo.id)
+            candidates.append(photo)
+        }
+        for draft in drafts.values where draft.isDirty { addIfNameMatches(draft.capture) }
+        for session in selectionMetadataState.sessions.values where session.isDirty {
+            for id in session.scope.captureIDs {
+                let photo = session.baseline?.targets[id]?.capture
+                    ?? tabs.first(where: { $0.id == session.scope.tabID })?.reviewPhotos[id]
+                addIfNameMatches(photo)
+            }
+        }
+        for paste in editorialPastes.values where paste.draft.hasPendingChanges { addIfNameMatches(paste.capture) }
+        guard !candidates.isEmpty else { return false }
+        let matched = await Self.filterMatchingMembersOffMain(candidates: candidates, files: files)
+        return !matched.isEmpty
     }
 
     /// Keep the original edit and the requested action together. A second event cannot
@@ -516,8 +532,13 @@ extension Workspace {
     }
 
     func selectionMetadataWrites(for ids: Set<String>) -> [Task<Void, Never>] {
+        selectionMetadataWritesByScope(for: ids).map(\.task)
+    }
+
+    func selectionMetadataWritesByScope(for ids: Set<String>) -> [(captureIDs: Set<String>, task: Task<Void, Never>)] {
         selectionMetadataState.sessions.values.compactMap { session in
-            session.scope.captureIDs.isDisjoint(with: ids) ? nil : session.saveTask
+            guard !session.scope.captureIDs.isDisjoint(with: ids), let task = session.saveTask else { return nil }
+            return (session.scope.captureIDs, task)
         }
     }
 
@@ -692,14 +713,23 @@ extension Workspace {
         session.isSaving = true
         session.saveError = nil
         let issue = batchScopeIssue(input.tab, lease: input.lease, captures: input.selected, submission: .selection(session))
-        let execution = enqueueMetadataBatch(input: input, targets: input.selected, template: false) { [self] photos, execution in
+        let execution = enqueueMetadataBatch(input: input, targets: input.selected, template: false) { photos, stop in
             if let issue { throw issue }
             await load?.value
-            guard let baseline = session.baseline, baseline.writeProblem == nil else {
-                throw BatchTemplateReviewError(session.message ?? "Couldn’t read the selected photos.")
+            let baselineTargets: [String: MetadataBaselineTarget] = try await MainActor.run {
+                guard let baseline = session.baseline, baseline.writeProblem == nil else {
+                    throw BatchTemplateReviewError(session.message ?? "Couldn’t read the selected photos.")
+                }
+                return baseline.targets
             }
-            return try await prepareBatchMetadata(edit, in: input.timeZone, input: input, baseline: baseline.targets,
-                                                  accepted: photos, stop: execution.shouldStop)
+            if stop() { throw CancellationError() }
+            try Task.checkCancellation()
+            let plan = try await edit.plan(
+                captures: photos, policy: input.policy, readOrder: input.readOrder,
+                timeZone: input.timeZone, locale: input.locale, calendar: input.calendar,
+                baseline: baselineTargets, stop: stop
+            )
+            return MetadataPreparedEdit(targets: plan.targets, warning: plan.warning)
         }
         session.execution = execution
         session.saveTask = Task { [self] in

@@ -55,6 +55,7 @@ final class Workspace {
     @ObservationIgnored let jobLog: JobLog
     @ObservationIgnored let locationPackLibrary: LocationPackLibrary
     @ObservationIgnored var geoapifySession: (key: String, lookup: GeoapifyCityLookup)?
+    @ObservationIgnored var metadataLocationResolverOverride: MetadataLocationResolver?
     let catalogDelivery: CaptureOneDelivery
     var captureOneReceiptStore: CaptureOneCatalogReceiptStore { catalogDelivery.store }
     var captureOneReceiptReadError: String? { catalogDelivery.readError }
@@ -345,7 +346,10 @@ final class Workspace {
             .appendingPathComponent("Frame Review", isDirectory: true)
         let stateFile = startup.stateFile
         let sessionsFile = startup.sessionsFile
-        metadataSaves = MetadataSaveCoordinator()
+        metadataSaves = MetadataSaveCoordinator(store: metadata, images: embeddingMetadataWriter)
+        marksStore.onFailedWritesChanged = { [weak metadataSaves] id, writes in
+            metadataSaves?.syncFailedWrites(writes, for: id)
+        }
         let restoredState = startup.state
         legacyIngestLayout = restoredState.value.ingestOptions?.metadataLayout
         let restoredSessions = startup.sessions
@@ -506,9 +510,9 @@ final class Workspace {
                 quitPreparation = nil
                 if !ready { quitPhase = .idle }
             }
-            if let application = batchEditor.preparation {
+            if batchEditor.busy {
                 guard confirm(.finishTemplate) else { return false }
-                await application.value
+                await batchEditor.waitForAllRuns()
             }
             guard !batchEditor.editing.hasChanges || confirm(.discardTemplate),
                   selectionMetadataState.departure == nil, pendingMetadataEdit() == nil else { return false }

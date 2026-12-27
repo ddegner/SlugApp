@@ -44,8 +44,22 @@ final class MetadataEditSession {
     func submit(_ edits: InspectorEdits, id: UUID) {
         for (field, edit) in edits {
             submitted[field] = (id, edit)
-            unsent[field] = nil
+            if unsent[field] == edit { unsent[field] = nil }
         }
+    }
+
+    /// Returning to the old baseline normally cancels a pending edit. Once a
+    /// copy has reserved that edit, the return is a separate change to the source.
+    func retainRevertsAfterCopy(_ reserved: InspectorEdits, baseline: XMPMetadata) -> Bool {
+        guard let draft else { return false }
+        var retained = false
+        for (field, edit) in reserved where !owns(field) {
+            let current = field.edit(in: draft.value)
+            guard current != edit, current == field.edit(in: baseline) else { continue }
+            unsent[field] = current
+            retained = true
+        }
+        return retained
     }
 
     func finish(_ id: UUID) {

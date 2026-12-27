@@ -455,6 +455,7 @@ extension Workspace {
                 for change in action.issueChanges[url] ?? [] {
                     entry.failedWrites[change.file] = change.restoring(direction, over: entry.failedWrites[change.file])
                 }
+                metadataSaves.syncFailedWrites(entry.failedWrites, for: id)
                 metadataSaves.reconcileRetries(action.metadataRetries, for: entry)
                 publishUndoMetadata(result, replacing: source, at: url, id: id)
             }

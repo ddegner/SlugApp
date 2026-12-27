@@ -385,9 +385,9 @@ struct MetadataBackgroundWritesTests {
             #expect(result.outcomes.map(\.status) == [.uncertain, .unwritten])
             #expect(result.outcomes.first?.affectedFile == first.raster!.url)
             #expect(workspace.metadataEmbeddingIssue(for: first, format: .jpeg)?.publicationUncertain == true)
-            #expect(throws: HandoffAdmissionError.self) {
-                try workspace.requireMetadataDestinations(for: first, command: .init(.save(UUID(), policy), captures: [first]))
-            }
+            #expect(workspace.metadataSaves.worker.destinationBlock(for: first) {
+                policy.requestsProjection(of: $0, in: first)
+            } != nil)
             let log = await workspace.jobLog.snapshot(matching: .init(jobID: job.jobID))
             let issue = try #require(log.entries.first { $0.severity == .error })
             #expect(issue.affectedPath == first.raster!.url.path)

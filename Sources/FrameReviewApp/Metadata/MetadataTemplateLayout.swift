@@ -7,29 +7,10 @@ enum MetadataTemplateSection: String, CaseIterable, Codable, Identifiable {
     var id: Self { self }
 }
 
-enum MetadataTemplateField: Hashable, Codable, Identifiable, CaseIterable {
-    case common(CaptionTemplateField)
-    case iptc(IPTCField)
-    case rating, xmpLabel
-
-    static let allCases = CaptionTemplateField.allCases.map(Self.common)
-        + IPTCField.allCases.map(Self.iptc) + [.rating, .xmpLabel]
-
-    var id: Self { self }
-
+extension MetadataTemplateField {
     var gpsField: IPTCField? {
         guard case .iptc(let field) = self, LocationFieldState.fields.contains(field) else { return nil }
         return field
-    }
-
-    var title: String {
-        switch self {
-        case .common(let field): field.title
-        case .iptc(let field) where field.group == .creatorContact: "Creator \(field.title)"
-        case .iptc(let field): field.title
-        case .rating: "Rating"
-        case .xmpLabel: "XMP Label"
-        }
     }
 }
 
@@ -116,39 +97,5 @@ struct BatchTemplateFields {
         derived = Set(location.union(gpsOutput).map(MetadataTemplateField.iptc)).subtracting(checked)
         applied = authored.union(gps).union(derived)
         self.layout = layout
-    }
-}
-
-extension XMPPatch {
-    var writtenTemplateFields: Set<MetadataTemplateField> {
-        let changes: [(CaptionTemplateField, XMPChange<String>)] = [
-            (.caption, caption), (.headline, headline), (.creator, creator), (.credit, credit), (.copyright, copyright)
-        ]
-        var fields = Set(changes.compactMap { field, change in change == .unchanged ? nil : MetadataTemplateField.common(field) })
-        if keywords != .unchanged { fields.insert(.common(.keywords)) }
-        if rating != .unchanged { fields.insert(.rating) }
-        if label != .unchanged { fields.insert(.xmpLabel) }
-        if dateCreatedSource != nil { fields.insert(.iptc(.dateCreated)) }
-        if !supplementalCategoryEdits.isEmpty { fields.insert(.iptc(.supplementalCategories)) }
-        fields.formUnion(iptc.keys.map(MetadataTemplateField.iptc))
-        fields.formUnion(iptcAppends.keys.map(MetadataTemplateField.iptc))
-        return fields
-    }
-}
-
-extension MetadataProjectionRecipe {
-    /// Imported bylines, translations and fractional ratings travel outside the scalar patch.
-    var writtenTemplateFields: Set<MetadataTemplateField> {
-        var fields = patch.writtenTemplateFields
-        if creatorSequence != nil { fields.insert(.common(.creator)) }
-        if fractionalRating != nil { fields.insert(.rating) }
-        for property in localized ?? [] {
-            switch property.field {
-            case .caption: fields.insert(.common(.caption))
-            case .copyright: fields.insert(.common(.copyright))
-            case .editorial(let field): fields.insert(.iptc(field))
-            }
-        }
-        return fields
     }
 }

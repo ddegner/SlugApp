@@ -2,17 +2,18 @@ import Foundation
 
 extension CaptureMetadataWriter {
     /// Retry only the original, unpublished images. Each exchange checks the
-    /// recorded sidecar version and image group before replacing any bytes.
+    /// recorded sidecar version, still-owed fields, uncertainty blocks and image group before replacing any bytes.
     public func retry(
-        _ record: PendingMetadataEmbedding, for capture: PhotoCapture, jobID: UUID, allowed: Bool,
+        _ record: PendingMetadataEmbedding, for capture: PhotoCapture, jobID: UUID,
+        issues: [URL: MetadataWriteIssue], allowed: Bool = true,
         failed: @Sendable (MetadataProjectionFailure) async -> Void
     ) async -> MetadataBatch.Result {
         let edit = record.requestedEdit ?? record.remaining.first?.recipe
         let urls = record.remaining.map(\.image.url)
         let outcome: MetadataBatch.Outcome
         do {
-            guard allowed, folder == record.folder, record.captureID == capture.id,
-                  record.expectedImages == capture.files.filter({ $0.kind.isImage }) else { throw XMPStoreError.sourceChanged }
+            guard allowed, folder == record.folder,
+                  record.canRetry(for: capture, sidecarVersion: nil, in: issues) else { throw XMPStoreError.sourceChanged }
             let version = try await store.readReviewSidecar(for: capture).version
             guard record.remaining.allSatisfy({ $0.sidecarVersion == version }) else { throw XMPStoreError.conflict }
             let (updated, _) = try await embed(record, for: capture)

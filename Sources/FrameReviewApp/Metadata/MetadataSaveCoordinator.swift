@@ -2,16 +2,6 @@ import Foundation
 import FrameReviewCore
 import Observation
 
-extension PendingMetadataEmbedding {
-    /// A retry writes its whole recipe. Never replay a field already settled
-    /// by a later command, even if another field on the image still failed.
-    func stillOwes(_ projection: CaptureMetadataProjection, in issues: [URL: MetadataWriteIssue]) -> Bool {
-        guard let issue = issues[projection.image.url], !issue.publicationUncertain else { return false }
-        let fields = (requestedEdit ?? projection.recipe).writtenTemplateFields
-        return !fields.isEmpty && fields.allSatisfy { issue.sidecarEdits[$0] == id }
-    }
-}
-
 /// Keep accepted targets independent of the window's current selection. Only
 /// verified publications by this workspace can advance their file revisions.
 @MainActor
@@ -32,28 +22,31 @@ final class PendingMetadataEdit {
     }
 
     var id: UUID { operation.id }
-    private(set) var positions: [String: Int]
-    private(set) var captures: [PhotoCapture]
+    private var initialCaptures: [PhotoCapture]
+    fileprivate var handle: MetadataWorker.JobHandle? {
+        didSet { initialCaptures = [] }
+    }
+    var captures: [PhotoCapture] { handle?.captures ?? initialCaptures }
     let operation: Operation
-    private let reviewed: [MetadataBatchTarget]?
     @MainActor @Observable final class Completion {
         @ObservationIgnored fileprivate(set) var task: Task<Void, Never>?
         fileprivate(set) var result: MetadataBatch.Result?
     }
 
     let completion: Completion
-    fileprivate var waitingForSource = false
-    fileprivate var ready: CheckedContinuation<Void, Never>?
+    fileprivate weak var worker: MetadataWorker?
     var task: Task<Void, Never>? { completion.task }
     var result: MetadataBatch.Result? { completion.result }
 
-    init(_ operation: Operation, captures: [PhotoCapture], reviewed: [MetadataBatchTarget]? = nil) {
-        self.reviewed = reviewed
+    func writes(_ image: PhotoFile, in capture: PhotoCapture) -> Bool {
+        worker?.jobWritesImage(jobID: id, image: image, in: capture) ?? false
+    }
+
+    init(_ operation: Operation, captures: [PhotoCapture]) {
         if case let .batch(execution, _) = operation { completion = execution.completion }
         else { completion = Completion() }
         self.operation = operation
-        self.captures = captures
-        positions = Dictionary(uniqueKeysWithValues: captures.enumerated().map { ($1.id, $0) })
+        initialCaptures = captures
     }
 
     var jobStatus: JobStatus {
@@ -66,110 +59,84 @@ final class PendingMetadataEdit {
         }
     }
 
-    func readsImportSource(_ image: PhotoFile, in capture: PhotoCapture) -> Bool {
-        guard let index = positions[capture.id], reviewed?[index].jpegImport != nil else { return false }
-        return image == capture.pairedJPEGMetadataSource
-    }
-
-    func writes(_ image: PhotoFile, in capture: PhotoCapture) -> Bool {
-        guard let index = positions[capture.id] else { return false }
-        // A paired JPEG can supply the import without being a write destination.
-        if let reviewed { return reviewed[index].write.destinationURLs.contains(image.url) }
+    var workflow: JobLogWorkflow {
         switch operation {
-        case let .save(_, policy), let .batch(_, policy):
-            return policy.requestsProjection(of: image, in: capture)
-        case let .retry(_, record):
-            return record.remaining.contains { $0.image.url == image.url }
-        case let .embed(progress):
-            return progress.format.member(of: capture) == image
+        case .save, .retry: .saveMetadata
+        case .batch: .batchMetadata
+        case .embed: .embedMetadata
         }
     }
 
-    func followRename(_ moves: [String: PhotoCapture]) {
-        for (id, photo) in moves {
-            if let index = positions[id] { captures[index] = photo }
+    var policy: MetadataWritePolicy {
+        switch operation {
+        case let .save(_, policy), let .batch(_, policy): policy
+        case .retry, .embed: .sidecarAndJPEG
         }
-        positions = Dictionary(uniqueKeysWithValues: captures.enumerated().map { ($1.id, $0) })
-    }
-
-    func advance(_ id: String, updating update: (PhotoCapture) -> PhotoCapture) {
-        guard let index = positions[id] else { return }
-        captures[index] = update(captures[index])
     }
 }
 
+/// Thin `@MainActor @Observable` adapter over `FrameReviewCore.MetadataWorker`.
+/// Keeps only UI projections, history integration, and folder leases; all queue
+/// admission, reservation release, file barriers, execution, retry
+/// validation, interrupted-sidecar verification, and settlement live in `worker`.
 @MainActor @Observable
 final class MetadataSaveCoordinator {
-    @ObservationIgnored var generations: [String: Int] = [:]
-    // Read-only checks of interrupted saves can finish independently of the edit queue.
+    @ObservationIgnored let worker: MetadataWorker
     @ObservationIgnored var sidecarChecks: [String: Task<Void, Never>] = [:]
-    // An accepted file command waits only for work that preceded it.
-    // Later edits wait outside the writer so other photos can still be saved.
-    @MainActor final class FileCommand {
-        enum Access: Equatable {
-            case read, journal, image(pairedJPEG: Bool), editorialSnapshot, removal
+    var sidecarCheckWrites: [String: InterruptedSidecarWrite] = [:]
 
-            var pairedJPEG: Bool? {
-                if case .image(let choice) = self { return choice }
-                return nil
-            }
-        }
+    @MainActor struct ProvisionalAutosaveSnapshot {
+        let captureID: String
+        let request: MetadataAutosave
+        let edits: InspectorEdits
+        let draft: MetadataDraft
+        let policy: MetadataWritePolicy
+        let readOrder: MetadataReadOrder
+    }
+
+    @MainActor final class FileCommand {
+        typealias Access = MetadataWorker.FileAccess
 
         let selection: PhotoFileSelection
-        let access: Access
-        let roots: [URL]
-        let transferID: UUID?
-        let earlier: [Task<Void, Never>]
-        let explicitSources: [URL]?
-        let files: [FileCommand]
-        var failedRenames: Set<String> = []
-        private(set) var edits: [PendingMetadataEdit] = []
-        let problem: String?
-        private var waiters: [CheckedContinuation<Void, Never>]?
+        let barrier: MetadataWorker.FileBarrier
+        let earlierByCapture: [(captureIDs: Set<String>, task: Task<Void, Never>)]
+        let provisionalProblems: [String: String]
+        var provisionalAutosaves: [String: ProvisionalAutosaveSnapshot]
+
+        var earlier: [Task<Void, Never>] { earlierByCapture.map(\.task) }
+        var access: Access { barrier.access }
+        var roots: [URL] { barrier.roots }
+        var transferID: UUID? { barrier.transferID }
+        var problem: String? { barrier.problem }
         var ids: Set<String> { Set(selection.captureIDs) }
-
-        func includes(_ id: String) -> Bool {
-            selection.captureIDs.contains(id) || roots.contains { PhotoLibrary.captureID(id, isWithin: $0) }
+        var failedRenames: Set<String> {
+            get { barrier.failedRenames }
+            set { barrier.failedRenames = newValue }
         }
+        var hasEarlierDependencies: Bool { !earlierByCapture.isEmpty || barrier.hasEarlierDependencies }
+        var earlierTransferIDs: Set<UUID> { barrier.earlierTransferIDs }
+        var files: [MetadataWorker.FileBarrier] { barrier.earlierBarriers }
 
-        func overlaps(_ edit: PendingMetadataEdit) -> Bool {
-            if let pairedJPEG = access.pairedJPEG {
-                return selection.captures.contains { edit.writes(reviewSource($0, pairedJPEG: pairedJPEG), in: $0) }
-            }
-            return edit.positions.keys.contains(where: includes)
-        }
+        func includes(_ id: String) -> Bool { barrier.includes(id) }
 
-        init(_ selection: PhotoFileSelection, access: Access, roots: [URL], transferID: UUID?, earlier: [Task<Void, Never>],
-             files: [FileCommand], problem: String?, explicitFiles: Bool, candidates: [PendingMetadataEdit]) {
+        init(_ selection: PhotoFileSelection, barrier: MetadataWorker.FileBarrier,
+             earlierByCapture: [(captureIDs: Set<String>, task: Task<Void, Never>)],
+             provisionalProblems: [String: String] = [:],
+             provisionalAutosaves: [String: ProvisionalAutosaveSnapshot] = [:]) {
             self.selection = selection
-            self.access = access
-            self.roots = roots
-            self.transferID = transferID
-            self.earlier = earlier
-            self.files = files
-            explicitSources = explicitFiles ? selection.captures.map(\.primary.url) : nil
-            self.problem = problem
-            waiters = []
-            edits = candidates.filter(overlaps)
-        }
-
-        func wait() async {
-            guard waiters != nil else { return }
-            await withCheckedContinuation { waiters?.append($0) }
-        }
-
-        func finish() {
-            let waiting = waiters
-            waiters = nil
-            waiting?.forEach { $0.resume() }
+            self.barrier = barrier
+            self.earlierByCapture = earlierByCapture
+            self.provisionalProblems = provisionalProblems
+            self.provisionalAutosaves = provisionalAutosaves
         }
     }
 
     var fileCommands: [ObjectIdentifier: FileCommand] = [:]
-    @ObservationIgnored private var next = 0
-    private(set) var executing: UUID?
-    @ObservationIgnored private var lastByPhoto: [String: Int] = [:]
-    @ObservationIgnored private var admissions: [Int: PendingMetadataEdit] = [:] {
+    var executing: UUID? {
+        _ = progressRevision
+        return worker.executingWriterID
+    }
+    @ObservationIgnored private var editsByID: [UUID: PendingMetadataEdit] = [:] {
         didSet { progressRevision &+= 1 }
     }
     @ObservationIgnored let queuedActivityID = UUID()
@@ -177,158 +144,171 @@ final class MetadataSaveCoordinator {
     @ObservationIgnored var batchSidecarsReady: Set<String> = []
     var pendingEmbeddings: [UUID: PendingMetadataEmbedding] = [:]
     var interruptedSidecars: [String: InterruptedSidecarWrite] = [:]
-
-    @ObservationIgnored private var exchanges: [ObjectIdentifier: MetadataExchange] = [:]
+    @ObservationIgnored var recoveryLeases: [UUID: FolderLease] = [:]
     @ObservationIgnored private var deferredTabs: Set<UUID> = []
+
+    init(store: XMPStore = XMPStore(), images: XMPStore = XMPStore(qos: .utility)) {
+        worker = MetadataWorker(store: store, images: images)
+    }
+
+    var generations: [String: Int] { worker.allGenerations() }
+
+    func generation(for id: String) -> Int { worker.generation(for: id) }
 
     @discardableResult
     func advance(_ id: String) -> Int {
-        generations[id, default: 0] += 1
-        return generations[id, default: 0]
+        worker.advanceGeneration(for: id)
     }
 
-    var hasWork: Bool { !sidecarChecks.isEmpty || !admissions.isEmpty }
+    func retainRecoveryLease(_ lease: FolderLease, for jobID: UUID) {
+        recoveryLeases[jobID] = lease
+    }
+
+    func pruneRecoveryLease(for jobID: UUID) {
+        let needed = pendingEmbeddings[jobID] != nil || interruptedSidecars.values.contains { $0.id == jobID }
+        if !needed { recoveryLeases.removeValue(forKey: jobID) }
+    }
+
+    var hasWork: Bool { !sidecarChecks.isEmpty || !editsByID.isEmpty || worker.hasWork }
+
+    func syncFromWorker(captureIDs: some Sequence<String>, marks: ReviewMarksStore) {
+        for id in captureIDs {
+            marks.setFailedWrites(worker.failedWrites(for: id), for: id)
+        }
+        syncRecoveryMirrors()
+    }
+
+    func syncRecoveryMirrors() {
+        let nextPending = worker.allPendingEmbeddings()
+        if !pendingEmbeddings.isEmpty || !nextPending.isEmpty {
+            pendingEmbeddings = nextPending
+        }
+        let nextInterrupted = worker.allInterruptedSidecars()
+        if !interruptedSidecars.isEmpty || !nextInterrupted.isEmpty {
+            interruptedSidecars = nextInterrupted
+        }
+        if !recoveryLeases.isEmpty {
+            for jobID in Array(recoveryLeases.keys) {
+                pruneRecoveryLease(for: jobID)
+            }
+        }
+    }
+
+    func syncFailedWrites(_ issues: [URL: MetadataWriteIssue], for id: String) {
+        worker.syncFailedWrites(issues, for: id)
+    }
+
+    func recordRejectedEdit(_ patch: XMPPatch, for capture: PhotoCapture, policy: MetadataWritePolicy,
+                            reason: String, marks: ReviewMarksStore) {
+        worker.recordRejectedEdit(patch, for: capture, policy: policy, reason: reason)
+        marks.setError(reason, for: capture.id)
+        marks.setFailedWrites(worker.failedWrites(for: capture.id), for: capture.id)
+    }
 
     func followPhoto(from id: String, to photo: PhotoCapture) {
-        for (job, record) in pendingEmbeddings where record.captureID == id {
-            pendingEmbeddings[job]?.followRegroupedPhoto(photo)
-        }
-        if var interrupted = interruptedSidecars.removeValue(forKey: id) {
-            interrupted.capture = photo
-            interruptedSidecars[photo.id] = interrupted
-        }
+        worker.followPhoto(from: id, to: photo)
+        syncRecoveryMirrors()
     }
 
     func write(for id: String) -> Task<Void, Never>? {
-        lastByPhoto[id].flatMap { admissions[$0]?.task } ?? sidecarChecks[id]
+        worker.latestJobID(for: id).flatMap { editsByID[$0]?.task } ?? sidecarChecks[id]
     }
 
     var acceptedEdits: [PendingMetadataEdit] {
         _ = progressRevision
-        return admissions.keys.sorted().compactMap { admissions[$0] }
+        return worker.activeJobIDs.compactMap { editsByID[$0] }
     }
 
     func hasAdmission(for id: String) -> Bool {
-        lastByPhoto[id] != nil
-    }
-
-    func advanceAcceptedCapture(_ id: String, updating update: (PhotoCapture) -> PhotoCapture) {
-        guard lastByPhoto[id] != nil else { return }
-        for edit in admissions.values where edit.id != executing { edit.advance(id, updating: update) }
+        worker.hasAdmission(for: id)
     }
 
     func followRename(_ moves: [String: PhotoCapture], from source: PhotoFileSelection, marks: ReviewMarksStore) {
         guard !moves.isEmpty else { return }
+        let sourceBarrierID = fileCommands[ObjectIdentifier(source)]?.barrier.id
+        worker.followRename(moves, excludingBarrier: sourceBarrierID)
         for file in fileCommands.values where file.selection !== source {
             file.selection.followRename(moves, from: source)
         }
-        let edits = admissions.values.filter { edit in edit.positions.keys.contains { moves[$0] != nil } }
-        let previous = lastByPhoto
-        for id in moves.keys { lastByPhoto[id] = nil }
-        for (id, photo) in moves {
-            if let index = previous[id] { lastByPhoto[photo.id] = index }
-        }
-        for edit in edits { edit.followRename(moves) }
         marks.followQueuedEdits(moves)
+        syncRecoveryMirrors()
     }
 
-    // Keep FIFO order among ready edits. A file reader can park an edit,
-    // including every later operation that overlaps any of its photos.
-    private func runNext() {
-        guard executing == nil else { return }
-        var blocked = Set<String>()
-        for edit in acceptedEdits {
-            if edit.waitingForSource || !blocked.isDisjoint(with: edit.positions.keys) {
-                blocked.formUnion(edit.positions.keys)
-                continue
-            }
-            executing = edit.id
-            edit.ready?.resume()
-            edit.ready = nil
-            return
-        }
-    }
-
-    /// Reserve before the first suspension, including tag reads, template preparation
-    /// and preflight. Each job owns the writer through verification and Undo recording.
     @discardableResult
-    func enqueue(
-        _ edit: PendingMetadataEdit, marks: ReviewMarksStore,
-        perform: @escaping @MainActor ([PhotoCapture]) async -> MetadataBatch.Result,
+    func requestStop(for id: UUID) -> PendingMetadataEdit? {
+        guard let edit = editsByID[id] else { return nil }
+        switch edit.operation {
+        case let .batch(batch, _):
+            batch.stopRequested = true
+        case let .embed(progress):
+            progress.stopRequested = true
+        case .save, .retry:
+            return nil
+        }
+        _ = worker.requestStop(for: id)
+        return edit
+    }
+
+    /// Synchronously admit an edit into `MetadataWorker` and mirror its UI lifecycle on `@MainActor`.
+    @discardableResult
+    func register(
+        _ edit: PendingMetadataEdit,
+        marks: ReviewMarksStore,
+        hooks baseHooks: MetadataWriteHooks = .init(),
+        submit: (MetadataWriteHooks) -> MetadataWorker.JobHandle,
         complete: @escaping @MainActor (MetadataBatch.Result) -> Void,
         finished: @escaping @MainActor (Set<String>) -> Void
     ) -> Task<Void, Never> {
-        let index = next
-        next += 1
-        let files = fileCommands.values.filter { $0.overlaps(edit) }
-        edit.waitingForSource = !files.isEmpty
-        let task = Task {
-            for file in files { await file.wait() }
-            if executing != edit.id {
-                await withCheckedContinuation { ready in
-                    edit.waitingForSource = false
-                    edit.ready = ready
-                    runNext()
-                }
-            }
-            let result = await perform(edit.captures)
-            let embeddedSavedMetadata = if case .embed = edit.operation { true } else { false }
-            settleWrites(result, marks: marks, embeddedSavedMetadata: embeddedSavedMetadata)
-            edit.completion.result = result
-            complete(result)
-            let released = Set(edit.positions.keys.filter { lastByPhoto[$0] == index })
-            for id in released { lastByPhoto.removeValue(forKey: id) }
-            admissions.removeValue(forKey: index)
-            executing = nil
-            runNext()
-            marks.endWrites(released)
-            finished(released)
+        var hooks = baseHooks
+        let originalStart = baseHooks.onWritingStart
+        let originalFinished = baseHooks.onFinished
+        hooks.onWritingStart = { @MainActor [weak self] in
+            self?.progressRevision &+= 1
+            if let originalStart { await originalStart() }
         }
-        for id in edit.positions.keys {
-            lastByPhoto[id] = index
-            advance(id)
+        hooks.onFinished = { @MainActor [weak self] result, released, cancelledWhileQueued in
+            if let self {
+                var affectedIDs = Set(edit.captures.map(\.id))
+                for outcome in result.outcomes { affectedIDs.insert(outcome.id) }
+                self.syncFromWorker(captureIDs: affectedIDs, marks: marks)
+                edit.completion.result = result
+            }
+            await originalFinished?(result, released, cancelledWhileQueued)
+            guard let self else { return }
+            complete(result)
+            self.editsByID.removeValue(forKey: edit.id)
+            // Another edit may have been accepted while the completion hook ran.
+            let stillReleased = released.filter { id in
+                !self.worker.hasAdmission(for: id)
+                    && !self.worker.hasSidecarCheck(for: id)
+                    && self.sidecarChecks[id] == nil
+            }
+            marks.endWrites(stillReleased)
+            finished(stillReleased)
+        }
+        let handle = submit(hooks)
+        edit.handle = handle
+        edit.worker = worker
+        let task = Task {
+            _ = await handle.wait()
         }
         edit.completion.task = task
-        admissions[index] = edit
-        marks.beginWrites(edit.positions.keys)
-        runNext()
+        editsByID[edit.id] = edit
+        marks.beginWrites(handle.captures.lazy.map(\.id))
         return task
     }
 
-    func retainRetry(_ failure: MetadataProjectionFailure) {
-        let record = failure.record
-        pendingEmbeddings[record.id] = failure.canRetry ? record : nil
-    }
-
-    /// Settle the writer's results before closing the Undo step or releasing any target.
-    /// A stopped batch leaves untouched photos alone. Once one file was attempted,
-    /// the remaining files of that photo are part of the same outstanding edit.
-    private func settleWrites(_ result: MetadataBatch.Result, marks: ReviewMarksStore, embeddedSavedMetadata: Bool) {
-        for outcome in result.outcomes {
-            // A preflight failure belongs to the rejected photo. The rest of a
-            // stopped batch has no result to settle, even though it lists files.
-            guard outcome.status.needsAttention || marks.hasFailedWrite(for: outcome.id),
-                  outcome.status != .unwritten || outcome.files.contains(where: { $0.outcome != .unattempted }) else { continue }
-            let message = interruptedSidecars[outcome.id] == nil ? outcome.detail : InterruptedSidecarWrite.message
-            marks.recordWrite(fields: outcome.edit?.writtenTemplateFields ?? [], for: outcome.id, files: outcome.files,
-                              message: message, sidecarJob: outcome.sidecarJob, embeddedSavedMetadata: embeddedSavedMetadata)
-            reconcileRetries(pendingEmbeddings, for: marks.entry(for: outcome.id))
-        }
-    }
-
-    /// Save and history replay use the same remaining destinations.
     func reconcileRetries(_ records: [UUID: PendingMetadataEmbedding], for entry: ReviewMarksEntry) {
-        for (job, record) in records where record.captureID == entry.captureID {
-            var retry = record
-            retry.remaining = record.remaining.filter { record.stillOwes($0, in: entry.failedWrites) }
-            pendingEmbeddings[job] = retry.remaining.isEmpty ? nil : retry
-        }
+        worker.syncFailedWrites(entry.failedWrites, for: entry.captureID)
+        worker.reconcileRetries(records, for: entry.captureID)
+        syncRecoveryMirrors()
     }
 
     func drainWrites() async {
         while hasWork {
-            if let entry = admissions.values.first { await entry.task?.value }
+            if let entry = editsByID.values.first { await entry.task?.value }
             else if let write = sidecarChecks.values.first { await write.value }
+            else { await worker.drainWrites() }
         }
     }
 
@@ -342,34 +322,24 @@ final class MetadataSaveCoordinator {
 
     @discardableResult
     func beginExchange(_ exchange: MetadataExchange = MetadataExchange()) -> MetadataExchange {
-        exchanges[ObjectIdentifier(exchange)] = exchange
-        return exchange
+        worker.beginExchange(exchange)
     }
 
     func finishExchange(_ exchange: MetadataExchange) -> Set<UUID> {
-        exchanges.removeValue(forKey: ObjectIdentifier(exchange))
-        guard exchanges.isEmpty else { return [] }
+        let drained = worker.finishExchange(exchange)
+        return finishExchange(drained: drained)
+    }
+
+    func finishExchange(drained: Bool) -> Set<UUID> {
+        guard drained else { return [] }
         defer { deferredTabs.removeAll() }
         return deferredTabs
     }
 
     func retainingStagedFiles(in captures: [PhotoCapture], for tab: ReviewTab) -> [PhotoCapture]? {
-        guard !exchanges.isEmpty else { return nil }
-        var visible = captures
-        var changed = false
-        for exchange in exchanges.values {
-            guard let staged = exchange.staged else { continue }
-            for index in visible.indices {
-                let capture = visible[index]
-                guard let previous = tab.byID[capture.id],
-                      let prior = staged.retainingOriginal(in: capture, from: previous) else { continue }
-                visible[index] = prior
-                deferredTabs.insert(tab.id)
-                changed = true
-                break
-            }
-        }
-        return changed ? visible : nil
+        guard let visible = worker.retainingStagedFiles(in: captures, previousByID: tab.byID) else { return nil }
+        deferredTabs.insert(tab.id)
+        return visible
     }
 }
 
@@ -379,12 +349,117 @@ extension Workspace {
         marksStore.pendingIDs.union(draftStore.pendingAutosaveIDs)
     }
 
+    /// Build shared writer/recovery hooks for `MetadataWorker` so Workspace projects
+    /// live UI state while `MetadataWorker` owns execution, exchanges, and settlement.
+    func makeMetadataWriteHooks(
+        in tab: ReviewTab,
+        lease: FolderLease,
+        onWritingStart: (@MainActor () -> Void)? = nil,
+        onPreWrite: (@MainActor ([PhotoCapture]) async throws -> Void)? = nil,
+        onMarkResolved: (@MainActor (MetadataMarkValue, [PhotoCapture]) -> Void)? = nil,
+        onInspectorBaseline: (@MainActor (XMPSnapshot) -> Void)? = nil,
+        onPrepared: (@MainActor ([MetadataBatchTarget], String?) -> Void)? = nil,
+        onBatchProgress: (@MainActor (MetadataBatch.Progress, [MetadataBatchTarget]) async -> Void)? = nil,
+        onEmbedVerified: (@MainActor (PhotoCapture, PhotoFile, PhotoFile) -> Void)? = nil,
+        readMarksOverride: (@Sendable ([PhotoCapture], MetadataReadOrder) async throws -> [XMPReviewMarks?])? = nil,
+        onTagsRead: (@MainActor ([(PhotoCapture, XMPReviewMarks)]) -> Void)? = nil,
+        fallbackTag: (@MainActor (PhotoCapture) -> Bool)? = nil,
+        onFinished: (@MainActor (MetadataBatch.Result, Bool) async -> Void)? = nil
+    ) -> MetadataWriteHooks {
+        MetadataWriteHooks(
+            onWritingStart: onWritingStart.map { callback in
+                { @Sendable in await MainActor.run { callback() } }
+            },
+            onPreWrite: onPreWrite.map { callback in
+                { @Sendable photos in try await callback(photos) }
+            },
+            onMarkResolved: onMarkResolved.map { callback in
+                { @Sendable mark, photos in await MainActor.run { callback(mark, photos) } }
+            },
+            onInspectorBaseline: onInspectorBaseline.map { callback in
+                { @Sendable snapshot in await MainActor.run { callback(snapshot) } }
+            },
+            onPrepared: onPrepared.map { callback in
+                { @Sendable targets, warning in await MainActor.run { callback(targets, warning) } }
+            },
+            onSidecar: { [self] capture, commit in
+                await MainActor.run {
+                    self.advanceTagRead(for: capture, after: commit)
+                    let update: @Sendable (PhotoCapture) -> PhotoCapture = { commit.publishingSidecar(in: $0, reviewed: capture) }
+                    for openTab in self.tabs { openTab.publishMetadataCapture(capture.id, updating: update) }
+                    self.advanceHandoffMetadataCapture(capture.id, updating: update, workerAlreadyAdvanced: true)
+                }
+            },
+            onPreparingImages: { [self] in
+                await self.prepareArrangementForEmbedding(in: tab, lease: lease)
+            },
+            onExchanging: nil,
+            onImageFinished: { [self] exchange, capture, file, updated, drained in
+                await MainActor.run {
+                    defer {
+                        let deferred = self.metadataSaves.finishExchange(drained: drained)
+                        for openTab in self.tabs where deferred.contains(openTab.id) { self.scan(openTab) }
+                    }
+                    guard let updated, let staged = exchange.staged else { return }
+                    self.media.promoteCachedRenditions(from: staged, to: updated)
+                    if staged.representsExchange(from: file, to: updated) {
+                        self.retainArrangementAfterEmbedding(original: file, published: updated, capture: capture, in: tab, lease: lease)
+                        self.publishMetadataImageRevision(updated, replacing: file, for: capture.id, in: tab, workerAlreadyAdvanced: true)
+                    }
+                }
+            },
+            onBatchProgress: onBatchProgress.map { callback in
+                { @Sendable event, targets in await callback(event, targets) }
+            },
+            onEmbedVerified: onEmbedVerified.map { callback in
+                { @Sendable capture, file, updated in await MainActor.run { callback(capture, file, updated) } }
+            },
+            onRetryRetained: { [self] failure in
+                await MainActor.run {
+                    if failure.canRetry {
+                        self.metadataSaves.retainRecoveryLease(lease, for: failure.record.id)
+                    }
+                    self.metadataSaves.syncRecoveryMirrors()
+                }
+            },
+            onInterruptedSidecarRecorded: { [self] record in
+                await MainActor.run {
+                    self.metadataSaves.retainRecoveryLease(lease, for: record.id)
+                    self.metadataSaves.syncRecoveryMirrors()
+                }
+            },
+            readMarksOverride: readMarksOverride,
+            onTagsRead: onTagsRead.map { callback in
+                { @Sendable pairs in await MainActor.run { callback(pairs) } }
+            },
+            fallbackTag: fallbackTag.map { callback in
+                { @Sendable photo in await MainActor.run { callback(photo) } }
+            },
+            sidecarProblems: { [self] captures in
+                await MainActor.run {
+                    guard !self.sidecarWriteProblems.isEmpty || !self.metadataSaves.interruptedSidecars.isEmpty else { return [:] }
+                    var problems: [String: String] = [:]
+                    for capture in captures {
+                        if let reason = self.sidecarWriteProblem(for: capture) { problems[capture.id] = reason }
+                    }
+                    return problems
+                }
+            },
+            onFinished: onFinished.map { callback in
+                { @Sendable result, _, cancelled in await callback(result, cancelled) }
+            }
+        )
+    }
+
     @discardableResult
-    func enqueueMetadata(
-        _ edit: PendingMetadataEdit, history: ReviewHistoryAction? = nil, advancing: Bool = false,
-        perform: @escaping @MainActor ([PhotoCapture]) async -> MetadataBatch.Result
+    func registerMetadataWork(
+        _ edit: PendingMetadataEdit,
+        history: ReviewHistoryAction? = nil,
+        advancing: Bool = false,
+        hooks: MetadataWriteHooks = .init(),
+        submit: (MetadataWriteHooks) -> MetadataWorker.JobHandle
     ) -> Task<Void, Never> {
-        return metadataSaves.enqueue(edit, marks: marksStore, perform: perform, complete: { result in
+        metadataSaves.register(edit, marks: marksStore, hooks: hooks, submit: submit, complete: { result in
             guard let history else { return }
             self.finishMetadataReviewAction(history, succeeded: result.isSuccessful)
             ReviewTrace.record("metadata_history_finished")

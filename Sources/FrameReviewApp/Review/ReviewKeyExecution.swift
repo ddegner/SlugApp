@@ -27,6 +27,9 @@ extension Workspace {
 
     /// Inspect the native responder before a conditional pane removes its editable controls.
     func prepareFocusForHiding(_ panes: Set<ReviewResizablePane>, in role: ReviewWindow) {
+        if panes.contains(.details) {
+            finishMetadataAutosavesForHiddenDetails(in: role)
+        }
         guard let window = role == .contactSheet ? contactSheetWindow : previewWindow else { return }
         let coordinator = focusCoordinator(for: role)
         let moves: Bool = switch coordinator.actualTarget(in: window) {

@@ -487,6 +487,190 @@ struct MetadataDraftRecoveryTests {
         #expect(workspace.embeddingRequest(in: .jpeg, surfaceMode: .grid) != nil)
     }
 
+    @Test(arguments: [false, true])
+    func checkInterruptedSidecarWorksAfterClosingTab(replaceSidecar: Bool) async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let originalFolder = fixture.photos
+        try Data([1]).write(to: originalFolder.appending(path: "A.NEF"))
+        let movedFolder = fixture.root.appending(path: "Offline")
+        let writer = XMPStore(beforePublish: {}, afterExchange: {
+            try? FileManager.default.moveItem(at: originalFolder, to: movedFolder)
+        })
+        let (workspace, capture) = try await fixture.open(metadataWriter: writer)
+        let tab = try #require(workspace.activeTab)
+        let jpeg = try #require(capture.raster).url
+        workspace.preferences.metadataWriteMode = .sidecarAndJPEG
+        workspace.updateMetadata(capture) { $0.caption = "Closed-tab recovery" }
+        workspace.saveMetadata(capture)
+        await workspace.metadataSaves.drainWrites()
+        let interrupted = try #require(workspace.metadataSaves.interruptedSidecars[capture.id])
+
+        workspace.close(tab)
+        try #require(workspace.tabs.isEmpty)
+        try FileManager.default.moveItem(at: movedFolder, to: originalFolder)
+        let published = try Data(contentsOf: capture.sidecar)
+        if replaceSidecar { try published.write(to: capture.sidecar, options: .atomic) }
+        let beforeCheck = try await writer.read(capture.sidecar)
+        let originalJPEG = try Data(contentsOf: jpeg)
+
+        let check = try #require(workspace.checkInterruptedSidecar(interrupted))
+        await check.value
+
+        #expect(try await writer.read(capture.sidecar) == beforeCheck)
+        #expect(try Data(contentsOf: jpeg) == originalJPEG)
+        #expect((workspace.metadataSaves.interruptedSidecars[capture.id] != nil) == replaceSidecar)
+        #expect((workspace.metadataSaves.pendingEmbeddings[interrupted.id] != nil) == !replaceSidecar)
+        if !replaceSidecar {
+            let entry = workspace.marksStore.entry(for: capture.id)
+            #expect(entry.failedWrites[capture.sidecar] == nil)
+            #expect(entry.failedWrites[jpeg]?.fields == [.common(.caption)])
+        }
+    }
+
+    @Test func batchInterruptedSidecarCheckSucceedsAfterClosingTab() async throws {
+        let fixture = try Fixture(includeNextFrame: true)
+        defer { fixture.remove() }
+        let originalFolder = fixture.photos
+        let movedFolder = fixture.root.appending(path: "Offline")
+        let writer = XMPStore(beforePublish: {}, afterExchange: {
+            try? FileManager.default.moveItem(at: originalFolder, to: movedFolder)
+        })
+        let (workspace, first) = try await fixture.open(metadataWriter: writer)
+        let tab = try #require(workspace.activeTab)
+        workspace.preferences.metadataWriteMode = .sidecar
+        tab.selection = Set(tab.captures.map(\.id))
+        let execution = try workspace.startBatchTemplate(CaptionTemplate(caption: "Batch interrupted"))
+        await execution.waitForCompletion()
+        let interrupted = try #require(workspace.metadataSaves.interruptedSidecars[first.id])
+        try #require(interrupted.batch)
+        #expect(workspace.canCheckInterruptedSidecar(forJobID: interrupted.id))
+
+        workspace.close(tab)
+        try #require(workspace.tabs.isEmpty)
+        #expect(workspace.canCheckInterruptedSidecar(forJobID: interrupted.id))
+        try FileManager.default.moveItem(at: movedFolder, to: originalFolder)
+        let beforeCheck = try await writer.read(first.sidecar)
+
+        let check = try #require(workspace.checkInterruptedSidecar(interrupted))
+        await check.value
+
+        #expect(try await writer.read(first.sidecar) == beforeCheck)
+        #expect(workspace.metadataSaves.interruptedSidecars[first.id] == nil)
+        #expect(!workspace.marksStore.hasFailedWrite(for: first.id))
+    }
+
+    @Test(arguments: ["close", "navigate"])
+    func acceptedRetryCompletesAfterNavigatingTabAway(_ action: String) async throws {
+        let gate = EmbeddingGate(pauses: 2, failingCalls: [1])
+        try await withMetadataFrames(count: 2, paired: true, writer: XMPStore(beforePublish: gate.pause)) { workspace, tab, frames, root in
+            defer { gate.resumeAll() }
+            let photo = frames[0]
+            let other = frames[1]
+            let jpeg = try #require(photo.raster).url
+            tab.choose(photo.id, extending: false, toggling: false)
+            workspace.loadFocusedMetadata()
+            await workspace.focusedMetadataTask?.value
+
+            workspace.updateInspectorMetadata(photo, in: tab, surfaceMode: .grid) { $0.caption = "Retry after nav" }
+            workspace.finishMetadataAutosave(for: photo.id)
+            try await gate.wait(for: 1)
+            gate.resume()
+            await workspace.metadataSaves.drainWrites()
+            let current = try #require(tab.byID[photo.id])
+            let record = try #require(workspace.retryableInspectorWrite(for: current))
+
+            // Prepare a genuinely separate replacement folder for the navigate case.
+            let replacementFolder = root.appending(path: "OtherFolder", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: replacementFolder, withIntermediateDirectories: true)
+            let replacementImage = replacementFolder.appending(path: "Other.jpg")
+            try Fixture.jpeg(red: 0.9).write(to: replacementImage)
+            let replacementBytes = try Data(contentsOf: replacementImage)
+
+            // Queue a paused write on another photo, then accept explicit retry on photo, then close or relocate the tab.
+            tab.choose(other.id, extending: false, toggling: false)
+            _ = try #require(workspace.rate(3, surfaceMode: .grid))
+            try await gate.wait(for: 2)
+            workspace.retryInspectorWrite(record, for: current, in: tab)
+
+            if action == "close" {
+                workspace.close(tab)
+                try #require(workspace.tabs.isEmpty)
+            } else {
+                let replacementScan = try await scanTestCaptures(in: replacementFolder)
+                tab.relocateLease(FolderLease(replacementFolder))
+                tab.replaceCaptures(replacementScan, complete: true, marks: [:], ratings: [:])
+            }
+            workspace.setMetadataDraft(nil, for: photo.id)
+
+            gate.resume()
+            await workspace.metadataSaves.drainWrites()
+            #expect(try await workspace.metadata.readEmbedded(jpeg).caption == "Retry after nav")
+            #expect(!workspace.marksStore.hasFailedWrite(for: photo.id))
+            #expect(workspace.metadataSaves.pendingEmbeddings.isEmpty)
+            #expect(try Data(contentsOf: replacementImage) == replacementBytes)
+            #expect(!FileManager.default.fileExists(atPath: replacementImage.appendingPathExtension("xmp").path))
+        }
+    }
+
+    @Test func checkInterruptedSidecarSucceedsWhenTabClosesMidVerificationAndRejectsReplacedImage() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let originalFolder = fixture.photos
+        let movedFolder = fixture.root.appending(path: "Offline")
+        let verifyGate = EmbeddingGate(pauses: 1)
+        let writer = XMPStore(beforePublish: {}, afterExchange: {
+            try? FileManager.default.moveItem(at: originalFolder, to: movedFolder)
+        }, beforeVerify: verifyGate.pause)
+        defer { verifyGate.resumeAll() }
+        let (workspace, capture) = try await fixture.open(metadataWriter: writer)
+        let tab = try #require(workspace.activeTab)
+        workspace.preferences.metadataWriteMode = .sidecar
+        workspace.updateMetadata(capture) { $0.caption = "Mid-check close" }
+        workspace.saveMetadata(capture)
+        await workspace.metadataSaves.drainWrites()
+        let interrupted = try #require(workspace.metadataSaves.interruptedSidecars[capture.id])
+
+        try FileManager.default.moveItem(at: movedFolder, to: originalFolder)
+        let check = try #require(workspace.checkInterruptedSidecar(interrupted))
+        try await verifyGate.wait(for: 1)
+        // Active sidecar check must be visible in Activity job state.
+        #expect(workspace.jobStatuses(includingBriefMetadataJobs: true).contains {
+            $0.id == interrupted.id && $0.phase == .checking
+        })
+        // Close the tab while verifyInterruptedSidecar is actively awaiting on disk.
+        workspace.close(tab)
+        try #require(workspace.tabs.isEmpty)
+        verifyGate.resume()
+        await check.value
+
+        #expect(workspace.metadataSaves.interruptedSidecars[capture.id] == nil)
+        #expect(!workspace.marksStore.hasFailedWrite(for: capture.id))
+
+        // Now verify a replacement image file is rejected without clearing the interrupted sidecar block.
+        let fixture2 = try Fixture()
+        defer { fixture2.remove() }
+        let folder2 = fixture2.photos
+        let moved2 = fixture2.root.appending(path: "Offline2")
+        let writer2 = XMPStore(beforePublish: {}, afterExchange: {
+            try? FileManager.default.moveItem(at: folder2, to: moved2)
+        })
+        let (ws2, cap2) = try await fixture2.open(metadataWriter: writer2)
+        let tab2 = try #require(ws2.activeTab)
+        ws2.preferences.metadataWriteMode = .sidecar
+        ws2.updateMetadata(cap2) { $0.caption = "Replaced image check" }
+        ws2.saveMetadata(cap2)
+        await ws2.metadataSaves.drainWrites()
+        let interrupted2 = try #require(ws2.metadataSaves.interruptedSidecars[cap2.id])
+        ws2.close(tab2)
+        try FileManager.default.moveItem(at: moved2, to: folder2)
+        try Fixture.jpeg(red: 0.95).write(to: cap2.primary.url, options: .atomic)
+        let check2 = try #require(ws2.checkInterruptedSidecar(interrupted2))
+        await check2.value
+        #expect(ws2.metadataSaves.interruptedSidecars[cap2.id] != nil)
+        #expect(ws2.marksStore.hasFailedWrite(for: cap2.id))
+    }
+
     @Test(arguments: [true, false])
     func aLaterDraftSurvivesWithoutMovingFocusOnSaveCompletion(advance: Bool) async throws {
         let fixture = try Fixture(includeNextFrame: true)
@@ -921,6 +1105,37 @@ struct MetadataDraftRecoveryTests {
             try await Task.sleep(for: .milliseconds(5))
         }
         try #require(condition())
+    }
+
+    @Test func checkInterruptedSidecarSucceedsWhenOpenTabHasUnrelatedScanError() async throws {
+        let fixture = try Fixture()
+        defer {
+            _ = chmod(fixture.photos.path, 0o755)
+            fixture.remove()
+        }
+        let writer = XMPStore(beforePublish: {}, afterExchange: {
+            _ = chmod(fixture.photos.path, 0o000)
+        })
+        let (workspace, capture) = try await fixture.open(metadataWriter: writer)
+        let tab = try #require(workspace.activeTab)
+        defer { workspace.close(tab) }
+        workspace.preferences.metadataWriteMode = .sidecar
+
+        workspace.updateInspectorMetadata(capture, in: tab, surfaceMode: .grid) { $0.caption = "Survived scan error" }
+        workspace.saveMetadata(capture, in: tab, surfaceMode: .grid)
+        await workspace.metadataSaves.drainWrites()
+        _ = chmod(fixture.photos.path, 0o755)
+
+        let interrupted = try #require(workspace.metadataSaves.interruptedSidecars[capture.id])
+        // Simulate an unrelated scan error on the open tab (making tab.canReviewPhotos == false).
+        tab.scanError = "Temporary unrelated scan failure"
+        #expect(!tab.canReviewPhotos)
+        #expect(workspace.canCheckInterruptedSidecar(forJobID: interrupted.id))
+
+        let check = try #require(workspace.checkInterruptedSidecar(interrupted))
+        await check.value
+        #expect(workspace.metadataSaves.interruptedSidecars[capture.id] == nil)
+        #expect(try await XMPStore().read(capture.sidecar).metadata.caption == "Survived scan error")
     }
 
     @MainActor

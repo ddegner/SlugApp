@@ -343,6 +343,11 @@ extension Workspace {
             statuses.append(status)
         }
         if includingBriefMetadataJobs {
+            for write in metadataSaves.sidecarCheckWrites.values.sorted(by: { $0.capture.filename < $1.capture.filename }) {
+                statuses.append(JobStatus(id: write.id, workflow: .saveMetadata, phase: .checking,
+                                          destination: write.capture.sidecar.path,
+                                          message: write.capture.filename, titleOverride: "Checking XMP sidecar"))
+            }
             let pending = Set(draftStore.pendingAutosaveIDs).subtracting(marksStore.pendingIDs)
             if !pending.isEmpty {
                 let message = pending.count == 1 ? pending.first.flatMap { id in tabs.lazy.compactMap { $0.byID[id]?.filename }.first } : nil
@@ -397,13 +402,10 @@ extension Workspace {
             printJobStatus?.canStop = false
             printTask?.cancel()
         case .batchMetadata, .embedMetadata:
-            switch metadataSaves.acceptedEdits.first(where: { $0.id == current.id })?.operation {
-            case let .batch(batch, _): batch.stopRequested = true
-            case let .embed(progress):
-                progress.stopRequested = true
+            if let stopped = metadataSaves.requestStop(for: current.id),
+               case let .embed(progress) = stopped.operation {
                 recordJobLog(jobID: current.id, workflow: .embedMetadata, step: "Stop requested",
                              message: "Will stop after the current file is saved.", affectedPath: progress.destination)
-            default: break
             }
         case .ingest, .autoIngest, .copyPhotos, .rename:
             stopTransfer(id: current.id)
