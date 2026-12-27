@@ -480,8 +480,8 @@ struct FolderSidebarView: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("folders-section-\(section.rawValue)")
         .listRowInsets(EdgeInsets())
+        // The outline selects this row for keyboard navigation. Only the + button draws the highlight.
         .tag(RowID.add(section))
-        .selectionDisabled()
     }
 
     private func expansion(for section: FolderSection) -> Binding<Bool> {
