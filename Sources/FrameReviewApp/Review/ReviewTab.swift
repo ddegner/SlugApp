@@ -298,6 +298,16 @@ final class ReviewTab: Identifiable {
     var layoutGeneration = 0
     @ObservationIgnored private(set) var captureGeneration = 0
     @ObservationIgnored var arrangementTask: Task<Void, Never>?
+
+    /// Retire just the pending read. A verified save can update the current
+    /// arrangement without discarding its order or the photographer's place.
+    func cancelArrangementLoad() {
+        arrangementTask?.cancel()
+        arrangementTask = nil
+        requestedArrangementGeneration = nil
+        arrangementLoading = false
+    }
+
     @ObservationIgnored var arrangementFolder: String?
     @ObservationIgnored var arrangementGeneration: Int?
     @ObservationIgnored var requestedArrangementGeneration: Int?

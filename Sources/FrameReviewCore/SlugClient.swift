@@ -69,10 +69,7 @@ public struct RemoteDownload: Sendable {
 
     public init?(_ photo: RemotePhoto, types: Set<ExportFileType>, primaryOnly: Bool) {
         id = photo.id
-        files = photo.files.filter { file in
-            if primaryOnly && file.kind.isImage && file.name != photo.name { return false }
-            return types.contains(ExportFileType(kind: .init(file.kind), extension: file.suffix))
-        }
+        files = photo.files.matching(types, primaryOnly: primaryOnly ? photo.name : nil)
         guard files.contains(where: { $0.kind.isImage }) else { return nil }
     }
 }

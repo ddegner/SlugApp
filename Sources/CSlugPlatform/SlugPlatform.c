@@ -105,35 +105,118 @@ int slug_copy_attributes(int fd, int original) {
 int slug_preview(const void *data, size_t length, int raw, int size, void **bytes, size_t *count) {return -1;}
 void slug_free(void *buffer) { free(buffer); }
 #else
+// Keep the camera rendering when it has enough detail. Camera thumbnails
+// often omit the orientation recorded in the RAW container.
+static int save_preview(VipsImage *image, int flip, int size, void **bytes, size_t *count) {
+    VipsImage *rotated = NULL;
+    VipsAngle angle = flip == 6 ? VIPS_ANGLE_D90 : flip == 3 ? VIPS_ANGLE_D180 :
+                      flip == 5 ? VIPS_ANGLE_D270 : VIPS_ANGLE_D0;
+    if (angle != VIPS_ANGLE_D0) {
+        // A rotated output needs random access to a sequential JPEG decoder.
+        VipsImage *ready = vips_image_copy_memory(image);
+        if (!ready) return -1;
+        int failed = vips_rot(ready, &rotated, angle, NULL);
+        g_object_unref(ready);
+        if (failed) return -1;
+    }
+    void *encoded = NULL;
+    size_t length = 0;
+    int failed = vips_jpegsave_buffer(rotated ? rotated : image, &encoded, &length,
+                                      "Q", size <= 512 ? 78 : 88, "strip", TRUE, NULL);
+    if (rotated) g_object_unref(rotated);
+    if (failed || !length || length > (8 << 20)) {
+        g_free(encoded);
+        return -1;
+    }
+    *bytes = encoded;
+    *count = length;
+    return 0;
+}
+
 // Only decode in-memory raster formats. Never pass an archive filename to a loader.
+static int raster_preview(const void *data, size_t length, int embedded, int flip,
+                          int size, void **bytes, size_t *count) {
+    const char *loader = vips_foreign_find_load_buffer(data, length);
+    if (!loader) return -1;
+    if (embedded) {
+        // Some decoders return pixels even for a truncated JPEG. Allow
+        // padding after the end marker but never accept a partial scan.
+        if (strcmp(loader, "VipsForeignLoadJpegBuffer") || !memmem(data, length, "\xff\xd9", 2)) return -1;
+    } else if (strcmp(loader, "VipsForeignLoadJpegBuffer") && strcmp(loader, "VipsForeignLoadHeifBuffer") &&
+               strcmp(loader, "VipsForeignLoadTiffBuffer") && strcmp(loader, "VipsForeignLoadPngBuffer") &&
+               strcmp(loader, "VipsForeignLoadWebpBuffer")) return -1;
+    VipsImage *thumb = NULL;
+    if (vips_thumbnail_buffer((void *)data, length, &thumb, size, "height", size,
+        "size", VIPS_SIZE_DOWN, "export-profile", "srgb", "no-rotate", flip > 0,
+        "fail-on", embedded ? VIPS_FAIL_ON_ERROR : VIPS_FAIL_ON_NONE, NULL)) return -1;
+    int minimum = size < 1024 ? size : 1024;
+    int result = -1;
+    if (!embedded || thumb->Xsize >= minimum || thumb->Ysize >= minimum)
+        result = save_preview(thumb, flip, size, bytes, count);
+    g_object_unref(thumb);
+    return result;
+}
+
+static int develop_preview(libraw_data_t *camera, int size, void **bytes, size_t *count) {
+    // Bound both the sensor plane and working image before allocating either.
+    // LibRaw's buffer limit by itself does not cover postprocessing.
+    const libraw_image_sizes_t *s = &camera->sizes;
+    const uint64_t max_pixels = 110000000;
+    if (!s->raw_width || !s->raw_height || !s->width || !s->height ||
+        (uint64_t)s->raw_width * s->raw_height > max_pixels ||
+        (uint64_t)s->width * s->height > max_pixels) return -1;
+    camera->params.half_size = 1;
+    camera->params.use_camera_wb = 1;
+    camera->params.output_color = 1; // sRGB
+    camera->params.output_bps = 8;
+    if (libraw_unpack(camera) || libraw_dcraw_process(camera)) return -1;
+
+    int error = 0, result = -1;
+    // LibRaw applies the camera orientation when producing this bitmap.
+    libraw_processed_image_t *rgb = libraw_dcraw_make_mem_image(camera, &error);
+    if (!rgb) return -1;
+    if (!error && rgb->type == LIBRAW_IMAGE_BITMAP && rgb->colors == 3 && rgb->bits == 8 &&
+        rgb->data_size == (uint64_t)rgb->width * rgb->height * 3) {
+        VipsImage *pixels = vips_image_new_from_memory(rgb->data, rgb->data_size, rgb->width, rgb->height,
+                                                      3, VIPS_FORMAT_UCHAR);
+        VipsImage *thumb = NULL;
+        if (pixels && !vips_thumbnail_image(pixels, &thumb, size, "height", size, "size", VIPS_SIZE_DOWN, NULL)) {
+            result = save_preview(thumb, 0, size, bytes, count);
+            g_object_unref(thumb);
+        }
+        if (pixels) g_object_unref(pixels);
+    }
+    libraw_dcraw_clear_mem(rgb);
+    return result;
+}
+
 int slug_preview(const void *data, size_t length, int raw, int size, void **bytes, size_t *count) {
     static int initialized;
     if (!initialized) {
         if (VIPS_INIT("slug-server")) return -1;
         vips_cache_set_max(0);
         vips_concurrency_set(2);
-        initialized=1;
+        initialized = 1;
     }
-    libraw_data_t *camera = NULL;
-    VipsImage *thumb = NULL;
     int result = -1;
-    if (raw) {
-        camera = libraw_init(0);
-        if (!camera || libraw_open_buffer(camera,(void *)data,length) || libraw_unpack_thumb(camera)
-            || camera->thumbnail.tformat != LIBRAW_THUMBNAIL_JPEG) goto done;
-        data=camera->thumbnail.thumb;
-        length=camera->thumbnail.tlength;
+    if (!raw) {
+        result = raster_preview(data, length, 0, 0, size, bytes, count);
+    } else {
+        libraw_data_t *camera = libraw_init(0);
+        if (!camera) return -1;
+        camera->rawparams.max_raw_memory_mb = 512;
+        if (!libraw_open_buffer(camera, (void *)data, length)) {
+            if (!libraw_unpack_thumb(camera) && camera->thumbnail.tformat == LIBRAW_THUMBNAIL_JPEG) {
+                result = raster_preview(camera->thumbnail.thumb, camera->thumbnail.tlength, 1,
+                                        camera->sizes.flip, size, bytes, count);
+            }
+            if (result) {
+                vips_error_clear();
+                result = develop_preview(camera, size, bytes, count);
+            }
+        }
+        libraw_close(camera);
     }
-    const char *loader = vips_foreign_find_load_buffer(data,length);
-    if (!loader || (strcmp(loader,"VipsForeignLoadJpegBuffer") &&
-        strcmp(loader,"VipsForeignLoadHeifBuffer") && strcmp(loader,"VipsForeignLoadTiffBuffer") &&
-        strcmp(loader,"VipsForeignLoadPngBuffer") && strcmp(loader,"VipsForeignLoadWebpBuffer"))) goto done;
-    if (vips_thumbnail_buffer((void *)data,length,&thumb,size,"height",size,
-        "size",VIPS_SIZE_DOWN,"export-profile","srgb",NULL)) goto done;
-    result = vips_jpegsave_buffer(thumb,bytes,count,"Q",size <= 512 ? 78 : 88,"strip",TRUE,NULL);
-done:
-    if (thumb) g_object_unref(thumb);
-    if (camera) libraw_close(camera);
     vips_error_clear();
     return result;
 }

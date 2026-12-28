@@ -15,16 +15,13 @@ extension Workspace {
     }
 
     func resetArrangement(in tab: ReviewTab) {
-        tab.arrangementTask?.cancel()
-        tab.arrangementTask = nil
+        tab.cancelArrangementLoad()
         tab.arrangementFolder = nil
         tab.arrangementGeneration = nil
-        tab.requestedArrangementGeneration = nil
         tab.arrangement = nil
         tab.arrangementCaptures = []
         tab.arrangementIDs = []
         tab.arrangementReplacements = [:]
-        tab.arrangementLoading = false
     }
 
     func synchronizeArrangement(in tab: ReviewTab) {
@@ -237,10 +234,7 @@ extension Workspace {
             ("revision/" + $0.key, "revision/" + $0.value)
         })
         guard arrangement.replaceVerifiedImages(updates) else { return }
-        tab.arrangementTask?.cancel()
-        tab.arrangementTask = nil
-        tab.arrangementLoading = false
-        tab.requestedArrangementGeneration = nil
+        tab.cancelArrangementLoad()
         tab.arrangementFolder = folder
         tab.arrangement = arrangement
         tab.arrangementGeneration = nil
@@ -279,11 +273,8 @@ extension Workspace {
               currentImages == originals || currentImages == originals.map({ $0 == original ? published : $0 }),
               arrangement.replaceVerifiedImage(in: capture.id, from: Self.arrangementIdentity(original),
                                                to: Self.arrangementIdentity(published)) else { return }
-        tab.arrangementTask?.cancel()
-        tab.arrangementTask = nil
-        tab.requestedArrangementGeneration = nil
+        tab.cancelArrangementLoad()
         tab.arrangementGeneration = nil
-        tab.arrangementLoading = false
         tab.arrangement = arrangement
         // A scan already in flight can still carry the original descriptor.
         tab.arrangementReplacements[original] = published

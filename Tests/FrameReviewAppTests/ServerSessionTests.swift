@@ -28,7 +28,10 @@ actor InProcessServer: ServerSession {
     var templatePublications = 0
     private var pauseTemplate = false
     func holdTemplate(_ held: Bool) { pauseTemplate = held }
+    var receiptRequests = [UUID]()
     var infoRequests = 0
+    private var pauseInfo = false
+    func holdInfo(_ value: Bool) { pauseInfo = value }
     var stoppedInfo = 0
     private var legacyFolderInfo = false
     func hideFolderInfo() { legacyFolderInfo = true }
@@ -101,6 +104,7 @@ actor InProcessServer: ServerSession {
     func disconnect() {}
 
     func command(_ command: RemoteCommand) async throws -> RemoteReply {
+        if case .outcome(let job) = command { receiptRequests.append(job) }
         if case .camera(let ids, _) = command {
             cameraBatches.append(ids)
             while delayCamera { try await Task.sleep(for: .milliseconds(5)) }
@@ -133,6 +137,9 @@ actor InProcessServer: ServerSession {
         let reply: RemoteReply
         do { reply = try worker.execute(command) }
         catch { throw SlugRefusal(reason: error.localizedDescription) }
+        if case .folderInfo(_, _, false) = command {
+            while pauseInfo { try await Task.sleep(for: .milliseconds(5)) }
+        }
         if case .listTree = command {
             treePages += 1
             if refuseTree { throw SlugRefusal(reason: "Cannot open this child.") }

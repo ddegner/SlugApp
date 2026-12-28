@@ -202,7 +202,14 @@ final class ServerReview {
         }.joined(separator: "\n")
     }
     var draftTargets = [String]()
-    var generation = UUID()
+    private(set) var generation = UUID()
+
+    /// Only the current, connected review may consume a read or report its
+    /// failure. Saves use their job receipts even after the connection ends.
+    func acceptsRead(_ token: UUID) -> Bool {
+        !Task.isCancelled && generation == token && connected && !loading && !stopped && workspace?.serverReview === self
+    }
+
     var targets: [String] { tab.editingTargets(in: workspace?.activeReviewMode ?? .grid).map(\.id) }
     var canEdit: Bool { copyStatus == nil && savedMetadataJob == nil && connected && !stopped && writable && !loading && !transferring && !renderingPrint && clearingTags == nil && unresolved == nil && (pending == nil || queued > 0) && workspace?.isQuitting != true }
     var canNavigate: Bool { connected && !loading && !busy && previewHandoff == nil && finderHandoff == nil && exportRead == nil && !renderingPrint && !dirty && pending == nil && unfinishedEdits.isEmpty && workspace?.isQuitting != true }
@@ -272,8 +279,7 @@ final class ServerReview {
             let token = generation
             let result = try? await inspections.image(row, size: request.maximumPixelSize, priority: priority)
             try Task.checkCancellation()
-            guard connected, !loading, !stopped, generation == token,
-                  rows[key]?.hasSamePrimary(as: row) == true else { throw CancellationError() }
+            guard acceptsRead(token), rows[key]?.hasSamePrimary(as: row) == true else { throw CancellationError() }
             if let result { return result }
             // Keep a failed or unsupported decode useful without calling the
             // camera preview native or caching it as a verified original.
@@ -302,7 +308,6 @@ final class ServerReview {
         for status in waitingTrash { stopCopy(status.id) }
         autosave.stopTimer()
         connectTask?.cancel()
-        heartbeat?.cancel()
         cancelRequests()
         Task { [client] in await client.disconnect() }
     }
@@ -327,10 +332,10 @@ final class ServerReview {
     }
 
     private func cancelRequests() {
-        tab.arrangementTask?.cancel()
-        tab.arrangementTask = nil
-        tab.arrangementLoading = false
-        tab.requestedArrangementGeneration = nil
+        generation = UUID()
+        heartbeat?.cancel()
+        heartbeat = nil
+        tab.cancelArrangementLoad()
         observation?.cancel()
         observation = nil
         clearingTags = nil
@@ -352,7 +357,6 @@ final class ServerReview {
         connected = false
         loading = false
         writable = false
-        heartbeat?.cancel()
         cancelRequests()
         tab.markDriveDisconnected()
         workspace?.loadFocusedMetadata()
@@ -413,6 +417,9 @@ final class ServerReview {
                 workspace?.notice = "This shortcut belongs to a different archive."
                 return
             }
+        }
+        cancelRequests()
+        if let bookmark, bookmark != location {
             workspace?.reviewSessions.saveBeforeClosing(tab)
             clearMarks()
             rows.removeAll()
@@ -427,15 +434,12 @@ final class ServerReview {
         if !connected && path.isEmpty && !basePath.isEmpty { path = basePath }
         loading = true
         tab.markDriveDisconnected()
-        heartbeat?.cancel()
-        cancelRequests()
-        generation = UUID()
         let token = generation
         connectTask = Task { [weak self] in
             guard let self else { return }
             do {
                 var destination = requested
-                var recovery: PendingServerSave?
+                var recovery: (save: PendingServerSave, receipt: Result<RemoteResult, SlugRefusal>)?
                 if !connected {
                     let hello = try await client.connect()
                     let peer = await client.peerID
@@ -475,23 +479,18 @@ final class ServerReview {
                             location = anchor
                         }
                         destination = saved.path
-                        // A successful folder move may have removed the very
-                        // path that was open when we lost the reply.
-                        if saved.folderJob == true {
-                            do {
-                                guard case .result(let receipt) = try await client.command(.outcome(job: saved.job)),
-                                      receipt.job == saved.job else { throw RemoteError("Unknown folder outcome.") }
-                                if let change = try receipt.confirmedFolder(under: basePath) {
-                                    destination = change.opened
-                                }
-                            } catch is SlugRefusal {
-                                // The normal recovery path below handles a missing receipt.
-                            }
+                        // A moved folder may no longer exist at the old path.
+                        // Use this same receipt to restore the review and Undo.
+                        let receipt = try await readReceipt(saved.job)
+                        guard token == generation, !stopped else { return }
+                        if saved.folderJob == true, case .success(let result) = receipt,
+                           let change = try result.confirmedFolder(under: basePath) {
+                            destination = change.opened
                         }
-                        recovery = saved
+                        recovery = (saved, receipt)
                     }
                 }
-                let recursive = recovery?.includesSubfolders ?? requestedScope ?? includesSubfolders(at: destination)
+                let recursive = recovery?.save.includesSubfolders ?? requestedScope ?? includesSubfolders(at: destination)
                 guard !recursive || supportsSubfolders else {
                     throw RemoteError("Update Slug Server to review photos from subfolders.")
                 }
@@ -517,12 +516,12 @@ final class ServerReview {
                     throw RemoteError("The server returned a different folder.")
                 }
                 guard token == generation, !stopped else { return }
-                if let saved = recovery {
+                if let (saved, receipt) = recovery {
                     let resumed = pending == saved.job && tab.completedOnce && path == saved.path
                     recorded = saved
                     pending = saved.job
                     awaitingAction = saved.action
-                    try await checkReceipt(saved.job) { outcome in
+                    try await applyReceipt(receipt, job: saved.job) { outcome in
                         guard token == generation, !stopped else { throw CancellationError() }
                         if let effect = try outcome?.confirmedFolder(under: basePath) {
                             try followFolderChange(effect, job: saved.job)
@@ -534,19 +533,19 @@ final class ServerReview {
                     guard token == generation, !stopped else { return }
                 }
                 display(folder, history: history)
-                if requestedScope != nil || recovery?.includesSubfolders != nil || fallback != nil {
+                if requestedScope != nil || recovery?.save.includesSubfolders != nil || fallback != nil {
                     rememberSubfolders(folder.includesSubfolders, at: destination)
                 }
                 if let fallback { message = fallback }
                 heartbeat = Task { [weak self] in
                     while !Task.isCancelled {
                         do { try await Task.sleep(for: .seconds(3)) } catch { return }
-                        guard let self, generation == token, connected else { return }
+                        guard let self, acceptsRead(token) else { return }
                         await checkFolder()
                     }
                 }
             } catch is CancellationError { return }
-            catch { offline(error) }
+            catch { if token == generation && !stopped && !Task.isCancelled { offline(error) } }
         }
     }
 
@@ -819,16 +818,16 @@ final class ServerReview {
     func cameraBatch(_ ids: [String], preferJPEG: Bool) async throws -> [String: RemoteCameraFacts] {
         let token = generation
         _ = await observation?.value
-        guard token == generation, supportsCameraInfo, connected, !loading, !stopped, !Task.isCancelled else { throw CancellationError() }
+        guard supportsCameraInfo, acceptsRead(token) else { throw CancellationError() }
         do {
             let reply = try await client.command(.camera(ids: ids, preferJPEG: preferJPEG))
-            guard !Task.isCancelled, token == generation, connected, !stopped else { throw CancellationError() }
+            guard acceptsRead(token) else { throw CancellationError() }
             guard case .camera(let values) = reply else { return [:] }
             return values
         } catch is SlugRefusal { return [:] }
         catch is CancellationError { throw CancellationError() }
         catch {
-            if !Task.isCancelled && token == generation && !stopped { offline(error) }
+            if acceptsRead(token) { offline(error) }
             throw CancellationError()
         }
     }
@@ -841,11 +840,11 @@ final class ServerReview {
         let token = generation
         do {
             let image = try await previews.image(row, size: size, priority: priority, preferPrimary: preferPrimary)
-            guard connected, generation == token, rows[key] == row, !Task.isCancelled else { return nil }
+            guard acceptsRead(token), rows[key] == row else { return nil }
             return image
         } catch is CancellationError { return nil }
         catch is SlugRefusal { return nil }
-        catch { if token == generation && !Task.isCancelled { offline(error) }; return nil }
+        catch { if acceptsRead(token) { offline(error) }; return nil }
     }
 
     func requestTargetFields() {
@@ -1269,7 +1268,8 @@ final class ServerReview {
                 } catch is SlugRefusal {
                     // The worker can refuse a command after publication. Keep the
                     // live transport and ask the journal before deciding the outcome.
-                    try await checkReceipt(job)
+                    let receipt = try await readReceipt(job)
+                    try await applyReceipt(receipt, job: job)
                 }
             } catch is CancellationError where template?.execution.stopRequested == true && pending != job {
                 return
@@ -1303,7 +1303,7 @@ final class ServerReview {
         }
     }
 
-    private func checkReceipt(_ job: UUID, prepare: (RemoteResult?) throws -> Void = { _ in }) async throws {
+    private func readReceipt(_ job: UUID) async throws -> Result<RemoteResult, SlugRefusal> {
         do {
             guard case .result(let outcome) = try await client.command(.outcome(job: job)), outcome.job == job else {
                 throw RemoteError("Save status unknown.")
@@ -1311,10 +1311,20 @@ final class ServerReview {
             guard outcome.complete || writable else {
                 throw RemoteError("The previous writer may still be saving. Reconnect to check its receipt.")
             }
-            try prepare(outcome)
-            await accept(outcome, action: awaitingAction)
+            return .success(outcome)
         } catch let error as SlugRefusal {
             guard writable else { throw RemoteError("Reconnect when the previous writer has finished.") }
+            return .failure(error)
+        }
+    }
+
+    private func applyReceipt(_ receipt: Result<RemoteResult, SlugRefusal>, job: UUID,
+                              prepare: (RemoteResult?) throws -> Void = { _ in }) async throws {
+        switch receipt {
+        case .success(let outcome):
+            try prepare(outcome)
+            await accept(outcome, action: awaitingAction)
+        case .failure(let error):
             try prepare(nil)
             pending = nil
             abandonHistoryStep(job)
@@ -1624,7 +1634,7 @@ extension ServerReview {
         guard watchesFolder, !busy || completingFiles, !renderingPrint, pending == nil, unresolved == nil else {
             do { _ = try await client.command(.ping) }
             catch is CancellationError { return }
-            catch { if token == generation && !stopped { offline(error) } }
+            catch { if acceptsRead(token) { offline(error) } }
             return
         }
         var priority = [String]()
@@ -1636,7 +1646,7 @@ extension ServerReview {
             do {
                 try Task.checkCancellation()
                 let result = try await client.command(request)
-                guard let self, token == generation, connected, !loading, !stopped, !Task.isCancelled else { return [] }
+                guard let self, acceptsRead(token) else { return [] }
                 switch result {
                 case .unchanged: return []
                 case .changes(let change):
@@ -1651,7 +1661,7 @@ extension ServerReview {
                 }
             } catch is CancellationError { return [] }
             catch {
-                if let self, token == generation, !stopped, !Task.isCancelled { offline(error) }
+                if let self, acceptsRead(token) { offline(error) }
                 return []
             }
         }

@@ -854,10 +854,7 @@ final class Workspace {
         tab.prepareSubfolderScan(including: subfolders)
         cancelAllReviewMarks(in: tab)
         cancelCustomSort(in: tab, clearResult: true)
-        tab.arrangementTask?.cancel()
-        tab.arrangementTask = nil
-        tab.requestedArrangementGeneration = nil
-        tab.arrangementLoading = false
+        tab.cancelArrangementLoad()
         tab.debounce?.cancel()
         tab.debounce = nil
         guard !tab.isDriveDisconnected else { return }

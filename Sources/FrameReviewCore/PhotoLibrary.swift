@@ -151,6 +151,17 @@ public struct StagedMetadataEmbedding: Sendable {
     }
 }
 
+extension Array where Element: CaptureMember {
+    /// Local export inputs and issued server members use the same file types.
+    /// A primary-only choice narrows the images, leaving requested companions intact.
+    func matching(_ types: Set<ExportFileType>, primaryOnly primary: String? = nil) -> [Element] {
+        filter { member in
+            if let primary, member.kind.isImage, member.name != primary { return false }
+            return types.contains(ExportFileType(kind: .init(member.kind), extension: (member.name as NSString).pathExtension))
+        }
+    }
+}
+
 private extension Array where Element == PhotoFile {
     var primaryImage: PhotoFile? {
         first { $0.role == .raw } ?? first { $0.role == .developedImage }
@@ -251,7 +262,7 @@ public struct PhotoCapture: Identifiable, Hashable, Sendable {
     public var isPair: Bool { files.contains { $0.role == .raw } && raster != nil }
 
     public func files(matching types: Set<ExportFileType>) -> [PhotoFile] {
-        files.filter { types.contains(ExportFileType($0)) }
+        files.matching(types)
     }
 
     /// A quick check for known image revisions and a new, changed or removed sidecar.

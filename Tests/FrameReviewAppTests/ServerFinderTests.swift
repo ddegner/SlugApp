@@ -300,6 +300,23 @@ extension ServerSessionTests {
         }
     }
 
+    @Test func remoteFolderInfoRejectsAReplyAfterDisconnect() async throws {
+        try await fixture { _, _, session, server in
+            let request = ServerFolderInfo(server, path: [])
+            await session.holdInfo(true)
+            let task = Task { @MainActor in
+                try await request.read { _ in Issue.record("Published a disconnected folder's totals") }
+            }
+            for _ in 0..<200 where await session.infoRequests == 0 {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            server.stop()
+            await session.holdInfo(false)
+            #expect(await session.infoRequests == 1)
+            await #expect(throws: RemoteError.self) { try await task.value }
+        }
+    }
+
     @Test func remoteFolderInfoStaysUnavailableForAnOlderWorker() async throws {
         try await fixture { _, workspace, session, server in
             server.stop()

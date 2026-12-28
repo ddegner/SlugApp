@@ -62,12 +62,8 @@ final class ServerPreviewHandoff {
                     job.progress = .init(completed: copies.count, total: count)
                     job.message = download.files[0].name
                     status = job
-                    let files = try await server.client.downloadCopies([download], to: destination.url)
-                    guard files.count == 1, let copy = files.first, copy.url == destination.url.appendingPathComponent(download.files[0].name),
-                          copy.kind == download.files[0].kind, copy.bytes == download.files[0].bytes else {
-                        throw RemoteError("Couldn’t verify the downloaded image.")
-                    }
-                    copies.append(copy)
+                    let files = try await server.client.downloadCopies(download, to: destination.url)
+                    copies.append(contentsOf: files)
                 }
                 try await Self.checkCopies(copies)
                 try Task.checkCancellation()

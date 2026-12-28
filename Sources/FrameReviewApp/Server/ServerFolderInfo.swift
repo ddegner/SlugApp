@@ -20,23 +20,24 @@ final class ServerFolderInfo {
         writable = server.writable
     }
 
+    private func checkSession(_ server: ServerReview) throws {
+        try Task.checkCancellation()
+        guard server.acceptsRead(generation), server.tab.lease === lease, path.starts(with: server.basePath) else {
+            throw RemoteError("Reopen Get Info from the original server folder.")
+        }
+    }
+
     func read(update: (RemoteFolderInfo) -> Void) async throws {
         guard let server else { throw RemoteError("Reconnect to the server.") }
         var next: UUID?
         do {
             repeat {
-                try Task.checkCancellation()
-                guard server.connected, server.workspace?.serverReview === server, server.generation == generation,
-                      server.tab.lease === lease, path.starts(with: server.basePath) else {
-                    throw RemoteError("Reopen Get Info from the original server folder.")
-                }
+                try checkSession(server)
                 guard case .folderInfo(let info) = try await server.client.command(.folderInfo(path: path, next: next)) else {
                     throw RemoteError("Couldn’t read the folder information.")
                 }
                 next = info.next
-                try Task.checkCancellation()
-                guard server.generation == generation, server.workspace?.serverReview === server,
-                      server.tab.lease === lease, server.connected else { throw RemoteError("Reconnect to the server.") }
+                try checkSession(server)
                 update(info)
                 if next != nil { await Task.yield() }
             } while next != nil

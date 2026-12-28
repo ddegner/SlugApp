@@ -2,9 +2,9 @@
 
 **Feature matrix · Implementation review · 28 December 2026**
 
-Of the **75 features** below, 71 are available remotely (95%), 2 have **Limited** support and 2 marked **No** are intentionally local. Among the 73 features in scope for remote folders, **71 are available (97%)**. These counts describe implementation. They assume the Mac and worker are updated together.
+Of the **75 features** below, 72 are available remotely (96%), one has **Limited** support and 2 marked **No** are intentionally local. Among the 73 features in scope for remote folders, **72 are available (99%)**. These counts describe implementation. They assume the Mac and worker are updated together.
 
-**What changed** · Remote support rose from 68 to 71 of 75 rows with [photo commands](slug-server.md#rename-duplicate-and-restore-photos), [folder commands](slug-server.md#organize-folders-on-the-server) and [file drops into a writable server folder](slug-server.md#drop-files-into-a-server-folder). The [latest checks](verification.md#server-uploads--28-december-2026) used disposable files and a worker on macOS. Linux and live SSH remain unverified for these changes.
+**What changed** · [Standalone RAW previews](slug-server.md#review-and-edit) now have a Linux fallback for supported files. [Verification](verification.md#slug-server-on-archive-1) separates the Mac suite, the Linux worker tests and the SSH checks.
 
 ## Progress by feature area
 
@@ -13,16 +13,16 @@ Each row in the detailed matrix counts once. A feature counts as available when 
 | Area | Available | Limited | Unavailable | Total |
 | --- | ---: | ---: | ---: | ---: |
 | [Folders](#folders) | 11 | 0 | 1 | 12 |
-| [Review](#review) | 15 | 1 | 0 | 16 |
+| [Review](#review) | 16 | 0 | 0 | 16 |
 | [Culling and sorting](#culling-and-sorting) | 12 | 0 | 0 | 12 |
 | [Metadata](#metadata) | 16 | 0 | 0 | 16 |
 | [Files and delivery](#files-and-delivery) | 11 | 0 | 1 | 12 |
 | [Recovery](#recovery) | 6 | 1 | 0 | 7 |
-| **Total** | **71** | **2** | **2** | **75** |
+| **Total** | **72** | **1** | **2** | **75** |
 
-[See which code is shared](#where-the-code-is-shared), [three more places to reuse existing code](#where-more-code-could-be-shared) and [the development priorities](slug-server-handoff.md).
+[See which code is shared](#where-the-code-is-shared), [two more places to reuse existing code](#where-more-code-could-be-shared) and [the development priorities](slug-server-handoff.md).
 
-**Still limited** · Standalone RAW previews depend on the worker’s decoder. Undo and Redo cover the open folder.
+**Still limited** · Undo and Redo cover the open folder.
 
 **Local by design** · Ingest uses local sources and destinations. Reviewing a server folder requires a live connection. The cache speeds up connected reviews.
 
@@ -78,7 +78,7 @@ You can cull, compare, inspect at 100%, rate, apply caption templates, print and
 | Compare side by side or stacked, pin a reference and link zoom and pan | Yes | Yes. Linked 100% inspection requests the original for each pane |
 | Choose the preview source for a pair | Can prefer the paired image for Fit and request the primary for detail | Same Fit preference. The worker tries the other member if needed. At 100%, Slug requests the RAW |
 | Fit, zoom, pan and inspect at 100% | Can load original pixels when decoding allows | Yes. Fit uses up to 2,048 pixels. At 100% and above, Slug loads the original when the Mac can decode it and the file fits the 512 MiB limit. **Preview pixels only** identifies a fallback |
-| Preview a standalone RAW | Depends on the Mac’s decoder and the camera file | **Limited** in Fit by the host decoder. Linux needs an embedded JPEG. At 100%, the Mac can decode a supported RAW even without a server preview |
+| Preview a standalone RAW | Depends on the Mac’s decoder and the camera file | Yes for supported camera files. Linux can develop the RAW when its preview is unavailable, damaged or too small. At 100%, the Mac can decode a supported RAW even without a server preview |
 | Zoom to Eye | Yes, with a detectable eye | Yes, in Preview or Compare when the eye is detectable in the server preview |
 | Histogram | Based on a thumbnail | Based on a server thumbnail |
 | Photo Info | File size, dimensions, camera, lens, capture time and exposure when available | The same fields when present in supported camera headers. File size is immediate. Camera details load once you pause on a photo with those fields visible |
@@ -181,6 +181,8 @@ For example, a normal folder uses [macOS Trash](../Sources/FrameReviewCore/FileL
 
 | Commands | Shared decision | Regression test |
 | --- | --- | --- |
+| Download Selected and Export | Match file types, check the returned files and group collision checks by destination directory. Export keeps private inputs separate from the copies it delivers. | [Nested photos with the same stem and separate XMP files](../Tests/FrameReviewAppTests/ServerExportTests.swift) |
+| Folder navigation and verified saves | [ReviewTab](../Sources/FrameReviewApp/Review/ReviewTab.swift) cancels the saved arrangement read. Local and server reviews decide when to keep the order. | [Reopen an arranged folder and recover a lost edit](../Tests/FrameReviewAppTests/ServerArrangementTests.swift) |
 | [Download Selected](../Sources/FrameReviewApp/Server/ServerDownloadPicker.swift) and [Copy on Server](../Sources/FrameReviewApp/Server/ServerCopy.swift) | Both use the same five file choices and [RemoteDownload](../Sources/FrameReviewCore/SlugClient.swift) to pick the images, sidecars and audio. Each destination keeps its own permission checks. | [Compare counts, photo IDs and filenames](../Tests/FrameReviewAppTests/ServerDownloadTests.swift) for all five choices with companions on and off |
 | [Local](../Sources/FrameReviewApp/Metadata/WorkspaceBatchTemplate.swift) and [remote](../Sources/FrameReviewApp/Server/ServerBatchTemplate.swift) Batch Template | Both check the first and last numbers before using the same five-digit counter. A template without a sequence ignores the counter. | [Start at zero, a negative value or the largest possible number](../Tests/FrameReviewAppTests/ServerBatchTemplateTests.swift) |
 | [Local Details](../Sources/FrameReviewApp/Metadata/WorkspaceSelectionMetadata.swift), [remote Details](../Sources/FrameReviewApp/Server/ServerReview.swift) and [metadata paste](../Sources/FrameReviewApp/Metadata/EditorialMetadataDraft.swift) | A loaded field can be empty or have a value. Different values across photos appear as mixed. Each source keeps track of pending reads and unsaved edits. | [Check a missing field, a pending read and a late change with an active draft](../Tests/FrameReviewAppTests/ServerCaptionTests.swift) |
@@ -193,20 +195,19 @@ These are opportunities in the existing code. None would change the feature coun
 | --- | --- | --- |
 | [Local export](../Sources/FrameReviewApp/Transfers/NativeExportPlugins.swift) and [remote export](../Sources/FrameReviewApp/Server/ServerApplicationExport.swift) to Capture One | Once the files are on the Mac, both paths can use one function to start a group of catalogs or open the catalog chooser | Local export can use originals. Remote export first saves [verified copies](../Tests/FrameReviewAppTests/ServerExportTests.swift) and replaces each group’s remote references with those copies |
 | [Paste Metadata](../Sources/FrameReviewApp/Server/ServerReview.swift), [embedding and paired JPEG import](../Sources/FrameReviewApp/Server/ServerSavedMetadata.swift) | The server commands repeat the same 2,000-photo limit and check that each photo still matches its row and can be edited | [Paste](../Tests/FrameReviewAppTests/ServerClipboardTests.swift) needs the current byline. [JPEG import](../Tests/FrameReviewAppTests/ServerSavedMetadataTests.swift) needs the reviewed file versions and metadata settings |
-| [Local folder navigation](../Sources/FrameReviewApp/Folders/WorkspaceFolderBrowser.swift), [server navigation](../Sources/FrameReviewApp/Server/ServerReview.swift) and [saved order updates](../Sources/FrameReviewApp/Review/WorkspaceArrangement.swift) | A single ReviewTab method could cancel an outstanding request for the saved order and clear its loading state | A folder change stops other reads. A [verified save](../Tests/FrameReviewAppTests/ServerArrangementTests.swift) keeps the existing order and updates the affected photo’s identity |
 
 ### Limits in the remote workflow
 
 | Feature | Existing code | Current limit |
 | --- | --- | --- |
-| Standalone RAW Fit previews | [Worker preview selection](../Sources/SlugWorker/Rendering.swift) and the Mac’s original-pixel decoder | The Linux [preview reader](../Sources/CSlugPlatform/SlugPlatform.c) currently expects a JPEG thumbnail in the RAW. Files without one need another decoding path |
-| Undo across folders | [Ordered history](../Sources/FrameReviewApp/Review/ReviewUndoHistory.swift) and [worker receipts](../Sources/SlugWorker/Journal.swift) | Changing folders ends the current Undo history. Keep that scope during the planned refactor |
+| Camera support | [Linux preview reader](../Sources/CSlugPlatform/SlugPlatform.c) and Mac original-pixel decoder | Linux uses a suitable embedded JPEG first. Half-size LibRaw development has a 110-megapixel limit and depends on the installed decoder. A camera can work on one host and fail on another. |
+| Undo across folders | [Ordered history](../Sources/FrameReviewApp/Review/ReviewUndoHistory.swift) and [worker receipts](../Sources/SlugWorker/Journal.swift) | Changing folders ends the current Undo history |
 
 ## Evidence
 
 This review follows the [design philosophy](design-philosophy.md#slug-server) and [server reference](design-reference.md#slug-server). It compares the [photographer’s guide](guide.md) and [server guide](slug-server.md) with the [command list](../Sources/FrameReviewApp/AppShell/ShortcutCatalog.swift), [command availability](../Sources/FrameReviewApp/AppShell/ReviewCommandActions.swift) and [server operations](../Sources/SlugWire/SlugWire.swift). The [change summary](slug-server.md#change-summary) links each improvement to its governing principle and regression tests.
 
-The comparison includes [incoming transfers](verification.md#server-uploads--28-december-2026), [server folder operations](verification.md#server-folder-operations--28-december-2026), [server photo operations](verification.md#server-photo-operations--28-december-2026), [Copy on Server](verification.md#copy-on-server--28-december-2026), [download templates and Stop](verification.md#download-templates-and-stop--28-december-2026), [Include Subfolders](verification.md#remote-subfolders--28-december-2026), [Finder and folder info](verification.md#remote-finder-and-folder-info--28-december-2026), [remote export](verification.md#remote-export--28-december-2026), [Batch Template and interrupted jobs](verification.md#remote-batch-template--28-december-2026), [macOS Preview and the folder drawer](verification.md#remote-preview-handoff-and-folder-drawer--28-december-2026), [remote printing](verification.md#remote-printing--28-december-2026), [100% inspection](verification.md#remote-original-pixels--28-december-2026), [download choices](verification.md#remote-download-choices--28-december-2026), [embedding and paired JPEG imports](verification.md#remote-embedding-and-paired-jpeg-import--28-december-2026), [remote arrangements and review positions](verification.md#remote-arrangements-and-review-positions--28-december-2026) and [Mac regression tests and measured traffic](verification.md#remote-arrivals-preloading-and-paths--28-december-2026). The [session tests](../Tests/FrameReviewAppTests/ServerSessionTests.swift) use a local worker with disposable photographs. A [separate worker check](../tools/qualification/slug-wire-smoke.py) compared two downloads byte for byte, confirmed distinct RAW and JPEG previews, preserved the order of two creators after a paste, checked JPEG revisions on save and Undo, recovered a lost save reply and verified Undo after an interrupted sidecar and RAW edit. The RAW file stayed unchanged. This review did not exercise a live SSH connection.
+The comparison includes [incoming transfers](verification.md#server-uploads--28-december-2026), [server folder operations](verification.md#server-folder-operations--28-december-2026), [server photo operations](verification.md#server-photo-operations--28-december-2026), [Copy on Server](verification.md#copy-on-server--28-december-2026), [download templates and Stop](verification.md#download-templates-and-stop--28-december-2026), [Include Subfolders](verification.md#remote-subfolders--28-december-2026), [Finder and folder info](verification.md#remote-finder-and-folder-info--28-december-2026), [remote export](verification.md#remote-export--28-december-2026), [Batch Template and interrupted jobs](verification.md#remote-batch-template--28-december-2026), [macOS Preview and the folder drawer](verification.md#remote-preview-handoff-and-folder-drawer--28-december-2026), [remote printing](verification.md#remote-printing--28-december-2026), [100% inspection](verification.md#remote-original-pixels--28-december-2026), [download choices](verification.md#remote-download-choices--28-december-2026), [embedding and paired JPEG imports](verification.md#remote-embedding-and-paired-jpeg-import--28-december-2026), [remote arrangements and review positions](verification.md#remote-arrangements-and-review-positions--28-december-2026) and [Mac regression tests and measured traffic](verification.md#remote-arrivals-preloading-and-paths--28-december-2026). The [session tests](../Tests/FrameReviewAppTests/ServerSessionTests.swift) use a local worker with disposable photographs. A [separate worker check](../tools/qualification/slug-wire-smoke.py) compared two downloads byte for byte, confirmed distinct RAW and JPEG previews, preserved the order of two creators after a paste, checked JPEG revisions on save and Undo, recovered a lost save reply and verified Undo after an interrupted sidecar and RAW edit. The RAW file stayed unchanged. For the separate live connection checks, see [Slug Server on Archive-1](verification.md#slug-server-on-archive-1).
 
 | Area | Implementation and checks |
 | --- | --- |

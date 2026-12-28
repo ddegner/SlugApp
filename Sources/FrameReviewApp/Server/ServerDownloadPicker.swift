@@ -133,11 +133,7 @@ extension ServerReview {
             folders[path] = folder
             targets.append(folder)
         }
-        let grouped = Dictionary(grouping: targets.indices) { "\(targets[$0].device):\(targets[$0].inode)" }
-        for indices in grouped.values {
-            let names = indices.map { Set(photos[$0].files.map(\.name)) }
-            try RemoteExportStage.checkNames(names, in: targets[indices[0]])
-        }
+        try RemoteExportStage.checkNames(photos.map { Set($0.files.map(\.name)) }, in: targets)
         return targets
     }
 
@@ -205,7 +201,7 @@ extension ServerReview {
                     for (index, photo) in selected.enumerated() {
                         try Task.checkCancellation()
                         let folder = targets[index]
-                        _ = try await client.downloadCopies([photo], to: folder.url, expected: folder, progress: nil)
+                        _ = try await client.downloadCopies(photo, to: folder.url, expected: folder)
                         downloadProgress(index + 1, total: total)
                     }
                 }

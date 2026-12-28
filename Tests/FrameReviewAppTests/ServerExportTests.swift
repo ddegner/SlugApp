@@ -150,6 +150,62 @@ extension ServerSessionTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    func remoteExportAndDownloadKeepSeparatePhotosWhenFlattening(conflict: Bool) async throws {
+        try await fixture(seed: conflict ? nil : .init(caption: .set("JPEG"))) { root, workspace, session, server in
+            let fm = FileManager.default
+            let child = root.appending(path: "Day")
+            try fm.createDirectory(at: child, withIntermediateDirectories: false)
+            try Data("RAW".utf8).write(to: child.appending(path: "A0.NEF"))
+            try Data("""
+                <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="4"/>
+                </rdf:RDF>
+                """.utf8).write(to: child.appending(path: "A0.xmp"))
+            server.subfolderAction(for: []).perform()
+            try await eventually { !server.loading && server.tab.visible.count == 2 }
+            let download = root.deletingLastPathComponent().appending(path: "Download")
+            try fm.createDirectory(at: download, withIntermediateDirectories: false)
+            server.tab.selection = Set(server.tab.visible.map(\.id))
+            server.downloadAction { picker in
+                picker.subfolders.state = .off
+                picker.sidecars.state = .on
+                picker.files.selectItem(at: 0)
+                return download
+            }.perform()
+            try await eventually { !server.busy }
+            let requested = await session.downloadedFiles
+            let folder = try exportFolder(root)
+            let draft = try editorDraft(workspace, server)
+            workspace.exports.chooseServerFolder = { _, _ in folder }
+            if conflict {
+                // A RAW and a JPEG from different folders must not become a pair.
+                #expect(requested.isEmpty)
+                await #expect(throws: (any Error).self) {
+                    try await workspace.sendToApplication(draft) { _, _, _ in Issue.record("Unexpected launch") }
+                }
+                for url in [folder, download] {
+                    #expect(try fm.contentsOfDirectory(atPath: url.path).isEmpty)
+                }
+            } else {
+                var opened = [URL]()
+                try await workspace.sendToApplication(draft) { urls, _, _ in opened = urls }
+                // A dedicated JPEG sidecar keeps the developed photo independent.
+                #expect(Set(opened.map(\.lastPathComponent)) == ["A0.jpg", "A0.NEF"])
+                #expect(await session.downloadedFiles == requested + requested)
+                let originals = ["A0.jpg", "A0.jpg.xmp", "Day/A0.NEF", "Day/A0.xmp"].map { root.appending(path: $0) }
+                let names = Set(originals.map(\.lastPathComponent))
+                #expect(Set(requested.flatMap { $0.map(\.name) }) == names)
+                for url in [folder, download] {
+                    #expect(try Set(fm.contentsOfDirectory(atPath: url.path)) == names)
+                    for source in originals {
+                        #expect(try Data(contentsOf: url.appending(path: source.lastPathComponent)) == Data(contentsOf: source))
+                    }
+                }
+            }
+        }
+    }
+
     @Test func remoteExportFilingPresetCopiesTheGroupAndLeavesTheServerIntact() async throws {
         try await fixture(seed: .init(caption: .set("Desk"))) { root, workspace, session, server in
             let folder = try exportFolder(root)

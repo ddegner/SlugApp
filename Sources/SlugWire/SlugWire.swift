@@ -5,7 +5,11 @@ import FrameReviewMetadata
 /// Clients can refer only to rows issued by the current worker.
 public enum SlugWire {
     public static let version = 1
+    #if os(Linux)
+    public static let renderer = "fit-srgb-4"
+    #else
     public static let renderer = "fit-srgb-3"
+    #endif
     public static let chunk = 1024 * 1024
     public static let maximumPreviewSourceBytes = 512 << 20
     public static let maxFrame = 32 * 1024 * 1024

@@ -113,8 +113,8 @@ final class ServerExportSource {
                     throw RemoteError("Check the requested files for \(photo.filename).")
                 }
                 let folder = try await stage.folder(at: index)
-                let files = try await server.client.downloadCopies([download], to: folder)
-                captures.append(try await RemoteExportStage.verify(files, for: download, in: folder))
+                let files = try await server.client.downloadCopies(download, to: folder)
+                captures.append(try await RemoteExportStage.verify(files))
                 keep.append(Set(chosen.map { $0.url.lastPathComponent }))
                 progress(index + 1)
             }

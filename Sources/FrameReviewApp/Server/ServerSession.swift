@@ -16,8 +16,15 @@ protocol ServerSession: Actor {
 }
 
 extension ServerSession {
-    func downloadCopies(_ photos: [RemoteDownload], to folder: URL) async throws -> [PhotoFile] {
-        try await downloadCopies(photos, to: folder, expected: nil, progress: nil)
+    /// Match the worker's receipt to the requested photo before advancing
+    /// progress or handing the files to another application.
+    func downloadCopies(_ photo: RemoteDownload, to folder: URL,
+                        expected: IngestDirectorySnapshot? = nil) async throws -> [PhotoFile] {
+        let files = try await downloadCopies([photo], to: folder, expected: expected, progress: nil)
+        guard files.count == photo.files.count, zip(files, photo.files).allSatisfy({ file, member in
+            file.url == folder.appendingPathComponent(member.name) && file.kind == member.kind && file.bytes == member.bytes
+        }) else { throw RemoteError("Could not verify the downloaded files.") }
+        return files
     }
 
     func listTree(_ path: [String]) async throws -> RemoteFolder {
@@ -27,7 +34,7 @@ extension ServerSession {
     func rememberListing(_ folder: RemoteFolder) async {}
 
     func download(_ photos: [RemoteDownload], to folder: URL) async throws -> [String] {
-        try await downloadCopies(photos, to: folder).map(\.url.lastPathComponent)
+        try await downloadCopies(photos, to: folder, expected: nil, progress: nil).map(\.url.lastPathComponent)
     }
 
     /// Inspection and printing share the same revision-checked transfers as Download Selected.

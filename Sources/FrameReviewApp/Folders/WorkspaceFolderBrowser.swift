@@ -421,10 +421,7 @@ extension Workspace {
         tab.dateTask?.cancel()
         tab.dateTask = nil
         tab.watcher = nil
-        tab.arrangementTask?.cancel()
-        tab.arrangementTask = nil
-        tab.arrangementLoading = false
-        tab.requestedArrangementGeneration = nil
+        tab.cancelArrangementLoad()
         cancelAllReviewMarks(in: tab)
         cancelCustomSort(in: tab)
         finishMetadataAutosaves(in: tab)

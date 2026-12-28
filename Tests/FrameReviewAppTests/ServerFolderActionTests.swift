@@ -112,6 +112,7 @@ extension ServerSessionTests {
             defer { review.stop() }
             #expect(review.connected && review.pending == nil && review.path.isEmpty)
             #expect(review.undo == [job])
+            #expect(await session.receiptRequests == [job])
             review.showTrash()
             let browser = try #require(reopened.serverTrash)
             await browser.load()

@@ -59,6 +59,10 @@ struct FolderInfoSheet: View {
     @State private var details: RemoteFolderInfo?
     @State private var problem: String?
 
+    private func showSize(_ bytes: Int64?) {
+        size = bytes?.formatted(.byteCount(style: .file)) ?? "Unavailable"
+    }
+
     private var title: String {
         values.remote?.title ?? (lease.url.lastPathComponent.isEmpty ? "/" : lease.url.lastPathComponent)
     }
@@ -116,11 +120,11 @@ struct FolderInfoSheet: View {
                 do {
                     try await remote.read { info in
                         details = info
-                        if info.next == nil { size = info.bytes.formatted(.byteCount(style: .file)) }
+                        if info.next == nil { showSize(info.bytes) }
                     }
                 } catch {
                     if !Task.isCancelled {
-                        size = "Unavailable"
+                        showSize(nil)
                         problem = error.localizedDescription
                     }
                 }
@@ -128,7 +132,7 @@ struct FolderInfoSheet: View {
             }
             let worker = Task.detached(priority: .utility) { Self.folderSize(lease) }
             let bytes = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
-            if !Task.isCancelled { size = bytes?.formatted(.byteCount(style: .file)) ?? "Unavailable" }
+            if !Task.isCancelled { showSize(bytes) }
         }
     }
 

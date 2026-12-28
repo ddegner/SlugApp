@@ -39,11 +39,8 @@ public struct RemoteExportStage: Sendable {
         return folder
     }
 
-    @concurrent public static func verify(_ files: [PhotoFile], for download: RemoteDownload, in folder: URL) async throws -> PhotoCapture {
+    @concurrent public static func verify(_ files: [PhotoFile]) async throws -> PhotoCapture {
         try Task.checkCancellation()
-        guard files.count == download.files.count, zip(files, download.files).allSatisfy({ file, member in
-            file.url == folder.appendingPathComponent(member.name) && file.kind == member.kind && file.bytes == member.bytes
-        }) else { throw RemoteError("Could not verify the downloaded files.") }
         return try checkedPhoto(files)
     }
 
@@ -54,6 +51,16 @@ public struct RemoteExportStage: Sendable {
             throw RemoteError("The files for \(files.first?.url.lastPathComponent ?? "a photo") changed. Check its companions.")
         }
         return photo
+    }
+
+    /// Keep each photo's names together. Different paths can resolve to the
+    /// same directory, so check all photos bound for that directory at once.
+    public static func checkNames(_ names: [Set<String>], in folders: [IngestDirectorySnapshot]) throws {
+        guard names.count == folders.count else { throw XMPStoreError.sourceChanged }
+        let groups = Dictionary(grouping: folders.indices) { "\(folders[$0].device):\(folders[$0].inode)" }
+        for indices in groups.values {
+            try checkNames(indices.map { names[$0] }, in: folders[indices[0]])
+        }
     }
 
     /// Check existing leaves and which photo would own each companion after
@@ -95,10 +102,7 @@ public struct RemoteExportStage: Sendable {
             }
             return members
         }
-        let groups = Dictionary(grouping: photos.indices, by: { folders[$0].url })
-        for indices in groups.values {
-            try Self.checkNames(indices.map { names[$0] }, in: folders[indices[0]])
-        }
+        try Self.checkNames(names, in: folders)
         var finished = [[PhotoFile]]()
         for index in photos.indices {
             try Task.checkCancellation()
