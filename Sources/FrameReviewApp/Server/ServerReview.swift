@@ -139,6 +139,8 @@ final class ServerReview {
     }
     var rows = [String: RemotePhoto]()
     var fields = [String: RemoteFields]()
+    @ObservationIgnored private var metadataReadJob = UUID()
+    @ObservationIgnored private var reportedReads = [String: (revision: String, problem: String)]()
     private(set) var supportsCameraInfo = false
     private(set) var supportsSavedMetadata = false
     private(set) var supportsBatchTemplates = false
@@ -185,7 +187,7 @@ final class ServerReview {
     }
     var message: String?
     var problem: String?
-    private var policyOverride: MetadataWritePolicy?
+    var policyOverride: MetadataWritePolicy?
     var policy: MetadataWritePolicy {
         get { policyOverride ?? workspace?.preferences.metadataWriteMode ?? .default }
         set { policyOverride = newValue }
@@ -274,6 +276,7 @@ final class ServerReview {
     @ObservationIgnored private var tail: Task<Void, Never>?
     @ObservationIgnored private var connectTask: Task<Void, Never>?
     @ObservationIgnored private var wantedFields = Set<String>()
+    @ObservationIgnored private var viewportFields = [String]()
     @ObservationIgnored private var neighborKeys = Set<String>()
     @ObservationIgnored private var pendingNeighbors = Set<String>()
     @ObservationIgnored private(set) var preparedFields = [String: RemoteFields]()
@@ -414,6 +417,7 @@ final class ServerReview {
         cameraReads = ServerCameraReads()
         workspace?.cancelCustomSort(in: tab, clearResult: true)
         wantedFields.removeAll()
+        viewportFields.removeAll()
         filterRemaining = 0
         previews.reset()
         inspections.reset()
@@ -673,6 +677,8 @@ final class ServerReview {
         let entering = path != folder.path || !tab.completedOnce
         let old: [String: String]
         if entering {
+            metadataReadJob = UUID()
+            reportedReads.removeAll()
             if tab.completedOnce { workspace.reviewSessions.saveBeforeClosing(tab) }
             let visit = navigation.move(from: path, to: folder.path, direction: history, tab: tab, rows: rows)
                 ?? key.flatMap { workspace.reviewSessions.visit(forServerKey: $0) }
@@ -704,8 +710,10 @@ final class ServerReview {
             rows[key] = row
             return capture(row, key: key)
         }
+        reportedReads = reportedReads.filter { rows[$0.key] != nil }
         fields = [:]
         wantedFields.removeAll()
+        viewportFields.removeAll()
         rejected.removeAll()
         scanIndex = 0
         if draft.isPaste && !dirty { clearDraft() }
@@ -730,6 +738,20 @@ final class ServerReview {
 
     private func publish(_ value: RemoteFields, for key: String) {
         fields[key] = value
+        // Group the folder's reads in Issues, retaining one Log entry per failed
+        // photo. A refresh of the same failure must not undo an acknowledgment.
+        if let problem = value.problem, let row = rows[key] {
+            let previous = reportedReads[key]
+            if previous?.revision != row.revision || previous?.problem != problem {
+                reportedReads[key] = (row.revision, problem)
+                workspace?.recordJobLog(jobID: metadataReadJob, workflow: .application, severity: .error,
+                                        step: "Read Metadata", message: problem,
+                                        affectedPath: ServerFolder.pathText(path + row.relativeFolder + [row.name]),
+                                        attention: .untilAcknowledged)
+            }
+        } else {
+            reportedReads[key] = nil
+        }
         guard let store = workspace?.marksStore else { return }
         store.setRating(value.values.rating ?? 0, for: key)
         store.setLabel(KnownLabel(portable: value.values.label), for: key)
@@ -807,6 +829,11 @@ final class ServerReview {
         preparedFields.removeAll()
     }
 
+    func requestViewportFields(_ keys: [String]) {
+        viewportFields = keys
+        requestFields(keys)
+    }
+
     /// Only filters, sorts and the Light Table can require fields beyond the
     /// rows nominated by the inspector and visible tiles.
     func requestFields(_ keys: [String] = []) {
@@ -837,16 +864,25 @@ final class ServerReview {
             guard let self else { return }
             defer { if readToken == token { updates = nil } }
             do {
+                // Coalesce this turn's tiles once. Each subsequent reply is
+                // already a suspension point for new focus and save requests.
+                await Task.yield()
                 while !Task.isCancelled && token == readToken {
-                    try await Task.sleep(for: .milliseconds(18))
                     var batch = [String]()
                     if let focus = tab.focused?.id, fields[focus] == nil { batch.append(focus) }
+                    for key in viewportFields where wantedFields.contains(key) && !batch.contains(key) {
+                        batch.append(key)
+                        if batch.count == 12 { break }
+                    }
+                    // Return the first screen promptly. Fill subsequent bulk
+                    // requests to the worker's limit to amortize the round trip.
+                    let limit = batch.isEmpty ? 32 : 12
                     // A mark can preempt this read. Keep every visible row pending
                     // until its reply arrives, even if the filter scan restarts.
-                    for key in wantedFields.prefix(12) where batch.count < 12 && !batch.contains(key) {
+                    for key in wantedFields.prefix(limit) where batch.count < limit && !batch.contains(key) {
                         batch.append(key)
                     }
-                    while needsAllFields && scanIndex < tab.scannedCaptures.count && batch.count < 12 {
+                    while needsAllFields && scanIndex < tab.scannedCaptures.count && batch.count < limit {
                         let key = tab.scannedCaptures[scanIndex].id
                         scanIndex += 1
                         if fields[key] == nil && !batch.contains(key) { batch.append(key) }
@@ -865,7 +901,6 @@ final class ServerReview {
                         guard token == readToken, !Task.isCancelled else { return }
                         if predicting { continue }
                         // Finish the scan even if this batch has no usable fields.
-                        message = error.localizedDescription
                         values = Dictionary(uniqueKeysWithValues: requested.map {
                             ($0.1.id, RemoteFields(problem: error.localizedDescription))
                         })
@@ -1349,8 +1384,27 @@ final class ServerReview {
                     if let previous = files?.restoredBatch, result.complete, !result.saved.isEmpty {
                         historyStore.discardServerReceipt(previous)
                     }
+                    // A receipt verifies the chosen files. When a different file
+                    // wins read priority, let the normal field queue resolve the
+                    // displayed values after pending edits have settled.
+                    let priority = workspace?.preferences.metadataReadOrder ?? .default
                     if let mark { commitMark(mark, keys: keys, photos: photos, result: result) }
                     await accept(result, action: action)
+                    if case .save = command, priority.possibleConflict(savingTo: destination) != nil {
+                        for key in keys {
+                            guard let row = rows[key], let first = priority.sources.first(where: { source in
+                                row.files.contains { file in
+                                    switch source {
+                                    case .sidecar: file.kind == .xmp
+                                    case .raw: file.kind == .raw
+                                    case .developedImage: file.kind == .raster
+                                    }
+                                }
+                            }), !destination.includes(first) else { continue }
+                            fields[key] = nil
+                            wantedFields.insert(key)
+                        }
+                    }
                     if let outcome = result.copy, !result.saved.isEmpty, openCopies, result.complete,
                        result.stopped != true, result.failures.isEmpty {
                         Task { [weak self, tab] in
@@ -1745,24 +1799,31 @@ extension ServerReview {
         for key in [tab.previewFocus, tab.focus, tab.reference].compactMap({ $0 }) + draftTargets.prefix(12) {
             if let id = rows[key]?.id, !priority.contains(id) { priority.append(id) }
         }
-        let request = RemoteCommand.watch(path: path, priority: priority)
+        // Older workers ignore the optional field. A parked review only pings.
+        let requestingAccess = !writable
+        let request = RemoteCommand.watch(path: path, priority: priority, requestWriteAccess: requestingAccess ? true : nil)
         let work = Task(priority: .utility) { [weak self, client] () -> Set<String> in
             do {
                 try Task.checkCancellation()
                 let result = try await client.command(request)
                 guard let self, acceptsRead(token) else { return [] }
+                let change: RemoteFolderChanges
                 switch result {
                 case .unchanged: return []
-                case .changes(let change):
-                    let current = tab.scannedCaptures.compactMap { rows[$0.id] }
-                    let folder = try change.applying(to: current, children: folders[path] ?? [], at: path,
-                                                     includesSubfolders: tab.includesSubfolders)
-                    observation = nil
-                    let affected = applyObservedFolder(folder, change: change)
-                    await client.rememberListing(folder)
-                    return affected
+                case .changes(let delta): change = delta
+                case .writeAccess(let delta) where requestingAccess:
+                    writable = true
+                    guard let delta else { return [] }
+                    change = delta
                 default: throw RemoteError("Invalid server folder response.")
                 }
+                let current = tab.scannedCaptures.compactMap { rows[$0.id] }
+                let folder = try change.applying(to: current, children: folders[path] ?? [], at: path,
+                                                 includesSubfolders: tab.includesSubfolders)
+                observation = nil
+                let affected = applyObservedFolder(folder, change: change)
+                await client.rememberListing(folder)
+                return affected
             } catch is CancellationError { return [] }
             catch {
                 if let self, acceptsRead(token) { offline(error) }
@@ -1820,6 +1881,7 @@ extension ServerReview {
             draftBlocked = true
         }
         for key in removed {
+            reportedReads[key] = nil
             _ = workspace.marksStore.removePortableMarks(for: key)
             tab.dates[key] = nil
             tab.datedRevisions[key] = nil

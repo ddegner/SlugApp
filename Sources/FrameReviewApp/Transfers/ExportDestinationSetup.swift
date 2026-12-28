@@ -183,8 +183,8 @@ struct ExportDestinationSetup: View {
             folderChoice(draft.remote == nil ? "Move to" : "Copy to")
             optionalPattern("Subfolder", text: $options.subfolderPattern)
             groupingOptions
-            Text(draft.remote == nil ? "Paired images and sidecars move together." :
-                 "Copies include paired images and sidecars. This preset moves originals when used in a local folder.")
+            Text(draft.remote == nil ? "Paired images and \(MetadataReadOrder.Source.sidecar.title) files move together." :
+                 "Copies include paired images and \(MetadataReadOrder.Source.sidecar.title) files. This preset moves source files when used in a local folder.")
                 .font(.callout).foregroundStyle(.secondary)
         }
     }
@@ -346,10 +346,10 @@ struct ExportDestinationSetup: View {
 private extension ExportFileType {
     var title: String {
         switch self {
-        case .jpeg: "JPEG"
-        case .raw: "RAW"
-        case .xmp: "XMP Sidecar"
-        case .otherRaster: "Other Developed Images"
+        case .jpeg: "\(MetadataReadOrder.Source.developedImage.title) (JPEG)"
+        case .raw: MetadataReadOrder.Source.raw.title
+        case .xmp: MetadataReadOrder.Source.sidecar.title
+        case .otherRaster: "\(MetadataReadOrder.Source.developedImage.title) (other formats)"
         case .adjustment: "ACR"
         case .audio: "Audio"
         }

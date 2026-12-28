@@ -13,6 +13,7 @@ enum CopyPhotoDestination: String, Codable, CaseIterable {
 }
 
 enum CopyPhotoComponents: String, Codable, CaseIterable {
+    // Presets use the original raw values. Menus use title.
     case both = "Both files"
     case rawOnly = "RAW only"
     case developedOnly = "Developed Image only"
@@ -21,9 +22,9 @@ enum CopyPhotoComponents: String, Codable, CaseIterable {
     var title: String {
         switch self {
         case .both: "All"
-        case .developedOnly: "Developed Image"
-        case .jpegOnly: "JPEG"
-        case .rawOnly: "RAW"
+        case .developedOnly: MetadataReadOrder.Source.developedImage.title
+        case .jpegOnly: "\(MetadataReadOrder.Source.developedImage.title) (JPEG only)"
+        case .rawOnly: MetadataReadOrder.Source.raw.title
         }
     }
 }

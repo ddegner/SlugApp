@@ -1304,7 +1304,7 @@ private struct PreviewPane: View {
         switch source {
         case .raster: "Image"
         case .embeddedRAW: "Camera preview"
-        case .renderedRAW: "Rendered RAW"
+        case .renderedRAW: "Rendered \(MetadataReadOrder.Source.raw.title)"
         }
     }
 }

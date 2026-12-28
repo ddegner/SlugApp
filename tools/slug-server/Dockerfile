@@ -1,7 +1,7 @@
 # Build the worker from tools/slug-server/bundle.sh's allowlisted context.
 FROM swift:6.4-noble AS builder
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    libexpat1-dev libssl-dev libraw-dev libvips-dev libheif-plugin-libde265 pkg-config && rm -rf /var/lib/apt/lists/*
+    libacl1-dev libexpat1-dev libssl-dev libraw-dev libvips-dev libheif-plugin-libde265 pkg-config && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY . .
 RUN --network=none swift build -j 4 -c release --product slug-server && \
@@ -11,7 +11,7 @@ RUN --network=none swift build -j 4 -c release --product slug-server && \
 
 FROM swift:6.4-noble
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    libexpat1 libssl3t64 libraw23t64 libvips42t64 libheif-plugin-libde265 && rm -rf /var/lib/apt/lists/*
+    libacl1 libexpat1 libssl3t64 libraw23t64 libvips42t64 libheif-plugin-libde265 && rm -rf /var/lib/apt/lists/*
 COPY --from=builder /usr/local/bin/slug-server /usr/local/bin/slug-server
 USER 1000:1000
 ENTRYPOINT ["/usr/local/bin/slug-server"]

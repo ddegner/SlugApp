@@ -346,7 +346,7 @@ extension Workspace {
             else if command == .rename { result.disabledReason = renameSelectionProblem(in: surfaceMode) }
             else if tab == nil { result.disabledReason = "Open a folder first." }
             else if command == .pinReference { result.disabledReason = "Open Compare and choose a candidate." }
-            else if command == .importPairedJPEG { result.disabledReason = "Select a writable RAW and JPEG pair." }
+            else if command == .importPairedJPEG { result.disabledReason = "Select a writable \(MetadataReadOrder.Source.raw.title) file paired with a JPEG." }
             else if let format = command.embed { result.disabledReason = "Select writable \(format.rawValue) files with saved metadata." }
             else if command.scope == .preview && surfaceMode == .grid { result.disabledReason = "Open Preview first." }
             else if tab?.isLoading == true { result.disabledReason = "Wait for this folder to finish loading." }

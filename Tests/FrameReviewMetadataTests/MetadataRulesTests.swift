@@ -3,6 +3,34 @@ import Testing
 @testable import FrameReviewMetadata
 
 struct MetadataRulesTests {
+    @Test func fileRoleNamesDoNotChangeTheArchiveProtocol() {
+        #expect(MetadataReadOrder.default.title == "Sidecar → Developed → RAW (Default)")
+        #expect(MetadataReadOrder.default.wire == ["XMP Sidecar", "Developed Image", "RAW"])
+        #expect(MetadataWritePolicy.sidecarRAWAndJPEG.title == "RAW + Developed + Sidecar")
+        for (source, kind) in [(MetadataReadOrder.Source.raw, MediaFileKind.raw), (.developedImage, .raster), (.sidecar, .xmp)] {
+            let recognized = MediaFileKind.extensions.filter { MediaFileKind.from(extension: $0) == kind }
+            #expect(source.fileExtensions.sorted() == recognized.map { $0.uppercased() })
+        }
+        #expect(MetadataReadOrder.Source.sidecar.fileExtensions == ["XMP"])
+        #expect(MetadataReadOrder.Source.developedImage.fileExtensions.contains("HIF"))
+        #expect(MetadataReadOrder.Source.raw.fileExtensions.contains("ARW"))
+    }
+
+    @Test(arguments: MetadataReadOrder.allCases)
+    func warningAccountsForMissingMembers(_ order: MetadataReadOrder) {
+        for policy in MetadataWritePolicy.allCases {
+            let sets: [[MetadataReadOrder.Source]] = [[.raw, .sidecar], [.developedImage, .sidecar], order.sources]
+            let risky = sets.contains { group in
+                let present = order.sources.filter(group.contains)
+                return present.contains(where: policy.includes) && !policy.includes(present[0])
+            }
+            #expect((order.possibleConflict(savingTo: policy) != nil) == risky)
+            let fixed = order.readingDestinationsFirst(policy)
+            #expect(fixed.possibleConflict(savingTo: policy) == nil)
+            #expect(fixed.sources.filter(policy.includes) == order.sources.filter(policy.includes))
+        }
+    }
+
     @Test func groupingKeepsOrderAndRejectsAmbiguity() throws {
         struct Member: CaptureMember {
             let name: String

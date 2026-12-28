@@ -121,7 +121,7 @@ extension PhotoPrintLayout.Issue {
         case .cropped: "Fill crops this photo. Drag the photo to adjust the crop."
         case .lowResolution(let ppi): "Low resolution at this size (\(ppi) ppi)."
         case .outsidePrintableArea: "The requested size won’t fit. Choose a larger paper size, fewer cells, or a smaller print size."
-        case .embeddedPreview: "Uses the embedded RAW preview."
+        case .embeddedPreview: "Uses the preview embedded in the \(MetadataReadOrder.Source.raw.title) file."
         case .noSpace: "Reduce the border or gap to make room for the photos."
         case .tooLongForRoll: "This photo exceeds the roll page limit. Try the other strip direction or a larger border."
         }

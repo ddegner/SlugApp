@@ -25,11 +25,19 @@ public enum MediaFileKind: CaseIterable, Codable, Sendable {
     fileprivate static let cameraRenderingExtensions = jpegExtensions + ["hif"]
     private static let tiffExtensions = ["tif", "tiff"]
 
-    private static let kindsByExtension = Dictionary(uniqueKeysWithValues: [
-        (Self.raw, ["arw", "cr2", "cr3", "crw", "dng", "nef", "nrw", "raf", "orf", "rw2", "pef", "sr2", "srf", "srw", "x3f", "3fr", "iiq", "mos"]),
-        (.raster, cameraRenderingExtensions + tiffExtensions + ["mpo", "heic", "heif", "png", "webp", "avif", "jxl", "psd"]),
-        (.xmp, ["xmp"]), (.adjustment, ["acr"]), (.audio, ["wav"]),
-    ].flatMap { kind, extensions in extensions.map { ($0, kind) } })
+    var recognizedExtensions: [String] {
+        switch self {
+        case .raw: ["arw", "cr2", "cr3", "crw", "dng", "nef", "nrw", "raf", "orf", "rw2", "pef", "sr2", "srf", "srw", "x3f", "3fr", "iiq", "mos"]
+        case .raster: Self.cameraRenderingExtensions + Self.tiffExtensions + ["mpo", "heic", "heif", "png", "webp", "avif", "jxl", "psd"]
+        case .xmp: ["xmp"]
+        case .adjustment: ["acr"]
+        case .audio: ["wav"]
+        }
+    }
+
+    private static let kindsByExtension = Dictionary(uniqueKeysWithValues: allCases.flatMap { kind in
+        kind.recognizedExtensions.map { ($0, kind) }
+    })
 
     package static let extensions = kindsByExtension.keys.sorted()
 

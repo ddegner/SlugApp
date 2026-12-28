@@ -27,7 +27,7 @@ Try *collection* to learn how to group photos with tags, or *fix the capture tim
 | Try typing | Result | Effect |
 | --- | --- | --- |
 | *auto advance* | Auto-advance after rating or tagging | Show the checkbox in **Settings → Review**. |
-| *xmp sidecar* | XMP Sidecar | Show **Settings → Metadata → Save Metadata To**. |
+| *xmp sidecar* | Sidecar | Show **Settings → Metadata → Save changes to**. |
 | *incremental ingest* | Incremental Ingest | Show the checkbox in Ingest without starting a transfer. |
 | *files to copy* | Files to copy | Show the file choices in Copy Photos. |
 | *duplicate folder* | Duplicate Folder | Copy the current folder using the same checks as the sidebar command. |

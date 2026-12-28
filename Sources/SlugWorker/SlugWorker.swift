@@ -1,4 +1,6 @@
 import Foundation
+import Dispatch
+import Synchronization
 import SlugWire
 import FrameReviewMetadata
 
@@ -50,6 +52,29 @@ public final class SlugWorker {
         if let tree { return try tree.owner(of: photo) }
         guard photo.relativeFolder.isEmpty else { throw XMPStoreError.sourceChanged }
         return directory
+    }
+
+    /// Resolve IDs and folder ownership on the command thread. Only immutable
+    /// rows and pinned handles cross threads. Join before the next command so
+    /// a save or folder change can never race these reads.
+    private func readBatch<Value: Sendable>(
+        _ photos: [RemotePhoto], parallelism: Int,
+        read: @Sendable (RemotePhoto, Result<PhotoReader, Error>) -> Value?
+    ) -> [String: Value] {
+        let work = photos.map { photo in
+            (photo, Result { PhotoReader(handle: try owner(photo).handle) })
+        }
+        let count = min(parallelism, work.count)
+        let results = Mutex([String: Value]())
+        DispatchQueue.concurrentPerform(iterations: count) { lane in
+            for index in stride(from: lane, to: work.count, by: count) {
+                let (photo, reader) = work[index]
+                if let value = read(photo, reader) {
+                    results.withLock { $0[photo.id] = value }
+                }
+            }
+        }
+        return results.withLock { $0 }
     }
 
     public func execute(_ command: RemoteCommand) throws -> RemoteReply {
@@ -139,26 +164,30 @@ public final class SlugWorker {
             issuedChildren = listing.children
             issued = Dictionary(uniqueKeysWithValues: listing.photos.map { ($0.id, $0) })
             return known == listing.revision ? .unchanged : .folder(listing)
-        case .watch(let path, let priority):
+        case .watch(let path, let priority, let requestWriteAccess):
             guard let children = issuedChildren, path == directory.path, priority.count <= 16 else {
                 throw RemoteError("Check the current folder only.")
             }
+            // Only an active review that asked for access understands this reply.
+            // Older clients and parked sessions continue to receive ordinary replies.
+            let granted = requestWriteAccess == true && journal.tryWriteAccess(directory: directory)
+            let unchanged: RemoteReply = granted ? .writeAccess(changes: nil) : .unchanged
             let focus = priority.compactMap { issued[$0] }
             let folder: RemoteFolder
             if let tree {
-                guard let changed = try tree.changedFolder(priority: focus) else { return .unchanged }
+                guard let changed = try tree.changedFolder(priority: focus) else { return unchanged }
                 do { folder = try tree.refresh(changed, issued: issued) }
-                catch XMPStoreError.sourceChanged { try directory.confirm(); return .unchanged }
-                catch let error as POSIXError where error.code == .ENOENT { try directory.confirm(); return .unchanged }
+                catch XMPStoreError.sourceChanged { try directory.confirm(); return unchanged }
+                catch let error as POSIXError where error.code == .ENOENT { try directory.confirm(); return unchanged }
             } else {
-                guard let changed = try directory.updatedListing(priority: focus) else { return .unchanged }
+                guard let changed = try directory.updatedListing(priority: focus) else { return unchanged }
                 folder = changed
             }
             issuedFolders.remember(directory, refreshing: true)
-            guard let changes = RemoteFolderChanges(from: issued, children: children, to: folder) else { return .unchanged }
+            guard let changes = RemoteFolderChanges(from: issued, children: children, to: folder) else { return unchanged }
             issuedChildren = folder.children
             issued = Dictionary(uniqueKeysWithValues: folder.photos.map { ($0.id, $0) })
-            return .changes(changes)
+            return granted ? .writeAccess(changes: changes) : .changes(changes)
         case .camera(let ids, let preferJPEG):
             guard ids.count <= 12 else { throw RemoteError("Request fewer photographs.") }
             var facts = [String: RemoteCameraFacts]()
@@ -169,23 +198,32 @@ public final class SlugWorker {
             return .camera(facts)
         case .fields(let ids, let order):
             guard ids.count <= 32 else { throw RemoteError("Request fewer photographs.") }
-            var values = [String: RemoteFields]()
-            for id in ids {
-                guard let value = issued[id] else { continue }
-                do { values[id] = try owner(value).read(value, order: order) }
-                catch { values[id] = RemoteFields(problem: "\(value.relativeName) — \(error)") }
-            }
-            return .fields(values)
+            let photos = ids.compactMap { issued[$0] }
+            // A fallback parser may need a whole file. Keep oversized
+            // originals out of the concurrent working set.
+            let large = photos.contains { $0.files.contains { $0.bytes > 128 << 20 } }
+            return .fields(readBatch(photos, parallelism: large ? 1 : 3) { photo, reader in
+                do { return try reader.get().read(photo, order: order) }
+                catch { return RemoteFields(problem: "\(photo.relativeName) — \(error)") }
+            })
         case .previews(let ids, let size, let preferPrimary, let revisions):
             guard [384, 512, 1280, 2048].contains(size), ids.count <= (size > 512 ? 1 : 16) else {
                 throw RemoteError("Unsupported preview request.")
             }
-            var previews = [String: Data]()
-            for id in ids {
-                guard let value = issued[id], revisions == nil || revisions?[id] == value.revision else { continue }
-                previews[id] = try? owner(value).preview(value, size: size, preferPrimary: preferPrimary == true)
-            }
-            return .previews(previews)
+            let photos = ids.compactMap { issued[$0] }.filter { revisions == nil || revisions?[$0.id] == $0.revision }
+            // Decode two ordinary JPEG thumbnails together. Serialize large
+            // sources and RAW fallback, which may develop a full sensor plane.
+            let heavy = Mutex(())
+            return .previews(readBatch(photos, parallelism: 2) { photo, result in
+                guard let reader = try? result.get() else { return nil }
+                var images = photo.files.filter(\.kind.isImage)
+                if preferPrimary != true { images.sort { $0.kind == .raster && $1.kind == .raw } }
+                if let first = images.first, first.bytes <= 32 << 20, MediaFileKind.isJPEGExtension(first.suffix) {
+                    if let jpeg = reader.preview([first], size: size) { return jpeg }
+                    images.removeFirst()
+                }
+                return heavy.withLock { _ in reader.preview(images, size: size) }
+            })
         case .copyParent(let path):
             guard journal.writable else { throw RemoteError("This session is read-only.") }
             let folder = try directory.copyFolder(path)
@@ -522,6 +560,11 @@ public final class SlugWorker {
             let directory = try owner(value)
             try directory.validate(value)
             let edits = try plan(directory, value)
+            // Refuse a known permission failure before publishing a companion
+            // or recording an uncertain write. Each publication checks again.
+            for edit in edits {
+                if let file = edit.file { try directory.requireWriteAccess(file) }
+            }
             if !value.relativeFolder.isEmpty {
                 if record.nestedOwners == nil { record.nestedOwners = [:] }
                 record.nestedOwners?[id] = directory.dirID

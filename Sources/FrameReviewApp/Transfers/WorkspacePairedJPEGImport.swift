@@ -133,7 +133,7 @@ struct PairedJPEGImportView: View {
         let skipped = review.selectedCount - review.pairs.count
         return VStack(alignment: .leading, spacing: 8) {
             if skipped > 0 {
-                Text("\(skipped) selected photos have no unambiguous RAW+JPEG pair.")
+                Text("No clear \(MetadataReadOrder.Source.raw.title) and JPEG pair for \(skipped) selected \(skipped == 1 ? "photo" : "photos").")
                     .foregroundStyle(.secondary)
             }
             if changed.isEmpty {

@@ -33,7 +33,7 @@ extension ServerReview {
                   workspace.serverCopyDraft == nil else { return }
             let selected = photos.compactMap { tab.byID[$0.id] == $0 ? rows[$0.id] : nil }
             guard selected.count == photos.count, !selected.contains(where: \.ambiguous) else {
-                message = "Check the selection and its sidecars before copying."
+                message = "Check the selection and its \(MetadataReadOrder.Source.sidecar.title) files before copying."
                 return
             }
             let draft = ServerCopyDraft(server: self, scope: scope, keys: photos.map(\.id), photos: selected)

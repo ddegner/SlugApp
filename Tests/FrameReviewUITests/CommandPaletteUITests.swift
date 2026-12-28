@@ -303,7 +303,7 @@ final class CommandPaletteUITests: XCTestCase {
         app.typeText("xmp sidecar")
         let path = app.staticTexts["commandPaletteLocation"]
         try await fixture.wait {
-            path.exists && (path.value as? String ?? path.label) == "Settings → Metadata → Save Metadata To → XMP Sidecar"
+            path.exists && (path.value as? String ?? path.label) == "Settings → Metadata → Save changes to → Sidecar"
         }
         app.typeKey(.return, modifierFlags: [])
         let sidecar = app.checkBoxes["metadataWriteXMPSidecar"]

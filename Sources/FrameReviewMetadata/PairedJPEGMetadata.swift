@@ -5,6 +5,8 @@ public enum PairedJPEGMetadataImportMode: String, Codable, CaseIterable, Identif
     case overwritePopulated = "Overwrite from JPEG"
 
     public var id: Self { self }
+
+    public static let destinationWarning = "Choose \(MetadataReadOrder.Source.sidecar.title) or \(MetadataReadOrder.Source.raw.title) as the destination. The paired \(MetadataReadOrder.Source.developedImage.title) file is the source."
 }
 
 public struct PairedJPEGMetadataChange: Codable, Equatable, Sendable {

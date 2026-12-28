@@ -791,7 +791,7 @@ enum WorkspaceSettingsPane {
     var height: CGFloat {
         switch self {
         case .review: 312
-        case .metadata: 348
+        case .metadata: 460
         case .locationData: 448
         case .creatorDefaults, .shortcuts: 612
         }
@@ -876,33 +876,70 @@ struct SettingsView: View {
             } header: {
                 Text("Metadata Read Order")
             } footer: {
-                Text("Each field comes from the first source that contains it. A deliberately cleared field stays empty.")
+                Text("Slug shows the first value it finds for each field. A deliberately cleared field stays empty.")
             }
             Section {
-                Toggle("XMP Sidecar", isOn: $workspace.preferences.writeXMPSidecars)
-                    .toggleStyle(.checkbox)
-                    .disabled(!workspace.preferences.canToggleDestination(\.writeXMPSidecars))
-                    .accessibilityIdentifier("metadataWriteXMPSidecar")
-                    .commandOption(.xmp)
-                    .help("Save an XMP sidecar with RAW files and pairs. Keep an existing sidecar in sync when embedding in a standalone developed image.")
-                Toggle("Developed Image", isOn: $workspace.preferences.embedInDevelopedImages)
-                    .toggleStyle(.checkbox)
-                    .disabled(!workspace.preferences.canToggleDestination(\.embedInDevelopedImages))
-                    .accessibilityIdentifier("metadataEmbedDevelopedImage")
-                    .commandOption(.developedImage)
-                    .help("Embed edits in JPEG and TIFF files, including the JPEG in a RAW + JPEG pair.")
-                Toggle("RAW", isOn: $workspace.preferences.embedInRAWs)
-                    .toggleStyle(.checkbox)
-                    .disabled(!workspace.preferences.canToggleDestination(\.embedInRAWs))
-                    .accessibilityIdentifier("metadataEmbedRAW")
-                    .commandOption(.raw)
-                    .help("Save inside supported RAW originals. Embedding changes the RAW file checksum.")
+                destination(.raw, \.embedInRAWs, .raw, id: "metadataEmbedRAW")
+                destination(.developedImage, \.embedInDevelopedImages, .developedImage, id: "metadataEmbedDevelopedImage")
+                destination(.sidecar, \.writeXMPSidecars, .xmp, id: "metadataWriteXMPSidecar")
+                if let warning = workspace.preferences.metadataWarning {
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                            .accessibilityHidden(true)
+                        Text(warning.message)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("metadataSettingsWarning")
+                        if let order = warning.suggestedOrder {
+                            Spacer(minLength: 0)
+                            Button("Read saved files first") { workspace.setMetadataReadOrder(order) }
+                                .fixedSize()
+                                .help(order.title)
+                                .accessibilityIdentifier("metadataReadSavedFirst")
+                        }
+                    }
+                }
             } header: {
-                Text("Save Metadata To")
+                Text(CommandOption.saveChangesTo)
             } footer: {
-                Text("Standalone JPEGs and TIFFs save edits in the image by default. TIFFs with Content Credentials and formats without embedding support use their own XMP sidecar, such as Photo.tif.xmp.")
+                Text("Slug can write directly to supported \(Self.embeddingFormats) files. Other formats and protected TIFFs need a \(MetadataReadOrder.Source.sidecar.title).")
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .onChange(of: workspace.preferences) { _, _ in workspace.savePreferences() }
+    }
+
+    private static let embeddingFormats = MetadataEmbeddingFormat.allCases.map(\.rawValue).formatted(.list(type: .and))
+
+    private func destination(_ source: MetadataReadOrder.Source, _ key: WritableKeyPath<ReviewPreferences, Bool>,
+                             _ option: CommandOption, id: String) -> some View {
+        let extensions = source.fileExtensions.joined(separator: ", ")
+        return HStack(alignment: .firstTextBaseline, spacing: 16) {
+            Toggle(source.title, isOn: $workspace.preferences[dynamicMember: key])
+                .toggleStyle(.checkbox)
+                .disabled(!workspace.preferences.canToggleDestination(key))
+                .accessibilityIdentifier(id)
+                .frame(width: 114, alignment: .leading)
+            Text(extensions)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.trailing)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        .commandOption(option)
+        .help(source.destinationHelp)
+    }
+}
+
+private extension MetadataReadOrder.Source {
+    var destinationHelp: String {
+        switch self {
+        case .raw:
+            "Save inside supported \(title) files. This changes the file’s checksum."
+        case .developedImage:
+            "Save inside supported \(title) files, including the \(title) file in a pair."
+        case .sidecar:
+            "Save a separate \(title) for \(Self.raw.title) files and pairs. Keep an existing \(title) in sync for standalone \(Self.developedImage.title) files."
+        }
     }
 }

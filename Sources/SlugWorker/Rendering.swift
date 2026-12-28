@@ -20,7 +20,7 @@ struct HeaderInput: RandomAccessByteSource {
     }
 }
 
-extension Directory {
+extension DirectoryReading {
     func camera(_ photo: RemotePhoto, preferJPEG: Bool) throws -> RemoteCameraFacts {
         guard let primary = photo.files.first else { throw XMPStoreError.sourceChanged }
         let paired = photo.files.first { $0.kind == .raster && MediaFileKind.isJPEGExtension($0.suffix) }
@@ -41,10 +41,7 @@ extension Directory {
         let packet: XMPPacket
         var legacy = XMPMetadata()
         var byline = [String]()
-        if item.suffix == "arw" {
-            let layout = try SonyARWXMPLayout(input)
-            packet = try XMPPacket(layout.packet(in: input))
-        } else if item.suffix == "cr3" {
+        if item.suffix == "cr3" {
             let boxes = try MetadataBoxes.readBoxes(in: 0..<input.length, reading: input.read)
             guard let first = boxes.first, first.type == MetadataBoxes.code("ftyp"),
                   first.payload.count >= 4,
@@ -53,8 +50,14 @@ extension Directory {
             guard packets.count <= 1 else { throw XMPStoreError.invalidPacket }
             packet = try XMPPacket(packets.first.map { try input.read($0.payload) })
         } else if !MediaFileKind.isJPEGExtension(item.suffix) {
-            packet = try XMPPacket(TIFFEditorial.read(input, credentials: false,
-                                                       allowsOlympusMagic: item.suffix == "orf").packet)
+            // An editor can relocate IFD0 in an ARW. Only embedding needs the
+            // qualified camera layout. A zero-filled Sony slot has no XMP yet.
+            let bytes = try TIFFEditorial.read(input, credentials: false, allowsOlympusMagic: item.suffix == "orf").packet
+            if item.suffix == "arw", let bytes, SonyARWXMPLayout.isReservedPacket(bytes) {
+                packet = try XMPPacket(nil)
+            } else {
+                packet = try XMPPacket(bytes)
+            }
         } else {
             guard let header = try JPEGXMPLayout.readHeaderMetadata(input, includesAllLegacyFields: true,
                 usesAuthoritativeLegacyFields: true, preservesSupplementalCategoryPositions: true,
@@ -72,11 +75,7 @@ extension Directory {
         return (packet, legacy, byline)
     }
 
-    func preview(_ photo: RemotePhoto, size: Int, preferPrimary: Bool = false) throws -> Data {
-        // The primary is first in a worker-issued pair. Keep the other image
-        // as a fallback if this host cannot decode the requested source.
-        var candidates = photo.files.filter(\.kind.isImage)
-        if !preferPrimary { candidates.sort { $0.kind == .raster && $1.kind == .raw } }
+    func preview(_ candidates: [RemoteFile], size: Int) -> Data? {
         for file in candidates {
             guard let input = try? contents(file, limit: SlugWire.maximumPreviewSourceBytes) else { continue }
             #if os(macOS)
@@ -110,10 +109,10 @@ extension Directory {
             if status == 0, let output, count > 0, count <= 8 * 1024 * 1024 { return Data(bytes: output, count: count) }
             #endif
         }
-        throw RemoteError("No usable preview for \(photo.name).")
+        return nil
     }
 
-    private func parsed(_ item: RemoteFile, bytes: Data) throws -> (XMPPacket, ImageXMPLayout?) {
+    fileprivate func parsed(_ item: RemoteFile, bytes: Data) throws -> (XMPPacket, ImageXMPLayout?) {
         if item.kind == .xmp { return (try XMPPacket(bytes), nil) }
         guard let format = MetadataEmbeddingFormat(fileExtension: item.suffix, kind: item.kind) else {
             throw RemoteError("No supported metadata reader for \(item.name).")
@@ -131,7 +130,7 @@ extension Directory {
         }
     }
 
-    private func fields(_ photo: RemotePhoto, order: [String], replacements: [String: Data],
+    fileprivate func fields(_ photo: RemotePhoto, order: [String], replacements: [String: Data],
                         reason: MetadataWritePolicy.SidecarReason?) throws -> RemoteFields {
         var fields = RemoteFields()
         fields.creators = []
@@ -194,6 +193,9 @@ extension Directory {
         return try fields(photo, order: order, replacements: [:], reason: sidecarReason(primary))
     }
 
+}
+
+extension Directory {
     struct Change {
         let name: String
         let file: RemoteFile?
@@ -248,21 +250,29 @@ extension Directory {
             // The renderer verified this snapshot against the serialized bytes. A newly
             // created xml:lang node may not resolve in the mutable FoundationXML tree.
             expected.append((replacement?.snapshot ?? before).metadata)
-        } else if xmp != nil, !importing || order.first == MetadataReadOrder.Source.sidecar.rawValue {
+        } else if xmp != nil, importing, order.first == MetadataReadOrder.Source.sidecar.rawValue {
             try MetadataRules.validateEmbeddedAuthority(recipe, sidecar: sidePacket)
         }
         for item in photo.files where item.kind.isImage && resolved.requestsProjection(of: item.kind, extension: item.suffix) {
             guard let format = MetadataEmbeddingFormat(fileExtension: item.suffix, kind: item.kind) else {
-                throw RemoteError("This RAW format does not support embedding.")
+                throw RemoteError("This \(MetadataReadOrder.Source.raw.title) file format does not support embedding.")
             }
             let output = try imageChange(item, format: format, patch: recipe.patch,
                                          fields: savedFields, preservingKeywords: importing)
             expected.append(output.metadata)
             if let change = output.change { edits.append(change) }
         }
-        guard !expected.isEmpty else { throw RemoteError("This photograph has no eligible destination.") }
+        guard !expected.isEmpty else {
+            throw RemoteError("This photo has no selected destination. Select \(MetadataReadOrder.Source.sidecar.title) in Metadata settings.")
+        }
         let outputs = Dictionary(uniqueKeysWithValues: edits.compactMap { change in change.after.map { (change.name, $0) } })
-        let effective = try fields(photo, order: order, replacements: outputs, reason: reason)
+        // Verify the requested files. A value in an unselected file controls
+        // display only. Reviewed imports still include their source JPEG.
+        let destinations = photo.files.filter { item in
+            item.kind == .xmp ? resolved.writesSidecar : resolved.requestsProjection(of: item.kind, extension: item.suffix)
+        }
+        let verification = importing ? photo : RemotePhoto(id: photo.id, files: destinations, ambiguous: false)
+        let effective = try fields(verification, order: order, replacements: outputs, reason: reason)
         if let creators = recipe.creatorSequence, effective.creators != creators {
             throw XMPStoreError.sidecarOverridesEmbeddedMetadata
         }
@@ -311,7 +321,7 @@ extension Directory {
               let jpeg = photo.files.first(where: { $0.kind == .raster && MediaFileKind.isJPEGExtension($0.suffix) }),
               let priority = MetadataReadOrder(wire: options.order) else { throw XMPStoreError.invalidLocation }
         guard options.policy.writesSidecar || options.policy.embedsRAW else {
-            throw RemoteError("Choose XMP Sidecar or RAW as the destination. The paired JPEG is the source.")
+            throw RemoteError(PairedJPEGMetadataImportMode.destinationWarning)
         }
         guard let (source, legacy, byline) = try header(jpeg, importing: true) else { throw XMPStoreError.unsupportedJPEG }
         let stored = try source.metadata(normalizesEmptyLabel: false, forEmbedding: true)
@@ -319,7 +329,7 @@ extension Directory {
         let sidecar = try photo.files.first { $0.kind == .xmp }.map { try contents($0, limit: 16 << 20) }
         let destination = try XMPPacket(sidecar)
         guard let (rawPacket, _, _) = try header(primary, importing: true) else {
-            throw RemoteError("Cannot read the RAW metadata for \(primary.name).")
+            throw RemoteError("Cannot read metadata from the \(MetadataReadOrder.Source.raw.title) file \(primary.name).")
         }
         let raw = try rawPacket.snapshot(version: .missing)
         let label = raw.metadata.label ?? (raw.hasExplicitLabel ? nil : rawPacket.photoMechanicReviewLabel())

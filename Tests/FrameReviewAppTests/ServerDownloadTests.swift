@@ -26,8 +26,8 @@ extension ServerSessionTests {
             let jpegRow = try #require(server.rows[jpeg.id])
             let jpegFile = try #require(jpegRow.files.first { $0.name == "A0.jpg" })
             let expected: [(String, [String])] = [
-                ("JPEG (2 of 5)", ["A0.jpg", "A0.wav", "A0.xmp", "A1.jpg"]),
-                ("Developed Image (4 of 5)", ["A0.jpg", "A0.wav", "A0.xmp", "A1.jpg", "C.HIF", "C.wav", "D.tif", "D.tif.xmp"]),
+                ("Developed (JPEG only) (2 of 5)", ["A0.jpg", "A0.wav", "A0.xmp", "A1.jpg"]),
+                ("Developed (4 of 5)", ["A0.jpg", "A0.wav", "A0.xmp", "A1.jpg", "C.HIF", "C.wav", "D.tif", "D.tif.xmp"]),
                 ("RAW (3 of 5)", ["A0.CR2", "A0.acr", "A0.wav", "A0.xmp", "B.NEF", "B.xmp", "C.ARW", "C.wav"]),
                 ("All (5)", try fm.contentsOfDirectory(atPath: root.path))
             ]
@@ -81,7 +81,7 @@ extension ServerSessionTests {
             #expect(try Data(contentsOf: parent.appending(path: "A0.NEF")) == Data("Raw".utf8))
             server.includeCompanions = true
             server.downloadAction { picker in
-                picker.files.selectItem(withTitle: "JPEG (1)")
+                picker.files.selectItem(withTitle: "Developed (JPEG only) (1)")
                 picker.sidecars.state = .off
                 return parent
             }.perform()
@@ -101,7 +101,7 @@ extension ServerSessionTests {
             server.downloadAction { picker in
                 displayed = true
                 #expect(picker.files.item(withTitle: "RAW (0 of 1)")?.isEnabled == false)
-                #expect(picker.files.item(withTitle: "JPEG (1)")?.isEnabled == true)
+                #expect(picker.files.item(withTitle: "Developed (JPEG only) (1)")?.isEnabled == true)
                 #expect(!picker.sidecars.isEnabled)
                 return nil
             }.perform()
@@ -118,7 +118,7 @@ extension ServerSessionTests {
             let tab = server.tab
             tab.selection = Set(tab.visible.map(\.id))
             server.downloadAction { picker in
-                picker.files.selectItem(withTitle: "JPEG (2)")
+                picker.files.selectItem(withTitle: "Developed (JPEG only) (2)")
                 return folder
             }.perform()
             try await eventually { !server.busy }

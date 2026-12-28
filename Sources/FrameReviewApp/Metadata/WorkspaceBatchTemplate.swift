@@ -89,7 +89,7 @@ final class BatchTemplateExecution {
         JobStatus(id: jobID, workflow: .batchMetadata, phase: stopRequested ? .stopping : (isWriting ? .running : .checking),
                   progress: .init(completed: isWriting ? verified : checked, total: total),
                   destination: destination,
-                  message: isWriting ? "Writing metadata." : "Checking the selected photos and sidecars.",
+                  message: isWriting ? "Writing metadata." : "Checking the selected photos and \(MetadataReadOrder.Source.sidecar.title) files.",
                   canStop: !stopRequested && verified < total)
     }
 }
@@ -359,8 +359,10 @@ extension Workspace {
         case .verified(let index, let write):
             let target = targets[index]
             var effects = execution.effects
-            await recordBatchTemplateMetadata(write.snapshot, applying: target.edit,
-                                              to: write.imageOnlyCapture ?? target.capture, effects: &effects)
+            let current = input.tab.byID[target.capture.id] ?? write.imageOnlyCapture ?? target.capture
+            await recordBatchTemplateMetadata(write.snapshot, applying: target.edit, to: current,
+                                              needsOrderedRead: target.write.needsOrderedRead || input.readOrder != preferences.metadataReadOrder,
+                                              effects: &effects)
             execution.verified += 1
             if execution.verified.isMultiple(of: 16) {
                 finishBatchTemplateMetadata(effects, in: input.tab)

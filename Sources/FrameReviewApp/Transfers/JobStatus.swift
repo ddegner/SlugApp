@@ -362,7 +362,7 @@ extension Workspace {
             for write in metadataSaves.sidecarCheckWrites.values.sorted(by: { $0.capture.filename < $1.capture.filename }) {
                 statuses.append(JobStatus(id: write.id, workflow: .saveMetadata, phase: .checking,
                                           destination: write.capture.sidecar.path,
-                                          message: write.capture.filename, titleOverride: "Checking XMP sidecar"))
+                                          message: write.capture.filename, titleOverride: "Checking \(MetadataReadOrder.Source.sidecar.title)"))
             }
             let pending = Set(draftStore.pendingAutosaveIDs).subtracting(marksStore.pendingIDs)
             if !pending.isEmpty {

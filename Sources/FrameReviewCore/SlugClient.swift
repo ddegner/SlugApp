@@ -7,16 +7,47 @@ public struct SlugRefusal: LocalizedError, Sendable {
     public var errorDescription: String? { reason }
 }
 
-/// Serial SSH stream. Blocking pipe I/O never occupies the main actor.
-private actor ServerChannel {
+/// Keep one SSH stream. A preview and a field batch may travel together,
+/// with one FIFO reader matching replies. Everything else runs exclusively.
+actor ServerChannel {
     private let queue = DispatchSerialQueue(label: "com.degner.slug.ssh")
+    private let replies = DispatchQueue(label: "com.degner.slug.ssh.replies")
     nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
-    private var transport: SlugTransport?
+    private var transport: (any SlugConnection)?
     private(set) var session: UUID?
 
-    func open(_ profile: SlugProfile, session: UUID) throws -> RemoteHello {
-        close()
-        let transport = try SlugTransport(profile: profile)
+    private enum Slot {
+        case previews, fields, exclusive
+    }
+    private var active = Set<Slot>()
+    private var waiting = [(Slot, CheckedContinuation<Void, Never>)]()
+
+    private func available(_ slot: Slot) -> Bool {
+        active.isEmpty || (slot != .exclusive && !active.contains(.exclusive) && !active.contains(slot))
+    }
+
+    private func acquire(_ slot: Slot) async {
+        if waiting.isEmpty && available(slot) {
+            active.insert(slot)
+        } else {
+            await withCheckedContinuation { waiting.append((slot, $0)) }
+        }
+    }
+
+    private func release(_ slot: Slot) {
+        active.remove(slot)
+        while let (next, waiter) = waiting.first, available(next) {
+            waiting.removeFirst()
+            active.insert(next)
+            waiter.resume()
+        }
+    }
+
+    func open(session: UUID, connect: @Sendable () throws -> any SlugConnection) async throws -> RemoteHello {
+        await acquire(.exclusive)
+        defer { release(.exclusive) }
+        invalidate()
+        let transport = try connect()
         guard case .hello(let hello) = try transport.request(.hello(version: SlugWire.version)),
               hello.version == SlugWire.version else { throw RemoteError("Upgrade Slug Server to match this app.") }
         self.transport = transport
@@ -24,17 +55,45 @@ private actor ServerChannel {
         return hello
     }
 
-    func send(_ command: RemoteCommand, session: UUID) throws -> RemoteReply {
+    func send(_ command: RemoteCommand, session: UUID) async throws -> RemoteReply {
+        let slot: Slot = switch command {
+        case .previews: .previews
+        case .fields: .fields
+        default: .exclusive
+        }
+        await acquire(slot)
+        defer { release(slot) }
         try Task.checkCancellation()
         guard session == self.session, let transport else { throw RemoteError("Reconnect to Slug Server.") }
         let reply: RemoteReply
-        do { reply = try transport.request(command) }
-        catch { close(); throw error }
+        do {
+            let stream = try transport.send(command)
+            // Enqueue the read before yielding. Once sent, even a cancelled
+            // request must consume its own reply to keep the next one aligned.
+            reply = try await withCheckedThrowingContinuation { continuation in
+                replies.async {
+                    do { continuation.resume(returning: try SlugWire.read(RemoteReply.self, from: stream)) }
+                    catch {
+                        try? stream.close()
+                        continuation.resume(throwing: error)
+                    }
+                }
+            }
+        } catch {
+            invalidate()
+            throw error
+        }
         if case .failure(let message) = reply { throw SlugRefusal(reason: message) }
         return reply
     }
 
-    func close() {
+    func close() async {
+        await acquire(.exclusive)
+        defer { release(.exclusive) }
+        invalidate()
+    }
+
+    private func invalidate() {
         transport?.close()
         transport = nil
         session = nil
@@ -94,7 +153,7 @@ public actor SlugClient {
         let profile = try SlugProfile.load(id: profileID)
         let token = UUID()
         session = token
-        let hello = try await channel.open(profile, session: token)
+        let hello = try await channel.open(session: token) { try SlugTransport(profile: profile) }
         guard session == token else { throw CancellationError() }
         peerID = profile.namespace
         namespace = [profile.namespace, hello.root, hello.renderer, String(hello.version)].joined(separator: "|")

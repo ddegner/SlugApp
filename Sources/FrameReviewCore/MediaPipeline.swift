@@ -266,7 +266,7 @@ public enum ReviewMediaError: LocalizedError, Equatable, Sendable {
         case .embeddedPreviewUnavailable:
             "No embedded preview is available. Open the image to render a preview."
         case .rawRenderUnavailable:
-            "This RAW image could not be rendered by macOS."
+            "macOS could not render this \(MetadataReadOrder.Source.raw.title) file."
         case .imageExceedsBudget:
             "The requested image size exceeds the preview memory budget."
         }

@@ -4,6 +4,36 @@ import Testing
 @testable import FrameReviewApp
 
 extension ServerSessionTests {
+    @Test func heartbeatRestoresTaggingInPlaceOnlyAfterWriterLeaves() async throws {
+        try await withServerFolders(count: 2) { root, state in
+            var owner: InProcessServer? = try InProcessServer(root: root, state: state)
+            let workspace = testWorkspace()
+            let session = try InProcessServer(root: root, state: state)
+            let server = try await attach(workspace, session)
+            defer { server.stop() }
+            let tab = server.tab
+            let key = try #require(tab.focus)
+            tab.selection = [key]
+            let generation = server.generation
+            await server.checkFolder()
+            #expect(!server.writable && !server.canEdit)
+            #expect(try await owner?.connect().writable == true)
+            owner = nil
+            try FileManager.default.copyItem(at: root.appending(path: "A0.jpg"), to: root.appending(path: "B.jpg"))
+            try await eventually { server.canEdit && tab.visible.count == 3 }
+            #expect(tab === server.tab && server.generation == generation)
+            #expect(tab.focus == key && tab.selection == [key])
+            #expect(await session.connections == 1)
+            #expect(await session.saveCount == 0)
+            let photo = try #require(tab.focused)
+            await workspace.registerReviewMark(.tag(true), for: [photo], in: tab, mode: .grid)?.value
+            try await eventually { !server.busy }
+            let row = try #require(server.rows[key])
+            #expect(try await session.value(row.id).tagged == true)
+            #expect(await session.saveCount == 1)
+        }
+    }
+
     @Test func heartbeatFindsAnArrivalWhileCaptioningWithoutChangingTheTarget() async throws {
         try await fixture(count: 3) { root, workspace, session, server in
             let tab = server.tab
@@ -42,7 +72,15 @@ extension ServerSessionTests {
     }
 
     @Test func watchKeepsWarmFieldsAndPrefetchAndOnlyRebuildsWhenPhotosChange() async throws {
-        try await fixture(count: 24) { root, workspace, session, server in
+        try await withServerFolders(count: 24) { root, state in
+            // Hold the actual lock. Changing a local flag on the writer would
+            // let its next watch correctly confirm it still owns the lock.
+            let owner = try InProcessServer(root: root, state: state)
+            let workspace = testWorkspace()
+            let session = try InProcessServer(root: root, state: state)
+            let server = try await attach(workspace, session)
+            defer { server.stop() }
+            try #require(!server.writable)
             let tab = server.tab
             try await eventually { server.fields.count == 12 }
             let all = tab.visible
@@ -59,7 +97,6 @@ extension ServerSessionTests {
             #expect(tab.captureGeneration == generation)
             #expect(await session.remembered?.children == ["Day Two"])
             try FileManager.default.copyItem(at: root.appending(path: "A0.jpg"), to: root.appending(path: "Z.jpg"))
-            server.writable = false
             await server.checkFolder()
             #expect(tab.visible.count == 25 && tab.visible.last?.filename == "Z.jpg")
             #expect(await session.remembered?.photos.count == 25)
@@ -68,6 +105,7 @@ extension ServerSessionTests {
             #expect(server.preparedFields.isEmpty && server.fields.count == 14)
             #expect(await session.reads == reads)
             #expect(!server.canEdit && workspace.activeTab === tab)
+            #expect(try await owner.connect().writable)
         }
     }
 

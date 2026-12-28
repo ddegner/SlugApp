@@ -7,17 +7,18 @@ import ImageIO
 
 extension XMPStoreError: LocalizedError {
     public var errorDescription: String? {
-        switch self {
+        let sidecar = MetadataReadOrder.Source.sidecar.title
+        return switch self {
         case .invalidLocation:
             "Choose a regular metadata file in an accessible folder."
         case .ambiguousSidecar(let name):
-            "The XMP sidecar name for \(name) is reserved for a developed image. Rename the RAW before saving metadata."
+            "The \(sidecar) name for \(name) is reserved for a \(MetadataReadOrder.Source.developedImage.title) file. Rename the \(MetadataReadOrder.Source.raw.title) file before saving metadata."
         case .readOnlyVolume:
             "\(AppMetadata.displayName) saves metadata on writable local APFS volumes."
         case .tooLarge:
             "This XMP packet exceeds the 16 MiB limit."
         case .unsupportedJPEG:
-            "This JPEG layout cannot be edited safely. Save its metadata in an XMP sidecar."
+            "This JPEG layout cannot be edited safely. Save its metadata in a \(sidecar)."
         case .malformedJPEG:
             "This JPEG contains truncated or invalid image data."
         case .ambiguousJPEGXMP:
@@ -25,11 +26,11 @@ extension XMPStoreError: LocalizedError {
         case .invalidStandardJPEGXMP:
             "This JPEG’s embedded standard XMP packet is unreadable."
         case .unsupportedNamedJPEGXMPSubject:
-            "This JPEG’s embedded XMP identifies the image with a named RDF subject. \(AppMetadata.displayName) keeps these edits in an XMP sidecar."
+            "This JPEG’s embedded XMP identifies the image with a named RDF subject. \(AppMetadata.displayName) keeps these edits in a \(sidecar)."
         case .ambiguousNamedJPEGXMPSubject:
-            "This JPEG’s named XMP does not identify a single RDF image subject. \(AppMetadata.displayName) keeps these edits in an XMP sidecar."
+            "This JPEG’s named XMP does not identify a single RDF image subject. \(AppMetadata.displayName) keeps these edits in a \(sidecar)."
         case .invalidNamedJPEGXMPSubject:
-            "This JPEG’s named XMP subject is outside the supported UUID format. \(AppMetadata.displayName) keeps these edits in an XMP sidecar."
+            "This JPEG’s named XMP subject is outside the supported UUID format. \(AppMetadata.displayName) keeps these edits in a \(sidecar)."
         case .unindexedJPEGTrailingData:
             "This JPEG contains unindexed data after the primary image."
         case .protectedJPEG:
@@ -47,7 +48,7 @@ extension XMPStoreError: LocalizedError {
         case .multiPictureJPEGFixedOffsets:
             "This JPEG contains a Multi-Picture Format (MPF) index. The edit could not fit in place while preserving the camera data’s offsets."
         case .unsupportedLegacyIPTC(let field):
-            "Legacy IPTC for \(field) cannot store the new value safely. Keep the saved XMP sidecar."
+            "Legacy IPTC for \(field) cannot store the new value safely. Keep the saved \(sidecar)."
         case .legacyIPTCRoutingFieldTooLong(let field, let limit):
             "\(field) exceeds the \(limit)-byte UTF-8 limit for legacy IPTC. XMP can keep the full value."
         case .jpegTooLarge:
@@ -59,33 +60,33 @@ extension XMPStoreError: LocalizedError {
         case .tiffTooLarge:
             "This TIFF exceeds the 512 MiB limit for embedding metadata."
         case .unsupportedDNG:
-            "This DNG layout cannot be edited safely. Save its metadata in an XMP sidecar."
+            "This DNG layout cannot be edited safely. Save its metadata in a \(sidecar)."
         case .dngTooLarge:
             "This DNG exceeds the 128 MiB limit for embedding metadata."
         case .unsupportedARW:
-            "\(AppMetadata.displayName) cannot safely embed metadata in this Sony RAW layout. Keep its XMP sidecar."
+            "\(AppMetadata.displayName) cannot safely embed metadata in this Sony ARW layout. Keep its \(sidecar)."
         case .arwTooLarge:
             "This ARW exceeds the 128 MiB limit for embedding metadata."
         case .unsupportedCR3:
-            "This CR3 is outside the supported Canon EOS R and EOS R6 Mark III layouts. Keep its XMP sidecar."
+            "This CR3 is outside the supported Canon EOS R and EOS R6 Mark III layouts. Keep its \(sidecar)."
         case .cr3TooLarge:
             "The CR3 exceeds the 128 MiB file limit or the new XMP exceeds the camera’s 64 KiB packet capacity."
         case .unsupportedNEF:
-            "\(AppMetadata.displayName) couldn’t confirm a writable XMP slot in this Nikon NEF. Keep its XMP sidecar."
+            "\(AppMetadata.displayName) couldn’t confirm a writable XMP slot in this Nikon NEF. Keep its \(sidecar)."
         case .nefTooLarge:
             "The Nikon NEF exceeds the 128 MiB file limit or the new XMP exceeds the camera’s packet capacity."
         case .unsupportedRAWLayout(let detail), .rawPacketDoesNotFit(let detail):
             detail
         case .unsupportedMetadataProjection(let fileExtension):
-            "\(AppMetadata.displayName) uses an XMP sidecar for \(fileExtension.uppercased()) files."
+            "\(AppMetadata.displayName) uses a \(sidecar) for \(fileExtension.uppercased()) files."
         case .requiresAuthoritativeEmbedding(let fileExtension):
-            "Enable embedding for the primary \(fileExtension.uppercased()) image or turn on Write XMP Sidecars."
+            "No selected destination can save this \(fileExtension.uppercased()) file. Select \(sidecar) in Metadata settings."
         case .sidecarOverridesEmbeddedMetadata:
-            "The XMP sidecar supplies fields in this edit. In Metadata settings, include XMP Sidecar under Save Metadata To or change the Read Order."
+            "\(sidecar) supplies fields in this edit. Include \(sidecar) under Save changes to or change the read order in Metadata settings."
         case .metadataSourceOverridesSave(let source):
-            "\(source) supplies fields in this edit. In Metadata settings, include that source under Save Metadata To or change the Read Order."
+            "\(MetadataReadOrder.Source(rawValue: source)?.title ?? source) supplies fields in this edit. Check the read order in Metadata settings."
         case .ineffectiveEmbeddedMetadata:
-            "\(AppMetadata.displayName) couldn’t confirm the embedded fields in the photo’s review information. Turn on Write XMP Sidecars to change them."
+            "\(AppMetadata.displayName) couldn’t confirm the embedded fields. Select \(sidecar) in Metadata settings to save them separately."
         case .embeddedPacketTooLarge:
             "This XMP packet exceeds the capacity of a standard JPEG metadata segment."
         case .invalidPacket:
@@ -171,6 +172,9 @@ public struct CaptureMetadataWritePlan: Sendable {
     fileprivate let sidecarWrite: XMPSidecarWritePlan
     public let mode: Mode
     let authoritativeImage: URL?
+    /// A higher-priority file supplies at least one edited field. Re-read the
+    /// photo for display instead of publishing the destination's values.
+    public fileprivate(set) var needsOrderedRead = false
 
     public var destinationURLs: [URL] {
         switch mode {
@@ -2004,19 +2008,24 @@ public actor XMPStore {
     /// The returned image must be able to represent the change on its own.
     static func validatePriority(
         _ recipe: MetadataProjectionRecipe, order: MetadataReadOrder, primary: URL, paired: URL?,
-        targets: Set<URL>, writesSidecar: Bool, sidecarData: () throws -> Data?
+        targets: Set<URL>, writesSidecar: Bool, onOverride: ((MetadataReadOrder.Source) -> Void)? = nil,
+        sidecarData: () throws -> Data?
     ) throws -> URL? {
         guard !recipe.isEmpty else { return nil }
         let sources = ReviewMetadataSources(sidecar: nil, primary: primary, pairedRaster: paired)
         for source in order.sources {
             if source == .sidecar {
                 if writesSidecar { return nil }
-                try MetadataRules.validateEmbeddedAuthority(recipe, sidecar: XMPPacket(sidecarData()))
+                if MetadataRules.ownsEditedFields(recipe, packet: try XMPPacket(sidecarData())) {
+                    guard let onOverride else { throw XMPStoreError.sidecarOverridesEmbeddedMetadata }
+                    onOverride(source)
+                }
             } else if let image = sources.image(for: source) {
                 if targets.contains(image) { return image }
                 let embedded = try readEmbeddedSource(image)
                 if MetadataRules.ownsEditedFields(recipe, packet: embedded.packet, values: embedded.snapshot.metadata) {
-                    throw XMPStoreError.metadataSourceOverridesSave(source.rawValue)
+                    guard let onOverride else { throw XMPStoreError.metadataSourceOverridesSave(source.rawValue) }
+                    onOverride(source)
                 }
             }
         }
@@ -2045,9 +2054,13 @@ public actor XMPStore {
         // read priority without becoming a write destination.
         var providers = Set(targets.map(\.url))
         if let importSource { providers.insert(importSource) }
+        // Reviewed JPEG imports must still satisfy the import preview. Ordinary
+        // edits are verified in the requested files, independently of display.
+        var needsOrderedRead = false
         let firstImage = try Self.validatePriority(
             recipe, order: readOrder, primary: capture.primary.url, paired: capture.isPair ? capture.raster?.url : nil,
-            targets: providers, writesSidecar: policy.writesSidecar
+            targets: providers, writesSidecar: policy.writesSidecar,
+            onOverride: importSource == nil ? { _ in needsOrderedRead = true } : nil
         ) {
             guard capture.reviewSidecar != nil else { return nil }
             let directory = try Self.reviewedDirectory(for: sidecarWrite)
@@ -2059,7 +2072,9 @@ public actor XMPStore {
                 _ = try Self.renderMetadataProjection(recipe, in: target.url, requiresWritableTarget: true,
                                                       verifiesAuthority: target.url == firstImage)
             }
-            return sidecarPlan
+            var plan = sidecarPlan
+            plan.needsOrderedRead = needsOrderedRead
+            return plan
         }
         let projections = try targets.map { image in
             _ = try Self.renderMetadataProjection(recipe, in: image.url, requiresWritableTarget: true,
@@ -2067,7 +2082,8 @@ public actor XMPStore {
             return CaptureMetadataProjection(image: image, sidecar: capture.reviewSidecar,
                                              sidecarVersion: sidecarWrite.expectedVersion, recipe: recipe)
         }
-        return CaptureMetadataWritePlan(sidecarWrite: sidecarWrite, mode: .embedImages(projections), authoritativeImage: firstImage)
+        return CaptureMetadataWritePlan(sidecarWrite: sidecarWrite, mode: .embedImages(projections),
+                                        authoritativeImage: firstImage, needsOrderedRead: needsOrderedRead)
     }
 
     public func validate(_ plan: CaptureMetadataWritePlan) throws {
@@ -3056,7 +3072,7 @@ private final class MetadataFileDirectory: Sendable {
         guard renameatx_np(descriptor, name, descriptor, temporary, UInt32(RENAME_EXCL)) == 0 else {
             let code = errno
             if code == EEXIST || code == ENOENT { throw XMPStoreError.conflict }
-            throw XMPStoreError.io("Move sidecar for removal", code)
+            throw XMPStoreError.io("Move \(MetadataReadOrder.Source.sidecar.title) for removal", code)
         }
         didPublish()
         afterMove?()

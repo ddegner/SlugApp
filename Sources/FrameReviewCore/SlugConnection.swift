@@ -135,8 +135,19 @@ public struct SlugProfile: Codable, Sendable, Hashable, Identifiable {
     }
 }
 
-// Confine this blocking subprocess to one serial background executor.
-final class SlugTransport {
+/// Each send reserves exactly one reply on the same ordered pipe.
+protocol SlugConnection {
+    func send(_ command: RemoteCommand) throws -> FileHandle
+    func close()
+}
+
+extension SlugConnection {
+    func request(_ command: RemoteCommand) throws -> RemoteReply {
+        try SlugWire.read(RemoteReply.self, from: send(command))
+    }
+}
+
+final class SlugTransport: SlugConnection {
     private let process = Process()
     private let input = Pipe(), output = Pipe()
     private var closed = false
@@ -159,10 +170,10 @@ final class SlugTransport {
         try process.run()
         _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
     }
-    func request(_ command: RemoteCommand) throws -> RemoteReply {
+    func send(_ command: RemoteCommand) throws -> FileHandle {
         guard !closed, process.isRunning else { throw RemoteError("Disconnected from Slug Server.") }
         try SlugWire.send(command, to: input.fileHandleForWriting)
-        return try SlugWire.read(RemoteReply.self, from: output.fileHandleForReading)
+        return output.fileHandleForReading
     }
     func close() {
         if closed { return }

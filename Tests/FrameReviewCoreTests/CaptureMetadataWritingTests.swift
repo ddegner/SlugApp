@@ -314,12 +314,10 @@ struct CaptureMetadataWritingTests {
             let originalRAW = try Data(contentsOf: capture.primary.url)
             let originalSidecar = try Data(contentsOf: capture.sidecar)
             let patch = XMPPatch(label: .clear, caption: .set("Desk caption"), keywords: .clear)
-            await #expect(throws: XMPStoreError.sidecarOverridesEmbeddedMetadata) {
-                try await store.planCaptureWrite(patch, to: capture, policy: .jpeg, readOrder: .sidecarRAWJPEG)
-            }
-            await #expect(throws: XMPStoreError.metadataSourceOverridesSave("Developed Image")) {
-                try await store.planCaptureWrite(patch, to: capture, policy: .sidecar, readOrder: .jpegSidecarRAW)
-            }
+            let imageOnly = try await store.planCaptureWrite(patch, to: capture, policy: .jpeg, readOrder: .sidecarRAWJPEG)
+            #expect(imageOnly.needsOrderedRead && imageOnly.destinationURLs == [jpeg.url])
+            let sidecarOnly = try await store.planCaptureWrite(patch, to: capture, policy: .sidecar, readOrder: .jpegSidecarRAW)
+            #expect(sidecarOnly.needsOrderedRead && sidecarOnly.destinationURLs == [capture.sidecar])
             let plan = try await store.planCaptureWrite(patch, to: capture, policy: .jpeg, readOrder: .jpegSidecarRAW)
             guard case .embedImages(let projections) = plan.mode else {
                 Issue.record("Expected an image-only edit")
@@ -604,17 +602,8 @@ struct CaptureMetadataWritingTests {
             case .raw: policy.embedsRAW
             }
             let patch = XMPPatch(caption: .set(" plus"), captionPlacement: .append, keywords: .append(["plus"]))
-            let plan: CaptureMetadataWritePlan
-            do {
-                plan = try await store.planCaptureWrite(patch, to: capture, policy: policy, readOrder: order)
-            } catch XMPStoreError.sidecarOverridesEmbeddedMetadata {
-                #expect(!visible && order.sources[0] == .sidecar)
-                return
-            } catch XMPStoreError.metadataSourceOverridesSave(let source) {
-                #expect(!visible && source == order.sources[0].rawValue)
-                return
-            }
-            try #require(visible)
+            let plan = try await store.planCaptureWrite(patch, to: capture, policy: policy, readOrder: order)
+            #expect(plan.needsOrderedRead == !visible)
             var current = capture
             let projections: [CaptureMetadataProjection]
             switch plan.mode {
@@ -631,10 +620,15 @@ struct CaptureMetadataWritingTests {
                 current = current.replacingFile(projection.image, with: file)
             }
             let after = try await store.readReviewMetadata(for: current, readOrder: order).values
-            #expect(after.caption == (before.caption ?? "") + " plus")
-            #expect(after.keywords == before.keywords + ["plus"])
+            #expect(after.caption == (visible ? (before.caption ?? "") + " plus" : before.caption))
+            #expect(after.keywords == (visible ? before.keywords + ["plus"] : before.keywords))
             #expect(after.credit == before.credit)
             #expect(after.rating == before.rating)
+            for priority in MetadataReadOrder.allCases where policy.includes(priority.sources[0]) {
+                let saved = try await store.readReviewMetadata(for: current, readOrder: priority).values
+                #expect(saved.caption == (before.caption ?? "") + " plus")
+                #expect(saved.keywords == before.keywords + ["plus"])
+            }
         }
     }
 

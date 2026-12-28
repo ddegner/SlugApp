@@ -4,6 +4,7 @@ import FrameReviewCore
 /// A photo has the same members whether the destination is on the Mac
 /// or the server. A nil choice means the primary image of each photo.
 struct ServerFileSelection {
+    static let companionsTitle = "Include \(MetadataReadOrder.Source.sidecar.title) files and audio"
     static let choices: [CopyPhotoComponents?] = [.both, nil, .developedOnly, .jpegOnly, .rawOnly]
     private let types: Set<ExportFileType>
     private let primaryOnly: Bool
@@ -25,7 +26,7 @@ struct ServerFileSelection {
 @MainActor
 final class ServerDownloadPicker: NSObject, NSOpenSavePanelDelegate, NSTextFieldDelegate {
     let files = NSPopUpButton(frame: .zero, pullsDown: false)
-    let sidecars = NSButton(checkboxWithTitle: "Include sidecars and audio", target: nil, action: nil)
+    let sidecars = NSButton(checkboxWithTitle: ServerFileSelection.companionsTitle, target: nil, action: nil)
 
     let subfolders = NSButton(checkboxWithTitle: "Keep subfolders", target: nil, action: nil)
 

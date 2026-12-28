@@ -132,7 +132,7 @@ public enum ExportJobStager {
                 let name = stem + "." + file.url.captureFileExtension
                 do { try FileOperations.checkSidecarName(file.url, renamedTo: name) }
                 catch {
-                    throw ExportProtocolError.invalidManifest("Choose a filename pattern that keeps the XMP with \(capture.filename).")
+                    throw ExportProtocolError.invalidManifest("Choose a filename pattern that keeps the \(MetadataReadOrder.Source.sidecar.title) with \(capture.filename).")
                 }
                 guard !stem.isEmpty, renamedFiles.insert(name.folding(options: .caseInsensitive, locale: nil)).inserted else {
                     throw ExportProtocolError.invalidManifest("Choose a unique filename pattern. Try adding {sequence}.")

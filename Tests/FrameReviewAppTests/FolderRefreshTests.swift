@@ -600,7 +600,7 @@ struct FolderRefreshTests {
         show(camera)
         func size(_ bytes: Int64) -> String { bytes.formatted(.byteCount(style: .file, spellsOutZero: false)) }
         #expect(hover() == """
-            RAW + JPEG + XMP + ACR · 4 files · \(size(4))
+            RAW + Developed + Sidecar + ACR · 4 files · \(size(4))
             \(stem).NEF · \(size(1))
             \(stem).jPeG · \(size(1))
             \(stem).XMP · \(size(1))
@@ -610,10 +610,10 @@ struct FolderRefreshTests {
         show(tiff)
         let before = hover()
         #expect(before == """
-            TIFF · \(size(1))
+            Developed · \(size(1))
             \(stem).TiF
             Protected by Content Credentials
-            First save creates an XMP Sidecar
+            First save creates a Sidecar
             \(stem).TiF.xmp
             """)
         #expect(!FileManager.default.fileExists(atPath: tiff.sidecar.path))
@@ -629,11 +629,11 @@ struct FolderRefreshTests {
         let refreshed = try #require(try PhotoLibrary.currentCapture(containing: tiff.primary.url))
         tab.publishMetadataCapture(tiff.id) { _ in refreshed }
         #expect(hover() == """
-            TIFF + XMP · 2 files · \(size(2))
+            Developed + Sidecar · 2 files · \(size(2))
             \(stem).TiF · \(size(1))
             \(stem).TiF.xmp · \(size(1))
             Protected by Content Credentials
-            Edits go to the XMP Sidecar.
+            Edits go to the Sidecar.
             """)
         tile.prepareForReuse()
         #expect(hover().isEmpty)
@@ -658,9 +658,9 @@ struct FolderRefreshTests {
             return workspace.photoToolTip(for: capture, in: nil).accessibilityLabel
         }
         let size = Int64(1).formatted(.byteCount(style: .file, spellsOutZero: false))
-        #expect(try help("Proof.jpg") == "JPEG · \(size)\nProof.jpg\nJPEG is read-only")
-        #expect(try help("Proof.tiff") == "TIFF · \(size)\nProof.tiff")
-        #expect(try help("Proof.HEIC") == "HEIC · \(size)\nProof.HEIC\nFirst save creates an XMP Sidecar\nProof.HEIC.xmp")
+        #expect(try help("Proof.jpg") == "Developed · \(size)\nProof.jpg\nDeveloped is read-only")
+        #expect(try help("Proof.tiff") == "Developed · \(size)\nProof.tiff")
+        #expect(try help("Proof.HEIC") == "Developed · \(size)\nProof.HEIC\nFirst save creates a Sidecar\nProof.HEIC.xmp")
         #expect(try help("Voice.ARW").hasPrefix("RAW + WAV · 2 files"))
         #expect(try help("Voice.ARW").hasSuffix("Voice.WAV · \(size)"))
         #expect(try help("A.NEF").contains("companion files"))

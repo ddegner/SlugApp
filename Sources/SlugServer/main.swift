@@ -9,14 +9,15 @@ guard args.count == 4 else {
 }
 signal(SIGPIPE, SIG_IGN)
 do {
+    let transport = try WorkerTransport(input: .standardInput, output: .standardOutput)
     let worker = try SlugWorker(root: URL(fileURLWithPath: args[1]), expected: args[2],
                                 state: URL(fileURLWithPath: args[3]))
     while true {
-        let command = try SlugWire.read(RemoteCommand.self, from: .standardInput)
+        let command = try transport.receive()
         let reply: RemoteReply
         do { reply = try worker.execute(command) }
         catch { reply = .failure(String(describing: error)) }
-        try SlugWire.send(reply, to: .standardOutput)
+        try transport.send(reply)
     }
 } catch {
     FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))

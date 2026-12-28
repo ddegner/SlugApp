@@ -69,6 +69,131 @@ final class SlugWorkerTests: XCTestCase {
         }
     }
 
+    func testBatchedReadsKeepStalePreviewsAndBrokenSidecarsIsolated() throws {
+        try fixture { folder, _, worker in
+            for index in 0..<32 {
+                let image = folder.appendingPathComponent("Frame-\(index).jpg")
+                try jpeg.write(to: image)
+                let sidecar = image.appendingPathExtension("xmp")
+                let data = index == 9 ? Data("broken".utf8) : Data("""
+                    <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                    <rdf:Description rdf:about="" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" photoshop:Credit="\(index)"/>
+                    </rdf:RDF>
+                    """.utf8)
+                try data.write(to: sidecar)
+            }
+            let rows = try listing(worker).photos
+            let ids = rows.map(\.id)
+            guard case .fields(let fields) = try worker.execute(.fields(ids: ids, order: order)) else { return XCTFail() }
+            XCTAssertEqual(fields.count, 32)
+            for row in rows {
+                let field = try XCTUnwrap(fields[row.id])
+                if row.name == "Frame-9.jpg" { XCTAssertNotNil(field.problem) }
+                else {
+                    XCTAssertNil(field.problem)
+                    XCTAssertEqual(row.name, "Frame-\(field.values.credit ?? "missing").jpg")
+                }
+            }
+            let tiles = Array(rows.prefix(12))
+            try jpeg.write(to: folder.appendingPathComponent(tiles[1].name), options: .atomic)
+            var revisions = Dictionary(uniqueKeysWithValues: tiles.map { ($0.id, $0.revision) })
+            revisions[tiles[2].id] = "superseded"
+            guard case .previews(let result) = try worker.execute(
+                .previews(ids: tiles.map(\.id), size: 512, revisions: revisions)
+            ) else { return XCTFail() }
+            XCTAssertEqual(Set(result.keys), Set(tiles.map(\.id)).subtracting([tiles[1].id, tiles[2].id]))
+            XCTAssertThrowsError(try worker.execute(.fields(ids: ids + ["extra"], order: order)))
+        }
+    }
+
+    /// A TIFF directory with an XMP slot, outside the Sony writer's qualified layouts.
+    private func cameraHeader(_ packet: Data) -> Data {
+        // IFD0 follows the image data rather than immediately following the header.
+        var bytes = Data([0x49, 0x49, 42, 0, 0, 0, 1, 0])
+        bytes.append(Data(count: 65_536 - bytes.count))
+        bytes.append(contentsOf: [1, 0, 0xbc, 2, 1, 0])
+        withUnsafeBytes(of: UInt32(packet.count).littleEndian) { bytes.append(contentsOf: $0) }
+        bytes.append(contentsOf: [18, 0, 1, 0, 0, 0, 0, 0])
+        bytes.append(packet)
+        return bytes
+    }
+
+    func testARWReadAndTagDoNotRequireAnEmbeddingProfile() throws {
+        try fixture { folder, _, worker in
+            let original = cameraHeader(seed)
+            XCTAssertThrowsError(try SonyARWXMPLayout(original))
+            let raw = folder.appendingPathComponent("Frame.arw")
+            let sidecar = folder.appendingPathComponent("Frame.xmp")
+            try original.write(to: raw)
+            try jpeg.write(to: folder.appendingPathComponent("Frame.jpg"))
+            let id = try XCTUnwrap(listing(worker).photos.first?.id)
+            guard case .fields(let fields) = try worker.execute(.fields(ids: [id], order: order)) else { return XCTFail() }
+            XCTAssertNil(fields[id]?.problem)
+            XCTAssertEqual(fields[id]?.values.credit, "Untouched")
+            let tag = XMPPatch(iptc: [.photoMechanicTag: .set(.text("True"))])
+            let edit = try result(worker, .save(job: UUID(), ids: [id], policy: .sidecar, patch: tag, order: order))
+            XCTAssertEqual(edit.saved, ["Frame.xmp"], "\(edit.failures)")
+            let updated = try XCTUnwrap(edit.photos[id]?.id)
+            guard case .fields(let after) = try worker.execute(.fields(ids: [updated], order: order)) else { return XCTFail() }
+            XCTAssertNil(after[updated]?.problem)
+            XCTAssertEqual(after[updated]?.tagged, true)
+            XCTAssertEqual(after[updated]?.values.credit, "Untouched")
+            let saved = try Data(contentsOf: sidecar)
+            let rejected = try result(worker, .save(job: UUID(), ids: [updated], policy: .sidecarAndRAW,
+                                                    patch: .init(rating: .set(4)), order: order))
+            XCTAssertEqual(rejected.failures.count, 1)
+            XCTAssertTrue(rejected.saved.isEmpty)
+            XCTAssertEqual(try Data(contentsOf: raw), original)
+            XCTAssertEqual(try Data(contentsOf: sidecar), saved)
+        }
+    }
+
+    func testDevelopedOnlyTagWithExistingSidecarRespectsAllReadOrders() throws {
+        for priority in MetadataReadOrder.allCases {
+            try fixture { folder, _, worker in
+                let raw = folder.appendingPathComponent("Frame.arw")
+                let original = cameraHeader(seed)
+                let xmp = folder.appendingPathComponent("Frame.xmp")
+                let sidecar = Data("""
+                    <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                    <rdf:Description rdf:about="" xmlns:pm="http://ns.camerabits.com/photomechanic/1.0/" pm:Tagged="False"/>
+                    </rdf:RDF>
+                    """.utf8)
+                try original.write(to: raw)
+                try sidecar.write(to: xmp)
+                try jpeg.write(to: folder.appendingPathComponent("Frame.jpg"))
+                let id = try XCTUnwrap(listing(worker).photos.first?.id)
+                let patch = XMPPatch(iptc: [.photoMechanicTag: .set(.text("True"))])
+                let edit = try result(worker, .save(job: UUID(), ids: [id], policy: .jpeg, patch: patch, order: priority.wire))
+                XCTAssertEqual(edit.saved, ["Frame.jpg"], "\(edit.failures)")
+                let current = try XCTUnwrap(listing(worker).photos.first?.id)
+                for read in [priority, .default, .jpegSidecarRAW] {
+                    guard case .fields(let values) = try worker.execute(.fields(ids: [current], order: read.wire)) else { return XCTFail() }
+                    XCTAssertEqual(values[current]?.tagged, read.sources.first { $0 != .raw } == .developedImage)
+                }
+                XCTAssertEqual(try Data(contentsOf: raw), original)
+                XCTAssertEqual(try Data(contentsOf: xmp), sidecar)
+            }
+        }
+    }
+
+    func testARWEmptySlotAndBrokenPacketAreDifferent() throws {
+        try fixture { folder, _, worker in
+            for (name, packet) in [("Empty", Data(count: 4096)), ("Bad", Data("not XML".utf8))] {
+                try cameraHeader(packet).write(to: folder.appendingPathComponent(name + ".arw"))
+                try seed.write(to: folder.appendingPathComponent(name + ".xmp"))
+            }
+            let rows = try listing(worker).photos
+            XCTAssertEqual(rows.count, 2)
+            guard case .fields(let fields) = try worker.execute(.fields(ids: rows.map(\.id), order: order)) else { return XCTFail() }
+            for row in rows {
+                let field = try XCTUnwrap(fields[row.id])
+                XCTAssertEqual(field.values.credit, "Untouched")
+                XCTAssertEqual(field.problem != nil, row.name == "Bad.arw")
+            }
+        }
+    }
+
     func testReceiptAndUndo() throws {
         try fixture { root, state, worker in
             try jpeg.write(to: root.appendingPathComponent("A.jpg"))

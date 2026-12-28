@@ -49,7 +49,7 @@ With Details open, Slug prepares nearby metadata as you browse. In Caption, use 
 
 Use **Copy Metadata** on a photo whose fields have loaded, even in a read-only session. Choose **Paste Metadata** on one or more writable photos in either kind of folder. Review the checked fields in Details and choose **Apply**. A checked blank clears a field. Checking Creator brings over the full byline. Review marks stay with the destination. Update the worker alongside the Mac for byline, preview source, camera, crop, embedding, paired JPEG import and Batch Template support.
 
-**To caption a group**, select the photos and choose **Metadata → Batch Template…**. Use a saved template or open a template file. Check **Apply to N Frames**. In Preview and Compare, the template still uses the selection. Slug numbers the photos in the order you see them when you click Apply. The choices under **Save to** determine which files change.
+**To caption a group**, select the photos and choose **Metadata → Batch Template…**. Use a saved template or open a template file. Check **Apply to N Frames**. In Preview and Compare, the template still uses the selection. Slug numbers the photos in the order you see them when you click Apply. The choices under **Save changes to** determine which files change.
 
 If you ask Slug to fill missing places from GPS, the Mac uses your Location Data settings. It checks offline packs first and can use your configured city lookup. The worker reads the files on the server. Applying the template never downloads originals.
 
@@ -57,11 +57,13 @@ You can keep browsing during the job. **Stop** leaves finished photos saved. **U
 
 **To copy saved XMP into an image**, finish any pending edits. Choose **Metadata → Embed Saved Metadata** and the format to update. For example, choosing JPEG on a RAW and JPEG pair embeds the saved sidecar fields in the JPEG. The sidecar and RAW remain unchanged.
 
-**To bring metadata back from a paired JPEG**, right-click the remote folder and choose **Save to**. Include XMP Sidecar, a supported RAW or both. Then choose **Metadata → Import Metadata from Paired JPEG…**. **Fill Missing Fields** keeps existing values and intentional clears. **Overwrite from JPEG** replaces fields supplied by the JPEG. Review the differences and click **Import Metadata**. Slug leaves the JPEG unchanged.
+**To bring metadata back from a paired JPEG**, right-click the remote folder and choose **Save changes to**. Choose **Sidecar**, **RAW** or both. Direct saves require a supported RAW format. Then choose **Metadata → Import Metadata from Paired JPEG…**. **Fill Missing Fields** keeps existing values and intentional clears. **Overwrite from JPEG** replaces fields supplied by the JPEG. Review the differences and click **Import Metadata**. Slug leaves the JPEG unchanged.
 
 Both commands use the selection or focused photo on the Contact Sheet, the inspected photo in Preview and the candidate in Compare. They require write access and support Undo. Slug reads and updates the files on the server.
 
-Right-click the active folder in **Remote** for **Save to**, **Include Companions**, **Refresh**, **Retry Write Access** when read-only, or **Disconnect**. Opening a local folder or another server keeps your connection and expanded folders in place. To release the connection while you work locally, right-click the server in **Remote** and choose **Disconnect**.
+Right-click the active folder in **Remote** for **Save changes to**, **Include Companions**, **Refresh**, **Retry Write Access** when read-only, or **Disconnect**. Opening a local folder or another server keeps your connection and expanded folders in place. To release the connection while you work locally, right-click the server in **Remote** and choose **Disconnect**.
+
+Only one session can write to a share at a time. If a Mac disappears from the network, the server releases its lock after a minute without traffic while waiting for the Mac. A save in progress finishes first. The active read-only Contact Sheet checks again every three seconds and enables tagging when it gets the lock. No edits are repeated. A connected Mac keeps its lock even when you pause to review photos. If you want to hand off to another Mac immediately, choose **Disconnect** on the first one.
 
 Use the disclosure triangle to browse subfolders in either window. With an updated worker, expanding a connected folder leaves your Contact Sheet in place. Earlier workers open the folder to list its children. Slug remembers which branches you expanded and shows them when you connect again.
 
@@ -150,7 +152,7 @@ Choose **File → Copy on Server…** to copy up to 2,000 photos within the conn
 
 1. Choose the parent folder. Click a subfolder to enter it, or use the arrow to go up. Slug starts in the folder you’re reviewing.
 2. Keep **Edit**, enter a folder name, or use **Templates** to reuse a Copy Photos pattern such as **{date}_{slug}**. Clear the name to copy directly into another folder. Check the destination shown above the buttons.
-3. Choose which files to copy. **All** keeps paired images together. **Primary file** picks the RAW in a pair. **Include sidecars and audio** and **Keep subfolders** work as they do for downloads.
+3. Choose which files to copy. **All** keeps paired images together. **Primary file** picks the RAW in a pair. **Include Sidecar files and audio** and **Keep subfolders** work as they do for downloads.
 4. Choose **Copy**. The server checks the photos and destination names, copies and verifies the files, and leaves the originals in place. The files stay on the server throughout.
 
 Check **Save as server template** to remember this parent, folder pattern, file choices and completion setting for this shortcut. A Mac template contributes its pattern and options. The destination always stays inside the server shortcut. To remove a saved destination, choose **Templates → Delete Template**.
@@ -171,10 +173,10 @@ Choose **Templates** for the same built-in patterns and saved Copy Photos templa
 
 - **All** includes both images in a pair.
 - **Primary file** takes the RAW in a pair and the single image in an unpaired photo.
-- **Developed Image** includes JPEGs, HIFs, TIFFs and other rendered files.
-- **JPEG** and **RAW** each take only the named image type.
+- **Developed** includes JPEGs, HIFs, TIFFs and other rendered files.
+- **Developed (JPEG only)** takes JPEGs and **RAW** takes camera raw files.
 
-Leave **Include sidecars and audio** on to bring along XMP and audio for matching photos. RAW adjustments travel with **RAW**, **Primary file** or **All**. For just the JPEGs, choose **JPEG** and turn the checkbox off.
+Leave **Include Sidecar files and audio** on to bring along XMP and audio for matching photos. RAW adjustments travel with **RAW**, **Primary file** or **All**. For just the JPEGs, choose **Developed (JPEG only)** and turn the checkbox off.
 
 If the selection includes photos from other levels, **Keep subfolders** starts checked. For example, a photo in Day 2/Evening goes into Day 2/Evening under the destination. Clear the checkbox to put all the files together. Slug checks for duplicate names and companion conflicts before starting a download from subfolders.
 
@@ -188,7 +190,7 @@ Check **Save as download template** to remember the Mac parent, folder pattern, 
 
 The Mac launches the worker over an authenticated SSH connection. One worker can edit at a time. A second connection can read. The worker lists the open folder by default. With **Include Subfolders** on, it sends the combined listing in pages of up to 512 photos. Only the finished listing becomes the Contact Sheet. The worker renders requested images in either view. Get Info counts files in subfolders in short batches. It never needs a permanent preview library. The Mac shares its normal memory and disk limits with remote previews. Clearing this cache removes no originals, edits or save receipts.
 
-The server uses the same capture grouping and image metadata renderer as Slug. The Save to menu offers the seven combinations of XMP Sidecar, Developed Image and RAW. The worker sends Fit previews up to 2,048 pixels. For pairs, the worker follows the paired-image preference for Fit and falls back to the other file if needed. **Zoom to Eye** detects an eye in the server preview and requests original pixels when it zooms. A small embedded preview can limit detection. Thumbnails, Fit lookahead and eye detection use previews only. Some cameras or file layouts cannot be written safely. A refusal appears in Activity. An image replacement on Linux may change its filesystem creation time. Capture metadata and image modification times are preserved.
+The server uses the same capture grouping and image metadata renderer as Slug. The **Save changes to** menu offers seven combinations of RAW, Developed and Sidecar. Choose **Use Metadata Settings** to follow the Mac’s preferences again. The worker sends Fit previews up to 2,048 pixels. For pairs, the worker follows the paired-image preference for Fit and falls back to the other file if needed. **Zoom to Eye** detects an eye in the server preview and requests original pixels when it zooms. A small embedded preview can limit detection. Thumbnails, Fit lookahead and eye detection use previews only. Some cameras or file layouts cannot be written safely. A refusal appears in Activity. An image replacement on Linux may change its filesystem creation time. Capture metadata and image modification times are preserved.
 
 Camera reads use the [shared header reader](../Sources/FrameReviewMetadata/CameraHeader.swift) for JPEG, TIFF and TIFF-based RAW files, Canon CR3, Fujifilm RAF and HEIF images. The worker checks the listed revision and reads specific byte ranges. A missing field stays blank. For camera-dependent sorts it accepts up to 12 photos per request, allowing visible photos and saves to use the connection between batches. Earlier workers can still supply file size and editorial metadata. Update the worker to enable camera and crop sorts.
 
@@ -196,6 +198,9 @@ Camera reads use the [shared header reader](../Sources/FrameReviewMetadata/Camer
 
 | Governing principle | Expected behavior | Regression test |
 | --- | --- | --- |
+| [Protect the next keystroke](design-philosophy.md#slug-server) | Send previews and metadata together over one connection. Show visible marks before finishing a large selection and keep saves in order. | [Delayed and lost replies](../Tests/FrameReviewCoreTests/ServerChannelTests.swift), [1,063 photos](../Tests/FrameReviewAppTests/ServerSessionTests.swift) and [mixed worker results](../Tests/SlugWorkerTests/SlugWorkerTests.swift) |
+| [Protect the photographs](design-philosophy.md#1-protect-the-photographs-and-the-archive) | Read Sony tags after an editor moves the metadata directory. Keep RAW embedding restrictions. Report unreadable files together in Issues and Log. | [Relocated Sony metadata and rejected writes](../Tests/SlugWorkerTests/SlugWorkerTests.swift) and [error grouping and acknowledgment](../Tests/FrameReviewAppTests/ServerBatchTemplateTests.swift) |
+| [Protect the photographs and the archive](design-philosophy.md#1-protect-the-photographs-and-the-archive) | Release a stalled writer between commands. Restore tagging on one active sheet without interrupting a save or losing the selection. | [Stalled pipes](../Tests/SlugWorkerTests/WorkerTransportTests.swift), [competing processes](../tools/slug-server/check-writer.py) and [tagging after handoff](../Tests/FrameReviewAppTests/ServerMonitoringTests.swift) |
 | [Protect the photographs](design-philosophy.md#1-protect-the-photographs-and-the-archive) | Match the chosen photo members and reject a flattened destination that would merge independent photos. | [Compare Download Selected and Export with and without a dedicated JPEG sidecar](../Tests/FrameReviewAppTests/ServerExportTests.swift) |
 | [Protect the next keystroke](design-philosophy.md#slug-server) | Keep the active tab, selection and prepared images during updates. Discard replies from an earlier session. | [Monitoring and preload checks](../Tests/FrameReviewAppTests/ServerMonitoringTests.swift) and [Get Info cancellation](../Tests/FrameReviewAppTests/ServerFinderTests.swift) |
 | [Account for every edit](design-philosophy.md#slug-server) | After a folder operation loses its reply, use one receipt to recover the location and one Undo. | [Reopen after moving the current folder to Trash](../Tests/FrameReviewAppTests/ServerFolderActionTests.swift) |
@@ -284,6 +289,18 @@ docker image inspect --format '{{.Id}}' slug-worker > image-id
 
 The launcher pins the root and the built image. Only the photo directory and receipt directory are writable mounts. The container uses the operator's ordinary UID and GID and has no network. The SSH account must be able to run the configured container engine. Never grant Docker access to the client key. Quote the full launcher path within the forced command, especially when it contains spaces. On remount, verify the volume and folder again if the device number changes.
 
+### Shared archive ownership
+
+Use one ordinary file owner for all workers serving the same archive. Each client keeps its own restricted SSH key. The SSH login can differ from the worker's file owner. New Slug uploads and new XMP sidecars belong to the worker and start private to that account. Local Ingest and files copied by other programs keep their own ownership rules.
+
+To allow edits to other users' files on Linux, add `--shared-archive` to the operator's fixed [launcher](../tools/slug-server/launch-linux.sh) command. Custom container launchers can pass `--env SLUG_SHARED_ARCHIVE=1` to Docker. Leave it off for owner-only saves. The worker runs without elevated capabilities. Keep the worker identity stable across sessions.
+
+The worker needs read and write access to each file being replaced and permission to create and exchange files in its folder. A photographer can grant access to an individual file through its group or a named access control list (ACL) entry. A writable folder alone does not authorize replacing the original. Choose **Save to → XMP Sidecar** to leave a protected original unchanged. An existing sidecar must itself be writable.
+
+The first successful replacement takes the shared archive owner. It retains the previous owner's access as a named ACL entry, preserves user attributes and keeps the original group's access even when the worker cannot retain that group as the owning group. Undo restores the previous file contents under the shared owner. Slug leaves unedited files alone.
+
+The Linux build uses `libacl1-dev` and the runtime uses `libacl1`. Run the [two-user check](../tools/slug-server/check-shared-archive.py) on a test volume with POSIX ACL support and the `acl` utilities installed. Set `SLUG_TEST_ROOT` to a private disposable directory outside the photographs. As an ordinary Docker operator, run `python3 -IB tools/slug-server/check-shared-archive.py "$(cat image-id)" /path/to/sample.jpg`. It runs an isolated worker as a second user and cleans up its temporary copies.
+
 ### macOS worker
 
 With the repository's Swift toolchain, run `swift build -c release --product slug-server`. Qualification uses APFS. macOS uses ImageIO for previews. Install the binary at a stable private path. Supply three fixed arguments to its forced command, the absolute photo directory, the identity returned by `stat -f '%d:%i' "$PHOTO_ROOT"`, and an owner-only directory outside the photo tree for receipts. Limit the launcher to the exact SSH command `slug-server`. A Mac being used as the client does not need a local worker.
@@ -301,5 +318,7 @@ Use a temporary run directory on the test filesystem. Run [the pinned fixture fe
 Check the clock, lens and dimensions against the corresponding originals. The Nikon Z 6 sample should report 6048 × 4024, the Sony and Ricoh samples 6000 × 4000 and the Canon sample 6720 × 4480. For a Fujifilm RAF, compare the RAW dimensions with the smaller embedded JPEG. The worker reads Nikon’s CropArea and Fujifilm’s RawImageCroppedSize when present. [ExifTool’s Nikon definitions](https://github.com/exiftool/exiftool/blob/master/lib/Image/ExifTool/Nikon.pm#L2129-L2134) and [Fujifilm definitions](https://github.com/exiftool/exiftool/blob/master/lib/Image/ExifTool/FujiFilm.pm#L1306-L1319) document the field order.
 
 Check folder containment, stale files, all seven destinations, competing sessions, interrupted replies and Undo. Check cold and warm browsing, select A and B, inspect and rate C, download the selection and undo the rating. Verify the bytes in the copied files. Remove disposable test inputs and builds on both success and failure.
+
+With `SLUG_TEST_ROOT` set to the temporary directory, run `python3 -IB tools/slug-server/check-writer.py WORKER`. Supply the built executable path on the Mac or the pinned local Docker image ID on Linux. The check keeps the writer’s input pipe open with no traffic for one minute. A second session must remain read-only until the writer exits, then gain write access on the same connection. A third session that only pings must stay read-only.
 
 To disable access, remove only the Slug authorized key and close its active session. Preserve unresolved receipts and all photographs. To roll back, restore the previous signed app and previous worker image reference if one existed. Recheck the root identity before reconnecting.

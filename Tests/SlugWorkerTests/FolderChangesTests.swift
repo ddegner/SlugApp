@@ -4,6 +4,23 @@ import XCTest
 @testable import SlugWorker
 
 extension SlugWorkerTests {
+    func testOnlyExplicitWatchCanTakeAnAvailableWriterLock() throws {
+        try fixture { root, state, owner in
+            let waiting = try SlugWorker(root: root, expected: Directory.identifier(root), state: state)
+            guard case .hello(let hello) = try waiting.execute(.hello(version: 1)), !hello.writable else { return XCTFail() }
+            _ = try listing(waiting)
+            _ = try listing(owner)
+            let request = RemoteCommand.watch(path: [], priority: [], requestWriteAccess: true)
+            guard case .unchanged = try waiting.execute(request),
+                  case .unchanged = try owner.execute(.watch(path: [], priority: [])),
+                  case .writeAccess(nil) = try owner.execute(request) else { return XCTFail() }
+            try jpeg.write(to: root.appendingPathComponent("New.jpg"))
+            guard case .changes = try waiting.execute(request),
+                  case .writeAccess(let changes) = try owner.execute(request) else { return XCTFail() }
+            XCTAssertEqual(changes?.updates.first?.photo.name, "New.jpg")
+        }
+    }
+
     func testIdleWatchDoesNotRescanAndOnlyChangedRowsCrossTheWire() throws {
         try fixture { folder, _, worker in
             for name in ["B.jpg", "C.jpg", "D.jpg"] {

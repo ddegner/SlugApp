@@ -90,6 +90,49 @@ extension ServerSessionTests {
         }
     }
 
+    @Test func unreadableRemoteMetadataGoesToOneLogIssueAndBlocksOnlyAffectedSelections() async throws {
+        try await fixture(count: 3) { root, workspace, session, server in
+            for name in ["A0.arw", "A1.arw"] {
+                try Data("broken header".utf8).write(to: root.appendingPathComponent(name))
+            }
+            server.open([])
+            try await eventually { !server.loading && server.fields.count == 3 }
+            let tab = server.tab
+            tab.selection = Set(tab.visible.map(\.id))
+            let editor = workspace.batchEditor
+            let template = CaptionTemplate(caption: "For publication")
+            editor.load(template, origin: .current, details: CaptionTemplate())
+            let fields = BatchTemplateFields(layout: workspace.metadataLayout(for: .batch), template: template,
+                                             lookupAllowed: workspace.preferences.automaticLocationLookupEnabled)
+            let apply = editor.applyAction(fields, to: BatchTemplateSelection(tab: tab), in: workspace)
+            #expect(!apply.isEnabled && apply.disabledReason == nil)
+            #expect(server.message == nil)
+            #expect(!workspace.reviewCommandAction(.toggleTag, surfaceMode: .grid).isEnabled)
+            #expect(throws: BatchTemplateReviewError.self) { try workspace.startBatchTemplate(template) }
+            #expect(await session.saveCount == 0)
+
+            await workspace.jobLog.flush()
+            let snapshot = await workspace.jobLog.snapshot(matching: .init(errorsOnly: true))
+            let errors = snapshot.entries.filter { $0.step == "Read Metadata" }
+            #expect(Set(errors.compactMap(\.affectedPath)) == ["/A0.arw", "/A1.arw"])
+            #expect(errors.allSatisfy { $0.message.contains("Could not read embedded metadata") })
+            let groups = JobLogSnapshot.groupIssues(errors)
+            try #require(groups.count == 1)
+            #expect(groups[0].occurrenceIDs.count == 2)
+            workspace.reviewActivity.acknowledge(groups)
+            server.open([])
+            try await eventually { !server.loading && server.fields.count == 3 }
+            await workspace.jobLog.flush()
+            let again = await workspace.jobLog.snapshot(matching: .init(errorsOnly: true))
+            #expect(again.entries.filter { $0.step == "Read Metadata" }.count == 2)
+
+            let healthy = try #require(tab.visible.first { $0.filename == "A2.jpg" })
+            tab.selection = [healthy.id]
+            #expect(editor.applyAction(fields, to: BatchTemplateSelection(tab: tab), in: workspace).isEnabled)
+            #expect(workspace.reviewCommandAction(.toggleTag, surfaceMode: .grid).isEnabled)
+        }
+    }
+
     @Test func remoteBatchTemplateChecksCapabilitiesDraftsAndLoadHistory() async throws {
         try await fixture { _, workspace, session, server in
             let tab = server.tab

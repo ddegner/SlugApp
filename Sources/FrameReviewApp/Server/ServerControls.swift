@@ -19,8 +19,10 @@ struct ServerFolderActions: View {
             .disabled(!server.canShowTrash)
             .accessibilityIdentifier("slug-server-trash")
         Toggle("Include Companions", isOn: $server.includeCompanions)
-        Picker("Save to", selection: $server.policy) {
-            ForEach(MetadataWritePolicy.allCases, id: \.self) { Text($0.title).tag($0) }
+        Picker(CommandOption.saveChangesTo, selection: $server.policyOverride) {
+            Text("Use Metadata Settings").tag(MetadataWritePolicy?.none)
+            Divider()
+            ForEach(MetadataWritePolicy.allCases, id: \.self) { Text($0.title).tag(Optional($0)) }
         }
         .pickerStyle(.menu)
         .disabled(!server.canNavigate || !server.writable)

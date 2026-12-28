@@ -48,7 +48,7 @@ extension ServerReview {
             return "The folder or metadata settings changed. Review the import again."
         }
         guard input.policy.writesSidecar || input.policy.embedsRAW else {
-            return "Choose XMP Sidecar or RAW as the destination. The paired JPEG is the source."
+            return PairedJPEGMetadataImportMode.destinationWarning
         }
         return savedMetadataProblem(input.pairedJPEGTargets)
     }

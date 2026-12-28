@@ -257,7 +257,7 @@ struct MetadataSidebarTests {
             let capture = try #require(tab.focused)
             let originalY = caption.convert(caption.bounds, to: host).minY
             workspace.marksStore.entry(for: capture.id).failedWrites = [
-                capture.primary.url: .init(message: "XMP sidecar saved. JPEG write failed.", publicationUncertain: false)
+                capture.primary.url: .init(message: "\(MetadataReadOrder.Source.sidecar.title) saved. JPEG write failed.", publicationUncertain: false)
             ]
             await settle(host)
             #expect(caption.convert(caption.bounds, to: host).minY != originalY)

@@ -75,4 +75,26 @@ struct ReviewPreferences: Codable, Equatable {
         proposed[keyPath: key].toggle()
         return proposed.metadataWriteMode != metadataWriteMode
     }
+
+    struct MetadataWarning {
+        let message: String
+        var suggestedOrder: MetadataReadOrder?
+    }
+
+    var metadataWarning: MetadataWarning? {
+        let policy = metadataWriteMode
+        if let conflict = metadataReadOrder.possibleConflict(savingTo: policy) {
+            let message = conflict.read == .sidecar && policy == .jpeg
+                ? "If \(conflict.read.title) says Untagged, Slug will still show Untagged after you tag the \(conflict.saved.title) file."
+                : "An existing value in \(conflict.read.title) can hide changes saved to \(conflict.saved.title)."
+            return MetadataWarning(message: message, suggestedOrder: metadataReadOrder.readingDestinationsFirst(policy))
+        }
+        let excluded: MetadataReadOrder.Source
+        switch policy {
+        case .jpeg: excluded = .raw
+        case .raw: excluded = .developedImage
+        default: return nil
+        }
+        return MetadataWarning(message: "Photos with only \(excluded.title) files have nowhere to save changes. Select \(MetadataReadOrder.Source.sidecar.title) to include them.")
+    }
 }

@@ -125,7 +125,7 @@ public struct InterruptedSidecarWrite: Sendable {
     public var batch: Bool
     public var embedding: PendingMetadataEmbedding?
 
-    public static let message = "\(AppMetadata.displayName) couldn’t confirm this XMP save. Check Result before writing again."
+    public static let message = "\(AppMetadata.displayName) couldn’t confirm this \(MetadataReadOrder.Source.sidecar.title) save. Check Result before writing again."
 
     public init(
         id: UUID, folder: URL, capture: PhotoCapture, intendedVersion: XMPVersion,

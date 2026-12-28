@@ -42,9 +42,8 @@ extension CopyDraft {
         catch { return error.localizedDescription }
         guard copyCaptures.contains(where: copyOptions.includes) else {
             switch copyOptions.components {
-            case .rawOnly: return "No RAW files selected."
+            case .rawOnly, .developedOnly: return "No \(copyOptions.components.title) files selected."
             case .jpegOnly: return "No JPEG files selected."
-            case .developedOnly: return "No developed images selected."
             case .both: return "No photos selected."
             }
         }

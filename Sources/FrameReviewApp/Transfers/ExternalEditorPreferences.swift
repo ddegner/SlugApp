@@ -32,11 +32,11 @@ enum ExternalEditorFiles: String, Codable, CaseIterable, Identifiable, Sendable 
 
     var title: String {
         switch self {
-        case .primaryOriginal: "Primary Original"
-        case .rawOnly: "RAW Only"
-        case .developedOnly: "Developed Image Only"
-        case .jpegOnly: "JPEG Only"
-        case .allImageOriginals: "All Image Originals"
+        case .primaryOriginal: "Primary File"
+        case .rawOnly: MetadataReadOrder.Source.raw.title
+        case .developedOnly: MetadataReadOrder.Source.developedImage.title
+        case .jpegOnly: CopyPhotoComponents.jpegOnly.title
+        case .allImageOriginals: "All Images"
         }
     }
 

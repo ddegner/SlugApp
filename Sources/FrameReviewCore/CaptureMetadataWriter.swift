@@ -139,7 +139,7 @@ public struct CaptureMetadataWriter: Sendable {
                 let reason = failure?.underlyingError ?? error
                 let state: OperationOutcome = failure?.publication == .uncertain ? .uncertain :
                     (reason is CancellationError ? .unattempted : .failed)
-                let context = original.imageOnly ? "" : "XMP sidecar saved. "
+                let context = original.imageOnly ? "" : "\(MetadataReadOrder.Source.sidecar.title) saved. "
                 let detail = context + (state == .unattempted ? "Embedding stopped." : reason.localizedDescription)
                 var record = original
                 record.expectedImages = current.files.filter { $0.kind.isImage }

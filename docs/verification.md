@@ -4,6 +4,48 @@
 
 Local signed builds and app tests used Apple silicon with macOS 27.2.1. App tests used generated or public camera fixtures and temporary destinations.
 
+## Metadata read order and save destinations · 28 December 2026
+
+**[Do what was commanded](design-philosophy.md#2-do-what-was-commanded).** The photographer chooses where to save. For an ordinary edit, verify the requested destinations and display the field from the configured read order. An unselected file can supply the visible value without blocking a save. Keep the separate preflight checks for transfers and reviewed imports.
+
+**[Teach through the interface](design-philosophy.md#6-teach-through-the-interface).** The [Metadata pane](design-reference.md#make-the-edit-portable-and-explicit) names RAW, Developed and Sidecar, lists their recognized extensions, and shows at most one warning. The suggested read order leaves all destinations untouched. Existing preferences and archive protocol names remain compatible.
+
+**Regression tests.** The [settings rules](../Tests/FrameReviewMetadataTests/MetadataRulesTests.swift) and [local file tests](../Tests/FrameReviewCoreTests/CaptureMetadataWritingTests.swift) covered six read orders and seven save choices. The [worker](../Tests/SlugWorkerTests/SlugWorkerTests.swift) tagged a paired JPEG with an explicit Untagged sidecar under every read order, preserving the RAW file and Sidecar byte for byte. The [archive session](../Tests/FrameReviewAppTests/ServerSessionTests.swift) switched read priority, displayed the saved tag and restored the JPEG with Undo.
+
+The disposable Mac run passed 4 worker tests, 5 shared metadata tests, 32 Core tests and 381 app tests. The [native view test](../Tests/FrameReviewAppTests/JobStatusTests.swift) rendered the warning and file lists in light and dark appearances. The separate click-through UI runner timed out enabling macOS automation before its first test. These checks used temporary files and an in-process worker.
+
+## Automatic archive write access · 28 December 2026
+
+**Protect the photographs and the archive.** A dropped network connection left an earlier worker holding its session lock while waiting for input. The [process test](../tools/slug-server/check-writer.py) left that pipe open while two other workers stayed connected. The test observed the silent writer exit after 60.2 seconds on APFS and 62.2 seconds with Docker on Archive-1’s Btrfs volume. Only the session explicitly requesting access acquired the lock. A new fourth connection remained read-only. The check samples at two-second intervals.
+
+**Keep the next edit on target.** The [Contact Sheet test](../Tests/FrameReviewAppTests/ServerMonitoringTests.swift) used two sessions on the same receipts directory. Once the first worker left, the next three-second check restored editing, included a new arrival and preserved the selection. No save ran until Tag was requested. The worker read back the tag after exactly one save. [Pipe tests](../Tests/SlugWorkerTests/WorkerTransportTests.swift) cover silence, partial requests, a blocked reply and processing that outlasts the transport timeout.
+
+**Account for every edit.** In a separate Mac process check, the first session saved a tag to a disposable JPEG’s sidecar, left the reply unread and stopped sending commands without closing the pipe. After expiry the waiting session gained write access, found exactly one receipt for that save and read the tag. Undo removed the new sidecar and left the original JPEG byte-for-byte identical.
+
+**Mac regression run.** The disposable runner passed 77 worker, 3 Core and 267 app tests. The read-only prefetch check now uses an actual competing session to hold the lock during folder changes. The installed app also connected to the separate four-photo test share, reported write access and received its first thumbnail.
+
+**Deployment.** The Mac and Linux builds matched across 206 worker source and test files, source ID `13cd7c35546288650c8c9d9bffed230ea556897dcc8ea72c2c6dd0d7ff0e16c3`. All 77 worker tests passed on each system. The Linux builder and runtime executable hashes matched. Archive-1’s three launchers changed from `3c5c2db1b1ba` to `52f0b6b78c09` with the previous launchers and runtime saved. All three shares reported write access in separate live connections. The deployment checks made no photo edits.
+
+## Remote Sony metadata and loading · 28 December 2026
+
+**Protect the photographs.** On Archive-1 the previous worker reproduced the embedded metadata warning on a Sony ARW whose first TIFF directory begins at byte 75,038,736. The new worker followed the directory offset and read all 1,063 groups in the same read-only folder without a metadata error. On separate disposable copies of the affected RAW, JPEG and XMP, tagging worked with both XMP Sidecar and XMP Sidecar + Developed Image. The tag survived readback and Undo restored all three files byte for byte. Independent checksums verified that the archive originals stayed unchanged.
+
+**Protect the next keystroke.** The Air ran 73 worker tests, three Core tests and 266 app tests without failures. On 1,063 cloned public Sony RAW, camera JPEG and XMP groups, the median local worker time over three runs per build fell from 517 to 266 ms for all metadata, using 35 requests instead of 89. The median of the three 12-thumbnail batch medians fell from 223 to 132 ms. These worker measurements exclude SSH, the former client delay between requests and screen drawing. The [request tests](../Tests/FrameReviewCoreTests/ServerChannelTests.swift) cover both arrival orders, cancellation, save ordering and a disconnected reader.
+
+**Linux.** The Mac and Archive-1 shared [worker source ID](../tools/slug-server/source-id.py) `545479c18c1ff40530212f110a4f39010923e0d8ab1a91c65b709320056d5f91` across 204 files. The builder and runtime contained byte-identical executables. The worker passed all 73 tests on both ext4 and Btrfs with all four pinned cameras. The eight shared-access checks passed on ext4 and on each of the three Btrfs volumes using disposable files outside the photographs.
+
+**Archive timing.** With both workers limited to four CPUs and 3 GB of memory, the median time to return 12 thumbnails at 512 pixels fell from 2,904 to 1,498 ms. Each worker saw the same 36 photos, once for warm-up and three times for measurement, giving nine timed batches per worker. The new worker read all 1,063 groups in 35 requests in 12.9 seconds. The folder listing itself took 173 ms. These are server-side times from a read-only mount, excluding the network and the Mac interface.
+
+**Live connection.** All three production launchers changed only their worker image reference, from `1bb08d79568f` to `3c5c2db1b1ba`. The previous image and launcher copies remain available for rollback. All three roots opened successfully. The previous worker for Archive 21–30 still held the writer lock after the client closed. Once that idle worker stopped, the Air connected to the new image and acquired the lock. The installed app opened the affected folder with Tag enabled, editable fields and no current issues. Preview loaded a 1,365 × 2,048 image in the prior folder. All save and Undo probes used copies.
+
+## Shared archive ownership · 28 December 2026
+
+**Scope.** The candidate used `b666ce4` with the shared ownership changes. The MacBook Air and Archive-1 produced the same [worker source ID](../tools/slug-server/source-id.py) across 204 files, `a2294ae36ef6c60053ff89748c9216a74579a62b949442c27a7f2e186ebc90d1`. The Mac and Linux suites each passed 69 tests with all four camera fixtures. Linux tests used disposable files in the private test area. No personal photographs were edited.
+
+**Protect the photographs and the archive.** The [two-user check](../tools/slug-server/check-shared-archive.py) passed eight cases. Another 16 checks used the deployment worker identity. For both an existing JPEG and its XMP sidecar, the worker refused a protected file, disabled sharing, a named read-only grant and a masked write grant. The [permission check](../Tests/SlugWorkerTests/RemoteEditingTests.swift) left both files unchanged and reported a known failure.
+
+**Save and Undo.** Group access, an explicit user grant and writable files allowed two successive saves and two byte-exact Undos. The shared account owned the replacements. The former owner retained access, unrelated masked permissions stayed restricted and user attributes survived. A second connection could read and undo a change to a newly uploaded photo. These checks cover the candidate image and its isolated launchers. Live client activation requires a separate check.
+
 ## Slug Server on Archive-1
 
 **28 December 2026.** The working tree started from main at `691c485`. The Mac and Linux [worker source manifests](../tools/slug-server/source-id.py) matched across 204 files, SHA-256 `89e7b55472516402edd6cfd45da8405258533742b738b076b5423d75e23b109a`. The [bundle](../tools/slug-server/bundle.sh) also covers the Dockerfile and launch scripts. Its SHA-256 was `6eaefac904afbcf84973ee90a69b43e8c6aa2f5ba5d63bc45f4dbaa00d1996c4` on both hosts. All runs used disposable folders and synthetic or [checksum-verified public camera samples](../tools/qualification/slug-camera-fixtures.py).

@@ -47,9 +47,19 @@ private func file(_ name: String, _ state: stat) -> RemoteFile? {
                       modified: Date(timeIntervalSince1970: Double(m.tv_sec) + 1e-9 * Double(m.tv_nsec)), created: created)
 }
 
+/// A read batch retains only the pinned directory handle. Each image and
+/// sidecar is opened separately, with its own cursor and revision check.
+protocol DirectoryReading {
+    var handle: FileHandle { get }
+}
+
+struct PhotoReader: DirectoryReading, Sendable {
+    let handle: FileHandle
+}
+
 /// Resolve every component from the pinned directory, including on a cache hit.
 /// A missing mount or a link must not silently switch archives.
-final class Directory {
+final class Directory: DirectoryReading {
     let root: URL
     let rootID: String
     let path: [String]
@@ -58,7 +68,6 @@ final class Directory {
     let ancestors: [String]
     let relativeFolder: [String]
     let index: Index
-    var fd: Int32 { handle.fileDescriptor }
 
     static func identifier(_ root: URL) throws -> String {
         var state = stat()
@@ -100,10 +109,6 @@ final class Directory {
     func confirm() throws {
         let current = try Directory(root: root, expected: rootID, path: path)
         guard current.dirID == dirID else { throw XMPStoreError.sourceChanged }
-    }
-
-    func info(_ name: String, parked: UUID? = nil) throws -> RemoteFile? {
-        try Self.info(name, parked: parked, in: fd)
     }
 
     static func info(_ name: String, parked: UUID? = nil, in fd: Int32) throws -> RemoteFile? {
@@ -344,6 +349,15 @@ final class Directory {
         return RemoteFolder(path: path, children: children, photos: photos, revision: fingerprint)
     }
 
+}
+
+extension DirectoryReading {
+    var fd: Int32 { handle.fileDescriptor }
+
+    func info(_ name: String, parked: UUID? = nil) throws -> RemoteFile? {
+        try Directory.info(name, parked: parked, in: fd)
+    }
+
     func hasManifest(_ name: String) throws -> Bool {
         for candidate in MetadataWritePolicy.manifestNames(for: name) {
             var state = stat()
@@ -372,6 +386,16 @@ final class Directory {
             throw XMPStoreError.sourceChanged
         }
         return bytes
+    }
+
+}
+
+extension Directory {
+    func requireWriteAccess(_ item: RemoteFile) throws {
+        let source = try openFile(item)
+        guard slug_can_replace(source.fileDescriptor) == 1 else {
+            throw RemoteError("No write access to \(item.name).")
+        }
     }
 
     /// Keep the previous file until the replacement and directory are durable.
@@ -406,7 +430,9 @@ final class Directory {
                 throw error
             }
         } else {
-            guard old?.kind == .xmp else { throw XMPStoreError.invalidLocation }
+            guard old?.kind == .xmp, let input, slug_can_replace(input.fileDescriptor) == 1 else {
+                throw XMPStoreError.invalidLocation
+            }
             try check(slug_exchange(fd, name, stage, 0))
         }
         // After publication, leave a displaced file in place on an ambiguous failure.

@@ -28,16 +28,17 @@ public enum MetadataWritePolicy: String, Codable, CaseIterable, Sendable {
     public var embedsDevelopedImage: Bool { self == .sidecarAndJPEG || self == .sidecarRAWAndJPEG || self == .jpeg || self == .rawAndJPEG }
     public var embedsRAW: Bool { self == .sidecarAndRAW || self == .sidecarRAWAndJPEG || self == .raw || self == .rawAndJPEG }
 
-    public var title: String {
-        switch self {
-        case .sidecar: "XMP Sidecar"
-        case .sidecarAndJPEG: "XMP Sidecar + Developed Image"
-        case .sidecarAndRAW: "XMP Sidecar + RAW"
-        case .sidecarRAWAndJPEG: "XMP Sidecar + Developed Image + RAW"
-        case .jpeg: "Developed Image"
-        case .raw: "RAW"
-        case .rawAndJPEG: "RAW + Developed Image"
+    public func includes(_ source: MetadataReadOrder.Source) -> Bool {
+        switch source {
+        case .raw: embedsRAW
+        case .developedImage: embedsDevelopedImage
+        case .sidecar: writesSidecar
         }
+    }
+
+    public var title: String {
+        let sources: [MetadataReadOrder.Source] = [.raw, .developedImage, .sidecar]
+        return sources.filter(includes).map(\.title).joined(separator: " + ")
     }
 
     public enum SidecarReason: Sendable {

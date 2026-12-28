@@ -1,4 +1,5 @@
 import AppKit
+import FrameReviewCore
 import SwiftUI
 
 /// A location is a link to a control, never a shortcut for changing its value.
@@ -31,10 +32,16 @@ struct CommandOption: Hashable, Sendable {
     static let inspector = Self(.reviewSettings, "Show Details in the Contact Sheet", aliases: "inspector sidebar")
     static let table = Self(.reviewSettings, "Light Table Layout", aliases: "orientation")
     static let card = Self(.reviewSettings, "Open Ingest when a memory card is connected", section: "Ingest", aliases: "on card insertion")
-    static let readOrder = Self(.metadataSettings, "Priority", section: "Metadata Read Order", aliases: "sidecar embedded first raw developed image jpeg tiff")
-    static let xmp = Self(.metadataSettings, "XMP Sidecar", section: "Save Metadata To", aliases: "write xmp file")
-    static let raw = Self(.metadataSettings, "RAW", section: "Save Metadata To", aliases: "embed raw originals")
-    static let developedImage = Self(.metadataSettings, "Developed Image", section: "Save Metadata To", aliases: "embed jpeg jpg tif tiff jpeg & tiff heic png")
+    static let readOrder = Self(.metadataSettings, "Priority", section: "Metadata Read Order", aliases: "sidecar embedded first original raw developed image jpeg tiff")
+    static let saveChangesTo = "Save changes to"
+    static let xmp = destination(.sidecar, aliases: "write xmp sidecar file")
+    static let raw = destination(.raw, aliases: "embed raw originals")
+    static let developedImage = destination(.developedImage, aliases: "embed developed image jpeg & tiff")
+
+    private static func destination(_ source: MetadataReadOrder.Source, aliases: String) -> Self {
+        Self(.metadataSettings, source.title, section: saveChangesTo,
+             aliases: aliases + " save metadata to " + source.fileExtensions.joined(separator: " ").lowercased())
+    }
     static let autoLocation = Self(.locationSettings, "Look up missing location data", aliases: "gps lookup automatic")
     static let cities = Self(.locationSettings, "Offline City Data", aliases: "location packs download")
     static let geoKey = Self(.locationSettings, "Geoapify API key", section: "Online Fallback")

@@ -94,7 +94,7 @@ struct Receipt: Codable {
 final class Journal {
     let url: URL
     let handle: FileHandle
-    let writable: Bool
+    private(set) var writable = false
 
     // A verified Undo can change ctime, or replace an image inode while
     // restoring its original bytes. Track only these proven transitions.
@@ -126,7 +126,17 @@ final class Journal {
             throw RemoteError("Receipts require an owner-only directory.")
         }
         self.url = url
-        writable = slug_supported_volume(directory.fd) == 1 && slug_lock(fd) == 0
+        tryWriteAccess(directory: directory)
+    }
+
+    /// The original, pinned receipts directory remains the only authority.
+    /// Never infer ownership from a clock or remove another session's lock.
+    @discardableResult
+    func tryWriteAccess(directory: Directory) -> Bool {
+        if !writable {
+            writable = slug_supported_volume(directory.fd) == 1 && slug_lock(handle.fileDescriptor) == 0
+        }
+        return writable
     }
 
     func lookup(_ id: UUID) throws -> Receipt? {

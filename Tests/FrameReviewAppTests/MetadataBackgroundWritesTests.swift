@@ -445,7 +445,7 @@ struct MetadataBackgroundWritesTests {
             #expect(workspace.marksStore.entry(for: frame.id).failedFields == [.rating])
             #expect(workspace.deliveryHandoffBlock(for: frame) != nil)
             let warning = try #require(InspectorPresentationSnapshot(workspace: workspace, tab: tab).save?.warning)
-            #expect(warning.components(separatedBy: "XMP sidecar saved.").count == 2)
+            #expect(warning.components(separatedBy: "\(MetadataReadOrder.Source.sidecar.title) saved.").count == 2)
             #expect(workspace.focusedMetadataActivity(in: .contactSheet) == warning)
             #expect(gate.calls == 2)
         }

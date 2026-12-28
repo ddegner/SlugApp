@@ -47,7 +47,8 @@ let package = Package(
 package.targets += [
         .systemLibrary(name: "CVips", pkgConfig: "vips", providers: [.apt(["libvips-dev"])]),
         .target(name: "CSlugPlatform", dependencies: [.target(name: "CVips", condition: .when(platforms: [.linux]))],
-                linkerSettings: [.linkedLibrary("crypto", .when(platforms: [.linux])),
+                linkerSettings: [.linkedLibrary("acl", .when(platforms: [.linux])),
+                                 .linkedLibrary("crypto", .when(platforms: [.linux])),
                                  .linkedLibrary("raw", .when(platforms: [.linux]))]),
  ]
 #else

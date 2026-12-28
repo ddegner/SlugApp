@@ -94,7 +94,7 @@ final class ServerCopyJob {
                 let suffix = MediaFileKind.companionExtension(file.name as NSString)
                 let name = stem + "." + suffix
                 guard SlugWire.isLeaf(name), MediaFileKind.companionExtension(name as NSString) == suffix else {
-                    throw RemoteError("Choose a name that preserves the sidecars of \(row.name).")
+                    throw RemoteError("Choose a name that preserves the \(MetadataReadOrder.Source.sidecar.title) files of \(row.name).")
                 }
                 return CopiedGroup.Member(file: file, parked: nil, proposedName: name)
             }

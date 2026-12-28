@@ -49,6 +49,7 @@ actor InProcessServer: ServerSession {
     private var legacyTemplates = false
     func hideTemplateSupport() { legacyTemplates = true }
     var reads = [String]()
+    var fieldBatches = [[String]]()
     var previews = [Int]()
     var preferredPrimary = [Bool]()
     var downloads = [[String]]()
@@ -115,6 +116,7 @@ actor InProcessServer: ServerSession {
             while delayCamera { try await Task.sleep(for: .milliseconds(5)) }
         }
         if case .fields(let ids, _) = command {
+            fieldBatches.append(ids)
             startedFields += ids
             while delayFields { try await Task.sleep(for: .milliseconds(5)) }
             reads += ids
@@ -246,8 +248,7 @@ struct ServerSessionTests {
         return server
     }
 
-    func fixture(count: Int = 1, seed: XMPPatch? = nil,
-                         _ test: (URL, Workspace, InProcessServer, ServerReview) async throws -> Void) async throws {
+    func withServerFolders(count: Int, _ test: (URL, URL) async throws -> Void) async throws {
         let dir = testTemporaryDirectory.appendingPathComponent(UUID().uuidString)
         let photos = dir.appendingPathComponent("Photos"), state = dir.appendingPathComponent("State")
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -263,17 +264,24 @@ struct ServerSessionTests {
         CGImageDestinationAddImage(encoder, image, nil)
         try #require(CGImageDestinationFinalize(encoder))
         for i in 0..<count { try (bytes as Data).write(to: photos.appendingPathComponent("A\(i).jpg")) }
-        let workspace = testWorkspace()
-        let session = try InProcessServer(root: photos, state: state)
-        if let seed {
-            _ = try await session.connect()
-            let id = try #require(try await session.list([]).photos.first?.id)
-            _ = try await session.command(.save(job: UUID(), ids: [id], policy: .sidecar, patch: seed,
-                                                  order: MetadataReadOrder.default.wire))
+        try await test(photos, state)
+    }
+
+    func fixture(count: Int = 1, seed: XMPPatch? = nil,
+                         _ test: (URL, Workspace, InProcessServer, ServerReview) async throws -> Void) async throws {
+        try await withServerFolders(count: count) { photos, state in
+            let workspace = testWorkspace()
+            let session = try InProcessServer(root: photos, state: state)
+            if let seed {
+                _ = try await session.connect()
+                let id = try #require(try await session.list([]).photos.first?.id)
+                _ = try await session.command(.save(job: UUID(), ids: [id], policy: .sidecar, patch: seed,
+                                                      order: MetadataReadOrder.default.wire))
+            }
+            let server = try await attach(workspace, session)
+            defer { workspace.serverReview?.stop() }
+            try await test(photos, workspace, session, server)
         }
-        let server = try await attach(workspace, session)
-        defer { workspace.serverReview?.stop() }
-        try await test(photos, workspace, session, server)
     }
 
     @Test func downloadKeepsTheAcceptedOrderAndCompanionsAcrossPresentation() async throws {
@@ -487,6 +495,30 @@ struct ServerSessionTests {
         }
     }
 
+    @Test func developedOnlyTagShowsThePreferredValueAndCanBeUndone() async throws {
+        try await fixture(seed: ReviewMarkValue.tag(false).patch) { root, workspace, _, server in
+            let photo = try #require(server.tab.focused)
+            let image = root.appending(path: photo.filename)
+            let sidecar = image.appendingPathExtension("xmp")
+            let before = try Data(contentsOf: image)
+            let untouched = try Data(contentsOf: sidecar)
+            server.policy = .jpeg
+            let job = workspace.registerReviewMark(nil, for: [photo], in: server.tab, mode: .grid)
+            await job?.value
+            try await eventually { server.fields[photo.id]?.tagged == false && server.undo.count == 1 }
+            #expect(!workspace.marksStore.entry(for: photo.id).displayedTag)
+            #expect(try Data(contentsOf: image) != before)
+            #expect(try Data(contentsOf: sidecar) == untouched)
+            workspace.setMetadataReadOrder(.jpegSidecarRAW)
+            try await eventually { server.fields[photo.id]?.tagged == true }
+            #expect(workspace.marksStore.entry(for: photo.id).displayedTag)
+            server.history(.undo)
+            try await eventually { !server.busy }
+            #expect(try Data(contentsOf: image) == before)
+            #expect(try Data(contentsOf: sidecar) == untouched)
+        }
+    }
+
     @Test func rapidRatingsFollowVerifiedRevisionsAndUndo() async throws {
         try await fixture { _, workspace, session, server in
             let photo = try #require(server.tab.focused)
@@ -568,6 +600,25 @@ struct ServerSessionTests {
             #expect(server.message?.contains("1 failed (A1.jpg)") == true)
             #expect(server.message?.contains("1 not attempted (A2.jpg)") == true)
             #expect(server.undo.count == 1)
+        }
+    }
+
+    @Test func visibleFieldsLeadBulkSelectionAndEachPhotoLoadsOnce() async throws {
+        try await fixture(count: 1063) { _, workspace, session, server in
+            try await eventually { server.fields.count == 12 }
+            let captures = server.tab.visible
+            let visible = Array(captures.suffix(12))
+            let expected = try visible.map { try #require(server.rows[$0.id]?.id) }
+            server.requestFields(captures.map(\.id))
+            await workspace.loadViewportReviewMarks(visible, in: server.tab)
+            try await eventually { server.fields.count == captures.count }
+            let batches = await session.fieldBatches
+            #expect(batches.first?.count == 12)
+            #expect(batches.dropFirst().first == expected)
+            #expect(batches.count == 35)
+            #expect(batches.allSatisfy { $0.count <= 32 })
+            #expect(batches.joined().count == captures.count)
+            #expect(Set(batches.joined()) == Set(server.rows.values.map(\.id)))
         }
     }
 

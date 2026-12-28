@@ -15,11 +15,15 @@ public enum SlugWire {
     public static let maxFrame = 32 * 1024 * 1024
 
     public static func send<T: Encodable>(_ value: T, to stream: FileHandle) throws {
+        try send(value) { try stream.write(contentsOf: $0) }
+    }
+
+    package static func send<T: Encodable>(_ value: T, write: (Data) throws -> Void) throws {
         let data = try JSONEncoder().encode(value)
         guard data.count <= maxFrame else { throw RemoteError("Record exceeds the transfer limit.") }
         var length = UInt32(data.count).bigEndian
-        try stream.write(contentsOf: withUnsafeBytes(of: &length) { Data($0) })
-        try stream.write(contentsOf: data)
+        try write(withUnsafeBytes(of: &length) { Data($0) })
+        try write(data)
     }
 
     public static func read<T: Decodable>(_ type: T.Type, from stream: FileHandle) throws -> T {
@@ -33,6 +37,10 @@ public enum SlugWire {
             }
             return data
         }
+        return try read(type, exactly: exactly)
+    }
+
+    package static func read<T: Decodable>(_ type: T.Type, exactly: (Int) throws -> Data) throws -> T {
         let length = try exactly(4).reduce(0) { $0 * 256 + Int($1) }
         guard (1...maxFrame).contains(length) else { throw RemoteError("Invalid Slug Server response.") }
         return try JSONDecoder().decode(type, from: exactly(length))
@@ -246,7 +254,7 @@ public enum RemoteCommand: Codable, Sendable {
     case listTree(path: [String], next: UUID?)
     case folderInfo(path: [String], next: UUID?, stop: Bool = false)
     case folderChildren(path: [String])
-    case watch(path: [String], priority: [String])
+    case watch(path: [String], priority: [String], requestWriteAccess: Bool? = nil)
     case camera(ids: [String], preferJPEG: Bool)
     case fields(ids: [String], order: [String])
     case previews(ids: [String], size: Int, preferPrimary: Bool? = nil, revisions: [String: String]? = nil)
@@ -286,6 +294,7 @@ public enum RemoteReply: Codable, Sendable {
     case copyParent(RemoteCopyParent)
     case copyProgress(RemoteCopyProgress)
     case changes(RemoteFolderChanges)
+    case writeAccess(changes: RemoteFolderChanges?)
     case unchanged
     case camera([String: RemoteCameraFacts])
     case fields([String: RemoteFields])

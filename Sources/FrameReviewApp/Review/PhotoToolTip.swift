@@ -53,7 +53,7 @@ struct PhotoToolTip: Equatable {
 
         var notes = [Note]()
         for file in members {
-            let role = file.kind == .xmp ? "XMP Sidecar" : file.photoFormat
+            let role = file.photoFormat
             switch file.writeRestriction {
             case .locked:
                 notes.append(Note(kind: .restriction, title: "\(role) locked",
@@ -71,14 +71,15 @@ struct PhotoToolTip: Equatable {
         if thumbnailUnavailable { notes.append(Note(kind: .problem, title: "Thumbnail unavailable")) }
 
         if let reason = capture.imageSidecarReason {
+            let title = MetadataReadOrder.Source.sidecar.title
             let protected = reason == .contentCredentials
             var note = Note(kind: protected ? .protection : .sidecar,
-                            title: protected ? "Protected by Content Credentials" : "Edits use an XMP Sidecar")
+                            title: protected ? "Protected by Content Credentials" : "Edits use a \(title)")
             if let sidecar = capture.reviewSidecar {
                 if members.contains(where: { $0.kind == .xmp }) {
-                    if protected { note.detail = "Edits go to the XMP Sidecar." }
+                    if protected { note.detail = "Edits go to the \(title)." }
                 } else {
-                    let action = canWrite ? "First save creates an XMP Sidecar" : "Edits require a new XMP Sidecar"
+                    let action = canWrite ? "First save creates a \(title)" : "Edits require a new \(title)"
                     if protected { note.detail = action } else { note = Note(kind: .sidecar, title: action) }
                     note.destination = filename(sidecar)
                 }
@@ -125,10 +126,11 @@ private extension PhotoFile.Kind {
 
 private extension PhotoFile {
     var photoFormat: String {
-        switch role {
-        case .raw: "RAW"
-        case .developedImage: MetadataEmbeddingFormat(image: self)?.rawValue ?? url.pathExtension.uppercased()
-        case .sidecar, .audio: url.pathExtension.uppercased()
+        switch kind {
+        case .raw: MetadataReadOrder.Source.raw.title
+        case .raster: MetadataReadOrder.Source.developedImage.title
+        case .xmp: MetadataReadOrder.Source.sidecar.title
+        case .adjustment, .audio: url.pathExtension.uppercased()
         }
     }
 }

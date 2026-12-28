@@ -79,6 +79,12 @@ final class BatchTemplateSession {
 
     func applyAction(_ fields: BatchTemplateFields, to selection: BatchTemplateSelection?,
                      in workspace: Workspace, enabled: Bool = true) -> ReviewCommandAction {
+        // A per-photo read failure is already in Issues and Log. Keep Apply
+        // unavailable without turning that failure into a template error.
+        if let selection, let server = workspace.serverReview, selection.scope.tabID == server.tab.id,
+           selection.scope.captureIDs.contains(where: { server.fields[$0]?.problem != nil }) {
+            return .unavailable
+        }
         let sequenceIssue = fields.preparation.requiredVariables.contains("sequence") && sequenceStart == nil
             ? "Enter a valid starting sequence." : nil
         let issue = fields.templateToApply.validationError?.localizedDescription

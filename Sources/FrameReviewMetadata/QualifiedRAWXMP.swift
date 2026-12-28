@@ -14,11 +14,11 @@ package struct QualifiedRAWXMPLayout {
         }
 
         var unsupported: XMPStoreError {
-            .unsupportedRAWLayout("This \(name) layout isn’t supported for embedding. Keep its XMP sidecar.")
+            .unsupportedRAWLayout("This \(name) layout isn’t supported for embedding. Keep its \(MetadataReadOrder.Source.sidecar.title).")
         }
 
         var fileTooLarge: XMPStoreError {
-            .unsupportedRAWLayout("This \(name) exceeds the 128 MiB embedding limit. Keep its XMP sidecar.")
+            .unsupportedRAWLayout("This \(name) exceeds the 128 MiB embedding limit. Keep its \(MetadataReadOrder.Source.sidecar.title).")
         }
     }
 
@@ -56,7 +56,7 @@ package struct QualifiedRAWXMPLayout {
 
     func replacingPacket(_ packet: Data, in data: Data) throws -> Data {
         let capacityError = XMPStoreError.rawPacketDoesNotFit(
-            "The edited XMP does not fit the writable \(format.name) packet. Keep its XMP sidecar."
+            "The edited XMP does not fit the writable \(format.name) packet. Keep its \(MetadataReadOrder.Source.sidecar.title)."
         )
         let output: Data
         if let range = writablePacketRange {

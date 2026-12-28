@@ -445,7 +445,7 @@ extension Workspace {
         if tab.isRemote {
             // A prefetched thumbnail can display without a foreground image request.
             guard !Task.isCancelled, let server = serverReview, server.tab === tab else { return }
-            server.requestFields(captures.compactMap { tab.byID[$0.id] == $0 ? $0.id : nil })
+            server.requestViewportFields(captures.compactMap { tab.byID[$0.id] == $0 ? $0.id : nil })
             return
         }
         await readReviewMarks(captures, in: tab, viewportOnly: true)
@@ -747,19 +747,20 @@ extension Workspace {
                 metadataSaves.syncFromWorker(captureIDs: [id], marks: marksStore)
                 marksStore.removeError(for: id)
                 let images = write.embedding?.remaining.map(\.image.url) ?? []
+                let saved = "\(MetadataReadOrder.Source.sidecar.title) saved"
                 if outcome.remainingEmbedding != nil, let first = images.first {
-                    let message = "XMP sidecar saved. Embedding was not attempted."
+                    let message = "\(saved). Embedding was not attempted."
                     reportMetadataSaveIssue(message, at: first, jobID: write.id)
                 } else if write.batch {
                     metadataSaves.pruneRecoveryLease(for: write.id)
-                    recordJobLog(jobID: write.id, workflow: .batchMetadata, step: "Sidecar saved",
-                                 message: "XMP sidecar saved. The rest of the batch was left as recorded.",
+                    recordJobLog(jobID: write.id, workflow: .batchMetadata, step: saved,
+                                 message: "\(saved). The rest of the batch was left as recorded.",
                                  affectedPath: capture.sidecar.path)
                 } else {
                     metadataSaves.pruneRecoveryLease(for: write.id)
                     editorialPastes[id] = nil
                     showJobOutcome(JobStatus(id: write.id, workflow: .saveMetadata, phase: .done,
-                                                     destination: capture.sidecar.path, message: "XMP sidecar saved."))
+                                           destination: capture.sidecar.path, message: "\(saved)."))
                 }
             case .failure(let error):
                 reportMetadataSaveIssue(error.localizedDescription, at: capture.sidecar, jobID: write.id)
@@ -987,16 +988,22 @@ extension Workspace {
                     paste?.capture = updated
                 case .verified(_, let write):
                     session.finish(history.id)
-                    await displayInspectorWrite(write, latestCapture: saveState.value.capture, target: target,
-                                                source: saveState.value.source, expected: saveState.value.expected,
-                                                paste: paste, in: tab, mode: sourceMode)
+                    if target.write.needsOrderedRead || readOrder != preferences.metadataReadOrder {
+                        await rereadInspectorWrite(write, latestCapture: saveState.value.capture, target: target,
+                                                   expected: saveState.value.expected, paste: paste, partial: false,
+                                                   readOrder: preferences.metadataReadOrder, in: tab, mode: sourceMode)
+                    } else {
+                        await displayInspectorWrite(write, latestCapture: saveState.value.capture, target: target,
+                                                    source: saveState.value.source, expected: saveState.value.expected,
+                                                    paste: paste, in: tab, mode: sourceMode)
+                    }
                 case .failed(_, let outcome, let error):
                     receiveMetadataFailure(error, outcome: outcome, target: target, id: history.id, lease: lease, batch: false)
                     if let write = saveState.value.write, outcome.status == .partial || (error as? MetadataProjectionFailure)?.record.imageOnly == false {
                         session.finish(history.id)
-                        await reconcilePartialInspectorWrite(
-                            write, latestCapture: saveState.value.capture, target: target, source: saveState.value.source,
-                            expected: saveState.value.expected, paste: paste, readOrder: readOrder, in: tab, mode: sourceMode
+                        await rereadInspectorWrite(
+                            write, latestCapture: saveState.value.capture, target: target,
+                            expected: saveState.value.expected, paste: paste, partial: true, readOrder: readOrder, in: tab, mode: sourceMode
                         )
                     } else if outcome.status == .conflict || outcome.status == .failed || outcome.status == .uncertain {
                         await captureConflictSnapshot(for: saveState.value.capture, proposed: saveState.value.expected,
@@ -1110,12 +1117,14 @@ extension Workspace {
         marksStore.setConflict(snapshot, for: id)
     }
 
-    private func reconcilePartialInspectorWrite(
+    private func rereadInspectorWrite(
         _ write: CaptureMetadataSidecarResult, latestCapture: PhotoCapture, target: MetadataBatchTarget,
-        source: MetadataDraft, expected: XMPMetadata, paste: SingleEditorialPaste?,
+        expected: XMPMetadata, paste: SingleEditorialPaste?, partial: Bool,
         readOrder: MetadataReadOrder, in tab: ReviewTab, mode sourceMode: ReviewMode
     ) async {
         let id = latestCapture.id
+        paste?.capture = latestCapture
+        paste?.expectedSidecarVersion = write.snapshot.version
         let readGeneration = metadataSaves.generation(for: id)
         let resolved: XMPReviewMetadata?
         let readError: String?
@@ -1156,12 +1165,12 @@ extension Workspace {
             marksStore.invalidateTagRead(for: id)
             return
         }
-        marksStore.setConflict(conflictSnapshot, for: id)
+        if partial { marksStore.setConflict(conflictSnapshot, for: id) }
         let resolvedBaseline = resolved.values
         let entry = marksStore.entry(for: id)
         var baseValue = resolvedBaseline
         if entry.hasNewerPendingRating(than: nil), let queued = entry.displayedRating { baseValue.rating = queued }
-        let updated = MetadataDraft(capture: currentCapture, snapshot: write.snapshot, baseline: resolvedBaseline,
+        let updated = MetadataDraft(capture: currentCapture, snapshot: resolved.snapshot, baseline: resolvedBaseline,
                                     value: pending.applying(to: baseValue), invalidKeywordInput: latest?.invalidKeywordInput)
         draftStore.setDraft(updated, for: id)
         let signature = metadataSignature(currentCapture)
@@ -1268,8 +1277,13 @@ extension Workspace {
             let capture = targets[index].capture
             let saved = write.imageOnlyCapture ?? capture
             let current = state.value.captures[index] ?? write.publishingSidecar(in: saved, reviewed: capture)
-            displaySavedMark(write.snapshot, mark: mark, commandID: history.id,
-                             outsideEdited: state.value.outsideEdited.contains(index), for: current)
+            if targets[index].write.needsOrderedRead || readOrder != preferences.metadataReadOrder {
+                await reconcilePartialMarks(for: current, sidecarSnapshot: nil, readOrder: preferences.metadataReadOrder,
+                                            commandID: history.id, in: tab)
+            } else {
+                displaySavedMark(write.snapshot, mark: mark, commandID: history.id,
+                                 outsideEdited: state.value.outsideEdited.contains(index), for: current)
+            }
         case .failed(let index, let outcome, let error):
             receiveMetadataFailure(error, outcome: outcome, target: targets[index], id: history.id, lease: lease, batch: targets.count > 1)
             if outcome.status == .partial || (error as? MetadataProjectionFailure)?.record.imageOnly == false {
@@ -1352,8 +1366,30 @@ extension Workspace {
     }
 
     func recordBatchTemplateMetadata(
-        _ snapshot: XMPSnapshot, applying edit: MetadataProjectionRecipe, to capture: PhotoCapture, effects: inout BatchTemplateMetadataEffects
+        _ snapshot: XMPSnapshot, applying edit: MetadataProjectionRecipe, to capture: PhotoCapture,
+        needsOrderedRead: Bool, effects: inout BatchTemplateMetadataEffects
     ) async {
+        let patch = edit.patch
+        if needsOrderedRead {
+            if let marks = (try? await readReviewMarkBatch([capture]))?.first ?? nil {
+                if !marks.unreadable.contains(.rating) { effects.ratings[capture.id] = marks.rating ?? 0 }
+                if let label = marks.knownLabel {
+                    effects.labels[capture.id] = WrittenReviewLabel(label: label, isExplicit: patch.label != .unchanged)
+                }
+                if !marks.unreadable.contains(.tag) { effects.tags.updateValue(marks.tagged, forKey: capture.id) }
+            }
+        } else {
+            await recordWrittenMarks(snapshot, applying: edit, to: capture, effects: &effects)
+        }
+        if draftStore.draft(for: capture.id)?.isDirty != true {
+            setMetadataDraft(nil, for: capture.id)
+            draftStore.session(for: capture.id).revision = nil
+        }
+        metadataSaves.batchSidecarsReady.insert(capture.id)
+    }
+
+    private func recordWrittenMarks(_ snapshot: XMPSnapshot, applying edit: MetadataProjectionRecipe,
+                                    to capture: PhotoCapture, effects: inout BatchTemplateMetadataEffects) async {
         let patch = edit.patch
         if patch.rating != .unchanged || edit.fractionalRating != nil { effects.ratings[capture.id] = snapshot.metadata.rating ?? 0 }
         if let label = await writtenReviewLabel(snapshot, applying: patch, to: capture) { effects.labels[capture.id] = label }
@@ -1363,11 +1399,6 @@ extension Workspace {
             default: effects.tags.updateValue(nil, forKey: capture.id)
             }
         }
-        if draftStore.draft(for: capture.id)?.isDirty != true {
-            setMetadataDraft(nil, for: capture.id)
-            draftStore.session(for: capture.id).revision = nil
-        }
-        metadataSaves.batchSidecarsReady.insert(capture.id)
     }
 
     private func writtenReviewLabel(

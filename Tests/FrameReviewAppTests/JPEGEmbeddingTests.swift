@@ -356,23 +356,33 @@ struct JPEGEmbeddingTests {
     }
 
     @Test(arguments: [false, true])
-    func jpegOnlyBatchMarkRejectsAnOverridingSidecarBeforeWritingAnyPhoto(paired: Bool) async throws {
+    func jpegOnlyBatchMarkExplainsSidecarPriorityAndSavesOnlyDevelopedFiles(paired: Bool) async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let first = try fixture.makeJPEG("A.jpg")
         let second = try fixture.makeJPEG("B.jpg")
-        if paired { _ = try fixture.makeRAW("B.ARW") }
+        let raw = paired ? try fixture.makeRAW("B.ARW") : nil
         try await fixture.writeSidecar(XMPPatch(rating: .set(3)), for: second)
-        let original = try [first, second].map { try Data(contentsOf: $0) }
+        let untouched = [fixture.sidecar(for: second)] + [raw].compactMap { $0 }
+        let before = try untouched.map { try Data(contentsOf: $0) }
         let (workspace, tab) = try await fixture.open(metadataWriteMode: .jpeg)
         defer { workspace.close(tab) }
+        let warning = try #require(workspace.preferences.metadataWarning)
+        #expect(warning.message.contains(MetadataReadOrder.Source.sidecar.title))
+        #expect(warning.message.contains(MetadataReadOrder.Source.developedImage.title))
+        #expect(warning.suggestedOrder?.sources.first == .developedImage)
         workspace.selectAll()
         try await #require(workspace.rate(4)).value
-        #expect(try [first, second].map { try Data(contentsOf: $0) } == original)
+        for image in [first, second] {
+            #expect(try await workspace.metadata.readEmbedded(image).rating == 4)
+        }
+        #expect(try untouched.map { try Data(contentsOf: $0) } == before)
         #expect(!FileManager.default.fileExists(atPath: fixture.sidecar(for: first).path))
+        let capture = try #require(tab.captures.first { $0.raster?.url == second })
+        #expect(try await workspace.metadata.readReviewMetadata(for: capture).values.rating == 3)
         await workspace.jobLog.flush()
         let rows = await workspace.jobLog.snapshot(matching: .init(workflow: .saveMetadata)).entries
-        #expect(rows.contains { $0.severity == .error && $0.message.contains("XMP sidecar supplies") })
+        #expect(!rows.contains { $0.severity == .error })
     }
 
     @Test func strictTransferTemplateEmbedsOnIngestAndKeepsAnExistingSidecarByteForByte() async throws {

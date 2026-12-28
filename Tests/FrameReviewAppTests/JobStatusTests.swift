@@ -2,11 +2,79 @@ import Foundation
 import FrameReviewCore
 import Observation
 import os
+import SwiftUI
 import Testing
 @testable import FrameReviewApp
 
 @MainActor
 struct JobStatusTests {
+    @Test func metadataWarningsAndFileChoicesUseTheSameRoleNames() throws {
+        let raw = MetadataReadOrder.Source.raw.title
+        let developed = MetadataReadOrder.Source.developedImage.title
+        let sidecar = MetadataReadOrder.Source.sidecar.title
+        #expect(CommandOption.raw.title == raw)
+        #expect(CommandOption.developedImage.title == developed)
+        #expect(CommandOption.xmp.title == sidecar)
+        #expect(CopyPhotoComponents.rawOnly.title == raw)
+        #expect(CopyPhotoComponents.developedOnly.title == developed)
+        #expect(CopyPhotoComponents.jpegOnly.title == "\(developed) (JPEG only)")
+        #expect(ExternalEditorFiles.jpegOnly.title == CopyPhotoComponents.jpegOnly.title)
+        #expect(ExternalEditorFiles.rawOnly.title == raw)
+        #expect(ExternalEditorFiles.developedOnly.title == developed)
+        #expect(ServerFileSelection.companionsTitle.contains(sidecar))
+        #expect(PairedJPEGMetadataImportMode.destinationWarning == "Choose \(sidecar) or \(raw) as the destination. The paired \(developed) file is the source.")
+        #expect(XMPStoreError.sidecarOverridesEmbeddedMetadata.localizedDescription.hasPrefix("\(sidecar) supplies"))
+
+        var preferences = ReviewPreferences()
+        preferences.metadataWriteMode = .jpeg
+        let warning = try #require(preferences.metadataWarning)
+        #expect(warning.message == "If \(sidecar) says Untagged, Slug will still show Untagged after you tag the \(developed) file.")
+        for (policy, excluded) in [(MetadataWritePolicy.jpeg, raw), (.raw, developed)] {
+            preferences.metadataWriteMode = policy
+            preferences.metadataReadOrder = MetadataReadOrder.default.readingDestinationsFirst(policy)
+            let missing = try #require(preferences.metadataWarning)
+            #expect(missing.message.contains("only \(excluded) files"))
+            #expect(missing.message.contains("Select \(sidecar)"))
+            #expect(missing.suggestedOrder == nil)
+        }
+    }
+
+    @Test func metadataSettingsExplainTheActiveChoiceWithoutChangingIt() async throws {
+        _ = NSApplication.shared
+        let (workspace, root) = makeWorkspace()
+        defer { try? FileManager.default.removeItem(at: root) }
+        workspace.settingsPane = .metadata
+        workspace.preferences.metadataReadOrder = .default
+        workspace.preferences.metadataWriteMode = .default
+        #expect(workspace.preferences.metadataWarning == nil)
+        workspace.preferences.writeXMPSidecars = false
+        let warning = try #require(workspace.preferences.metadataWarning)
+        #expect(warning.message.contains("Untagged"))
+        #expect(warning.suggestedOrder == .jpegSidecarRAW)
+        #expect(workspace.preferences.metadataReadOrder == .default)
+        #expect(workspace.preferences.metadataWriteMode == .jpeg)
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            let frame = NSRect(x: 0, y: 0, width: 660, height: WorkspaceSettingsPane.metadata.height)
+            let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            defer { window.close() }
+            window.appearance = NSAppearance(named: appearance)
+            let host = NSHostingView(rootView: SettingsView(workspace: workspace))
+            window.contentView = host
+            host.frame = frame
+            host.layoutSubtreeIfNeeded()
+            await Task.yield()
+            host.layoutSubtreeIfNeeded()
+            #expect(host.fittingSize.width <= frame.width && host.fittingSize.height <= frame.height)
+            if let directory = ProcessInfo.processInfo.environment["SLUG_SETTINGS_QA_DIRECTORY"] {
+                let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                host.cacheDisplay(in: host.bounds, to: bitmap)
+                let image = try #require(bitmap.representation(using: .png, properties: [:]))
+                try image.write(to: URL(fileURLWithPath: directory).appendingPathComponent(appearance.rawValue + ".png"))
+            }
+        }
+    }
+
     @Test func stopNamesTheSpecificActionAndKeepsTheSameTargetWhileStopping() {
         for name in ["Copy Folders", "Move Folders", "Duplicate Folder", "Undo", "Redo"] {
             var job = JobStatus(id: UUID(), workflow: .application, phase: .running, titleOverride: name)

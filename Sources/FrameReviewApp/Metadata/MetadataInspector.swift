@@ -555,9 +555,6 @@ struct MetadataInspector: View {
                 VStack(alignment: .leading, spacing: 0) {
                     if let server = workspace.serverReview, server.tab === tab {
                         ServerSaveNotice(server: server)
-                        if let issue = server.fields[capture.id]?.problem {
-                            Text(issue).font(.caption).foregroundStyle(.secondary).padding(Self.chromeInset)
-                        }
                     } else {
                         frameWarnings(snapshot)
                         metadataErrors(capture, snapshot: snapshot)
@@ -634,7 +631,7 @@ struct MetadataInspector: View {
                                 guard permitsEditing(capture), workspace.sidecarWriteProblem(for: capture) == nil else { return }
                                 workspace.recheckMetadataVersion(capture)
                             }
-                                .help("Reload the sidecar and retain only your edits as a new draft")
+                                .help("Reload the \(MetadataReadOrder.Source.sidecar.title) and retain only your edits as a new draft")
                         }
                     }
                     .controlSize(.small)
@@ -853,9 +850,7 @@ struct MetadataInspector: View {
                 remote: server, remoteKeys: keys
             ) {
                 ServerSaveNotice(server: server)
-                if let problem = keys.lazy.compactMap({ server.fields[$0]?.problem }).first {
-                    Text(problem).foregroundStyle(.secondary)
-                } else if keys.contains(where: { server.fields[$0] == nil }) {
+                if keys.contains(where: { server.fields[$0] == nil }) {
                     ProgressView("Reading metadata…").controlSize(.small)
                 }
             }

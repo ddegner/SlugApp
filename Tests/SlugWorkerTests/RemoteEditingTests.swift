@@ -161,6 +161,31 @@ extension SlugWorkerTests {
         }
     }
 
+    func testUnwritableMemberRefusesTheWholePhotoBeforePublication() throws {
+        try fixture { root, _, worker in
+            let image = root.appendingPathComponent("Frame.jpg")
+            let sidecar = root.appendingPathComponent("Frame.jpg.xmp")
+            try jpeg.write(to: image)
+            try seed.write(to: sidecar)
+            try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: image.path)
+            let id = try XCTUnwrap(listing(worker).photos.first?.id)
+            let denied = try result(worker, .save(job: UUID(), ids: [id], policy: .sidecarAndJPEG,
+                patch: .init(rating: .set(4)), order: order))
+            XCTAssertEqual(denied.targets?[id]?.state, .failed)
+            XCTAssertTrue(denied.saved.isEmpty)
+            XCTAssertNil(denied.uncertain)
+            XCTAssertEqual(try Data(contentsOf: image), jpeg)
+            XCTAssertEqual(try Data(contentsOf: sidecar), seed)
+            let allowed = try result(worker, .save(job: UUID(), ids: [id], policy: .sidecar,
+                patch: .init(rating: .set(4)), order: order))
+            XCTAssertEqual(allowed.saved, ["Frame.jpg.xmp"])
+            XCTAssertEqual(try Data(contentsOf: image), jpeg)
+            let undo = try result(worker, .undo(job: UUID(), previous: allowed.job))
+            XCTAssertEqual(undo.saved, allowed.saved)
+            XCTAssertEqual(try Data(contentsOf: sidecar), seed)
+        }
+    }
+
     func testBatchRecordsFailuresAndUntouchedTargets() throws {
         try fixture { root, _, worker in
             for name in ["A", "B", "C"] { try jpeg.write(to: root.appendingPathComponent(name + ".jpg")) }

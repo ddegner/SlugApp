@@ -25,7 +25,7 @@ struct CommandSearchTests {
         #expect(lookup("copy").first?.command == .copyToClipboard)
         #expect(lookup("ingest folder name").contains { $0.menuPath == "Ingest → Naming Options → Folder Name" })
         #expect(lookup("credit").filter { $0.menuPath == "Settings → Creator Details → Credit" }.count == 1)
-        #expect(lookup("metadata write xmp").contains { $0.menuPath == "Settings → Metadata → Save Metadata To → XMP Sidecar" })
+        #expect(lookup("metadata write xmp").contains { $0.menuPath == "Settings → Metadata → Save changes to → Sidecar" })
         #expect(lookup("show file events").first?.menuPath == "Log → Log Options → Show File Events")
         #expect(lookup("").allSatisfy { $0.choice == nil })
         #expect(lookup("zzyyqqnosuchcommand").isEmpty)

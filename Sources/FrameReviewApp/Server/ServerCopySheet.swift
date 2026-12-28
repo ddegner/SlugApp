@@ -68,7 +68,7 @@ struct ServerCopySheet: View {
             GridRow {
                 Color.clear.gridCellUnsizedAxes([.vertical, .horizontal])
                 VStack(alignment: .leading, spacing: 7) {
-                    Toggle("Include sidecars and audio", isOn: $draft.sidecars)
+                    Toggle(ServerFileSelection.companionsTitle, isOn: $draft.sidecars)
                     if draft.nested { Toggle("Keep subfolders", isOn: $draft.keepSubfolders) }
                     Toggle("Save as server template", isOn: $draft.saveTemplate)
                     Toggle("Open destination in Contact Sheet", isOn: Binding(

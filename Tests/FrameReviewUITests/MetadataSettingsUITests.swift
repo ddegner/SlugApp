@@ -19,20 +19,35 @@ final class MetadataSettingsUITests: XCTestCase {
         let developed = app.checkBoxes["metadataEmbedDevelopedImage"]
         try await fixture.wait { order.exists && sidecar.exists && raw.exists && developed.exists }
         func checked(_ box: XCUIElement) -> Bool { String(describing: box.value ?? "") == "1" }
-        XCTAssertEqual(order.value as? String, "XMP Sidecar → Developed Image → RAW (Default)")
+        XCTAssertEqual(order.value as? String, "Sidecar → Developed → RAW (Default)")
         XCTAssertTrue(checked(sidecar) && checked(developed) && !checked(raw))
+        XCTAssertEqual([raw.label, developed.label, sidecar.label], ["RAW", "Developed", "Sidecar"])
+        XCTAssertLessThan(raw.frame.midY, developed.frame.midY)
+        XCTAssertLessThan(developed.frame.midY, sidecar.frame.midY)
+        let warnings = app.staticTexts.matching(identifier: "metadataSettingsWarning")
+        XCTAssertEqual(warnings.count, 0)
+        sidecar.click()
+        let align = app.buttons["metadataReadSavedFirst"]
+        try await fixture.wait { warnings.count == 1 && align.isHittable }
+        XCTAssertTrue(warnings.firstMatch.label.contains("Untagged") || (warnings.firstMatch.value as? String)?.contains("Untagged") == true)
+        XCTAssertEqual(order.value as? String, "Sidecar → Developed → RAW (Default)")
+        align.click()
+        try await fixture.wait { order.value as? String == "Developed → Sidecar → RAW" }
+        XCTAssertTrue(!checked(sidecar) && checked(developed) && !checked(raw))
+        sidecar.click()
+        try await fixture.wait { warnings.count == 0 }
 
         order.click()
-        let developedFirst = app.menuItems["Developed Image → RAW → XMP Sidecar"]
+        let developedFirst = app.menuItems["Developed → RAW → Sidecar"]
         try await fixture.wait { developedFirst.exists }
         developedFirst.click()
-        try await fixture.wait { order.value as? String == "Developed Image → RAW → XMP Sidecar" }
+        try await fixture.wait { order.value as? String == "Developed → RAW → Sidecar" }
         XCTAssertTrue(checked(sidecar) && checked(developed) && !checked(raw))
 
         raw.click()
         sidecar.click()
         developed.click()
         try await fixture.wait { checked(raw) && !checked(sidecar) && !checked(developed) && !raw.isEnabled }
-        XCTAssertEqual(order.value as? String, "Developed Image → RAW → XMP Sidecar")
+        XCTAssertEqual(order.value as? String, "Developed → RAW → Sidecar")
     }
 }
