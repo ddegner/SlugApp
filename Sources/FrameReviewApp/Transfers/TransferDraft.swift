@@ -139,6 +139,7 @@ class TransferDraft: Identifiable {
     let selection: PhotoFileSelection?
     var renameCaptures: [PhotoCapture] { selection?.captures ?? [] }
     var renameWindow = ReviewWindow.contactSheet
+    var serverGeneration: UUID?
     var renamePattern: String
     var prefix: String {
         get { renamePattern.hasSuffix("{sequence}") ? String(renamePattern.dropLast("{sequence}".count)) : "" }

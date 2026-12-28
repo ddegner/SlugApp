@@ -43,7 +43,7 @@ struct MetadataBatchInput {
         self.surface = surface
         self.scope = scope
         selected = scope.photos(in: tab, surface: surface)
-        policy = workspace.preferences.metadataWriteMode
+        policy = workspace.serverReview?.policy ?? workspace.preferences.metadataWriteMode
         readOrder = workspace.preferences.metadataReadOrder
         lookupAllowed = workspace.preferences.automaticLocationLookupEnabled
     }
@@ -96,6 +96,16 @@ final class BatchTemplateExecution {
 
 typealias BatchTemplateReviewError = MetadataPlanningError
 
+extension MetadataTemplatePreparation {
+    func batchSequence(start: Int, count: Int) throws -> FilenameSequence? {
+        guard requiredVariables.contains("sequence") else { return nil }
+        guard count > 0, start >= 0, !start.addingReportingOverflow(count - 1).overflow else {
+            throw BatchTemplateReviewError("Enter a valid starting sequence.")
+        }
+        return FilenameSequence(start: start, digits: 5)
+    }
+}
+
 /// The sidebar follows the visible selection until Apply. A tab or lease change must
 /// invalidate the click even when the replacement selection contains as many photos.
 struct BatchTemplateSelection: Equatable {
@@ -124,6 +134,23 @@ extension Workspace {
         guard let input = MetadataBatchInput(self, surface: selection?.mode ?? activeReviewMode) else {
             throw BatchTemplateReviewError("Open the folder with the selected photos.")
         }
+        if input.tab.isRemote {
+            guard let server = serverReview, server.tab === input.tab, server.supportsBatchTemplates else {
+                throw BatchTemplateReviewError("Update Slug Server to apply templates.")
+            }
+            guard input.selected.count <= 2000 else { throw BatchTemplateReviewError("Select up to 2,000 photos.") }
+            let ids = Set(input.selected.map(\.id))
+            if (server.dirty && !ids.isDisjoint(with: server.draftTargets)) ||
+                server.unfinishedEdits.contains(where: { ids.contains($0.key) }) {
+                throw BatchTemplateReviewError("Apply or discard the selected photos’ pending edits first.")
+            }
+            for capture in input.selected {
+                if let reason = server.markProblem(for: capture, in: input.tab) {
+                    throw BatchTemplateReviewError("\(capture.filename). \(reason)")
+                }
+            }
+            return input
+        }
         if let issue = batchScopeIssue(input.tab, lease: input.lease, captures: input.selected, submission: .template) { throw issue }
         return input
     }
@@ -148,6 +175,9 @@ extension Workspace {
         let edit = BatchMetadataEdit.template(preparation, run, sequenceStart: sequenceStart)
         guard !input.selected.isEmpty, edit.hasChanges else {
             throw BatchTemplateReviewError("Select photos and enable the fields to apply.")
+        }
+        if input.tab.isRemote, let server = serverReview {
+            return try server.startBatchTemplate(input: input, preparation: preparation, run: run, sequenceStart: sequenceStart)
         }
         return enqueueMetadataBatch(input: input, targets: input.selected, template: true, edit: edit,
                                     timeZone: run.timeZone)
@@ -198,11 +228,7 @@ extension Workspace {
         let templatePlaces: MetadataTemplatePlaces?
         var sequence: FilenameSequence?
         if case .template(let preparation, _, let start) = edit {
-            if preparation.requiredVariables.contains("sequence") {
-                let (_, overflow) = start.addingReportingOverflow(captures.count - 1)
-                guard start >= 0, !overflow else { throw BatchTemplateReviewError("Enter a valid starting sequence.") }
-                sequence = FilenameSequence(start: start, digits: 5)
-            }
+            sequence = try preparation.batchSequence(start: start, count: captures.count)
             templatePlaces = try await prepareMetadataTemplatePlaces(preparation, for: captures, readOrder: readOrder,
                                                                       lookupAllowed: input.lookupAllowed, stop: stop)
         } else {
@@ -447,7 +473,7 @@ extension Workspace {
             switch conflict {
             case .paste(let paste):
                 return BatchTemplateReviewError("\(paste.capture.filename). Apply or discard the pending metadata paste first.")
-            case .selection:
+            case .selection, .remote:
                 return BatchTemplateReviewError("Apply or discard the selected photos’ pending edits first.")
             }
         }

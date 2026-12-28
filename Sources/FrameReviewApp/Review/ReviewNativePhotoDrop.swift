@@ -236,6 +236,7 @@ class ReviewPhotoDropContainer: NSView {
               proposal.pasteboardChange == sender.draggingPasteboard.changeCount,
               sender.draggingSourceOperationMask.contains(proposal.cursor),
               proposal.anchor.destination == proposal.destination.requestedURL,
+              proposal.destination.remote?.current != false,
               proposal.destination.lease.flatMap({ FolderScanRootIdentity.identity(at: $0.url) }) == proposal.destination.identity,
               proposal.anchor.opensFolders == proposal.isOpeningTarget,
               target(at: sender.draggingLocation) === proposal.anchor else { return nil }
@@ -251,7 +252,13 @@ class ReviewPhotoDropContainer: NSView {
         let action: FileTransferAction
         let cursor: NSDragOperation
         var folderDrop: ReviewFolderDrop?
-        if openingFolders {
+        if destination.remote != nil && !openingFolders {
+            guard payload.canImport, payload.folderCount == 0,
+                  let transfer = ReviewFileDrag.transfer(offered: offered, modifiers: currentModifierFlags(),
+                                                         sameVolume: false, hasOriginals: false) else { return nil }
+            (action, cursor) = transfer
+        } else if openingFolders {
+            guard destination.remote == nil || payload.folderCount == payload.urls.count else { return nil }
             // Dropping a folder on the Contact Sheet opens it. A drop on a folder row transfers files.
             if offered.contains(.copy) { cursor = .copy }
             else if offered.contains(.generic) { cursor = .generic }
@@ -349,7 +356,7 @@ class ReviewPhotoDropContainer: NSView {
     private func target(at point: NSPoint) -> ReviewPhotoDropAnchor? {
         anchors.allObjects.first { anchor in
             guard anchor.window === window, !anchor.isHiddenOrHasHiddenAncestor,
-                  let workspace = anchor.workspace, workspace.canAcceptPhotoDrop,
+                  let workspace = anchor.workspace, workspace.canReceiveDrop(at: anchor.destination),
                   anchor.destination != nil || anchor.opensFolders else { return false }
             // AppKit's visible rect can extend past an unclipped view's bounds.
             let dropArea = anchor.bounds.intersection(anchor.visibleRect)

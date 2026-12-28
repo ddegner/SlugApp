@@ -12,6 +12,9 @@ struct ShortcutLibraryTests {
             let preset = try library.importPreset(Data(contentsOf: url))
             let standard = ShortcutPreset.builtIns[0].bindings
             #expect(preset.bindings[.embedTIFF] == nil)
+            #expect(preset.bindings[.openSlugServer] == nil)
+            #expect(preset.bindings[.copyOnServer] == nil)
+            #expect(preset.bindings[.moveServerFolder] == nil)
             #expect(preset.bindings[.duplicateFolder] == nil)
             #expect(preset.bindings[.jumpToNewest] == nil)
             for command in ExportDestinationSlot.allCases.map(\.command) + [.exportPhotos, .copyPhotos] {

@@ -11,6 +11,25 @@ final class ReviewPhotoDrag: NSObject, NSDraggingSource {
     func begin(from view: NSView, event: NSEvent, grabbed capture: PhotoCapture, captures: [PhotoCapture],
                lease: FolderLease, workspace: Workspace, image: NSImage?) {
         guard !captures.isEmpty, selection == nil, !captures.contains(where: \.hasAmbiguousCompanions) else { return }
+        if !lease.url.isFileURL {
+            guard let server = workspace.serverReview, server.tab.lease === lease else { return }
+            let inputs = PhotoFileSelection(captures, lease: lease)
+            selection = inputs
+            Task {
+                do {
+                    let drag = try await ServerPhotoDrag.pickup(inputs, from: server)
+                    guard !workspace.isQuitting, view.window === event.window, NSEvent.pressedMouseButtons & 1 != 0 else {
+                        selection = nil
+                        return
+                    }
+                    start(from: view, event: event, grabbed: capture, captures: drag.photos, image: image, remote: drag)
+                } catch {
+                    selection = nil
+                    if !(error is CancellationError) { workspace.notice = error.localizedDescription }
+                }
+            }
+            return
+        }
         let frozen = workspace.freezePhotoDrag(captures, lease: lease)
         selection = frozen
         workspace.acceptFileCommand(frozen)
@@ -31,11 +50,13 @@ final class ReviewPhotoDrag: NSObject, NSDraggingSource {
         }
     }
 
-    private func start(from view: NSView, event: NSEvent, grabbed capture: PhotoCapture, captures: [PhotoCapture], image: NSImage?) {
+    private func start(from view: NSView, event: NSEvent, grabbed capture: PhotoCapture, captures: [PhotoCapture],
+                       image: NSImage?, remote: ServerPhotoDrag? = nil) {
         let point = view.convert(event.locationInWindow, from: nil)
-        let files = Self.outboundFiles(for: captures)
+        let files = remote?.files ?? Self.outboundFiles(for: captures)
         let labels = Self.previewLabels(filename: capture.filename, photoCount: captures.count, files: files)
-        let thumbnail = image ?? NSWorkspace.shared.icon(forFile: capture.primary.url.path)
+        let thumbnail = image ?? (remote == nil ? NSWorkspace.shared.icon(forFile: capture.primary.url.path) :
+            NSWorkspace.shared.icon(for: UTType(filenameExtension: capture.primary.url.pathExtension) ?? .image))
         let preview = PhotoDragPreview(thumbnail: thumbnail, stacked: captures.count > 1,
                                        title: labels.title, detail: labels.detail)
         let colorScheme: ColorScheme = ReviewTheme.isDark(view.effectiveAppearance) ? .dark : .light
@@ -44,8 +65,11 @@ final class ReviewPhotoDrag: NSObject, NSDraggingSource {
         let dragImage = renderer.nsImage
         let size = dragImage?.size ?? NSSize(width: 44, height: 44)
         let frame = NSRect(origin: NSPoint(x: point.x - 18, y: point.y - size.height / 2), size: size)
-        let items = files.enumerated().map { index, file in
-            let item = NSDraggingItem(pasteboardWriter: file.url as NSURL)
+        let writers: [any NSPasteboardWriting]
+        if let remote { writers = remote.providers() }
+        else { writers = files.map { $0.url as NSURL } }
+        let items = writers.enumerated().map { index, writer in
+            let item = NSDraggingItem(pasteboardWriter: writer)
             item.setDraggingFrame(frame, contents: index == 0 ? (dragImage ?? thumbnail) : nil)
             return item
         }
@@ -53,7 +77,8 @@ final class ReviewPhotoDrag: NSObject, NSDraggingSource {
     }
 
     func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
-        ReviewFileDrag.sourceOperations(in: context)
+        if selection?.lease.url.isFileURL == false { return context == .outsideApplication ? .copy : [] }
+        return ReviewFileDrag.sourceOperations(in: context)
     }
 
     func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
@@ -201,13 +226,15 @@ private enum DroppedPhotoStaging {
 
 struct PhotoDropDestination {
     let requestedURL: URL?
+    let remote: ServerDropTarget?
     let lease: FolderLease?
     let identity: FolderScanRootIdentity?
     let problem: String?
 
     @MainActor init(_ url: URL?, workspace: Workspace) {
         requestedURL = url
-        guard let url else {
+        remote = url.flatMap { ServerDropTarget($0, in: workspace) }
+        guard let url, url.isFileURL else {
             lease = nil
             identity = nil
             problem = nil
@@ -232,7 +259,13 @@ struct PhotoDropDestination {
 @MainActor
 extension Workspace {
     var canAcceptPhotoDrop: Bool {
-        !isQuitting && !hasReviewModal && canUseFileWorker && reviewFileReplayID == nil
+        serverReview == nil && !isQuitting && !hasReviewModal && canUseFileWorker && reviewFileReplayID == nil
+    }
+
+    func canReceiveDrop(at url: URL?) -> Bool {
+        if serverReview == nil { return canAcceptPhotoDrop && url?.isFileURL != false }
+        guard let url, !isQuitting, canUseFileWorker, reviewFileReplayID == nil else { return false }
+        return ServerDropTarget(url, in: self) != nil
     }
 
     /// Resolve once at the command boundary. An explicit click always owns its target.
@@ -254,7 +287,11 @@ extension Workspace {
     }
 
     func capturesForDragging(_ capture: PhotoCapture, in mode: ReviewMode? = nil) -> [PhotoCapture] {
-        fileTargets(in: mode ?? activeReviewMode, clicked: capture)
+        let photos = fileTargets(in: mode ?? activeReviewMode, clicked: capture)
+        if !capture.primary.url.isFileURL {
+            guard let server = serverReview, server.finderProblem(for: photos) == nil else { return [] }
+        }
+        return photos
     }
 
     func receiveNativePhotoDrop(_ sender: any NSDraggingInfo, into destination: PhotoDropDestination, opensFolders: Bool, move: Bool) -> Bool {
@@ -272,6 +309,9 @@ extension Workspace {
     }
 
     func receivePhotoDrop(_ selection: PhotoFileSelection, into destination: PhotoDropDestination, move: Bool) -> Bool {
+        if !selection.lease.url.isFileURL {
+            return !move && destination.remote?.copy(selection) == true
+        }
         let inputs = PhotoFileSelection(selection.captures, lease: selection.lease, duplicateInPlace: selection.duplicateInPlace)
         return startPhotoDrop(destination, opensFolders: false, move: move, selection: inputs) { ReceivedPhotoDrop() }
     }
@@ -283,7 +323,8 @@ extension Workspace {
     private func receivePhotoDrop(
         _ pasteboard: NSPasteboard, destination: PhotoDropDestination, opensFolders: Bool, move: Bool
     ) -> Bool {
-        guard canAcceptPhotoDrop, destination.requestedURL != nil || opensFolders else { return false }
+        guard canReceiveDrop(at: destination.requestedURL), destination.requestedURL != nil || opensFolders,
+              destination.remote == nil || !move else { return false }
         let items = pasteboard.readObjects(forClasses: [NSFilePromiseReceiver.self, NSURL.self, NSPasteboardItem.self],
                                            options: [.urlReadingFileURLsOnly: true]) ?? []
         guard !items.isEmpty else { return false }
@@ -360,7 +401,7 @@ extension Workspace {
     }
 
     func receivePhotoDrop(_ providers: [NSItemProvider], into destination: URL?, opensFolders: Bool, move: Bool) -> Bool {
-        guard canAcceptPhotoDrop, destination != nil || opensFolders else { return false }
+        guard canReceiveDrop(at: destination), destination != nil || opensFolders, serverReview == nil || !move else { return false }
         let accepted = providers.filter {
             $0.canLoadObject(ofClass: NSURL.self) || $0.canLoadObject(ofClass: DroppedFileURL.self)
         }
@@ -400,12 +441,15 @@ extension Workspace {
         receive: @escaping @MainActor () async -> ReceivedPhotoDrop
     ) -> Bool {
         let folder = destination.requestedURL
-        guard canAcceptPhotoDrop, folder != nil || opensFolders else {
+        guard canReceiveDrop(at: folder), folder != nil || opensFolders,
+              serverReview == nil || (!move && destination.remote?.current == true) else {
             if let staging { try? FileManager.default.removeItem(at: staging) }
             return false
         }
-        let history = beginReviewAction("Receive Drop", leases: [destination.lease].compactMap { $0 }, targets: [])
-        let id = history.id
+        let history = destination.remote == nil
+            ? beginReviewAction("Receive Drop", leases: [destination.lease].compactMap { $0 }, targets: [])
+            : nil
+        let id = history?.id ?? UUID()
         func dropSourceCandidates(_ files: [FolderLease]) -> PhotoFileSelection? {
             guard let first = files.first else { return nil }
             let matches = reviewedSourceCandidates(for: files.map(\.url))
@@ -422,7 +466,7 @@ extension Workspace {
         transferWorkflow.enqueueFileJob(status) { [self] in
             var inputs = initial
             defer {
-                if !history.settled { reviewUndoHistory.finish(history, with: nil) }
+                if let history, !history.settled { reviewUndoHistory.finish(history, with: nil) }
                 transferWorkflow.reservations?[id] = nil
                 if let inputs { finishFileCommand(inputs) }
                 if let staging { try? FileManager.default.removeItem(at: staging) }
@@ -480,6 +524,11 @@ extension Workspace {
             }
             guard !isQuitting else { return }
             if !folders.isEmpty {
+                if destination.remote != nil && (!opensFolders || folders.count != received.files.count || !received.stagedFiles.isEmpty) {
+                    reportDropFailure(RemoteError("Drop files to upload, or drop a folder on the Contact Sheet to open it."),
+                                      at: folder, title: "Receive Drop", id: id)
+                    return
+                }
                 if opensFolders { openDroppedFolders(folders) }
                 else { received.failures.append("Drop folders on the contact sheet to open them.") }
                 let folderURLs = Set(folders.map(\.url))
@@ -493,8 +542,25 @@ extension Workspace {
                 }
                 return
             }
-            await transferDroppedPhotos(received, selection: selection, inputs: inputs, into: destination,
-                                        move: move && folders.isEmpty, history: history)
+            if let target = destination.remote {
+                defer { withExtendedLifetime(received) {} }
+                do {
+                    if !received.failures.isEmpty { throw RemoteError(received.failures.joined(separator: "\n")) }
+                    let input: PhotoDropPlan.Input
+                    if let selection {
+                        input = .photos(try await currentPhotosForPasteboard(selection))
+                    } else {
+                        if let inputs { try await awaitEarlierMetadata(for: inputs) }
+                        input = .files(received.files.map(\.url))
+                    }
+                    try await target.upload(input, staged: received.stagedFiles.map(\.url), id: id)
+                } catch {
+                    reportDropFailure(error, at: folder, title: "Upload Files", id: id)
+                }
+            } else if let history {
+                await transferDroppedPhotos(received, selection: selection, inputs: inputs, into: destination,
+                                            move: move && folders.isEmpty, history: history)
+            }
         }
         return true
     }

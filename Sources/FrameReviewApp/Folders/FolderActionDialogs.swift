@@ -32,6 +32,14 @@ struct FolderActionDialogs: ViewModifier {
     func body(content: Content) -> some View {
         content
             .sheet(item: Binding(
+                get: { workspace.serverFolderPrompt.flatMap { $0.window == window ? $0 : nil } },
+                set: { if $0 == nil, workspace.serverFolderPrompt?.window == window { workspace.serverFolderPrompt = nil } }
+            )) { prompt in
+                ServerFolderPromptSheet(prompt: prompt)
+                    .presentationSizing(.fitted)
+                    .modifier(ReviewWindowSurface())
+            }
+            .sheet(item: Binding(
                 get: { prompt.flatMap { $0.confirmsTrash ? nil : $0 } },
                 set: { if $0 == nil, prompt?.confirmsTrash == false { workspace.folderActionPrompt = nil } }
             )) { request in
@@ -61,7 +69,7 @@ struct FolderActionDialogs: ViewModifier {
     }
 }
 
-private struct FolderRenameSheet: View {
+struct FolderRenameSheet: View {
     @State var name: String
     let rename: (String) -> Void
     @Environment(\.dismiss) private var dismiss

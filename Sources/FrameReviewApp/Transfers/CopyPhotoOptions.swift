@@ -17,6 +17,15 @@ enum CopyPhotoComponents: String, Codable, CaseIterable {
     case rawOnly = "RAW only"
     case developedOnly = "Developed Image only"
     case jpegOnly = "JPEG only"
+
+    var title: String {
+        switch self {
+        case .both: "All"
+        case .developedOnly: "Developed Image"
+        case .jpegOnly: "JPEG"
+        case .rawOnly: "RAW"
+        }
+    }
 }
 
 enum CopyPhotoCompletion: String, Codable, CaseIterable {

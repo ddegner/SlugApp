@@ -23,10 +23,16 @@ actor ReviewArrangementStore {
         try JSONEncoder().encode(arrangement).write(to: location(for: folderIdentity), options: .atomic)
     }
 
-    func restore(_ arrangement: ReviewArrangement?, replacing expected: ReviewArrangement?, for folder: String) throws -> ReviewArrangement? {
+    func restore(_ arrangement: ReviewArrangement?, replacing expected: ReviewArrangement?, for folder: String,
+                 includingArrivals observed: ReviewArrangement? = nil) throws -> ReviewArrangement? {
         let current = try load(for: folder)
-        guard current?.historyOrder == expected?.historyOrder else { throw CocoaError(.fileWriteFileExists) }
-        let replacement = arrangement?.rebindingHistoryIdentities(from: current)
+        // A folder check can append new photos while a move is in history. Only
+        // accept that suffix when the open tab also saw the exact saved order.
+        if current?.historyOrder != expected?.historyOrder {
+            guard let current, let expected, current == observed,
+                  current.historyOrder.starts(with: expected.historyOrder) else { throw CocoaError(.fileWriteFileExists) }
+        }
+        let replacement = arrangement?.rebindingHistoryIdentities(from: current, appendingAfter: expected)
         if let replacement {
             try save(replacement, for: folder)
         } else if current != nil {

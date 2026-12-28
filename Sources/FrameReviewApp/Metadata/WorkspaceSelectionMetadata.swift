@@ -20,7 +20,7 @@ enum SelectionMetadataFieldState: Equatable {
     case failed
 }
 
-enum SelectionMetadataFieldEdit: Equatable {
+enum SelectionMetadataFieldEdit: Codable, Equatable {
     case set(SelectionMetadataValue)
     case clear
 }
@@ -72,12 +72,7 @@ struct SelectionMetadataBaseline: Sendable {
                 }
             }
             for field in InspectorField.editorialFields where fields[field] != .mixed {
-                let state = field.selectionValue(in: review.values).map(SelectionMetadataFieldState.shared) ?? .empty
-                if let previous = fields[field] {
-                    if previous != state { fields[field] = .mixed }
-                } else {
-                    fields[field] = state
-                }
+                fields[field] = field.selectionState(in: review.values, previous: fields[field])
             }
         }
         return Self(fields: fields, targets: targets, writeProblem: writeProblem, readOrder: readOrder)
@@ -137,11 +132,13 @@ struct SelectionMetadataDeparture {
     enum Edit {
         case selection(SelectionMetadataSession)
         case paste(SingleEditorialPaste)
+        case remote(ServerReview)
 
         @MainActor var origin: ReviewMode {
             switch self {
             case .selection(let session): session.origin
             case .paste(let paste): paste.origin
+            case .remote(let server): server.draftOrigin
             }
         }
     }
@@ -157,6 +154,8 @@ struct SelectionMetadataDeparture {
         switch edit {
         case .selection(let session): "Apply to \(session.scope.count.formatted()) Photos"
         case .paste: "Apply to 1 Photo"
+        case .remote(let server):
+            server.draftTargets.count > 1 ? "Apply to \(server.draftTargets.count.formatted()) Photos" : "Apply to 1 Photo"
         }
     }
 }
@@ -193,7 +192,7 @@ extension Workspace {
     var selectionMetadataScope: SelectionMetadataScope? { selectionMetadataScope(in: activeReviewMode) }
 
     func selectionMetadataScope(in mode: ReviewMode) -> SelectionMetadataScope? {
-        guard let tab = activeTab, tab.selectionSize == .multiple,
+        guard let tab = activeTab, !tab.isRemote, tab.selectionSize == .multiple,
               case .group(let visibleIDs) = tab.editingTarget(in: mode) else { return nil }
         return SelectionMetadataScope(tabID: tab.id, leaseID: ObjectIdentifier(tab.lease), captureIDs: visibleIDs)
     }
@@ -228,6 +227,11 @@ extension Workspace {
         in tabID: UUID?, excluding submitted: SelectionMetadataSession? = nil, excludingSaves: Bool = false,
         matchingTarget includes: (String, PhotoCapture?) -> Bool
     ) -> SelectionMetadataDeparture.Edit? {
+        if let server = serverReview, server.dirty, (tabID == nil || tabID == server.tab.id),
+           server.connected || server.pending == nil, !excludingSaves || server.draftSent == nil,
+           server.draftTargets.contains(where: { includes($0, server.tab.byID[$0]) }) {
+            return .remote(server)
+        }
         for session in selectionMetadataState.sessions.values where session !== submitted && session.isDirty && (!excludingSaves || !session.isSaving) &&
             (tabID == nil || session.scope.tabID == tabID) {
             let scope = session.scope
@@ -326,6 +330,9 @@ extension Workspace {
         if state.departure != nil { return true }
         guard let edit = pendingMetadataEdit(in: tabID, matching: includes), leaves(edit) else { return false }
         let departure = request(edit)
+        if case .remote(let server) = edit, server.draftTargets.count == 1 && server.connected && !server.draft.isPaste {
+            server.endMetadataEditing()
+        }
         // Apply and ⌘S already made the decision. Never present a choice while waiting for their write.
         if !waitForDepartureSave(departure) { state.departure = departure }
         return true
@@ -337,6 +344,9 @@ extension Workspace {
 
     func departureApplyAction(_ departure: SelectionMetadataDeparture) -> ReviewCommandAction {
         switch departure.edit {
+        case .remote(let server):
+            guard serverReview === server else { return .unavailable }
+            return server.applyAction
         case .selection(let session):
             guard isCurrentSelectionMetadataSession(session), selectionMetadataSession(for: session.scope) === session else {
                 return .init(isEnabled: false, reason: "The original selection is no longer available.") {}
@@ -354,6 +364,13 @@ extension Workspace {
     func selectionLeavesEdit(in tab: ReviewTab, mode: ReviewMode, selecting ids: Set<String>, focus: PhotoCapture?) -> Bool {
         let next = tab.editingTarget(in: mode, selection: ids, focus: focus)
         switch pendingMetadataEdit(in: tab.id) {
+        case .remote(let server):
+            guard server.draftOrigin == mode else { return true }
+            switch next {
+            case .single(let capture): return server.draftTargets != [capture.id]
+            case .group(let ids): return Set(server.draftTargets) != ids
+            case .none: return true
+            }
         case .selection(let session): return session.origin != mode || next != .group(session.scope.captureIDs)
         case .paste(let paste): return paste.origin != mode || next != .single(paste.capture)
         case nil: return false
@@ -366,11 +383,13 @@ extension Workspace {
         filenameQuery: String? = nil, marks projectedMarks: [String: LocalMark]? = nil
     ) -> Bool {
         let paste = editorialPastes.values.first { $0.tabID == tab.id && $0.draft.hasPendingChanges }
+        let server = serverReview.flatMap { $0.tab === tab && $0.dirty ? $0 : nil }
+        let singleID = paste?.capture.id ?? (server?.draftTargets.count == 1 ? server?.draftTargets.first : nil)
         let ids = tab.selection
         // Test the current photo against the proposed filters even when it isn't selected.
         // Keep the actual selection separate so Show Selected still excludes it.
         var candidates = ids
-        if let paste { candidates.insert(paste.capture.id) }
+        if let singleID { candidates.insert(singleID) }
         let captures = candidates.compactMap { tab.byID[$0] }
         let marks = projectedMarks ?? marksStore.displaySnapshot
         let query = tab.makeFilenameFindQuery(filenameQuery ?? tab.filenameQuery)
@@ -386,14 +405,14 @@ extension Workspace {
         let visible = Set(projection.captures.map(\.id))
         let nextSheet = ids.intersection(visible)
         let session = selectionMetadataState.sessions.values.first { $0.scope.tabID == tab.id && $0.isDirty }
-        if let paste {
-            let id = paste.capture.id
-            guard tab.editingTarget(in: paste.origin).photo?.id == id else { return true }
-            if paste.origin == .survey {
+        let origin = paste?.origin ?? session?.origin ?? server?.draftOrigin
+        if let id = singleID, let origin {
+            guard tab.editingTarget(in: origin).photo?.id == id else { return true }
+            if origin == .survey {
                 if marks[id]?.picked != true { return true }
             } else if !visible.contains(id) { return true }
         }
-        guard (paste?.origin ?? session?.origin) == .survey else {
+        guard origin == .survey else {
             return nextSheet != (session?.scope.captureIDs ?? tab.visibleSelectionIDs)
         }
         // Only photos leaving the sheet now are deselected. Independent table picks survive.
@@ -410,6 +429,9 @@ extension Workspace {
             state.departure = nil
         case .discard:
             switch departure.edit {
+            case .remote(let server):
+                guard serverReview === server, server.draftSent == nil else { state.departure = nil; return }
+                server.discardDraft(refresh: false)
             case .selection(let session):
                 guard !session.isSaving else { return }
                 if isCurrentSelectionMetadataSession(session) { discardSelectionMetadataEdits(in: session.scope) }
@@ -434,6 +456,10 @@ extension Workspace {
         let save: Task<Void, Never>
         let succeeded: @MainActor () -> Bool
         switch departure.edit {
+        case .remote(let server):
+            guard let task = server.departureSave else { return false }
+            save = task
+            succeeded = { !server.dirty && server.pending == nil && server.unresolved == nil && server.connected }
         case .selection(let session):
             guard let task = session.saveTask, let execution = session.execution else { return false }
             save = task
@@ -774,6 +800,14 @@ extension InspectorField {
 
     func selectionValue(in metadata: XMPMetadata) -> SelectionMetadataValue? {
         draftValue(in: metadata)?.nonemptyEdit
+    }
+
+    /// Compare only values that have finished loading. A missing value in a
+    /// loaded photo counts as empty, even when other photos have a value.
+    func selectionState(in metadata: XMPMetadata, previous: SelectionMetadataFieldState? = nil) -> SelectionMetadataFieldState {
+        let current = selectionValue(in: metadata).map(SelectionMetadataFieldState.shared) ?? .empty
+        if let previous, previous != current { return .mixed }
+        return current
     }
 
     func acceptsSelectionValue(_ value: SelectionMetadataValue?) -> Bool {

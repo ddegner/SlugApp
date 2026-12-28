@@ -2,6 +2,27 @@
 
 Run from the repository root on macOS with the supported Xcode selected. Use disposable photo folders and the separate UI test host. Never point caption or soak tools at a photographer's originals.
 
+## Slug Server
+
+See [host preparation and worker verification](../../docs/slug-server.md#verification-and-removal) for the camera suite and the pinned Linux build. The optional independent metadata comparison uses ExifTool only on copies of the four public fixtures. Supply an absolute path to the ExifTool executable. Run with a current Mac toolchain from the repository root.
+
+```sh
+(
+    set -eu
+    run="$(mktemp -d /private/tmp/Slug-Metadata.XXXXXXXX)"
+    trap 'rm -rf "$run"' EXIT
+    export TMPDIR="$run/" SLUG_TEST_ROOT="$run"
+    python3 -IB tools/qualification/slug-camera-fixtures.py "$run/cameras"
+    swift build --scratch-path "$run/Build" --product slug-server
+    python3 -IB tools/qualification/slug-metadata-compare.py "$run/Build/debug/slug-server" \
+        "$(command -v exiftool)" "$run/cameras"
+)
+```
+
+The [wire smoke test](slug-wire-smoke.py) takes the worker path and a test JPEG. It checks Photo Info for a JPEG and a damaged neighbor, observes an arrival, an in-place change and a removal, drops a reply, reopens the worker, checks Undo and compares two downloads. It also drops a Batch Template reply between two photos, checks the saved sequence in a fresh worker and undoes the verified edit. For the optional companion interruption check, pass the pinned `04_Sony.ARW` as the third argument. It creates a private copy and terminates its own worker between the XMP and RAW writes. The saved sidecar must be reversible while the RAW bytes stay unchanged. The probe then checks the primary RAW clock and dimensions and compares the paired JPEG with the standalone JPEG. A missed interruption window is inconclusive. Run again in a quiet environment. Keep `TMPDIR` and `SLUG_TEST_ROOT` in the disposable run directory on the test volume.
+
+To measure monitoring separately, run `python3 -IB tools/qualification/slug-server-metrics.py --watch "$worker" "$small_jpeg"` with the same disposable directory settings. Use a small JPEG, since the script makes 2,000 copies. Run with builds and other tests idle for timing comparisons. It reports the median time and reply payload size for a full listing, idle checks, one arrival, a focused in-place edit and a removal. Without `--watch`, it measures 12 pairs using `FRAME_REVIEW_TEST_SONY_ARW` and the JPEG.
+
 ## Automated checks
 
 Run `tools/qualification/run-tests.sh` for the Swift suite. The runner removes its temporary build and test data on exit, including after a failed test. The test process also cleans up its own fixture and preference files when launched directly.

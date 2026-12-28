@@ -47,10 +47,12 @@ final class SingleEditorialPaste {
 
 extension Workspace {
     func hasPendingEditorialPaste(for id: String) -> Bool {
-        editorialPastes[id]?.draft.hasPendingChanges == true
+        if let server = serverReview, server.draft.isPaste, server.dirty, server.draftTargets == [id] { return true }
+        return editorialPastes[id]?.draft.hasPendingChanges == true
     }
 
     func dismissEmptyPastesLeavingFocus() {
+        serverReview?.dismissEmptyPasteLeavingFocus()
         guard !editorialPastes.isEmpty else { return }
         for (id, paste) in editorialPastes where !paste.draft.hasPendingChanges
             && (editingPhoto?.id != id || activeID != paste.tabID) {
@@ -64,11 +66,14 @@ extension Workspace {
     }
 
     func canCopyEditorialMetadata(from capture: PhotoCapture) -> Bool {
-        editorialCopyInput(for: capture) != nil
+        if let server = serverReview {
+            return !isQuitting && !hasReviewModal && activeTab === server.tab && server.editorialSnapshot(for: capture) != nil
+        }
+        return editorialCopyInput(for: capture) != nil
     }
 
     private func editorialCopyInput(for capture: PhotoCapture) -> (patch: XMPPatch?, version: XMPVersion?)? {
-        guard !isQuitting, !hasReviewModal, let tab = activeTab, tab.canReviewPhotos,
+        guard !isQuitting, !hasReviewModal, let tab = activeTab, !tab.isRemote, tab.canReviewPhotos,
               tab.byID[capture.id] == capture, !capture.hasAmbiguousCompanions,
               !hasUnorderedWrite(for: capture.id), editorialPastes[capture.id] == nil else { return nil }
         // Only checked corrections to this source belong in the snapshot. The remaining
@@ -131,6 +136,10 @@ extension Workspace {
         guard !reviewInteractionBlocked else { return "Finish the open dialog first." }
         guard editorialCopyRequest == nil else { return "Wait for Copy Metadata to finish." }
         guard let first = targets.first else { return "Choose a photo to receive metadata." }
+        if tab.isRemote {
+            guard let server = serverReview, server.tab === tab else { return "Reconnect to the server." }
+            return server.pasteProblem(for: targets)
+        }
         for photo in targets {
             guard tab.byID[photo.id] == photo else { return XMPStoreError.sourceChanged.localizedDescription }
             if let problem = metadataWriteProblem(for: photo, in: tab) { return "\(photo.filename). \(problem)" }
@@ -154,8 +163,17 @@ extension Workspace {
 
     @discardableResult
     func copyEditorialMetadata(from source: PhotoCapture? = nil) -> Task<Void, Never>? {
-        guard let capture = source ?? focusedCapture, let input = editorialCopyInput(for: capture),
-              let lease = activeTab?.lease else { return nil }
+        guard let capture = source ?? focusedCapture else { return nil }
+        if let server = serverReview {
+            guard !isQuitting, !hasReviewModal, activeTab === server.tab,
+                  let snapshot = server.editorialSnapshot(for: capture) else { return nil }
+            editorialCopyTask?.cancel()
+            editorialCopyTask = nil
+            editorialCopyRequest = nil
+            editorialClipboard = EditorialClipboard(sourceName: capture.filename, snapshot: snapshot)
+            return nil
+        }
+        guard let input = editorialCopyInput(for: capture), let lease = activeTab?.lease else { return nil }
         let order = preferences.metadataReadOrder
         editorialCopyTask?.cancel()
         let request = UUID()
@@ -197,7 +215,11 @@ extension Workspace {
     ) {
         let role = mode.window
         let staged: EditorialMetadataDraft
-        if let scope {
+        if tab.isRemote {
+            guard let server = serverReview, server.tab === tab,
+                  let editor = server.stagePaste(clipboard, photos: targets, in: mode) else { return }
+            staged = editor
+        } else if let scope {
             refreshSelectionMetadata(in: mode)
             guard stageSelectionMetadataPaste(clipboard, in: scope),
                   let session = selectionMetadataSession(for: scope) else { return }
@@ -225,6 +247,9 @@ extension Workspace {
     func awaitingPasteFocus(in mode: ReviewMode) -> Bool {
         let role = mode.window
         guard let draft = focusCoordinator(for: role).pendingPasteApply else { return false }
+        if let server = serverReview {
+            return server.draft === draft && server.matchesDraft(server.tab.editingTargets(in: mode).map(\.id))
+        }
         if let scope = selectionMetadataScope(in: mode) {
             return selectionMetadataSession(for: scope)?.draft === draft
         }

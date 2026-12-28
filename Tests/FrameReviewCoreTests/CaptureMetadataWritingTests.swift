@@ -281,7 +281,7 @@ struct CaptureMetadataWritingTests {
     }
 
     @Test(arguments: MetadataReadOrder.allCases)
-    func priorityAgreesAcrossReviewSelectionAndClipboard(_ order: MetadataReadOrder) async throws {
+    func priorityAgreesAcrossReviewSelectionAndClipboard(_ order: FrameReviewMetadata.MetadataReadOrder) async throws {
         try await withPair(distinctMarks: true) { capture in
             let store = XMPStore()
             let source = try #require(order.sources.first)
@@ -588,7 +588,7 @@ struct CaptureMetadataWritingTests {
     }
 
     @Test(arguments: MetadataReadOrder.allCases)
-    func orderedAppends(order: MetadataReadOrder) async throws {
+    func orderedAppends(order: FrameReviewMetadata.MetadataReadOrder) async throws {
         for policy in MetadataWritePolicy.allCases {
             try await checkOrderedAppend(order: order, policy: policy)
         }

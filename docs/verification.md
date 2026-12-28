@@ -4,6 +4,317 @@
 
 Local signed builds and app tests used Apple silicon with macOS 27.2.1. App tests used generated or public camera fixtures and temporary destinations.
 
+## Server uploads · 28 December 2026
+
+**File choice and drop target.** The [eight Mac tests](../Tests/FrameReviewAppTests/ServerUploadTests.swift) used disposable local files and a worker in the same process. The Mac accepted seven explicit file URLs, including a PDF, movie, empty document and lone XMP. Only the new JPEG appeared as a photograph. Its neighboring RAW and audio file stayed on the Mac. A Slug drop included the RAW, paired JPEG and an adjustment file added after selection. The worker received five blocks of at most one MiB and published one group. A drop into a listed child kept the parent sheet open. A second drop between server folders used no additional upload or download.
+
+**Native interaction.** An offscreen AppKit window accepted Copy and Option, rejected Command and a move-only offer, and refused a stale proposal after the window reopened the folder. A fresh drop wrote the PDF to the remote Contact Sheet’s folder and preserved the local file. A read-only session and a worker without upload support disabled the route. An occupied filename stopped the job before the first upload block.
+
+**Preloads.** In a folder of 24 photos, the test prepared a thumbnail, a Fit preview and two neighboring metadata records. Uploading another photo increased the count to 25. Displaying the prepared photo and requesting both neighbors needed no additional reads. The worker saw just the two original image requests at 384 and 2,048 pixels, one field read per neighbor and no downloads.
+
+**Stop and recovery.** Stopping after the first block of a large file or replacing the local source left no unfinished copy. A lost final response recovered one verified job after reopening and permitted Undo. The [six worker tests](../Tests/SlugWorkerTests/ServerUploadTests.swift) also checked sidecar associations, late collisions, unexpected file order, malformed or repeated blocks, checksum mismatch, a changed staging file, restart and Redo.
+
+**Separate process.** The [wire test](../tools/qualification/slug-wire-smoke.py) disconnected after the first MiB of a Sony RAW. The restarted worker reported a stopped upload with no saved files, and the destination was empty. The test then uploaded the Sony RAW and its JPEG, dropped the final response, restarted and checked the receipt. Each file matched its source byte for byte before Undo and again after Redo, 25,641,406 bytes in all.
+
+**Source package.** All 203 files listed in the [worker bundle](../tools/slug-server/bundle.sh) matched the [source manifest](../tools/slug-server/source-id.py) for this checkout, including the upload code and its tests.
+
+**Scope.** These checks used temporary folders and a worker on macOS. They did not involve an installed app, a live SSH connection, a Linux worker or the user’s archive.
+
+## Server folder operations · 28 December 2026
+
+**Mac commands and history.** The [eight Mac tests](../Tests/FrameReviewAppTests/ServerFolderActionTests.swift) covered the clicked folder, selection through Rename, Undo and Redo, refreshing a recursive Contact Sheet after Duplicate without downloading originals, and recovering a trashed folder from its parent after relaunch. They also checked the shortcut root, older workers, shortcuts into a removed folder, Stop and Find Commands.
+
+**Move Folder.** Offscreen Mac windows in light and dark appearance showed the source folder disabled in the destination list. The current parent kept Move disabled. Selecting Finals enabled Move and displayed the proposed path /Finals/Shoot.
+
+**Worker checks.** The [eight worker tests](../Tests/SlugWorkerTests/ServerFolderJobTests.swift) exercised complete folders, reversals, linked and replaced sources, conflicting destinations and moves into descendants or outside a shortcut. Changes to the source or destination during Duplicate blocked publication. After renaming a parent, photo and folder trash stayed attached to the original parent. The earlier photo-only command kept folder batches out of its results.
+
+**Restart and recovery.** The [separate worker check](../tools/qualification/slug-wire-smoke.py) duplicated a folder containing a Sony RAW and JPEG pair, a hidden file and an empty subfolder. After losing the Rename reply, a new worker identified the renamed folder and its open descendant. The test moved the folder, sent it to Server Trash and restored it after another restart. Both pairs matched the original 25,641,406 bytes, and the hidden file and empty subfolder survived. The same check closed the connection during a separate duplicate after the first file reached staging. Neither a visible copy nor a staging directory remained. The next worker reported a stopped job with no saved files.
+
+**Shared rules.** [Download and Copy on Server](../Tests/FrameReviewAppTests/ServerDownloadTests.swift) chose the same photo IDs in the same order and the same filenames for all five file choices, with companions both enabled and disabled. The selection included a RAW and JPEG pair, standalone RAW, JPEG and TIFF files, audio and an adjustment file. [Batch Template](../Tests/FrameReviewAppTests/ServerBatchTemplateTests.swift) formatted zero as 00000, rejected a negative start and an overflowing final number, and ignored the starting value for plain text. The [local batch and Details tests](../Tests/FrameReviewAppTests/BatchTemplateReviewTests.swift) covered numbering in Contact Sheet order and mixed values. [Remote Details](../Tests/FrameReviewAppTests/ServerCaptionTests.swift) distinguished an unread field from an empty one and kept a draft visible when a newer value arrived. Discarding the draft showed the mixed selection.
+
+**Worker source bundle.** The [packaging script](../tools/slug-server/bundle.sh) produced a fresh archive. After extraction, the [source manifest](../tools/slug-server/source-id.py) matched the checkout for all 201 files, including the new folder operations, shared listing comparison and worker tests.
+
+**Full Mac suite.** The [disposable runner](../tools/qualification/run-tests.sh) recorded 272 XCTest passes and 12 skips. Swift Testing reported 2,147 tests, including 47 skips. In total, 2,372 tests passed, 59 were skipped and none failed. The unsigned Release build succeeded. Slug and its RAW preview helper both reported 0.1.63 (69).
+
+**Scope.** These checks ran in disposable folders on macOS. They did not use a Linux worker, a live SSH connection, an installed build or the user’s archive.
+
+## Server photo operations · 28 December 2026
+
+**Mac commands and history.** The [14 Mac tests](../Tests/FrameReviewAppTests/ServerFileActionTests.swift) exercised the inspected photo and selected thumbnails, inline and batch Rename, Duplicate Photos, companion files, lost replies and an older worker without these commands. Duplicate, Rename and a caption edit could be undone and redone in order. Queuing three moves and stopping the second removed only the first and third photos. Stopping a three-photo batch after the first restored the other two to view. A fresh workspace could restore a batch after the first workspace left the folder.
+
+**Preload reuse.** A 24-photo test prepared a thumbnail, a Fit preview and two neighboring field records. It duplicated a different photo, renamed the copy, then moved it to Server Trash. Displaying the prepared photo and requesting both records used the existing cached results. Across the test, the worker saw only the original two image requests at 384 and 2,048 pixels, one field read for each neighbor and no original downloads.
+
+**Worker checks.** The [12 photo job tests](../Tests/SlugWorkerTests/ServerPhotoJobTests.swift) ran inside disposable folders. They exercised collision numbering, case-only renames, compound sidecars, RAW and JPEG pairing, audio, nested folders, Stop, replay and reversals. A pre-existing link could not become a Trash destination. A newly occupied sidecar name or a byte-identical replacement blocked recovery. A read-only worker could list the batch and could not restore it. Stopping midway through a two-folder restore left exactly one photo in the restore list.
+
+**Original bytes and restart.** The [separate worker check](../tools/qualification/slug-wire-smoke.py) duplicated a Sony RAW and its JPEG, renamed the copy, dropped the reply and restarted the process. The receipt identified the new pair. Undo reversed the rename and duplicate. Moving the originals to Server Trash, restarting again and restoring the batch preserved all 25,641,406 bytes. The list was empty after Restore.
+
+**Restore window.** An offscreen Mac window displayed both batches, their dates, photo and file counts and example filenames in light and dark appearance. With read-only access the list remained visible, both Restore buttons were disabled and the window explained the need for write access.
+
+**Full Mac suite.** The [disposable runner](../tools/qualification/run-tests.sh) recorded 264 XCTest passes and 12 skips. Swift Testing reported 2,136 tests, including 47 skips. In total, 2,353 tests passed, 59 were skipped and none failed. The unsigned Release build succeeded. The app and RAW preview helper both reported 0.1.63 (69).
+
+**Scope.** These were local Mac checks of the working tree with disposable fixtures. They did not involve a live SSH connection, a Linux worker, an installed build or a change to the user’s archive.
+
+## Copy on Server · 28 December 2026
+
+**Targets and activity.** The [Mac session tests](../Tests/FrameReviewAppTests/ServerCopyTests.swift) selected A and B, then inspected C. Copy on Server targeted C in Preview and A and B in the grid. The copies included the chosen sidecar. Original rows and loaded metadata stayed intact. No Mac download ran. Opening the nested destination showed both copies of an identically named JPEG. A Mac preset supplied its pattern without passing along a local path.
+
+**Stop and recovery.** Stopping after one of three photos left one complete copy that Undo could remove. A dropped final reply left a pending job on the Mac. A new workspace recovered the receipt, cleared the pending record and offered Undo. The worker recorded one publication. Read-only sessions and a simulated older worker retained Download Selected.
+
+**Archive checks.** The [worker tests](../Tests/SlugWorkerTests/ServerCopyTests.swift) compared bytes and modification dates across a multi-chunk RAW, JPEG and XMP. They exercised flattening conflicts, nested destinations, competing companions, unauthorized filenames, links, replacement folders and changed sources. Undo and Redo rejected changed copies and occupied names.
+
+**Separate process and original bytes.** The [wire check](../tools/qualification/slug-wire-smoke.py) sent the macOS worker an issued ID, file revisions and names for a Sony RAW and a JPEG. Copy on Server needed no download command. The client closed the pipe without reading the final reply. Reopening the worker for recovery, Undo and Redo verified 25,641,406 bytes against the original pair. The originals stayed unchanged.
+
+**Preload reuse.** In a 24-photo session, Slug read the first 12 photos’ fields and prepared two neighboring records. It prefetched one thumbnail and one Fit preview. After copying another photo to a new folder and refreshing the source, the two fields and both images were ready. The client made two preview requests in total, no repeat field reads and no original downloads.
+
+**Reading during a copy.** A separate disposable test using the same worker requested two editable field records, two thumbnails and two Fit previews between copy steps. Stop left exactly 32 of 64 JPEGs in the destination. After restarting the worker, the recovered receipt matched the Stop result. Undo removed exactly those 32 copies from view. All 64 originals still matched byte for byte.
+
+**Destination sheet.** Disposable offscreen renders in light and dark appearances showed four child folders, the file count and the destination preview. The second render included a date and slug pattern, the completion option and the warning about losing Undo when changing folders.
+
+**Compatibility and full Mac suite.** The first full run caught two failures importing a keyboard set saved before Copy on Server existed. After the importer learned to recognize that omission, the [legacy preset](../Tests/FrameReviewAppTests/ShortcutLibraryTests.swift) and [shortcut guide](../Tests/FrameReviewAppTests/ShortcutGuidePDFTests.swift) tests passed. The [disposable runner](../tools/qualification/run-tests.sh) recorded 252 XCTest passes and 12 skips. Swift Testing reported 2,122 tests including 47 skips. Combined, 2,327 tests passed, 59 were skipped and none failed. The unsigned Release build reported 0.1.63 (69) for Slug and its RAW preview helper. Verification used local macOS processes. It did not include Linux, a live SSH connection, installation or deployment.
+
+## Download templates and Stop · 28 December 2026
+
+**Destinations and completion.** The [app tests](../Tests/FrameReviewAppTests/ServerDownloadTemplateTests.swift) used a Copy Photos pattern with a fixed date and time zone on opposite sides of midnight. They checked the generated name and slug, a read-only download, a saved template round trip and reuse with a new folder name. Opening the completed local sheet preserved the selection on the server and displayed nested copies. An unavailable saved parent required an explicit new choice.
+
+**Stops and conflicts.** Stopping after one of two photos left one complete copy, no partial file and no new sheet. A pre-existing RAW prevented an unrelated JPEG of the same name from reaching its destination. No files were requested and no template was saved. Replacing the destination directory while a file was being transferred removed the client’s temporary file in the original directory and left an unrelated same-named file in the replacement directory alone.
+
+**Picker layout.** A disposable test rendered the AppKit controls offscreen in light and dark appearance. The checks covered a blank pattern, a date and slug pattern, the Keep subfolders option and an invalid filename variable. The labels, live result and validation message fit within the accessory. These renders didn’t exercise the operating system’s folder browser.
+
+**Two real RAW transfers.** A disposable variant of the [session test harness](../Tests/FrameReviewAppTests/ServerSessionTests.swift) sent the app’s requests to a separate macOS worker over pipes. Two subfolders held same-named pairs of a Sony ARW and its embedded JPEG. The first attempt ended with a canceled speculative request while macOS reported memory pressure. In a controlled rerun, a simulated warning canceled the request before any preview reached the worker. At normal pressure the app fetched one 384-pixel thumbnail and one Fit preview per pair. Visible requests reused all four. The sheet had fields for all three photos, including the top-level JPEG. The worker sent zero original bytes during preloading.
+
+Selecting RAW and a folder pattern then transferred 51,279,360 bytes in 50 chunks. The new sheet included both subfolders, each with a byte-identical copy of the requested ARW. No JPEG was downloaded. This additional test is outside the suite counts below.
+
+**Full Mac suite.** The [disposable runner](../tools/qualification/run-tests.sh) recorded 246 XCTest passes and 12 skips. Swift Testing reported 2,115 tests, including 47 skips. In total 2,314 passed, 59 skipped and none failed. All seven destination tests passed, including the nested download and folder replacement cases. The [preview](../Tests/FrameReviewAppTests/ServerPreviewTests.swift) and [caption](../Tests/FrameReviewAppTests/ServerCaptionTests.swift) tests also passed. The unsigned Release build succeeded. Slug and its RAW preview helper both reported 0.1.63, build 69. This run used macOS workers without live SSH, installation or server deployment.
+
+## Remote subfolders · 28 December 2026
+
+**Review and preloading.** The [app tests](../Tests/FrameReviewAppTests/ServerSubfolderTests.swift) opened a combined sheet of 34 photos. The first read loaded 12 sets of fields. Focusing another photo loaded its fields. Adding a photo in an empty subfolder raised the arrival count by one, preserved focus and reused the focused fields. The client requested no originals. The tests also checked selection, saved folder choices, read-only access, an older worker, Stop and a refused scan.
+
+**Preload traffic.** The [measurement script](../tools/qualification/slug-server-metrics.py) ran twice with the same Sony ARW and 1,616 × 1,080 JPEG. The first pass used 12 pairs in one directory. The second used the same basename in 12 different directories. These are worker reply sizes in bytes before SSH framing. The Fit row covers one image. File contents, metadata and encoded identifiers affect the sizes.
+
+| Request | One folder | Include Subfolders |
+| --- | ---: | ---: |
+| List the 12 pairs | 5,834 | 6,204 |
+| 12 thumbnails | 821,393 | 821,390 |
+| Editable fields for 12 photos | 1,407 | 1,404 |
+| One Fit preview | 1,418,007 | 1,418,007 |
+
+**Two worker processes.** A writer held the lock while a read-only session listed 1,801 disposable JPEGs across the root and 600 subfolders. Five replies contained 217, 378, 396, 426 and 384 photos. The reader requested thumbnails and editable fields for 12 photos named A.jpg in 12 folders and one Fit preview. Adding a new subfolder with one picture under the focused folder sent exactly one new row. Returning to the top level retired all 12 nested preview IDs.
+
+**File identity and delivery.** The [worker tests](../Tests/SlugWorkerTests/DirectoryTreeTests.swift) checked page tokens, paths, sharing boundaries, renamed directories, moves into the focused branch, distinct same-named photos, previews, camera fields, save, Undo and Redo. A replacement directory containing copies could not receive an Undo. The Mac recovered a lost reply without a second save, suspended Undo while subfolders were hidden and restored it when they returned. Downloads kept nested images and audio together or saved a chosen image alone. A link or duplicate destination name stopped the transfer before any file request. [Export tests](../Tests/FrameReviewAppTests/ServerExportTests.swift) checked which relative paths a destination receives.
+
+**Recovery across worker restarts.** Three identical JPEGs had the names A.jpg, East/Day/A.jpg and West/Day/A.jpg. The client sent a five-star edit for just the two nested JPEGs and closed its reply stream. Fresh workers retrieved the receipt and listed the tree before Undo, Redo and a final Undo. Ratings before each action were 0/5/5, 0/0/0 and 0/5/5. Each receipt named both nested files. The top-level photo stayed unchanged and all three files matched their original bytes after the final Undo.
+
+**Separate worker.** The [wire check](../tools/qualification/slug-wire-smoke.py) returned 525 photos in two pages. It compared a nested download byte for byte, saved and undid its caption and reopened the top level. It also verified recovery after interrupted writes, distinct RAW and paired JPEG previews and unchanged RAW bytes. The tests used local macOS workers with disposable folders. They did not use a live SSH host or a Linux installation.
+
+**Full Mac suite.** The [disposable runner](../tools/qualification/run-tests.sh) recorded 246 XCTest passes and 12 skips. Swift Testing reported 2,108 tests, including 47 skips. Overall, 2,307 passed, 59 skipped and none failed. All eight app tests and six worker tests for subfolders passed. The [preview tests](../Tests/FrameReviewAppTests/ServerPreviewTests.swift) verified thumbnail and Fit cache reuse. The [caption tests](../Tests/FrameReviewAppTests/ServerCaptionTests.swift) checked advance reads of adjacent photos and priority for a newly focused photo. The unsigned Release build succeeded. Slug and its RAW preview helper both reported 0.1.63, build 69. No installation or server deployment was performed.
+
+## Remote Finder and folder info · 28 December 2026
+
+**Copy, Reveal and drag.** The [app tests](../Tests/FrameReviewAppTests/ServerFinderTests.swift) used private AppKit pasteboards, disposable destinations and a callback to record the URLs for Reveal. They checked the selected or inspected photo in four views, read-only access, an earlier caption save, a newer clipboard, cancelling the folder picker and stopping during transfer. Six file promises covered a RAW and JPEG pair, ACR, WAV, XMP and another JPEG. Pickup requested no downloads. Requests in reverse order saved six matching files with two photo downloads and removed the private inputs.
+
+**Get Info.** The [worker tests](../Tests/SlugWorkerTests/FolderInfoTests.swift) checked recursion, link exclusion and stop requests. The app inspected a child with spaces, # and % in its name without opening it. Dismissing Get Info stopped the scan. An older worker left the command unavailable. The [separate process check](../tools/qualification/slug-wire-smoke.py) verified byte and file counts and reused the photo IDs for camera details.
+
+**Two worker processes.** One session held write access. The read-only session stopped a scan after 510 files and the worker rejected the old token. A second scan counted 2,001 files and two subfolders in four replies, totalling 1,504,007 bytes. The tree included 2,000 JPEGs and a seven-byte note. A hidden file and a link back to the root were excluded. The same session returned 12 thumbnails and 12 sets of metadata between replies. Folder Watch still reported the original listing as current.
+
+**Preloading with captions.** A disposable client paired 12 copies of the Sony RAW with its 1,616 × 1,080 embedded JPEG. First it read the camera files alone, then the same pairs with synthetic XMP sidecars. Each sidecar contained a 156-character caption, headline, creator, credit and four keywords. The client verified those values on every photo. The [field request](../Sources/FrameReviewApp/Server/ServerReview.swift) for 12 photos grew from 1,403 to 5,279 reply bytes. The 12 thumbnails stayed at 821,389 bytes and one Fit preview at 1,418,007 bytes. Neither run requested an original. These are local worker replies before SSH overhead, excluding the four-byte message header.
+
+**Test isolation.** The first run missed an expected copy of verified export links and rejected a file promise in the Preview drop host. The [export tests](../Tests/FrameReviewAppTests/ExportV2Tests.swift) now simulate the clipboard change count as well as writes. They cover an unchanged clipboard and a newer copy while valid links are pending. The [drop test](../Tests/FrameReviewAppTests/NativeFolderDropTests.swift) now supplies the modifier keys to the Preview host as it already did for other hosts. It checks plain and Option copies and refuses a Command move.
+
+**Local rename.** In the first full run, one local rename involving a NEF, HiF and XMP did not complete. The six original [rename cases](../Tests/FrameReviewAppTests/RenameWorkflowTests.swift) passed in the full rerun and all 72 passed in an isolated run repeating each case 12 times. The original cause remains unknown. No rename code or assertions changed in the project.
+
+**Sheet layout.** Offscreen SwiftUI renders of the sheet with sample values showed the read-only session in light mode and an editing session in dark mode. A long path wrapped over two lines with the middle abbreviated. The panel kept its width of 370 points. The controls, counts and dates remained visible.
+
+**Repeated count during review.** With 2,000 small JPEGs, the [worker measurement](../tools/qualification/slug-server-metrics.py) received four Get Info replies totalling 615 bytes. A batch of 12 thumbnails took 14,018 reply bytes and the corresponding fields took 1,272 bytes. The worker then reported a new photo, an in-place edit and a removal separately. These sizes exclude the four-byte header on each reply and vary by file.
+
+**Camera copies.** A separate client used the [same copy stage](../Sources/FrameReviewCore/RemoteExportStage.swift) to save a Nikon NEF, Canon CR3, Ricoh DNG, iPhone HEIC and the JPEG from a Sony pair. All 91,567,535 bytes matched and the five copies decoded. No private inputs remained. The client also detected a new sidecar on the server.
+
+**Full Mac rerun.** The [disposable runner](../tools/qualification/run-tests.sh) reported 240 XCTest passes and 12 skips. Swift Testing reported 2,099 tests, including 47 skips. Overall, 2,292 passed, 59 skipped and none failed. All nine Finder and folder info tests passed. The [preview tests](../Tests/FrameReviewAppTests/ServerPreviewTests.swift) verified reuse of prefetched thumbnails and Fit images. The [caption tests](../Tests/FrameReviewAppTests/ServerCaptionTests.swift) verified that focusing a photo during a speculative read reused that request. The unsigned Release build succeeded. Slug and the RAW preview helper both reported 0.1.63, build 69.
+
+These checks ran on a Mac. They exercised the file promise delegates directly and left the system clipboard alone. They did not include a live drop in Finder, a live SSH connection or a Linux worker.
+
+## Remote export · 28 December 2026
+
+**Selection and delivery.** [App tests](../Tests/FrameReviewAppTests/ServerExportTests.swift) selected A and B while inspecting C in Contact Sheet, Preview, Compare and Light Table. Changing selection after opening Export left the delivery at A and B. A read-only session saved the files for an editor. A filing preset copied the group into a subfolder named for the share and left the source intact. A simulated Capture One import used the saved copies and returned a verified receipt.
+
+**Metadata and cleanup.** The JPEG-only extension test skipped a paired RAW and an audio file. Another export waited for a rating, shared the allowed fields and used share-relative paths. A late caption appeared in the delivered JPEG. The source JPEG remained byte-identical and the private downloads were gone before the extension ran.
+
+**Worker checks.** [Revision tests](../Tests/SlugWorkerTests/RemoteEditingTests.swift) rejected changed photos, new companions and requests outside the 1–32 photo range. The [separate process check](../tools/qualification/slug-wire-smoke.py) verified the export capability and a two-photo request over standard input and output. It also checked save recovery, Undo, RAW and paired JPEG previews and camera fields.
+
+**Two live worker processes.** One writer held the share. The other session advertised read-only access and checked 65 photos in batches of 32, 32 and 1. After a new sidecar appeared beside photo 65, the JPEG still downloaded byte for byte. The final group check rejected that photo. The other 64 still passed.
+
+**Preloading traffic.** The [worker measurement](../tools/qualification/slug-server-metrics.py) used 12 copies of the Sony RAW, each paired with its embedded 1,616 × 1,080 JPEG. The first 12 thumbnails used 821,393 reply bytes. One Fit preview used 1,418,007 bytes. Metadata for all 12 used 1,407 bytes with these files. No original download was requested. The debug worker ran locally over standard input and output. Payloads exclude the four-byte header and vary with the photos and metadata.
+
+**Five camera files.** A disposable Swift client exercised the [copy stage](../Sources/FrameReviewCore/RemoteExportStage.swift) and, in a second run, [ExportBatch](../Sources/FrameReviewCore/ExportBatch.swift) with the [Local Folder extension](../Examples/ExportExtensions/LocalFolder). Both saved and decoded Nikon NEF, Canon CR3, Ricoh DNG, an iPhone HEIC and a JPEG paired with a Sony RAW. All 91,567,535 bytes matched in each run. The client requested zero Sony RAW and WAV chunks. The extension returned five accepted photos. Both runs removed the private inputs.
+
+**Full Mac suite.** The [disposable runner](../tools/qualification/run-tests.sh) recorded 238 XCTest passes and 12 skips. Swift Testing reported 2,090 tests, including 47 skips. In total 2,281 passed, 59 skipped and none failed. All 12 remote export tests passed. The unsigned Release build passed. Slug and the RAW preview helper both reported 0.1.63, build 69. These tests used a macOS worker. They did not test Linux, a live SSH connection, third-party apps or uploads to external services.
+
+## Remote Batch Template · 28 December 2026
+
+**Camera files.** A disposable Mac client sent a template to a separate Mac worker over standard input and output. It used Nikon NEF, Canon CR3, Sony ARW with JPEG and WAV companions, Ricoh DNG and an iPhone HEIC. The [worker](../Sources/SlugWorker/TemplateRendering.swift) checked all five photos before publication. Each sidecar read back the expected slug, filename, sequence from 00018 through 00022, capture date, headline and appended keyword. The client requested zero original-file chunks. One Undo removed the five sidecars and all seven source files matched their original bytes.
+
+**Publication.** [Worker tests](../Tests/SlugWorkerTests/BatchTemplateTests.swift) replaced the final target before checking, replaced the first target before publication, repeated a stale progress request, stopped after one photo and queried an interrupted job. A JPEG and sidecar received one caption append and the same keyword list. Changing the first creator retained the coauthor. Undo restored both files byte for byte.
+
+**Ordering and destination checks.** A separate worker applied a numbered caption, a headline and a keyword append to a Sony ARW and JPEG pair under all six metadata read orders and seven save policies. All 42 runs wrote exactly the requested members, read back the expected values and restored the original bytes on Undo. The [wire test](../tools/qualification/slug-wire-smoke.py) deliberately lost the first publication response, restarted the worker, found the first XMP saved and the second photo unattempted, then undid the change.
+
+**Selection limit and background requests.** A disposable folder held 2,001 small JPEGs. The worker declined 2,001 targets and accepted 2,000. It served 12 thumbnail and 12 field requests between checks. After all 2,000 checks, Stop returned 2,000 unattempted photos. No sidecars appeared. The [timing script](../tools/qualification/slug-server-metrics.py) separately requested the metadata of 12 Sony RAW and JPEG pairs. Seven requests had a median of 23 ms and a reply size of 1,410 bytes on the same Mac. This excludes SSH and network latency.
+
+**App checks.** [Remote template tests](../Tests/FrameReviewAppTests/ServerBatchTemplateTests.swift) changed selection and destination while a rating was in flight, stopped between photos and reconnected after a missing reply. The Light Table test applied a template to two selected photos, left the inspected third photo alone and kept a newer template draft. The tests also checked sequence numbers, existing place text, offline lookup, lookup disabled, camera dates, stale companions, draft conflicts, loading a template and connecting to a worker without template support.
+
+**Full Mac suite.** The [disposable runner](../tools/qualification/run-tests.sh) recorded 237 XCTest passes and 12 skips. Swift Testing reported 2,078 tests, including 47 skips. In total 2,268 passed, 59 skipped and none failed. The unsigned Release build passed. Slug and its RAW preview service both reported 0.1.63, build 69. These checks used a Mac worker. This run did not exercise a Linux host or a live SSH deployment.
+
+## Remote Preview handoff and folder drawer · 28 December 2026
+
+**Camera files.** A disposable client connected to a separate Mac worker over standard input and output. The [download client](../Sources/FrameReviewCore/SlugClient.swift) returned the Nikon NEF in 25 chunks, the Canon CR3 in 28, a paired JPEG in one, the Ricoh DNG in 32 and the iPhone HEIC in four. The samples came from the [original inspection check](#remote-original-pixels--28-december-2026) and the [worker JPEG fixture](../Tests/SlugWorkerTests/SlugWorkerTests.swift). All five copies matched the source bytes and decoded with Image I/O. The paired Sony RAW and audio file stayed on the worker. A repeat download preserved the first file. Replacing that file with a byte-identical copy invalidated its recorded identity.
+
+**Preloading after the transfer changes.** A repeat of the [original inspection check](#remote-original-pixels--28-december-2026) sent 32 pairs of visible and background requests for the Sony photo, alternating which request arrived first. The [preview queue](../Sources/FrameReviewApp/Server/ServerSession.swift) issued 32 preview calls and zero original downloads. At 100% each of the five selected primary images transferred once for two simultaneous viewers. All five decodes matched the local pixels byte for byte on this run. All five temporary folders were removed.
+
+**Folder labels.** An offscreen macOS window rendered the [SwiftUI folder shelf](../Sources/FrameReviewApp/Folders/ContactSheetFolderShelf.swift) at 710 × 78 points. The light appearance at the shortcut root showed four children and the close button. The dark appearance one level down also showed Up One Folder. The labels “Day #2 %” and “Épreuves” fit in both views.
+
+**Opening photos.** The [handoff tests](../Tests/FrameReviewAppTests/ServerSystemPreviewTests.swift) checked the four review views in a read-only session, context menus, the chosen folder, the paired JPEG, a standalone Sony RAW, earlier saves and an open Print Layout. Stop, a collision and replacements of the source or an earlier copy all prevented a partial handoff. A refused launch kept both copies. The Mac located Apple’s Preview app. Tests supplied the folder choice and captured the URLs at the application boundary without opening Preview or using a live SSH server.
+
+**Navigation.** The [window checks](../Tests/FrameReviewAppTests/ReviewWindowTests.swift) exercised the wheel and accessibility action without consuming a local folder observation. The [folder tests](../Tests/FrameReviewAppTests/ServerFolderTests.swift) added and renamed a child with the drawer open. Old buttons did nothing. A read-only visit to the new child and back restored Show Selected. The [shortcut check](../Tests/FrameReviewAppTests/ServerSessionTests.swift) prevented going above a named subfolder.
+
+**Full Mac suite.** The [disposable runner](../tools/qualification/run-tests.sh) recorded 233 XCTest passes and 12 skips. Swift Testing reported 2,072 tests, including 47 skips. In total 2,258 passed, 59 were skipped and none failed. The unsigned Release build reported version 0.1.63, build 69 for Slug and its RAW preview helper. No installation or server deployment was part of this check.
+
+## Remote printing · 28 December 2026
+
+**Contact sheet comparison.** A disposable Swift client used the [print renderer](../Sources/FrameReviewCore/PrintPhotoPDF.swift) and a separate Mac worker over standard input and output. The client measured and printed the Nikon NEF, Canon CR3, Sony ARW, Ricoh DNG and iPhone HEIC from the [original inspection check](#remote-original-pixels--28-december-2026). It repeated the same layout from the local files. Poppler rendered the two Letter sheets at 156 pixels per inch. The PNGs matched byte for byte. Visual inspection confirmed five upright images with their own filenames, including the portrait HEIC.
+
+**Temporary files.** Each of these five formats required a local measurement and a separate read for output. The client checked that all ten transfers matched the source bytes and all ten temporary folders were gone after use. Neither the paired Sony JPEG nor the voice memo transferred. The [pair test](../Tests/FrameReviewAppTests/ServerPrintingTests.swift) also printed the JPEG on its own and checked that the RAW stayed on the server.
+
+**Page choice.** The [read-only contact sheet](../Tests/FrameReviewAppTests/ServerPrintingTests.swift) contained 14 JPEGs, including one rotated portrait. The layout requested dimensions in batches of 12 and two, with no original downloads. The test supplied page two and Save as PDF at the panel boundary. Only the final two JPEGs transferred for output. The [macOS delivery code](../Sources/FrameReviewApp/Printing/PrintNative.swift) recorded one saved PDF. Reopening it showed one page with the last two filenames. A separate check selected pages two and three of four for a printer and verified the updated page range and the original image placements without sending a print job.
+
+**Edits and cancellation.** The layout followed an embedded rating and a subsequent caption on one JPEG. A failed save kept the caption, blocked printing and transferred no originals. Another test closed Print Layout during a RAW read, checked temporary file removal and opened a fresh layout. Stopping an output transfer left the layout ready for a successful retry.
+
+**Full Mac suite.** The [disposable test run](../tools/qualification/run-tests.sh) recorded 233 XCTest passes and 12 skips. Swift Testing reported 2,064 tests, including 47 skips. In total 2,250 passed, 59 were skipped and none failed. The unsigned Release build verified version 0.1.63, build 69 in Slug and its RAW preview helper. These checks did not exercise live SSH, Linux, a manual Print panel session or physical printer output.
+
+## Remote original pixels · 28 December 2026
+
+**Camera files.** A disposable Swift client exercised the [inspection queue](../Sources/FrameReviewApp/Server/ServerSession.swift) with a separate Mac worker over standard input and output. For each file, the local and remote runs returned the same decoder, dimensions and native-resolution status. The paired Sony JPEG and voice memo received no download request. All five private transfer directories were removed.
+
+| Sample | Native pixels | File chunks |
+| --- | --- | --- |
+| Nikon NEF | 6,048 × 4,024 | 25 |
+| Canon CR3 | 6,720 × 4,480 | 28 |
+| Sony ARW | 6,000 × 4,000 | 25 |
+| Ricoh DNG | 6,000 × 4,000 | 32 |
+| iPhone HEIC | 3,024 × 4,032 | 4 |
+
+**Image fidelity after cleanup.** A first pass matched dimensions but lost RAW pixels when the renderer deferred its work until after temporary-file removal. Keeping the source until the first pixel read reproduced the local result. With immediate rendering on the [RAW queue](../Sources/FrameReviewCore/MediaPipeline.swift), the temporary files matched the source files byte for byte. After removal, all five decoded pixel buffers also matched the corresponding local decodes byte for byte. A separate cancellation check stopped the Sony transfer after its first 1 MiB chunk and confirmed removal of the partial file and directory.
+
+**Preloading and shared reads.** The client requested the Sony preview in 32 pairs, alternating which request came first, visible or background. The worker received 32 preview calls and zero original downloads. For each of the five original files, two simultaneous viewers shared one transfer and one decoded image.
+
+**Metadata preloading.** In the [32-photo caption test](../Tests/FrameReviewAppTests/ServerCaptionTests.swift), Slug read the first 12 photos’ fields. At photo 21 it prepared photos 20 and 22. For a shortlist of 15, 21 and 26, Caption switched to 15 and 26. Save & Next opened 26 for editing without another field read. A separate delayed request checked that moving to a predicted photo while it was loading only read its fields once.
+
+**Window checks.** The [Preview and Compare tests](../Tests/FrameReviewAppTests/ServerInspectionTests.swift) used a rotated JPEG in a read-only folder. Fit showed a 2,048-pixel preview. At 100% the photo measured 1,440 × 3,200 pixels. Linked Compare retrieved both originals. Returning to Fit reused the preview and preserved the selection. A file above the size limit started no transfer. An unreadable RAW with a paired JPEG returned a preview and left the original cache empty.
+
+**Rating during inspection.** The client paused after the first 1 MiB of the Sony RAW, saved four stars to an XMP sidecar and read the rating back. A second viewer requested the updated photo while the first was still waiting. The primary file was unchanged. Both viewers received the same full-resolution image from one 25-chunk transfer. The Mac removed the temporary directory. The [session tests](../Tests/FrameReviewAppTests/ServerInspectionTests.swift) also saved a rating inside a JPEG during inspection. The Mac discarded the superseded image, loaded the updated file and kept the rating available for Undo.
+
+**Full Mac suite.** The [disposable run](../tools/qualification/run-tests.sh) recorded 233 XCTest passes and 12 skips. Swift Testing reported 2,055 tests, including 47 skips. In total 2,241 passed, 59 were skipped and none failed. The unsigned Release build verified version 0.1.63, build 69 in Slug and its RAW preview helper. The checks used Mac workers locally. They did not exercise live SSH or a Linux host.
+
+## Remote download choices · 28 December 2026
+
+**Destination controls.** A disposable Mac check rendered the [download picker](../Sources/FrameReviewApp/Server/ServerDownloadPicker.swift) in light and dark appearances. A RAW and JPEG pair, a lone RAW and a TIFF gave three photos, two RAWs, two developed images and one JPEG. The controls fit at their natural size. The check rendered the accessory separately from the macOS folder dialog.
+
+**Requested files.** A second check used a real Sony ARW, a small test JPEG and a WAV companion. With sidecars and audio off, the [download writer](../Sources/FrameReviewCore/SlugClient.swift) requested the paired JPEG in one chunk and the 25,639,680-byte RAW in 25 chunks on separate runs. Every request carried the original group ID and the requested member’s revision. Both copies matched the source bytes and neither transfer requested audio.
+
+**Mixed selection.** A five-photo check used a RAW and JPEG pair, a RAW and HIF pair, a lone RAW, a TIFF and a JPEG. With sidecars and audio enabled, All returned 12 files, Primary file returned 10, Developed Image and RAW each returned seven, and JPEG returned four. The chosen files matched the originals byte for byte. With just the TIFF selected, JPEG and RAW showed zero matches and were disabled.
+
+**Regression checks.** The [download tests](../Tests/FrameReviewAppTests/ServerDownloadTests.swift) used the Mac file writer and an in-process worker. Cancellation left the destination untouched. A name collision preserved both the existing file and the first completed download. A simulated disconnection after the first byte left no partial file.
+
+**Full Mac suite.** The [disposable run](../tools/qualification/run-tests.sh) recorded 233 XCTest passes and 12 skips. Swift Testing reported 2,048 tests, including 47 skips. In total 2,234 passed, 59 were skipped and none failed. The checks included [thumbnail and Fit reuse](../Tests/FrameReviewAppTests/ServerPreviewTests.swift) and [caption preloading](../Tests/FrameReviewAppTests/ServerCaptionTests.swift). The unsigned Release build verified version 0.1.63, build 69 in Slug and its RAW preview helper. The tests did not use a live SSH connection or a Linux host.
+
+## Remote embedding and paired JPEG import · 28 December 2026
+
+**File contents.** The [worker tests](../Tests/SlugWorkerTests/SavedMetadataTests.swift) read a projected credit from a TIFF and the four public RAW samples. They compared the originals with the files restored by Undo and checked that each paired JPEG stayed unchanged. The standalone JPEG retained a fractional rating, a two-person byline and French and default captions. A malformed second JPEG stopped a batch before changing the first. A Content Credentials manifest prevented an image rewrite.
+
+**Review and approval.** The [app tests](../Tests/FrameReviewAppTests/ServerSavedMetadataTests.swift) exercised Contact Sheet, Preview and Compare. A selection or destination change invalidated the reviewed import. A lost embedding reply recovered one Undo step without repeating the write. On the Sony pair, Fill Missing Fields left an existing credit alone. Overwrite from JPEG wrote the credit to the sidecar and RAW and preserved the JPEG. Undo restored the prior files.
+
+**Separate worker.** The [wire check](../tools/qualification/slug-wire-smoke.py) embedded the caption and ordered byline into a paired JPEG. It then supplied that JPEG as the import source. Preview created no sidecar. Approval wrote only the requested sidecar and Undo removed it.
+
+**Across two batches.** A separate run of the Mac worker reviewed 33 pairs in groups of 32 and one. Replacing the final JPEG before approval left the folder without any of the 33 new sidecars. Reviewing again and applying the import created all 33. One Undo removed all of them. The 66 source files matched their original bytes.
+
+**Full Mac suite.** The [disposable run](../tools/qualification/run-tests.sh) recorded 233 XCTest passes and 12 skips. Swift Testing reported 2,044 tests, including 47 skips. In total 2,230 passed, 59 were skipped and none failed. The [app tests](../Tests/FrameReviewAppTests/ServerSavedMetadataTests.swift) confirmed the 32-plus-one split and verified that a rejected import created no Undo step. The unsigned Release build verified version 0.1.63, build 69 in both Slug and its RAW preview helper. These checks used a Mac worker over standard input and output. They did not exercise SSH or Linux.
+
+## Remote arrangements and review positions · 28 December 2026
+
+**On the Mac.** The [arrangement tests](../Tests/FrameReviewAppTests/ServerArrangementTests.swift) saved a four-photo order with read-only access and opened it in a fresh workspace. The worker received no save request and every JPEG stayed byte-for-byte identical. In another case a replacement at the pinned photo’s path lost its pin and selection. Show Selected kept the two surviving photos, the filename filter, reverse order, focus and scroll position. The saved review used worker IDs and the new workspace assigned fresh display IDs.
+
+**Undo and Redo.** A move accepted during a delayed embedded rating came back first on Undo. The second Undo reversed the rating. Redo restored both in order. New arrivals stayed at the end during replay. A Light Table drag changed three tagged positions without moving the two other photos. Resetting and undoing the groups worked with read-only access. Reopening after a lost JPEG save reply kept the photo in its arranged position.
+
+**Recovery and navigation.** The first recovery implementation restored the order but dropped a rewritten JPEG from Show Selected, losing its focus and pin. Looking up the worker’s result before restoring the review preserved all three. The [session tests](../Tests/FrameReviewAppTests/ServerSessionTests.swift) also opened one folder through two shortcuts. When a receipt was missing and a new photo occupied the same path, the previous caption stayed available to copy. The new photo remained unselected and received no edit.
+
+**Sidebar focus.** A full run timed out waiting for Left Arrow to highlight the parent of an open Favorite. The shared sidebar now tracks which open folder a keyboard highlight belongs to. The [navigation tests](../Tests/FrameReviewAppTests/FolderSidebarNavigationTests.swift) checked the parent highlight immediately and after the folder scan finished. Both Contact Sheet and Preview passed.
+
+**Separate worker.** The [wire check](../tools/qualification/slug-wire-smoke.py) verified both JPEG revision changes in the recorded save outcome and the Undo response. The same run checked downloads, a lost reply, creator order, interrupted companion writes and paired Sony RAW and JPEG previews. It ran a disposable worker over standard input and output on the Mac.
+
+**Full Mac suite.** The final [disposable run](../tools/qualification/run-tests.sh) recorded 228 XCTest passes and 12 skips. Swift Testing reported 2,040 tests, including 47 skips. In total 2,221 passed, 59 were skipped and none failed. Four pinned RAW files and an iPhone HEIC were available. Skips included optional camera samples, multiple volumes, external apps and performance runs. The unsigned Release build verified version 0.1.63, build 69 for Slug and its RAW preview helper. These checks did not exercise SSH or a Linux host.
+
+## Remote arrivals, preloading and paths · 28 December 2026
+
+**Review continuity.** The [monitoring tests](../Tests/FrameReviewAppTests/ServerMonitoringTests.swift) waited for the actual heartbeat during an unfinished caption. Jump to Newest Photo kept the selection. A pending save against a changed companion stopped before writing and the draft stayed available. Other cases checked an active tag filter, caption ordering, a delayed reply after switching folders and an arrival while two neighboring captions were loading. Only the neighbor with a changed sidecar needed a second request. The [preview tests](../Tests/FrameReviewAppTests/ServerPreviewTests.swift) verified separate requests for different revisions of one primary and a shared image for duplicate requests.
+
+**Server paths.** The [session tests](../Tests/FrameReviewAppTests/ServerSessionTests.swift) copied a folder path to a test destination and parsed it with the Add Server Folder reader. The result preserved spaces, `#` and `%` in a nested path. The [sort tests](../Tests/FrameReviewAppTests/ServerSortTests.swift) checked the root, a named subfolder, aliases, reverse secondary order and Refresh.
+
+**Worker traffic.** The [measurement script](../tools/qualification/slug-server-metrics.py) ran a disposable macOS debug worker over standard input and output. A folder with 2,000 small JPEGs returned 540,361 bytes for its listing. An idle check returned 16 bytes. One arrival returned 415 bytes, an in-place edit to a priority photo returned 463 bytes and one removal returned 175 bytes. Counts exclude each four-byte frame header. The [separate process check](../tools/qualification/slug-wire-smoke.py) also verified interrupted saves, Undo, downloads, bylines and paired previews. These runs did not measure SSH latency or test a Linux host.
+
+**Full Mac suite.** The [disposable runner](../tools/qualification/run-tests.sh) recorded 228 XCTest passes and 12 skips. Swift Testing reported 2,032 tests, including 47 skips. In total 2,213 passed, 59 were skipped and none failed. The skips included optional camera samples, multiple volumes, external applications and performance runs. The four pinned RAW samples and the iPhone HEIC were available. The unsigned Release build verified version 0.1.63, build 69 for both Slug and its RAW preview helper.
+
+## Remote camera details and sorting · 28 December 2026
+
+**Targeted checks.** The disposable Mac run recorded 101 XCTest cases and 699 Swift Testing tests with no failures. Two optional checks were skipped because the full-resolution 6235.ARW and the inspector’s five-file sample folder were unavailable. The iPhone HEIC and all four pinned worker fixtures ran. An isolated Release build verified matching app and RAW helper versions at 0.1.63, build 69.
+
+**Camera headers.** A separate macOS worker received version 1 requests over standard input and output. The six RAW clocks matched the [fixture manifest](../tools/compatibility/fixture-sources.json), including recorded fractions and offsets. The [iPhone HEIC sample](https://github.com/strukturag/libheif/issues/1190) returned its original clock with the recorded fraction and offset. Both Fujifilm files reported the full 7728 × 5152 frame measured by macOS. The embedded previews reported 4416 × 2944.
+
+| Source | Recorded local time | Pixel dimensions before orientation |
+| --- | --- | --- |
+| Nikon Z 6 NEF | 17:14:04.68 +01:00 | 6048 × 4024 |
+| Canon EOS R CR3 | 16:58:14.40 +01:00 | 6720 × 4480 |
+| Sony ILCE-7M3 ARW | 16:38:13 +01:00 | 6000 × 4000 |
+| Ricoh GR III DNG | 18:09:19 | 6000 × 4000 |
+| Fujifilm X-T5 RAF 6122 | 15:38:30 +02:00 | 7728 × 5152 |
+| Fujifilm X100VI RAF 7301 | 17:00:42.27 +00:00 | 7728 × 5152 |
+| iPhone 15 Pro HEIC | 06:02:33.409 +08:00 | 4032 × 3024 |
+
+**Remote review.** [Session tests](../Tests/FrameReviewAppTests/ServerCameraTests.swift) compared the local and remote readouts, checked retained selection and focus and exercised camera batches of 12, 12 and 3. The [wire probe](../tools/qualification/slug-wire-smoke.py) checked the Sony clock and dimensions, paired JPEG metadata, distinct previews, recovery after a lost reply, interrupted companion writes and unchanged downloads. These checks used temporary files on a Mac. A deployed SSH connection and a Linux host remain unverified for these changes.
+
+## Remote folders and Details · 28 December 2026
+
+**Regression run.** The Mac [disposable runner](../tools/qualification/run-tests.sh) passed 1,980 Swift Testing tests. XCTest recorded 234 cases with 13 optional fixture skips and no failures. The first run exposed sidebar tests that assumed Favorites ended the list and a rating that could miss a preceding headline edit. The rerun checked keyboard access to Add Server Folder with a local section collapsed. It also verified that a JPEG retained both the headline and the rating.
+
+**Remote edits.** The 16 [session tests](../Tests/FrameReviewAppTests/ServerSessionTests.swift) included reopening a named subfolder without browsing above it, autosaving in Details, typing during a delayed response, reverting a field in flight and applying only checked fields to a selection. [Pairing tests](../Tests/FrameReviewCoreTests/SlugProfileTests.swift) checked separate account keys and rejection of a changed host key.
+
+**Archive-1.** The dedicated Photos share contains four editable JPEGs and four corresponding public camera samples in Camera Originals. The deployed worker returned thumbnails and Fit previews. The portable source identifier still matched the previously tested worker. From the Air, the installed client negotiated write access and fetched a thumbnail. The Contact Sheet displayed all four JPEGs with the usual editable Caption, Headline, Keywords and Creator fields and no server toolbar. Pressing Return on Remote opened the picker. Choosing Camera Originals showed four photographs and enabled Add Folder. Cancelling returned to the same Contact Sheet.
+
+## Slug Server edit recovery · 27 December 2026
+
+**Mac regression checks.** The [disposable runner](../tools/qualification/run-tests.sh) passed 1,974 Swift Testing tests. XCTest recorded 234 cases with zero failures and 13 skips, including one camera test that passed in the separate worker run. The 12 remaining skips require other optional fixtures. A separate run passed eight main-app checks with the camera samples and all 11 [remote session tests](../Tests/FrameReviewAppTests/ServerSessionTests.swift). These covered a caption typed during a rating, an interrupted read, a rejected replacement, a missing reply across relaunch, Undo and partial batch results.
+
+**Camera and host checks.** The worker passed 12 tests on the Air’s APFS volume and 11 on Archive-1’s Btrfs volume. Both ran all 28 combinations of Sony ARW, Ricoh DNG, Canon CR3 and Nikon NEF with the seven save policies. The additional Mac test verified a 2,048-pixel Fit preview for a JPEG containing a smaller thumbnail. For the Linux writer handoff test, Docker’s default scratch filesystem initially made the connection read-only. The same build passed when both temporary directory settings pointed to the disposable Btrfs mount.
+
+**Recovery checks.** The [wire probe](../tools/qualification/slug-wire-smoke.py) downloaded two byte-identical JPEGs, lost a save reply, recovered the receipt and undid the edit. A separate run terminated its private worker after publishing an XMP sidecar and before embedding the caption in a Sony RAW. The restarted process identified a partial save. Undo removed only that sidecar. The RAW file still matched its original bytes.
+
+**Deployment.** The [source identifier](../tools/slug-server/source-id.py) matched across all 174 package, portable source and worker test files on the Air and Archive-1. The tested builder and deployed runtime contained byte-identical worker executables. The previous Mac client, the new Release build and the installed app each retrieved the temporary thumbnail over the restricted SSH connection. After removing that verified test JPEG, the installed app saw the same writable, empty Photos root. The server had zero receipts. Both installations retain a rollback copy.
+
+**Folder size.** On the Air, seven edits to one existing sidecar over a local pipe had a median of about 1.5–1.7 ms at 24, 1,000 and 5,000 photographs. Before the change the same 5,000-photo case took 129.6 ms. Validating an unchanged listing still took about 63 ms at 5,000. A 200-photo batch took about 723 ms with the existing receipt format. These measurements cover a local Release worker and synthetic JPEGs. They exclude network latency, camera rendering and the Mac interface.
+
+## Slug Server · 27 December 2026
+
+**Regression run.** The Mac [disposable runner](../tools/qualification/run-tests.sh) passed 1,963 Swift Testing tests and 215 XCTest cases, with 12 optional fixture skips. This includes opening an older shortcut set and reporting interrupted saves without offering Undo for unidentified targets. macOS timed out enabling XCUITest automation before its first UI gesture.
+
+**Integrated review.** A native accessibility probe opened Archive-1 under Remote on the MacBook Air. The main Contact Sheet listed the three test captures in about two seconds. A subfolder displayed four camera samples. Return opened the Ricoh DNG in Preview with the normal filmstrip and Details. With A and B selected in the test root, rating C in Preview left A and B selected. Undo restored C’s previous rating. Download Selected copied A and B byte for byte. Closing the verifier’s SSH process hid the photos and Download Selected. Reconnect restored both selections. A second pass from the installed app returned identical Contact Sheet and Preview screenshots. After the test images were removed, connecting again showed the empty Photos root without stale thumbnails.
+
+**Saving.** The [worker tests](../Tests/SlugWorkerTests/SlugWorkerTests.swift) passed all 28 camera and save-mode combinations on APFS and Linux Btrfs. Each run used disposable Sony ARW, Nikon NEF, Canon CR3 and Ricoh DNG samples with a generated JPEG and an existing XMP sidecar. The test checked the changed files, Unicode caption, physical JPEG IPTC caption when applicable, headline, unrelated credit and each image’s modification time. Undo restored the original bytes. The Linux test initially crashed reading the DTD of an XML document without one. The corrected reader checks the document’s child nodes on Linux and still rejects declared document types before parsing.
+
+**Caption compatibility.** A test on Archive-1 rejected a new caption while comparing effective values. Using the renderer’s verified sidecar snapshot corrected the XMP result. Independent inspection found the JPEG’s legacy caption missing. The shared renderer now reads the legacy fields from the same serialized and reparsed packet. Linux checks confirmed both JPEG XMP and IPTC with and without a previous IPTC block. For the Air’s Details edit and Preview rating, the worker’s receipts showed that Undo restored the previous JPEG and sidecar bytes each time. The other two JPEGs and the paired RAW were unchanged. The [independent ExifTool comparison](slug-server-maintenance.md#what-the-air-comparison-showed) verifies the paired save, Undo and four camera outputs.
+
+**Reproducibility.** The [source comparison](../tools/slug-server/source-id.py) matched all 171 package, portable source and test files in the checkout, extracted bundle and Archive-1 build tree. Changing one test in a temporary extraction changed the identifier. The runtime binary matched the tested builder.
+
+**Recovery.** On the Mac, [a separate process](../tools/qualification/slug-wire-smoke.py) lost the reply after submitting a rating. Reopening the worker recovered the result by job ID and Undo removed the sidecar. Two selected downloads matched their inputs. A damaged file had no preview and the other three thumbnails arrived. In a second check, terminating the worker during a 48-photo sidecar edit left two confirmed files and one uncertain file in the receipt. Three sidecars were present. Reusing the job ID made no additional writes.
+
+**Local timing.** The [measurement script](../tools/qualification/slug-server-metrics.py) used the Mac debug worker and 12 copies of the same ARW and JPEG pair. Reading the header ranges reduced median metadata time from 155.1 to 31.7 ms across seven requests per build. The updated worker returned the first 12 thumbnails in 211.7 ms (816,892 reply bytes). One Fit preview took a median of 101.1 ms over three requests. The median unchanged listing took 2.7 ms across five requests and used 16 reply bytes. These timings exclude SSH and network latency.
+
 ## Command rules and queue order · 21 December 2026
 
 The Release app and its RAW preview service both report **0.1.32 (38)**. The comparison used the working tree at the start of this change, including local edits. After the queue and file handling simplifications, all 96 groups passed in one [qualification run](../tools/qualification/run-model-tests.py), including all seven required camera checks. The run skipped 37 optional tests. Five of those ran separately on supported camera samples during the earlier compatibility review.

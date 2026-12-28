@@ -19,6 +19,8 @@ struct EditorialMetadataInspector<Status: View>: View {
     let discard: () -> Void
     let configure: () -> Void
     let move: ([InspectorField], InspectorField?, InspectorFieldCollection) -> Void
+    var remote: ServerReview? = nil
+    var remoteKeys = [String]()
     @ViewBuilder let status: () -> Status
     @State private var replacing: Set<InspectorField> = []
     @State private var retainedRows: Set<InspectorField> = []
@@ -31,7 +33,7 @@ struct EditorialMetadataInspector<Status: View>: View {
         let available = draft.availableFields
         VStack(spacing: 0) {
             header(available.intersection(layout.visibleMetadataFields(includingExtended: true)))
-            if !draft.isPaste {
+            if !draft.isPaste && (remote == nil || remote?.supportsBatchTemplates == true && remote?.writable == true) {
                 TemplateEditor(workspace: workspace, mode: mode, direct: draft)
                     .padding(.horizontal, 8).padding(.vertical, 4)
             }
@@ -181,7 +183,8 @@ struct EditorialMetadataInspector<Status: View>: View {
     }
 
     private func value(for field: InspectorField) -> SelectionMetadataFieldState {
-        session?.value(for: field) ?? draft.value(for: field)
+        if let remote { return remote.value(for: field, keys: remoteKeys) }
+        return session?.value(for: field) ?? draft.value(for: field)
     }
 
     private func fieldMenu(_ field: InspectorField) -> some View {
@@ -193,6 +196,7 @@ struct EditorialMetadataInspector<Status: View>: View {
             }
             Button("Reset Field") {
                 if let session { workspace.resetSelectionMetadataField(field, in: session.scope) }
+                else if remote != nil { draft.reset(field) }
                 replacing.remove(field)
             }
             .disabled(draft.edits[field] == nil && !replacing.contains(field)
@@ -231,19 +235,21 @@ struct EditorialMetadataInspector<Status: View>: View {
             let proposed = value.nonemptyEdit.map(SelectionMetadataFieldState.shared) ?? .empty
             guard proposed != self.value(for: field) else { return }
         }
-        if let session { workspace.editSelectionMetadata(field, value: value, in: session.scope) }
+        if let remote { remote.editFromDetails(field, value: value, keys: remoteKeys, mode: mode) }
+        else if let session { workspace.editSelectionMetadata(field, value: value, in: session.scope) }
         else { draft.edit(field, value: value) }
     }
 
     private func editKeywords(_ text: String) {
-        if let session { workspace.editSelectionKeywords(text, in: session.scope) }
+        if let remote { remote.editFromDetails(.metadata(.keywords), value: .text(text), keys: remoteKeys, mode: mode) }
+        else if let session { workspace.editSelectionKeywords(text, in: session.scope) }
         else { draft.editKeywords(text) }
     }
 
     private var footer: some View {
         let canApply = canEdit && apply.isEnabled
         let clears = draft.checked.count { value(for: $0) == .empty }
-        let count = session?.scope.count ?? 1
+        let count = session?.scope.count ?? max(1, remoteKeys.count)
         let applyTitle = draft.isPaste || count == 1 ? "Apply" : "Apply to \(count.formatted()) Photos"
         return HStack(spacing: 8) {
             if draft.hasInvalidKeywords {

@@ -32,7 +32,7 @@ final class BatchTemplateSession {
 
     var hasActiveRuns: Bool { activeRunCount > 0 }
     var busy: Bool { hasActiveRuns }
-    /// Editing and loading the reusable template stay enabled while submitted runs execute in `MetadataWorker`.
+    /// Editing and loading stay enabled while the local or server worker applies an earlier template.
     var canEditTemplate: Bool { true }
 
     var preparation: Task<Void, Never>? {
@@ -201,8 +201,13 @@ extension Workspace {
         guard let previous, previous.origin != origin || previous.editing.hasChanges
                 || previous.editing.differs(from: batchEditor.editing.draft) else { return }
         let change = BatchTemplateLoad(before: previous, after: .init(batchEditor))
-        let action = beginReviewAction("Load Template", leases: [], targets: [])
-        reviewUndoHistory.finish(action, with: .templateLoad(change))
+        if let history = serverReview?.historyStore {
+            let action = history.begin("Load Template", leases: [], targets: [], id: UUID())
+            history.finish(action, with: .templateLoad(change))
+        } else {
+            let action = beginReviewAction("Load Template", leases: [], targets: [])
+            reviewUndoHistory.finish(action, with: .templateLoad(change))
+        }
     }
 
     func showBatchTemplate(in window: ReviewWindow, loading: (@MainActor @Sendable () -> Void)? = nil) {

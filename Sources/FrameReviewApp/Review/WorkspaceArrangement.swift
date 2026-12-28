@@ -1,7 +1,19 @@
 import FrameReviewCore
 import Foundation
 
+/// Complete each write in the history that accepted it, even after navigation.
+struct ArrangementWrite {
+    let history: ReviewUndoHistory
+    let action: ReviewHistoryAction
+    var change: ReviewArrangementChange
+}
+
 extension Workspace {
+    private func layoutHistory(in tab: ReviewTab) -> ReviewUndoHistory {
+        if let server = serverReview, server.tab === tab { return server.historyStore }
+        return reviewUndoHistory
+    }
+
     func resetArrangement(in tab: ReviewTab) {
         tab.arrangementTask?.cancel()
         tab.arrangementTask = nil
@@ -17,7 +29,8 @@ extension Workspace {
 
     func synchronizeArrangement(in tab: ReviewTab) {
         guard tab.sort == .arrangement || tab.arrangement != nil,
-              let folder = tab.arrangementFolderIdentity, !tab.isLoading, !replayingArrangement(in: folder) else { return }
+              let folder = tab.arrangementFolderIdentity, !tab.isLoading, !replayingArrangement(in: tab),
+              !tab.arrangementLoading || tab.requestedArrangementGeneration != nil else { return }
         if tab.arrangementFolder != folder {
             resetArrangement(in: tab)
             tab.arrangementFolder = folder
@@ -74,9 +87,9 @@ extension Workspace {
     }
 
     func canMakeArrangement(in tab: ReviewTab) -> Bool {
-        guard let folder = tab.arrangementFolderIdentity else { return false }
+        guard tab.arrangementFolderIdentity != nil else { return false }
         return tab.id == activeID && tab.canReviewPhotos && !tab.isLoading && !tab.arrangementLoading
-            && !hasReviewModal && !isQuitting && !tab.visible.isEmpty && !replayingArrangement(in: folder)
+            && !hasReviewModal && !isQuitting && !tab.visible.isEmpty && !replayingArrangement(in: tab)
     }
 
     func makeArrangement(in tab: ReviewTab) {
@@ -120,13 +133,15 @@ extension Workspace {
     func resetSurveyRows() {
         guard let tab = activeTab, tab.mode == .survey, tab.survey.grouping.rows != nil,
               !hasReviewModal, !isQuitting, !tab.arrangementLoading else { return }
-        changeSurveyRows(SurveyRowChange(tab.survey.grouping, rows: nil))
+        changeSurveyRows(SurveyRowChange(tab.survey.grouping, rows: nil), in: tab)
     }
 
-    private func changeSurveyRows(_ change: SurveyRowChange) {
-        let action = beginReviewAction("\(ReviewMode.survey.rawValue) layout", leases: [], targets: [])
+    private func changeSurveyRows(_ change: SurveyRowChange, in tab: ReviewTab) {
+        let history = layoutHistory(in: tab)
+        guard history.replaying == nil else { return }
+        let action = history.begin("\(ReviewMode.survey.rawValue) layout", leases: [], targets: [])
         change.apply(.redo)
-        reviewUndoHistory.finish(action, with: .surveyRows(change))
+        history.finish(action, with: .surveyRows(change))
     }
 
     @discardableResult
@@ -140,10 +155,10 @@ extension Workspace {
         if order == tab.survey.frames.map(\.id) {
             guard rows.map(\.count) != tab.survey.rowCounts else { return false }
             // Moving the first photo down or the last photo up can change only a row break.
-            changeSurveyRows(rowChange)
+            changeSurveyRows(rowChange, in: tab)
             return true
         }
-        guard let folder = tab.arrangementFolderIdentity, !replayingArrangement(in: folder) else { return false }
+        guard let folder = tab.arrangementFolderIdentity, !replayingArrangement(in: tab) else { return false }
         let generation = tab.captureGeneration, lease = tab.lease
         let sort = tab.sort, reverse = tab.reverse, slot = tab.customSortSlot
         let current = tab.survey.frames
@@ -181,10 +196,10 @@ extension Workspace {
                 installArrangement(next, frames: frames, ids: ids, in: tab)
                 var history = recordArrangementAction(before: before, after: next, in: tab, folder: folder)
                 rowChange.apply(.redo)
-                history.1.surveyRows = rowChange
-                history.1.surveySort = sort
-                history.1.surveyReverse = reverse
-                history.1.surveyCustomSlot = slot
+                history.change.surveyRows = rowChange
+                history.change.surveySort = sort
+                history.change.surveyReverse = reverse
+                history.change.surveyCustomSlot = slot
                 saveArrangement(next, for: folder, history: history)
                 changeFilters()
             } catch {
@@ -201,6 +216,35 @@ extension Workspace {
         }
         while let write = arrangementWrites.values.first { await write.value }
         return pendingArrangements.isEmpty
+    }
+
+    /// A recovered receipt may be the first thing we see after reopening a
+    /// folder. Its previous revisions can still be in the Mac's saved order.
+    func retainServerArrangement(_ revisions: [String: String], in tab: ReviewTab) async {
+        guard !revisions.isEmpty, serverReview?.tab === tab, let folder = tab.arrangementFolderIdentity else { return }
+        await tab.arrangementTask?.value
+        var saved: ReviewArrangement?
+        if tab.arrangement == nil, pendingArrangements[folder] == nil {
+            do { saved = try await arrangementStore.load(for: folder) }
+            catch {
+                notice = "Couldn’t open the saved arrangement. \(error.localizedDescription)"
+                return
+            }
+        }
+        guard serverReview?.tab === tab, tab.arrangementFolderIdentity == folder,
+              var arrangement = tab.arrangement ?? pendingArrangements[folder] ?? saved else { return }
+        let updates = Dictionary(uniqueKeysWithValues: revisions.map {
+            ("revision/" + $0.key, "revision/" + $0.value)
+        })
+        guard arrangement.replaceVerifiedImages(updates) else { return }
+        tab.arrangementTask?.cancel()
+        tab.arrangementTask = nil
+        tab.arrangementLoading = false
+        tab.requestedArrangementGeneration = nil
+        tab.arrangementFolder = folder
+        tab.arrangement = arrangement
+        tab.arrangementGeneration = nil
+        saveArrangement(arrangement, for: folder)
     }
 
     // A saved arrangement can exist even when this tab opened using Filename.
@@ -259,18 +303,25 @@ extension Workspace {
     }
 
     private func recordArrangementAction(before: ReviewArrangement?, after: ReviewArrangement, in tab: ReviewTab,
-                                         folder: String) -> (ReviewHistoryAction, ReviewArrangementChange) {
-        let action = beginReviewAction("photo arrangement", leases: [tab.lease], targets: [])
-        return (action, ReviewArrangementChange(folder: folder, before: before, after: after))
+                                         folder: String) -> ArrangementWrite {
+        let history = layoutHistory(in: tab)
+        let action = history.begin("photo arrangement", leases: [tab.lease], targets: [])
+        return ArrangementWrite(history: history, action: action,
+                                change: ReviewArrangementChange(folder: folder, before: before, after: after))
     }
 
-    private func replayingArrangement(in folder: String) -> Bool {
-        guard case .arrangement(let change) = reviewUndoHistory.replaying?.effect else { return false }
-        return change.folder == folder
+    private func replayingArrangement(in tab: ReviewTab) -> Bool {
+        guard case .arrangement(let change) = layoutHistory(in: tab).replaying?.effect else { return false }
+        return change.folder == tab.arrangementFolderIdentity
+    }
+
+    private func arrangementTabs(for folder: String) -> [ReviewTab] {
+        if let remote = serverReview?.tab, remote.arrangementFolderIdentity == folder { return [remote] }
+        return tabs.filter { $0.arrangementFolderIdentity == folder }
     }
 
     func replayHistoryArrangement(_ change: ReviewArrangementChange, direction: ReviewHistoryDirection) async throws {
-        let openTabs = tabs.filter { $0.arrangementFolderIdentity == change.folder }
+        let openTabs = arrangementTabs(for: change.folder)
         for tab in openTabs { await tab.arrangementTask?.value }
         await arrangementWrites[change.folder]?.value
         guard pendingArrangements[change.folder] == nil else {
@@ -278,8 +329,10 @@ extension Workspace {
         }
         let before = direction == .undo ? change.after : change.before
         let after = direction == .undo ? change.before : change.after
-        let restored = try await arrangementStore.restore(after, replacing: before, for: change.folder)
-        for tab in tabs where tab.arrangementFolderIdentity == change.folder {
+        let restored = try await arrangementStore.restore(
+            after, replacing: before, for: change.folder, includingArrivals: openTabs.first?.arrangement
+        )
+        for tab in arrangementTabs(for: change.folder) {
             if let prior = change.surveySort {
                 tab.sort = direction == .undo ? prior : .arrangement
                 tab.reverse = change.surveyReverse
@@ -305,7 +358,7 @@ extension Workspace {
     }
 
     private func saveArrangement(_ arrangement: ReviewArrangement, for folder: String,
-                                 history: (ReviewHistoryAction, ReviewArrangementChange)? = nil) {
+                                 history: ArrangementWrite? = nil) {
         if let history { arrangementUndoWrites[folder, default: []].append(history) }
         pendingArrangements[folder] = arrangement
         guard arrangementWrites[folder] == nil else { return }
@@ -320,19 +373,19 @@ extension Workspace {
                     if !histories.isEmpty, try await arrangementStore.load(for: folder) != snapshot {
                         throw CocoaError(.fileWriteUnknown)
                     }
-                    for (action, change) in histories {
+                    for write in histories {
+                        let change = write.change
                         let verified = ReviewArrangementChange(folder: folder, before: stored, after: change.after,
                                                               surveySort: change.surveySort, surveyReverse: change.surveyReverse,
                                                               surveyCustomSlot: change.surveyCustomSlot,
                                                               surveyRows: change.surveyRows)
-                        reviewUndoHistory.finish(action, with: .arrangement(verified))
+                        write.history.finish(write.action, with: .arrangement(verified))
                         stored = change.after
                     }
                     if pendingArrangements[folder] == snapshot { pendingArrangements[folder] = nil }
                 } catch {
-                    for (action, _) in histories { reviewUndoHistory.finish(action, with: nil) }
-                    for (action, _) in arrangementUndoWrites.removeValue(forKey: folder) ?? [] {
-                        reviewUndoHistory.finish(action, with: nil)
+                    for write in histories + (arrangementUndoWrites.removeValue(forKey: folder) ?? []) {
+                        write.history.finish(write.action, with: nil)
                     }
                     notice = "Couldn’t save the arrangement. \(error.localizedDescription)"
                     return

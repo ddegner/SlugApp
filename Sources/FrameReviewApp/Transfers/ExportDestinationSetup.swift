@@ -114,7 +114,9 @@ struct ExportDestinationSetup: View {
         if item.nativePlugin == .openWebsite { return 110 }
         let naming = form.exportNaming(for: item)
         let extras = (item.client != nil || naming.usesClient ? 40 : 0) + (naming.canGroup ? 40 : 0)
-        if item.movesOriginals { return CGFloat(306 + extras + (folderEnabled ? 40 : 0)) }
+        if item.movesOriginals {
+            return CGFloat(306 + extras + (folderEnabled ? 40 : 0) + (draft.remote == nil ? 0 : 36))
+        }
         guard let plugin = form.plugin else { return item.nativePlugin == .captureOneCatalog ? CGFloat(202 + extras) : 165 }
         let metadata = (plugin.descriptor.requestedFields ?? []).isEmpty ? 0 : 46
         let link = plugin.descriptor.providesShareURL == true ? 40 : 0
@@ -153,8 +155,14 @@ struct ExportDestinationSetup: View {
                 let files = (item.files ?? .primaryOriginal).files(for: capture)
                 guard let first = files.first else { installedApps = []; return }
                 let workspace = NSWorkspace.shared
-                let candidates = files.dropFirst().reduce(Set(workspace.urlsForApplications(toOpen: first.url))) {
-                    $0.intersection(workspace.urlsForApplications(toOpen: $1.url))
+                func applications(_ file: PhotoFile) -> [URL] {
+                    if draft.remote != nil, let type = UTType(filenameExtension: file.url.pathExtension) {
+                        return workspace.urlsForApplications(toOpen: type)
+                    }
+                    return workspace.urlsForApplications(toOpen: file.url)
+                }
+                let candidates = files.dropFirst().reduce(Set(applications(first))) {
+                    $0.intersection(applications($1))
                 }
                 installedApps = candidates.filter { ExternalEditorSelection(url: $0).availableURL != nil }
                     .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
@@ -167,15 +175,17 @@ struct ExportDestinationSetup: View {
                 form.error = nil
             }
         )) {
-            Text("Open in Place").tag(ApplicationFileAction.openInPlace)
-            Text("Move and Open").tag(ApplicationFileAction.moveAndOpen)
+            Text(draft.remote == nil ? "Open in Place" : "Choose Copy Folder Each Time").tag(ApplicationFileAction.openInPlace)
+            Text(draft.remote == nil ? "Move and Open" : "Save and Open").tag(ApplicationFileAction.moveAndOpen)
         }
         fileChoices
         if item.movesOriginals {
-            folderChoice("Move to")
+            folderChoice(draft.remote == nil ? "Move to" : "Copy to")
             optionalPattern("Subfolder", text: $options.subfolderPattern)
             groupingOptions
-            Text("Paired images and sidecars move together.").font(.callout).foregroundStyle(.secondary)
+            Text(draft.remote == nil ? "Paired images and sidecars move together." :
+                 "Copies include paired images and sidecars. This preset moves originals when used in a local folder.")
+                .font(.callout).foregroundStyle(.secondary)
         }
     }
 

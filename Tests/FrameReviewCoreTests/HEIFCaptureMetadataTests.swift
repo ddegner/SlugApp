@@ -42,6 +42,8 @@ struct HEIFCaptureMetadataTests {
         try withTemporaryDirectory { directory in
             let image = try nativeHEIC(in: directory)
             let before = try Data(contentsOf: image)
+            let facts = try CameraHeader.read(MetadataBuffer(bytes: before), suffix: "heic")
+            #expect(PhotoLibrary.originalCaptureText(for: facts) == "2024-02-29T23:02:57.0070+05:45")
             #expect(PhotoLibrary.captureDateCreatedText(for: image) == "2024-02-29T23:02:57.0070+05:45")
 
             let packet = try #require(BMFFCaptureMetadata(image: image)?.editorialPacket(from: image))
@@ -240,6 +242,8 @@ struct HEIFCaptureMetadataTests {
         let recorded = try await XMPStore().readEmbedded(image)
         #expect(recorded.iptc[.dateCreated] == .text("2024-06-16T06:02:33"))
         #expect(PhotoLibrary.captureDateCreatedText(for: image) == "2024-06-16T06:02:33.409+08:00")
+        let facts = try #require(try CaptureMetadataFile.withFile(image) { try CameraHeader.read($0, suffix: "heic") })
+        #expect(PhotoLibrary.originalCaptureText(for: facts) == "2024-06-16T06:02:33.409+08:00")
     }
 
     enum Layout: CaseIterable {

@@ -2400,6 +2400,37 @@ struct ReviewWindowTests {
         controller.update(generation: tab.layoutGeneration, ingestPresentation: presentation)
     }
 
+    @Test func remoteFolderShelfOpensByWheelAndAccessibilityWithoutLocalObservation() async throws {
+        try await ServerSessionTests().fixture(count: 3) { root, workspace, session, server in
+            let child = "Day #2 %"
+            try FileManager.default.createDirectory(at: root.appending(path: child), withIntermediateDirectories: false)
+            await server.checkFolder()
+            let tab = server.tab
+            tab.selection = [tab.visible[1].id]
+            let selection = tab.selection
+            let tickets = workspace.folderObservationBudget.activeCount
+            try await withPinchGrid(workspace, tab) { _, scroll, _, _ in
+                let surface = try #require(scroll as? GridScrollView)
+                surface.scrollWheel(with: TestContactSheetWheelEvent(delta: 4, time: 0))
+                #expect(tab.folderDrawer.isOpen && !tab.folderDrawer.isLoading)
+                let drawer = ContactSheetFolderDrawerView(workspace: workspace, tab: tab)
+                #expect(drawer.shelf.parent == nil)
+                #expect(drawer.shelf.children == [.remote([child])])
+                #expect(drawer.shelf.children.first?.name == child)
+                surface.scrollWheel(with: TestContactSheetWheelEvent(delta: -3, time: 0.6))
+                #expect(!tab.folderDrawer.isOpen)
+                #expect(surface.showFolderShelfForAccessibility())
+                #expect(!surface.showFolderShelfForAccessibility())
+                #expect(tab.folderDrawer.isOpen && !tab.folderDrawer.isLoading)
+                drawer.shelf.close()
+                #expect(!tab.folderDrawer.isOpen && tab.selection == selection)
+            }
+            #expect(workspace.folderObservationBudget.activeCount == tickets)
+            #expect(workspace.notice == nil && server.connected)
+            #expect(await session.downloads.isEmpty)
+        }
+    }
+
     @Test func contactSheetWheelRevealsTheFolderShelfAboveTheFirstRow() async throws {
         let names = (1...96).map { String(format: "Frame %03d.JPG", $0) }
         try await withReview(photoNames: names) { workspace, tab, _ in

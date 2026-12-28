@@ -7,6 +7,20 @@ struct PairedJPEGImportRequest: Identifiable {
     let input: MetadataBatchInput
 }
 
+/// Both sources present one review sheet. The approval closure retains the
+/// original local plan or the server's reviewed photo revisions.
+@MainActor
+struct PairedJPEGPreview {
+    struct Pair {
+        let capture: PhotoCapture
+        let changes: [PairedJPEGMetadataImportPlan.Change]
+    }
+    let importMode: PairedJPEGMetadataImportMode
+    let selectedCount: Int
+    let pairs: [Pair]
+    let apply: @MainActor () throws -> Void
+}
+
 extension Workspace {
     var canBeginPairedJPEGMetadataImport: Bool { canBeginPairedJPEGMetadataImport(in: activeReviewMode) }
 
@@ -15,19 +29,22 @@ extension Workspace {
     }
 
     func pairedJPEGImportAction(in mode: ReviewMode) -> ReviewCommandAction {
-        guard let input = pairedJPEGInput(in: mode) else { return .unavailable }
+        guard !isQuitting, !hasReviewModal, !transferReconnectIsKey,
+              let input = MetadataBatchInput(self, surface: mode, scope: .editing),
+              !input.pairedJPEGTargets.isEmpty else { return .unavailable }
+        if let issue = pairedJPEGProblem(input) {
+            return .init(isEnabled: false, reason: issue) {}
+        }
         let window = mode.window
         return ReviewCommandAction(isEnabled: true) {
             self.beginPairedJPEGMetadataImport(input, in: window)
         }
     }
 
-    private func pairedJPEGInput(in mode: ReviewMode) -> MetadataBatchInput? {
-        guard !isQuitting, !hasReviewModal, !transferReconnectIsKey,
-              let input = MetadataBatchInput(self, surface: mode, scope: .editing) else { return nil }
-        let targets = input.pairedJPEGTargets
-        guard !targets.isEmpty, batchScopeIssue(input.tab, lease: input.lease, captures: targets) == nil else { return nil }
-        return input
+    private func pairedJPEGProblem(_ input: MetadataBatchInput) -> String? {
+        if let serverReview { return serverReview.importProblem(input) }
+        guard !input.tab.isRemote else { return "Reconnect to the server." }
+        return batchScopeIssue(input.tab, lease: input.lease, captures: input.pairedJPEGTargets)?.localizedDescription
     }
 
     func beginPairedJPEGMetadataImport(in window: ReviewWindow) {
@@ -41,9 +58,20 @@ extension Workspace {
               !input.tab.isLoading, input.tab.canReviewPhotos,
               reviewMode(for: window) == input.surface,
               input.matches(activeTab),
-              batchScopeIssue(input.tab, lease: input.lease, captures: input.pairedJPEGTargets) == nil
+              !input.pairedJPEGTargets.isEmpty, pairedJPEGProblem(input) == nil
         else { return }
         pairedJPEGImport = PairedJPEGImportRequest(window: window, input: input)
+    }
+
+    func preparePairedJPEGPreview(
+        _ mode: PairedJPEGMetadataImportMode, request: PairedJPEGImportRequest
+    ) async throws -> PairedJPEGPreview {
+        if let serverReview { return try await serverReview.previewJPEGImport(mode, request: request) }
+        let local = try await preparePairedJPEGMetadataImport(mode, request: request)
+        let pairs = local.targets.map { PairedJPEGPreview.Pair(capture: $0.capture, changes: $0.jpegImport?.changes ?? []) }
+        return PairedJPEGPreview(importMode: mode, selectedCount: local.selection.count, pairs: pairs) {
+            _ = try self.applyBatchTemplate(local)
+        }
     }
 
     func preparePairedJPEGMetadataImport(
@@ -62,7 +90,7 @@ struct PairedJPEGImportView: View {
     let request: PairedJPEGImportRequest
     @Environment(\.dismiss) private var dismiss
     @State private var mode: PairedJPEGMetadataImportMode = .fillMissing
-    @State private var review: BatchTemplateReview?
+    @State private var review: PairedJPEGPreview?
     @State private var issue: String?
 
     var body: some View {
@@ -94,15 +122,15 @@ struct PairedJPEGImportView: View {
         .task(id: mode) { await loadPreview(mode) }
     }
 
-    private var approvedReview: BatchTemplateReview? {
+    private var approvedReview: PairedJPEGPreview? {
         guard let review, review.importMode == mode, issue == nil,
-              review.targets.contains(where: { $0.jpegImport?.changes.isEmpty == false }) else { return nil }
+              review.pairs.contains(where: { !$0.changes.isEmpty }) else { return nil }
         return review
     }
 
-    private func preview(_ review: BatchTemplateReview) -> some View {
-        let changed = review.targets.filter { $0.jpegImport?.changes.isEmpty == false }
-        let skipped = review.selection.count - review.targets.count
+    private func preview(_ review: PairedJPEGPreview) -> some View {
+        let changed = review.pairs.filter { !$0.changes.isEmpty }
+        let skipped = review.selectedCount - review.pairs.count
         return VStack(alignment: .leading, spacing: 8) {
             if skipped > 0 {
                 Text("\(skipped) selected photos have no unambiguous RAW+JPEG pair.")
@@ -112,13 +140,13 @@ struct PairedJPEGImportView: View {
                 Text("The paired JPEGs have no metadata to import in this mode.")
                     .foregroundStyle(.secondary)
             } else {
-                Text("\(changed.count) of \(review.targets.count) pairs will change.")
+                Text("\(changed.count) of \(review.pairs.count) pairs will change.")
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {
                         ForEach(changed, id: \.capture.id) { target in
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(target.capture.filename).fontWeight(.medium)
-                                ForEach(target.jpegImport?.changes ?? [], id: \.field) { change in
+                                ForEach(target.changes, id: \.field) { change in
                                     HStack(alignment: .firstTextBaseline) {
                                         Text(change.field).foregroundStyle(.secondary)
                                             .frame(width: 125, alignment: .leading)
@@ -143,7 +171,7 @@ struct PairedJPEGImportView: View {
         review = nil
         issue = nil
         do {
-            let result = try await workspace.preparePairedJPEGMetadataImport(mode, request: request)
+            let result = try await workspace.preparePairedJPEGPreview(mode, request: request)
             try Task.checkCancellation()
             review = result
         } catch is CancellationError {
@@ -155,7 +183,7 @@ struct PairedJPEGImportView: View {
     private func apply() {
         guard let review = approvedReview else { return }
         do {
-            _ = try workspace.applyBatchTemplate(review)
+            try review.apply()
             dismiss()
         } catch {
             issue = error.localizedDescription

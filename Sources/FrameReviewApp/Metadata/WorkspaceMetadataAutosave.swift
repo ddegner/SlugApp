@@ -1,6 +1,26 @@
 import Foundation
 import FrameReviewCore
 
+/// Both local and remote Details edits use the same quiet interval.
+@MainActor
+final class MetadataAutosaveTimer {
+    private var timer: Task<Void, Never>?
+
+    func schedule(on clock: ReviewDebounceClock, save: @escaping @MainActor () -> Void) {
+        timer?.cancel()
+        timer = Task {
+            do { try await clock.sleep(.milliseconds(450)) } catch { return }
+            guard !Task.isCancelled else { return }
+            save()
+        }
+    }
+
+    func stopTimer() {
+        timer?.cancel()
+        timer = nil
+    }
+}
+
 @MainActor
 final class MetadataAutosave {
     let tab: ReviewTab
@@ -13,7 +33,7 @@ final class MetadataAutosave {
     fileprivate var frozenBarrierOrder: [UUID] = []
     fileprivate var submitted = false
     fileprivate var finishing = false
-    private var timer: Task<Void, Never>?
+    private let timer = MetadataAutosaveTimer()
 
     var isFrozen: Bool { !frozenBarrierOrder.isEmpty }
     var earliestFrozenBarrierID: UUID? { frozenBarrierOrder.first }
@@ -35,18 +55,10 @@ final class MetadataAutosave {
     }
 
     func schedule(on clock: ReviewDebounceClock, save: @escaping @MainActor () -> Void) {
-        timer?.cancel()
-        timer = Task {
-            do { try await clock.sleep(.milliseconds(450)) } catch { return }
-            guard !Task.isCancelled else { return }
-            save()
-        }
+        timer.schedule(on: clock, save: save)
     }
 
-    func stopTimer() {
-        timer?.cancel()
-        timer = nil
-    }
+    func stopTimer() { timer.stopTimer() }
 
     func matches(_ current: PhotoCapture) -> Bool {
         capture.matchesEditTarget(current)

@@ -227,6 +227,18 @@ Track pending work internally. A successful save needs no message or field label
 
 The activity queue shows what is pending, running, done, stopped and failed. The worker does not depend on the Mac interface, so it could later run remotely using the same rules.
 
+### Slug Server
+
+**Generate previews beside the photographs. Remember them on the Mac.**
+
+The photographer can start with an unfamiliar folder. Work begins when they open it. Serve the photographs they can see first, then the few they are likely to inspect next. Leave the rest of the archive alone. End the worker when the session and its accepted work are settled.
+
+**Losing a cache should cost only time.** The photographs and their sidecars hold the photographer’s decisions. Each Mac can forget every thumbnail without losing a single rating.
+
+**Protect the next keystroke.** Keep focus, selection and unfinished text with the photographer. Distance cannot change which photo an instruction affects. A late preview or confirmation must never undo a newer decision.
+
+**Account for every edit.** When a connection breaks, ask the worker what reached disk. Preserve the difference between a verified change, a failure and an unknown result. Never repeat an edit just because its reply was lost.
+
 ### Keep safeguards proportionate
 
 **What mistake by Slug: does this check prevent?** Keep the simplest protection where that mistake could happen. Trust the operating system and the worker to perform their responsibilities. Remove duplicate checks.

@@ -391,8 +391,16 @@ public struct MetadataTemplatePreparation: Sendable {
             captures, includesGPS: looksUpGPS, readOrder: readOrder ?? self.readOrder,
             stop: stop, reader: resolver.readGPSReport
         ) : [:]
+        return try await resolvePlaces(reports: reports, lookupAllowed: lookupAllowed, resolver: resolver, stop: stop)
+    }
+
+    public func resolvePlaces(
+        reports: [String: CaptureGPSReport], lookupAllowed: Bool, resolver: MetadataLocationResolver,
+        stop: @escaping @Sendable () -> Bool = { false }
+    ) async throws -> MetadataTemplatePlaces {
         if stop() { throw CancellationError() }
         try Task.checkCancellation()
+        let looksUpGPS = lookupAllowed && !requestedGPSFields.isEmpty
         let candidates = looksUpGPS ? lookupCandidates(reports) : []
         var results: IngestPlaceResults?
         if !candidates.isEmpty {

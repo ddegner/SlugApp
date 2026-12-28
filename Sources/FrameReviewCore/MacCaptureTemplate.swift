@@ -1,13 +1,20 @@
 import Foundation
 import FrameReviewMetadata
+import SlugWire
 
 extension CaptureTemplateDate {
-    public init(_ capture: PhotoCapture) {
+    public init(_ capture: PhotoCapture, facts: RemoteTemplateFacts) {
+        self.init(cameraClock: facts.camera.flatMap { PhotoLibrary.originalCaptureText(for: $0) },
+                  birth: capture.primary.created, modified: capture.primary.modified, readsCompanion: facts.usedCompanion)
+    }
+
+    public init(_ capture: PhotoCapture, fileDatesFrom original: PhotoFile? = nil) {
         let primary = capture.primary
         let primaryClock = PhotoLibrary.originalCaptureText(for: primary.url)
         let companion = capture.isPair ? capture.raster : nil
+        let dates = original ?? primary
         self.init(cameraClock: primaryClock ?? companion.flatMap { PhotoLibrary.originalCaptureText(for: $0.url) },
-                  birth: primary.created, modified: primary.modified, readsCompanion: primaryClock == nil && companion != nil)
+                  birth: dates.created, modified: dates.modified, readsCompanion: primaryClock == nil && companion != nil)
     }
 }
 

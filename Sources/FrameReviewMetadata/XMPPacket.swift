@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationXML)
+import FoundationXML
+#endif
 
 package struct XMPProperty {
     package let prefix: String
@@ -163,7 +166,13 @@ package struct XMPPacket {
         } catch {
             throw XMPStoreError.invalidPacket
         }
-        guard document.dtd == nil, let root = document.rootElement() else {
+        #if os(Linux)
+        // FoundationXML 6.4.4 traps when reading dtd on a document without one.
+        guard !(document.children ?? []).contains(where: { $0 is XMLDTD }) else { throw XMPStoreError.invalidPacket }
+        #else
+        guard document.dtd == nil else { throw XMPStoreError.invalidPacket }
+        #endif
+        guard let root = document.rootElement() else {
             throw XMPStoreError.invalidPacket
         }
         if Self.matches(root, name: "RDF", uri: Self.rdfNamespace) {

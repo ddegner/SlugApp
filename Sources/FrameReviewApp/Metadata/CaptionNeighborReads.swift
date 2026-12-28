@@ -111,7 +111,11 @@ extension Workspace {
                 ? captionDestination(in: tab, from: id, surfaceMode: surfaceMode, direction: direction)
                 : tab.navigationTarget(by: direction, surfaceMode: surfaceMode, from: id)
         }
-        metadataReads.prepare(photos, in: tab, workspace: self)
+        if let server = serverReview, server.tab === tab {
+            server.prepareNeighbors(photos.map(\.id))
+        } else if !tab.isRemote {
+            metadataReads.prepare(photos, in: tab, workspace: self)
+        }
     }
 
     func captionDestination(in tab: ReviewTab, from id: String, surfaceMode: ReviewMode, direction: Int) -> PhotoCapture? {
@@ -121,6 +125,10 @@ extension Workspace {
     }
 
     func canAdvanceMetadata(to candidate: PhotoCapture, in tab: ReviewTab) -> Bool {
-        !marksStore.entry(for: candidate.id).isPending && canWriteMetadata(for: candidate, in: tab)
+        guard !marksStore.entry(for: candidate.id).isPending else { return false }
+        if let server = serverReview, server.tab === tab {
+            return server.canAdvance(to: candidate.id)
+        }
+        return canWriteMetadata(for: candidate, in: tab)
     }
 }

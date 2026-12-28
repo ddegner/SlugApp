@@ -5,7 +5,6 @@ import UniformTypeIdentifiers
 struct ShortcutSettingsView: View {
     let library: ShortcutLibrary
 
-    @Environment(\.colorScheme) private var colorScheme
     @State private var selectedPresetID: String?
     @State private var search = ""
     @FocusState private var searchHasFocus: Bool
@@ -29,34 +28,37 @@ struct ShortcutSettingsView: View {
     }
 
     private var content: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            profileControls
-            TextField("Search commands or shortcuts", text: $search)
-                .textFieldStyle(.roundedBorder)
-                .focused($searchHasFocus)
-                .accessibilityLabel("Search keyboard shortcuts")
-                .commandOption(.shortcutSearch)
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 12) {
+                profileControls
+                TextField("Search commands or shortcuts", text: $search)
+                    .textFieldStyle(.roundedBorder)
+                    .reviewInputOutline()
+                    .focused($searchHasFocus)
+                    .accessibilityLabel("Search keyboard shortcuts")
+                    .commandOption(.shortcutSearch)
+            }
+            .padding([.horizontal, .top], 20)
 
             let groups = ShortcutCommandGroup.matching(search, in: preset)
             if groups.isEmpty {
                 ContentUnavailableView.search(text: search)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                List(groups) { group in
-                    Section(group.title) {
-                        ForEach(group.commands, id: \.self) { command in
-                            shortcutRow(command, in: preset)
+                SettingsForm {
+                    ForEach(groups) { group in
+                        Section(group.title) {
+                            ForEach(group.commands, id: \.self) { command in
+                                shortcutRow(command, in: preset)
+                            }
                         }
                     }
                 }
-                .listStyle(.inset(alternatesRowBackgrounds: true))
-                .scrollContentBackground(colorScheme == .dark ? .hidden : .automatic)
                 .accessibilityLabel("Shortcut commands")
             }
 
             fileControls
         }
-        .padding(12)
         .background {
             WindowKeyHandler(isEnabled: recording != nil, onKeyDown: captureKey, onDeactivate: { recording = nil })
                 .frame(width: 0, height: 0)
@@ -109,7 +111,7 @@ struct ShortcutSettingsView: View {
     private var profileControls: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
-                Picker("Shortcut Set", selection: Binding(get: { preset.id }, set: { id in
+                Picker(selection: Binding(get: { preset.id }, set: { id in
                     recording = nil
                     status = nil
                     selectedPresetID = id
@@ -117,6 +119,8 @@ struct ShortcutSettingsView: View {
                     ForEach(library.presets, id: \.id) { choice in
                         Text(choice.name).tag(choice.id)
                     }
+                } label: {
+                    Text(CommandOption.shortcutSet.title).font(.headline)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .commandOption(.shortcutSet)
@@ -152,13 +156,17 @@ struct ShortcutSettingsView: View {
             .disabled(library.loadError != nil)
 
             HStack {
-                Text("Active: \(library.activePreset.name)")
+                if preset.id == library.activePresetID {
+                    Text("This set is active.")
+                } else {
+                    Text("Using \(library.activePreset.name)")
+                }
                 Spacer(minLength: 8)
                 if preset.isBuiltIn {
-                    Text("Duplicate a built-in set to edit it.")
+                    Text("Duplicate this set to edit its shortcuts.")
                 }
             }
-            .font(.caption)
+            .font(.callout)
             .foregroundStyle(.secondary)
         }
     }
@@ -216,13 +224,13 @@ struct ShortcutSettingsView: View {
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
                 .fixedSize()
+                .help("Manage the shortcut for \(title)")
             }
         }
-        .padding(.vertical, 2)
     }
 
     private var fileControls: some View {
-        HStack(spacing: 8) {
+        SettingsFooter {
             Button("Import…", action: importSet)
                 .disabled(library.loadError != nil)
                 .help("Import a shortcut set without activating it.")

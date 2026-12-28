@@ -32,7 +32,7 @@ final class GridScrollView: NSScrollView {
     @objc func showFolderShelfForAccessibility() -> Bool {
         guard let owner, owner.acceptsContactSheetScrolling, !owner.folderShelfIsOpen else { return false }
         owner.setFolderShelfVisible(true)
-        return true
+        return owner.folderShelfIsOpen
     }
 
     override func magnify(with event: NSEvent) {

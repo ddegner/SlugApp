@@ -30,6 +30,12 @@ final class Workspace {
     @ObservationIgnored let defaults: UserDefaults
     @ObservationIgnored let access: FolderAccess
     @ObservationIgnored let media: MediaPipeline
+    let serverFolders: ServerFolders
+    var addingServerFolder = false
+    var serverCopyDraft: ServerCopyDraft?
+    var serverTrash: ServerTrashBrowser?
+    let pendingServerSave: URL
+    var serverReview: ServerReview?
     let printLayout: PrintLayoutModel
     @ObservationIgnored private var memoryPressureObserver: ReviewMemoryPressureObserver?
     let metadataSaves: MetadataSaveCoordinator
@@ -74,11 +80,11 @@ final class Workspace {
     @ObservationIgnored private let usesTargetedFolderRefresh: Bool
 
     @ObservationIgnored let folderTabs = FolderTabsStore()
-    @ObservationIgnored private let reviewSessions: ReviewSessionStore
+    @ObservationIgnored let reviewSessions: ReviewSessionStore
     var tabs: [ReviewTab] { folderTabs.tabs }
     let sidebarRoots: SidebarRootStore
     let browser: FolderBrowserState
-    var activeID: UUID? { folderTabs.activeID }
+    var activeID: UUID? { serverReview?.tab.id ?? folderTabs.activeID }
     @ObservationIgnored var ingestTabActivationRevision = UUID()
 
     private func activeFolderDidChange(from previousID: UUID?) {
@@ -244,6 +250,7 @@ final class Workspace {
     }
     var photoTransferConflictAlert: NSAlert?
     var folderActionPrompt: FolderActionPrompt?
+    var serverFolderPrompt: ServerFolderPrompt?
     var pendingTrashCaptureIDs: Set<PhotoCapture.ID> {
         Set(transferWorkflow.pendingTrash.flatMap { $0.captures.map(\.id) })
     }
@@ -271,10 +278,10 @@ final class Workspace {
 
     var hasReviewModal: Bool {
         let hasReviewPicker = folderPicker.map { $0.draftID == nil || $0.draftID != dialog?.id } ?? false
-        return selectionMetadataState.departure != nil
+        return addingServerFolder || serverTrash != nil || serverCopyDraft != nil || selectionMetadataState.departure != nil
             || folderRenameInProgress || presentedRenameDraft != nil || hasReviewPicker
             || captureOneCatalogRequest != nil || pairedJPEGImport != nil
-            || photoTransferConflictAlert != nil || folderActionPrompt != nil
+            || photoTransferConflictAlert != nil || folderActionPrompt != nil || serverFolderPrompt != nil
     }
 
     func permitsReviewInteraction(in window: NSWindow) -> Bool {
@@ -294,9 +301,9 @@ final class Workspace {
     @ObservationIgnored private(set) var workspaceSaveError: String?
     @ObservationIgnored var arrangementWrites: [String: Task<Void, Never>] = [:]
     @ObservationIgnored var pendingArrangements: [String: ReviewArrangement] = [:]
-    @ObservationIgnored var arrangementUndoWrites: [String: [(ReviewHistoryAction, ReviewArrangementChange)]] = [:]
+    @ObservationIgnored var arrangementUndoWrites: [String: [ArrangementWrite]] = [:]
 
-    var activeTab: ReviewTab? { tabs.first { $0.id == activeID } }
+    var activeTab: ReviewTab? { serverReview?.tab ?? tabs.first { $0.id == activeID } }
     var activeFolderIsFavorite: Bool {
         guard let tab = activeTab else { return false }
         return favorites.contains { $0.path == tab.lease.url.path }
@@ -342,6 +349,7 @@ final class Workspace {
         let manager = FileManager.default
         let startup = startup ?? WorkspaceStartup(directory: supportDirectory, fault: transferFault)
         let support = startup.support
+        pendingServerSave = support.appendingPathComponent("PendingServerSave.json")
         let cache = supportDirectory?.appendingPathComponent("Cache", isDirectory: true) ?? manager.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Frame Review", isDirectory: true)
         let stateFile = startup.stateFile
@@ -376,6 +384,8 @@ final class Workspace {
         reviewActivity = ReviewActivityState(restored: delivery.unverifiedOutcomes, defaults: defaults)
         exports = ExportWorkflow(root: support.appending(path: "Export", directoryHint: .isDirectory), jobLog: jobLog)
         media = MediaPipeline(cacheDirectory: cache)
+        serverFolders = ServerFolders(url: support.appending(path: "ServerFolders.json"),
+                                      initial: supportDirectory == nil ? SlugProfile.accounts().first(where: { $0.profileID == nil }) : nil)
         printLayout = PrintLayoutModel(defaults: defaults, media: media)
         if let data = defaults.data(forKey: "reviewPreferences"),
            let decoded = try? JSONDecoder().decode(ReviewPreferences.self, from: data) {
@@ -510,6 +520,7 @@ final class Workspace {
                 quitPreparation = nil
                 if !ready { quitPhase = .idle }
             }
+            if let review = serverReview, !(await review.readyToQuit()) { return false }
             if batchEditor.busy {
                 guard confirm(.finishTemplate) else { return false }
                 await batchEditor.waitForAllRuns()
@@ -553,6 +564,7 @@ final class Workspace {
             await jobLog.flush()
             guard saved else { return false }
             ready = unsavedMetadataWarning.map { confirm(.unsavedMetadata($0)) } ?? true
+            if ready { await printLayout.finishForQuit() }
             return ready
         }
         quitPreparation = preparation
@@ -762,6 +774,7 @@ final class Workspace {
                              provisionalIngest: provisionalIngest)
             }) { return }
         }
+        if activateTab, !leaveSlugServer() { return }
         if activateTab, recordsBrowserVisit { cancelSidebarFolderOpen() }
         let visit = recordsBrowserVisit ? (reference ?? folderReference(for: lease)) : nil
         if let visit { sidebarRoots.add(visit) }
@@ -867,7 +880,7 @@ final class Workspace {
             )
         }
         #endif
-        guard tabs.contains(where: { $0 === tab }) else { return }
+        guard tabs.contains(where: { $0 === tab }), leaveSlugServer() else { return }
         if activeID != tab.id, deferSelectionMetadataDeparture(resume: { [weak self, weak tab] in
             guard let tab else { return }
             self?.activate(tab, recordsBrowserVisit: recordsBrowserVisit)
@@ -880,6 +893,7 @@ final class Workspace {
     }
 
     func close(_ tab: ReviewTab) {
+        if tab === serverReview?.tab { disconnectServer(); return }
         guard tabs.contains(where: { $0 === tab }) else { return }
         if deferSelectionMetadataDeparture(in: tab.id, resume: { [weak self, weak tab] in
             guard let tab else { return }
@@ -922,6 +936,7 @@ final class Workspace {
     }
 
     func refresh() {
+        if let serverReview { serverReview.open(serverReview.path); return }
         if let tab = activeTab { scan(tab) }
     }
 
@@ -1315,6 +1330,11 @@ final class Workspace {
 
     func changeFilters() {
         guard let tab = activeTab else { return }
+        if tab.isRemote {
+            updateVisible(in: tab)
+            loadFocusedMetadata()
+            return
+        }
         let interruptedRestore = tab.cancelPendingReviewPosition()
         synchronizeArrangement(in: tab)
         synchronizeCustomSort(in: tab, updatesVisible: false)
@@ -1817,9 +1837,17 @@ final class Workspace {
 
     func updateVisible(in tab: ReviewTab, afterMark: MarkAdvance? = nil, surfaceMode: ReviewMode? = nil,
                        focusFirstVisibleIfNeeded: Bool = false) {
+        if tab.isRemote, let server = serverReview, server.tab === tab {
+            if server.pending == nil { synchronizeArrangement(in: tab) }
+            server.synchronizeCaptureDates()
+        }
+        if tab.isRemote, tab.sort == .custom || tab.customSortRequest != nil {
+            synchronizeCustomSort(in: tab, updatesVisible: false)
+        }
         tab.updateVisible(marks: marksStore.displaySnapshot, ratings: tab.usesRatings ? ratings : [:],
                           labels: tab.usesColors ? reviewLabels : [:], afterMark: afterMark,
                           surfaceMode: surfaceMode, focusFirstVisibleIfNeeded: focusFirstVisibleIfNeeded)
+        if tab === serverReview?.tab { serverReview?.requestFields() }
     }
 
     func updateAfterMark(in tab: ReviewTab, refresh: Bool, advance: MarkAdvance?, surfaceMode: ReviewMode? = nil,

@@ -218,7 +218,7 @@ extension ShortcutCommand {
     var requiresPhotoSelection: Bool {
         switch self {
         case .rename, .moveToTrash, .copyToClipboard, .revealInFinder, .systemPreview,
-             .copyPhotos, .duplicatePhotos, .printPhotos,
+             .copyPhotos, .copyOnServer, .duplicatePhotos, .printPhotos,
              .exportPhotos, .exportPrimaryDestination, .exportSecondaryDestination,
              .exportThirdDestination, .exportFourthDestination,
              .deselectPhotos, .removeFromSurvey:
@@ -235,7 +235,7 @@ extension ShortcutCommand {
         if scope == .application { return true }
         switch self {
         case .findByFilename, .findCommands, .recheckFolder, .rename, .untagAll,
-             .copyPhotos, .exportPhotos, .printPhotos,
+             .copyPhotos, .copyOnServer, .exportPhotos, .printPhotos,
              .exportPrimaryDestination, .exportSecondaryDestination, .exportThirdDestination, .exportFourthDestination,
              .batchTemplate, .toggleFolders, .toggleDetails, .togglePanels, .folderBack, .folderForward:
             return true
@@ -396,6 +396,78 @@ extension Workspace {
             return .init(isEnabled: false, reason: "Focus a thumbnail in Contact Sheet or Light Table.") {}
         }
         if command.scope == .preview, window != .preview { return .unavailable }
+        if let server = serverReview {
+            if let format = command.embed { return server.embeddingAction(format, in: surfaceMode) }
+            switch command {
+            case .batchTemplate:
+                guard server.supportsBatchTemplates else {
+                    return .init(isEnabled: false, reason: "Update Slug Server to apply templates.") {}
+                }
+                guard server.canEdit else {
+                    return .init(isEnabled: false, reason: "Connect to a writable Slug Server to apply templates.") {}
+                }
+            case .importPairedJPEG:
+                return pairedJPEGImportAction(in: surfaceMode)
+            case .copyPhotos:
+                return server.downloadAction
+            case .renameFolder, .duplicateFolder, .moveServerFolder, .trashFolder:
+                return server.folderEdit(command, at: server.path, in: window)
+            case .copyOnServer:
+                return server.copyAction(in: surfaceMode)
+            case .moveToTrash:
+                return server.trashAction(fileTargets(in: surfaceMode))
+            case .duplicatePhotos:
+                return server.duplicateAction(in: surfaceMode)
+            case .rename:
+                return renameAction(for: fileTargets(in: surfaceMode), in: server.tab, window: window)
+            case .copyFolderPath:
+                return ServerFolder.copyPathAction(server.path)
+            case .includeSubfolders:
+                return server.subfolderAction(for: server.path)
+            case .folderInfo:
+                return server.infoAction(for: server.path, in: window)
+            case .untagAll:
+                return action(canUntagAll) { [weak server, weak tab = server.tab] in
+                    guard let server, server.tab === tab else { return }
+                    server.untagFolder(in: surfaceMode)
+                }
+            case .undoReview, .redoReview:
+                return workspaceHistoryAction(command == .undoReview ? .undo : .redo)
+            case .saveMetadata:
+                return metadataSaveAction(in: surfaceMode)
+            case .focusCaption:
+                return action(server.canEdit && !server.draft.isPaste && !server.tab.editingTargets(in: surfaceMode).isEmpty) {
+                    self.windowCommands(for: window)?.revealDetails?()
+                    self.captionFocusRequest = (window, UUID())
+                }
+            case .sortCaptureTime:
+                guard server.supportsCameraInfo else {
+                    return .init(isEnabled: false, reason: "Update Slug Server to sort by capture time.") {}
+                }
+            case .closeFolder: return action { self.disconnectServer() }
+            case .reconnectFolder, .recheckFolder:
+                return action(!server.loading && !server.busy) { server.open(server.path) }
+            case .openParentFolder, .folderBack, .folderForward:
+                return server.folderAction(command)
+            case .openSlugServer, .openFolder, .printPhotos, .systemPreview, .showPreview, .showContactSheet, .findByFilename, .jumpToNewest,
+                 .revealInFinder, .copyToClipboard,
+                 .reviewSettings, .metadataSettings, .locationSettings, .shortcutSettings, .editFieldLayout, .setCreatorDetails,
+                 .saveAndNext, .saveAndPrevious, .copyMetadata, .pasteMetadata,
+                 .exportPhotos, .exportPrimaryDestination, .exportSecondaryDestination, .exportThirdDestination, .exportFourthDestination,
+                 .selectAllPhotos, .deselectPhotos, .toggleFocusedSelection, .singlePhoto,
+                 .compareHorizontally, .compareVertically, .zoomIn, .zoomOut, .toggleFit, .fit, .actualSize, .zoomToEye, .linkZoom, .pinReference,
+                 .sortFilename, .sortModifiedTime, .sortColor, .sortRating, .sortArrangement, .makeArrangement,
+                 .resetLightTable, .reverseSort, .editCustomSorts,
+                 .toggleFolders, .toggleDetails, .toggleFilmstrip, .filmstripBottom, .filmstripLeft,
+                 .togglePanels, .resetLayout, .previousFrame, .nextFrame, .toggleTag, .tag, .untag,
+                 .survey, .surveyOnSecondDisplay, .lightTableRows, .lightTableColumns, .removeFromSurvey, .clearFilters:
+                break
+            default:
+                guard command.rating != nil || command.color != nil || command.filter != nil else {
+                    return .init(isEnabled: false, reason: "Download the selected originals to use this command locally.") {}
+                }
+            }
+        }
         if let override = reviewShortcutSurfaces.action(command, in: window, mode: surfaceMode) { return override }
         if let override = windowCommands(for: window)?.action(command) { return override }
 
@@ -433,6 +505,7 @@ extension Workspace {
                 self.resetSurveyRows()
             }
         case .openFolder: return action { self.openFolder() }
+        case .openSlugServer: return action { self.openSlugServer() }
         case .jumpToNewest:
             guard let tab else { return .unavailable }
             return arrivalAction(in: tab, arrivals: tab.visibleArrivals)
@@ -466,19 +539,15 @@ extension Workspace {
             guard let tab else { return .unavailable }
             return renameAction(for: fileTargets(in: surfaceMode), in: tab, window: window)
         case .duplicatePhotos: return duplicatePhotosAction(in: surfaceMode)
+        case .copyOnServer, .moveServerFolder: return .unavailable
         case .copyPhotos: return copyPhotosAction(in: surfaceMode)
         case .printPhotos: return printPhotosAction(in: surfaceMode)
-        case .revealInFinder:
-            let photos = fileTargets(in: surfaceMode)
-            return action(!photos.isEmpty) { self.revealPhotos(photos) }
+        case .revealInFinder, .copyToClipboard:
+            guard let tab else { return .unavailable }
+            return finderAction(command == .revealInFinder ? .reveal : .copy, photos: fileTargets(in: surfaceMode), in: tab)
         case .moveToTrash:
             guard let tab else { return .unavailable }
             return photoTrashAction(for: fileTargets(in: surfaceMode), in: tab, window: window)
-        case .copyToClipboard:
-            let photos = fileTargets(in: surfaceMode)
-            return action(!photos.isEmpty && !photos.contains(where: \.hasAmbiguousCompanions)) {
-                self.copyToClipboard(photos)
-            }
         case .selectAllPhotos:
             guard let tab, canReview else { return .unavailable }
             let photos = tab.results(in: surfaceMode)
@@ -592,6 +661,14 @@ extension Workspace {
     func exportAction(in mode: ReviewMode, slot: ExportDestinationSlot? = nil, destinationID: UUID? = nil,
                       clicked: PhotoCapture? = nil) -> ReviewCommandAction {
         let photos = selection(in: mode)
+        if let server = serverReview, exports.draft == nil, !exports.isWorking {
+            guard server.supportsExport else {
+                return .init(isEnabled: false, reason: "Update Slug Server to export photos.") {}
+            }
+            if !photos.isEmpty, let issue = server.imageReadProblem(for: photos) {
+                return .init(isEnabled: false, reason: issue) {}
+            }
+        }
         if let clicked, !photos.contains(clicked) {
             return .init(isEnabled: false, reason: "Select this photo to export it.") {}
         }
@@ -608,6 +685,15 @@ extension Workspace {
 
     func systemPreviewAction(for photos: [PhotoCapture], in tab: ReviewTab) -> ReviewCommandAction {
         let lease = tab.lease
+        if tab.isRemote {
+            guard let server = serverReview, server.tab === tab else { return .unavailable }
+            let problem = server.imageReadProblem(for: photos)
+            var action = ReviewCommandAction(isEnabled: problem == nil, reason: problem) {
+                self.openPhotosInPreview(photos, lease: lease)
+            }
+            action.title = ShortcutCommand.systemPreview.title + "…"
+            return action
+        }
         return .init(isEnabled: !photos.isEmpty, reason: "Select a photo in this view.") {
             self.openPhotosInPreview(photos, lease: lease)
         }
@@ -621,7 +707,11 @@ extension Workspace {
     }
 
     func photoTrashAction(for photos: [PhotoCapture], in tab: ReviewTab, window: ReviewWindow) -> ReviewCommandAction {
-        .init(isEnabled: canMovePhotosToTrash(photos, in: tab), reason: "Select writable photos.") {
+        if tab.isRemote {
+            guard let serverReview, serverReview.tab === tab else { return .unavailable }
+            return serverReview.trashAction(photos)
+        }
+        return .init(isEnabled: canMovePhotosToTrash(photos, in: tab), reason: "Select writable photos.") {
             self.requestPhotoTrash(photos, in: tab, window: window)
         }
     }
@@ -769,6 +859,9 @@ extension Workspace {
 
     func customSortAction(_ preset: ReviewCustomSortPreset, in tab: ReviewTab) -> ReviewCommandAction {
         let enabled = activeTab === tab && tab.canReviewPhotos && !isQuitting && !hasReviewModal && !transferReconnectIsKey
+        if enabled, tab.isRemote, let sort = try? preset.compiled(), let problem = remoteSortProblem(sort) {
+            return .init(isEnabled: false, reason: problem) {}
+        }
         return .init(isEnabled: enabled, isChecked: tab.sort == .custom && tab.customSortSlot == preset.slot,
                      reason: "Return to the open folder to sort photos.") {
             self.selectCustomSort(preset, in: tab)
@@ -778,6 +871,22 @@ extension Workspace {
     func metadataSaveAction(
         in mode: ReviewMode, displayed: PhotoCapture? = nil, advance: (@MainActor () -> Void)? = nil
     ) -> ReviewCommandAction {
+        if let server = serverReview {
+            guard let advance else {
+                guard !server.draft.isPaste || server.matchesDraft(server.tab.editingTargets(in: mode).map(\.id)) else {
+                    return .init(isEnabled: false, reason: "Apply the paste in its original selection.") {}
+                }
+                return server.applyAction
+            }
+            guard let photo = server.tab.editingTarget(in: mode).photo, displayed == nil || displayed == photo else {
+                return .init(isEnabled: false, reason: "Edit one photo to save and advance.") {}
+            }
+            let reason = server.draft.hasInvalidKeywords ? "Check keyword quotes." : "Wait for an editable photo."
+            return .init(isEnabled: server.canSaveAndAdvance(photo, in: mode), reason: reason) {
+                guard self.serverReview === server, server.canSaveAndAdvance(photo, in: mode) else { return }
+                advance()
+            }
+        }
         if let scope = selectionMetadataScope(in: mode) {
             guard displayed == nil, advance == nil, let session = selectionMetadataSession(for: scope) else {
                 return .unavailable

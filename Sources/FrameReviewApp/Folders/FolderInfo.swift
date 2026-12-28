@@ -1,4 +1,5 @@
 import AppKit
+import FrameReviewCore
 import SwiftUI
 
 extension Workspace {
@@ -27,7 +28,19 @@ struct FolderInfoSnapshot: Sendable {
     let capacity: Int?
     let available: Int?
 
+    let remote: ServerFolderInfo?
+
+    init(remote: ServerFolderInfo) {
+        self.remote = remote
+        created = nil
+        modified = nil
+        isVolume = false
+        capacity = nil
+        available = nil
+    }
+
     init(_ url: URL) throws {
+        remote = nil
         let values = try url.resourceValues(forKeys: [.creationDateKey, .contentModificationDateKey,
             .isVolumeKey, .volumeTotalCapacityKey, .volumeAvailableCapacityKey])
         created = values.creationDate
@@ -43,25 +56,52 @@ struct FolderInfoSheet: View {
     let values: FolderInfoSnapshot
     @Environment(\.dismiss) private var dismiss
     @State private var size = "Calculating…"
+    @State private var details: RemoteFolderInfo?
+    @State private var problem: String?
+
+    private var title: String {
+        values.remote?.title ?? (lease.url.lastPathComponent.isEmpty ? "/" : lease.url.lastPathComponent)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) {
-                Image(nsImage: NSWorkspace.shared.icon(forFile: lease.url.path))
-                    .resizable().aspectRatio(contentMode: .fit)
-                    .frame(width: 40, height: 40).accessibilityHidden(true)
-                Text(verbatim: lease.url.lastPathComponent.isEmpty ? "/" : lease.url.lastPathComponent).font(.headline)
+                Group {
+                    if values.remote != nil {
+                        Image(systemName: "folder").resizable().foregroundStyle(.secondary)
+                    } else {
+                        Image(nsImage: NSWorkspace.shared.icon(forFile: lease.url.path)).resizable()
+                    }
+                }
+                .aspectRatio(contentMode: .fit)
+                .frame(width: 40, height: 40).accessibilityHidden(true)
+                Text(verbatim: title).font(.headline)
             }
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 7) {
-                row("Kind", values.isVolume ? "Volume" : "Folder")
+                row("Kind", values.remote != nil ? "Server Folder" : values.isVolume ? "Volume" : "Folder")
                 if !values.isVolume { row("Size", size) }
-                row("Where", lease.url.path)
-                if let created = values.created { row("Created", created.formatted(date: .abbreviated, time: .shortened)) }
-                if let modified = values.modified { row("Modified", modified.formatted(date: .abbreviated, time: .shortened)) }
+                if let remote = values.remote {
+                    if let details, details.next == nil {
+                        row("Files", details.files.formatted())
+                        row("Subfolders", details.folders.formatted())
+                    }
+                    row("Where", ServerFolder.pathText(remote.path))
+                    row("Session", remote.writable ? "Editing" : "Read-only")
+                } else {
+                    row("Where", lease.url.path)
+                }
+                if let created = details?.created ?? values.created { row("Created", created.formatted(date: .abbreviated, time: .shortened)) }
+                if let modified = details?.modified ?? values.modified { row("Modified", modified.formatted(date: .abbreviated, time: .shortened)) }
                 if values.isVolume {
                     if let capacity = values.capacity { row("Capacity", capacity.formatted(.byteCount(style: .file))) }
                     if let available = values.available { row("Available", available.formatted(.byteCount(style: .file))) }
                 }
+            }
+            if let problem {
+                Text(verbatim: problem).textSelection(.enabled).foregroundStyle(.secondary)
+            } else if values.remote != nil {
+                Text("Size includes files in subfolders and excludes hidden items, links and other volumes.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             HStack {
                 Spacer()
@@ -72,6 +112,20 @@ struct FolderInfoSheet: View {
         .frame(width: 370)
         .task {
             guard !values.isVolume else { return }
+            if let remote = values.remote {
+                do {
+                    try await remote.read { info in
+                        details = info
+                        if info.next == nil { size = info.bytes.formatted(.byteCount(style: .file)) }
+                    }
+                } catch {
+                    if !Task.isCancelled {
+                        size = "Unavailable"
+                        problem = error.localizedDescription
+                    }
+                }
+                return
+            }
             let worker = Task.detached(priority: .utility) { Self.folderSize(lease) }
             let bytes = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
             if !Task.isCancelled { size = bytes?.formatted(.byteCount(style: .file)) ?? "Unavailable" }

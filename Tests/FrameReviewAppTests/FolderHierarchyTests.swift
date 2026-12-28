@@ -44,8 +44,8 @@ struct FolderHierarchyTests {
         defer { window.close() }
         try await wait(host) { descendants(host).contains { $0 is NSOutlineView } }
         let outline = try #require(descendants(host).compactMap { $0 as? NSOutlineView }.first)
-        // Each section has a structural group, its header, and one collapsed root row.
-        let baseRows = 6
+        // Three section groups and headers, plus one Open and one Favorite root.
+        let baseRows = 8
         let rootRow = favorite ? 5 : 2
         try await wait(host) { outline.numberOfRows == baseRows && isExpandable(outline, row: rootRow) }
         let rootItem = try #require(outline.item(atRow: rootRow))
@@ -163,27 +163,27 @@ struct FolderHierarchyTests {
         try await wait(host) { descendants(host).contains { $0 is NSOutlineView } }
         let outline = try #require(descendants(host).compactMap { $0 as? NSOutlineView }.first)
         let rootRow = 2
-        try await wait(host) { outline.numberOfRows == 6 && isExpandable(outline, row: rootRow) }
+        try await wait(host) { outline.numberOfRows == 8 && isExpandable(outline, row: rootRow) }
         outline.selectRowIndexes(IndexSet(integer: rootRow), byExtendingSelection: false)
         try #require(window.makeFirstResponder(outline))
         await layout(host)
         try arrow(right: true, in: window)
-        try await wait(host) { outline.numberOfRows == 7 }
+        try await wait(host) { outline.numberOfRows == 9 }
         try arrow(right: true, in: window)
         try await wait(host) { outline.selectedRow == rootRow + 1 }
         try await wait(host) { isExpandable(outline, row: rootRow + 1) }
         try arrow(right: true, in: window)
-        try await wait(host) { outline.numberOfRows == 8 }
+        try await wait(host) { outline.numberOfRows == 10 }
         try arrow(right: true, in: window)
         try await wait(host) { outline.selectedRow == rootRow + 2 }
         try arrow(right: false, in: window)
         try await wait(host) { outline.selectedRow == rootRow + 1 }
         try arrow(right: false, in: window)
-        try await wait(host) { outline.numberOfRows == 7 && outline.selectedRow == rootRow + 1 }
+        try await wait(host) { outline.numberOfRows == 9 && outline.selectedRow == rootRow + 1 }
         try arrow(right: false, in: window)
         try await wait(host) { outline.selectedRow == rootRow }
         try arrow(right: false, in: window)
-        try await wait(host) { outline.numberOfRows == 6 && outline.selectedRow == rootRow }
+        try await wait(host) { outline.numberOfRows == 8 && outline.selectedRow == rootRow }
         #expect(workspace.tabs.map(\.id) == [tab.id])
         #expect(workspace.activeTab === tab)
         #expect(workspace.sidebarFolderTask == nil)
@@ -209,10 +209,10 @@ struct FolderHierarchyTests {
         defer { window.close() }
         try await wait(host) { descendants(host).contains { $0 is NSOutlineView } }
         let outline = try #require(descendants(host).compactMap { $0 as? NSOutlineView }.first)
-        try await wait(host) { outline.numberOfRows == 6 && isExpandable(outline, row: 2) }
+        try await wait(host) { outline.numberOfRows == 8 && isExpandable(outline, row: 2) }
         let originalItem: Any = try #require(outline.item(atRow: 2))
         outline.expandItem(originalItem)
-        try await wait(host) { outline.numberOfRows == 7 }
+        try await wait(host) { outline.numberOfRows == 9 }
         outline.selectRowIndexes(IndexSet(integer: 3), byExtendingSelection: false)
         await layout(host)
         #expect(workspace.tabs.map(\.id) == [tab.id])
@@ -227,10 +227,10 @@ struct FolderHierarchyTests {
         #expect(workspace.activeTab === tab)
         #expect(tab.lease.url.path == destination.path)
         // The root keeps its identity and disclosure while its location is updated.
-        try await wait(host) { outline.numberOfRows == 7 && isExpandable(outline, row: 2) && outline.selectedRow == 2 }
+        try await wait(host) { outline.numberOfRows == 9 && isExpandable(outline, row: 2) && outline.selectedRow == 2 }
         let renamedItem: Any = try #require(outline.item(atRow: 2))
         outline.expandItem(renamedItem)
-        try await wait(host) { outline.numberOfRows == 7 }
+        try await wait(host) { outline.numberOfRows == 9 }
         let renamedRoot = try #require(workspace.sidebarRoots.root(containing: destination))
         workspace.openSidebarRoot(renamedRoot, selectionPath: destination.appending(path: "Child").path)
         await workspace.sidebarFolderTask?.value

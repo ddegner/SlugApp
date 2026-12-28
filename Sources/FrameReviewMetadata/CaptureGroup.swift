@@ -168,3 +168,61 @@ package struct CaptureGroup<Member: CaptureMember> {
         return result
     }
 }
+
+/// Check proposed output names with the same ownership rules as the Contact Sheet.
+package struct PlannedPhotoMember: CaptureMember, Hashable {
+    package let name: String
+    package let kind: MediaFileKind
+    package let group: Int
+
+    package init?(_ name: String, group: Int) {
+        guard let kind = MediaFileKind.from(extension: (name as NSString).pathExtension) else { return nil }
+        self.name = name
+        self.kind = kind
+        self.group = group
+    }
+
+    package static func conflict(_ leaves: [String], with neighbors: [String], removing: Bool = false) -> String? {
+        guard let first = neighbors.first, !keepsSeparate(leaves, from: neighbors, removing: removing) else { return nil }
+        return neighbors.first { MediaFileKind.from(extension: ($0 as NSString).pathExtension)?.isImage == false } ?? first
+    }
+
+    package static func keepsSeparate(_ incoming: [String], from reserved: [String], removing: Bool = false) -> Bool {
+        keepsSeparate(incoming.compactMap { Self($0, group: 0) },
+                      from: reserved.compactMap { Self($0, group: -1) }, removing: removing)
+    }
+
+    /// An explicit sidecar-only selection may stay unassigned. Every companion
+    /// carried with an image, and every existing owner, must survive publication.
+    package static func keepsSeparate(_ incoming: [Self], from existing: [Self], removing: Bool = false) -> Bool {
+        let owners = Set(incoming.lazy.filter { $0.kind.isImage }.map(\.group))
+        var required = Set(incoming.filter { !$0.kind.isImage && owners.contains($0.group) })
+        if !removing {
+            for photo in CaptureGroup.photos(in: existing) { required.formUnion(photo.companions) }
+        }
+        for photo in CaptureGroup.photos(in: incoming + existing) {
+            guard !photo.ambiguous, let owner = photo.images.first?.group,
+                  (photo.images + photo.companions).allSatisfy({ $0.group == owner }) else { return false }
+            required.subtract(photo.companions)
+        }
+        return required.isEmpty
+    }
+}
+
+/// One spelling for every member of a Finder-style duplicate, whether
+/// Drop, Duplicate Photos or a server worker chose the destination.
+package enum DuplicatePhotoName {
+    /// Match the folder planner’s existing one-byte allowance at NAME_MAX.
+    package static func folder(stem: String, number: Int, limit: Int) -> String {
+        leaves(stem: stem, extensions: [""], number: number, limit: limit - 1)[0]
+    }
+
+    package static func leaves(stem: String, extensions: [String], number: Int, limit: Int) -> [String] {
+        let suffix = number == 1 ? " copy" : " copy \(number)"
+        let tail = extensions.map { $0.isEmpty ? 0 : $0.utf8.count + 1 }.max() ?? 0
+        let available = limit - tail - suffix.utf8.count
+        var prefix = stem
+        while prefix.utf8.count > available && !prefix.isEmpty { prefix.removeLast() }
+        return extensions.map { prefix + suffix + ($0.isEmpty ? "" : "." + $0) }
+    }
+}

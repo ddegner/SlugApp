@@ -88,7 +88,6 @@ struct LocationDataSettings: View {
     let library: LocationPackLibrary
     @Binding var automaticallyLooksUpLocation: Bool
     let onChange: () -> Void
-    @Environment(\.colorScheme) private var colorScheme
     @State private var packs: [OfflinePlacePack] = []
     @State private var showsImporter = false
     @State private var showsDownloadPrompt = false
@@ -110,23 +109,21 @@ struct LocationDataSettings: View {
     }
 
     var body: some View {
-        Form {
+        SettingsForm {
             Section {
-                Toggle("Look Up Missing Location Data", isOn: $automaticallyLooksUpLocation)
+                Toggle(CommandOption.autoLocation.title, isOn: $automaticallyLooksUpLocation)
                     .commandOption(.autoLocation)
                     .help("Use GPS coordinates to fill missing locations during Ingest.")
-            }
-            Section("Worldwide Coverage") {
-                LabeledContent("Country and Region", value: "Included")
-                Link("Natural Earth", destination: URL(string: "https://www.naturalearthdata.com/about/")!)
+            } header: {
+                Text("GPS Lookup")
+            } footer: {
+                Text("Includes worldwide country and region data from [Natural Earth](https://www.naturalearthdata.com/about/).")
             }
             offlineCityData
                 .commandOption(.cities)
             GeoapifyLocationSettings(onChange: onChange)
                 .disabled(!automaticallyLooksUpLocation)
         }
-        .formStyle(.grouped)
-        .scrollContentBackground(colorScheme == .dark ? .hidden : .automatic)
         .task {
             isLoadingPacks = true
             defer { isLoadingPacks = false }
@@ -159,7 +156,7 @@ struct LocationDataSettings: View {
     }
 
     private var offlineCityData: some View {
-        Section("Offline City Data") {
+        Section {
             ForEach(packs, id: \.countryCode) { pack in
                 HStack {
                     VStack(alignment: .leading, spacing: 3) {
@@ -174,6 +171,7 @@ struct LocationDataSettings: View {
                         update("Removing city pack…") { try await library.remove(country: pack.countryCode) }
                     }
                     .labelStyle(.iconOnly)
+                    .help("Remove the offline city pack for \(countryName(pack.countryCode))")
                     .disabled(operation != nil)
                 }
             }
@@ -206,7 +204,10 @@ struct LocationDataSettings: View {
                 }
             }
             if let message { Text(message).foregroundStyle(.orange) }
-            Link("About Overture City Data", destination: URL(string: "https://docs.overturemaps.org/guides/divisions/")!)
+        } header: {
+            Text("Offline City Data")
+        } footer: {
+            Text("City packs use [Overture Maps](https://docs.overturemaps.org/guides/divisions/) boundaries to look up cities offline.")
         }
     }
 

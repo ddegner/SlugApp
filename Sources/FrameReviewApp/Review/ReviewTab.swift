@@ -358,6 +358,7 @@ final class ReviewTab: Identifiable {
     @ObservationIgnored private var hasIndexedFrameNumbers = false
 
     var title: String { lease.url.lastPathComponent }
+    var isRemote: Bool { lease.url.scheme == "slug" }
     var canReviewPhotos: Bool { !isDriveDisconnected && scanError == nil }
     var hasFilenameQuery: Bool { !filenameQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     var filenameFindStatus: String? {
@@ -373,7 +374,10 @@ final class ReviewTab: Identifiable {
         if filenameFindCounts.filtered > 0 { details.append("\(filenameFindCounts.filtered) filtered out") }
         return details.isEmpty ? "\(photos) found" : ([photos] + details).joined(separator: " · ")
     }
-    var arrangementFolderIdentity: String? { scanRootIdentity?.physicalKey(volumeUUID: authorizedVolumeUUID) }
+    @ObservationIgnored var serverFolderKey: String?
+    var arrangementFolderIdentity: String? {
+        isRemote ? serverFolderKey : scanRootIdentity?.physicalKey(volumeUUID: authorizedVolumeUUID)
+    }
     var isRestoringReviewPosition: Bool { pendingReviewPosition != nil }
     var hasRatingFilter: Bool { enabledRatings != Self.allRatings }
     var hasColorFilter: Bool { enabledColors != Self.allColors }
@@ -459,9 +463,9 @@ final class ReviewTab: Identifiable {
     init(lease: FolderLease, session: SavedReviewSession? = nil, includesSubfolders: Bool = false) {
         self.lease = lease
         self.includesSubfolders = includesSubfolders
-        resolvedFolder = lease.url.resolvingSymlinksInPath()
+        resolvedFolder = lease.url.isFileURL ? lease.url.resolvingSymlinksInPath() : lease.url
         authorizedVolumeUUID = lease.currentVolumeUUID
-        canWrite = PhotoLibrary.isLocalAPFS(lease.url)
+        canWrite = lease.url.isFileURL && PhotoLibrary.isLocalAPFS(lease.url)
         if let session {
             scope = session.scope
             sort = session.sort
@@ -642,7 +646,8 @@ final class ReviewTab: Identifiable {
     func replaceCaptures(
         _ captures: [PhotoCapture], complete: Bool, marks: [String: LocalMark], ratings: [String: Int],
         labels: [String: KnownLabel] = [:], reviewMarks: [String: LocalMark]? = nil,
-        matches: PhotoLibrary.ReviewMatches = .init(), pendingTrash: [PhotoFileSelection] = []
+        matches: PhotoLibrary.ReviewMatches = .init(), pendingTrash: [PhotoFileSelection] = [],
+        changingScope: Bool = false
     ) -> [String: LocalMark]? {
         if let searchableFilenames, !filenameQuery.isEmpty, pendingTrashIDs.isEmpty {
             self.searchableFilenames = FilenameFindNames.retaining(
@@ -669,14 +674,21 @@ final class ReviewTab: Identifiable {
         collidingFilenameStems = collisions
         let regrouped = matches.moves
         if !matches.replaced.isEmpty { followPhotos { matches.replaced.contains($0) ? nil : $0 } }
-        if complete, completedOnce {
+        if complete, changingScope {
+            arrivals.removeAll { capturesByID[$0] == nil }
+        } else if complete, completedOnce {
             // Initial enumeration and revisions to known photos are not arrivals.
             let previous = reviewPhotos
             let surviving = Set(regrouped.values.map(\.id))
             let additions = captures.filter { (previous[$0.id] == nil || regrouped[$0.id] != nil) && !surviving.contains($0.id) }
             if !arrivals.isEmpty || !additions.isEmpty {
-                let departed = Set(previous.values.lazy.filter { capturesByID[$0.id] == nil }.compactMap(\.primary.physicalIdentity))
+                let missing = previous.values.lazy.filter { capturesByID[$0.id] == nil }
+                let departed = Set(missing.compactMap(\.primary.physicalIdentity))
+                // A server issues a fresh key when a primary is revised. Don't
+                // count a change at the same path as a newly arrived photo.
+                let revisedNames = isRemote ? Set(missing.map { $0.directory.appendingPathComponent($0.filename) }) : []
                 arrivals = arrivals.filter { capturesByID[$0] != nil } + additions.compactMap { capture in
+                    if !revisedNames.isEmpty && revisedNames.contains(capture.directory.appendingPathComponent(capture.filename)) { return nil }
                     if let identity = capture.primary.physicalIdentity, departed.contains(identity) { return nil }
                     return capture.id
                 }

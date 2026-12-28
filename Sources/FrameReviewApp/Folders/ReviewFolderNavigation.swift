@@ -26,7 +26,7 @@ extension Workspace {
     }
 
     func openContactSheetShelfFolder(_ reference: FolderReference, from tab: ReviewTab) {
-        guard activeTab === tab, tab.canReviewPhotos else { return }
+        guard activeTab === tab, tab.canReviewPhotos, !tab.isRemote else { return }
         let parent = tab.lease
         let target = reference.url.standardizedFileURL
         if target.deletingLastPathComponent().path == parent.url.path {

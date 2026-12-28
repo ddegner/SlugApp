@@ -15,6 +15,7 @@ struct FrameReviewApp: App {
     @AppStorage(ReviewWindow.preview.toolbarLabelStyleKey) private var previewToolbarLabels = ToolbarLabelStyle.iconOnly
 
     init() {
+        SlugProfile.handleSetup(CommandLine.arguments)
         let configuration = ReviewLaunchConfiguration.current
         let defaults = configuration.defaults
         ReviewWindow.migrateSavedToolbarLayouts(in: .standard)
@@ -184,7 +185,6 @@ struct FrameReviewApp: App {
         Settings {
             if let workspace {
                 SettingsView(workspace: workspace)
-                    .padding(20)
                     .commandOptionHost(workspace.commandGuide)
                     .modifier(ReviewUtilityWindowTheme(defaults: workspace.defaults))
             }

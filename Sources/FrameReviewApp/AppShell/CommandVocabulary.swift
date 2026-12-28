@@ -65,6 +65,7 @@ extension CommandSearch {
 
         // Menu titles and active keys continue to come from the shortcut catalog and library.
         switch command {
+        case .openSlugServer: return entry(.importing, "server.rack", "remote photos", "connect to server", "archive")
         case .openFolder: return entry(.importing, "folder", "browse folder", "open photos")
         case .ingest:
             return entry(.importing, "sdcard", "download card", "download from card", "download memory card",
@@ -83,6 +84,7 @@ extension CommandSearch {
         case .openFolderInFinder: return entry(.browsing, "folder", "reveal current folder", "show current folder in finder")
         case .folderInfo: return entry(.browsing, "info.circle", "get info", "folder information")
         case .copyFolderPath: return entry(.browsing, "doc.on.doc", "copy path", "copy folder path", "copy pathname")
+        case .moveServerFolder: return entry(.organizing, "folder", "move current folder", "move server folder")
         case .duplicateFolder: return entry(.organizing, "plus.square.on.square", "duplicate current folder")
         case .renameFolder: return entry(.organizing, "pencil", "rename current folder")
         case .trashFolder: return entry(.organizing, "trash", "trash folder", "trash current folder")
@@ -199,6 +201,7 @@ extension CommandSearch {
         case .moveToTrash: return entry(.organizing, "trash")
 
         case .duplicatePhotos: return entry(.delivering, "plus.square.on.square", "duplicate selection", "copy in place")
+        case .copyOnServer: return entry(.delivering, "server.rack", "copy photos on server", "copy to server folder")
         case .copyPhotos: return entry(.delivering, "document.on.document", "copy files", "copy originals")
         case .exportPhotos: return entry(.delivering, "square.and.arrow.up", "export selection", "export selected photos",
                                         "export images", "deliver photos", "export jpeg", "open export window", "choose destination",

@@ -25,11 +25,12 @@ struct ReviewArrangement: Codable, Equatable, Sendable {
 
     var historyOrder: [String] { entries.map(\.id) }
 
-    func rebindingHistoryIdentities(from current: ReviewArrangement?) -> Self {
+    func rebindingHistoryIdentities(from current: ReviewArrangement?, appendingAfter expected: ReviewArrangement?) -> Self {
         guard let current else { return self }
         let observed = Dictionary(current.entries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var result = self
         result.entries = entries.map { observed[$0.id] ?? $0 }
+        if let expected { result.entries.append(contentsOf: current.entries.dropFirst(expected.entries.count)) }
         return result
     }
 
@@ -67,6 +68,20 @@ struct ReviewArrangement: Codable, Equatable, Sendable {
         images.insert(published)
         entries[index] = Entry(Capture(id: captureID, imageIdentities: images))
         return true
+    }
+
+    /// A single receipt can replace both images in thousands of pairs. Keep
+    /// the entry IDs used by Undo and walk the saved order only once.
+    mutating func replaceVerifiedImages(_ replacements: [String: String]) -> Bool {
+        var changed = false
+        for index in entries.indices {
+            let entry = entries[index]
+            guard entry.imageIdentities.contains(where: { replacements[$0] != nil }) else { continue }
+            let images = Set(entry.imageIdentities.map { replacements[$0] ?? $0 })
+            entries[index] = Entry(Capture(id: entry.id, imageIdentities: images))
+            changed = true
+        }
+        return changed
     }
 
     /// The destination is a boundary in the current visible list, including its two ends.

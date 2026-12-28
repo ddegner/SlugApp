@@ -46,7 +46,7 @@ struct FolderSidebarNavigationTests {
         #expect(window.firstResponder === outline)
         let item: Any = try #require(outline.item(atRow: 2))
         outline.expandItem(item)
-        try await wait(host.view) { outline.numberOfRows == 6 }
+        try await wait(host.view) { outline.numberOfRows == 8 }
         try key(125, in: window)
         try await wait(host.view) { outline.selectedRow == 3 }
         #expect(workspace.browser.current?.reference.path == root.path)
@@ -148,7 +148,7 @@ struct FolderSidebarNavigationTests {
         try await wait(host) { expandable(outline, at: 2) }
         let rootItem: Any = try #require(outline.item(atRow: 2))
         outline.expandItem(rootItem)
-        try await wait(host) { outline.numberOfRows == 6 }
+        try await wait(host) { outline.numberOfRows == 8 }
 
         let childMenu = try contextMenu(in: outline, row: 3, window: window)
         #expect(childMenu.items.filter { !$0.isSeparatorItem }.map(\.title) == [
@@ -208,10 +208,10 @@ struct FolderSidebarNavigationTests {
         let (host, window) = sidebar(workspace, defaults: fixture.defaults, role: role)
         defer { window.close() }
         let outline = try await outline(in: host)
-        try await wait(host) { outline.numberOfRows == 6 && expandable(outline, at: 2) }
+        try await wait(host) { outline.numberOfRows == 8 && expandable(outline, at: 2) }
         let folderItem: Any = try #require(outline.item(atRow: 2))
         outline.expandItem(folderItem)
-        try await wait(host) { outline.numberOfRows == 8 }
+        try await wait(host) { outline.numberOfRows == 10 }
         let history = workspace.browser.backHistory
 
         // Native outline synchronization is highlight-only, including collapse/reveal callbacks.
@@ -257,48 +257,79 @@ struct FolderSidebarNavigationTests {
         try key(76, characters: "\u{3}", in: window) // keypad Enter
         try await wait(host) { workspace.browser.current?.reference.path == beta.path && outline.selectedRow == 4 }
 
-        // The last row is the Favorite root. Return and subsequent arrows use the same user-intent path.
-        outline.selectRowIndexes(IndexSet(integer: outline.numberOfRows - 1), byExtendingSelection: false)
+        // The last local row is the Favorite root, followed by the Remote group and header. Return and subsequent arrows use the same user-intent path.
+        outline.selectRowIndexes(IndexSet(integer: outline.numberOfRows - 3), byExtendingSelection: false)
         try key(36, characters: "\r", in: window)
         try await wait(host) {
             workspace.browser.current?.reference.path == favorite.path
-                && workspace.sidebarRoots.roots.count == 2 && outline.selectedRow == outline.numberOfRows - 1
+                && workspace.sidebarRoots.roots.count == 2 && outline.selectedRow == outline.numberOfRows - 3
         }
         #expect(workspace.browser.preferredSelection == .favorite(rootPath: favorite.path, path: favorite.path))
-        let favoriteItem = try #require(outline.item(atRow: outline.numberOfRows - 1))
+        let favoriteItem = try #require(outline.item(atRow: outline.numberOfRows - 3))
         try await wait(host) { outline.isExpandable(favoriteItem) }
         outline.expandItem(favoriteItem)
-        try await wait(host) { outline.numberOfRows >= 10 }
+        try await wait(host) { outline.numberOfRows >= 12 }
         try key(125, in: window)
-        try await wait(host) { outline.selectedRow == outline.numberOfRows - 1 }
+        try await wait(host) { outline.selectedRow == outline.numberOfRows - 3 }
         #expect(workspace.browser.current?.reference.path == favorite.path)
         try key(36, characters: "\r", in: window)
         try await wait(host) {
-            workspace.browser.current?.reference.path == delivery.path && outline.selectedRow == outline.numberOfRows - 1
+            workspace.browser.current?.reference.path == delivery.path && outline.selectedRow == outline.numberOfRows - 3
         }
         #expect(workspace.browser.preferredSelection == .favorite(rootPath: favorite.path, path: delivery.path))
         #expect(workspace.sidebarRoots.roots.count == 2)
         let disclosureHistory = workspace.browser.backHistory
         try key(123, in: window)
-        try await wait(host) { outline.selectedRow == outline.numberOfRows - 2 }
+        try await wait(host) { outline.selectedRow == outline.numberOfRows - 4 }
+        // The folder's scan and delayed selection update must respect Left.
+        await settle(workspace)
+        await layout(host)
+        #expect(outline.selectedRow == outline.numberOfRows - 4)
         #expect(workspace.browser.current?.reference.path == delivery.path)
         try key(124, in: window)
-        try await wait(host) { outline.selectedRow == outline.numberOfRows - 1 }
+        try await wait(host) { outline.selectedRow == outline.numberOfRows - 3 }
         #expect(workspace.browser.current?.reference.path == delivery.path)
         #expect(workspace.browser.backHistory == disclosureHistory)
         await settle(workspace)
         let current = workspace.activeTab
         let navigationHistory = workspace.browser.backHistory
-        let expandedFavoriteItem = try #require(outline.item(atRow: outline.numberOfRows - 2))
+        let expandedFavoriteItem = try #require(outline.item(atRow: outline.numberOfRows - 4))
         outline.collapseItem(expandedFavoriteItem)
-        try await wait(host) { outline.selectedRow == outline.numberOfRows - 1 }
+        try await wait(host) { outline.selectedRow == outline.numberOfRows - 3 }
         #expect(workspace.activeTab === current)
         #expect(workspace.browser.current?.reference.path == delivery.path)
         #expect(workspace.browser.backHistory == navigationHistory)
         outline.expandItem(expandedFavoriteItem)
-        try await wait(host) { outline.selectedRow == outline.numberOfRows - 1 && outline.numberOfRows >= 10 }
+        try await wait(host) { outline.selectedRow == outline.numberOfRows - 3 && outline.numberOfRows >= 12 }
         #expect(workspace.browser.current?.reference.path == delivery.path)
         #expect(workspace.sidebarRoots.roots.count == 2)
+    }
+
+    @Test func clickingRemotePlusOpensThePickerAndKeepsTheCurrentFolder() async throws {
+        let app = NSApplication.shared
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let workspace = fixture.workspace()
+        defer { for tab in workspace.tabs { workspace.close(tab) } }
+        let shoot = try fixture.folder("Shoot")
+        workspace.addTab(FolderLease(shoot))
+        await settle(workspace)
+        let (host, window) = sidebar(workspace, defaults: fixture.defaults)
+        defer { window.close() }
+        let outline = try await outline(in: host)
+        try await wait(host) { outline.numberOfRows == 7 && outline.selectedRow == 2 }
+        let header = outline.rect(ofRow: outline.numberOfRows - 1)
+        // Click in the trailing icon, not the disclosure or the label.
+        let point = outline.convert(NSPoint(x: outline.bounds.maxX - PaneIconButton.size, y: header.midY), to: nil)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let event = try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+            app.sendEvent(event)
+        }
+        try await wait(host) { workspace.addingServerFolder }
+        #expect(workspace.browser.current?.reference.path == shoot.path)
+        workspace.addingServerFolder = false
     }
 
     @Test func addButtonsFollowReorderedSectionsAndRemainReachableWhenCollapsed() async throws {
@@ -328,6 +359,13 @@ struct FolderSidebarNavigationTests {
         try await wait(host) { outline.selectedRow == 4 }
         #expect(workspace.folderPicker == nil)
         #expect(workspace.browser.current?.reference.path == shoot.path)
+        try key(125, in: window)
+        try await wait(host) { outline.selectedRow == 6 } // Add Server Folder…
+        #expect(!workspace.addingServerFolder)
+        try key(36, characters: "\r", in: window)
+        try await wait(host) { workspace.addingServerFolder }
+        #expect(workspace.browser.current?.reference.path == shoot.path)
+        workspace.addingServerFolder = false
     }
 
     @Test(arguments: [ReviewWindow.contactSheet, .preview])
@@ -347,14 +385,14 @@ struct FolderSidebarNavigationTests {
         try await wait(host) { outline.selectedRow == 2 && expandable(outline, at: 2) }
         let rootItem: Any = try #require(outline.item(atRow: 2))
         outline.expandItem(rootItem)
-        try await wait(host) { outline.numberOfRows == 6 && expandable(outline, at: 3) }
+        try await wait(host) { outline.numberOfRows == 8 && expandable(outline, at: 3) }
 
         outline.selectRowIndexes(IndexSet(integer: 3), byExtendingSelection: false)
         try #require(window.makeFirstResponder(outline))
         try await wait(host) { outline.selectedRow == 3 }
         let history = workspace.browser.backHistory
         try key(124, in: window)
-        try await wait(host) { outline.numberOfRows == 7 && outline.selectedRow == 3 }
+        try await wait(host) { outline.numberOfRows == 9 && outline.selectedRow == 3 }
         #expect(workspace.browser.current?.reference.path == root.path)
         #expect(workspace.browser.backHistory == history)
 
@@ -386,11 +424,11 @@ struct FolderSidebarNavigationTests {
         let (host, window) = sidebar(workspace, defaults: fixture.defaults)
         defer { window.close() }
         let outline = try await outline(in: host)
-        try await wait(host) { outline.numberOfRows >= 6 }
+        try await wait(host) { outline.numberOfRows >= 8 }
         let history = workspace.browser.backHistory
         workspace.removeSidebarRoot(root.id)
-        // Both section groups and headers stay visible alongside the remaining favorite.
-        try await wait(host) { workspace.sidebarRoots.roots.isEmpty && outline.numberOfRows == 5 }
+        // All three groups and headers stay visible alongside the remaining favorite.
+        try await wait(host) { workspace.sidebarRoots.roots.isEmpty && outline.numberOfRows == 7 }
         #expect(workspace.activeTab === current)
         #expect(current.focused?.id == photo.id)
         #expect(workspace.browser.current?.reference.path == child.path)
@@ -412,8 +450,8 @@ struct FolderSidebarNavigationTests {
         let root = try #require(workspace.sidebarRoots.root(containing: folder))
         workspace.openSidebarRoot(root, selectionPath: deep.path)
         await settle(workspace)
-        // Both section groups and headers plus the open root, with two descendants when expanded.
-        let collapsedRowCount = 5
+        // Three sections and their headers plus the open root, with two descendants when expanded.
+        let collapsedRowCount = 7
         let expandedRowCount = collapsedRowCount + 2
         let (firstHost, firstWindow) = sidebar(workspace, defaults: fixture.defaults)
         let firstOutline = try await outline(in: firstHost)

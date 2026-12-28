@@ -7,9 +7,33 @@ public struct PrintPhoto: Sendable {
     public let file: PhotoFile
     public let filename: String
 
+    public typealias Download = @Sendable (RemoteDownload, URL) async throws -> [String]
+    fileprivate let transfer: (request: RemoteDownload, download: Download)?
+
     public init(file: PhotoFile, filename: String) {
         self.file = file
         self.filename = filename
+        transfer = nil
+    }
+
+    public init(_ photo: PrintPhoto, original: RemoteDownload, download: @escaping Download) {
+        file = photo.file
+        filename = photo.filename
+        transfer = (original, download)
+    }
+
+    /// The PDF and the layout probe both read the exact chosen image. No server
+    /// thumbnail or paired fallback can stand in for a missing print original.
+    private func withLocalFile<Result: Sendable>(
+        _ body: @Sendable (PrintPhoto) async throws -> Result
+    ) async throws -> Result {
+        guard let transfer else { return try await body(self) }
+        return try await transfer.request.withTemporaryImage(download: transfer.download) { url in
+            guard let copy = PhotoFile(url: url, kind: file.kind), copy.bytes == file.bytes else {
+                throw XMPStoreError.sourceChanged
+            }
+            return try await body(PrintPhoto(file: copy, filename: filename))
+        }
     }
 
     public func request(_ representation: ReviewImageRepresentation, pixels: Int) -> ReviewImageRequest {
@@ -50,6 +74,37 @@ public struct PrintPhoto: Sendable {
               embedded.source == .embeddedRAW, file.isCurrent() else { return unavailable }
         return .init(pixels: CGSize(width: embedded.image.width, height: embedded.image.height), filename: filename,
                      embeddedPreview: true)
+    }
+
+    /// Measure a RAW or a file without usable server dimensions on the Mac.
+    /// Keep only a small rendering for the layout, never the camera original.
+    @concurrent public func inspectForLayout(
+        using media: MediaPipeline, previewURL: URL
+    ) async throws -> (PhotoPrintLayout.Source, PrintPhoto?) {
+        try await withLocalFile { photo in
+            let source = await photo.inspect(using: media)
+            try Task.checkCancellation()
+            guard source.pixels != nil else { return (source, nil) }
+            let request = photo.preview(for: source, pixels: 1_536)
+            let image = try await media.image(for: request, priority: .visible, cacheResult: false)
+            try Task.checkCancellation()
+            guard let writer = CGImageDestinationCreateWithURL(previewURL as CFURL, "public.jpeg" as CFString, 1, nil)
+            else { throw ReviewMediaError.imageUnavailable }
+            CGImageDestinationAddImage(writer, image.image, [kCGImageDestinationLossyCompressionQuality: 0.9] as CFDictionary)
+            guard CGImageDestinationFinalize(writer), let file = PhotoFile(url: previewURL, kind: .raster)
+            else { throw ReviewMediaError.imageUnavailable }
+            return (source, PrintPhoto(file: file, filename: filename))
+        }
+    }
+
+    fileprivate func output(using media: MediaPipeline, embedded: Bool, pixels: Int) async throws -> ReviewImage {
+        try await withLocalFile { photo in
+            guard photo.file.isCurrent() else { throw XMPStoreError.sourceChanged }
+            let request = photo.request(embedded ? .fit : .detail, pixels: embedded ? 8_192 : pixels)
+            let image = try await media.image(for: request, priority: .preview, cacheResult: transfer == nil)
+            guard photo.file.isCurrent() else { throw XMPStoreError.sourceChanged }
+            return image
+        }
     }
 
     public func preview(for source: PhotoPrintLayout.Source, pixels: Int) -> ReviewImageRequest {
@@ -95,25 +150,25 @@ public enum PrintPhotoPDF {
                     let source = sources[i]
                     let failure = PrintPhotoFailure.unavailable(index: i, filename: photo.filename)
                     try Task.checkCancellation()
-                    guard photo.file.isCurrent(), let pixels = source.pixels else { throw failure }
+                    guard let pixels = source.pixels else { throw failure }
                     let inches = max(placement.image.width, placement.image.height) / 72
                     let requested = Int(ceil(min(8_192, max(1, inches * PhotoPrintLayout.outputPPI))))
                     let image: ReviewImage
                     do {
-                        image = try await media.image(
-                            for: photo.request(source.embeddedPreview ? .fit : .detail,
-                                               pixels: source.embeddedPreview ? 8_192 : requested),
-                            priority: .preview
-                        )
+                        image = try await photo.output(using: media, embedded: source.embeddedPreview, pixels: requested)
                     } catch is CancellationError {
                         throw CancellationError()
                     } catch {
+                        try Task.checkCancellation()
+                        if photo.transfer != nil, !(error is XMPStoreError || error is ReviewMediaError) {
+                            throw RemoteError("\(photo.filename) — \(error.localizedDescription)")
+                        }
                         throw failure
                     }
                     let width = CGFloat(image.image.width), height = CGFloat(image.image.height)
                     let expectedAspect = pixels.width / pixels.height
                     // Allow a pixel of decode rounding, including for unusually narrow crop ratios.
-                    guard photo.file.isCurrent(), source.embeddedPreview == (image.source == .embeddedRAW),
+                    guard source.embeddedPreview == (image.source == .embeddedRAW),
                           abs(width - height * expectedAspect) <= max(2, max(width, height) * 0.01) else { throw failure }
                     autoreleasepool {
                         draw(image.image, at: placement, pageHeight: page.size.height, in: pdf)

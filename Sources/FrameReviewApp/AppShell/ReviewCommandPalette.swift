@@ -104,7 +104,7 @@ private struct ReviewCommandPalette: View {
     @State private var prompt: CommandPalettePrompt?
     @State private var suggestions: [ShortcutCommand] = []
     @State private var selection: String?
-    @State private var editing: ShortcutCommand?
+    @State private var editing: CommandSearch.Result?
 
     private var surfaceMode: ReviewMode {
         workspace.reviewMode(for: role)
@@ -117,7 +117,7 @@ private struct ReviewCommandPalette: View {
     var body: some View {
         Group {
             if let editing {
-                PaletteShortcutEditor(command: editing, library: workspace.shortcutLibrary) { self.editing = nil }
+                PaletteShortcutEditor(result: editing, library: workspace.shortcutLibrary) { self.editing = nil }
             } else {
                 search
             }
@@ -141,7 +141,8 @@ private struct ReviewCommandPalette: View {
         }
         let actions = CommandSearch.results(for: query, among: commands,
                                             bindings: workspace.shortcutLibrary.activePreset.bindings,
-                                            preferred: suggestions, options: options, destinations: destinations)
+                                            preferred: suggestions, options: options, destinations: destinations,
+                                            remote: workspace.serverReview != nil)
         return actions
             + CommandSearch.savedChoices(for: query, sorts: workspace.saved.reviewSortPresets, recents: workspace.recents)
             + CommandSearch.instructions(for: query)
@@ -278,10 +279,10 @@ private struct ReviewCommandPalette: View {
 
     private func row(_ result: CommandSearch.Result, selected: Bool, chord: ShortcutChord?) -> some View {
         let command = result.command
-        let details = command.searchVocabulary
         let action = workspace.paletteAction(result, surfaceMode: surfaceMode)
         let enabled = action.isEnabled
         let guide: String? = switch command {
+        case .copyPhotos where result.isDownload: ShortcutCommand.downloadHelp
         case .printKeyboardShortcuts: "Opens a printable card with your current shortcuts and export destinations in macOS Preview."
         case .customizeExportPlugins: "Opens the export plugin source and examples on GitHub."
         default: nil
@@ -296,7 +297,7 @@ private struct ReviewCommandPalette: View {
             invoke(result)
         } label: {
             HStack(spacing: 10) {
-                Image(systemName: result.instruction == nil ? details.symbol : "hand.point.up.left")
+                Image(systemName: result.symbol)
                     .frame(width: 18)
                     .foregroundStyle(command.color?.swatchColor.map { Color(nsColor: $0) } ?? foreground)
                     .accessibilityHidden(true)
@@ -335,7 +336,7 @@ private struct ReviewCommandPalette: View {
         .accessibilityHint(Text(verbatim: help))
         .contextMenu {
             if result.choice == nil, workspace.shortcutLibrary.loadError == nil, ShortcutCommand.configurableCommands.contains(command) {
-                Button("Change Keyboard Shortcut…") { editing = command }
+                Button("Change Keyboard Shortcut…") { editing = result }
             }
         }
     }
@@ -393,7 +394,8 @@ private struct ReviewCommandPalette: View {
 }
 
 private struct PaletteShortcutEditor: View {
-    let command: ShortcutCommand
+    let result: CommandSearch.Result
+    private var command: ShortcutCommand { result.command }
     let library: ShortcutLibrary
     let close: () -> Void
     @State private var preset: ShortcutPreset
@@ -402,8 +404,8 @@ private struct PaletteShortcutEditor: View {
     @State private var recording = true
     @State private var error: String?
 
-    init(command: ShortcutCommand, library: ShortcutLibrary, close: @escaping () -> Void) {
-        self.command = command
+    init(result: CommandSearch.Result, library: ShortcutLibrary, close: @escaping () -> Void) {
+        self.result = result
         self.library = library
         self.close = close
         _preset = State(initialValue: library.activePreset)
@@ -414,7 +416,7 @@ private struct PaletteShortcutEditor: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Change Keyboard Shortcut")
                 .font(.headline)
-            LabeledContent(command.searchVocabulary.title) {
+            LabeledContent(result.title) {
                 Button(recording ? "Press a shortcut" : candidate?.displayLabel ?? "Record Shortcut") {
                     candidate = nil
                     conflict = nil

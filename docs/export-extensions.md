@@ -19,6 +19,12 @@ The list uses installed application icons. For a website, Slug: requests `/favic
 
 To reuse a destination, select its row and choose **+ → Duplicate Destination…**. Give the copy a new name, check its app or client folder and change any options. Save to add it to the picker. Cancel discards the copy. Editing or removing the copy leaves the first preset intact.
 
+## Export from a server folder
+
+Use the same selection, shortcuts and presets in a [connected remote folder](slug-server.md#export-selected-photos). Editors and Capture One need permanent copies. Choose a folder on the Mac, or use the preset’s configured folder and subfolders. Slug labels **Move and Open** as **Save and Open** for a server source. The same preset still moves files when you use it in a local folder.
+
+For extensions, the Mac downloads the inputs needed for file choices, naming and metadata. The selection stays fixed while earlier saves finish. Slug checks the whole photo group before and after transfer. If you enable folder paths or original paths, the extension sees paths relative to the share, such as /Finals/01.jpg. Local ingest history is unavailable for server photos.
+
 ## Built-in plugins
 
 | Plugin | Example preset | What happens on Return |

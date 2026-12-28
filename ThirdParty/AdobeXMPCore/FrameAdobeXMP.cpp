@@ -109,3 +109,13 @@ int fr_adobe_xmp_compact(const uint8_t *packet, size_t length, FRAdobeXMPBuffer 
         return 1;
     }
 }
+
+// Adobe IPTC compatibility. Use the bundled RSA Data Security, Inc. MD5
+// Message-Digest Algorithm on platforms without CryptoKit.
+#include "third-party/zuid/interfaces/MD5.h"
+void fr_adobe_iptc_digest(const uint8_t *bytes, uint32_t length, uint8_t output[16]) {
+    MD5_CTX context;
+    MD5Init(&context);
+    if (length) MD5Update(&context, const_cast<uint8_t *>(bytes), length);
+    MD5Final(output, &context);
+}

@@ -155,7 +155,8 @@ struct CaptureInfoTests {
         return folder
     }
 
-    private func writeJPEG(_ url: URL, withCaptureClock: Bool) throws {
+    func writeJPEG(_ url: URL, withCaptureClock: Bool, iso: Int = 400, fraction: String = "0070",
+                   offset: String = "+05:45") throws {
         let context = try #require(CGContext(data: nil, width: 13, height: 9, bitsPerComponent: 8,
                                              bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
                                              bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
@@ -164,15 +165,15 @@ struct CaptureInfoTests {
         var exif: [CFString: Any] = [
             kCGImagePropertyExifExposureTime: 0.004,
             kCGImagePropertyExifFNumber: 2.8,
-            kCGImagePropertyExifISOSpeedRatings: [400],
+            kCGImagePropertyExifISOSpeedRatings: [iso],
             kCGImagePropertyExifFocalLength: 85,
             kCGImagePropertyExifLensModel: "Test Lens",
             kCGImagePropertyExifExposureBiasValue: 0.3,
         ]
         if withCaptureClock {
             exif[kCGImagePropertyExifDateTimeOriginal] = "2024:02:29 23:02:57"
-            exif[kCGImagePropertyExifSubsecTimeOriginal] = "0070"
-            exif[kCGImagePropertyExifOffsetTimeOriginal] = "+05:45"
+            exif[kCGImagePropertyExifSubsecTimeOriginal] = fraction
+            exif[kCGImagePropertyExifOffsetTimeOriginal] = offset
         }
         let properties: [CFString: Any] = [
             kCGImagePropertyOrientation: 6,

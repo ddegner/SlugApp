@@ -79,13 +79,13 @@ struct FolderSidebarAppearanceTests {
             await layout(host)
             let outline = try #require(descendants(host).compactMap { $0 as? NSOutlineView }.first)
             #expect(outline.selectionHighlightStyle == .none) // Slug draws the two highlights.
-            // Two section groups, two draggable header rows, and three folder rows.
-            #expect(outline.numberOfRows == 7)
+            // Three groups, three header rows including Remote, and three folder rows.
+            #expect(outline.numberOfRows == 9)
             try save(bitmap(host), name: scheme == .light ? "sidebar-light" : "sidebar-dark")
             #expect(window.makeFirstResponder(outline))
             await layout(host)
             try save(bitmap(host), name: scheme == .light ? "sidebar-current-light" : "sidebar-current-dark")
-            let otherRow = outline.selectedRow == 2 ? outline.numberOfRows - 1 : 2
+            let otherRow = outline.selectedRow == 2 ? outline.numberOfRows - 3 : 2
             outline.selectRowIndexes(IndexSet(integer: otherRow), byExtendingSelection: false)
             await layout(host)
             #expect(outline.selectedRow == otherRow)
@@ -142,7 +142,7 @@ struct FolderSidebarAppearanceTests {
         let deadline = ContinuousClock.now + .seconds(3)
         // The list has a structural group and a visible header before its first folder.
         let parentRow = 2
-        let collapsedRowCount = 6
+        let collapsedRowCount = 8
         var outline: NSOutlineView?
         while ContinuousClock.now < deadline {
             await layout(host)
@@ -194,7 +194,7 @@ struct FolderSidebarAppearanceTests {
         #expect(sidebarOutline.selectedRow == parentRow)
 
         // Selecting the favorite row in the outline must not open or scan it until activated.
-        let favoriteRow = sidebarOutline.numberOfRows - 1
+        let favoriteRow = sidebarOutline.numberOfRows - 3
         sidebarOutline.selectRowIndexes(IndexSet(integer: favoriteRow), byExtendingSelection: false)
         await layout(host)
         #expect(workspace.tabs.count == 1)

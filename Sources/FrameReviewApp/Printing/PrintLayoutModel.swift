@@ -7,12 +7,15 @@ struct PrintSelection {
     let id = UUID()
     let inputs: PhotoFileSelection
     let prefersPairedJPEG: Bool
+    let remote: ServerImageRequest?
+    var isRemote: Bool { remote != nil }
     private let filenames: [String]
     var lease: FolderLease { inputs.lease }
 
     init(lease: FolderLease, captures: [PhotoCapture], prefersPairedJPEG: Bool) {
         inputs = PhotoFileSelection(captures, lease: lease)
         self.prefersPairedJPEG = prefersPairedJPEG
+        remote = lease.url.scheme == "slug" ? ServerImageRequest(inputs, prefersPairedJPEG: prefersPairedJPEG) : nil
         filenames = captures.map(\.filename)
     }
 
@@ -49,6 +52,8 @@ final class PrintLayoutModel {
     private(set) var preferences: PrintLayoutPreferences
     private(set) var selection: PrintSelection?
     private(set) var sources: [PhotoPrintLayout.Source] = []
+    private(set) var serverPreviews: ServerPrintPreviews?
+    @ObservationIgnored private var preparing: Task<Void, Never>?
     private(set) var printers: [PrintPrinter] = []
     private(set) var plan = PhotoPrintLayout.Plan()
     private(set) var estimates: [PhotoPrintLayout.Orientation: CGFloat] = [:]
@@ -90,6 +95,8 @@ final class PrintLayoutModel {
 
     func begin(_ selection: PrintSelection) {
         guard activity == nil else { return }
+        preparing?.cancel()
+        serverPreviews = nil
         self.selection = selection
         errorMessage = nil
         cropAnchors.removeAll()
@@ -103,6 +110,8 @@ final class PrintLayoutModel {
 
     func close() {
         guard activity == nil else { return }
+        preparing?.cancel()
+        serverPreviews = nil
         selection = nil
         sources = []
         cropAnchors.removeAll()
@@ -110,18 +119,40 @@ final class PrintLayoutModel {
         resolve()
     }
 
+    func finishForQuit() async {
+        let work = preparing
+        close()
+        await work?.value
+    }
+
     func prepare(_ selection: PrintSelection, in workspace: Workspace) async {
+        guard self.selection?.id == selection.id else { return }
+        preparing?.cancel()
+        let work = Task { await read(selection, in: workspace) }
+        preparing = work
+        await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+        if preparing == work { preparing = nil }
+    }
+
+    private func read(_ selection: PrintSelection, in workspace: Workspace) async {
         errorMessage = nil
         do {
-            let prepared = try await workspace.withPrintSources(selection) { photos in
-                await inspect(photos)
+            let previews = selection.isRemote ? ServerPrintPreviews() : nil
+            let prepared = try await workspace.withPrintSources(selection, preparing: true) { photos in
+                if let previews, let server = workspace.serverReview {
+                    return try await previews.inspect(photos, on: server, selection: selection, media: media)
+                }
+                return await inspect(photos)
             }
             guard !Task.isCancelled, self.selection?.id == selection.id else { return }
+            serverPreviews = previews
             sources = prepared
             resolve()
         } catch {
             guard !Task.isCancelled, self.selection?.id == selection.id else { return }
-            errorMessage = error.localizedDescription
+            errorMessage = selection.isRemote && error is CancellationError
+                ? "Reopen Print Layout from the connected server folder."
+                : error.localizedDescription
         }
     }
 
@@ -261,27 +292,32 @@ final class PrintLayoutModel {
         return PrintRequest(window: window, selection: selection, plan: plan, sources: sources, info: info, isRoll: printRoll != nil)
     }
 
-    func printPhotos(_ request: PrintRequest, in workspace: Workspace, progress: (_ count: Int, _ total: Int, _ pdf: URL?) -> Void) async throws {
+    func printPhotos(
+        _ request: PrintRequest, in workspace: Workspace,
+        chooseSettings: @MainActor (NSPrintInfo, NSWindow, Bool) async -> Bool = PrintNative.chooseSettings,
+        progress: (_ count: Int, _ total: Int, _ pdf: URL?) -> Void
+    ) async throws {
         defer { activity = nil }
         let approved = request.plan
         let info = request.info
         let selection = request.selection
         defer { withExtendedLifetime(selection.lease) {} }
-        guard !Task.isCancelled, await PrintNative.chooseSettings(info, in: request.window, isRoll: request.isRoll) else {
+        guard !Task.isCancelled, await chooseSettings(info, request.window, request.isRoll) else {
             throw CancellationError()
         }
         try validateAcceptedSettings(info, approved: approved)
         let deliveryRoll = roll
+        let artwork = selection.isRemote ? PrintNative.requestedArtwork(approved, info: info) : approved
 
         activity = .rendering
         progress(0, 0, nil)
         do {
-            let url = try await workspace.withPrintSources(selection) { photos in
-                try await PrintPhotoPDF.render(plan: approved, photos: photos, sources: request.sources, media: media)
+            let url = try await workspace.withPrintSources(selection, artwork: artwork) { photos in
+                try await PrintPhotoPDF.render(plan: artwork, photos: photos, sources: request.sources, media: media)
             }
             defer { try? FileManager.default.removeItem(at: url) }
             activity = .sending
-            try await PrintNative.deliver(url, plan: approved, info: info, roll: deliveryRoll, window: request.window, accepted: progress)
+            try await PrintNative.deliver(url, plan: artwork, info: info, roll: deliveryRoll, window: request.window, accepted: progress)
         } catch let failure as PrintPhotoFailure {
             if case .unavailable(let index, _) = failure, sources.indices.contains(index) {
                 sources[index] = .init(pixels: nil, filename: sources[index].filename)
@@ -349,10 +385,30 @@ extension Workspace {
     func printPhotosAction(in mode: ReviewMode) -> ReviewCommandAction {
         guard !isQuitting, printLayout.activity == nil, let presentPrintLayout else { return .unavailable }
         if printLayout.selection != nil { return .init(isEnabled: true, perform: presentPrintLayout) }
-        guard let lease = activeTab?.lease, let photos = deliverySelection(in: mode) else { return .unavailable }
+        guard let tab = activeTab else { return .unavailable }
+        let lease = tab.lease
+        let photos: [PhotoCapture]
+        if let server = serverReview {
+            photos = fileTargets(in: mode)
+            if let problem = server.imageReadProblem(for: photos) {
+                return .init(isEnabled: false, reason: problem) {}
+            }
+        } else {
+            guard let selected = deliverySelection(in: mode) else { return .unavailable }
+            photos = selected
+        }
         let prefersJPEG = preferences.preferPairedJPEG
         return .init(isEnabled: true) {
             guard !self.isQuitting else { return }
+            if self.printLayout.selection != nil { presentPrintLayout(); return }
+            if tab.isRemote {
+                guard let server = self.serverReview, server.tab === tab,
+                      server.imageReadProblem(for: photos) == nil,
+                      photos.allSatisfy({ tab.byID[$0.id] == $0 }) else {
+                    self.notice = "The server photos changed. Check the selection and try Print again."
+                    return
+                }
+            }
             self.printLayout.begin(PrintSelection(lease: lease, captures: photos, prefersPairedJPEG: prefersJPEG))
             presentPrintLayout()
         }
@@ -361,8 +417,28 @@ extension Workspace {
     /// The approved layout fixes the image choice and printed filename.
     /// Release the originals as soon as the PDF has its own copy.
     func withPrintSources<Result>(
-        _ selection: PrintSelection, render: @MainActor ([PrintPhoto]) async throws -> Result
+        _ selection: PrintSelection, preparing: Bool = false, artwork: PhotoPrintLayout.Plan? = nil,
+        render: @MainActor ([PrintPhoto]) async throws -> Result
     ) async throws -> Result {
+        if let request = selection.remote {
+            guard let server = serverReview, server.tab.lease === selection.lease else {
+                throw RemoteError("Reopen Print Layout from the connected server folder.")
+            }
+            try await server.waitForImageSources(request)
+            let indices = artwork.map { Set($0.pages.flatMap { $0.placements.map(\.sourceIndex) }) }
+            let photos = try server.printSources(selection, indices: indices)
+            if !preparing { server.renderingPrint = true }
+            defer { if !preparing { server.renderingPrint = false } }
+            let result = try await render(photos)
+            if preparing {
+                try Task.checkCancellation()
+                guard serverReview === server, server.tab.lease === selection.lease, server.connected, !server.loading else {
+                    throw RemoteError("Reopen Print Layout from the connected server folder.")
+                }
+                _ = try server.printSources(selection)
+            }
+            return result
+        }
         let inputs = PhotoFileSelection(selection.inputs.captures, lease: selection.lease)
         acceptFileCommand(inputs, access: .image(pairedJPEG: selection.prefersPairedJPEG))
         defer { finishFileCommand(inputs) }

@@ -98,16 +98,16 @@ struct FolderSidebarReliabilityTests {
         let (host, window) = sidebar(workspace, defaults: fixture.defaults)
         defer { window.close() }
         let outline = try await findOutline(in: host)
-        try await wait(host) { outline.numberOfRows == 7 && expandable(outline, at: 5) && expandable(outline, at: 6) }
+        try await wait(host) { outline.numberOfRows == 9 && expandable(outline, at: 5) && expandable(outline, at: 6) }
         #expect(workspace.folderPicker == nil)
         #expect(workspace.readingFolderListings.values.allSatisfy { $0 != desktop.path && $0 != documents.path })
         let recents = workspace.recents
         access.remember(FolderLease(desktop), asRecent: false)
         try #require(workspace.favorites.first?.bookmark != nil)
         workspace.sidebarRoots.setExpanded(true, path: desktop.path, in: "favorite:" + desktop.path)
-        try await wait(host) { outline.numberOfRows == 8 && expandable(outline, at: 7) }
+        try await wait(host) { outline.numberOfRows == 10 && expandable(outline, at: 7) }
         outline.collapseItem(outline.item(atRow: 5))
-        try await wait(host) { outline.numberOfRows == 7 && expandable(outline, at: 5) }
+        try await wait(host) { outline.numberOfRows == 9 && expandable(outline, at: 5) }
         #expect(workspace.tabs.count == 1)
         #expect(workspace.recents == recents)
         #expect(FolderAccess(defaults: fixture.defaults).favorites == workspace.favorites)
@@ -128,7 +128,7 @@ struct FolderSidebarReliabilityTests {
         let (host, window) = sidebar(workspace, defaults: fixture.defaults)
         defer { window.close() }
         let outline = try await findOutline(in: host)
-        try await wait(host) { outline.numberOfRows == 6 && expandable(outline, at: 5) }
+        try await wait(host) { outline.numberOfRows == 8 && expandable(outline, at: 5) }
         let revision = workspace.browseFolderRevision
         try FileManager.default.removeItem(at: favorite)
         workspace.reviewVolumeDidUnmount(at: favorite)
@@ -139,7 +139,7 @@ struct FolderSidebarReliabilityTests {
         try await wait(host) { expandable(outline, at: 5) }
         let item: Any = try #require(outline.item(atRow: 5))
         outline.expandItem(item)
-        try await wait(host) { outline.numberOfRows == 7 }
+        try await wait(host) { outline.numberOfRows == 9 }
         #expect(workspace.tabs.count == 1)
     }
 
@@ -159,18 +159,18 @@ struct FolderSidebarReliabilityTests {
         let (host, window) = sidebar(workspace, defaults: fixture.defaults)
         defer { window.close() }
         let outline = try await findOutline(in: host)
-        try await wait(host) { outline.numberOfRows == 6 && expandable(outline, at: 2) }
+        try await wait(host) { outline.numberOfRows == 8 && expandable(outline, at: 2) }
         let rootItem: Any = try #require(outline.item(atRow: 2))
         outline.expandItem(rootItem)
-        try await wait(host) { outline.numberOfRows == 7 && expandable(outline, at: 3) }
+        try await wait(host) { outline.numberOfRows == 9 && expandable(outline, at: 3) }
         let child: Any = try #require(outline.item(atRow: 3))
         outline.expandItem(child)
-        try await wait(host) { outline.numberOfRows == 8 }
+        try await wait(host) { outline.numberOfRows == 10 }
         outline.selectRowIndexes(IndexSet(integer: 4), byExtendingSelection: false)
         let offline = fixture.root.appending(path: "Disconnected", directoryHint: .isDirectory)
         try FileManager.default.moveItem(at: root, to: offline)
         workspace.reviewVolumeDidUnmount(at: root)
-        try await wait(host) { outline.numberOfRows == 6 && !expandable(outline, at: 2) && outline.selectedRow == 2 }
+        try await wait(host) { outline.numberOfRows == 8 && !expandable(outline, at: 2) && outline.selectedRow == 2 }
         #expect(workspace.tabs.count == 1)
     }
 

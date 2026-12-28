@@ -93,10 +93,20 @@ extension Workspace {
     /// Use the folder scan and current diagnostics without opening the files.
     func photoToolTip(for capture: PhotoCapture, in tab: ReviewTab?, thumbnailUnavailable: Bool = false) -> PhotoToolTip {
         let photo = tab?.byID[capture.id] ?? capture
-        return PhotoToolTip(capture: photo, canWrite: tab?.canWrite ?? true,
+        let canWrite: Bool
+        let warning: String?
+        if let tab, tab.isRemote {
+            let server = serverReview
+            canWrite = server?.tab === tab && server?.connected == true && server?.writable == true
+            warning = server?.fields[photo.id]?.problem
+        } else {
+            canWrite = tab?.canWrite ?? true
+            warning = MetadataSavePresentation(workspace: self, capture: photo, draft: nil).warning
+        }
+        return PhotoToolTip(capture: photo, canWrite: canWrite,
                             folderRoot: tab?.includesSubfolders == true ? tab?.resolvedFolder : nil,
                             thumbnailUnavailable: thumbnailUnavailable,
-                            warning: MetadataSavePresentation(workspace: self, capture: photo, draft: nil).warning,
+                            warning: warning,
                             filename: { displayFilename(for: photo, member: $0) })
     }
 }

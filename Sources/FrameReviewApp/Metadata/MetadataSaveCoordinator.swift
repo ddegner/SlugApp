@@ -31,6 +31,10 @@ final class PendingMetadataEdit {
     @MainActor @Observable final class Completion {
         @ObservationIgnored fileprivate(set) var task: Task<Void, Never>?
         fileprivate(set) var result: MetadataBatch.Result?
+
+        func followServerJob(_ run: @escaping @MainActor () async -> MetadataBatch.Result) {
+            task = Task { result = await run() }
+        }
     }
 
     let completion: Completion

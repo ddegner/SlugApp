@@ -201,19 +201,8 @@ extension PhotoCapture {
     }
 }
 
-public enum PairedJPEGMetadataImportMode: String, CaseIterable, Identifiable, Sendable {
-    case fillMissing = "Fill Missing Fields"
-    case overwritePopulated = "Overwrite from JPEG"
-
-    public var id: Self { self }
-}
-
 public struct PairedJPEGMetadataImportPlan: Sendable {
-    public struct Change: Sendable {
-        public let field: String
-        public let before: String?
-        public let after: String
-    }
+    public typealias Change = FrameReviewMetadata.PairedJPEGMetadataChange
 
     public let write: CaptureMetadataWritePlan
     public let edit: MetadataProjectionRecipe
@@ -1915,13 +1904,7 @@ public actor XMPStore {
         expectedSidecarVersion: XMPVersion? = nil, baseline: XMPSnapshot? = nil, readOrder: MetadataReadOrder = .default
     ) throws -> CaptureMetadataWritePlan {
         var patch = fields ?? snapshot.replacement
-        let creators: [String]?
-        switch fields?.creator {
-        case nil: creators = snapshot.creators
-        case .unchanged: creators = nil
-        case .set(let first) where !first.isEmpty: creators = [first] + snapshot.creators.dropFirst()
-        case .set, .clear: creators = []
-        }
+        let creators = snapshot.pasteCreators(for: fields)
         patch.creator = .unchanged
         return try planCaptureWrite(
             patch, to: capture, policy: policy, fixedDateTimeZone: .current, locale: .current,
@@ -1954,15 +1937,6 @@ public actor XMPStore {
         var rawValues = raw.metadata
         rawMarks.apply(to: &rawValues)
         let rawFirst = if case .image? = rawSources.layers(in: readOrder).first { true } else { false }
-        // An absent XMP field inherits the RAW value. An explicit clear owns the
-        // field even when its display value is nil.
-        let savedValues = destination.overlay(sidecar, on: rawValues)
-        let existing = rawFirst
-            ? rawPacket.overlay(XMPSnapshot(metadata: rawValues, version: raw.version,
-                                            hasExplicitKeywords: raw.hasExplicitKeywords, hasExplicitLabel: raw.hasExplicitLabel),
-                                on: sidecar.metadata)
-            : savedValues
-
         let (header, source) = try Self.readStoredJPEGEditorial(jpeg.url)
         let stored = try source?.metadata(normalizesEmptyLabel: false, forEmbedding: true) ?? XMPMetadata()
         let jpegImage = NativeReviewImage(jpeg.url)
@@ -1978,175 +1952,24 @@ public actor XMPStore {
             if names.count == count, names.first == legacy.creator { legacyCreators = names }
         }
         let imageCreators = (storedCreators ?? legacyCreators).filter { !$0.isEmpty }
-        let imageLanguages = try source?.languagesForEmbedding() ?? []
-        let destinationLanguages = try destination.languagesForEmbedding()
-        let primaryLanguages = (try? rawPacket.languagesForEmbedding()) ?? []
         try Self.requireCurrentSources(sources)
-        try Task.checkCancellation()
-
-        var patch = XMPPatch()
-        var changes: [PairedJPEGMetadataImportPlan.Change] = []
-        var creators: [String]?
-        var fractionalRating: String?
-        var languages: [SavedLanguageProperty] = []
-
-        func permits(_ key: XMPProperty, before: String?) -> Bool {
-            mode == .overwritePopulated || (before == nil && !destination.owns(key) && !rawPacket.owns(key))
-        }
-        func select<T>(_ key: XMPProperty, _ storedValue: T?, _ legacyValue: T?) -> T? {
-            source?.owns(key) == true ? storedValue : legacyValue
-        }
-        // A higher-priority file can already match after a partial save. Show
-        // the outstanding difference instead of suppressing the remaining write.
-        func previous<T>(visible: T?, saved: T?, embedded: T?, matches: (T?) -> Bool) -> T? {
-            if targets.isEmpty, policy.writesSidecar, matches(saved) { return saved }
-            if !targets.isEmpty, !policy.writesSidecar, matches(embedded) { return embedded }
-            guard matches(visible) else { return visible }
-            if !targets.isEmpty, !matches(embedded) { return embedded }
-            if policy.writesSidecar, !matches(saved) { return saved }
-            return visible
-        }
-        func priorValue<T: Equatable>(_ candidate: T?, _ read: (XMPMetadata) -> T?) -> T? {
-            previous(visible: read(existing), saved: read(savedValues), embedded: read(rawValues)) { $0 == candidate }
-        }
-        func priorList<T>(saved: T?, embedded: T?, matches: (T?) -> Bool) -> T? {
-            let inherited = saved ?? embedded
-            return previous(visible: rawFirst ? embedded ?? inherited : inherited,
-                            saved: inherited, embedded: embedded, matches: matches)
-        }
-        func accept(_ field: String, before: String?, after: String?, includeEqual: Bool = false) -> Bool {
-            guard let after, !after.isEmpty, includeEqual || before != after else { return false }
-            changes.append(.init(field: field, before: before, after: after))
-            return true
-        }
-        func localizedText(_ field: SavedLanguageProperty) -> String {
-            field.entries.map { $0.identifier == "x-default" ? $0.value : "[\($0.language)] \($0.value)" }.joined(separator: "\n")
-        }
-        func importLanguages(
-            _ field: SavedLanguageProperty.Field, title: String, defaultText: (XMPMetadata) -> String?
-        ) -> Bool {
-            guard let stored = imageLanguages.first(where: { $0.field == field }) else { return false }
-            var entries = stored.entries.filter { !$0.value.isEmpty }
-            guard !entries.isEmpty else { return true }
-            let saved = destinationLanguages.first { $0.field == field }
-            let embedded = primaryLanguages.first { $0.field == field } ?? defaultText(rawValues).map {
-                SavedLanguageProperty(field: field, entries: [.init(language: "x-default", value: $0)])
-            }
-            let prior = priorList(saved: saved, embedded: embedded) { property in
-                entries.allSatisfy { entry in
-                    property?.entries.contains { $0.identifier == entry.identifier && $0.value == entry.value } == true
-                }
-            }
-            let previousEntries = prior?.entries ?? []
-            var updatedEntries = previousEntries
-            for entry in entries {
-                if let index = updatedEntries.firstIndex(where: { $0.identifier == entry.identifier }) {
-                    updatedEntries[index] = .init(language: updatedEntries[index].language, value: entry.value)
-                } else {
-                    updatedEntries.append(entry)
-                }
-            }
-            guard previousEntries != updatedEntries else { return true }
-            if !destination.owns(field.key), !entries.contains(where: { $0.identifier == "x-default" }),
-               let originalDefault = previousEntries.first(where: { $0.identifier == "x-default" }) {
-                // Adding an XMP language alternative takes ownership of the field. Preserve the
-                // inherited default so the new sidecar does not hide it.
-                entries.insert(originalDefault, at: 0)
-            }
-            let previousText = prior.map(localizedText)
-            let updatedText = localizedText(.init(field: field, entries: updatedEntries))
-            if accept(title, before: previousText, after: updatedText, includeEqual: true) {
-                languages.append(.init(field: field, entries: entries, preservesDefault: true))
-            }
-            return true
-        }
-
-        if permits(.rating, before: existing.ratingText),
-           accept("Rating", before: priorValue(stored.ratingText, \.ratingText), after: stored.ratingText) {
-            if let rating = stored.rating { patch.rating = .set(rating) }
-            fractionalRating = stored.fractionalRating
-        }
-        if permits(.label, before: existing.label ?? rawMarks.portableLabel),
-           accept("Color Label", before: priorValue(stored.label, \.label), after: stored.label), let label = stored.label {
-            patch.label = .set(label)
-        }
-        if permits(.creator, before: existing.creator), !imageCreators.isEmpty {
-            let saved = try destination.editorialCreators()
-            let embedded = try rawPacket.editorialCreators() ?? rawValues.creator.map { [$0] }
-            let oldCreators = priorList(saved: saved, embedded: embedded) { $0 == imageCreators }
-            if oldCreators != imageCreators,
-               accept("Byline", before: oldCreators?.joined(separator: ", "), after: imageCreators.joined(separator: ", "),
-                      includeEqual: true) {
-                creators = imageCreators
-            }
-        }
-        if permits(.keywords, before: existing.keywords.isEmpty ? nil : existing.keywords.joined(separator: ", ")) {
-            let keywords = source?.owns(.keywords) == true ? stored.keywords : legacy.keywords
-            let prior = priorValue(keywords) { $0.keywords.isEmpty ? nil : $0.keywords }
-            if !keywords.isEmpty, keywords != prior,
-               accept("Keywords", before: prior?.joined(separator: ", "),
-                      after: keywords.joined(separator: ", "), includeEqual: true) {
-                patch.keywords = .replace(keywords)
-            }
-        }
-        let textFields: [(String, XMPProperty, KeyPath<XMPMetadata, String?>, WritableKeyPath<XMPPatch, XMPChange<String>>, SavedLanguageProperty.Field?)] = [
-            ("Caption", .caption, \.caption, \.caption, .caption),
-            ("Headline", .headline, \.headline, \.headline, nil),
-            ("Credit", .credit, \.credit, \.credit, nil),
-            ("Copyright", .copyright, \.copyright, \.copyright, .copyright)
-        ]
-        for (title, key, path, field, languageField) in textFields {
-            let before = existing[keyPath: path]
-            guard permits(key, before: before) else { continue }
-            if let languageField, importLanguages(languageField, title: title, defaultText: { $0[keyPath: path] }) { continue }
-            if let value = select(key, stored[keyPath: path], legacy[keyPath: path]),
-               accept(title, before: priorValue(value) { $0[keyPath: path] }, after: value) {
-                patch[keyPath: field] = .set(value)
-            }
-        }
-        for field in IPTCField.allCases {
-            let before = existing.iptc[field]
-            let owns = destination.ownsEditorialField(field) || rawPacket.ownsEditorialField(field)
-            guard mode == .overwritePopulated || (before == nil && !owns) else { continue }
-            if field == .photoMechanicColorClass, mode == .fillMissing,
-               existing.label != nil || destination.owns(.label) || rawPacket.owns(.label)
-                || rawMarks.portableLabel != nil { continue }
-            if field.kind == .localizedText,
-               importLanguages(.editorial(field), title: field.title, defaultText: { $0.iptc[field].map(Self.pairedImportText) }) { continue }
-            let candidate = source?.ownsEditorialField(field) == true ? stored.iptc[field] : legacy.iptc[field]
-            let prior = priorValue(candidate) { $0.iptc[field] }
-            if let candidate, candidate != prior,
-               accept(field.title, before: prior.map(Self.pairedImportText),
-                      after: Self.pairedImportText(candidate), includeEqual: true) {
-                patch.iptc[field] = .set(candidate)
-            }
-        }
-
+        let (imported, changes) = try MetadataRules.pairedJPEGImport(
+            mode, source: source, stored: stored, legacy: legacy, imageCreators: imageCreators,
+            destination: destination, sidecar: sidecar, rawPacket: rawPacket, raw: raw, rawValues: rawValues,
+            portableLabel: rawMarks.portableLabel, rawFirst: rawFirst,
+            writesSidecar: policy.writesSidecar, embedsRAW: !targets.isEmpty
+        )
         let write = try planSidecarWrite(
-            patch, to: capture.sidecar, sourceFiles: sources, inheritingKeywordsFrom: capture.primary,
+            imported.patch, to: capture.sidecar, sourceFiles: sources, inheritingKeywordsFrom: capture.primary,
             fixedDateTimeZone: .current, locale: .current, calendar: .current, requiresExistingSidecar: requiresExistingSidecar,
-            validatingCapture: capture, includePreview: false, prepareReplacement: true, creatorSequence: creators,
+            validatingCapture: capture, includePreview: false, prepareReplacement: true, creatorSequence: imported.creatorSequence,
             expectedSidecarVersion: sidecar.version, preparesProjection: true,
-            fractionalRating: fractionalRating, localized: languages, preservesKeywordEntries: true
+            fractionalRating: imported.fractionalRating, localized: imported.localized ?? [], preservesKeywordEntries: true
         )
         let plan = try captureWritePlan(write, targets: targets, capture: capture, policy: policy,
                                         readOrder: readOrder, importSource: jpeg.url)
         guard let edit = write.prepared?.projection else { throw XMPStoreError.invalidPacket }
         return PairedJPEGMetadataImportPlan(write: plan, edit: edit, changes: changes)
-    }
-
-    private static func pairedImportText(_ value: IPTCValue) -> String {
-        switch value {
-        case .text(let text): text
-        case .list(let entries): entries.filter { !$0.isEmpty }.joined(separator: ", ")
-        case .records(let records):
-            records.map { record in
-                record.fields.sorted { $0.key.rawValue < $1.key.rawValue }.compactMap { key, value in
-                    let text = pairedImportText(value)
-                    return text.isEmpty ? nil : "\(key.title): \(text)"
-                }.joined(separator: " · ")
-            }.filter { !$0.isEmpty }.joined(separator: "\n")
-        }
     }
 
     private func planCaptureWrite(
@@ -2612,7 +2435,7 @@ public actor XMPStore {
         guard let sidecar = capture.reviewSidecar else { throw XMPStoreError.invalidLocation }
         let source = try MetadataFileDirectory(sidecar).read()
         try source.checkSidecar(of: capture)
-        if let (patch, fields) = try Self.savedEmbedding(source.data) {
+        if let (patch, fields) = try MetadataRenderer.savedEmbedding(source.data) {
             _ = try Self.renderMetadataProjection(patch, in: image, fields: fields, readerVersion: .current,
                                                   requiresWritableTarget: true)
         }
@@ -2658,7 +2481,7 @@ public actor XMPStore {
         let sidecarContents = try MetadataFileDirectory(sidecar).read()
         try sidecarContents.checkSidecar(of: validatingCapture, expected: reviewedSidecar)
         try Task.checkCancellation()
-        guard let (patch, fields) = try Self.savedEmbedding(sidecarContents.data) else {
+        guard let (patch, fields) = try MetadataRenderer.savedEmbedding(sidecarContents.data) else {
             try Self.requireCurrentSources([image] + sourceFiles)
             return (nil, image)
         }
@@ -2692,33 +2515,11 @@ public actor XMPStore {
         packet bytes: Data?, in image: PhotoFile, readerVersion: ImageMetadataReaderVersion
     ) throws -> (bytes: Data?, projection: MetadataProjectionRecipe?) {
         guard MetadataEmbeddingFormat(image: image) == .jpeg else { throw XMPStoreError.invalidLocation }
-        guard let (patch, fields) = try savedEmbedding(bytes, readerVersion: readerVersion),
+        guard let (patch, fields) = try MetadataRenderer.savedEmbedding(bytes, readerVersion: readerVersion),
               let output = try renderMetadataProjection(patch, in: image, fields: fields, readerVersion: readerVersion) else {
             return (nil, nil)
         }
         return (output, fields.recipe(for: patch, readerVersion: readerVersion))
-    }
-
-    private static func savedEmbedding(
-        _ bytes: Data?, readerVersion: ImageMetadataReaderVersion = .current
-    ) throws -> (XMPPatch, SavedEmbeddingFields)? {
-        guard let bytes else { return nil }
-        let sourcePacket = try XMPPacket(bytes, metadataReaderVersion: readerVersion)
-        let saved = try sourcePacket.snapshot(version: .missing, forEmbedding: true)
-        let localized = try sourcePacket.languagesForEmbedding()
-        var patch = saved.embeddingPatch
-        for property in localized where property.defaultText == nil {
-            switch property.field {
-            case .caption: patch.caption = .clear
-            case .copyright: patch.copyright = .clear
-            case .editorial(let field): patch.iptc[field] = .clear
-            }
-        }
-        let fields = try SavedEmbeddingFields(fractionalRating: saved.metadata.fractionalRating,
-                                              creatorSequence: sourcePacket.creatorSequenceForEmbedding(),
-                                              localized: localized)
-        guard patch != XMPPatch() || fields.fractionalRating != nil || fields.creatorSequence != nil else { return nil }
-        return (patch, fields)
     }
 
     public func applyCaptureProjection(
@@ -3148,17 +2949,11 @@ private final class MetadataFileDirectory: Sendable {
 
     func checkForManifestSidecars() throws {
         // The validator may locate an external manifest beside either the full name or the stem.
-        let stem = (name as NSString).deletingPathExtension
-        for basename in [name, stem] {
-            for suffix in [".c2pa", ".C2PA"] {
-                var state = stat()
-                if fstatat(descriptor, basename + suffix, &state, AT_SYMLINK_NOFOLLOW) == 0 {
-                    throw kind.protectedFileError
-                }
-                let code = errno
-                // An overlong leaf cannot exist. The alternate filename may still fit.
-                if code != ENOENT, code != ENAMETOOLONG { throw XMPStoreError.io("Check content credentials", code) }
-            }
+        for candidate in MetadataWritePolicy.manifestNames(for: name) {
+            var state = stat()
+            if fstatat(descriptor, candidate, &state, AT_SYMLINK_NOFOLLOW) == 0 { throw kind.protectedFileError }
+            let code = errno
+            if code != ENOENT, code != ENAMETOOLONG { throw XMPStoreError.io("Check content credentials", code) }
         }
     }
 

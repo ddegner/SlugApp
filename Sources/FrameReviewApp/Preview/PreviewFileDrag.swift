@@ -5,6 +5,7 @@ import SwiftUI
 extension Workspace {
     @discardableResult
     func openPhotosInPreview(_ captures: [PhotoCapture], lease: FolderLease,
+                             chooseFolder: @MainActor (Int) -> URL? = ServerPreviewHandoff.chooseFolder,
                              application: URL? = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Preview"),
                              launch: ExportApplicationLauncher? = nil) -> Task<Void, Never>? {
         guard !captures.isEmpty else { return nil }
@@ -13,6 +14,9 @@ extension Workspace {
             return nil
         }
         let request = PhotoFileSelection(captures, lease: lease)
+        if lease.url.scheme == "slug" {
+            return openServerCopiesInPreview(request, application: application, chooseFolder: chooseFolder, launch: launch)
+        }
         let id = UUID()
         acceptFileCommand(request, access: .image(pairedJPEG: true))
         return Task {

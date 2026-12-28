@@ -55,6 +55,7 @@ extension Workspace {
             refreshIngestGPSLocations(draft)
         }
         metadataReads.clear()
+        serverReview?.metadataReadOrderChanged()
         for tab in tabs {
             cancelAllReviewMarks(in: tab)
             if tab.usesFolderReviewMarks { loadAllReviewMarks(tab) }
@@ -100,6 +101,11 @@ extension Workspace {
     }
 
     func markWriteProblem(for capture: PhotoCapture, in tab: ReviewTab) -> String? {
+        guard let source = photoSource(for: tab) else { return "Connect to the server." }
+        return source.markProblem(for: capture, in: tab)
+    }
+
+    func markProblem(for capture: PhotoCapture, in tab: ReviewTab) -> String? {
         if let problem = metadataWriteProblem(for: capture, in: tab) { return "\(capture.filename). \(problem)" }
         if let draft = draftStore.draft(for: capture.id), draft.isDirty, !draft.matches(capture) {
             return "\(capture.filename). \(XMPStoreError.sourceChanged.localizedDescription)"
@@ -114,7 +120,7 @@ extension Workspace {
         _ value: ReviewMarkValue?, for targets: [PhotoCapture], in tab: ReviewTab, mode: ReviewMode,
         clearingFolder: Bool = false
     ) -> Task<Void, Never>? {
-        guard let first = targets.first else { return nil }
+        guard !targets.isEmpty else { return nil }
         for capture in targets {
             if let reason = markWriteProblem(for: capture, in: tab) {
                 if targets.count == 1 { notice = reason }
@@ -122,25 +128,38 @@ extension Workspace {
                 return nil
             }
         }
-        let visible = value ?? .tag(targets.contains { !marksStore.entry(for: $0.id).displayedTag })
+        guard let source = photoSource(for: tab) else { return nil }
+        let visible = value ?? .tag(MetadataMarkValue.toggledTag(targets.map { marksStore.entry(for: $0.id).displayedTag }))
+        return source.submitReviewMark(value, visible: visible, targets: targets, tab: tab,
+                                       mode: mode, clearingFolder: clearingFolder)
+    }
+
+    func markChangesSelection(_ visible: ReviewMarkValue, targets: [PhotoCapture], in tab: ReviewTab,
+                              mode: ReviewMode, inspecting: Bool, holdFrame: Bool) -> Bool {
+        if holdFrame { return false }
+        if inspecting, preferences.autoAdvance, visible.rating != nil || visible.tag != nil,
+           tab.navigationTarget(by: 1, surfaceMode: mode) != nil { return true }
+        if let picked = visible.tag, tab.mode == .survey || tab.scope.filtersByTag {
+            var projected = marksStore.displaySnapshot
+            for capture in targets { projected[capture.id, default: LocalMark()].picked = picked }
+            return selectionMetadataScopeChanges(in: tab, marks: projected)
+        }
+        return visible.hidesFrame(in: tab) && targets.contains {
+            tab.position[$0.id] != nil && (tab.selection.contains($0.id) || hasPendingEditorialPaste(for: $0.id))
+        }
+    }
+
+    func submitReviewMark(_ value: ReviewMarkValue?, visible: ReviewMarkValue, targets: [PhotoCapture],
+                          tab: ReviewTab, mode: ReviewMode, clearingFolder: Bool) -> Task<Void, Never>? {
+        guard let first = targets.first else { return nil }
         let lease = tab.lease
         let inspecting = targets.count == 1 && activeTab === tab && !tab.usesThumbnailSelection(in: mode)
             && tab.focused(in: mode)?.id == first.id
         let holdFrame = inspecting && !clearingFolder && !preferences.autoAdvance
-        func changesSelection() -> Bool {
-            if holdFrame { return false }
-            if inspecting, preferences.autoAdvance, visible.rating != nil || visible.tag != nil,
-               tab.navigationTarget(by: 1, surfaceMode: mode) != nil { return true }
-            if let picked = visible.tag, tab.mode == .survey || tab.scope.filtersByTag {
-                var projected = marksStore.displaySnapshot
-                for capture in targets { projected[capture.id, default: LocalMark()].picked = picked }
-                return selectionMetadataScopeChanges(in: tab, marks: projected)
-            }
-            return visible.hidesFrame(in: tab) && targets.contains {
-                tab.position[$0.id] != nil && (tab.selection.contains($0.id) || hasPendingEditorialPaste(for: $0.id))
-            }
-        }
-        if deferPhotoCommand(retaining: targets, in: tab, when: changesSelection(), resume: { [weak self, weak tab] current in
+        if deferPhotoCommand(retaining: targets, in: tab,
+                             when: markChangesSelection(visible, targets: targets, in: tab, mode: mode,
+                                                        inspecting: inspecting, holdFrame: holdFrame),
+                             resume: { [weak self, weak tab] current in
             guard let self, let tab else { return }
             self.registerReviewMark(value, for: current, in: tab, mode: mode, clearingFolder: clearingFolder)
         }) { return nil }
@@ -223,7 +242,14 @@ extension Workspace {
                 recorder: history.recorder, hooks: workerHooks
             )
         }
-        for photo in targets { marksStore.showQueuedMark(visible, command: history.id, for: photo.id) }
+        presentMark(visible, command: history.id, targets: targets, tab: tab, mode: mode,
+                    clearingFolder: clearingFolder, inspecting: inspecting, holdFrame: holdFrame)
+        return task
+    }
+
+    func presentMark(_ visible: ReviewMarkValue, command: UUID, targets: [PhotoCapture], tab: ReviewTab,
+                     mode: ReviewMode, clearingFolder: Bool, inspecting: Bool, holdFrame: Bool) {
+        for photo in targets { marksStore.showQueuedMark(visible, command: command, for: photo.id) }
         let advance: MarkAdvance = inspecting ? .focusedFrame : .removedSelection
         if inspecting { tab.cancelPendingReviewPosition() }
         if holdFrame, mode != .survey { tab.holdFocusedFrame() }
@@ -242,7 +268,6 @@ extension Workspace {
                 updateAfterMark(in: tab, refresh: true, advance: .removedSelection, surfaceMode: mode)
             }
         }
-        return task
     }
 
     // While a group is in Details, keep the focused photo ready for
@@ -255,6 +280,11 @@ extension Workspace {
         publishPreviewTargets()
         dismissEmptyPastesLeavingFocus()
         finishMetadataAutosavesLeavingFocus()
+        if let serverReview {
+            cancelFocusedMetadata()
+            serverReview.requestTargetFields()
+            return
+        }
         guard let capture = metadataReadPhoto, let lease = activeTab?.lease,
               permitsFocusedMetadataRead(for: capture.id) else {
             cancelFocusedMetadata()
@@ -385,6 +415,7 @@ extension Workspace {
     }
 
     func loadAllReviewMarks(_ tab: ReviewTab) {
+        guard !tab.isRemote else { return }
         if tab.allRatingsTask != nil {
             // Let completed batches stand. Recheck the latest capture list once this pass has drained.
             tab.needsReviewMarkRefresh = true
@@ -411,6 +442,12 @@ extension Workspace {
     }
 
     func loadViewportReviewMarks(_ captures: [PhotoCapture], in tab: ReviewTab) async {
+        if tab.isRemote {
+            // A prefetched thumbnail can display without a foreground image request.
+            guard !Task.isCancelled, let server = serverReview, server.tab === tab else { return }
+            server.requestFields(captures.compactMap { tab.byID[$0.id] == $0 ? $0.id : nil })
+            return
+        }
         await readReviewMarks(captures, in: tab, viewportOnly: true)
     }
 
@@ -803,6 +840,15 @@ extension Workspace {
         _ capture: PhotoCapture, in tab: ReviewTab, advance: Bool = false, surfaceMode: ReviewMode?,
         direction: Int = 1, aheadOfBarrier: UUID? = nil, onAdvance: (@MainActor (String) -> Void)? = nil
     ) {
+        if let server = serverReview, server.tab === tab {
+            let mode = surfaceMode ?? activeReviewMode
+            if advance {
+                server.saveAndAdvance(capture, in: mode, direction: direction, onAdvance: onAdvance)
+            } else if server.draftTargets == [capture.id] {
+                server.applyMetadata()
+            }
+            return
+        }
         let paste = editorialPastes[capture.id]
         guard canWriteMetadata(for: capture, in: tab, finishingAcceptedEdit: hasScheduledMetadataAutosave(for: capture)),
               let draft = draftStore.draft(for: capture.id),
@@ -1365,6 +1411,10 @@ extension Workspace {
 
     func knownTagCount(in tab: ReviewTab) -> Int? {
         guard !tab.isLoading, tab.canReviewPhotos else { return nil }
+        if let server = serverReview, tab === server.tab {
+            guard server.fields.count == server.rows.count else { return nil }
+            return marksStore.knownTagCount(in: tab.captures) { server.rows[$0.id]?.revision ?? "" }
+        }
         return marksStore.knownTagCount(in: tab.captures, version: metadataSignature)
     }
 

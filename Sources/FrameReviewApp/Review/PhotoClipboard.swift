@@ -47,6 +47,7 @@ extension Workspace {
         guard let tab = activeTab, !isQuitting, !hasReviewModal, !photos.isEmpty,
               photos.allSatisfy({ tab.byID[$0.id] == $0 && !$0.hasAmbiguousCompanions && pendingMutationBlock(for: $0.id) == nil }) else { return nil }
         let request = PhotoFileSelection(photos, lease: tab.lease)
+        if tab.isRemote { return saveServerPhotos(request, for: .copy, board: board) }
         acceptFileCommand(request)
         transferWorkflow.pendingClipboard = request
         let changeCount = board.changeCount

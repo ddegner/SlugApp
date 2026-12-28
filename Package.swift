@@ -5,9 +5,7 @@ let package = Package(
     name: "SlugApp",
     platforms: [.macOS("27.0")],
     products: [
-        .library(name: "FrameReviewCore", targets: ["FrameReviewCore"]),
-        .executable(name: "FrameReviewDevelopmentHost", targets: ["FrameReviewApp"]),
-        .executable(name: "FrameReviewBenchmark", targets: ["FrameReviewBenchmark"]),
+        .executable(name: "slug-server", targets: ["SlugServer"]),
     ],
     targets: [
         .target(
@@ -27,22 +25,45 @@ let package = Package(
             cxxSettings: [
                 .headerSearchPath("."),
                 .headerSearchPath("public/include"),
-                .define("MAC_ENV", to: "1"),
+                .define("MAC_ENV", to: "1", .when(platforms: [.macOS])),
+                .define("UNIX_ENV", to: "1", .when(platforms: [.linux])),
                 .define("XMP_StaticBuild", to: "1"),
                 .define("ENABLE_CPP_DOM_MODEL", to: "0"),
                 .define("BanAllEntityUsage", to: "1"),
             ],
-            linkerSettings: [.linkedLibrary("expat"), .linkedFramework("CoreFoundation"), .linkedFramework("CoreServices")]
+            linkerSettings: [.linkedLibrary("expat"), .linkedFramework("CoreFoundation", .when(platforms: [.macOS])), .linkedFramework("CoreServices", .when(platforms: [.macOS]))]
         ),
         .target(name: "FrameReviewMetadata", dependencies: ["CAdobeXMP"]),
-        .target(name: "FrameReviewCore", dependencies: ["FrameReviewMetadata"], resources: [.copy("Resources")], linkerSettings: [.linkedLibrary("sqlite3")]),
+        .target(name: "SlugWire", dependencies: ["FrameReviewMetadata"]),
+        .target(name: "SlugWorker", dependencies: ["SlugWire", "FrameReviewMetadata", "CSlugPlatform"]),
+        .executableTarget(name: "SlugServer", dependencies: ["SlugWorker", "SlugWire"]),
+        .testTarget(name: "SlugWorkerTests", dependencies: ["SlugWorker", "SlugWire", "FrameReviewMetadata"]),
+    ],
+    swiftLanguageModes: [.v6],
+    cxxLanguageStandard: .cxx17
+)
+
+#if os(Linux)
+package.targets += [
+        .systemLibrary(name: "CVips", pkgConfig: "vips", providers: [.apt(["libvips-dev"])]),
+        .target(name: "CSlugPlatform", dependencies: [.target(name: "CVips", condition: .when(platforms: [.linux]))],
+                linkerSettings: [.linkedLibrary("crypto", .when(platforms: [.linux])),
+                                 .linkedLibrary("raw", .when(platforms: [.linux]))]),
+ ]
+#else
+package.products += [
+        .library(name: "FrameReviewCore", targets: ["FrameReviewCore"]),
+        .executable(name: "FrameReviewDevelopmentHost", targets: ["FrameReviewApp"]),
+        .executable(name: "FrameReviewBenchmark", targets: ["FrameReviewBenchmark"]),
+]
+package.targets += [
+        .target(name: "CSlugPlatform"),
+        .target(name: "FrameReviewCore", dependencies: ["FrameReviewMetadata", "SlugWire"], resources: [.copy("Resources")], linkerSettings: [.linkedLibrary("sqlite3")]),
         .executableTarget(name: "FrameReviewApp", dependencies: ["FrameReviewCore"]),
         .executableTarget(name: "FrameReviewBenchmark", dependencies: ["FrameReviewCore"]),
         .target(name: "SlugTestSupport", path: "Tests/SlugTestSupport"),
         .testTarget(name: "FrameReviewMetadataTests", dependencies: ["FrameReviewMetadata"]),
         .testTarget(name: "FrameReviewCoreTests", dependencies: ["SlugTestSupport", "FrameReviewCore", "FrameReviewMetadata"]),
-        .testTarget(name: "FrameReviewAppTests", dependencies: ["SlugTestSupport", "FrameReviewApp", "FrameReviewCore"]),
-    ],
-    swiftLanguageModes: [.v6],
-    cxxLanguageStandard: .cxx17
-)
+        .testTarget(name: "FrameReviewAppTests", dependencies: ["SlugTestSupport", "FrameReviewApp", "FrameReviewCore", "SlugWorker"]),
+]
+#endif

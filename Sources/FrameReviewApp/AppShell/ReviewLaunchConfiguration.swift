@@ -35,6 +35,9 @@ struct ReviewLaunchConfiguration {
         #if FRAME_REVIEW_UI_TEST_HOST
         let defaults = UserDefaults(suiteName: sessionDirectory.appending(path: "Preferences").path)!
         let environment = ProcessInfo.processInfo.environment
+        if let appearance = environment["FRAME_REVIEW_UI_APPEARANCE"] {
+            NSApplication.shared.appearance = NSAppearance(named: NSAppearance.Name(appearance))
+        }
         let requested = environment["FRAME_REVIEW_UI_METADATA_MODE"].flatMap(MetadataWritePolicy.init(rawValue:))
         if let policy = requested ?? (environment["FRAME_REVIEW_UI_SIDECAR"] == "YES" ? .sidecar : nil) {
             var preferences = ReviewPreferences()

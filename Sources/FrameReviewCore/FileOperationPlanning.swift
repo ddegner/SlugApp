@@ -1454,15 +1454,11 @@ extension FileOperations {
             throw FileOperationError.invalidRecipe
         }
         let stem = MediaFileKind.captureStem(anchor.lastPathComponent as NSString)
-        let extensionBytes = destinations.map { $0.captureFileExtension.utf8.count }.max() ?? 0
+        let extensions = destinations.map { $0.pathExtension.isEmpty ? "" : $0.captureFileExtension }
         var number = 1
         while true {
             try Task.checkCancellation()
-            let suffix = number == 1 ? " copy" : " copy \(number)"
-            let prefix = copyStemPrefix(stem, extensionBytes: extensionBytes, suffixBytes: suffix.utf8.count)
-            let leaves = destinations.map { file in
-                prefix + suffix + (file.pathExtension.isEmpty ? "" : "." + file.captureFileExtension)
-            }
+            let leaves = DuplicatePhotoName.leaves(stem: stem, extensions: extensions, number: number, limit: Int(NAME_MAX))
             guard leaves.allSatisfy({ $0.utf8.count <= Int(NAME_MAX) }) else { throw FileOperationError.invalidRecipe }
             if try names.conflict(leaves) == nil { return leaves }
             number += 1
@@ -1768,45 +1764,7 @@ private struct PhotoCopyNameIndex {
     }
 }
 
-/// Check proposed output names with the same ownership rules as the Contact Sheet.
-struct PlannedPhotoMember: CaptureMember, Hashable {
-    let name: String
-    let kind: MediaFileKind
-    let group: Int
-
-    init?(_ name: String, group: Int) {
-        guard let kind = MediaFileKind.from(extension: (name as NSString).pathExtension) else { return nil }
-        self.name = name
-        self.kind = kind
-        self.group = group
-    }
-
-    static func conflict(_ leaves: [String], with neighbors: [String], removing: Bool = false) -> String? {
-        guard let first = neighbors.first, !keepsSeparate(leaves, from: neighbors, removing: removing) else { return nil }
-        return neighbors.first { MediaFileKind.from(extension: ($0 as NSString).pathExtension)?.isImage == false } ?? first
-    }
-
-    static func keepsSeparate(_ incoming: [String], from reserved: [String], removing: Bool = false) -> Bool {
-        keepsSeparate(incoming.compactMap { Self($0, group: 0) },
-                      from: reserved.compactMap { Self($0, group: -1) }, removing: removing)
-    }
-
-    /// An explicit sidecar-only selection may stay unassigned. Every companion
-    /// carried with an image, and every existing owner, must survive publication.
-    static func keepsSeparate(_ incoming: [Self], from existing: [Self], removing: Bool = false) -> Bool {
-        let owners = Set(incoming.lazy.filter { $0.kind.isImage }.map(\.group))
-        var required = Set(incoming.filter { !$0.kind.isImage && owners.contains($0.group) })
-        if !removing {
-            for photo in CaptureGroup.photos(in: existing) { required.formUnion(photo.companions) }
-        }
-        for photo in CaptureGroup.photos(in: incoming + existing) {
-            guard !photo.ambiguous, let owner = photo.images.first?.group,
-                  (photo.images + photo.companions).allSatisfy({ $0.group == owner }) else { return false }
-            required.subtract(photo.companions)
-        }
-        return required.isEmpty
-    }
-}
+typealias PlannedPhotoMember = FrameReviewMetadata.PlannedPhotoMember
 
 struct DestinationCaptureIndex {
     private let byDirectory: [String: [Int]]

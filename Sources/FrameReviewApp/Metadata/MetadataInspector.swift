@@ -13,6 +13,20 @@ private extension ReviewFieldIdentity {
     }
 }
 
+extension CreatorSuggestion {
+    @MainActor init?(_ field: InspectorField, server: ServerReview, photoID: String) {
+        // An explicit clear looks empty, even while its save is in flight.
+        guard let workspace = server.workspace, server.readyForEditing([photoID]),
+              !server.draft.isPaste, server.draft.edits[field] == nil, server.draftSent?[field] == nil else { return nil }
+        self.init(field, state: server.value(for: field, keys: [photoID]), defaults: workspace.ingestCreatorDefaults)
+    }
+
+    @MainActor func apply(to server: ServerReview, photoID: String, mode: ReviewMode) {
+        guard Self(field, server: server, photoID: photoID) == self else { return }
+        server.editFromDetails(field, value: value, keys: [photoID], mode: mode)
+    }
+}
+
 struct MetadataInspector: View {
     private static let chromeInset: CGFloat = 8
 
@@ -20,6 +34,15 @@ struct MetadataInspector: View {
         let tabID: UUID
         let captureID: String
         let field: ReviewFieldIdentity
+    }
+
+    private struct NeighborRequest: Equatable {
+        let id: String
+        let mode: ReviewMode
+        let editingCaption: Bool
+        let layout: Int
+        let selection: Set<String>
+        let reference: String?
     }
 
     private struct KeywordEdit {
@@ -65,12 +88,11 @@ struct MetadataInspector: View {
         let scope = workspace.selectionMetadataScope(in: editorMode)
         let editingSelection = scope != nil
         let session = workspace.selectionMetadataSession(for: scope)
-        let editor = editingSelection ? session?.draft : snapshot.capture.flatMap { workspace.editorialPastes[$0.id]?.draft }
+        let editor = remotePaste ?? (editingSelection ? session?.draft : snapshot.capture.flatMap { workspace.editorialPastes[$0.id]?.draft })
         let showsPhotoInfo = !editingSelection && editor == nil
         let fields = showsPhotoInfo && sections.expanded.contains(.metadata) ? layout : sections
         let infoRequest = showsPhotoInfo ? captureInfoRequest(in: fields) : nil
-        let browsing = isPaneVisible && showsPhotoInfo && fields.expanded.contains(.metadata)
-            && currentEditingField == nil && snapshot.availableDraft != nil && preparesPreviewNeighbors
+        let neighbors = neighborRequest(snapshot, visible: showsPhotoInfo && fields.expanded.contains(.metadata))
         let inspector = inspectorContent(snapshot, scope: scope, session: session, editor: editor,
                                          fields: fields, request: infoRequest)
         trackingFieldFocus(in: inspector, snapshot: snapshot)
@@ -78,9 +100,14 @@ struct MetadataInspector: View {
         .task(id: isPaneVisible && scope == workspace.selectionMetadataScope ? scope : nil) {
             if isPaneVisible, scope == workspace.selectionMetadataScope { workspace.refreshSelectionMetadata() }
         }
-        .onChange(of: browsing ? snapshot.capture?.id : nil, initial: true) { _, id in
-            guard let id, workspace.activeReviewMode == .preview else { return }
-            workspace.prepareMetadataNeighbors(in: tab, from: id, surfaceMode: .preview, editingCaption: false)
+        .onChange(of: neighbors, initial: true) { previous, request in
+            guard let request else {
+                if let previous, workspace.activeReviewMode == previous.mode, workspace.serverReview?.tab === tab {
+                    workspace.serverReview?.clearNeighbors()
+                }
+                return
+            }
+            workspace.prepareMetadataNeighbors(in: tab, from: request.id, surfaceMode: request.mode, editingCaption: request.editingCaption)
         }
         .onChange(of: scope) { resetFieldFocus() }
         .onChange(of: editor?.isPaste) { resetFieldFocus() }
@@ -92,7 +119,9 @@ struct MetadataInspector: View {
             guard let token, workspace.captionFocusRequest?.token == token,
                   NSApp.keyWindow === (reviewWindow == .contactSheet ? workspace.contactSheetWindow : workspace.previewWindow)
             else { return }
-            if workspace.selectionMetadataScope(in: editorMode) != nil {
+            if tab.isRemote {
+                focusedGroupField = .metadata(.caption)
+            } else if workspace.selectionMetadataScope(in: editorMode) != nil {
                 focusedGroupField = .metadata(.caption)
             } else if let capture = displayedCapture {
                 focusedField = fieldFocus(.metadata(.caption), in: capture)
@@ -127,7 +156,13 @@ struct MetadataInspector: View {
         .onChange(of: coalescesBackgroundPresentation ? tab.mode : nil) { _, _ in synchronizePresentation() }
         .task(id: infoRequest, priority: .utility) {
             guard let request = infoRequest else { return }
-            let info = await workspace.metadataReads.cameraInfo(for: request, lease: tab.lease)
+            let info: CaptureInfo
+            if tab.isRemote {
+                guard let server = workspace.serverReview, server.tab === tab else { return }
+                info = await server.cameraInfo(for: request)
+            } else {
+                info = await workspace.metadataReads.cameraInfo(for: request, lease: tab.lease)
+            }
             guard !Task.isCancelled, workspace.selectionMetadataScope(in: editorMode) == nil,
                   captureInfoRequest(in: fields) == request else { return }
             captureInfo = (request, info)
@@ -136,7 +171,13 @@ struct MetadataInspector: View {
 
     private func trackingFieldFocus(in inspector: some View, snapshot: InspectorPresentationSnapshot) -> some View {
         inspector
+        .onChange(of: focusedGroupField != nil || focusedGroupIPTC != nil) { hadFocus, hasFocus in
+            if hadFocus, !hasFocus, let server = workspace.serverReview, server.tab === tab {
+                server.endMetadataEditing()
+            }
+        }
         .onChange(of: focusedField) { _, field in
+            if tab.isRemote { return }
             if field != keywordEdit?.field { keywordEdit = nil }
             guard let field else { return }
             if coalescesBackgroundPresentation {
@@ -150,12 +191,12 @@ struct MetadataInspector: View {
             track(fieldFocus(.iptc(field), in: capture))
         }
         .onChange(of: currentEditingField) { previous, field in
+            if tab.isRemote {
+                if let field { track(field) }
+                return
+            }
             if let previous {
                 workspace.finishMetadataAutosave(for: previous.captureID, in: previous.tabID)
-            }
-            if let field, case .metadata(.caption) = field.field, isPaneVisible, field.tabID == tab.id {
-                workspace.prepareMetadataNeighbors(in: tab, from: field.captureID,
-                                                   surfaceMode: editorMode, editingCaption: true)
             }
         }
         .onSubmit {
@@ -191,12 +232,7 @@ struct MetadataInspector: View {
             focusRestoration = nil
             guard canRestoreFocus(request) else { return }
             ReviewTrace.record("metadata_focus_requested", id: request.interaction)
-            switch request.target.field {
-            case .iptc(let target):
-                focusedIPTC = target
-            default:
-                focusedField = request.target
-            }
+            restoreField(request.target)
         }
     }
 
@@ -206,12 +242,30 @@ struct MetadataInspector: View {
     ) -> some View {
         let editingSelection = scope != nil
         return VStack(spacing: 0) {
-            if let count = scope?.captureIDs.count {
+            if let server = workspace.serverReview, server.tab === tab {
+                ServerUnfinishedEdits(server: server)
+            }
+            if tab.isRemote, case .group(let ids) = tab.editingTarget(in: editorMode) {
+                Self.targetHeading("\(ids.count.formatted()) selected photos")
+            } else if let count = scope?.captureIDs.count {
                 Self.targetHeading("\(count.formatted()) selected photos")
             } else if let capture = snapshot.capture {
                 Self.targetHeading(capture.filename)
             }
-            if let editor {
+            if let server = workspace.serverReview, server.tab === tab,
+               let photo = tab.editingTargets(in: editorMode).first {
+                let keys = tab.editingTargets(in: editorMode).map(\.id)
+                if keys.count > 1 || remotePaste != nil {
+                    remoteBatch(server, keys: keys)
+                        .id(remotePaste.map(ObjectIdentifier.init))
+                } else {
+                    let camera: CaptureInfo = if let request, request.source == photo.primary,
+                                                  let captureInfo, captureInfo.info != .empty, captureInfo.request.covers(request) {
+                        captureInfo.info
+                    } else { .remote(photo.primary.bytes) }
+                    content(photo, snapshot: snapshot, layout: fields, camera: camera)
+                }
+            } else if let editor {
                 editorialInspector(editor, session: session, snapshot: snapshot)
             } else if !editingSelection, let capture = snapshot.capture {
                 let camera: CaptureInfo = if let request, let captureInfo, captureInfo.request.covers(request) {
@@ -221,7 +275,7 @@ struct MetadataInspector: View {
             }
         }
         .background {
-            let acceptsShortcuts = isPaneVisible && (editor != nil
+            let acceptsShortcuts = isPaneVisible && (editor != nil || tab.isRemote
                 ? focusedGroupField != nil || focusedGroupIPTC != nil
                 : currentEditingField != nil)
             // Copy, Paste and Save resolve the current photo even before Details redraws.
@@ -328,6 +382,10 @@ struct MetadataInspector: View {
     private var captionFocusReady: UUID? {
         guard isPaneVisible, revealsCaption, let request = workspace.captionFocusRequest,
               request.window == reviewWindow else { return nil }
+        if tab.isRemote {
+            let keys = tab.editingTargets(in: editorMode).map(\.id)
+            return workspace.serverReview?.readyForEditing(keys) == true ? request.token : nil
+        }
         if let scope = workspace.selectionMetadataScope(in: editorMode) {
             guard let session = workspace.selectionMetadataSession(for: scope), session.canEdit, tab.canWrite else { return nil }
         } else {
@@ -376,6 +434,7 @@ struct MetadataInspector: View {
     }
 
     private func permitsEditing(_ capture: PhotoCapture) -> Bool {
+        if tab.isRemote { return workspace.activeTab === tab && tab.editingTargets(in: editorMode).contains(capture) }
         guard coalescesBackgroundPresentation else { return true }
         guard workspace.activeTab === tab, deferredSnapshot == nil else { return false }
         // Inspector popovers and controls can legitimately own the key window while committing.
@@ -388,7 +447,15 @@ struct MetadataInspector: View {
         return workspace.inspectorDraft(for: current)
     }
 
+    private var remotePaste: EditorialMetadataDraft? {
+        guard let server = workspace.serverReview, server.tab === tab, server.draft.isPaste,
+              server.matchesDraft(tab.editingTargets(in: editorMode).map(\.id)) else { return nil }
+        return server.draft
+    }
+
     private var editorLocation: MetadataLocation {
+        if remotePaste != nil { return .paste }
+        if tab.isRemote, case .group = tab.editingTarget(in: editorMode) { return .batch }
         if let scope = workspace.selectionMetadataScope(in: editorMode) {
             return workspace.selectionMetadataSession(for: scope)?.draft.isPaste == true ? .paste : .batch
         }
@@ -430,6 +497,19 @@ struct MetadataInspector: View {
         surfaceMode == .preview && workspace.previewSession?.magnification == .fit && !defersPhotoAnalysis
     }
 
+    private func neighborRequest(_ snapshot: InspectorPresentationSnapshot, visible: Bool) -> NeighborRequest? {
+        guard visible, isPaneVisible, let capture = snapshot.capture, workspace.activeReviewMode == editorMode else { return nil }
+        let editingCaption = currentEditingField == fieldFocus(.metadata(.caption), in: capture)
+        guard editingCaption || (currentEditingField == nil && preparesPreviewNeighbors) else { return nil }
+        if let server = workspace.serverReview, server.tab === tab {
+            guard server.connected, !server.loading, server.fields[capture.id] != nil,
+                  server.fields[capture.id]?.problem == nil, !server.draft.isPaste else { return nil }
+        } else if !editingCaption && snapshot.availableDraft == nil { return nil }
+        return NeighborRequest(id: capture.id, mode: editorMode, editingCaption: editingCaption,
+                               layout: editorMode == .survey ? tab.survey.layoutGeneration : tab.layoutGeneration,
+                               selection: editingCaption ? tab.selection : [], reference: tab.reference)
+    }
+
     private func histogram(for capture: PhotoCapture, compact: Bool) -> some View {
         InspectorHistogramView(
             request: defersPhotoAnalysis ? nil : PreviewRequestPlan.quickRequest(
@@ -448,6 +528,10 @@ struct MetadataInspector: View {
             return nil
         }
         guard !requested.isEmpty else { return nil }
+        if tab.isRemote {
+            guard let server = workspace.serverReview, server.tab === tab, server.connected, !server.loading,
+                  server.supportsCameraInfo, requested.contains(where: { $0 != .fileSize }) else { return nil }
+        }
         let includeImageFacts = requested.contains { field in
             field != .captureDate && field != .captureTime && field != .fileSize
         }
@@ -469,8 +553,15 @@ struct MetadataInspector: View {
         return VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    frameWarnings(snapshot)
-                    metadataErrors(capture, snapshot: snapshot)
+                    if let server = workspace.serverReview, server.tab === tab {
+                        ServerSaveNotice(server: server)
+                        if let issue = server.fields[capture.id]?.problem {
+                            Text(issue).font(.caption).foregroundStyle(.secondary).padding(Self.chromeInset)
+                        }
+                    } else {
+                        frameWarnings(snapshot)
+                        metadataErrors(capture, snapshot: snapshot)
+                    }
                     ForEach(order) { section in
                         InspectorSectionRow(
                             section: section, isExpanded: expanded(section),
@@ -483,7 +574,7 @@ struct MetadataInspector: View {
                         } content: {
                             switch section {
                             case .photoInfo:
-                                photoInfo(camera, metadata: availableDraft?.value)
+                                photoInfo(camera, metadata: workspace.serverReview?.fields[capture.id]?.values ?? availableDraft?.value)
                             case .marks:
                                 markingControls(capture, mark: mark, label: label, rating: rating)
                             case .metadata:
@@ -497,7 +588,7 @@ struct MetadataInspector: View {
                         }
                         .commandOption(.details(section))
                     }
-                    metadataActions(capture, snapshot: snapshot, autosaving: autosaving)
+                    if !tab.isRemote { metadataActions(capture, snapshot: snapshot, autosaving: autosaving) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -695,7 +786,9 @@ struct MetadataInspector: View {
                                 canReorder: permitsFieldReordering, move: moveFields) { field, title in
             VStack(alignment: .leading, spacing: 3) {
                 title
-                if case .capture = field {
+                if let server = workspace.serverReview, server.tab === tab {
+                    remoteField(field, capture: capture, camera: camera, server: server)
+                } else if case .capture = field {
                     readout(field, camera: camera, metadata: nil)
                 } else {
                     // Keep the editor mounted while the next draft is being read.
@@ -722,6 +815,52 @@ struct MetadataInspector: View {
             }
         }
         .padding(.horizontal, Self.chromeInset)
+    }
+
+    @ViewBuilder
+    private func remoteField(_ field: InspectorField, capture: PhotoCapture, camera: CaptureInfo, server: ServerReview) -> some View {
+        let keys = [capture.id]
+        if field.isEditorialSnapshotField || field == .metadata(.label) {
+            EditorialFieldEditor(field: field, fieldFocus: $focusedGroupField, iptcFocus: $focusedGroupIPTC,
+                valueFor: { server.value(for: $0, keys: keys) },
+                set: { server.editFromDetails($0, value: $1, keys: keys, mode: editorMode) },
+                keywordInput: server.draftTargets == keys ? server.draft.keywordInput : nil,
+                editKeywords: { server.editFromDetails(.metadata(.keywords), value: .text($0), keys: keys, mode: editorMode) })
+                .disabled(!server.readyForEditing(keys))
+            if let suggestion = CreatorSuggestion(field, server: server, photoID: capture.id) {
+                suggestion.button {
+                    suggestion.apply(to: server, photoID: capture.id, mode: editorMode)
+                }
+            }
+        } else {
+            readout(field, camera: camera, metadata: server.fields[capture.id]?.values)
+        }
+    }
+
+    @ViewBuilder
+    private func remoteBatch(_ server: ServerReview, keys: [String]) -> some View {
+        if (server.dirty || server.draft.isPaste) && !server.matchesDraft(keys) {
+            ServerSaveNotice(server: server)
+            Text("Finish the edit in the other selection.").font(.callout).foregroundStyle(.secondary)
+        } else {
+            EditorialMetadataInspector(
+                workspace: workspace, mode: editorMode, session: nil, draft: server.draft, layout: layout,
+                extendedMetadataExpanded: extendedMetadataExpanded,
+                fieldFocus: $focusedGroupField, iptcFocus: $focusedGroupIPTC,
+                canEdit: server.readyForEditing(keys), canReorder: permitsFieldReordering,
+                isSaving: server.draftSent != nil, apply: server.applyAction,
+                discard: { server.discardDraft() }, configure: { configuredSection = .metadata }, move: moveFields,
+                remote: server, remoteKeys: keys
+            ) {
+                ServerSaveNotice(server: server)
+                if let problem = keys.lazy.compactMap({ server.fields[$0]?.problem }).first {
+                    Text(problem).foregroundStyle(.secondary)
+                } else if keys.contains(where: { server.fields[$0] == nil }) {
+                    ProgressView("Reading metadata…").controlSize(.small)
+                }
+            }
+            .task(id: keys) { server.requestFields(keys) }
+        }
     }
 
     @ViewBuilder
@@ -845,10 +984,27 @@ struct MetadataInspector: View {
     }
 
     private var currentEditingField: FieldFocus? {
+        if tab.isRemote {
+            guard let capture = currentPhoto else { return nil }
+            if let focusedGroupIPTC { return fieldFocus(.iptc(focusedGroupIPTC), in: capture) }
+            if case .metadata(let field) = focusedGroupField { return fieldFocus(.metadata(field), in: capture) }
+            return nil
+        }
         if let capture = displayedCapture {
             if let focusedIPTC { return fieldFocus(.iptc(focusedIPTC), in: capture) }
         }
         return focusedField
+    }
+
+    private func restoreField(_ focus: FieldFocus) {
+        if tab.isRemote {
+            switch focus.field {
+            case .iptc(let target): focusedGroupIPTC = target
+            case .metadata(let field): focusedGroupField = .metadata(field)
+            }
+        } else if case .iptc(let target) = focus.field {
+            focusedIPTC = target
+        } else { focusedField = focus }
     }
 
     private func metadataAdvanceAction(in mode: ReviewMode, direction: Int) -> ReviewCommandAction {
@@ -879,7 +1035,7 @@ struct MetadataInspector: View {
                let ready = readyFocusRestoration, canRestoreFocus(ready) {
                 focusRestoration = nil
                 ReviewTrace.record("metadata_focus_requested", id: ready.interaction)
-                focusedField = ready.target
+                restoreField(ready.target)
             }
         }
     }
@@ -901,8 +1057,11 @@ struct MetadataInspector: View {
         guard deferredSnapshot == nil, let request = focusRestoration, workspace.activeID == request.target.tabID,
               !sectionDrag.isDragging, configuredSection == nil, sections.expanded.contains(.metadata),
               visibleMetadataFields.contains(request.target.field.inspectorField),
-              let capture = currentPhoto, capture.id == request.target.captureID,
-              !workspace.marksStore.entry(for: capture.id).isPending, workspace.inspectorDraft(for: capture) != nil,
+              let capture = currentPhoto, capture.id == request.target.captureID else { return nil }
+        if let server = workspace.serverReview, server.tab === tab {
+            return server.readyForEditing([capture.id]) ? request : nil
+        }
+        guard !workspace.marksStore.entry(for: capture.id).isPending, workspace.inspectorDraft(for: capture) != nil,
               workspace.canWriteMetadata(for: capture, in: tab) else { return nil }
         return request
     }
@@ -917,7 +1076,9 @@ struct MetadataInspector: View {
         }
         if let field = currentEditingField, field != request.source, field != request.target { return false }
         if case .iptc(let target) = request.target.field, let row = target.row {
-            guard case .records(let entries) = workspace.draftStore.session(for: request.target.captureID).draft?.value.iptc[target.field],
+            let value = tab.isRemote ? workspace.serverReview?.fields[request.target.captureID]?.values
+                : workspace.draftStore.session(for: request.target.captureID).draft?.value
+            guard case .records(let entries) = value?.iptc[target.field],
                   entries.indices.contains(row) else { return false }
         }
         return window.firstResponder === window || window.firstResponder == nil

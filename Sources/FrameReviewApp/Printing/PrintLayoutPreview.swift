@@ -16,8 +16,9 @@ struct PrintLayoutPreview: View {
                 let page = model.plan.pages[model.page]
                 // SwiftUI may draw this page after closing or reopening has replaced the model's sources.
                 let sources = model.sources
+                let previews = model.serverPreviews?.images ?? [:]
                 GeometryReader { proxy in
-                    canvas(page, viewport: proxy.size, selection: selection, sources: sources)
+                    canvas(page, viewport: proxy.size, selection: selection, sources: sources, previews: previews)
                 }
                 Divider()
                 navigation
@@ -66,7 +67,8 @@ struct PrintLayoutPreview: View {
     }
 
     private func canvas(
-        _ page: PhotoPrintLayout.Page, viewport: CGSize, selection: PrintSelection, sources: [PhotoPrintLayout.Source]
+        _ page: PhotoPrintLayout.Page, viewport: CGSize, selection: PrintSelection,
+        sources: [PhotoPrintLayout.Source], previews: [Int: PrintPhoto]
     ) -> some View {
         let padding: CGFloat = 22
         let fitWidth = max(1, viewport.width - 2 * padding) / page.size.width
@@ -89,7 +91,7 @@ struct PrintLayoutPreview: View {
                 ForEach(page.placements.filter { $0.frame.intersects(visibleOnPaper) || $0.label?.intersects(visibleOnPaper) == true }) { placement in
                     let i = placement.sourceIndex
                     let source = sources[i]
-                    PrintPreviewPhoto(placement: placement, photo: selection.photo(at: i), source: source,
+                    PrintPreviewPhoto(placement: placement, photo: previews[i] ?? selection.photo(at: i), source: source,
                                       media: model.media, scale: scale) { anchor in
                         model.crop(i, anchor: anchor)
                     }

@@ -2,7 +2,7 @@
 
 Slug: includes a coarse worldwide country and region dataset built from Natural Earth 5.1.1. Its published boundary archives are checked by SHA-256 during the build. The database is about 13 MB. The map scale and the source's geographic coverage determine accuracy.
 
-In **Ingest** and **Batch Template**, **City**, **State/Province**, and **Country** each have a checkbox and a globe. Turn on **Settings → Location Data → Look Up Missing Location Data** to use GPS.
+In **Ingest** and **Batch Template**, **City**, **State/Province**, and **Country** each have a checkbox and a globe. Turn on **Settings → Location Data → Look up missing location data** to use GPS.
 
 Ingest previews missing values automatically when it finds coordinates. Batch Template checks the selected photos when you apply a GPS rule. A saved template keeps each explicit choice in both windows.
 

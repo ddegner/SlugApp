@@ -57,6 +57,9 @@ struct ReviewCommands: Commands {
         // menu and all its key equivalents when no WindowGroup owns it.
         CommandMenu("File") {
             item(.openFolder)
+            item(.openSlugServer)
+            Button("Add Server Folder…") { workspace.presentAddServerFolder() }
+                .disabled(!available(.openSlugServer))
             item(.openParentFolder)
             Menu("Open Recent") {
                 ForEach(CommandSearch.recentFolders(workspace.recents), id: \.rowID) { result in
@@ -77,6 +80,7 @@ struct ReviewCommands: Commands {
             item(.ingest)
             item(.rename)
             item(.copyPhotos)
+            if workspace.serverReview != nil { item(.copyOnServer) }
             item(.duplicatePhotos)
             item(.exportPhotos)
             ForEach(ExportDestinationSlot.allCases, id: \.self) { item($0.command) }
@@ -84,6 +88,10 @@ struct ReviewCommands: Commands {
             item(.revealInFinder)
             Divider()
             item(.moveToTrash)
+            if let server = workspace.serverReview {
+                Button("Server Trash…") { server.showTrash() }
+                    .disabled(!server.canShowTrash)
+            }
             Divider()
             item(.printPhotos)
         }
@@ -290,9 +298,10 @@ struct ReviewCommands: Commands {
 
     private func item(_ command: ShortcutCommand, title override: String? = nil) -> some View {
         let action = commandAction(command)
-        return Button(override ?? action.title ?? command.title, action: { invoke(command) })
+        let title = override ?? action.title ?? command.title
+        return Button(title, action: { invoke(command) })
             .keyboardShortcut(menuShortcut(command))
-            .help(action.disabledReason ?? command.title)
+            .help(action.disabledReason ?? title)
             .accessibilityHint(action.disabledReason ?? "")
             .disabled(!canUse(command) || !action.isEnabled)
     }

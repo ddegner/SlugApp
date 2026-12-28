@@ -1,0 +1,345 @@
+import Foundation
+import SlugWire
+import FrameReviewMetadata
+import CSlugPlatform
+#if os(macOS)
+import ImageIO
+import UniformTypeIdentifiers
+#endif
+
+/// The first contact sheet needs only metadata ranges, even for a 60 MB camera original.
+struct HeaderInput: RandomAccessByteSource {
+    let file: FileHandle
+    let length: UInt64
+    func read(_ bounds: Range<UInt64>) throws -> Data {
+        guard bounds.upperBound <= length, bounds.count <= 16 << 20 else { throw XMPStoreError.tooLarge }
+        try file.seek(toOffset: bounds.lowerBound)
+        let data = try file.read(upToCount: bounds.count) ?? Data()
+        guard data.count == bounds.count else { throw XMPStoreError.sourceChanged }
+        return data
+    }
+}
+
+extension Directory {
+    func camera(_ photo: RemotePhoto, preferJPEG: Bool) throws -> RemoteCameraFacts {
+        guard let primary = photo.files.first else { throw XMPStoreError.sourceChanged }
+        let paired = photo.files.first { $0.kind == .raster && MediaFileKind.isJPEGExtension($0.suffix) }
+        let item = preferJPEG && primary.kind == .raw ? paired ?? primary : primary
+        let source = HeaderInput(file: try openFile(item), length: UInt64(item.bytes))
+        // Missing or malformed EXIF leaves individual keys unknown. A stale listing invalidates the entire row.
+        let facts = (try? RemoteCameraFacts.read(source, suffix: item.suffix)) ?? RemoteCameraFacts()
+        guard try info(item.name)?.revision == item.revision else { throw XMPStoreError.sourceChanged }
+        return facts
+    }
+
+    func header(_ item: RemoteFile, importing: Bool = false) throws -> (XMPPacket, XMPMetadata, [String])? {
+        // A paired JPEG import can write just a sidecar beside a TIFF-based
+        // RAW even when the worker has no safe embedding writer for that RAW.
+        guard ["arw", "dng", "nef", "tif", "tiff", "cr3"].contains(item.suffix)
+                || (importing && item.kind == .raw) || MediaFileKind.isJPEGExtension(item.suffix) else { return nil }
+        let input = HeaderInput(file: try openFile(item), length: UInt64(item.bytes))
+        let packet: XMPPacket
+        var legacy = XMPMetadata()
+        var byline = [String]()
+        if item.suffix == "arw" {
+            let layout = try SonyARWXMPLayout(input)
+            packet = try XMPPacket(layout.packet(in: input))
+        } else if item.suffix == "cr3" {
+            let boxes = try MetadataBoxes.readBoxes(in: 0..<input.length, reading: input.read)
+            guard let first = boxes.first, first.type == MetadataBoxes.code("ftyp"),
+                  first.payload.count >= 4,
+                  try input.read(first.payload.prefix(4)) == Data("crx ".utf8) else { throw XMPStoreError.invalidPacket }
+            let packets = boxes.filter { $0.userType == MetadataBoxes.adobeXMPID }
+            guard packets.count <= 1 else { throw XMPStoreError.invalidPacket }
+            packet = try XMPPacket(packets.first.map { try input.read($0.payload) })
+        } else if !MediaFileKind.isJPEGExtension(item.suffix) {
+            packet = try XMPPacket(TIFFEditorial.read(input, credentials: false,
+                                                       allowsOlympusMagic: item.suffix == "orf").packet)
+        } else {
+            guard let header = try JPEGXMPLayout.readHeaderMetadata(input, includesAllLegacyFields: true,
+                usesAuthoritativeLegacyFields: true, preservesSupplementalCategoryPositions: true,
+                requiresUnambiguousMetadata: true) else { return nil }
+            if importing, header.hasUnreadableLegacyMetadata || !header.legacyUnreadableDatasets.isEmpty {
+                throw XMPStoreError.unsupportedJPEG
+            }
+            packet = try XMPPacket(header.packet, jpegSubjectPolicy:
+                MetadataRenderer.readsNamedJPEGSubjects(.current) ? .singleUUID : .ordinary)
+            if try packet.referencesExtendedJPEGPacket() { return nil }
+            legacy = header.legacy
+            byline = header.legacyCreators
+        }
+        guard try info(item.name)?.revision == item.revision else { throw XMPStoreError.sourceChanged }
+        return (packet, legacy, byline)
+    }
+
+    func preview(_ photo: RemotePhoto, size: Int, preferPrimary: Bool = false) throws -> Data {
+        // The primary is first in a worker-issued pair. Keep the other image
+        // as a fallback if this host cannot decode the requested source.
+        var candidates = photo.files.filter(\.kind.isImage)
+        if !preferPrimary { candidates.sort { $0.kind == .raster && $1.kind == .raw } }
+        for file in candidates {
+            guard let input = try? contents(file, limit: SlugWire.maximumPreviewSourceBytes) else { continue }
+            #if os(macOS)
+            // A camera's 160px EXIF thumbnail is insufficient for a raster Fit preview.
+            let sourceOption = file.kind == .raster && size > 512
+                ? kCGImageSourceCreateThumbnailFromImageAlways : kCGImageSourceCreateThumbnailFromImageIfAbsent
+            let options = [sourceOption: true,
+                           kCGImageSourceCreateThumbnailWithTransform: true,
+                           kCGImageSourceThumbnailMaxPixelSize: size] as CFDictionary
+            // A byte stream loses the extension that ImageIO uses to select
+            // its RAW reader. Sony ARW can otherwise appear as a zero-frame TIFF.
+            var hint: CFDictionary?
+            if file.kind == .raw, let type = UTType(filenameExtension: file.suffix) {
+                hint = [kCGImageSourceTypeIdentifierHint: type.identifier] as CFDictionary
+            }
+            let output = NSMutableData()
+            guard let source = CGImageSourceCreateWithData(input as CFData, hint),
+                  let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options),
+                  let destination = CGImageDestinationCreateWithData(output, UTType.jpeg.identifier as CFString, 1, nil)
+            else { continue }
+            CGImageDestinationAddImage(destination, image,
+                [kCGImageDestinationLossyCompressionQuality: size <= 512 ? 0.78 : 0.88] as CFDictionary)
+            if CGImageDestinationFinalize(destination) { return output as Data }
+            #else
+            var output: UnsafeMutableRawPointer?
+            var count = 0
+            let status = input.withUnsafeBytes {
+                slug_preview($0.baseAddress, $0.count, file.kind == .raw ? 1 : 0, Int32(size), &output, &count)
+            }
+            defer { if let output { slug_free(output) } }
+            if status == 0, let output, count > 0, count <= 8 * 1024 * 1024 { return Data(bytes: output, count: count) }
+            #endif
+        }
+        throw RemoteError("No usable preview for \(photo.name).")
+    }
+
+    private func parsed(_ item: RemoteFile, bytes: Data) throws -> (XMPPacket, ImageXMPLayout?) {
+        if item.kind == .xmp { return (try XMPPacket(bytes), nil) }
+        guard let format = MetadataEmbeddingFormat(fileExtension: item.suffix, kind: item.kind) else {
+            throw RemoteError("No supported metadata reader for \(item.name).")
+        }
+        let (_, packet, layout) = try MetadataRenderer.parse(bytes, fileExtension: item.suffix,
+            kind: MetadataImageKind(format), readerVersion: .current, checksManifestReferences: true)
+        return (packet, layout)
+    }
+
+    func sidecarReason(_ item: RemoteFile) throws -> MetadataWritePolicy.SidecarReason? {
+        try MetadataWritePolicy.sidecarReason(kind: item.kind, suffix: item.suffix, bytes: item.bytes) {
+            if try hasManifest(item.name) { return true }
+            let source = HeaderInput(file: try openFile(item), length: UInt64(item.bytes))
+            return (try? TIFFEditorial.read(source, credentials: true).protected) == true
+        }
+    }
+
+    private func fields(_ photo: RemotePhoto, order: [String], replacements: [String: Data],
+                        reason: MetadataWritePolicy.SidecarReason?) throws -> RemoteFields {
+        var fields = RemoteFields()
+        fields.creators = []
+        fields.hasCrop = false
+        guard let priority = MetadataReadOrder(wire: order) else { throw RemoteError("Unknown read order.") }
+        var members = photo.files
+        if reason == .contentCredentials {
+            members.removeAll { $0.kind == .xmp && !MediaFileKind.isDevelopedImageSidecar($0.name as NSString) }
+        }
+        if let name = replacements.keys.first(where: { $0.lowercased().hasSuffix(".xmp") }),
+           !members.contains(where: { $0.name == name }) {
+            members.append(RemoteFile(name: name, kind: .xmp, revision: "", bytes: 0, modified: .distantPast))
+        }
+        for source in priority.resolved(requiresSidecar: reason != nil).sources.reversed() {
+            let kind: MediaFileKind = switch source {
+            case .sidecar: .xmp
+            case .developedImage: .raster
+            case .raw: .raw
+            }
+            guard let item = members.first(where: { $0.kind == kind }) else { continue }
+            if kind != .xmp, MetadataEmbeddingFormat(fileExtension: item.suffix, kind: kind) == nil {
+                fields.hasCrop = nil
+                continue
+            }
+            do {
+                let packet: XMPPacket
+                if replacements[item.name] == nil, let (stored, legacy, byline) = try header(item) {
+                    packet = stored
+                    let fallback = try XMPPacket(nil)
+                    let inherited = XMPSnapshot(metadata: legacy, version: .missing,
+                                                hasExplicitKeywords: !legacy.keywords.isEmpty, hasExplicitLabel: legacy.label != nil)
+                    fields.values = fallback.overlay(inherited, on: fields.values)
+                    if !byline.isEmpty { fields.creators = byline }
+                } else {
+                    let bytes = try replacements[item.name] ?? contents(item, limit: kind == .xmp ? 16 << 20 : 512 << 20)
+                    packet = try parsed(item, bytes: bytes).0
+                }
+                // Overlay from lowest to highest priority. A malformed crop is
+                // unknown and must not make unrelated caption fields unreadable.
+                do {
+                    if let crop = try packet.cropState() { fields.hasCrop = crop }
+                } catch { fields.hasCrop = nil }
+                let snapshot = try packet.snapshot(version: .missing)
+                fields.values = packet.overlay(snapshot, on: fields.values)
+                if packet.owns(.creator) { fields.creators = try? packet.editorialCreators() }
+                if !snapshot.hasExplicitLabel, let label = packet.photoMechanicReviewLabel() { fields.values.label = label }
+                if let tag = packet.photoMechanicReviewTag() { fields.tagged = tag }
+            } catch {
+                fields.hasCrop = nil
+                if kind == .xmp || replacements[item.name] != nil { throw error }
+                if reason != nil { continue }
+                fields.problem = "Could not read embedded metadata in \(item.name)."
+            }
+        }
+        return fields
+    }
+
+    func read(_ photo: RemotePhoto, order: [String]) throws -> RemoteFields {
+        guard let primary = photo.files.first else { throw XMPStoreError.invalidLocation }
+        return try fields(photo, order: order, replacements: [:], reason: sidecarReason(primary))
+    }
+
+    struct Change {
+        let name: String
+        let file: RemoteFile?
+        let before: Data?
+        let after: Data?
+        var verify: (Data) throws -> Void = { _ in }
+    }
+
+    // Render every requested destination before publishing the first one.
+    func changes(_ photo: RemotePhoto, policy: MetadataWritePolicy, patch: XMPPatch, order: [String],
+                 pasteCreators: [String]? = nil) throws -> [Change] {
+        let literal = MetadataRules.captureClears(in: patch)
+        if let pasteCreators {
+            guard patch.creator == .unchanged, pasteCreators.allSatisfy({ !$0.isEmpty }) else {
+                throw XMPStoreError.invalidPacket
+            }
+        }
+        let recipe = MetadataProjectionRecipe(patch: literal, creatorSequence: pasteCreators, readerVersion: .current)
+        return try changes(photo, policy: policy, recipe: recipe, order: order, importing: false)
+    }
+
+    private func changes(_ photo: RemotePhoto, policy: MetadataWritePolicy, recipe: MetadataProjectionRecipe,
+                         order: [String], importing: Bool) throws -> [Change] {
+        guard !photo.ambiguous, let primary = photo.files.first, primary.kind.isImage else { throw XMPStoreError.sourceChanged }
+        try MetadataRules.validateLiteralRecipe(recipe)
+        guard !recipe.isEmpty else { return [] }
+        let savedFields = importing || recipe.creatorSequence != nil
+            ? SavedEmbeddingFields(fractionalRating: recipe.fractionalRating, creatorSequence: recipe.creatorSequence,
+                                   localized: recipe.localized ?? []) : nil
+        let reason = try sidecarReason(primary)
+        let xmp = photo.files.first { $0.kind == .xmp &&
+            (reason != .contentCredentials || MediaFileKind.isDevelopedImageSidecar($0.name as NSString)) }
+        let sidecar = try xmp.map { try contents($0, limit: 16 << 20) }
+        let sidePacket = try XMPPacket(sidecar)
+        let standalone = primary.kind == .raster
+        let requiresSidecar = reason != nil
+        let resolved = policy.resolved(primary: primary.kind, requiresSidecar: requiresSidecar,
+                                       hasSidecar: xmp != nil, sidecarIsCurrent: true)
+        var edits = [Change]()
+        var expected = [XMPMetadata]()
+        if resolved.writesSidecar {
+            let name = xmp?.name ?? (standalone ? primary.name : (primary.name as NSString).deletingPathExtension) + ".xmp"
+            guard SlugWire.isLeaf(name), standalone || !MediaFileKind.isDevelopedImageSidecar(name as NSString),
+                  try info(name)?.revision == xmp?.revision else { throw XMPStoreError.invalidLocation }
+            let before = try sidePacket.snapshot(version: .missing)
+            let replacement = try MetadataRenderer.replacementPacket(
+                recipe.patch, packet: sidePacket, before: before, fractionalRating: recipe.fractionalRating,
+                creatorSequence: recipe.creatorSequence, localized: recipe.localized ?? [], preservesKeywordEntries: importing)
+            if let replacement {
+                edits.append(Change(name: name, file: xmp, before: sidecar, after: replacement.data))
+            }
+            // The renderer verified this snapshot against the serialized bytes. A newly
+            // created xml:lang node may not resolve in the mutable FoundationXML tree.
+            expected.append((replacement?.snapshot ?? before).metadata)
+        } else if xmp != nil, !importing || order.first == MetadataReadOrder.Source.sidecar.rawValue {
+            try MetadataRules.validateEmbeddedAuthority(recipe, sidecar: sidePacket)
+        }
+        for item in photo.files where item.kind.isImage && resolved.requestsProjection(of: item.kind, extension: item.suffix) {
+            guard let format = MetadataEmbeddingFormat(fileExtension: item.suffix, kind: item.kind) else {
+                throw RemoteError("This RAW format does not support embedding.")
+            }
+            let output = try imageChange(item, format: format, patch: recipe.patch,
+                                         fields: savedFields, preservingKeywords: importing)
+            expected.append(output.metadata)
+            if let change = output.change { edits.append(change) }
+        }
+        guard !expected.isEmpty else { throw RemoteError("This photograph has no eligible destination.") }
+        let outputs = Dictionary(uniqueKeysWithValues: edits.compactMap { change in change.after.map { (change.name, $0) } })
+        let effective = try fields(photo, order: order, replacements: outputs, reason: reason)
+        if let creators = recipe.creatorSequence, effective.creators != creators {
+            throw XMPStoreError.sidecarOverridesEmbeddedMetadata
+        }
+        for values in expected {
+            try MetadataRules.verifyEffectiveEmbedding(recipe, embedded: values, effective: effective.values)
+        }
+        return edits
+    }
+}
+
+extension Directory {
+    private func imageChange(_ item: RemoteFile, format: MetadataEmbeddingFormat, patch: XMPPatch,
+                             fields: SavedEmbeddingFields?, preservingKeywords: Bool) throws
+        -> (metadata: XMPMetadata, change: Change?) {
+        let kind = MetadataImageKind(format)
+        if try hasManifest(item.name) { throw kind.protectedFileError }
+        let data = try contents(item, limit: min(kind.limit, 512 << 20))
+        let (packet, layout) = try parsed(item, bytes: data)
+        guard let layout else { throw XMPStoreError.invalidLocation }
+        let rendered = try MetadataRenderer.renderImageXMP(patch, data: data, packet: packet, layout: layout,
+            before: packet.snapshot(version: .missing, forEmbedding: true), kind: kind, inheritsJPEGCreators: true,
+            savedFields: fields, metadataReaderVersion: .current, preservesKeywordEntries: preservingKeywords)
+        let expected = try rendered.packet.snapshot(version: .missing).metadata
+        guard let updated = rendered.data, updated != data else { return (expected, nil) }
+        let check = MetadataRenderer.stagedVerification(layout: layout, kind: kind, original: data,
+            packet: rendered.packet, verifiesStagedJPEG: rendered.verifiesStagedJPEG,
+            fileExtension: item.suffix, readerVersion: .current)
+        return (expected, Change(name: item.name, file: item, before: data, after: updated, verify: check ?? { _ in }))
+    }
+
+    /// Manual embedding projects the owned sidecar into just the chosen
+    /// member. The sidecar and every other image remain sources.
+    func embedSaved(_ photo: RemotePhoto, format: MetadataEmbeddingFormat) throws -> [Change] {
+        guard !photo.ambiguous, let image = photo.files.first(where: {
+            MetadataEmbeddingFormat(fileExtension: $0.suffix, kind: $0.kind) == format
+        }) else { throw XMPStoreError.invalidLocation }
+        guard let xmp = photo.files.first(where: { $0.kind == .xmp }),
+              let (patch, fields) = try MetadataRenderer.savedEmbedding(contents(xmp, limit: 16 << 20)) else { return [] }
+        let output = try imageChange(image, format: format, patch: patch, fields: fields, preservingKeywords: true)
+        return output.change.map { [$0] } ?? []
+    }
+
+    func pairedJPEGImport(_ photo: RemotePhoto, options: RemoteJPEGImport) throws
+        -> (changes: [PairedJPEGMetadataChange], edits: [Change]) {
+        guard !photo.ambiguous, let primary = photo.files.first, primary.kind == .raw,
+              let jpeg = photo.files.first(where: { $0.kind == .raster && MediaFileKind.isJPEGExtension($0.suffix) }),
+              let priority = MetadataReadOrder(wire: options.order) else { throw XMPStoreError.invalidLocation }
+        guard options.policy.writesSidecar || options.policy.embedsRAW else {
+            throw RemoteError("Choose XMP Sidecar or RAW as the destination. The paired JPEG is the source.")
+        }
+        guard let (source, legacy, byline) = try header(jpeg, importing: true) else { throw XMPStoreError.unsupportedJPEG }
+        let stored = try source.metadata(normalizesEmptyLabel: false, forEmbedding: true)
+        let creators = try (source.editorialCreators() ?? byline).filter { !$0.isEmpty }
+        let sidecar = try photo.files.first { $0.kind == .xmp }.map { try contents($0, limit: 16 << 20) }
+        let destination = try XMPPacket(sidecar)
+        guard let (rawPacket, _, _) = try header(primary, importing: true) else {
+            throw RemoteError("Cannot read the RAW metadata for \(primary.name).")
+        }
+        let raw = try rawPacket.snapshot(version: .missing)
+        let label = raw.metadata.label ?? (raw.hasExplicitLabel ? nil : rawPacket.photoMechanicReviewLabel())
+        let policy = MetadataWritePolicy(embedsDevelopedImage: false, embedsRAW: options.policy.embedsRAW,
+                                         writesSidecar: options.policy.writesSidecar)
+        let embedsRAW = policy.requestsProjection(of: .raw, extension: primary.suffix)
+        let (recipe, differences) = try MetadataRules.pairedJPEGImport(
+            options.mode, source: source, stored: stored, legacy: legacy, imageCreators: creators,
+            destination: destination, sidecar: destination.snapshot(version: .missing), rawPacket: rawPacket,
+            raw: raw, rawValues: raw.metadata, portableLabel: label,
+            rawFirst: priority.sources.first { $0 != .developedImage } == .raw,
+            writesSidecar: policy.writesSidecar, embedsRAW: embedsRAW
+        )
+        // The JPEG already supplies each imported value. A higher-priority
+        // RAW which is not being changed must not mask the reviewed fields.
+        if !embedsRAW, priority.sources.first == .raw,
+           MetadataRules.ownsEditedFields(recipe, packet: rawPacket, values: raw.metadata) {
+            throw XMPStoreError.metadataSourceOverridesSave(MetadataReadOrder.Source.raw.rawValue)
+        }
+        let edits = try changes(photo, policy: policy, recipe: recipe, order: options.order, importing: true)
+        return (differences, edits)
+    }
+}

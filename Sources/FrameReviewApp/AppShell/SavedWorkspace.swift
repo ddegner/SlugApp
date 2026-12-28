@@ -8,6 +8,7 @@ import OSLog
 struct SavedWorkspace: Codable {
     var marks: [String: LocalMark] = [:]
     var foldersIncludingSubfolders: Set<String>?
+    var serverFoldersIncludingSubfolders: Set<String>?
     var renamePrefix = ""
     var renamePattern: String?
     var renameNumber: String?
@@ -16,6 +17,8 @@ struct SavedWorkspace: Codable {
     var captionTemplates: [CaptionTemplatePreset]?
     var copyPhotoOptions: CopyPhotoOptions?
     var copyPhotoPresets: [CopyPhotoPreset]?
+    var downloadTemplates: [ServerDownloadTemplate]?
+    var serverCopyTemplates: [ServerCopyTemplate]?
     var exportDestinations: ExportDestinations?
     var ingestOptions: IngestOptions?
     var creatorDefaults: CaptionTemplate?
@@ -57,6 +60,7 @@ extension SavedWorkspace {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         marks = try container.decode([String: LocalMark].self, forKey: .marks)
         foldersIncludingSubfolders = try container.decodeIfPresent(Set<String>.self, forKey: .foldersIncludingSubfolders)
+        serverFoldersIncludingSubfolders = try container.decodeIfPresent(Set<String>.self, forKey: .serverFoldersIncludingSubfolders)
         renamePattern = try container.decodeIfPresent(String.self, forKey: .renamePattern)
         renamePrefix = try container.decode(String.self, forKey: .renamePrefix)
         renameNumber = try? container.decodeIfPresent(String.self, forKey: .renameNumber)
@@ -65,6 +69,7 @@ extension SavedWorkspace {
         captionTemplates = try container.decodeIfPresent([CaptionTemplatePreset].self, forKey: .captionTemplates)
         copyPhotoOptions = try? container.decodeIfPresent(CopyPhotoOptions.self, forKey: .copyPhotoOptions)
         copyPhotoPresets = try? container.decodeIfPresent([CopyPhotoPreset].self, forKey: .copyPhotoPresets)
+        downloadTemplates = try? container.decodeIfPresent([ServerDownloadTemplate].self, forKey: .downloadTemplates)
         exportDestinations = try? container.decodeIfPresent(ExportDestinations.self, forKey: .exportDestinations)
         ingestOptions = try? container.decodeIfPresent(IngestOptions.self, forKey: .ingestOptions)
         creatorDefaults = try container.decodeIfPresent(CaptionTemplate.self, forKey: .creatorDefaults)

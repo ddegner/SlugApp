@@ -325,6 +325,12 @@ extension Workspace {
     func renameProblem(for captures: [PhotoCapture], in tab: ReviewTab) -> String? {
         guard !captures.isEmpty else { return "Select photos to rename." }
         guard activeTab === tab, tab.canReviewPhotos, !isQuitting else { return "Choose an available folder." }
+        if tab.isRemote {
+            guard let server = serverReview, server.tab === tab, !hasReviewModal, dialog == nil else {
+                return "Finish the current operation before renaming."
+            }
+            return server.fileProblem(captures, for: .rename)
+        }
         guard tab.canWrite else { return "Rename requires a writable local APFS folder." }
         if let draft = dialog { return "Finish or close \(draft.purpose.rawValue) before renaming a photo." }
         guard canOpenHandoff, !hasReviewModal, reviewFileReplayID == nil else {

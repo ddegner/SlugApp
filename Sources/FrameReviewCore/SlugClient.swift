@@ -1,0 +1,310 @@
+import Foundation
+import SlugWire
+
+public struct SlugRefusal: LocalizedError, Sendable {
+    let reason: String
+    public init(reason: String) { self.reason = reason }
+    public var errorDescription: String? { reason }
+}
+
+/// Serial SSH stream. Blocking pipe I/O never occupies the main actor.
+private actor ServerChannel {
+    private let queue = DispatchSerialQueue(label: "com.degner.slug.ssh")
+    nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
+    private var transport: SlugTransport?
+    private(set) var session: UUID?
+
+    func open(_ profile: SlugProfile, session: UUID) throws -> RemoteHello {
+        close()
+        let transport = try SlugTransport(profile: profile)
+        guard case .hello(let hello) = try transport.request(.hello(version: SlugWire.version)),
+              hello.version == SlugWire.version else { throw RemoteError("Upgrade Slug Server to match this app.") }
+        self.transport = transport
+        self.session = session
+        return hello
+    }
+
+    func send(_ command: RemoteCommand, session: UUID) throws -> RemoteReply {
+        try Task.checkCancellation()
+        guard session == self.session, let transport else { throw RemoteError("Reconnect to Slug Server.") }
+        let reply: RemoteReply
+        do { reply = try transport.request(command) }
+        catch { close(); throw error }
+        if case .failure(let message) = reply { throw SlugRefusal(reason: message) }
+        return reply
+    }
+
+    func close() {
+        transport?.close()
+        transport = nil
+        session = nil
+    }
+}
+
+/// A transfer keeps the worker's original photo ID and each requested member's
+/// revision. A JPEG can be downloaded without requesting its paired RAW.
+public struct RemoteDownload: Sendable {
+    public let id: String
+    public let files: [RemoteFile]
+
+    /// Keep the issued ID even when the requested image is the developed member of a pair.
+    public init?(_ photo: RemotePhoto, image: PhotoFile) {
+        guard let member = photo.files.first(where: {
+            $0.kind.isImage && $0.name == image.url.lastPathComponent && $0.kind == image.kind && $0.revision == image.revision
+        }) else { return nil }
+        id = photo.id
+        files = [member]
+    }
+
+    /// Include only the reviewed image and companion revisions needed for delivery.
+    public init?(_ photo: RemotePhoto, members: [PhotoFile]) {
+        id = photo.id
+        files = photo.files.filter { file in members.contains {
+            file.name == $0.url.lastPathComponent && file.kind == $0.kind &&
+                file.revision == $0.revision && file.bytes == $0.bytes
+        } }
+        guard !photo.ambiguous, files.count == members.count, Set(files.map(\.name)).count == files.count,
+              files.contains(where: { $0.kind.isImage }) else { return nil }
+    }
+
+    public init?(_ photo: RemotePhoto, types: Set<ExportFileType>, primaryOnly: Bool) {
+        id = photo.id
+        files = photo.files.filter { file in
+            if primaryOnly && file.kind.isImage && file.name != photo.name { return false }
+            return types.contains(ExportFileType(kind: .init(file.kind), extension: file.suffix))
+        }
+        guard files.contains(where: { $0.kind.isImage }) else { return nil }
+    }
+}
+
+public actor SlugClient {
+    private let media: MediaPipeline
+    private let channel = ServerChannel()
+    private var session = UUID()
+    public private(set) var peerID = ""
+    private var namespace = ""
+    private var listingKey = ""
+    private var generation = UUID()
+
+    private let profileID: UUID?
+
+    public init(media: MediaPipeline, profileID: UUID? = nil) {
+        self.media = media
+        self.profileID = profileID
+    }
+
+    public func connect() async throws -> RemoteHello {
+        let profile = try SlugProfile.load(id: profileID)
+        let token = UUID()
+        session = token
+        let hello = try await channel.open(profile, session: token)
+        guard session == token else { throw CancellationError() }
+        peerID = profile.namespace
+        namespace = [profile.namespace, hello.root, hello.renderer, String(hello.version)].joined(separator: "|")
+        return hello
+    }
+
+    public func disconnect() async {
+        session = UUID()
+        generation = UUID()
+        await channel.close()
+    }
+
+    public func command(_ command: RemoteCommand) async throws -> RemoteReply {
+        let requested = session
+        let result = try await channel.send(command, session: requested)
+        guard requested == session else { throw CancellationError() }
+        return result
+    }
+
+    public func list(_ path: [String]) async throws -> RemoteFolder {
+        let token = UUID()
+        generation = token
+        let key = namespace + "|" + path.joined(separator: "/")
+        let cached = await media.serverListing(for: key)
+        let result = try await command(.list(path: path, known: cached?.revision))
+        let folder: RemoteFolder
+        switch result {
+        case .unchanged where cached != nil: folder = cached!
+        case .folder(let received): folder = received
+        default: throw RemoteError("Incomplete folder listing.")
+        }
+        guard token == generation else { throw CancellationError() }
+        try folder.validate(at: path)
+        listingKey = key
+        if folder.revision != cached?.revision { await media.storeServerListing(folder, key: key) }
+        return folder
+    }
+
+    public func listTree(_ path: [String]) async throws -> RemoteFolder {
+        let token = UUID()
+        generation = token
+        let folder = try await RemoteFolder.tree(at: path) { try await self.command($0) }
+        guard token == generation else { throw CancellationError() }
+        // The photo ID already binds the owning directory. Reuse the same
+        // preview for a photo at the top level in either view.
+        listingKey = namespace + "|" + path.joined(separator: "/")
+        return folder
+    }
+
+    public func rememberListing(_ folder: RemoteFolder) async {
+        guard !folder.includesSubfolders else { return }
+        let key = namespace + "|" + folder.path.joined(separator: "/")
+        guard key == listingKey else { return }
+        await media.storeServerListing(folder, key: key)
+    }
+
+    public func images(_ photos: [RemotePhoto], size: Int, preferPrimary: Bool = false) async throws -> [String: ReviewImage] {
+        let token = generation, current = session, key = listingKey
+        guard await channel.session == current else { throw RemoteError("Connection required.") }
+        var results = [String: ReviewImage](), missing = [RemotePhoto]()
+        var revisions = [String: String]()
+        for row in photos {
+            if let previous = revisions.updateValue(row.revision, forKey: row.id) {
+                guard previous == row.revision else { throw RemoteError("Conflicting preview revisions.") }
+                continue
+            }
+            if let image = await media.serverImage(row, namespace: key, size: size, preferPrimary: preferPrimary) { results[row.id] = image }
+            else { missing.append(row) }
+        }
+        try Task.checkCancellation()
+        guard generation == token, session == current else { throw CancellationError() }
+        if !missing.isEmpty {
+            let request = RemoteCommand.previews(ids: missing.map(\.id), size: size, preferPrimary: preferPrimary, revisions: revisions)
+            guard case .previews(let data) = try await command(request) else {
+                throw RemoteError("No preview response.")
+            }
+            for photo in missing {
+                if let bytes = data[photo.id] {
+                    results[photo.id] = await media.serverImage(photo, namespace: key, size: size, preferPrimary: preferPrimary, received: bytes)
+                }
+            }
+        }
+        guard generation == token, session == current else { throw CancellationError() }
+        return results
+    }
+
+    public func download(_ photos: [RemotePhoto], companions: Bool, to folder: URL) async throws -> [String] {
+        let types: Set<ExportFileType> = companions ? Set(ExportFileType.allCases) : [.raw, .jpeg, .otherRaster]
+        return try await download(photos.compactMap { RemoteDownload($0, types: types, primaryOnly: !companions) }, to: folder)
+    }
+
+    public func download(_ photos: [RemoteDownload], to folder: URL) async throws -> [String] {
+        try await downloadCopies(photos, to: folder).map(\.url.lastPathComponent)
+    }
+
+    public func downloadCopies(_ photos: [RemoteDownload], to folder: URL,
+                               expected: IngestDirectorySnapshot? = nil,
+                               progress: (@Sendable (Int) async -> Void)? = nil) async throws -> [PhotoFile] {
+        let token = generation
+        return try await RemoteDownload.write(photos, to: folder, expected: expected, progress: progress) { request in
+            guard token == generation else { throw RemoteError("Transfer interrupted.") }
+            return try await command(request)
+        }
+    }
+}
+
+extension RemoteDownload {
+    /// Only a single requested image lives here. Release its bytes as soon as
+    /// the reader finishes, including on cancellation or a refused transfer.
+    @concurrent public func withTemporaryImage<Value: Sendable>(
+        download: @Sendable (RemoteDownload, URL) async throws -> [String],
+        read: @Sendable (URL) async throws -> Value
+    ) async throws -> Value {
+        guard files.count == 1, let file = files.first, file.kind.isImage, file.bytes > 0,
+              SlugWire.isLeaf(file.name) else { throw ReviewMediaError.imageUnavailable }
+        try Task.checkCancellation()
+        let manager = FileManager.default
+        let folder = manager.temporaryDirectory.appending(path: "Slug-Image-" + UUID().uuidString, directoryHint: .isDirectory)
+        try manager.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? manager.removeItem(at: folder) }
+        let names = try await download(self, folder)
+        try Task.checkCancellation()
+        guard names == [file.name] else { throw ReviewMediaError.imageUnavailable }
+        return try await read(folder.appendingPathComponent(file.name))
+    }
+
+    /// Publish a file only after receiving its exact size at the requested revision.
+    static func write(_ photos: [RemoteDownload], to folder: URL, expected: IngestDirectorySnapshot? = nil,
+                      progress: (@Sendable (Int) async -> Void)? = nil, isolation: isolated (any Actor)? = #isolation,
+                      command: (RemoteCommand) async throws -> RemoteReply) async throws -> [PhotoFile] {
+        let scoped = folder.startAccessingSecurityScopedResource()
+        defer { if scoped { folder.stopAccessingSecurityScopedResource() } }
+        // Anchor both publication and cleanup to the directory the caller
+        // approved, even if a folder is replaced during an SSH round trip.
+        let changed = RemoteError("The download folder changed. Choose the destination again.")
+        guard let directory = IngestDirectorySnapshot(folder), expected == nil || expected == directory else { throw changed }
+        let parent = open(directory.url.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard parent >= 0 else { throw changed }
+        defer { close(parent) }
+        var state = stat()
+        guard fstat(parent, &state) == 0, state.st_dev == directory.device, state.st_ino == directory.inode else {
+            throw changed
+        }
+        var completed = [PhotoFile]()
+        do {
+            for (index, row) in photos.enumerated() {
+                for item in row.files {
+                    try Task.checkCancellation()
+                    guard IngestDirectorySnapshot(folder) == directory else { throw changed }
+                    guard SlugWire.isLeaf(item.name) else { throw RemoteError("Invalid download name.") }
+                    let destination = folder.appendingPathComponent(item.name)
+                    guard !FileManager.default.fileExists(atPath: destination.path) else {
+                        throw RemoteError("\(item.name) already exists. Existing files are left alone.")
+                    }
+                    let partial = ".slug-" + UUID().uuidString
+                    let fd = openat(parent, partial, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+                    guard fd >= 0 else { throw RemoteError("Cannot create a download in \(folder.lastPathComponent).") }
+                    let output = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+                    var original = stat()
+                    defer {
+                        var remaining = stat()
+                        if fstatat(parent, partial, &remaining, AT_SYMLINK_NOFOLLOW) == 0,
+                           remaining.st_ino == original.st_ino, remaining.st_dev == original.st_dev {
+                            unlinkat(parent, partial, 0)
+                        }
+                    }
+                    guard fstat(fd, &original) == 0 else { throw changed }
+                    var offset: Int64 = 0
+                    while true {
+                        try Task.checkCancellation()
+                        guard case .chunk(let data, let end) = try await command(
+                            .download(id: row.id, name: item.name, revision: item.revision, offset: offset)),
+                            data.count <= SlugWire.chunk, !data.isEmpty || end,
+                            Int64(data.count) <= item.bytes - offset else { throw RemoteError("Transfer interrupted.") }
+                        try output.write(contentsOf: data)
+                        offset += Int64(data.count)
+                        if end { break }
+                    }
+                    guard offset == item.bytes else { throw RemoteError("Incomplete download of \(item.name).") }
+                    try output.synchronize()
+                    // Keep the identity of the file we wrote. A later handoff must
+                    // never pick up an unrelated file that now has the same name.
+                    var info = stat()
+                    guard fstat(fd, &info) == 0, info.st_size == item.bytes else {
+                        throw RemoteError("Could not verify the copy of \(item.name).")
+                    }
+                    try output.close()
+                    try Task.checkCancellation()
+                    var ready = stat()
+                    guard IngestDirectorySnapshot(folder) == directory,
+                          fstatat(parent, partial, &ready, AT_SYMLINK_NOFOLLOW) == 0,
+                          ready.st_ino == info.st_ino, ready.st_dev == info.st_dev, ready.st_nlink == 1 else { throw changed }
+                    guard renameatx_np(parent, partial, parent, item.name, UInt32(RENAME_EXCL)) == 0 else {
+                        throw RemoteError("Could not save \(item.name). Existing files are left alone.")
+                    }
+                    let written = PhotoFile(url: destination, kind: item.kind, fileState: info)
+                    guard let published = PhotoFile(url: destination, kind: item.kind), published.matchesAfterMove(written) else {
+                        throw RemoteError("The copy of \(item.name) changed as it was saved.")
+                    }
+                    completed.append(published)
+                }
+                await progress?(index + 1)
+            }
+            return completed
+        } catch {
+            if photos.count == 1, photos[0].files.count == 1 { throw error }
+            throw RemoteError("\(completed.count) files downloaded. \(error.localizedDescription)")
+        }
+    }
+}

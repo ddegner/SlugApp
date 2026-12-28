@@ -32,13 +32,7 @@ enum ReviewMarkValue: Equatable {
         }
     }
 
-    var patch: XMPPatch {
-        switch self {
-        case .rating(let number): XMPPatch(rating: .set(number))
-        case .label(let label): XMPPatch(label: label == .none ? .clear : .set(label.portableValue))
-        case .tag(let picked): XMPPatch(iptc: [.photoMechanicTag: .set(.text(picked ? "True" : "False"))])
-        }
-    }
+    var patch: XMPPatch { coreValue.patch }
 
     var coreValue: MetadataMarkValue {
         switch self {

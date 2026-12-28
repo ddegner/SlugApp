@@ -6,10 +6,12 @@
 
 ## From selection to paper
 
-1. **File → Print…** (⌘P) opens **Print Layout** with the [photos targeted by Print](design-reference.md#targets). In Preview and Compare, an unselected candidate prints alone. A selected candidate prints with the selection.
+1. **File → Print…** (⌘P) opens **Print Layout** with the [photos targeted by Print](design-reference.md#targets). In Preview, Compare and Light Table inspection, the displayed candidate prints alone, even if it belongs to a larger selection.
 2. Take an ordered snapshot. On the Contact Sheet or Light Table, use the selected photos in the current results, in display order. A pinned comparison or a tag alone never adds a print. For the whole Light Table, press ⌘A there, then ⌘P.
 3. Give the paper preview the full width beside a narrow layout inspector. The preview starts in **Fit All** for every layout. Show page navigation only for multiple pages. Photo membership and order are read-only here. To change either, return to Review and invoke ⌘P again. Keep the layout choices and build a fresh snapshot. Changing a filter while looking at a layout cannot change the pending job.
 4. Show photo count and sheet count or roll length beside **Print…**. This button opens the macOS Print panel, which also offers PDF output. Canceling the panel returns to the same layout. Print Layout closes once macOS accepts the complete job or Slug verifies the saved PDF. Prints, Contact Sheet, and Strip each remember their last printer, paper, orientation, and measurements. Choosing a printer keeps the current page type. As Shot is the initial orientation in each type.
+
+**Printing from a [remote folder](slug-server.md#review-and-edit).** Keep the folder connected until the job finishes. Read-only access is enough. For a RAW and JPEG pair, Slug uses the paired-image preference you had when you opened Print Layout. The Mac can lay out most JPEGs using their recorded dimensions and server previews. RAWs and files without reliable dimensions need a temporary copy for measurement. For the final PDF, Slug fetches the chosen originals for the requested pages, one at a time. Each temporary copy is removed after use.
 
 The [Print command](../Sources/FrameReviewApp/Printing/PrintLayoutModel.swift) uses the [shared file targets](../Sources/FrameReviewApp/Review/ReviewPhotoDrag.swift) and [selection order](../Sources/FrameReviewApp/Review/ReviewTab.swift). Screen wrapping and zoom have no physical meaning.
 

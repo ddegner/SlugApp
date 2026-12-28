@@ -44,10 +44,30 @@ struct ContactSheetFolderPull {
 
 struct ContactSheetFolderShelf: View {
     static let height: CGFloat = 78
-    let parent: FolderReference?
-    let children: [FolderReference]
-    let open: (FolderReference) -> Void
+    enum Destination: Identifiable, Equatable {
+        case local(FolderReference)
+        case remote([String])
+
+        var id: String {
+            switch self {
+            case .local(let reference): reference.path
+            case .remote(let path): ServerFolder.pathText(path)
+            }
+        }
+
+        var name: String {
+            switch self {
+            case .local(let reference): reference.name
+            case .remote(let path): path.last ?? "/"
+            }
+        }
+    }
+
+    let parent: Destination?
+    let children: [Destination]
+    let open: (Destination) -> Void
     let close: () -> Void
+    var canOpen = true
 
     var body: some View {
         HStack(spacing: 8) {
@@ -63,6 +83,7 @@ struct ContactSheetFolderShelf: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.bordered)
+                .disabled(!canOpen)
                 .accessibilityLabel("Open Parent Folder")
                 .accessibilityIdentifier("folder-shelf-parent")
                 .help("Open Parent Folder")
@@ -95,7 +116,7 @@ struct ContactSheetFolderShelf: View {
         .accessibilityLabel("Folder Shelf")
     }
 
-    private func folder(_ reference: FolderReference) -> some View {
+    private func folder(_ reference: Destination) -> some View {
         Button {
             open(reference)
         } label: {
@@ -107,8 +128,9 @@ struct ContactSheetFolderShelf: View {
             .frame(minWidth: 65, minHeight: 50)
         }
         .buttonStyle(.bordered)
+        .disabled(!canOpen)
         .accessibilityLabel(Text(verbatim: reference.name))
         .accessibilityIdentifier("folder-shelf-child." + reference.name)
-        .help(reference.path)
+        .help(reference.id)
     }
 }

@@ -86,12 +86,20 @@ public struct ReviewImageRequest: Hashable, Sendable {
     public static let browsingFallbackPixels = 1280
     public static let maximumCameraPreviewPixels = 2048
 
+    public var serverPreviewSize: Int {
+        representation == .thumbnail ? (maximumPixelSize <= 384 ? 384 : 512) : Self.maximumCameraPreviewPixels
+    }
+
     public let url: URL
     public let revision: String
     public let isRAW: Bool
     public let representation: ReviewImageRepresentation
     public let maximumPixelSize: Int
     fileprivate let inspectedDimensions: ReviewPixelDimensions?
+
+    /// A bounded zoom request may share the primary Fit rendition. Only an
+    /// explicit inspection can ask the server for the original image file.
+    public private(set) var requestsRemoteOriginal = false
 
     public init(
         url: URL,
@@ -120,9 +128,21 @@ public struct ReviewImageRequest: Hashable, Sendable {
     /// Requests source pixels for inspection using asynchronously read image dimensions.
     /// Unavailable or out-of-range dimensions leave the original bounded request in place.
     public func inspectionRequest() async -> Self {
-        guard representation == .detail, inspectedDimensions == nil, url.isFileURL else { return self }
+        guard representation == .detail, inspectedDimensions == nil else { return self }
+        if url.scheme == "slug" {
+            // All display sizes share one native decode for this revision.
+            var request = Self(url: url, revision: revision, isRAW: isRAW,
+                               representation: .detail, maximumPixelSize: 8_192)
+            request.requestsRemoteOriginal = true
+            return request
+        }
+        guard url.isFileURL else { return self }
         if let cached = cachedInspectionRequest() { return cached }
-        return await InspectionHeaderReader.shared.read(for: self)
+        return await InspectionHeaderReader.shared.read(for: self, remember: true)
+    }
+
+    fileprivate func temporaryInspectionRequest() async -> Self {
+        await InspectionHeaderReader.shared.read(for: self, remember: false)
     }
 
     /// Revision-bound dimensions, independent of whether the original pixels are decoded.
@@ -149,15 +169,15 @@ public struct ReviewImageRequest: Hashable, Sendable {
             memory.withLock { $0.values[request] }
         }
 
-        func read(for request: ReviewImageRequest) -> ReviewImageRequest {
-            if let cached = cached(for: request) { return cached }
+        func read(for request: ReviewImageRequest, remember: Bool) -> ReviewImageRequest {
+            if remember, let cached = cached(for: request) { return cached }
             guard !Task.isCancelled, let source = CGImageSourceCreateWithURL(
                 request.url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary
             ), CGImageSourceGetCount(source) > 0, let dimensions = ReviewPixelDimensions(
                 source: source, index: CGImageSourceGetPrimaryImageIndex(source)
             ), !Task.isCancelled else { return request }
             let result = ReviewImageRequest(request, dimensions: dimensions)
-            memory.withLock { $0.insert(result, for: request) }
+            if remember { memory.withLock { $0.insert(result, for: request) } }
             return result
         }
     }
@@ -191,6 +211,7 @@ public struct ReviewImage: Sendable {
     public let cameraFrame: CGRect?
     fileprivate let decoderBuild: String?
     fileprivate let skipsDiskCache: Bool
+    fileprivate let serverRequest: ReviewImageRequest?
 
     package init(
         image: CGImage, source: ReviewImageSource, isNativeResolution: Bool = false, cameraFrame: CGRect? = nil
@@ -201,8 +222,9 @@ public struct ReviewImage: Sendable {
 
     fileprivate init(
         image: CGImage, source: ReviewImageSource, isNativeResolution: Bool = false, decoderBuild: String? = nil,
-        skipsDiskCache: Bool = false, cameraFrame: CGRect? = nil
+        skipsDiskCache: Bool = false, cameraFrame: CGRect? = nil, serverRequest: ReviewImageRequest? = nil
     ) {
+        self.serverRequest = serverRequest
         self.cameraFrame = cameraFrame
         self.image = image
         self.source = source
@@ -349,14 +371,39 @@ public actor MediaPipeline {
         var cost = 0
         private var accessClock: UInt64 = 0
 
+        // A live slug://server URL and a persistent, revision-bound cache
+        // key share one decoded entry. References never keep pixels alive.
+        private var serverKeys: [RenditionIdentity: [Int: ReviewImageRequest]] = [:]
+        private var serverFiles: [ReviewImageRequest: RenditionIdentity] = [:]
+        private(set) var serverGeneration = UUID()
+
+        mutating func remember(_ image: ReviewImage, for request: ReviewImageRequest) {
+            guard let key = image.serverRequest, entries[key]?.value.image === image.image,
+                  request.serverPreviewSize == key.maximumPixelSize else { return }
+            let file = RenditionIdentity(request)
+            serverKeys[file, default: [:]][key.maximumPixelSize] = key
+            serverFiles[key] = file
+        }
+
+        mutating func clearServerReferences() {
+            serverGeneration = UUID()
+            for request in inspections.values.filter(\.requestsRemoteOriginal) { _ = remove(request) }
+            serverKeys.removeAll()
+            serverFiles.removeAll()
+        }
+
         mutating func image(for request: ReviewImageRequest) -> ReviewImage? {
-            guard var entry = entries[request] else { return nil }
+            let key = request.url.isFileURL || request.requestsRemoteOriginal
+                ? request : serverKeys[RenditionIdentity(request)]?[request.serverPreviewSize] ?? request
+            guard var entry = entries[key] else { return nil }
             entry.lastAccess = nextAccess()
-            entries[request] = entry
+            entries[key] = entry
             return entry.value
         }
 
         mutating func thumbnail(for request: ReviewImageRequest) -> ReviewImage? {
+            if !request.url.isFileURL, let keys = serverKeys[RenditionIdentity(request)],
+               let cached = keys[512] ?? keys[384] { return image(for: cached) }
             let candidates = renditions[RenditionIdentity(request)] ?? []
             guard let match = candidates.lazy.filter({ $0.representation == .thumbnail }).max(
                 by: { $0.maximumPixelSize < $1.maximumPixelSize }
@@ -392,7 +439,7 @@ public actor MediaPipeline {
             cost += entry.value.cost - (previous?.value.cost ?? 0)
             if request.representation != .detail {
                 renditions[RenditionIdentity(request), default: []].insert(request)
-            } else if request.inspectedDimensions != nil {
+            } else if request.inspectedDimensions != nil || request.requestsRemoteOriginal {
                 inspections[RenditionIdentity(request)] = request
             }
         }
@@ -437,13 +484,17 @@ public actor MediaPipeline {
         private mutating func remove(_ request: ReviewImageRequest) -> ReviewImage? {
             guard let entry = entries.removeValue(forKey: request) else { return nil }
             cost -= entry.value.cost
+            if let file = serverFiles.removeValue(forKey: request), serverKeys[file]?[request.maximumPixelSize] == request {
+                serverKeys[file]?[request.maximumPixelSize] = nil
+                if serverKeys[file]?.isEmpty == true { serverKeys[file] = nil }
+            }
             if request.representation != .detail {
                 let identity = RenditionIdentity(request)
                 renditions[identity]?.remove(request)
                 if renditions[identity]?.isEmpty == true {
                     renditions.removeValue(forKey: identity)
                 }
-            } else if request.inspectedDimensions != nil {
+            } else if request.inspectedDimensions != nil || request.requestsRemoteOriginal {
                 let identity = RenditionIdentity(request)
                 if inspections[identity] == request { inspections.removeValue(forKey: identity) }
             }
@@ -523,6 +574,24 @@ public actor MediaPipeline {
         }
     }
 
+    /// A remote URL is a display identity. It must never reach a filesystem decoder.
+    public typealias RemoteImageSource = @Sendable (ReviewImageRequest, ReviewImagePriority) async throws -> ReviewImage
+    private nonisolated let remoteSource = OSAllocatedUnfairLock<RemoteImageSource?>(initialState: nil)
+
+    public nonisolated func setRemoteImageSource(_ source: RemoteImageSource?) {
+        clearServerImageReferences()
+        remoteSource.withLock { $0 = source }
+    }
+
+    public nonisolated func rememberServerImage(_ image: ReviewImage, for request: ReviewImageRequest) {
+        guard request.url.scheme == "slug" else { return }
+        memory.withLock { $0.remember(image, for: request) }
+    }
+
+    public nonisolated func clearServerImageReferences() {
+        memory.withLock { $0.clearServerReferences() }
+    }
+
     public func image(
         for request: ReviewImageRequest,
         priority: ReviewImagePriority,
@@ -533,6 +602,27 @@ public actor MediaPipeline {
         ReviewTrace.record("decode_requested", id: ReviewTrace.interaction, capture: request.url.lastPathComponent)
         if memoryPressure != .normal, priority.isSpeculative {
             throw CancellationError()
+        }
+        if request.url.scheme == "slug" {
+            guard let source = remoteSource.withLock({ $0 }) else { throw RemoteError("Connection required.") }
+            if !request.requestsRemoteOriginal {
+                let image = try await source(request, priority)
+                try Task.checkCancellation()
+                return image
+            }
+            guard !priority.isSpeculative else { throw CancellationError() }
+            let generation = memory.withLock { $0.serverGeneration }
+            let image = try await source(request, priority)
+            try Task.checkCancellation()
+            guard memory.withLock({ $0.serverGeneration == generation }) else { throw CancellationError() }
+            if cacheResult, image.isNativeResolution, memoryPressure == .normal,
+               image.cost <= memoryLimit - reservedCost - diskWriteCost, peekCachedImage(for: request) == nil {
+                evictDecodedImages(toFit: image.cost)
+                memory.withLock { cache in
+                    if cache.serverGeneration == generation { cache.insert(image, for: request) }
+                }
+            }
+            return image
         }
         #if FRAME_REVIEW_PROFILE_PREVIEW
         FitDecodeProfile.record(.submitted, request, count: priority.rawValue)
@@ -1150,16 +1240,22 @@ private final class ReviewRAWRenderer: @unchecked Sendable {
            ReviewPixelDimensions(size: bounds.size).map({ $0.reservation <= inspected.reservation }) != true {
             throw .imageExceedsBudget
         }
-        guard !bounds.isEmpty,
-              let image = context.createCGImage(output, from: bounds, format: .RGBA8, colorSpace: colorSpace)
-        else { throw .rawRenderUnavailable }
+        guard !bounds.isEmpty else { throw .rawRenderUnavailable }
+        // A detail render must own its pixels before it leaves the RAW queue.
+        // Core Image can otherwise reopen a temporary original after cleanup.
+        let rendered = if request.representation == .detail {
+            context.createCGImage(output, from: bounds, format: .RGBA8, colorSpace: colorSpace, deferred: false)
+        } else {
+            context.createCGImage(output, from: bounds, format: .RGBA8, colorSpace: colorSpace)
+        }
+        guard let image = rendered else { throw .rawRenderUnavailable }
         let isNative = request.representation == .detail && nativeDimensions?.matches(image) == true
         return ReviewImage(decoded: image, for: request, source: .renderedRAW, isNativeResolution: isNative)
     }
 }
 
 private final class ReviewPreviewDiskCache: @unchecked Sendable {
-    enum Format: String { case png, tiff }
+    enum Format: String { case png, tiff, slug }
 
     private struct Entry {
         let bytes: Int
@@ -1297,8 +1393,31 @@ private final class ReviewPreviewDiskCache: @unchecked Sendable {
         CGImageDestinationAddImage(encoder, image.image, properties)
         guard CGImageDestinationFinalize(encoder), data.length <= limit else { return }
 
+        store(data as Data, at: path)
+    }
+
+    func remoteData(key: String, storing data: Data? = nil) -> Data? {
+        queue.sync {
+            let hash = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
+            let path = directory.appendingPathComponent(Self.prefix + hash + ".slug")
+            guard let data else {
+                guard let size = try? path.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+                      size <= SlugWire.maxFrame else { return nil }
+                return try? Data(contentsOf: path)
+            }
+            let manager = FileManager.default
+            guard data.count <= min(limit, SlugWire.maxFrame),
+                  (try? manager.createDirectory(at: directory, withIntermediateDirectories: true)) != nil else { return nil }
+            if inventory == nil { loadInventory(manager) }
+            store(data, at: path)
+            return nil
+        }
+    }
+
+    private func store(_ data: Data, at path: URL) {
+        let manager = FileManager.default
         let replacedBytes = inventory?[path]?.bytes ?? 0
-        if totalBytes - replacedBytes + data.length > limit {
+        if totalBytes - replacedBytes + data.count > limit {
             let oldestFirst = inventory?.sorted { $0.value.modified < $1.value.modified } ?? []
             for (oldPath, entry) in oldestFirst where oldPath != path {
                 do {
@@ -1308,14 +1427,14 @@ private final class ReviewPreviewDiskCache: @unchecked Sendable {
                 }
                 inventory?.removeValue(forKey: oldPath)
                 totalBytes -= entry.bytes
-                if totalBytes - replacedBytes + data.length <= limit { break }
+                if totalBytes - replacedBytes + data.count <= limit { break }
             }
         }
-        guard totalBytes - replacedBytes + data.length <= limit else { return }
+        guard totalBytes - replacedBytes + data.count <= limit else { return }
         do {
-            try (data as Data).write(to: path, options: .atomic)
-            inventory?[path] = Entry(bytes: data.length, modified: Date())
-            totalBytes = totalBytes - replacedBytes + data.length
+            try data.write(to: path, options: .atomic)
+            inventory?[path] = Entry(bytes: data.count, modified: Date())
+            totalBytes = totalBytes - replacedBytes + data.count
         } catch {
             // The source remains available on a cache failure.
         }
@@ -1349,5 +1468,58 @@ private final class ReviewPreviewDiskCache: @unchecked Sendable {
         let digest = SHA256.hash(data: Data(fields.joined(separator: "\u{0}").utf8))
         let hex = digest.map { String(format: "%02x", $0) }.joined()
         return directory.appendingPathComponent(Self.prefix + hex + "." + format.rawValue)
+    }
+}
+
+extension MediaPipeline {
+    func serverListing(for key: String) -> RemoteFolder? {
+        guard let data = disk?.remoteData(key: "folder-" + key) else { return nil }
+        return try? JSONDecoder().decode(RemoteFolder.self, from: data)
+    }
+
+    func storeServerListing(_ folder: RemoteFolder, key: String) {
+        if let data = try? JSONEncoder().encode(folder) { _ = disk?.remoteData(key: "folder-" + key, storing: data) }
+    }
+
+    /// Use the local header, orientation, RAW rendering and memory reservations.
+    /// The temporary path must never become a reusable image cache key.
+    public func inspectDownloadedImage(at url: URL, kind: PhotoFile.Kind,
+                                       priority: ReviewImagePriority) async throws -> ReviewImage {
+        try Task.checkCancellation()
+        guard url.isFileURL, kind.isImage, let file = PhotoFile(url: url, kind: kind) else {
+            throw ReviewMediaError.imageUnavailable
+        }
+        let base = ReviewImageRequest(url: url, revision: file.revision, isRAW: kind == .raw,
+                                      representation: .detail, maximumPixelSize: 8_192)
+        let detail = await base.temporaryInspectionRequest()
+        return try await image(for: detail, priority: priority, cacheResult: false)
+    }
+
+    /// Use the same decoded LRU and disk eviction queue as local photographs.
+    func serverImage(_ photo: RemotePhoto, namespace: String, size: Int, preferPrimary: Bool = false,
+                     received: Data? = nil) -> ReviewImage? {
+        let parts = [namespace, photo.id, String(size), preferPrimary ? "primary" : "developed"] +
+            photo.files.filter(\.kind.isImage).flatMap { [$0.name, $0.revision] }
+        guard let encoded = try? JSONEncoder().encode(parts) else { return nil }
+        let key = SHA256.hash(data: encoded).map { String(format: "%02x", $0) }.joined()
+        guard let url = URL(string: "slug://preview/" + key) else { return nil }
+        let request = ReviewImageRequest(url: url, revision: key, isRAW: false,
+            representation: size <= 512 ? .thumbnail : .fit, maximumPixelSize: size)
+        if let image = peekCachedImage(for: request) { return image }
+        guard let data = received ?? disk?.remoteData(key: key), data.count <= 8 << 20,
+              let decoder = CGImageSourceCreateWithData(data as CFData, nil),
+              CGImageSourceGetType(decoder) == UTType.jpeg.identifier as CFString,
+              let info = CGImageSourceCopyPropertiesAtIndex(decoder, 0, nil) as? [CFString: Any],
+              let width = info[kCGImagePropertyPixelWidth] as? Int, let height = info[kCGImagePropertyPixelHeight] as? Int,
+              min(width, height) > 0, max(width, height) <= size,
+              let pixels = CGImageSourceCreateImageAtIndex(decoder, 0, [kCGImageSourceShouldCacheImmediately:true] as CFDictionary)
+        else { return nil }
+        let image = ReviewImage(image: pixels, source: .raster, serverRequest: request)
+        if received != nil { _ = disk?.remoteData(key: key, storing: data) }
+        if image.cost <= memoryLimit - reservedCost - diskWriteCost {
+            evictDecodedImages(toFit: image.cost)
+            memory.withLock { $0.insert(image, for: request) }
+        }
+        return image
     }
 }

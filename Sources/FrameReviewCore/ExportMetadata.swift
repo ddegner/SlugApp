@@ -110,16 +110,16 @@ public extension ExportMetadataField {
     /// Read only data used by the approved fields or by a name template.
     static func photoValues(_ fields: Set<Self>, for capture: PhotoCapture, date: Date,
                             timeZone: TimeZone, reader: XMPStore, fileTypes: Set<ExportFileType>,
-                            readOrder: MetadataReadOrder = .default) async throws -> [String: [String]] {
+                            readOrder: MetadataReadOrder = .default, remoteOriginal: PhotoCapture? = nil) async throws -> [String: [String]] {
         var values: [String: [String]] = [:]
         func put(_ field: Self, _ value: String?) {
             if fields.contains(field), let value, !value.isEmpty { values[field.rawValue] = [value] }
         }
-        if fields.contains(.original) { put(.original, capture.storageStem) }
+        if fields.contains(.original) { put(.original, remoteOriginal?.storageStem ?? capture.storageStem) }
         if fields.contains(.originalPaths) {
             values[Self.originalPaths.rawValue] = capture.files(matching: fileTypes).map(\.url.path)
         }
-        if fields.contains(.capturedate) { put(.capturedate, CaptureTemplateDate(capture).day(on: date, timeZone: timeZone)) }
+        if fields.contains(.capturedate) { put(.capturedate, CaptureTemplateDate(capture, fileDatesFrom: remoteOriginal?.primary).day(on: date, timeZone: timeZone)) }
         if !fields.isDisjoint(with: locations) {
             let report = try CaptureGPSReport.read(for: capture, includesGPS: fields.contains(.gps), readOrder: readOrder)
             if !report.hasConflictingLocations {

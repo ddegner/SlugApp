@@ -40,6 +40,31 @@ public enum MetadataWritePolicy: String, Codable, CaseIterable, Sendable {
         }
     }
 
+    public enum SidecarReason: Sendable {
+        case contentCredentials, noEmbeddingSupport
+    }
+
+    package static func sidecarReason(kind: MediaFileKind, suffix: String, bytes: Int64,
+                                      protectedTIFF: () throws -> Bool) rethrows -> SidecarReason? {
+        guard kind == .raster else { return nil }
+        guard let format = MetadataEmbeddingFormat(fileExtension: suffix, kind: kind) else { return .noEmbeddingSupport }
+        if format == .tiff, try protectedTIFF() { return .contentCredentials }
+        return bytes > MetadataImageKind(format).limit ? .noEmbeddingSupport : nil
+    }
+
+    /// A standalone developed file with no existing XMP does not need a redundant copy.
+    package func resolved(primary: MediaFileKind, requiresSidecar: Bool, hasSidecar: Bool,
+                          sidecarIsCurrent: @autoclosure () -> Bool) -> Self {
+        guard primary == .raster else { return self }
+        if requiresSidecar { return .sidecar }
+        if embedsDevelopedImage && !hasSidecar && sidecarIsCurrent() { return .jpeg }
+        return self
+    }
+
+    package static func manifestNames(for name: String) -> [String] {
+        [name, (name as NSString).deletingPathExtension].flatMap { [$0 + ".c2pa", $0 + ".C2PA"] }
+    }
+
     public func requestsProjection(of kind: MediaFileKind, extension fileExtension: String) -> Bool {
         if kind.role == .raw {
             // With XMP selected, also embed in supported RAW formats. Without XMP the RAW write is required.

@@ -549,6 +549,13 @@ struct ReviewToolbarActionButton: View {
     var window: ReviewWindow = .contactSheet
 
     var body: some View {
+        let (button, command) = presentation
+        button
+            .accessibilityHint(command.disabledReason ?? "")
+            .disabled(!command.isEnabled)
+    }
+
+    var presentation: (button: ReviewToolbarButton, command: ReviewCommandAction) {
         let mode = workspace.reviewMode(for: window)
         let command = workspace.reviewCommandAction(action.command, surfaceMode: mode)
         let inspecting = workspace.activeTab?.usesThumbnailSelection(in: mode) == false
@@ -557,16 +564,17 @@ struct ReviewToolbarActionButton: View {
         case .openFolder: ("Open Folder", "folder", "Open Folder")
         case .ingest: ("Ingest", "sdcard", "Ingest")
         case .rename: ("Rename", "pencil.and.outline", inspecting ? "Rename the displayed photo" : "Rename selected photos")
+        case .copyPhotos where workspace.serverReview != nil:
+            (ShortcutCommand.downloadTitle, ShortcutCommand.downloadSymbol, ShortcutCommand.downloadHelp)
         case .copyPhotos: ("Copy Photos", "document.on.document", inspecting ? "Copy the displayed photo" : "Copy the selected photos in view")
         case .exportPhotos: (command.title ?? "Export Photos", "square.and.arrow.up", command.title ?? "Export Photos")
         case .findFilename: ("Find", "magnifyingglass", query.map { "Find filter (\($0))" } ?? "Find by Filename")
         case .findCommands: ("Find Commands", "command", "Find Commands")
         }
-        ReviewToolbarButton(label.title, systemImage: label.symbol,
-                            help: command.disabledReason ?? workspace.shortcutHelp(label.help, for: action.command),
-                            value: query, action: command.perform)
-            .accessibilityHint(command.disabledReason ?? "")
-            .disabled(!command.isEnabled)
+        let button = ReviewToolbarButton(label.title, systemImage: label.symbol,
+                                         help: command.disabledReason ?? workspace.shortcutHelp(label.help, for: action.command),
+                                         value: query, action: command.perform)
+        return (button, command)
     }
 }
 

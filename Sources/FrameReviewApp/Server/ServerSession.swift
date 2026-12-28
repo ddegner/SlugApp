@@ -1,0 +1,166 @@
+import Foundation
+import FrameReviewCore
+
+/// Use the same command boundary for SSH and fault-injection tests.
+protocol ServerSession: Actor {
+    var peerID: String { get }
+    func connect() async throws -> RemoteHello
+    func disconnect() async
+    func command(_ command: RemoteCommand) async throws -> RemoteReply
+    func list(_ path: [String]) async throws -> RemoteFolder
+    func listTree(_ path: [String]) async throws -> RemoteFolder
+    func rememberListing(_ folder: RemoteFolder) async
+    func images(_ photos: [RemotePhoto], size: Int, preferPrimary: Bool) async throws -> [String: ReviewImage]
+    func downloadCopies(_ photos: [RemoteDownload], to folder: URL,
+                        expected: IngestDirectorySnapshot?, progress: (@Sendable (Int) async -> Void)?) async throws -> [PhotoFile]
+}
+
+extension ServerSession {
+    func downloadCopies(_ photos: [RemoteDownload], to folder: URL) async throws -> [PhotoFile] {
+        try await downloadCopies(photos, to: folder, expected: nil, progress: nil)
+    }
+
+    func listTree(_ path: [String]) async throws -> RemoteFolder {
+        try await RemoteFolder.tree(at: path) { try await self.command($0) }
+    }
+
+    func rememberListing(_ folder: RemoteFolder) async {}
+
+    func download(_ photos: [RemoteDownload], to folder: URL) async throws -> [String] {
+        try await downloadCopies(photos, to: folder).map(\.url.lastPathComponent)
+    }
+
+    /// Inspection and printing share the same revision-checked transfers as Download Selected.
+    fileprivate func inspect(_ row: RemotePhoto, with media: MediaPipeline, priority: ReviewImagePriority) async throws -> ReviewImage {
+        guard let file = row.files.first, file.kind.isImage, file.bytes > 0,
+              file.bytes <= SlugWire.maximumPreviewSourceBytes,
+              let source = RemoteDownload(row, types: [.raw, .jpeg, .otherRaster], primaryOnly: true)
+        else { throw ReviewMediaError.imageUnavailable }
+        return try await source.withTemporaryImage(download: { try await self.download([$0], to: $1) }) { url in
+            try await media.inspectDownloadedImage(at: url, kind: file.kind, priority: priority)
+        }
+    }
+}
+
+extension SlugClient: ServerSession {}
+
+extension RemotePhoto {
+    /// An inspection reads only this member. A new rating in an XMP sidecar
+    /// leaves its pixels current, while rewriting the primary invalidates them.
+    func hasSamePrimary(as other: RemotePhoto) -> Bool {
+        id == other.id && files.first == other.files.first
+    }
+}
+
+/// One request at a time on the ordered channel. Preserve priority and share an
+/// outstanding tile among the grid, filmstrip and Preview. Never queue a whole scroll.
+@MainActor
+final class ServerPreviewQueue {
+    private struct Request {
+        let token: UUID
+        let row: RemotePhoto
+        let size: Int
+        let preferPrimary: Bool
+        let priority: ReviewImagePriority
+        let reply: CheckedContinuation<ReviewImage?, Error>
+    }
+    private var waiting: [Request] = []
+    private var active: [Request] = []
+    private var running: Task<Void, Never>?
+    private var generation = UUID()
+    private let client: any ServerSession
+    private let inspectionMedia: MediaPipeline?
+
+    /// A distinct queue shares in-flight original reads across the two panes.
+    /// Small previews can still run between the chunks of a large image.
+    init(client: any ServerSession, inspectingWith media: MediaPipeline? = nil) {
+        self.client = client
+        inspectionMedia = media
+    }
+
+    private func matches(_ lhs: RemotePhoto, _ rhs: RemotePhoto) -> Bool {
+        inspectionMedia != nil ? lhs.hasSamePrimary(as: rhs) : lhs == rhs
+    }
+
+    func image(_ row: RemotePhoto, size: Int, priority: ReviewImagePriority, preferPrimary: Bool = false) async throws -> ReviewImage? {
+        let token = UUID()
+        return try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            return try await withCheckedThrowingContinuation { continuation in
+                let request = Request(token: token, row: row, size: size, preferPrimary: preferPrimary, priority: priority, reply: continuation)
+                if active.contains(where: { $0.size == size && $0.preferPrimary == preferPrimary && matches($0.row, row) }) {
+                    active.append(request)
+                } else {
+                    waiting.append(request)
+                    schedule()
+                }
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in self?.cancel(token) }
+        }
+    }
+
+    private func cancel(_ token: UUID) {
+        if let index = waiting.firstIndex(where: { $0.token == token }) {
+            waiting.remove(at: index).reply.resume(throwing: CancellationError())
+        } else if let index = active.firstIndex(where: { $0.token == token }) {
+            active.remove(at: index).reply.resume(throwing: CancellationError())
+            if active.isEmpty { running?.cancel() }
+        }
+    }
+
+    func reset() {
+        generation = UUID()
+        running?.cancel()
+        running = nil
+        for request in waiting + active { request.reply.resume(throwing: CancellationError()) }
+        waiting.removeAll()
+        active.removeAll()
+    }
+
+    private func schedule() {
+        guard running == nil, !waiting.isEmpty else { return }
+        let token = generation
+        running = Task { [weak self] in
+            await Task.yield()
+            guard let self, token == generation else { return }
+            defer {
+                if token == generation { running = nil; schedule() }
+            }
+            guard let first = waiting.max(by: { $0.priority < $1.priority }) else { return }
+            func sameSource(_ request: Request) -> Bool {
+                request.size == first.size && request.preferPrimary == first.preferPrimary
+            }
+            // Choose the highest-priority work before attaching viewers. A
+            // prefetch or reference pane may have asked for the same row first.
+            let limit = inspectionMedia != nil || first.size > 512 ? 1 : 12
+            var rows = [RemotePhoto]()
+            for request in waiting where request.priority == first.priority && sameSource(request) {
+                // The worker returns one revision per primary ID.
+                if !rows.contains(where: { $0.id == request.row.id }) { rows.append(request.row) }
+                if rows.count == limit { break }
+            }
+            let requests = waiting
+            waiting.removeAll(keepingCapacity: true)
+            for request in requests {
+                if sameSource(request), rows.contains(where: { self.matches($0, request.row) }) { active.append(request) }
+                else { waiting.append(request) }
+            }
+            do {
+                let images: [String: ReviewImage]
+                if let inspectionMedia {
+                    let image = try await client.inspect(first.row, with: inspectionMedia, priority: first.priority)
+                    images = [first.row.id: image]
+                } else {
+                    images = try await client.images(rows, size: first.size, preferPrimary: first.preferPrimary)
+                }
+                guard token == generation else { return }
+                for request in active { request.reply.resume(returning: images[request.row.id]) }
+            } catch {
+                guard token == generation else { return }
+                for request in active { request.reply.resume(throwing: error) }
+            }
+            active.removeAll()
+        }
+    }
+}

@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationXML)
+import FoundationXML
+#endif
 
 /// The Android Ultra HDR JPEG profile ties a primary JPEG to one complete gain-map JPEG.
 struct JPEGHDRMetadata: Equatable {

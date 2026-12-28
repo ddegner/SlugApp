@@ -1,0 +1,1 @@
+module CVips [system] { header "shim.h" link "vips" export * }

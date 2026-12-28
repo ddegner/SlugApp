@@ -67,9 +67,10 @@ final class FolderLease: @unchecked Sendable {
 
     init(_ url: URL, parent: FolderLease? = nil) {
         originalURL = url
-        self.url = url.standardizedFileURL
-        access = url.startAccessingSecurityScopedResource()
+        self.url = url.isFileURL ? url.standardizedFileURL : url
+        access = url.isFileURL && url.startAccessingSecurityScopedResource()
         self.parent = parent
+        guard url.isFileURL else { return }
         Task.detached(priority: .utility) { [internalVolume] in
             let values = try? url.resourceValues(forKeys: [.volumeIsInternalKey, .volumeIsLocalKey])
             let isInternal = values?.volumeIsInternal == true && values?.volumeIsLocal == true
@@ -95,6 +96,7 @@ final class FolderLease: @unchecked Sendable {
     var isOnInternalVolume: Bool { internalVolume.withLock { $0 } }
 
     var currentVolumeUUID: String? {
+        guard url.isFileURL else { return nil }
         let fresh = URL(filePath: url.path, directoryHint: .isDirectory)
         guard let uuid = try? fresh.resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString,
               !uuid.isEmpty else { return nil }

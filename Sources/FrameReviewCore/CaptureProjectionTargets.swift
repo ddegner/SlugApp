@@ -6,12 +6,8 @@ extension MetadataWritePolicy {
     /// developed images embed by default. Keep an existing, owned XMP in sync
     /// when enabled, but never create a redundant copy of the embedded fields.
     func resolved(for capture: PhotoCapture) -> Self {
-        guard capture.primary.role == .developedImage else { return self }
-        if capture.requiresImageSidecar { return .sidecar }
-        if embedsDevelopedImage && !capture.files.contains(where: { $0.kind == .xmp }) && capture.sidecarIsCurrent() {
-            return .jpeg
-        }
-        return self
+        resolved(primary: capture.primary.kind, requiresSidecar: capture.requiresImageSidecar,
+                 hasSidecar: capture.files.contains { $0.kind == .xmp }, sidecarIsCurrent: capture.sidecarIsCurrent())
     }
 
     public func writesSidecar(for capture: PhotoCapture) -> Bool {

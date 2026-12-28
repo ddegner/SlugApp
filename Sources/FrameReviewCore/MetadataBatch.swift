@@ -58,7 +58,7 @@ public struct MetadataBatch: Sendable {
         public let sidecarJob: UUID?
         public var affectedFile: URL? { files.first { $0.outcome != .verified }?.url }
 
-        init(_ capture: PhotoCapture, _ status: Status, _ detail: String? = nil,
+        public init(_ capture: PhotoCapture, _ status: Status, _ detail: String? = nil,
              files: [(URL, OperationOutcome)], edit: MetadataProjectionRecipe? = nil, sidecarJob: UUID? = nil) {
             id = capture.id
             filename = capture.filename

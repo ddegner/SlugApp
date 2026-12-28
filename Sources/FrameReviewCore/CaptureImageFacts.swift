@@ -32,6 +32,27 @@ public struct CaptureImageFacts: Sendable {
     public let lens: String?
     public let serial: String?
 
+    public init(remote: RemoteCameraFacts) {
+        width = remote.width.map { Decimal($0) }
+        height = remote.height.map { Decimal($0) }
+        swapsDimensions = (5...8).contains(remote.orientation ?? 1)
+        if let w = remote.width, let h = remote.height, w > 0, h > 0 {
+            orientedPixelDimensions = swapsDimensions ? (h, w) : (w, h)
+        } else {
+            orientedPixelDimensions = nil
+        }
+        exposureTime = Number(remote.exposureTime)
+        aperture = Number(remote.aperture)
+        focalLength = Number(remote.focalLength)
+        exposureBias = Number(remote.exposureBias)
+        iso = Number(remote.iso)?.decimal
+        positiveISO = Number(remote.iso)?.positive
+        make = Self.text(remote.make)
+        model = Self.text(remote.model)
+        lens = Self.text(remote.lens)
+        serial = Self.text(remote.serial)
+    }
+
     init(properties: [CFString: Any], fallback: RawPreviewService.Result? = nil) {
         let exif = properties[kCGImagePropertyExifDictionary] as? [CFString: Any] ?? [:]
         let auxiliary = properties[kCGImagePropertyExifAuxDictionary] as? [CFString: Any] ?? [:]

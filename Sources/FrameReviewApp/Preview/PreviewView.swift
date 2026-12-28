@@ -657,7 +657,7 @@ private struct PreviewContent {
     }
 
     private var canZoomToEye: Bool {
-        tab.previewFocused != nil && session.eyeZoomRequest == nil && !workspace.hasReviewModal && !workspace.isQuitting
+        tab.canReviewPhotos && tab.previewFocused != nil && session.eyeZoomRequest == nil && !workspace.hasReviewModal && !workspace.isQuitting
     }
 
     private func zoomToEye() {
@@ -886,7 +886,7 @@ private struct PreviewPane: View {
               !workspace.runningTransfer, !workspace.hasReviewModal, !workspace.isQuitting,
               let capture, let rendered, rendered.request.representation == .fit,
               rendered.leaseID == ObjectIdentifier(lease), rendered.belongs(to: capture) else { return nil }
-        return EyeFocusInput(capture: capture, lease: lease, rendered: rendered)
+        return EyeFocusInput(capture: capture, lease: lease, rendered: rendered, serverGeneration: workspace.serverReview?.generation)
     }
 
     var body: some View {
@@ -938,8 +938,9 @@ private struct PreviewPane: View {
                 return
             }
             do {
-                let input = EyeFocusInput(capture: work.capture, lease: lease, rendered: rendered)
-                let eye = try await session.eyeFocus.locate(input, using: workspace.media)
+                let server = workspace.serverReview
+                let input = EyeFocusInput(capture: work.capture, lease: lease, rendered: rendered, serverGeneration: server?.generation)
+                let eye = try await session.eyeFocus.locate(input, using: workspace.media, server: server)
                 try Task.checkCancellation()
                 onEyeZoomComplete?(work, eye.map(EyeZoomResult.eye) ?? .noEye)
             } catch is CancellationError {
@@ -1055,8 +1056,16 @@ private struct PreviewPane: View {
             // The detail request reads the source dimensions before decoding its pixels.
             // A raster fitting entirely below the requested limit already gives us that size.
             let measuredLongSide: Int? = {
-                if let sourceSize = (prepared ?? knownDetail)?.inspectedLongSide { return sourceSize }
-                guard let fitRequest, !fitRequest.isRAW, fitRequest.url == capture?.primary.url else { return nil }
+                if let detail = prepared ?? knownDetail {
+                    if let sourceSize = detail.inspectedLongSide { return sourceSize }
+                    if detail.requestsRemoteOriginal,
+                       let original = (request == detail ? exact : workspace.media.peekCachedImage(for: detail)),
+                       original.isNativeResolution {
+                        return max(original.pixelWidth, original.pixelHeight)
+                    }
+                }
+                guard let fitRequest, fitRequest.url.isFileURL, !fitRequest.isRAW,
+                      fitRequest.url == capture?.primary.url else { return nil }
                 let fitImage =
                     if request == fitRequest { exact } else if retained?.request == fitRequest { retained?.image } else
                     { workspace.media.peekCachedImage(for: fitRequest) }
@@ -1077,7 +1086,7 @@ private struct PreviewPane: View {
                 if display != nil {
                     error
                         ?? (pixelStatus == .loading
-                            ? "Loading original pixels…"
+                            ? (detailWork.request?.url.scheme == "slug" ? "Loading original from server…" : "Loading original pixels…")
                             : pixelStatus == .previewOnly
                                 ? "Preview pixels only" : exact == nil ? "Loading full preview…" : nil)
                 } else {

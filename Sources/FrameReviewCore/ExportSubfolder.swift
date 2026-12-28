@@ -5,13 +5,16 @@ import Foundation
 public enum ExportSubfolder {
     /// Keep the host's photo boundaries when Local Folder flattens the per-photo staging directories.
     static func checkPhotoNames(_ captures: [ExportPreparedCapture], in url: URL) throws {
+        try checkPhotoNames(captures.map { $0.files.map { ($0.path as NSString).lastPathComponent } }, in: url)
+    }
+
+    static func checkPhotoNames(_ groups: [[String]], in url: URL) throws {
         let output = try JobDirectory(url: url, writable: false, resolvingLinks: false)
         var planned: [String: [PlannedPhotoMember]] = [:]
-        for (group, capture) in captures.enumerated() {
+        for (group, names) in groups.enumerated() {
             try Task.checkCancellation()
             var photoStem: String?
-            for file in capture.files {
-                let name = (file.path as NSString).lastPathComponent
+            for name in names {
                 guard let stem = output.captureStem(name), let member = PlannedPhotoMember(name, group: group),
                       photoStem == nil || photoStem == stem else {
                     throw ExportProtocolError.invalidManifest("Choose one filename stem for the photo and its companions.")
@@ -32,11 +35,11 @@ public enum ExportSubfolder {
     }
 
     @concurrent public static func prepare(_ destination: String, in root: IngestDirectorySnapshot,
-                                    excluding privateDirectory: URL) async throws -> IngestDirectorySnapshot {
+                                    excluding privateDirectory: URL? = nil) async throws -> IngestDirectorySnapshot {
         let target = URL(filePath: destination, directoryHint: .isDirectory)
         let error = ExportProtocolError.invalidManifest("Check the export subfolder and choose the destination again.")
         guard target.pathComponents.starts(with: root.url.pathComponents),
-              !target.pathComponents.starts(with: privateDirectory.pathComponents) else { throw error }
+              privateDirectory.map({ !target.pathComponents.starts(with: $0.pathComponents) }) ?? true else { throw error }
         guard IngestDirectorySnapshot(root.url) == root else {
             throw ExportProtocolError.invalidManifest("The destination changed. Choose it again before exporting.")
         }

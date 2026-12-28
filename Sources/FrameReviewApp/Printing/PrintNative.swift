@@ -76,6 +76,26 @@ enum PrintNative {
         for (key, value) in defaults where options[key] == nil { options[key] = value }
     }
 
+    /// For a remote job, apply the panel range before reading any original.
+    /// Each page keeps its placements and original source indices. Give the
+    /// driver the resulting job as a whole so it never applies the range twice.
+    static func requestedArtwork(_ approved: PhotoPrintLayout.Plan, info: NSPrintInfo) -> PhotoPrintLayout.Plan {
+        let range = pageRange(info, count: approved.pages.count)
+        guard range.count != approved.pages.count else { return approved }
+        if info.jobDisposition != .save {
+            let settings = OpaquePointer(info.pmPrintSettings())
+            PMSetPageRange(settings, 1, UInt32(clamping: range.count))
+            PMSetFirstPage(settings, 1, false)
+            PMSetLastPage(settings, UInt32(clamping: range.count), false)
+            info.updateFromPMPrintSettings()
+        }
+        let attributes = info.dictionary()
+        attributes[NSPrintInfo.AttributeKey.allPages] = true
+        attributes[NSPrintInfo.AttributeKey.firstPage] = 1
+        attributes[NSPrintInfo.AttributeKey.lastPage] = range.count
+        return PhotoPrintLayout.Plan(pages: Array(approved.pages[range]))
+    }
+
     static func deliver(
         _ url: URL, plan: PhotoPrintLayout.Plan, info: NSPrintInfo, roll: PrintRoll?, window: NSWindow,
         accepted: (_ count: Int, _ total: Int, _ pdf: URL?) -> Void = { _, _, _ in }

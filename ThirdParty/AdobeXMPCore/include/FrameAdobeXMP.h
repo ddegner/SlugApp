@@ -13,6 +13,7 @@ typedef struct {
     size_t length;
 } FRAdobeXMPBuffer;
 
+void fr_adobe_iptc_digest(const uint8_t *bytes, uint32_t length, uint8_t output[16]);
 int fr_adobe_xmp_merge(const uint8_t *standard, size_t standard_length,
                       const uint8_t *extended, size_t extended_length,
                       FRAdobeXMPBuffer *merged);

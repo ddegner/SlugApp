@@ -29,7 +29,18 @@ public struct PhotoDropPlan: Sendable {
         _ input: Input, staged: [URL], move: Bool, destination: URL, identity: FolderScanRootIdentity
     ) async throws -> Self? {
         try Task.checkCancellation()
-        let target = destination.resolvingSymlinksInPath()
+        let plan = try group(input, staged: staged, move: move, target: destination.resolvingSymlinksInPath())
+        guard FolderScanRootIdentity.identity(at: destination) == identity else { return nil }
+        return plan
+    }
+
+    /// The upload worker resolves its destination on the server. The Mac
+    /// still groups the exact same source files, without any removals.
+    static func uploadGroups(_ input: Input, staged: [URL]) throws -> [PhotoCopyGroup] {
+        try group(input, staged: staged, move: false, target: nil).groups
+    }
+
+    private static func group(_ input: Input, staged: [URL], move: Bool, target: URL?) throws -> Self {
         var parents: [URL: URL] = [:]
         func resolve(_ directory: URL) -> URL {
             if let parent = parents[directory] { return parent }
@@ -43,7 +54,7 @@ public struct PhotoDropPlan: Sendable {
         case .photos(let captures):
             for capture in captures {
                 try Task.checkCancellation()
-                if move && resolve(capture.directory).path == target.path { continue }
+                if move, let target, resolve(capture.directory).path == target.path { continue }
                 groups.append(PhotoCopyGroup(files: capture.files.map(\.url), reviewedCapture: capture))
             }
         case .files(let files):
@@ -54,11 +65,10 @@ public struct PhotoDropPlan: Sendable {
             groups += try fileGroups(staged, excluding: target, resolve: resolve)
         }
         let copyInPlace = !move && groups.allSatisfy { group in
-            guard let first = group.files.first else { return false }
+            guard let target, let first = group.files.first else { return false }
             return resolve(first.deletingLastPathComponent()).path == target.path
         }
         try Task.checkCancellation()
-        guard FolderScanRootIdentity.identity(at: destination) == identity else { return nil }
         return Self(groups: groups, movingGroups: movingGroups, copyInPlace: copyInPlace)
     }
 

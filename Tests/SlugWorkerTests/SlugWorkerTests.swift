@@ -1,0 +1,199 @@
+import Foundation
+import XCTest
+import SlugWire
+import FrameReviewMetadata
+@testable import SlugWorker
+
+final class SlugWorkerTests: XCTestCase {
+    let order = ["XMP Sidecar", "Developed Image", "RAW"]
+    let jpeg = Data(base64Encoded: "/9j/4AAQSkZJRgABAQAASABIAAD/4QBARXhpZgAATU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAAqACAAQAAAABAAAAQKADAAQAAAABAAAAMAAAAAD/wAARCAAwAEADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9sAQwACAgICAgIDAgIDBQMDAwUGBQUFBQYIBgYGBgYICggICAgICAoKCgoKCgoKDAwMDAwMDg4ODg4PDw8PDw8PDw8P/9sAQwECAgIEBAQHBAQHEAsJCxAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ/90ABAAE/9oADAMBAAIRAxEAPwDn6KKKACiiigAooooAKKKKAP/Q5+iiigAooooAKKKKACiiigD/0efooooAKKKKACiiigAooooA/9k=")!
+    let seed = Data("""
+        <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+        <rdf:Description rdf:about="" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" photoshop:Credit="Untouched"/>
+        </rdf:RDF>
+        """.utf8)
+
+    func fixture(_ test: (URL, URL, SlugWorker) throws -> Void) throws {
+        let fm = FileManager.default
+        let stage = ProcessInfo.processInfo.environment["SLUG_TEST_ROOT"].map { URL(fileURLWithPath: $0) } ?? fm.temporaryDirectory
+        let run = stage.appendingPathComponent("run-" + UUID().uuidString)
+        try fm.createDirectory(at: run, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: run) }
+        let photos = run.appendingPathComponent("Photos")
+        let state = run.appendingPathComponent("State")
+        for dir in [photos, state] {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        }
+        let worker = try SlugWorker(root: photos, expected: Directory.identifier(photos), state: state)
+        guard case .hello(let hello) = try worker.execute(.hello(version: 1)), hello.writable else {
+            return XCTFail("Fixture must run on a supported volume")
+        }
+        try test(photos, state, worker)
+    }
+
+    func listing(_ worker: SlugWorker) throws -> RemoteFolder {
+        guard case .folder(let folder) = try worker.execute(.list(path: [], known: nil)) else {
+            throw RemoteError("Missing listing")
+        }
+        return folder
+    }
+
+    func result(_ worker: SlugWorker, _ request: RemoteCommand) throws -> RemoteResult {
+        guard case .result(let value) = try worker.execute(request) else { throw RemoteError("Missing receipt") }
+        return value
+    }
+
+    func testFolderIsolationAndCache() throws {
+        try fixture { folder, state, worker in
+            let fm = FileManager.default
+            try jpeg.write(to: folder.appendingPathComponent("A.jpg"))
+            try jpeg.write(to: state.appendingPathComponent("Private.jpg"))
+            try fm.createSymbolicLink(at: folder.appendingPathComponent("Link"), withDestinationURL: state)
+            try fm.createSymbolicLink(at: folder.appendingPathComponent("B.jpg"), withDestinationURL: state.appendingPathComponent("Private.jpg"))
+            try fm.linkItem(at: state.appendingPathComponent("Private.jpg"), to: folder.appendingPathComponent("C.jpg"))
+            let first = try listing(worker)
+            XCTAssertEqual(first.photos.map(\.name), ["A.jpg"])
+            guard case .unchanged = try worker.execute(.list(path: [], known: first.revision)) else { return XCTFail() }
+            for path in [[".."],["/"],["Link"],["a/b"]] {
+                XCTAssertThrowsError(try worker.execute(.list(path: path, known: nil)))
+            }
+            let photo = try XCTUnwrap(first.photos.first)
+            XCTAssertThrowsError(try worker.execute(.download(id: photo.id, name: "../Private.jpg", revision: "", offset: 0)))
+            guard case .previews(let previews) = try worker.execute(.previews(ids: [photo.id], size: 384)) else { return XCTFail() }
+            XCTAssertNotNil(previews[photo.id])
+            try jpeg.write(to: folder.appendingPathComponent("A.jpg"), options: .atomic)
+            let changed = try listing(worker)
+            XCTAssertNotEqual(changed.photos.first?.id, photo.id)
+            XCTAssertThrowsError(try worker.execute(.save(job: UUID(), ids: [photo.id], policy: .sidecar, patch: .init(rating: .set(4)), order: order)))
+            XCTAssertThrowsError(try SlugWorker(root: folder, expected: "wrong", state: state))
+        }
+    }
+
+    func testReceiptAndUndo() throws {
+        try fixture { root, state, worker in
+            try jpeg.write(to: root.appendingPathComponent("A.jpg"))
+            let second = try SlugWorker(root: root, expected: Directory.identifier(root), state: state)
+            guard case .hello(let hello) = try second.execute(.hello(version: 1)) else { return XCTFail() }
+            XCTAssertFalse(hello.writable)
+            let id = try XCTUnwrap(listing(worker).photos.first?.id)
+            let job = UUID()
+            let command = RemoteCommand.save(job: job, ids: [id], policy: .sidecar, patch: .init(rating: .set(4)), order: order)
+            _ = try listing(second)
+            XCTAssertThrowsError(try second.execute(command))
+            _ = try worker.execute(command) // Drop the acknowledgement.
+            let accepted = try result(second, .outcome(job: job))
+            XCTAssertEqual(accepted.saved, ["A.jpg.xmp"])
+            XCTAssertEqual(try result(worker, command).photos, accepted.photos)
+            let id2 = try XCTUnwrap(accepted.photos[id]?.id)
+            let next = try result(worker, .save(job: UUID(), ids: [id2], policy: .sidecar, patch: .init(rating: .set(5)), order: order))
+            let latest = try XCTUnwrap(next.photos[id2]?.id)
+            guard case .fields(let values) = try worker.execute(.fields(ids: [latest], order: order)) else { return XCTFail() }
+            XCTAssertEqual(values[latest]?.values.rating, 5)
+            let reversal = try result(worker, .undo(job: UUID(), previous: next.job))
+            XCTAssertTrue(reversal.failures.isEmpty)
+            let removed = try result(worker, .undo(job: UUID(), previous: accepted.job))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("A.jpg.xmp").path))
+            let redone = try result(worker, .undo(job: UUID(), previous: removed.job))
+            XCTAssertEqual(redone.saved, ["A.jpg.xmp"])
+        }
+    }
+
+    func testFailedStageAndUnsupportedWritesLeavePhotoUntouched() throws {
+        try fixture { folder, _, worker in
+            let jpg = folder.appendingPathComponent("A.jpg")
+            try jpeg.write(to: jpg)
+            let directory = try Directory(root: folder, expected: Directory.identifier(folder), path: [])
+            let item = try XCTUnwrap(directory.info("A.jpg"))
+            XCTAssertThrowsError(try directory.publish("A.jpg", replacing: item, with: Data([1])) { _ in
+                throw POSIXError(.ENOSPC)
+            })
+            XCTAssertEqual(try Data(contentsOf: jpg), jpeg)
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), ["A.jpg"])
+            let id = try XCTUnwrap(listing(worker).photos.first?.id)
+            let failed = try result(worker, .save(job: UUID(), ids: [id], policy: .raw,
+                                                  patch: .init(rating: .set(5)), order: order))
+            XCTAssertEqual(failed.failures.count, 1)
+            XCTAssertTrue(failed.saved.isEmpty)
+            XCTAssertEqual(try Data(contentsOf: jpg), jpeg)
+        }
+    }
+
+    func testStaleCaptionCannotReplaceNewFile() throws {
+        try fixture { folder, _, worker in
+            let jpg = folder.appendingPathComponent("A.jpg")
+            try jpeg.write(to: jpg)
+            let photo = try XCTUnwrap(listing(worker).photos.first)
+            try jpeg.write(to: jpg, options: .atomic)
+            let result = try result(worker, .save(job: UUID(), ids: [photo.id], policy: .sidecar,
+                                                  patch: .init(caption: .set("old")), order: order))
+            XCTAssertTrue(result.saved.isEmpty)
+            XCTAssertEqual(result.failures.count, 1)
+            XCTAssertNil(result.photos[photo.id], "A refusal must not bind a draft to the replacement.")
+            XCTAssertEqual(result.targets?[photo.id]?.state, .failed)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("A.jpg.xmp").path))
+        }
+    }
+
+    func testCameraModes() throws {
+        let env = ProcessInfo.processInfo.environment
+        for key in ["SONY_ARW","DNG","CANON_RAW_EOS_R","NIKON_NEF"] {
+            guard let path = env["FRAME_REVIEW_TEST_" + key] else { throw XCTSkip("Requires camera fixtures") }
+            let raw = URL(fileURLWithPath: path)
+            for policy in MetadataWritePolicy.allCases {
+                try fixture { folder, _, worker in
+                    let source = folder.appendingPathComponent("Frame." + raw.pathExtension)
+                    let jpg = folder.appendingPathComponent("Frame.jpg")
+                    let xmp = folder.appendingPathComponent("Frame.xmp")
+                    try FileManager.default.copyItem(at: raw, to: source)
+                    try jpeg.write(to: jpg)
+                    try seed.write(to: xmp)
+                    let listing = try listing(worker)
+                    XCTAssertEqual(listing.photos.count, 1)
+                    let photo = try XCTUnwrap(listing.photos.first)
+                    if policy == .sidecar {
+                        guard case .camera(let primary) = try worker.execute(.camera(ids: [photo.id], preferJPEG: false)),
+                              case .camera(let pair) = try worker.execute(.camera(ids: [photo.id], preferJPEG: true))
+                        else { return XCTFail() }
+                        let facts = try XCTUnwrap(primary[photo.id], key)
+                        XCTAssertNotNil(facts.clock, key)
+                        XCTAssertNotNil(facts.make, key)
+                        XCTAssertNotNil(facts.model, key)
+                        XCTAssertNotNil(facts.exposureTime, key)
+                        XCTAssertNotNil(facts.aperture, key)
+                        XCTAssertNotNil(facts.iso, key)
+                        XCTAssertGreaterThan(facts.width ?? 0, 1000, key)
+                        XCTAssertGreaterThan(facts.height ?? 0, 1000, key)
+                        XCTAssertEqual(pair[photo.id]?.width, 64)
+                        XCTAssertEqual(pair[photo.id]?.height, 48)
+                        XCTAssertNil(pair[photo.id]?.clock)
+                    }
+                    let command = RemoteCommand.save(job: UUID(), ids: [photo.id], policy: policy,
+                        patch: .init(caption: .set("Café by the sea"), headline: .set("Projection check")), order: order)
+                    let outcome = try result(worker, command)
+                    let expected = [policy.writesSidecar ? xmp : nil, policy.embedsRAW ? source : nil,
+                                    policy.embedsDevelopedImage ? jpg : nil].compactMap { $0?.lastPathComponent }
+                    XCTAssertEqual(Set(outcome.saved), Set(expected), "\(key) \(policy) \(outcome.failures)")
+                    guard !outcome.saved.isEmpty else { return }
+                    let after = try XCTUnwrap(outcome.photos[photo.id])
+                    for f in after.files where f.kind.isImage {
+                        XCTAssertEqual(f.modified, photo.files.first(where: { $0.name == f.name })?.modified)
+                    }
+                    guard case .fields(let fields) = try worker.execute(.fields(ids: [after.id], order: order)) else { return XCTFail() }
+                    XCTAssertEqual(fields[after.id]?.values.caption, "Café by the sea")
+                    if policy.embedsDevelopedImage {
+                        let text = Data("Café by the sea".utf8)
+                        let iim = Data([0x1c, 2, 120, 0, UInt8(text.count)]) + text
+                        XCTAssertNotNil(try Data(contentsOf: jpg).range(of: iim), "JPEG IPTC caption")
+                    }
+                    XCTAssertEqual(fields[after.id]?.values.headline, "Projection check")
+                    XCTAssertEqual(fields[after.id]?.values.credit, "Untouched")
+                    let undo = try result(worker, .undo(job: UUID(), previous: outcome.job))
+                    XCTAssertTrue(undo.failures.isEmpty)
+                    XCTAssertEqual(try digest(Data(contentsOf: source)), try digest(Data(contentsOf: raw)))
+                    XCTAssertEqual(try Data(contentsOf: jpg), jpeg)
+                    XCTAssertEqual(try Data(contentsOf: xmp), seed)
+                }
+            }
+        }
+    }
+}

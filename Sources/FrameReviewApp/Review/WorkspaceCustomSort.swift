@@ -5,6 +5,7 @@ struct CustomSortRequest: Equatable {
     let preset: ReviewCustomSortPreset
     let captureRevision: Int
     let fileSizeLocale: Locale?
+    var needsRemoteFields = false
     let id = UUID()
 }
 
@@ -28,6 +29,10 @@ struct CustomSortResult: Sendable {
 }
 
 extension Workspace {
+    func remoteSortProblem(_ sort: ReviewCustomSort) -> String? {
+        sort.remoteSortProblem(cameraInfo: serverReview?.supportsCameraInfo == true, cropInfo: serverReview?.supportsCropInfo == true)
+    }
+
     func reviewSortTitle(for tab: ReviewTab) -> String {
         guard tab.sort == .custom, let preset = selectedCustomSort(in: tab) else { return tab.sort.rawValue }
         return preset.name
@@ -55,6 +60,7 @@ extension Workspace {
         saved.customSortPresets = normalized
         saveWorkspace()
         for tab in tabs { synchronizeCustomSort(in: tab) }
+        if let tab = serverReview?.tab, tab.sort == .custom { changeFilters() }
     }
 
     func cancelCustomSort(in tab: ReviewTab, clearResult: Bool = false) {
@@ -73,12 +79,36 @@ extension Workspace {
             if tab.customSortRequest != nil { cancelCustomSort(in: tab) }
             return
         }
+        let isRemote = tab.isRemote
+        guard !isRemote || serverReview?.tab === tab else { return }
         let fileSizeLocale = preset.hasSameOrdering(as: .fileSize) ? Locale.current : nil
         let captureRevision = tab.captureGeneration
         if !forceRefresh, let request = tab.customSortRequest, request.preset.hasSameOrdering(as: preset),
-           request.captureRevision == captureRevision, request.fileSizeLocale == fileSizeLocale { return }
+           request.captureRevision == captureRevision, request.fileSizeLocale == fileSizeLocale {
+            // One sort after the final batch keeps the grid still while fields arrive.
+            guard request.needsRemoteFields, serverReview?.fields.count == tab.captures.count else { return }
+        }
         guard let sort = try? preset.compiled() else {
             cancelCustomSort(in: tab, clearResult: true)
+            return
+        }
+        if isRemote, let problem = remoteSortProblem(sort) {
+            // An edited preset can require a newer worker.
+            cancelCustomSort(in: tab, clearResult: true)
+            tab.customSortPreset = nil
+            tab.sort = .filename
+            notice = "\(problem) Sorting by filename."
+            return
+        }
+        if isRemote && !sort.needsCameraFacts && !sort.needsCaptureDate { serverReview?.cameraReads.sorted.removeAll() }
+        let needsFields = isRemote && (sort.needsEditorialMetadata || sort.needsMarks || sort.needsCrop)
+        let request = CustomSortRequest(preset: preset, captureRevision: captureRevision, fileSizeLocale: fileSizeLocale,
+                                        needsRemoteFields: needsFields && serverReview?.fields.count != tab.captures.count)
+        if request.needsRemoteFields {
+            cancelCustomSort(in: tab)
+            tab.customSortRequest = request
+            tab.customSortPending = true
+            serverReview?.requestFields()
             return
         }
         let cached = tab.customSortResult
@@ -87,7 +117,6 @@ extension Workspace {
             guard !pending.contains(where: { tab.byID[$0] != nil }) else { return nil }
             return .init(captureRevision: captureRevision, locale: locale)
         }
-        let request = CustomSortRequest(preset: preset, captureRevision: captureRevision, fileSizeLocale: fileSizeLocale)
         if !forceRefresh, let fileSizeCacheKey, cached?.completeFileSizeCacheKey == fileSizeCacheKey,
            tab.customSortRequest == nil, tab.customSortTask == nil, !tab.isRestoringReviewPosition {
             tab.customSortRequest = request
@@ -103,6 +132,8 @@ extension Workspace {
         let readOrder = preferences.metadataReadOrder
         let captures = tab.captures
         let marks = sort.needsMarks ? marksStore.sortSnapshot : [:]
+        let remoteFields = needsFields ? serverReview?.fields ?? [:] : [:]
+        let serverPath = isRemote ? serverReview?.path ?? [] : []
         let writeGenerations = metadataSaves.generations
         let previous = cached.flatMap { $0.preset.hasSameOrdering(as: preset) ? $0.entries : nil } ?? [:]
         if updatesVisible, let cached, cached.preset.slot == preset.slot, !cached.preset.hasSameOrdering(as: preset) {
@@ -110,18 +141,30 @@ extension Workspace {
             updateVisible(in: tab)
         }
         tab.customSortTask = Task { [weak self, weak tab] in
-            let worker = Task.detached(priority: .utility) {
-                try await Self.resolveCustomSort(
-                    preset: preset, sort: sort, captures: captures, marks: marks, writeGenerations: writeGenerations,
-                    pending: pending, previous: previous, fileSizeCacheKey: fileSizeCacheKey, readOrder: readOrder
-                )
-            }
             defer {
                 withExtendedLifetime(lease) {}
                 if let tab, tab.customSortRequest == request {
                     tab.customSortTask = nil
                     tab.customSortPending = false
                 }
+            }
+            let camera: [String: RemoteCameraFacts]
+            if isRemote && (sort.needsCameraFacts || sort.needsCaptureDate) {
+                guard let server = self?.serverReview, server.tab === tab,
+                      let values = try? await server.sortCameraFacts(captures, sort: sort), !Task.isCancelled else { return }
+                camera = values
+            } else {
+                camera = [:]
+            }
+            let worker = Task.detached(priority: .utility) {
+                if isRemote {
+                    return try Self.resolveRemoteSort(preset: preset, sort: sort.inServerFolder(serverPath), captures: captures,
+                                                      marks: marks, fields: remoteFields, camera: camera)
+                }
+                return try await Self.resolveCustomSort(
+                    preset: preset, sort: sort, captures: captures, marks: marks, writeGenerations: writeGenerations,
+                    pending: pending, previous: previous, fileSizeCacheKey: fileSizeCacheKey, readOrder: readOrder
+                )
             }
             do {
                 var result = try await withTaskCancellationHandler {
@@ -153,6 +196,32 @@ extension Workspace {
 
     private func selectedCustomSort(in tab: ReviewTab) -> ReviewCustomSortPreset? {
         saved.reviewSortPresets.first { $0.slot == tab.customSortSlot }
+    }
+
+    /// Resolve remote keys entirely from the listing, displayed marks and worker replies.
+    nonisolated private static func resolveRemoteSort(
+        preset: ReviewCustomSortPreset, sort: ReviewCustomSort, captures: [PhotoCapture],
+        marks: [String: ReviewMarksStore.SortMarks], fields: [String: RemoteFields], camera: [String: RemoteCameraFacts]
+    ) throws -> CustomSortResult {
+        let dates = sort.needsCaptureDate ? PhotoLibrary.captureDates(for: captures, camera: camera) : [:]
+        let rows = try captures.map { capture -> ReviewCustomSort.Row in
+            try Task.checkCancellation()
+            let facts = sort.needsCameraFacts ? camera[capture.id].flatMap(sort.cameraFacts(from:)) : nil
+            guard let field = fields[capture.id], field.problem == nil else {
+                let keys = sort.keys(for: capture, camera: facts, captureDate: dates[capture.id],
+                                     rating: nil, label: nil, tagged: nil)
+                return .init(capture: capture, keys: keys)
+            }
+            let displayed = marks[capture.id]
+            let values = field.values
+            let keys = sort.keys(for: capture, metadata: values, camera: facts, captureDate: dates[capture.id],
+                                 rating: displayed?.rating ?? values.rating ?? 0,
+                                 label: displayed?.color ?? LocalLabel.effectiveClass(portable: values.label, local: .none),
+                                 tagged: displayed?.tagged ?? field.tagged ?? false, hasCrop: field.hasCrop,
+                                 portableLabel: displayed?.label ?? values.label)
+            return .init(capture: capture, keys: keys)
+        }
+        return CustomSortResult(preset: preset, entries: [:], orderedIDs: sort.ordered(rows))
     }
 
     nonisolated private static func resolveCustomSort(

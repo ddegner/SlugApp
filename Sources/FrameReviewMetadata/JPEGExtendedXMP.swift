@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationXML)
+import FoundationXML
+#endif
 
 /// JPEG's standard XMP packet may point to a larger packet split across APP1 segments.
 package enum JPEGExtendedXMP {

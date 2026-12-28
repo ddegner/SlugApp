@@ -4,7 +4,12 @@ import FrameReviewCore
 extension TransferDraft {
     /// Follow the sheet that supplied the selection, even if another tab becomes active.
     var folderSlug: String {
-        guard let name = source?.url.lastPathComponent else { return "" }
+        CopyPhotoOptions.folderSlug(source?.url.lastPathComponent ?? "")
+    }
+}
+
+extension CopyPhotoOptions {
+    static func folderSlug(_ name: String) -> String {
         // Ingest's standard folder convention is YYYYMMDD_slug.
         if let split = name.firstIndex(of: "_"), name[..<split].count == 8, name[..<split].allSatisfy(\.isNumber) {
             let suffix = name[name.index(after: split)...]
@@ -16,9 +21,7 @@ extension TransferDraft {
 
 extension CopyDraft {
     func copyTemplate(_ stored: CopyPhotoOptions) -> CopyPhotoOptions {
-        var options = stored.copyOnly
-        if options.slug.isEmpty { options.slug = folderSlug }
-        return options
+        stored.copyTemplate(slug: folderSlug)
     }
 
     var storedCopyOptions: CopyPhotoOptions {
@@ -49,16 +52,7 @@ extension CopyDraft {
     }
 
     func copyTemplates(_ saved: [CopyPhotoPreset]) -> [CopyPhotoOptions] {
-        var choices = saved.map { copyTemplate($0.options) }
-        if canCopyToSource {
-            for (pattern, type) in [("Edit", CopyPhotoComponents.both), ("Selects", .both),
-                                    ("{date}_{slug}", .both), ("{slug}_JPG", .jpegOnly), ("{slug}_RAW", .rawOnly)] {
-                let option = copyTemplate(CopyPhotoOptions(destination: .sourceSubfolder, subfolderPattern: pattern,
-                                                           components: type, completion: .open))
-                if !choices.contains(where: { $0.sameDestination(as: option) }) { choices.append(option) }
-            }
-        }
-        return choices
+        CopyPhotoOptions.templates(saved, slug: folderSlug, includeDefaults: canCopyToSource)
     }
 }
 
@@ -74,6 +68,24 @@ extension RenameDraft {
 }
 
 extension CopyPhotoOptions {
+    func copyTemplate(slug: String) -> Self {
+        var options = copyOnly
+        if options.slug.isEmpty { options.slug = slug }
+        return options
+    }
+
+    static func templates(_ saved: [CopyPhotoPreset], slug: String, includeDefaults: Bool) -> [Self] {
+        var choices = saved.map { $0.options.copyTemplate(slug: slug) }
+        guard includeDefaults else { return choices }
+        for (pattern, type) in [("Edit", CopyPhotoComponents.both), ("Selects", .both),
+                                ("{date}_{slug}", .both), ("{slug}_JPG", .jpegOnly), ("{slug}_RAW", .rawOnly)] {
+            let option = Self(destination: .sourceSubfolder, subfolderPattern: pattern,
+                              components: type, completion: .open).copyTemplate(slug: slug)
+            if !choices.contains(where: { $0.sameDestination(as: option) }) { choices.append(option) }
+        }
+        return choices
+    }
+
     func sameDestination(as other: Self) -> Bool {
         destination == other.destination && chosenFolderPath == other.chosenFolderPath
             && subfolderPattern == other.subfolderPattern

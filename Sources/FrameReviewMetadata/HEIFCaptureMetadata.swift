@@ -1,7 +1,6 @@
 import Foundation
-import FrameReviewMetadata
 
-enum HEIFCaptureMetadata {
+package enum HEIFCaptureMetadata {
     private typealias Box = BMFFCaptureReader.Box
     private typealias BoundedPayload = BMFFCaptureReader.BoundedPayload
     private typealias ParseError = BMFFCaptureReader.ParseError
@@ -9,7 +8,7 @@ enum HEIFCaptureMetadata {
     private static let maximumEntries = 4096
     private static let maximumExtents = 64
 
-    static func exifTIFF(
+    package static func exifTIFF(
         in reader: BMFFCaptureReader, boxes: [BMFFCaptureReader.Box], primaryDescriptionsOnly: Bool = true
     ) throws -> Data? {
         guard let data = try metadata(.exif, in: reader, boxes: boxes, primaryDescriptionsOnly: primaryDescriptionsOnly)
@@ -21,7 +20,7 @@ enum HEIFCaptureMetadata {
         return data.subdata(in: start..<data.count)
     }
 
-    static func editorialPacket(
+    package static func editorialPacket(
         in reader: BMFFCaptureReader, boxes: [BMFFCaptureReader.Box], stripsPacketTerminator: Bool = true,
         primaryDescriptionsOnly: Bool = true
     ) throws -> Data? {

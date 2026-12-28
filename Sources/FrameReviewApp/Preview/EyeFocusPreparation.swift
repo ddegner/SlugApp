@@ -1,4 +1,5 @@
 import CoreGraphics
+import Foundation
 import FrameReviewCore
 
 /// The exact pixels used by both speculative detection and the command. A paired
@@ -8,6 +9,7 @@ struct EyeFocusInput: Sendable {
         let captureID: PhotoCapture.ID
         let leaseID: ObjectIdentifier
         let request: ReviewImageRequest
+        let serverGeneration: UUID?
     }
 
     let key: Key
@@ -15,7 +17,7 @@ struct EyeFocusInput: Sendable {
     let lease: FolderLease
     private let source: PhotoFile
 
-    init(capture: PhotoCapture, lease: FolderLease, rendered: PreviewLoadedFrame?) {
+    init(capture: PhotoCapture, lease: FolderLease, rendered: PreviewLoadedFrame?, serverGeneration: UUID? = nil) {
         self.lease = lease
         source = capture.primary
         let leaseID = ObjectIdentifier(lease)
@@ -29,10 +31,17 @@ struct EyeFocusInput: Sendable {
             request = reviewRequest(capture, representation: .fit, pixels: 1536, pairedJPEG: false)
             image = nil
         }
-        key = Key(captureID: capture.id, leaseID: leaseID, request: request)
+        key = Key(captureID: capture.id, leaseID: leaseID, request: request, serverGeneration: serverGeneration)
     }
 
-    @concurrent func sourceIsCurrent() async -> Bool {
+    @MainActor func sourceIsCurrent(on server: ServerReview?) async -> Bool {
+        guard !source.url.isFileURL else { return await localFileIsCurrent() }
+        guard let server, server.connected, !server.loading, server.workspace?.serverReview === server,
+              server.generation == key.serverGeneration, server.tab.lease === lease else { return false }
+        return server.tab.byID[key.captureID]?.primary == source
+    }
+
+    @concurrent private func localFileIsCurrent() async -> Bool {
         defer { withExtendedLifetime(lease) {} }
         return source.isCurrent()
     }
@@ -61,9 +70,9 @@ final class EyeFocusPreparation {
         prepared = (input.key, task)
     }
 
-    func locate(_ input: EyeFocusInput, using media: MediaPipeline) async throws -> CGPoint? {
+    func locate(_ input: EyeFocusInput, using media: MediaPipeline, server: ServerReview? = nil) async throws -> CGPoint? {
         let point = try await preparedOrForegroundPoint(for: input, using: media)
-        let current = await input.sourceIsCurrent()
+        let current = await input.sourceIsCurrent(on: server)
         try Task.checkCancellation()
         guard current else { throw ReviewMediaError.imageUnavailable }
         return point

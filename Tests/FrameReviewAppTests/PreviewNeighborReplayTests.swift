@@ -288,7 +288,7 @@ struct PreviewNeighborReplayTests {
 }
 
 @MainActor
-private final class PreviewReplayWindow: NSWindow {
+final class PreviewReplayWindow: NSWindow {
     private var visibleForReplay = true
     override var isVisible: Bool { visibleForReplay }
     func reportVisible(_ visible: Bool) {

@@ -185,11 +185,11 @@ enum ShortcutScope: String, CaseIterable, Sendable {
 }
 
 enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
-    case openFolder, closeFolder, recheckFolder, reconnectFolder, includeSubfolders, favoriteFolder
+    case openFolder, openSlugServer, closeFolder, recheckFolder, reconnectFolder, includeSubfolders, favoriteFolder
     case folderBack, folderForward, jumpToNewest
-    case openFolderInFinder, folderInfo, copyFolderPath, duplicateFolder, renameFolder, trashFolder
+    case openFolderInFinder, folderInfo, copyFolderPath, duplicateFolder, renameFolder, trashFolder, moveServerFolder
     case reviewSettings, metadataSettings, locationSettings
-    case ingest, rename, copyPhotos, duplicatePhotos, exportPhotos
+    case ingest, rename, copyPhotos, copyOnServer, duplicatePhotos, exportPhotos
     case exportPrimaryDestination, exportSecondaryDestination, exportThirdDestination, exportFourthDestination
     case printPhotos, revealInFinder, moveToTrash
     case copyToClipboard, selectAllPhotos, toggleFocusedSelection, deselectPhotos, findByFilename, findCommands
@@ -280,7 +280,7 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
 
     var scope: ShortcutScope {
         switch self {
-        case .openFolder, .ingest, .shortcutSettings, .setCreatorDetails, .reviewSettings, .metadataSettings,
+        case .openFolder, .openSlugServer, .ingest, .shortcutSettings, .setCreatorDetails, .reviewSettings, .metadataSettings,
              .locationSettings, .showContactSheet, .showPreview, .showLog,
              .showShortcutHelp, .printKeyboardShortcuts, .customizeExportPlugins: .application
         case .singlePhoto, .toggleFit, .zoomToEye, .fit, .actualSize,
@@ -324,7 +324,7 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
 
     var menuGroup: String {
         switch self {
-        case .openFolder, .closeFolder, .recheckFolder, .reconnectFolder, .includeSubfolders, .favoriteFolder,
+        case .openFolder, .openSlugServer, .closeFolder, .recheckFolder, .reconnectFolder, .includeSubfolders, .favoriteFolder,
              .ingest, .rename, .copyPhotos, .duplicatePhotos, .exportPhotos, .printPhotos,
              .exportPrimaryDestination, .exportSecondaryDestination, .exportThirdDestination, .exportFourthDestination,
              .revealInFinder, .moveToTrash, .systemPreview: "File"
@@ -332,7 +332,7 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
              .findByFilename, .findCommands, .undoReview, .redoReview: "Edit"
         case .openParentFolder: "File"
         case .shortcutSettings, .reviewSettings, .metadataSettings, .locationSettings: "Settings"
-        case .duplicateFolder, .renameFolder, .trashFolder, .folderInfo, .openFolderInFinder, .copyFolderPath: "Folder Context Menu"
+        case .duplicateFolder, .renameFolder, .trashFolder, .moveServerFolder, .folderInfo, .openFolderInFinder, .copyFolderPath: "Folder Context Menu"
         case .editFieldLayout: "Details"
         case .previousFrame, .nextFrame, .toggleTag, .tag, .untag, .removeFromSurvey, .untagAll,
              .rate0, .rate1, .rate2, .rate3, .rate4, .rate5,
@@ -409,6 +409,7 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
         if let embed { return embed.rawValue }
         return switch self {
         case .openFolder: "Open Folder…"
+        case .openSlugServer: "Open Slug Server…"
         case .closeFolder: "Close Folder"
         case .jumpToNewest: "Jump to Newest Photo"
         case .openFolderInFinder: "Open Folder in Finder"
@@ -417,6 +418,7 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
         case .duplicateFolder: FolderMutation.duplicate.title
         case .renameFolder: FolderMutation.rename.title
         case .trashFolder: FolderMutation.trash.title
+        case .moveServerFolder: "Move Folder…"
         case .reviewSettings: "Review Settings"
         case .metadataSettings: "Metadata Settings"
         case .locationSettings: "Location Data Settings"
@@ -429,6 +431,7 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
         case .ingest: "Ingest…"
         case .rename: "Rename Selection…"
         case .copyPhotos: "Copy Photos…"
+        case .copyOnServer: "Copy on Server…"
         case .duplicatePhotos: "Duplicate Photos"
         case .exportPhotos: "Export Photos…"
         case .exportPrimaryDestination: "Export to First Destination…"

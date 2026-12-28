@@ -90,9 +90,17 @@ struct GeoapifyLocationSettings: View {
     }
 
     var body: some View {
-        Section("Online Fallback") {
+        Section {
+            Toggle(CommandOption.online.title, isOn: $enabled)
+                .commandOption(.online)
+                .onChange(of: enabled) { _, _ in onChange() }
             HStack {
-                SecureField(hasKey ? "Replacement API key" : "Geoapify API key", text: $keyInput)
+                let label = hasKey ? "Replacement API key" : CommandOption.geoKey.title
+                Text(label).accessibilityHidden(true)
+                SecureField(label, text: $keyInput)
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .reviewInputOutline()
                     .commandOption(.geoKey)
                     .onSubmit(saveKey)
                     .disabled(working)
@@ -104,25 +112,23 @@ struct GeoapifyLocationSettings: View {
                 if working {
                     ProgressView().controlSize(.small).accessibilityLabel("Accessing macOS Keychain")
                 }
+                Link("Get a Key", destination: URL(string: "https://www.geoapify.com/get-started-with-maps-api/")!)
+                    .buttonStyle(.link)
+                    .accessibilityLabel("Get a Geoapify API Key")
             }
             .buttonStyle(.bordered)
             if hasKey { Text("API key saved in the macOS Keychain").foregroundStyle(.secondary) }
             if let message { Text(message).foregroundStyle(.orange) }
-            Toggle("Look up missing cities online", isOn: $enabled)
-                .commandOption(.online)
-                .onChange(of: enabled) { _, _ in onChange() }
-            if !working {
-                Text(enabled && !hasKey
-                     ? "Add a Geoapify API key to start looking up missing cities."
-                     : "Ingest sends GPS coordinates to Geoapify when an offline city match is unavailable.")
-                    .foregroundStyle(.secondary)
+        } header: {
+            Text("Online Fallback")
+        } footer: {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Online lookup sends GPS coordinates to Geoapify only when no offline city matches.")
+                if enabled && !working && !hasKey {
+                    Text("Add a Geoapify API key to start looking up missing cities.")
+                }
+                Text("[Powered by Geoapify](https://www.geoapify.com/)  ·  [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright)")
             }
-            Link("Get a Geoapify API Key", destination: URL(string: "https://www.geoapify.com/get-started-with-maps-api/")!)
-            HStack {
-                Link("Powered by Geoapify", destination: URL(string: "https://www.geoapify.com/")!)
-                Link("© OpenStreetMap contributors", destination: URL(string: "https://www.openstreetmap.org/copyright")!)
-            }
-            .font(.caption)
         }
         .task {
             updateKeyState {

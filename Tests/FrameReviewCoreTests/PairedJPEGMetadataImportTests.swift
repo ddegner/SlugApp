@@ -8,7 +8,7 @@ import UniformTypeIdentifiers
 
 struct PairedJPEGMetadataImportTests {
     @Test(arguments: [MetadataReadOrder.sidecarJPEGRAW, .jpegRAWSidecar])
-    func importChecksReadPriorityWithoutRewritingTheSourceJPEG(_ order: MetadataReadOrder) async throws {
+    func importChecksReadPriorityWithoutRewritingTheSourceJPEG(_ order: FrameReviewMetadata.MetadataReadOrder) async throws {
         try await withPair(raw: "<photoshop:Headline>RAW headline</photoshop:Headline>",
                            sidecar: "<photoshop:Headline>XMP headline</photoshop:Headline>",
                            jpeg: "<photoshop:Headline>JPEG headline</photoshop:Headline>") { capture in
@@ -40,7 +40,7 @@ struct PairedJPEGMetadataImportTests {
     }
 
     @Test(arguments: [MetadataReadOrder.rawSidecarJPEG, .sidecarJPEGRAW, .jpegRAWSidecar])
-    func overwriteRepairsOnlyTheOutstandingRAWAfterASidecarSave(_ order: MetadataReadOrder) async throws {
+    func overwriteRepairsOnlyTheOutstandingRAWAfterASidecarSave(_ order: FrameReviewMetadata.MetadataReadOrder) async throws {
         let imported = """
             <photoshop:Headline>New</photoshop:Headline><xmp:Rating>4.5</xmp:Rating>
             <dc:creator><rdf:Seq><rdf:li>Ada</rdf:li><rdf:li>Bea</rdf:li></rdf:Seq></dc:creator>

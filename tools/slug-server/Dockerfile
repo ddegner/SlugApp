@@ -1,0 +1,17 @@
+# Build the worker from tools/slug-server/bundle.sh's allowlisted context.
+FROM swift:6.4-noble AS builder
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    libexpat1-dev libssl-dev libraw-dev libvips-dev pkg-config && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY . .
+RUN --network=none swift build -j 4 -c release --product slug-server && \
+    cp .build/release/slug-server /usr/local/bin/slug-server && \
+    swift build -j 4 -c release --build-tests -Xswiftc -enable-testing && \
+    ln -s /src/.build/release/SlugWorkerTests-test-runner /usr/local/bin/slug-tests && /usr/local/bin/slug-tests -l
+
+FROM swift:6.4-noble
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    libexpat1 libssl3t64 libraw23t64 libvips42t64 && rm -rf /var/lib/apt/lists/*
+COPY --from=builder /usr/local/bin/slug-server /usr/local/bin/slug-server
+USER 1000:1000
+ENTRYPOINT ["/usr/local/bin/slug-server"]

@@ -27,7 +27,8 @@ struct NativeFolderDropTests {
         #expect(fixture.container.draggingUpdated(sender) == .copy)
     }
 
-    @Test func previewDropHostAcceptsNativeFilePromises() async throws {
+    @Test(arguments: [false, true])
+    func previewDropHostAcceptsNativeFilePromises(option: Bool) async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let image = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 24, pixelsHigh: 16,
@@ -43,6 +44,8 @@ struct NativeFolderDropTests {
             Color.clear.reviewPhotoDrop(workspace: fixture.workspace, into: fixture.output)
         }
         let host = drop.makeHost()
+        host.currentModifierFlags = fixture.container.currentModifierFlags
+        fixture.modifiers = option ? .option : []
         host.frame = fixture.container.frame
         fixture.window.contentView = host
         host.layoutSubtreeIfNeeded()
@@ -52,6 +55,10 @@ struct NativeFolderDropTests {
         // AppKit requires receipt itself to run inside a real dragging transaction.
         // The signed GUI probe covers publication; here the host validates the native promise boundary.
         #expect(host.prepareForDragOperation(sender))
+        fixture.modifiers = .command
+        #expect(host.draggingUpdated(sender).isEmpty)
+        fixture.modifiers = []
+        #expect(host.draggingUpdated(sender) == .copy)
         fixture.workspace.folderRenameInProgress = true
         #expect(host.draggingUpdated(sender).isEmpty)
         withExtendedLifetime((provider, writer)) {}
@@ -326,7 +333,7 @@ struct NativeFolderDropTests {
 }
 
 @MainActor
-private final class FolderDraggingInfo: NSObject, NSDraggingInfo {
+final class FolderDraggingInfo: NSObject, NSDraggingInfo {
     let draggingPasteboard: NSPasteboard
     var draggingDestinationWindow: NSWindow?
     var draggingSourceOperationMask: NSDragOperation = [.copy, .move]

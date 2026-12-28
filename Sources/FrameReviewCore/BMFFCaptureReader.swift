@@ -58,15 +58,7 @@ struct CaptureMetadataFile: RandomAccessByteSource {
     }
 }
 
-struct BMFFCaptureReader {
-    typealias ParseError = MetadataBoxes.ParseError
-    typealias Box = MetadataBoxes.Box
-    static func code(_ value: String) -> UInt32 { MetadataBoxes.code(value) }
-    static func uint32(_ data: Data, at index: Int) -> UInt32 { MetadataBoxes.uint32(data, at: index) }
-
-    private let file: CaptureMetadataFile
-    var length: UInt64 { file.length }
-
+extension BMFFCaptureReader {
     static func readFile<Value>(_ image: URL, extracting: (Self) throws -> Value?) -> Value? {
         try? withFile(image, extracting: extracting)
     }
@@ -74,45 +66,6 @@ struct BMFFCaptureReader {
     static func withFile<Value>(_ image: URL, extracting: (Self) throws -> Value?) throws -> Value? {
         try CaptureMetadataFile.withFile(image) { try extracting(Self(file: $0)) }
     }
-
-    func read(_ bounds: Range<UInt64>) throws -> Data {
-        try file.read(bounds)
-    }
-
-    struct BoundedPayload {
-        let range: Range<UInt64>
-        private let data: Data
-
-        fileprivate init(range: Range<UInt64>, data: Data) {
-            self.range = range
-            self.data = data
-        }
-
-        func read(_ bounds: Range<UInt64>) throws -> Data {
-            try Task.checkCancellation()
-            guard bounds.lowerBound >= range.lowerBound, bounds.upperBound <= range.upperBound else {
-                throw ParseError.invalid
-            }
-            let start = data.startIndex + Int(bounds.lowerBound - range.lowerBound)
-            return data[start..<(start + bounds.count)]
-        }
-
-        func boxes(startingAt offset: UInt64) throws -> [Box] {
-            guard offset >= range.lowerBound, offset <= range.upperBound else { throw ParseError.invalid }
-            return try MetadataBoxes.readBoxes(in: offset..<range.upperBound, reading: read)
-        }
-    }
-
-    func boundedPayload(of box: Box, maximum: Int) throws -> BoundedPayload {
-        guard box.payload.count <= maximum else { throw ParseError.invalid }
-        return BoundedPayload(range: box.payload, data: try read(box.payload))
-    }
-
-    func boxes(in bounds: Range<UInt64>) throws -> [Box] {
-        guard bounds.upperBound <= length else { throw ParseError.invalid }
-        return try MetadataBoxes.readBoxes(in: bounds, reading: read)
-    }
-
 }
 
 enum BMFFCaptureMetadata {
@@ -140,8 +93,8 @@ enum BMFFCaptureMetadata {
                 )
                     .flatMap { TIFFCaptureMetadata.readTIFF($0) }
             case .canonRAW:
-                guard try Self.isCanonRAW(reader, boxes: boxes),
-                      let exif = try Self.canonTIFF("CMT2", in: reader, boxes: boxes) else { return nil }
+                guard try BMFFCaptureReader.isCanonRAW(reader, boxes: boxes),
+                      let exif = try BMFFCaptureReader.canonTIFF("CMT2", in: reader, boxes: boxes) else { return nil }
                 return TIFFCaptureMetadata.readTIFF(exif, standaloneExifDirectory: true)
             }
         }
@@ -187,7 +140,7 @@ enum BMFFCaptureMetadata {
                 primaryDescriptionsOnly: version.validatesPrimaryHEIFDescriptionsOnly
             )
         case .canonRAW:
-            guard try Self.isCanonRAW(reader, boxes: boxes) else { throw BMFFCaptureReader.ParseError.invalid }
+            guard try BMFFCaptureReader.isCanonRAW(reader, boxes: boxes) else { throw BMFFCaptureReader.ParseError.invalid }
             let packets = boxes.filter { $0.userType == Self.adobeXMPID }
             guard let packet = packets.first else { return nil }
             guard packets.count == 1, !packet.payload.isEmpty else { throw BMFFCaptureReader.ParseError.invalid }
@@ -200,32 +153,8 @@ enum BMFFCaptureMetadata {
         case .heif, .avif:
             return try HEIFCaptureMetadata.exifTIFF(in: reader, boxes: boxes, primaryDescriptionsOnly: true)
         case .canonRAW:
-            guard try Self.isCanonRAW(reader, boxes: boxes) else { return nil }
-            return try Self.canonTIFF("CMT1", in: reader, boxes: boxes)
+            guard try BMFFCaptureReader.isCanonRAW(reader, boxes: boxes) else { return nil }
+            return try BMFFCaptureReader.canonTIFF("CMT1", in: reader, boxes: boxes)
         }
-    }
-
-    private static func canonTIFF(
-        _ type: String, in reader: BMFFCaptureReader, boxes: [BMFFCaptureReader.Box]
-    ) throws -> Data? {
-        guard let movie = onlyBox("moov", in: boxes) else { return nil }
-        let metadata = try reader.boxes(in: movie.payload).filter { $0.userType == canonMetadataID }
-        guard metadata.count == 1, let tiff = try onlyBox(type, in: reader.boxes(in: metadata[0].payload)),
-              tiff.payload.count <= 512 * 1024 else { return nil }
-        return try reader.read(tiff.payload)
-    }
-
-    private static func onlyBox(_ type: String, in boxes: [BMFFCaptureReader.Box]) -> BMFFCaptureReader.Box? {
-        let type = BMFFCaptureReader.code(type)
-        let matches = boxes.filter { $0.type == type }
-        return matches.count == 1 ? matches[0] : nil
-    }
-
-    private static func isCanonRAW(_ reader: BMFFCaptureReader, boxes: [BMFFCaptureReader.Box]) throws -> Bool {
-        guard let fileType = onlyBox("ftyp", in: boxes), fileType.payload == boxes.first?.payload,
-              fileType.payload.count >= 8, fileType.payload.count.isMultiple(of: 4) else { return false }
-        let start = fileType.payload.lowerBound
-        let brand = try reader.read(start..<(start + 4))
-        return BMFFCaptureReader.uint32(brand, at: 0) == BMFFCaptureReader.code("crx ")
     }
 }

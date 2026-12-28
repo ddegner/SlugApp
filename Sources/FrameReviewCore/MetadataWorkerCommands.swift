@@ -23,6 +23,9 @@ public enum MetadataMarkValue: Equatable, Sendable {
     case label(String?)
     case tag(Bool)
 
+    /// Mixed selections become tagged. An entirely tagged selection becomes untagged.
+    public static func toggledTag(_ tags: [Bool]) -> Bool { tags.contains(false) }
+
     public var tag: Bool? {
         if case .tag(let value) = self { return value }
         return nil
@@ -209,7 +212,7 @@ extension MetadataWorker {
                         }
                     } else {
                         let tags = try await effectiveTags(for: photos, predecessors: predecessors, readOrder: readOrder, hooks: hooks)
-                        let picked = tags.contains(false)
+                        let picked = MetadataMarkValue.toggledTag(tags)
                         tagIntent?.resolved = picked
                         resolvedMark = .tag(picked)
                         targetsToEdit = photos

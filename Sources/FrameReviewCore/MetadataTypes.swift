@@ -29,5 +29,6 @@ public typealias PhotoMechanicVariableSubstring = FrameReviewMetadata.PhotoMecha
 public typealias MediaFileKind = FrameReviewMetadata.MediaFileKind
 public typealias MetadataWritePolicy = FrameReviewMetadata.MetadataWritePolicy
 public typealias MetadataEmbeddingFormat = FrameReviewMetadata.MetadataEmbeddingFormat
+public typealias PairedJPEGMetadataImportMode = FrameReviewMetadata.PairedJPEGMetadataImportMode
 public typealias PhotoMechanicTemplateError = FrameReviewMetadata.PhotoMechanicTemplateError
 public typealias PhotoMechanicTemplate = FrameReviewMetadata.PhotoMechanicTemplate

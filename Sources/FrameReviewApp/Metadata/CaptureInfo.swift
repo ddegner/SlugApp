@@ -28,6 +28,15 @@ struct CaptureInfo: Equatable, Sendable {
     private let values: [CaptureInfoField: String]
     static let empty = Self(values: [:])
 
+    static func remote(_ bytes: Int64, facts: RemoteCameraFacts? = nil) -> Self {
+        var values: [CaptureInfoField: String] = [.fileSize: ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)]
+        if let facts {
+            addClock(PhotoLibrary.originalCaptureText(for: facts), to: &values)
+            addImageFacts(CaptureImageFacts(remote: facts), to: &values)
+        }
+        return Self(values: values)
+    }
+
     subscript(field: CaptureInfoField) -> String? { values[field] }
 
     static func read(for url: URL, includeImageFacts: Bool = true) async -> Self {
@@ -49,13 +58,7 @@ struct CaptureInfo: Equatable, Sendable {
                 values[.fileSize] = ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file)
             }
 
-            if let clock = PhotoLibrary.originalCaptureText(for: url),
-               let separator = clock.firstIndex(of: "T"),
-               let date = CaptureInfo.formattedDate(clock[..<separator]) {
-                values[.captureDate] = date
-                let time = clock[clock.index(after: separator)...]
-                values[.captureTime] = CaptureInfo.formattedTime(time)
-            }
+            CaptureInfo.addClock(PhotoLibrary.originalCaptureText(for: url), to: &values)
             guard !Task.isCancelled else { return .empty }
             guard includeImageFacts else { return CaptureInfo(values: values) }
 
@@ -65,6 +68,13 @@ struct CaptureInfo: Equatable, Sendable {
 
             return Task.isCancelled ? .empty : CaptureInfo(values: values)
         }
+    }
+
+    private static func addClock(_ clock: String?, to values: inout [CaptureInfoField: String]) {
+        guard let clock, let separator = clock.firstIndex(of: "T"),
+              let date = formattedDate(clock[..<separator]) else { return }
+        values[.captureDate] = date
+        values[.captureTime] = formattedTime(clock[clock.index(after: separator)...])
     }
 
     private static func addImageFacts(
@@ -83,7 +93,7 @@ struct CaptureInfo: Equatable, Sendable {
             values[.focalLength] = decimal(focalLength) + " mm"
         }
         if let size = facts.orientedPixelDimensions {
-            // Report the orientation-corrected image dimensions from ImageIO.
+            // Report the orientation-corrected image dimensions.
             // RAW sensor margins and the embedded JPEG may have different dimensions.
             values[.dimensions] = "\(size.width) × \(size.height)"
         }

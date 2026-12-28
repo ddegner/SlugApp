@@ -118,6 +118,28 @@ package struct SavedEmbeddingFields {
 
 /// Shared rendering and verification for in-place saves and transfers.
 package enum MetadataRenderer {
+    package static func savedEmbedding(
+        _ bytes: Data?, readerVersion: ImageMetadataReaderVersion = .current
+    ) throws -> (XMPPatch, SavedEmbeddingFields)? {
+        guard let bytes else { return nil }
+        let sourcePacket = try XMPPacket(bytes, metadataReaderVersion: readerVersion)
+        let saved = try sourcePacket.snapshot(version: .missing, forEmbedding: true)
+        let localized = try sourcePacket.languagesForEmbedding()
+        var patch = saved.embeddingPatch
+        for property in localized where property.defaultText == nil {
+            switch property.field {
+            case .caption: patch.caption = .clear
+            case .copyright: patch.copyright = .clear
+            case .editorial(let field): patch.iptc[field] = .clear
+            }
+        }
+        let fields = try SavedEmbeddingFields(fractionalRating: saved.metadata.fractionalRating,
+                                              creatorSequence: sourcePacket.creatorSequenceForEmbedding(),
+                                              localized: localized)
+        guard patch != XMPPatch() || fields.fractionalRating != nil || fields.creatorSequence != nil else { return nil }
+        return (patch, fields)
+    }
+
     package static func parse(
         _ data: Data, fileExtension: String, kind: MetadataImageKind,
         readerVersion: ImageMetadataReaderVersion, checksManifestReferences: Bool
@@ -231,13 +253,14 @@ package enum MetadataRenderer {
             preservesKeywordEntries: preservesKeywordEntries
         )
         let replacement = updatedXMP?.data
+        let renderedPacket = try replacement.map { try packet.reparsing($0, metadataReaderVersion: metadataReaderVersion) } ?? packet
         let output: Data?
         var verifiesStagedJPEG = false
         switch layout {
         case .jpeg(let jpeg):
             // The patch already contains every field requested by Embed. Other edits must
             // leave independent IPTC values alone, even if the image's XMP disagrees.
-            let legacyFields = try packet.legacyJPEGFields(authoredBy: patch, creatorSequence: legacyCreatorSequence)
+            let legacyFields = try renderedPacket.legacyJPEGFields(authoredBy: patch, creatorSequence: legacyCreatorSequence)
             output = try jpeg.replacingMetadata(
                 replacement, legacyFields: legacyFields, writesMissingFields: metadataReaderVersion.writesMissingJPEGLegacyFields,
                 in: data, namedImageSubject: packet.namedImageSubject
@@ -263,7 +286,6 @@ package enum MetadataRenderer {
         case .qualifiedRAW(let raw):
             output = try replacement.map { try raw.replacingPacket($0, in: data) }
         }
-        let renderedPacket = try replacement.map { try packet.reparsing($0, metadataReaderVersion: metadataReaderVersion) } ?? packet
         return (output, renderedPacket, verifiesStagedJPEG)
     }
 

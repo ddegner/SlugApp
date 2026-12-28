@@ -28,6 +28,7 @@ enum CommandSearch {
 
         var choice: Choice?
         var showsShortcut = true
+        var isDownload = false
         var destinationID: UUID? {
             if case .destination(let id, _) = choice { return id }
             return nil
@@ -55,8 +56,13 @@ enum CommandSearch {
             case .recent(_, let name): "Open Recent → \(name)"
             case .instruction(let text): text
             case .option(let option): option.title
-            case nil: command.searchVocabulary.title
+            case nil: isDownload ? ShortcutCommand.downloadTitle : command.searchVocabulary.title
             }
+        }
+
+        var symbol: String {
+            if instruction != nil { return "hand.point.up.left" }
+            return isDownload ? ShortcutCommand.downloadSymbol : command.searchVocabulary.symbol
         }
 
         var menuPath: String { menuPath(title: nil) }
@@ -67,7 +73,7 @@ enum CommandSearch {
             case .destination(_, let name): "Export → " + name
             case .sort(let preset): "View → Sort By → \(preset.name)"
             case .recent(_, let name): "File → Open Recent → " + name
-            default: command.menuPath(title: title)
+            default: command.menuPath(title: title ?? (isDownload ? self.title : nil))
             }
         }
 
@@ -89,13 +95,13 @@ enum CommandSearch {
         let phrases: [String]
         let equivalents: [(alias: Alias, terms: [String])]
 
-        init(_ command: ShortcutCommand) {
+        init(_ command: ShortcutCommand, title override: String? = nil, phrases additional: [String] = []) {
             let details = CommandSearch.vocabulary(for: command)
             vocabulary = details
-            title = normalizedWords(details.title)
+            title = normalizedWords(override ?? details.title)
             menuTitle = normalizedWords(command.title)
-            path = normalizedWords(command.menuPath)
-            phrases = details.phrases.map(normalizedWords)
+            path = normalizedWords(command.menuPath(title: override))
+            phrases = (details.phrases + additional).map(normalizedWords)
             equivalents = details.aliases.map { alias in
                 let terms = [alias.title, "\(alias.app) \(alias.title)"] + alias.phrases
                 return (alias, terms.map(normalizedWords))
@@ -104,18 +110,22 @@ enum CommandSearch {
     }
 
     fileprivate static let catalog = Dictionary(uniqueKeysWithValues: ShortcutCommand.allCases.map { ($0, Entry($0)) })
+    private static let download = Entry(.copyPhotos, title: ShortcutCommand.downloadTitle,
+                                        phrases: ["download selected photos", "download originals", "download from server"])
 
     static func results(for input: String, among commands: [ShortcutCommand],
                         bindings: [ShortcutCommand: ShortcutChord], preferred: [ShortcutCommand] = [],
-                        options: OptionIndex? = nil, destinations: [ExportDestination] = []) -> [Result] {
+                        options: OptionIndex? = nil, destinations: [ExportDestination] = [], remote: Bool = false) -> [Result] {
+        let commands = remote ? commands : commands.filter { $0 != .copyOnServer && $0 != .moveServerFolder }
+        func isDownload(_ command: ShortcutCommand) -> Bool { remote && command == .copyPhotos }
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return commands.map { Result(command: $0, alias: nil) } }
+        guard !text.isEmpty else { return commands.map { Result(command: $0, alias: nil, isDownload: isDownload($0)) } }
 
         let words = normalizedWords(text)
         let shortcut = ShortcutQuery(text)
         typealias Match = (result: Result, score: Int, preference: Int, offset: Int)
         var matches = commands.enumerated().compactMap { offset, command -> Match? in
-            guard let entry = catalog[command] else { return nil }
+            guard let entry = isDownload(command) ? download : catalog[command] else { return nil }
             if command == .deselectPhotos, words == "select all" || words.hasPrefix("select all ") { return nil }
             let chord = command.nativeChord ?? bindings[command]
             // A bare rating or color also names a filter. List the setter first and show both verbs.
@@ -142,10 +152,13 @@ enum CommandSearch {
                 rank = max(rank, 20)
             }
             guard rank > 0 else { return nil }
-            return (Result(command: command, alias: alias), rank, preferred.firstIndex(of: command) ?? preferred.count, offset)
+            let result = Result(command: command, alias: alias, isDownload: isDownload(command))
+            return (result, rank, preferred.firstIndex(of: command) ?? preferred.count, offset)
         }
         if let options, words.count >= 2 {
             for (index, match) in options.matches(words).enumerated() {
+                // Copy Photos setup controls would otherwise open the download picker.
+                if isDownload(match.result.command) { continue }
                 matches.append((match.result, match.score, preferred.count, commands.count + index))
             }
         }
@@ -340,6 +353,10 @@ enum CommandSearch {
 }
 
 extension ShortcutCommand {
+    static let downloadTitle = "Download Selected…"
+    static let downloadSymbol = "arrow.down.circle"
+    static let downloadHelp = "Download photos selected on the Contact Sheet to this Mac"
+
     var searchVocabulary: CommandSearch.Vocabulary {
         // The index is constructed from allCases, including unassigned commands.
         CommandSearch.catalog[self]!.vocabulary

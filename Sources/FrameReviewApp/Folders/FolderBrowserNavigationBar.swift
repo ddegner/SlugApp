@@ -6,13 +6,17 @@ struct FolderPathComponent: Identifiable, Equatable {
 
     var id: String { url.path }
 
-    static func ancestors(of folder: URL) -> [Self] {
-        var location = folder.standardizedFileURL
+    static func ancestors(of folder: URL, serverName: String? = nil) -> [Self] {
+        var location = folder.isFileURL ? folder.standardizedFileURL : folder
         var components: [Self] = []
         while true {
+            let parent = location.deletingLastPathComponent()
+            if parent.path == "/", let serverName, location.scheme == "slug" {
+                components.append(Self(url: location, title: serverName))
+                break
+            }
             components.append(Self(url: location, title: location.path == "/" ? "/" : location.lastPathComponent))
             guard location.path != "/" else { break }
-            let parent = location.deletingLastPathComponent()
             guard parent.path != "/", parent.path != location.path else { break }
             location = parent
         }
@@ -29,13 +33,15 @@ struct FolderBrowserNavigationBar: View {
     @State private var showsProblem = false
 
     private var currentFolder: URL? {
-        workspace.activeIngestGridURL ?? workspace.browser.current?.reference.url ?? workspace.activeTab?.lease.url
+        if let server = workspace.serverReview { return server.tab.lease.url }
+        return workspace.activeIngestGridURL ?? workspace.browser.current?.reference.url ?? workspace.activeTab?.lease.url
             ?? (workspace.browser.error == nil ? nil : workspace.browser.lastLocation?.reference.url)
     }
 
     private var interactionBlocked: Bool { workspace.hasReviewModal || workspace.isQuitting }
 
     private var currentFolderUnavailable: Bool {
+        if workspace.serverReview != nil { return false } // Reconnect belongs to ServerUnavailableView.
         if let tab = workspace.activeTab {
             return !tab.canReviewPhotos || workspace.folderReconnectProblems[tab.lease.url.path] != nil
         }
@@ -43,7 +49,8 @@ struct FolderBrowserNavigationBar: View {
     }
 
     private var problem: String? {
-        workspace.browser.error ?? workspace.activeTab.flatMap {
+        if workspace.serverReview != nil { return nil }
+        return workspace.browser.error ?? workspace.activeTab.flatMap {
             workspace.folderReconnectProblems[$0.lease.url.path] ?? $0.scanError
                 ?? ($0.isDriveDisconnected ? "Drive disconnected." : nil)
         }
@@ -54,7 +61,7 @@ struct FolderBrowserNavigationBar: View {
             if let folder = currentFolder {
                 HStack(spacing: 8) {
                     path(for: folder)
-                    if let tab = workspace.activeTab, tab.canReviewPhotos, !tab.canWrite,
+                    if let tab = workspace.activeTab, !tab.isRemote, tab.canReviewPhotos, !tab.canWrite,
                        tab.lease.url.standardizedFileURL.path == folder.standardizedFileURL.path {
                         Label("Browse only", systemImage: "lock")
                             .fixedSize()
@@ -64,7 +71,7 @@ struct FolderBrowserNavigationBar: View {
                     }
                 }
             }
-            if workspace.browser.requestID != nil {
+            if workspace.serverReview == nil, workspace.browser.requestID != nil {
                 ProgressView()
                     .controlSize(.mini)
                     .frame(width: 14, height: 14)
@@ -104,7 +111,7 @@ struct FolderBrowserNavigationBar: View {
     }
 
     private func path(for folder: URL) -> some View {
-        let components = FolderPathComponent.ancestors(of: folder)
+        let components = FolderPathComponent.ancestors(of: folder, serverName: folder.isFileURL ? nil : workspace.serverName)
         return ViewThatFits(in: .horizontal) {
             HStack(spacing: 4) {
                 ForEach(components) { component in
@@ -140,7 +147,7 @@ struct FolderBrowserNavigationBar: View {
     }
 
     private func componentView(_ component: FolderPathComponent, current folder: URL) -> some View {
-        let isCurrent = component.id == folder.standardizedFileURL.path
+        let isCurrent = component.id == (folder.isFileURL ? folder.standardizedFileURL.path : folder.path)
         return Group {
             if isCurrent {
                 Text(verbatim: component.title)
@@ -164,11 +171,20 @@ struct FolderBrowserNavigationBar: View {
 
     @ViewBuilder
     private func componentMenu(_ component: FolderPathComponent, isCurrent: Bool) -> some View {
-        FolderContextMenu(workspace: workspace, window: window, location: location(for: component),
-                          open: isCurrent ? nil : { navigate(to: component.url) },
-                          unavailable: isCurrent && currentFolderUnavailable)
-        Divider()
-        Button(ShortcutCommand.copyFolderPath.title) { ReviewPasteboard.copy(component.url.path) }
+        if component.url.isFileURL {
+            FolderContextMenu(workspace: workspace, window: window, location: location(for: component),
+                              open: isCurrent ? nil : { navigate(to: component.url) },
+                              unavailable: isCurrent && currentFolderUnavailable)
+            Divider()
+            Button(ShortcutCommand.copyFolderPath.title) { ReviewPasteboard.copy(component.url.path) }
+        } else if let server = workspace.serverReview, component.url.scheme == "slug" {
+            let path = server.sharedPath(for: component.url)
+            ServerSubfoldersToggle(server: server, path: path)
+            let info = server.infoAction(for: path, in: window)
+            Button("Get Info", action: info.perform).disabled(!info.isEnabled)
+            Button(ShortcutCommand.copyFolderPath.title, action: ServerFolder.copyPathAction(path).perform)
+            ServerFolderEditMenu(server: server, source: path, window: window)
+        }
         Button("Customize Status Bar…", action: customizeStatusBar)
             .disabled(interactionBlocked)
     }
@@ -192,6 +208,25 @@ struct FolderBrowserNavigationBar: View {
 
     private func navigate(to url: URL) {
         guard !interactionBlocked else { return }
-        workspace.navigateFolderAncestor(url, from: window)
+        if url.scheme == "slug" {
+            if let server = workspace.serverReview {
+                server.open(server.sharedPath(for: url))
+            }
+        } else {
+            workspace.navigateFolderAncestor(url, from: window)
+        }
+    }
+}
+
+struct ServerSubfoldersToggle: View {
+    let server: ServerReview
+    let path: [String]
+
+    var body: some View {
+        let action = server.subfolderAction(for: path)
+        Toggle(ShortcutCommand.includeSubfolders.title, isOn: Binding(
+            get: { action.isChecked },
+            set: { if $0 != action.isChecked { action.perform() } }
+        )).disabled(!action.isEnabled)
     }
 }

@@ -62,7 +62,12 @@ struct ExportWindowView: View {
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 Divider()
-                footer(draft).disabled(openingApp)
+                if draft.remote != nil, let item = draft.destinations.selected, let plugin = item.nativePlugin, plugin != .openWebsite {
+                    Text(item.movesOriginals ? "Save copies and companions in the preset folder. Originals stay on the server." :
+                            "Choose where to keep the copies on this Mac. Originals stay on the server.")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                footer(draft).disabled(openingApp && workflow.serverHandoff == nil)
             } else {
                 Button("Close", action: close).keyboardShortcut(.cancelAction)
                     .task {
@@ -75,7 +80,7 @@ struct ExportWindowView: View {
         .frame(minWidth: 365, idealWidth: 420, maxWidth: 700, minHeight: 196, idealHeight: 332, maxHeight: 600)
         .background { ExportWindowRegistration(workflow: workflow).allowsHitTesting(false) }
         .windowFullScreenBehavior(.disabled)
-        .windowDismissBehavior(workflow.isPreparing || (openingApp && workflow.draft?.destinations.selected?.movesOriginals == true)
+        .windowDismissBehavior(workflow.isPreparing || workflow.serverHandoff != nil || (openingApp && workflow.draft?.destinations.selected?.movesOriginals == true)
                                ? .disabled : .automatic)
         .task(id: workflow.draft?.id) {
             guard workflow.draft != nil else { return }
@@ -115,7 +120,7 @@ struct ExportWindowView: View {
     }
 
     private func close() {
-        guard !workflow.isPreparing else { return }
+        guard !workflow.isPreparing, workflow.serverHandoff == nil else { return }
         if let window = workflow.pickerWindow { window.close() }
         else { dismissWindow(id: "export") }
     }
@@ -194,8 +199,15 @@ struct ExportWindowView: View {
 
     @ViewBuilder private func footer(_ draft: ExportDraft) -> some View {
         HStack(spacing: 12) {
-            if case let .preparing(id, completed, total) = workflow.activity {
-                ProgressView(workflow.waitingForMetadata ? "Saving metadata…" : "Preparing \(completed) of \(total)",
+            if let job = workflow.serverHandoff, let progress = job.progress {
+                ProgressView(job.titleOverride ?? "Preparing copies…",
+                             value: Double(progress.completed), total: Double(progress.total)).controlSize(.small)
+                Button("Stop") { workspace.stopJob(job) }.disabled(!job.canStop)
+            } else if case let .preparing(id, completed, total) = workflow.activity {
+                let downloads = draft.remote == nil ? 0 : total / 2
+                let label = completed < downloads ? "Downloading \(completed) of \(downloads)" :
+                    "Preparing \(completed - downloads) of \(total - downloads)"
+                ProgressView(workflow.waitingForMetadata ? "Saving metadata…" : label,
                              value: Double(completed), total: Double(total))
                     .controlSize(.small)
                 Button("Stop") { Task { await workflow.stop(jobID: id) } }
@@ -237,7 +249,9 @@ struct ExportWindowView: View {
                 case .openInApplication where item?.needsApplication == true: "Choose Application…"
                 case nil where item?.target == .sftp: draft.canEditSelectedDestination ? "Set Up SFTP…" : "Setup Guide…"
                 case nil: "Export"
-                default: item?.movesOriginals == true ? "Move and Open" : "Open"
+                case .openInApplication, .captureOneCatalog:
+                    if draft.remote != nil { item?.movesOriginals == true ? "Save and Open" : "Save Copies…" }
+                    else { item?.movesOriginals == true ? "Move and Open" : "Open" }
                 }
                 let filtersPhotos = !draft.excludedIDs.isEmpty && item?.needsApplication != true
                 Button(filtersPhotos ? "\(title) \(draft.eligibleCount)" : title) { send(draft) }

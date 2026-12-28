@@ -109,6 +109,8 @@ struct PhotoContextActions {
             Item(title: command.title, action: command, command: mark(command))
         }
         let export = command(for: .exportPhotos)
+        let preview = command(for: .systemPreview)
+        let reveal = command(for: .revealInFinder)
         let tagTitle = "\(tag.isChecked ? "Untag" : "Tag") \(editSubject)"
         func item(_ title: String, _ action: ShortcutCommand) -> Item {
             Item(title: title, action: action, command: command(for: action))
@@ -121,8 +123,8 @@ struct PhotoContextActions {
         }
         layout.append(contentsOf: [
             .item(Item(title: export.title ?? ShortcutCommand.exportPhotos.title, action: .exportPhotos, command: export)),
-            .item(item(ShortcutCommand.systemPreview.title, .systemPreview)),
-            .item(item(ShortcutCommand.revealInFinder.title, .revealInFinder)),
+            .item(Item(title: preview.title ?? ShortcutCommand.systemPreview.title, action: .systemPreview, command: preview)),
+            .item(Item(title: reveal.title ?? ShortcutCommand.revealInFinder.title, action: .revealInFinder, command: reveal)),
             .separator,
             .item(item("Rename \(editSubject)…", .rename)),
             .item(item(count == 1 ? "Copy Metadata" : "Copy Metadata from This Photo", .copyMetadata)),
@@ -135,7 +137,8 @@ struct PhotoContextActions {
             .submenu("Set Rating", ShortcutCommand.ratingCommands.map(markItem)),
             .submenu("Set Color Label", ShortcutCommand.colorCommands.map(markItem)),
             .separator,
-            .item(item(markingTargets.count == 1 ? "Move to Trash" : "Move \(subject) to Trash", .moveToTrash)),
+            .item(item(tab.isRemote ? "Move to Server Trash" :
+                markingTargets.count == 1 ? "Move to Trash" : "Move \(subject) to Trash", .moveToTrash)),
         ]
     }
 
@@ -145,6 +148,7 @@ struct PhotoContextActions {
 
     // Resolve the clicked group without changing the live selection just to validate the menu.
     private func command(for action: ShortcutCommand) -> ReviewCommandAction {
+        if tab.isRemote && ![.showPreview, .survey, .systemPreview, .rename, .moveToTrash, .copyMetadata, .pasteMetadata, .batchTemplate, .exportPhotos, .revealInFinder].contains(action) { return .unavailable }
         switch action {
         case .survey, .resetLightTable: return workspace.reviewCommandAction(action, surfaceMode: mode)
         case .exportPhotos: return canSelect ? workspace.exportAction(in: mode, clicked: capture) : .unavailable
@@ -153,7 +157,7 @@ struct PhotoContextActions {
         case .copyMetadata: return workspace.copyMetadataAction(for: capture)
         case .systemPreview: return workspace.systemPreviewAction(for: captures, in: tab)
         case .revealInFinder:
-            return .init(isEnabled: !captures.isEmpty) { workspace.revealPhotos(captures) }
+            return workspace.finderAction(.reveal, photos: captures, in: tab)
         case .showPreview:
             return .init(isEnabled: canSelect) {
                 if mode == .survey { frozen.choosePreviewFrame { [weak owner = workspace] in owner?.inspectSurvey() } }
@@ -170,7 +174,10 @@ struct PhotoContextActions {
                 }
             }
         case .batchTemplate:
-            let canEdit = canSelect && tab.canWrite && workspace.windowCommands(for: window)?.revealDetails != nil
+            let writable = tab.isRemote
+                ? workspace.serverReview?.canEdit == true && workspace.serverReview?.supportsBatchTemplates == true
+                : tab.canWrite
+            let canEdit = canSelect && writable && workspace.windowCommands(for: window)?.revealDetails != nil
             return .init(isEnabled: canEdit, reason: "Select writable photos.") {
                 withEditorSelection(Set(captures.map(\.id))) { actions, _, _ in
                     actions.workspace.showBatchTemplate(in: actions.window)

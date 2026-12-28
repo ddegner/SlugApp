@@ -27,7 +27,7 @@ enum FolderHistoryMove: Sendable {
 final class FolderBrowserState {
     static let lastLocationKey = "reviewFolderBrowserLastLocation"
     static let historyLimit = 100
-    private static let inactiveContextLimit = 16
+    static let inactiveContextLimit = 16
 
     private(set) var current: FolderBrowserLocation?
     var preferredSelection: FolderBrowserOrigin?

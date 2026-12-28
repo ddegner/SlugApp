@@ -34,10 +34,9 @@ struct CopyPhotoOptionsView: View {
                 }
             }
             Picker("Files to copy", selection: options.components) {
-                Text("All").tag(CopyPhotoComponents.both)
-                Text("Developed Image").tag(CopyPhotoComponents.developedOnly)
-                Text("JPEG").tag(CopyPhotoComponents.jpegOnly)
-                Text("RAW").tag(CopyPhotoComponents.rawOnly)
+                ForEach([CopyPhotoComponents.both, .developedOnly, .jpegOnly, .rawOnly], id: \.self) { choice in
+                    Text(choice.title).tag(choice)
+                }
             }
             .labelsHidden().pickerStyle(.segmented)
             .accessibilityLabel("Files to copy")

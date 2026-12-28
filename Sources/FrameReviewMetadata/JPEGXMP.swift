@@ -138,6 +138,8 @@ package struct JPEGXMPLayout {
         package var packet: Data?
         package var photoshop: [Data] = []
         package var ambiguousIPTC = false
+        var width: Int?
+        var height: Int?
         fileprivate var mpf: Range<Int>?
         fileprivate var scanStart = 0
     }
@@ -269,6 +271,8 @@ package struct JPEGXMPLayout {
                       })
                 else { throw XMPStoreError.unsupportedJPEG }
                 if purpose == .cameraPreview, marker != 0xc0 { return nil }
+                header.height = Int(fields[1]) << 8 | Int(fields[2])
+                header.width = Int(fields[3]) << 8 | Int(fields[4])
                 seenFrame = true
             case 0xda:
                 header.scanStart = payload.upperBound

@@ -603,6 +603,50 @@ struct MediaPipelineTests {
         return folder
     }
 
+    @Test func serverImagesShareTheCacheButRespectSourceAndRevision() async throws {
+        let dir = testTemporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("A.jpg")
+        try writeJPEG(at: url, orientation: .up)
+        let data = try Data(contentsOf: url)
+        let cache = dir.appendingPathComponent("cache")
+        let first = MediaPipeline(cacheDirectory: cache)
+        func photo(_ revision: String) -> RemotePhoto {
+            let file = RemoteFile(name: "A.jpg", kind: .raster, revision: revision, bytes: Int64(data.count), modified: .distantPast)
+            return RemotePhoto(id: "A", files: [file], ambiguous: false)
+        }
+        let original = photo("one")
+        let image = await first.serverImage(original, namespace: "host1/root", size: 384, received: data)
+        #expect(image?.pixelWidth == 96)
+        let folder = RemoteFolder(path: [], children: [], photos: [original], revision: "v1")
+        await first.storeServerListing(folder, key: "host1/root")
+        let second = MediaPipeline(cacheDirectory: cache)
+        #expect(await second.serverListing(for: "host1/root")?.revision == "v1")
+        #expect(await second.serverListing(for: "host2/root") == nil)
+        #expect(await second.serverImage(original, namespace: "host1/root", size: 384) != nil)
+        #expect(await second.serverImage(original, namespace: "host2/root", size: 384) == nil)
+        #expect(await second.serverImage(photo("two"), namespace: "host1/root", size: 384) == nil)
+        #expect(await second.serverImage(original, namespace: "host1/root", size: 2048) == nil)
+        #expect(await second.serverImage(original, namespace: "host1/root", size: 384, preferPrimary: true) == nil)
+        let capture = PhotoCapture.remote(original, id: "display-id", directory: URL(string: "slug://server/Photos")!)
+        let request = ReviewImageRequest(url: capture.primary.url, revision: "one", isRAW: false,
+                                         representation: .thumbnail, maximumPixelSize: 384)
+        let decoded = try #require(image)
+        second.setRemoteImageSource { request, priority in
+            #expect(priority == .visible)
+            guard request.url.deletingLastPathComponent().lastPathComponent == capture.id else {
+                throw RemoteError("Unknown capture")
+            }
+            return decoded
+        }
+        #expect(try await second.image(for: request, priority: .visible).pixelWidth == 96)
+        second.setRemoteImageSource(nil)
+        await #expect(throws: RemoteError.self) { try await second.image(for: request, priority: .visible) }
+        let offline = SlugClient(media: second)
+        await #expect(throws: RemoteError.self) { try await offline.images([original], size: 384) }
+    }
+
     private func writeJPEG(at url: URL, orientation: CGImagePropertyOrientation) throws {
         try writeRaster(at: url, type: .jpeg, width: 96, height: 48, orientation: orientation)
     }

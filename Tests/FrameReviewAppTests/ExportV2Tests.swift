@@ -1119,6 +1119,7 @@ struct ExportV2Tests {
         try #require(draft.canStart && draft.embedSavedXMP && item.copyLinkAutomatically == true)
         let expected = Set(draft.captures.compactMap { $0.raster?.url.lastPathComponent })
         var clipboard: [String] = []
+        workflow.clipboardChangeCount = { 0 }
         workflow.copyLinks = { clipboard.append($0); return true }
         shoot.workspace.startExport(draft) { _, manifest, output, verify in
             try verify()
@@ -1229,13 +1230,14 @@ struct ExportV2Tests {
         }
     }
 
-    @Test(arguments: ["ok", "short", "duplicate", "unsafe", "both"])
+    @Test(arguments: ["ok", "newerCopy", "short", "duplicate", "unsafe", "both"])
     func directLinksMustBeCompleteBeforeCopying(_ mode: String) async throws {
         let shoot = try await Shoot()
         defer { shoot.remove() }
         let draft = try shoot.configure("Outgoing", copyLink: true)
         let workflow = shoot.workspace.exports
         var copies: [String] = []
+        workflow.clipboardChangeCount = { 0 }
         workflow.copyLinks = { copies.append($0); return true }
         let links = ["https://example.org/s/A", "https://example.org/s/B"]
         shoot.workspace.startExport(draft) { _, manifest, result, verify in
@@ -1250,14 +1252,16 @@ struct ExportV2Tests {
                 shareURL: mode == "both" ? links[0] : nil, shareURLs: output)
             try JSONEncoder().encode(receipt).write(to: result)
         }
+        if mode == "newerCopy" { workflow.clipboardChangeCount = { 1 } }
         try await wait(shoot.workspace)
         let id = try #require(workflow.records.first?.id)
         let record = try await workflow.store.record(id)
+        let valid = mode == "ok" || mode == "newerCopy"
         #expect(record.accepted == 2)
         #expect(record.finishedLink == nil)
-        #expect(record.finishedLinks == (mode == "ok" ? links : []))
+        #expect(record.finishedLinks == (valid ? links : []))
         #expect(copies == (mode == "ok" ? [links.joined(separator: "\n")] : []))
-        #expect((record.message == nil) == (mode == "ok"))
+        #expect((record.message == nil) == valid)
     }
 
     @Test func draftRequiresRecipientAndExactLinkAndBindsContentToRequest() throws {

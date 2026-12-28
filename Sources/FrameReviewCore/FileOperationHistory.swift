@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import FrameReviewMetadata
 
 extension FileOperations {
     func applyFolderRequest(_ request: FolderRequest, write: FolderPublication) throws {
@@ -158,9 +159,7 @@ extension FileOperations {
         var number = 1
         while true {
             try Task.checkCancellation()
-            let suffix = number == 1 ? " copy" : " copy \(number)"
-            let prefix = copyStemPrefix(folder.lastPathComponent, extensionBytes: 0, suffixBytes: suffix.utf8.count)
-            let leaf = prefix + suffix
+            let leaf = DuplicatePhotoName.folder(stem: folder.lastPathComponent, number: number, limit: Int(NAME_MAX))
             if try parent.state(leaf) == nil {
                 let destination = parent.url.appendingPathComponent(leaf, isDirectory: true)
                 let plan = ReviewFolderTransfer(source: folder, destination: destination, action: .copy,

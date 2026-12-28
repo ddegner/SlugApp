@@ -101,7 +101,7 @@ extension ExternalEditorFiles {
 extension Workspace {
     typealias ExportApplicationLauncher = @MainActor ([URL], URL, FolderLease) async throws -> Void
 
-    @concurrent nonisolated private static func validatedApplication(
+    @concurrent nonisolated static func validatedApplication(
         _ item: ExportDestination, for originals: [PhotoFile]
     ) async throws -> URL {
         for file in originals {
@@ -137,6 +137,10 @@ extension Workspace {
             return
         }
         guard canStartExport else { throw HandoffAdmissionError(reason: "Finish the current operation first.") }
+        if let remote = draft.remote {
+            try await sendServerCopies(draft, from: remote, to: item, excluding: excluded, launch: launch)
+            return
+        }
         let jobID = UUID()
         let source = draft.source
         let window = draft.reviewWindow

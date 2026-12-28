@@ -22,6 +22,7 @@ extension ExportJobStore {
 final class ExportDraft: Identifiable {
     let id = UUID()
     private let selection: PhotoFileSelection
+    let remote: ServerExportSource?
     var source: FolderLease { selection.lease }
     var reviewWindow: ReviewWindow = .contactSheet
     var destinations = ExportDestinations()
@@ -64,8 +65,10 @@ final class ExportDraft: Identifiable {
     }
 
     init(source: FolderLease, captures: [PhotoCapture], embedSavedXMP: Bool = false,
-         namingDate: Date = Date(), namingTimeZone: TimeZone = .current) {
-        selection = PhotoFileSelection(captures, lease: source)
+         namingDate: Date = Date(), namingTimeZone: TimeZone = .current, server: ServerReview? = nil) {
+        let inputs = PhotoFileSelection(captures, lease: source)
+        selection = inputs
+        remote = server.map { ServerExportSource(server: $0, inputs: inputs) }
         self.namingDate = namingDate
         self.namingTimeZone = namingTimeZone
         self.defaultEmbedSavedXMP = embedSavedXMP
@@ -120,6 +123,10 @@ final class ExportDraft: Identifiable {
 
     func advanceMetadataCapture(_ id: String, updating update: (PhotoCapture) -> PhotoCapture) {
         guard let (_, updated) = selection.advance(id, updating: update) else { return }
+        refreshEligibility(id, updated)
+    }
+
+    func refreshEligibility(_ id: String, _ updated: PhotoCapture) {
         excludedIDs.remove(id)
         if excludes?(updated) == true { excludedIDs.insert(updated.id) }
     }
@@ -171,7 +178,8 @@ struct ExportReservation {
     }
 
     private static func groups(in selection: PhotoFileSelection) -> Set<String> {
-        Set(selection.captures.lazy.flatMap(\.files).map { group($0.url) })
+        guard selection.lease.url.isFileURL else { return [] }
+        return Set(selection.captures.lazy.flatMap(\.files).map { group($0.url) })
     }
 
     mutating func refreshSources() {
@@ -228,6 +236,8 @@ final class ExportWorkflow {
     }
     private(set) var reservation: ExportReservation?
     var applicationOpenTask: Task<Void, Error>?
+    var serverHandoff: JobStatus?
+    var chooseServerFolder: @MainActor (ExportDestination, Int) -> URL? = ServerExportSource.chooseFolder
 
     /// Retain only the approved members. Earlier accepted edits can update
     /// their verified revisions even after the picker has been dismissed.
@@ -381,8 +391,12 @@ final class ExportWorkflow {
         let clipboardAtStart = autoCopy ? clipboardChangeCount() : nil
         let destinationFolder = draft.destinationFolder
         let destinationSnapshot = draft.destinationSnapshot
-        let inputs = reserve(draft, excluding: excluded, destination: destinationSnapshot?.url, beginRead: beginRead)
-        activity = .preparing(jobID, completed: 0, total: draft.eligibleCount)
+        let source = draft.remote
+        let inputs = reserve(draft, excluding: excluded, destination: destinationSnapshot?.url,
+                             beginRead: source == nil ? beginRead : nil)
+        let downloads = source == nil ? 0 : inputs.captures.count
+        let steps = inputs.captures.count + downloads
+        activity = .preparing(jobID, completed: 0, total: steps)
         draft.error = nil
         resetIssues(for: jobID)
         task = Task { [weak self] in
@@ -399,16 +413,21 @@ final class ExportWorkflow {
             do {
                 try await prepareMetadata(inputs, naming.filesOnly, embedSavedJPEG)
                 try Task.checkCancellation()
-                let captures = inputs.captures
-                let groups = try await naming.groups(captures, history: ingestHistory)
+                let remote = try await source?.prepare(inputs, use: .delivery(naming.fileTypes, embed: embedSavedJPEG),
+                                                     naming: naming) { completed in
+                    self.activity = .preparing(jobID, completed: completed, total: steps)
+                }
+                defer { remote?.stage.remove() }
+                let captures = remote?.captures ?? inputs.captures
+                let groups = try await naming.groups(captures, history: ingestHistory, remote: remote)
                 let batch = ExportBatch(id: jobID, groups: groups, plugin: plugin, name: displayName,
                                         destination: destinationSnapshot, embedSavedJPEG: embedSavedJPEG,
                                         fields: naming.enabled, fileTypes: naming.fileTypes, expectsShareURL: expectsShareURL)
                 var result = await batch.run(store: store, launch: runPlugin, stopped: { await self.stopRequested },
                                              progress: { [weak self] completed in
                     Task { @MainActor in
-                        if case let .preparing(id, previous, total) = self?.activity, id == jobID, completed > previous {
-                            self?.activity = .preparing(jobID, completed: completed, total: total)
+                        if case let .preparing(id, previous, total) = self?.activity, id == jobID, completed + downloads > previous {
+                            self?.activity = .preparing(jobID, completed: completed + downloads, total: total)
                         }
                     }
                 }, observe: { @MainActor [self] event in
@@ -416,7 +435,10 @@ final class ExportWorkflow {
                     case .sending(let record):
                         // ExportBatch prepares every group before announcing the first.
                         // The launch check reads only staged files and the output folder.
-                        if isPreparing { reservation?.releaseSources() }
+                        if isPreparing {
+                            reservation?.releaseSources()
+                            await remote?.stage.discardInputs()
+                        }
                         upsert(record)
                         guard !stopRequested, !Task.isCancelled else { return }
                         activity = .sending(record.id, stopRequested: false)
@@ -545,6 +567,7 @@ final class ExportWorkflow {
 
     func stopForQuit() async {
         // Once submitted, macOS owns the handoff. Wait for its acknowledgment.
+        if serverHandoff?.canStop == true { applicationOpenTask?.cancel() }
         if let applicationOpenTask { _ = await applicationOpenTask.result }
         guard case let .sending(id, stopRequested) = activity else {
             await stop()
@@ -630,9 +653,19 @@ extension Workspace {
                 draft.chooseDestination(selection)
             }
         } else if let source = source ?? activeTab?.lease {
+            let remote = source.url.isFileURL ? nil : serverReview
+            if !source.url.isFileURL {
+                guard let remote, remote.tab.lease === source, remote.supportsExport,
+                      remote.imageReadProblem(for: photos) == nil,
+                      photos.allSatisfy({ remote.tab.byID[$0.id] == $0 }) else {
+                    notice = "Check the connected folder and selection before exporting."
+                    return
+                }
+            }
             let draft = ExportDraft(source: source, captures: photos,
-                                    embedSavedXMP: preferences.metadataWriteMode.embedsDevelopedImage)
-            draft.ingestHistory = operations?.historyReader
+                                    embedSavedXMP: (remote?.policy ?? preferences.metadataWriteMode).embedsDevelopedImage,
+                                    server: remote)
+            if remote == nil { draft.ingestHistory = operations?.historyReader }
             draft.metadataReadOrder = preferences.metadataReadOrder
             draft.reviewWindow = mode.window
             draft.destinations = .load(from: saved)
@@ -673,6 +706,10 @@ extension Workspace {
         exports.start(draft, excluding: excluded, runPlugin: runPlugin, beginRead: beginExportRead,
                       prepareMetadata: { [weak self] inputs, filesOnly, embed in
             guard let self else { throw CancellationError() }
+            if draft.remote != nil {
+                try checkExportTransferConflict()
+                return
+            }
             exports.waitingForMetadata = needsDeliveryMetadataWait(for: inputs.captures)
             defer { exports.waitingForMetadata = false }
             try await awaitEarlierMetadata(for: inputs)

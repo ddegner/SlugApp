@@ -119,35 +119,25 @@ struct CreatorDefaultsSettings: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text("Creator Details").font(.headline)
-                Spacer()
-                InspectorEditButton(title: "Edit Fields") { editingFields = true }
-                    .commandOption(.creatorFields)
-            }
-            .padding([.horizontal, .top], 16)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
+            SettingsForm {
+                Section("Default Fields") {
                     MetadataFieldsGrid(workspace.metadataLayout(for: .creator).assignment) { field in
                         MetadataTemplateFieldRow(template: $template, field: field)
                             .commandOption(.creator(field.title))
                     }
                 }
-                .padding(12)
-                .background(.quaternary.opacity(0.45), in: .rect(cornerRadius: 12))
-                .padding(16)
             }
-            Divider()
-            HStack {
-                if let error = template.validationError {
-                    Text(error.localizedDescription).foregroundStyle(.red)
-                }
+            SettingsFooter {
+                Button(CommandOption.creatorFields.title) { editingFields = true }
+                    .commandOption(.creatorFields)
                 Spacer()
+                if let error = template.validationError {
+                    Text(error.localizedDescription).font(.callout).foregroundStyle(.red)
+                }
                 Button("Save Details", action: save)
                     .buttonStyle(.borderedProminent)
                     .disabled(template.validationError != nil || template == workspace.ingestCreatorDefaults)
             }
-            .padding(12)
         }
         .sheet(isPresented: $editingFields) {
             MetadataFieldsLayoutSheet(workspace: workspace, location: .creator)

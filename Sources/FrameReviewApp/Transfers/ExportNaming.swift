@@ -155,16 +155,16 @@ struct ExportNaming: Sendable, Equatable {
 
     /// One snapshot per photo. Only requested output keys leave Frame Review.
     @concurrent func groups(_ selection: [PhotoCapture], history: FileTransferHistoryReader? = nil,
-                            movingOriginals: Bool = false) async throws -> [ExportGroup] {
+                            movingOriginals: Bool = false, remote: ServerExportInputs? = nil) async throws -> [ExportGroup] {
         let (shared, perFile, fields) = try validate()
         let tokens = shared.union(perFile)
         // A plain move carries the current XMP. Metadata used to pick a folder stays pinned.
         let captures = movingOriginals && !ExportMetadataField.readsXMP(fields)
             ? try PhotoLibrary.currentCompanions(of: selection) : selection
         let reader = XMPStore(qos: .utility)
-        let base: [String: String] = ["folder": source.lastPathComponent,
-                                     "parentfolder": source.deletingLastPathComponent().lastPathComponent,
-                                     "folderPath": source.path, "client": client, "presetName": presetName,
+        let base: [String: String] = ["folder": remote?.folderName ?? source.lastPathComponent,
+                                     "parentfolder": remote?.parentName ?? source.deletingLastPathComponent().lastPathComponent,
+                                     "folderPath": remote?.relativePath ?? source.path, "client": client, "presetName": presetName,
                                      "date": TransferNaming.day(date, in: timeZone)]
         let keys = Set(enabled.map(\.rawValue))
         var context = base.filter { keys.contains($0.key) && !$0.value.isEmpty }
@@ -180,11 +180,17 @@ struct ExportNaming: Sendable, Equatable {
         var first: [String: String] = [:]
         var photos: [[String: [String]]] = []
         let checked = tokens.subtracting(["original", "sequence"])
-        for capture in captures {
+        for (offset, capture) in captures.enumerated() {
             try Task.checkCancellation()
             var photo = try await ExportMetadataField.photoValues(fields, for: capture,
                                                                    date: date, timeZone: timeZone, reader: reader,
-                                                                   fileTypes: fileTypes, readOrder: readOrder)
+                                                                   fileTypes: fileTypes, readOrder: readOrder,
+                                                                   remoteOriginal: remote?.originals[offset])
+            if let remote, fields.contains(.originalPaths) {
+                let folder = remote.sourceFolders[offset]
+                let prefix = folder == "/" ? "/" : folder + "/"
+                photo["originalPaths"] = remote.originals[offset].files(matching: fileTypes).map { prefix + $0.url.lastPathComponent }
+            }
             if let day = photo["capturedate"]?.first { photo["datesort"] = [day.replacingOccurrences(of: "-", with: "")] }
             for token in checked {
                 let raw = (base[token] ?? photo[token]?.first ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -248,7 +254,8 @@ struct ExportNaming: Sendable, Equatable {
                 output.append(ExportGroup(destination: destination, options: resolved, fieldsRead: fields, context: context))
             }
             if !filename.isEmpty {
-                let stem = try TransferNaming(slug: "").render(filename, for: .filename(original: capture.storageStem, offset: offset),
+                let stem = try TransferNaming(slug: "").render(filename, for: .filename(
+                    original: remote?.originals[offset].storageStem ?? capture.storageStem, offset: offset),
                                                                 on: date, timeZone: timeZone) { value($0, sharedValue: false) }
                 output[index].stems[capture.id] = stem
             }

@@ -47,6 +47,7 @@ struct ReviewArrangementChange {
 }
 
 enum ReviewHistoryEffect {
+    case serverEdit(UUID, needsSubfolders: Bool, files: RemoteFileJobKind?)
     case metadata(files: [MetadataFileChange], labels: [ReviewLocalLabelChange])
     case arrangement(ReviewArrangementChange)
     case surveyRows(SurveyRowChange)
@@ -66,10 +67,15 @@ enum ReviewHistoryEffect {
         case .templateLoad(let change): change.overhead
         case .templateDeletion(let change): change.overhead
         case .files(let change): change.byteCount
-        case .copies: 128
+        case .copies, .serverEdit: 128
         case .locations(let receipts): receipts.count * 512
         case .folders(let changes): changes.reduce(0) { $0 + $1.byteCount }
         }
+    }
+
+    var serverReceipt: UUID? {
+        if case .serverEdit(let job, _, _) = self { return job }
+        return nil
     }
 
     var metadataBytes: Int {
@@ -221,6 +227,34 @@ final class ReviewUndoHistory {
         case .undo: applied.last(where: { active($0) })
         case .redo: applied.contains(where: { !$0.settled }) ? nil : reversed.last(where: { active($0.action) })?.action
         }
+    }
+
+    func begin(_ name: String, leases: [FolderLease], targets: Set<String>,
+               recorder: MetadataChangeRecorder? = nil, id: UUID = UUID()) -> ReviewHistoryAction {
+        let action = ReviewHistoryAction(name: name, leases: leases, targets: targets,
+                                         recorder: recorder ?? MetadataChangeRecorder(budget: budget), id: id)
+        begin(action)
+        return action
+    }
+
+    func receiptIDs(_ direction: ReviewHistoryDirection) -> [UUID] {
+        let steps = direction == .undo ? applied : reversed.map(\.action)
+        return steps.compactMap { $0.effect?.serverReceipt }
+    }
+
+    /// A separate Restore command consumed an older Trash receipt. Its
+    /// own Undo will create a new batch. Retain unrelated actions in order.
+    func discardServerReceipt(_ receipt: UUID) {
+        applied.removeAll { action in
+            guard action.effect?.serverReceipt == receipt, action !== replaying else { return false }
+            action.discard()
+            return true
+        }
+    }
+
+    func discardRedo() {
+        for item in reversed where item.action !== replaying { item.action.discard() }
+        reversed.removeAll()
     }
 
     func begin(_ action: ReviewHistoryAction) {

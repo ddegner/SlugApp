@@ -21,6 +21,7 @@ public struct PhotoFile: Codable, Hashable, Sendable, CaptureMember {
     public let modified: Date?
     public let revision: String
     private var inodeBirth: PhysicalFileIdentity? = nil
+    private var remoteCreationDate: Date? = nil
     /// A hint from the folder scan, never a substitute for checking access at write time.
     public private(set) var writeRestriction: WriteRestriction? = nil
 
@@ -54,7 +55,7 @@ public struct PhotoFile: Codable, Hashable, Sendable, CaptureMember {
     public var created: Date? {
         inodeBirth.map {
             Date(timeIntervalSince1970: Double($0.birthSeconds) + Double($0.birthNanoseconds) * 1e-9)
-        }
+        } ?? remoteCreationDate
     }
 
     init?(url: URL, kind: Kind) {
@@ -163,9 +164,7 @@ public struct PhotoCapture: Identifiable, Hashable, Sendable {
         public let raster: PhotoFile?
     }
 
-    public enum ImageSidecarReason: Sendable {
-        case contentCredentials, noEmbeddingSupport
-    }
+    public typealias ImageSidecarReason = MetadataWritePolicy.SidecarReason
 
     public let id: String
     public private(set) var files: [PhotoFile]
@@ -1429,16 +1428,9 @@ public enum PhotoLibrary {
     private static func makeCapture(
         id: String, primary: PhotoFile, files: [PhotoFile], directory: URL, ambiguous: Bool = false, separate: Bool = false
     ) -> PhotoCapture {
-        let reason: PhotoCapture.ImageSidecarReason?
-        if primary.role == .developedImage {
-            switch MetadataEmbeddingFormat(image: primary) {
-            case .tiff where XMPStore.tiffNeedsSidecar(primary.url): reason = .contentCredentials
-            case let format? where primary.bytes > MetadataImageKind(format).limit: reason = .noEmbeddingSupport
-            case nil: reason = .noEmbeddingSupport
-            default: reason = nil
-            }
-        } else {
-            reason = nil
+        let reason = MetadataWritePolicy.sidecarReason(kind: primary.kind, suffix: primary.url.pathExtension,
+                                                       bytes: Int64(primary.bytes)) {
+            XMPStore.tiffNeedsSidecar(primary.url)
         }
         let owned = reason == .contentCredentials ? files.filter {
             $0.kind != .xmp || MediaFileKind.isDevelopedImageSidecar($0.name as NSString)
@@ -1540,6 +1532,35 @@ public enum PhotoLibrary {
             clock = CaptureClock(original, subseconds: exif[kCGImagePropertyExifSubsecTimeOriginal] as? String,
                                  offset: exif[kCGImagePropertyExifOffsetTimeOriginal] as? String)
         }
+        return captureDate(clock: clock, fallback: fallback, formatter: formatter)
+    }
+
+    private static func cameraClock(_ facts: RemoteCameraFacts) -> CaptureClock? {
+        guard let clock = facts.clock else { return nil }
+        return CaptureClock(clock.original, subseconds: clock.subseconds, offset: clock.offset)
+    }
+
+    public static func originalCaptureText(for facts: RemoteCameraFacts) -> String? {
+        cameraClock(facts)?.editorialText
+    }
+
+    public static func captureDates(for captures: [PhotoCapture], camera: [String: RemoteCameraFacts]) -> [String: Date] {
+        let timeZone = TimeZone.current
+        let local = captureDateFormatter(timeZone: timeZone, includesOffset: false)
+        let offset = captureDateFormatter(timeZone: timeZone, includesOffset: true)
+        var dates = [String: Date]()
+        for capture in captures {
+            guard !Task.isCancelled else { return [:] }
+            guard let facts = camera[capture.id] else { continue }
+            let file = capture.primary
+            dates[capture.id] = captureDate(clock: cameraClock(facts), fallback: file.created ?? file.modified) {
+                $0 ? offset : local
+            }
+        }
+        return dates
+    }
+
+    private static func captureDate(clock: CaptureClock?, fallback: Date?, formatter: (Bool) -> DateFormatter) -> Date? {
         guard let clock,
               let date = formatter(clock.offset != nil).date(from: clock.original + (clock.offset ?? ""))
         else { return fallback }
@@ -1590,5 +1611,25 @@ public enum PhotoLibrary {
         return withUnsafeBytes(of: &info.f_fstypename) { name in
             String(decoding: name.prefix { $0 != 0 }, as: UTF8.self) == "apfs"
         }
+    }
+}
+
+extension PhotoFile {
+    fileprivate init(remote: RemoteFile, in directory: URL) {
+        url = directory.appendingPathComponent(remote.name)
+        kind = remote.kind
+        bytes = remote.bytes
+        modified = remote.modified
+        remoteCreationDate = remote.created
+        revision = remote.revision
+    }
+}
+
+extension PhotoCapture {
+    /// Display identity only. A remote capture never enters a local file command.
+    public static func remote(_ row: RemotePhoto, id: String, directory: URL) -> PhotoCapture {
+        let source = directory.appendingPathComponent(id, isDirectory: true)
+        return PhotoCapture(id: id, files: row.files.map { PhotoFile(remote: $0, in: source) }, directory: directory,
+                     storageStem: (row.name as NSString).deletingPathExtension, hasAmbiguousCompanions: row.ambiguous)
     }
 }

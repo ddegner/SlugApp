@@ -36,6 +36,12 @@ final class EditorialMetadataDraft {
         checked = clipboard == nil ? [] : fields.intersection(InspectorField.editorialFields)
     }
 
+    func restoreSubmittedValues(_ changes: InspectorEdits) {
+        edits = changes
+        checked = Set(changes.keys)
+        keywordInput = nil
+    }
+
     var isPaste: Bool { clipboard != nil }
 
     private var invalidKeywords: Bool {
@@ -64,7 +70,7 @@ final class EditorialMetadataDraft {
         case .clear: return .empty
         case nil:
             guard let clipboard else { return original }
-            return field.selectionValue(in: clipboard.snapshot.values).map(SelectionMetadataFieldState.shared) ?? .empty
+            return field.selectionState(in: clipboard.snapshot.values)
         }
     }
 
@@ -98,8 +104,10 @@ final class EditorialMetadataDraft {
         if field == .metadata(.keywords) { keywordInput = nil }
     }
 
-    func edit(_ field: InspectorField, value: IPTCValue?, original: SelectionMetadataFieldState = .empty) {
-        guard field.isEditorialSnapshotField, field.acceptsSelectionValue(value) else { return }
+    func edit(_ field: InspectorField, value: IPTCValue?, original: SelectionMetadataFieldState = .empty,
+              singlePhoto: Bool = false) {
+        guard field.isEditorialSnapshotField || (singlePhoto && !isPaste && field == .metadata(.label)),
+              field.acceptsSelectionValue(value) else { return }
         // Deleting a replacement for a mixed value restores the placeholder.
         // The explicit Clear action passes nil instead.
         if !isPaste, original == .mixed, value == .text("") {

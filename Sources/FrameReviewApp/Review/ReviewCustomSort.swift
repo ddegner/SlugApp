@@ -84,6 +84,15 @@ struct ReviewCustomSort: Sendable {
     private let reverseSecondary: Bool
     private let variables: Set<ReviewSortVariable>
     private let stockSlot: Int?
+    private var serverPath: [String]?
+
+    /// The shared folder is / in the server browser. Capture URLs contain
+    /// opaque keys, and the host's filesystem path stays on the host.
+    func inServerFolder(_ path: [String]) -> Self {
+        var sort = self
+        sort.serverPath = path
+        return sort
+    }
 
     fileprivate init(primary: ReviewSortPattern, secondary: ReviewSortPattern?, reverseSecondary: Bool, stockSlot: Int?) {
         self.primary = primary
@@ -103,28 +112,41 @@ struct ReviewCustomSort: Sendable {
     var needsMarks: Bool { variables.contains { if case .mark = $0 { true } else { false } } }
     var needsCrop: Bool { variables.contains(.crop) }
 
+    func remoteSortProblem(cameraInfo: Bool, cropInfo: Bool) -> String? {
+        if !cameraInfo && (needsCameraFacts || needsCaptureDate) {
+            return "Update Slug Server to sort by camera data, dimensions or capture time."
+        }
+        if needsCrop && !cropInfo { return "Update Slug Server to sort by crop." }
+        return nil
+    }
+
     func readCameraFacts(for capture: PhotoCapture) async -> ReviewSortCameraFacts? {
         guard needsCameraFacts else { return nil }
         let source = imageFactsSource(for: capture)
         return await ReviewSortCameraFacts.read(from: source.url, usesEXIFOrientation: stockSlot == 7 || stockSlot == 8)
     }
 
-    private func imageFactsSource(for capture: PhotoCapture) -> PhotoFile {
+    func cameraFacts(from remote: RemoteCameraFacts) -> ReviewSortCameraFacts? {
+        ReviewSortCameraFacts.make(from: CaptureImageFacts(remote: remote), usesEXIFOrientation: stockSlot == 7 || stockSlot == 8)
+    }
+
+    func imageFactsSource(for capture: PhotoCapture) -> PhotoFile {
         let primary = capture.primary
         guard primary.kind == .raw else { return primary }
         return stockJPEG(for: capture) ?? primary
     }
 
-    private func stockJPEG(for capture: PhotoCapture) -> PhotoFile? {
-        // These stock criteria follow the JPEG in a combined view.
-        // A user-defined expression addresses the primary image.
+    var prefersPairedJPEG: Bool {
+        // User expressions always address the primary image.
         switch stockSlot {
-        case 1, 2, 4, 7, 8, 9, 10:
-            guard let raster = capture.raster else { return nil }
-            return PhotoFile.Kind.isJPEGExtension(raster.url.pathExtension) ? raster : nil
-        default:
-            return nil
+        case 1, 2, 4, 7, 8, 9, 10: true
+        default: false
         }
+    }
+
+    private func stockJPEG(for capture: PhotoCapture) -> PhotoFile? {
+        guard prefersPairedJPEG, let raster = capture.raster else { return nil }
+        return PhotoFile.Kind.isJPEGExtension(raster.url.pathExtension) ? raster : nil
     }
 
     func keys(
@@ -142,7 +164,7 @@ struct ReviewCustomSort: Sendable {
             switch variable {
             case .file(.type) where stockSlot == 1 && stockJPEG(for: capture) != nil: .text("JPEG")
             case .file(.fileSize) where stockSlot == 4: .number(Decimal(imageFactsSource(for: capture).bytes))
-            case .file(let field): field.value(for: capture, captureDate: captureDate)
+            case .file(let field): field.value(for: capture, captureDate: captureDate, serverPath: serverPath)
             case .camera(let field): camera?[field]
             case .editorial(let field): field.value(in: metadata)
             case .mark(.rating): rating.map { .number(Decimal($0)) }
@@ -285,7 +307,7 @@ private enum ReviewSortVariable: Hashable, Sendable {
         case filename, filenameBase, type, fileSize, modifiedDate, modifiedTime
         case captureDate, captureTime, captureDaySortable, sound, folder, folderPath, path
 
-        func value(for capture: PhotoCapture, captureDate: Date?) -> ReviewSortValue? {
+        func value(for capture: PhotoCapture, captureDate: Date?, serverPath: [String]?) -> ReviewSortValue? {
             switch self {
             case .filename: .text(capture.filename)
             case .filenameBase: .text(capture.storageStem)
@@ -297,9 +319,9 @@ private enum ReviewSortVariable: Hashable, Sendable {
                 captureDate.map { .day(Calendar.current.startOfDay(for: $0)) }
             case .captureTime: captureDate.map(Self.timeOfDay)
             case .sound: .number(Decimal(capture.files.contains { $0.kind == .audio } ? 1 : 0))
-            case .folder: .text(capture.directory.lastPathComponent)
-            case .folderPath: .text(capture.directory.path)
-            case .path: .text(capture.primary.url.path)
+            case .folder: .text(serverPath.map { $0.last ?? "/" } ?? capture.directory.lastPathComponent)
+            case .folderPath: .text(serverPath.map(ServerFolder.pathText) ?? capture.directory.path)
+            case .path: .text(serverPath.map { ServerFolder.pathText($0 + [capture.filename]) } ?? capture.primary.url.path)
             }
         }
 
@@ -416,6 +438,10 @@ struct ReviewSortCameraFacts: Sendable {
 
     fileprivate static func read(from url: URL, usesEXIFOrientation: Bool) async -> Self? {
         guard let facts = await XMPStore.loadCameraFacts(for: url) else { return nil }
+        return make(from: facts, usesEXIFOrientation: usesEXIFOrientation)
+    }
+
+    fileprivate static func make(from facts: CaptureImageFacts, usesEXIFOrientation: Bool) -> Self? {
         let (width, height) = usesEXIFOrientation && facts.swapsDimensions ? (facts.height, facts.width) : (facts.width, facts.height)
         var values: [ReviewSortVariable.Camera: ReviewSortValue] = [:]
         values[.width] = width.map(ReviewSortValue.number)

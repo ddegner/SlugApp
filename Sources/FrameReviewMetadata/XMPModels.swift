@@ -54,7 +54,18 @@ public struct EditorialMetadataSnapshot: Equatable, Sendable {
 
     package static let fields = IPTCField.allCases.filter { $0.group != .review }
 
-    package init(values: XMPMetadata, creators: [String]) {
+    /// A checked byline replaces the complete sequence. Editing its first
+    /// name in the paste editor preserves the source's remaining authors.
+    public func pasteCreators(for fields: XMPPatch?) -> [String]? {
+        switch fields?.creator {
+        case nil: creators
+        case .unchanged: nil
+        case .set(let first) where !first.isEmpty: [first] + creators.dropFirst()
+        case .set, .clear: []
+        }
+    }
+
+    public init(values: XMPMetadata, creators: [String]) {
         func populated(_ value: String?) -> String? { value.flatMap { $0.isEmpty ? nil : $0 } }
         let editorial = XMPMetadata(
             caption: populated(values.caption), headline: populated(values.headline), keywords: values.keywords,

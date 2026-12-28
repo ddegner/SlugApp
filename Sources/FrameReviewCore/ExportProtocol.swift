@@ -60,7 +60,7 @@ public enum ExportFileType: String, Codable, CaseIterable, Sendable {
         self.init(kind: ExportFileKind(file.kind), extension: file.url.pathExtension)
     }
 
-    fileprivate init(kind: ExportFileKind, extension suffix: String) {
+    init(kind: ExportFileKind, extension suffix: String) {
         switch kind {
         case .raster: self = PhotoFile.Kind.isJPEGExtension(suffix) ? .jpeg : .otherRaster
         case .raw: self = .raw

@@ -284,7 +284,12 @@ extension Workspace {
 
     private func activeJobStatuses(includingBriefMetadataJobs: Bool = false) -> [JobStatus] {
         var statuses: [JobStatus] = []
-        if let tab = activeTab, let title = tab.isLoading ? "Reading folder" :
+        if let status = serverReview?.copyStatus { statuses.append(status) }
+        if let waiting = serverReview?.waitingTrash { statuses += waiting }
+        if let status = serverReview?.downloadStatus { statuses.append(status) }
+        if let status = serverReview?.subfolderScan {
+            statuses.append(status)
+        } else if let tab = activeTab, let title = tab.isLoading ? "Reading folder" :
             tab.metadataLoading ? "Reading ratings and labels" : tab.customSortPending ? "Sorting photos" : nil {
             statuses.append(JobStatus(id: tab.id, workflow: .application, phase: .running, titleOverride: title))
         }
@@ -293,7 +298,10 @@ extension Workspace {
                       destination: $0.value, titleOverride: "Reading subfolders")
         }
         if let printJobStatus { statuses.append(printJobStatus) }
+        if let status = serverReview?.previewHandoff?.status { statuses.append(status) }
+        if let status = serverReview?.finderHandoff?.status { statuses.append(status) }
         for (index, request) in transferWorkflow.fileJobs.enumerated() {
+            if request.status.id == serverReview?.copyStatus?.id { continue }
             var status = request.status
             status.canStop = status.phase != .stopping
             status.isQueued = index > 0
@@ -321,6 +329,7 @@ extension Workspace {
                                       destination: draft.primary?.url.path,
                                       titleOverride: draft.committing ? "Starting copy…" : "Preparing ingest…"))
         }
+        if let handoff = exports.serverHandoff { statuses.append(handoff) }
         if let activity = exports.activity {
             switch activity {
             case let .preparing(id, completed, total):
@@ -333,6 +342,13 @@ extension Workspace {
                 statuses.append(JobStatus(id: record?.commandID ?? id, workflow: .export, phase: stopRequested ? .stopping : .running,
                                           destination: record?.manifest.destination,
                                           message: exports.jobError(for: id), canStop: !stopRequested))
+            }
+        }
+        if let server = serverReview {
+            for job in server.templateRuns {
+                var status = job.execution.jobStatus
+                status.isQueued = !job.started
+                statuses.append(status)
             }
         }
         if let catalog = captureOneCatalogStatus { statuses.append(catalog) }
@@ -389,10 +405,24 @@ extension Workspace {
         case .export:
             Task { await exports.stop(jobID: current.id) }
         case .application:
-            if let index = transferWorkflow.fileJobs.firstIndex(where: { $0.status.id == current.id }) {
+            if current.id == serverReview?.copyStatus?.id || serverReview?.waitingTrash.contains(where: { $0.id == current.id }) == true {
+                serverReview?.stopCopy(current.id)
+            } else if let index = transferWorkflow.fileJobs.firstIndex(where: { $0.status.id == current.id }) {
                 transferWorkflow.fileJobs[index].status.phase = .stopping
                 if index == 0 { cancelPhotoTransferConflict() }
                 transferWorkflow.fileJobs[index].task.cancel()
+            } else if exports.serverHandoff?.id == current.id {
+                exports.serverHandoff?.phase = .stopping
+                exports.serverHandoff?.canStop = false
+                exports.applicationOpenTask?.cancel()
+            } else if current.id == serverReview?.downloadStatus?.id {
+                serverReview?.stopDownload()
+            } else if current.id == serverReview?.subfolderScan?.id {
+                serverReview?.stopReadingSubfolders()
+            } else if let handoff = serverReview?.finderHandoff, current.id == handoff.status?.id {
+                handoff.stop()
+            } else if let handoff = serverReview?.previewHandoff, current.id == handoff.status?.id {
+                handoff.stop()
             } else if current.id == reviewUndoProgress?.id {
                 reviewUndoProgress?.phase = .stopping
                 reviewUndoTask?.cancel()
@@ -402,6 +432,10 @@ extension Workspace {
             printJobStatus?.canStop = false
             printTask?.cancel()
         case .batchMetadata, .embedMetadata:
+            if let job = serverReview?.templateRuns.first(where: { $0.execution.jobID == current.id }) {
+                job.execution.stopRequested = true
+                return
+            }
             if let stopped = metadataSaves.requestStop(for: current.id),
                case let .embed(progress) = stopped.operation {
                 recordJobLog(jobID: current.id, workflow: .embedMetadata, step: "Stop requested",

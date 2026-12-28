@@ -10,13 +10,15 @@ struct FolderSidebarView: View {
     @Environment(\.reviewFocusCoordinator) private var coordinator
     @State private var navigation = FolderListFocus()
     @State private var selection: RowID?
-    @State private var highlightedRow: RowID?
+    @State private var highlightedRow: (row: RowID, location: BrowserSelection)?
     @State private var selectionRecovery: Task<Void, Never>?
     @State private var typeahead = ""
     @State private var lastTypeahead: ContinuousClock.Instant?
     @FocusState private var listFocused: Bool
     @State private var roots: [RowID: FolderSidebarNode] = [:]
     @State private var sectionDrag = PaneDragController<FolderSection>()
+    @AppStorage("reviewFolderSidebarRemoteExpanded") private var remoteExpanded = true
+    @State private var collapsedServers = Set<ServerFolderRow>()
     @AppStorage("reviewFolderSidebarOpenExpanded") private var openExpanded = true
     @AppStorage("reviewFolderSidebarFavoritesExpanded") private var favoritesExpanded = true
     @AppStorage("reviewFolderSidebarSectionOrder") private var storedSectionOrder = ""
@@ -33,9 +35,14 @@ struct FolderSidebarView: View {
                 applyStoredDisclosure()
                 scheduleSelectionSynchronization()
             }
-            .onChange(of: browserSelection, initial: true) { _, _ in
-                highlightedRow = nil
+            .onChange(of: browserSelection, initial: true) { _, location in
+                // The next arrow can arrive after the folder opens but before
+                // SwiftUI delivers this change. Keep that newer highlight.
+                if highlightedRow?.location != location { highlightedRow = nil }
                 scheduleSelectionSynchronization()
+            }
+            .onChange(of: workspace.serverFolders.items) { before, after in
+                if after.count > before.count { remoteExpanded = true }
             }
             .onChange(of: visibleIDs) { _, _ in scheduleSelectionSynchronization() }
             .onChange(of: workspace.browser.error) { _, error in
@@ -108,6 +115,8 @@ struct FolderSidebarView: View {
     }
 
     enum RowID: Hashable {
+        case addRemote
+        case remote(ServerFolderRow)
         case add(FolderSection)
         case open(UUID)
         case openChild(parent: UUID, path: String)
@@ -137,17 +146,18 @@ struct FolderSidebarView: View {
         let open: [OpenFolderRows]
         let favorites: [FolderReference]
         let favoriteNodes: [String: FolderSidebarNode]
+        let remote: [ServerFolderRow]
         let openExpanded: Bool
         let favoritesExpanded: Bool
 
         // Keep empty panes out of the window's Tab cycle even though their buttons are visible.
         var hasVisibleFolders: Bool {
-            (openExpanded && !open.isEmpty) || (favoritesExpanded && !favorites.isEmpty)
+            !remote.isEmpty || (openExpanded && !open.isEmpty) || (favoritesExpanded && !favorites.isEmpty)
         }
 
         func node(for row: RowID) -> FolderSidebarNode? {
             switch row {
-            case .add: nil
+            case .add, .addRemote, .remote: nil
             case .open(let id): open.first { $0.id == id }?.node
             case .favorite(let path): favoriteNodes[path]
             case .openChild(let id, let path):
@@ -159,6 +169,7 @@ struct FolderSidebarView: View {
 
         func parent(of row: RowID) -> RowID? {
             switch row {
+            case .remote(let row): return row.parent.map(RowID.remote)
             case .openChild(let id, let path):
                 guard let folder = open.first(where: { $0.id == id }) else { return nil }
                 let components = URL(filePath: path).standardizedFileURL.pathComponents
@@ -233,11 +244,12 @@ struct FolderSidebarView: View {
     private struct BrowserSelection: Equatable {
         let path: String?
         let origin: FolderBrowserOrigin?
+        let remotePath: ServerFolderRow?
     }
 
     private var browserSelection: BrowserSelection {
         BrowserSelection(path: workspace.browser.current?.reference.path,
-                         origin: workspace.browser.preferredSelection)
+                         origin: workspace.browser.preferredSelection, remotePath: workspace.serverReview?.currentRow)
     }
 
     private func synchronizeRoots() {
@@ -277,11 +289,28 @@ struct FolderSidebarView: View {
                     favorites: workspace.favorites,
                     favoriteNodes: Dictionary(uniqueKeysWithValues: workspace.favorites.compactMap { reference in
                         roots[.favorite(reference.path)].map { (reference.path, $0) }
-                    }), openExpanded: openExpanded, favoritesExpanded: favoritesExpanded)
+                    }), remote: remotePaths, openExpanded: openExpanded, favoritesExpanded: favoritesExpanded)
+    }
+
+    private var remotePaths: [ServerFolderRow] {
+        guard remoteExpanded else { return [] }
+        var result = [ServerFolderRow]()
+        func append(_ row: ServerFolderRow) {
+            result.append(row)
+            guard !collapsedServers.contains(row), let server = session(for: row), server.connected else { return }
+            for name in server.folders[row.path] ?? [] { append(row.child(name)) }
+        }
+        for folder in workspace.serverFolders.items { append(ServerFolderRow(folder: folder, path: folder.path)) }
+        return result
+    }
+
+    private func session(for row: ServerFolderRow) -> ServerReview? {
+        guard let server = workspace.serverReview, server.location?.id == row.folder.id else { return nil }
+        return server
     }
 
     private func orderedRows(_ rows: SidebarRows) -> [RowID] {
-        sectionOrder.flatMap { section -> [RowID] in
+        let local = sectionOrder.flatMap { section -> [RowID] in
             let header = RowID.add(section)
             switch section {
             case .open:
@@ -295,6 +324,75 @@ struct FolderSidebarView: View {
                     [.favorite(reference.path)] + (rows.favoriteNodes[reference.path]?.visibleDescendants ?? []).map {
                         .favoriteChild(root: reference.path, path: $0.id)
                     }
+                }
+            }
+        }
+        return local + [.addRemote] + rows.remote.map(RowID.remote)
+    }
+
+    private func openRemote(_ row: ServerFolderRow) {
+        collapsedServers.remove(row)
+        workspace.openServerFolder(row.folder, path: row.path)
+    }
+
+    private func addRemote() {
+        remoteExpanded = true
+        workspace.presentAddServerFolder()
+    }
+
+    private func remoteRow(_ row: ServerFolderRow) -> some View {
+        let id = RowID.remote(row)
+        let server = session(for: row)
+        let children = server?.folders[row.path] ?? []
+        let expanded = !collapsedServers.contains(row)
+        return selectableRow(id) {
+            HStack(spacing: 3) {
+                if !children.isEmpty || server?.folders[row.path] == nil {
+                    Button {
+                        if server?.folders[row.path] == nil { openRemote(row) }
+                        else if expanded { collapsedServers.insert(row) }
+                        else { collapsedServers.remove(row) }
+                    } label: {
+                        Image(systemName: !children.isEmpty && expanded ? "chevron.down" : "chevron.right")
+                            .font(.caption.bold()).frame(width: 12)
+                    }.buttonStyle(.plain).focusable(false)
+                    .accessibilityLabel("Show folders in " + row.name)
+                } else { Color.clear.frame(width: 12, height: 1) }
+                FolderSidebarRow(row: id, name: row.name, path: ([row.folder.host] + row.path).joined(separator: "/"),
+                                 problem: row.folder.parked != nil ? "Folder removed" : (row.isRoot ? server?.problem : nil),
+                                 includesSubfolders: server?.includesSubfolders(at: row.path) == true,
+                                 activate: { activateRow(id) { openRemote(row) } }) {
+                    if row.isRoot, let server {
+                        if server.loading { ProgressView().controlSize(.small) }
+                        else if !server.connected { Image(systemName: "network.slash").help("Disconnected") }
+                        else if !server.writable { Image(systemName: "lock").help("Read-only") }
+                    }
+                }
+            }
+            .padding(.leading, CGFloat(min(9, row.path.count - row.folder.path.count)) * 12)
+            .reviewPhotoDrop(workspace: workspace, into: server.map { session in
+                row.path.dropFirst(session.basePath.count).reduce(ServerFolder.displayRoot) {
+                    $0.appendingPathComponent($1, isDirectory: true)
+                }
+            })
+            .contextMenu {
+                Button("Open Folder") { openRemote(row) }
+                Button(ShortcutCommand.copyFolderPath.title, systemImage: "doc.on.doc",
+                       action: ServerFolder.copyPathAction(row.path).perform)
+                if let server {
+                    ServerSubfoldersToggle(server: server, path: row.path)
+                    let info = server.infoAction(for: row.path, in: window)
+                    Button("Get Info", systemImage: "info.circle", action: info.perform).disabled(!info.isEnabled)
+                    ServerFolderEditMenu(server: server, source: row.path, window: window)
+                }
+                if let server, server.currentRow == row || row.isRoot {
+                    ServerFolderActions(server: server)
+                }
+                Divider()
+                if row.isRoot {
+                    Button("Remove from Sidebar") { workspace.removeServerFolder(row.folder) }
+                } else if let server {
+                    Button("Add to Remote") { server.pin(row.path) }
                 }
             }
         }
@@ -316,6 +414,25 @@ struct FolderSidebarView: View {
                 }
                 .listSectionSeparator(.hidden)
             }
+            Section {
+                HStack(spacing: 4) {
+                    DisclosureGroup(isExpanded: $remoteExpanded) { EmptyView() } label: {
+                        Text("Remote").font(SidebarTypography.sectionHeading)
+                            .frame(maxWidth: .infinity, minHeight: 29, alignment: .leading)
+                    }
+                    .focusable(false)
+                    PaneIconButton(title: "Add Server Folder…", symbol: "plus",
+                                   isHighlighted: showsKeyboardFocus && selection == .addRemote) { addRemote() }
+                        .focusable(false)
+                        .accessibilityIdentifier("folders-add-remote")
+                }
+                .padding(.vertical, 2)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("folders-section-remote")
+                .listRowInsets(EdgeInsets())
+                .tag(RowID.addRemote)
+                ForEach(rows.remote, id: \.self) { row in remoteRow(row) }
+            }.listSectionSeparator(.hidden)
         }
         .listStyle(.sidebar)
         .environment(\.folderSidebarHighlights, FolderSidebarHighlights(
@@ -338,8 +455,14 @@ struct FolderSidebarView: View {
             return moveSelection(1, rows: rows)
         }
         .onKeyPress(.rightArrow, phases: .down) { _ in
-            guard !isInteractionBlocked, let selection, visibleIDs.contains(selection),
-                  let node = rows.node(for: selection) else { return .ignored }
+            guard !isInteractionBlocked, let selection, visibleIDs.contains(selection) else { return .ignored }
+            if case .remote(let path) = selection {
+                if collapsedServers.remove(path) != nil { return .handled }
+                if let first = session(for: path)?.folders[path.path]?.first { return highlight(.remote(path.child(first))) }
+                openRemote(path)
+                return .handled
+            }
+            guard let node = rows.node(for: selection) else { return .ignored }
             if node.isExpanded {
                 guard let child = node.children.first else { return .ignored }
                 let childID: RowID
@@ -348,23 +471,27 @@ struct FolderSidebarView: View {
                 case .favorite(let path): childID = .favoriteChild(root: path, path: child.id)
                 default: return .ignored
                 }
-                highlightedRow = childID
-                assignSelection(childID, visibleIDs: visibleIDs)
+                guard visibleIDs.contains(childID) else { return .ignored }
+                return highlight(childID)
             } else {
                 guard !node.children.isEmpty || ungrantedFavorite(for: selection) != nil else { return .ignored }
-                highlightedRow = selection
+                highlightedRow = (selection, browserSelection)
                 setFolderExpanded(true, node: node, row: selection)
             }
             return .handled
         }
         .onKeyPress(.leftArrow, phases: .down) { _ in
             guard !isInteractionBlocked, let selection, visibleIDs.contains(selection) else { return .ignored }
+            if case .remote(let path) = selection, !collapsedServers.contains(path),
+               session(for: path)?.folders[path.path]?.isEmpty == false {
+                collapsedServers.insert(path)
+                return .handled
+            }
             if let node = rows.node(for: selection), node.isExpanded, !node.children.isEmpty {
-                highlightedRow = selection
+                highlightedRow = (selection, browserSelection)
                 setFolderExpanded(false, node: node, row: selection)
             } else if let parent = rows.parent(of: selection), visibleIDs.contains(parent) {
-                highlightedRow = parent
-                assignSelection(parent, visibleIDs: visibleIDs)
+                return highlight(parent)
             } else { return .ignored }
             return .handled
         }
@@ -577,7 +704,10 @@ struct FolderSidebarView: View {
         typeahead += characters
         func match(_ query: String) -> RowID? {
             ids.first { row in
-                guard let name = reference(for: row, rows: rows)?.name else { return false }
+                let name: String
+                if case .remote(let path) = row { name = path.name }
+                else if let local = reference(for: row, rows: rows)?.name { name = local }
+                else { return false }
                 return name.localizedStandardContains(query) && name.range(of: query, options: [.anchored, .caseInsensitive]) != nil
             }
         }
@@ -592,14 +722,14 @@ struct FolderSidebarView: View {
 
     private func highlight(_ row: RowID) -> KeyPress.Result {
         selectionRecovery?.cancel()
-        highlightedRow = row
+        highlightedRow = (row, browserSelection)
         selection = row
         return .handled
     }
 
     private func reference(for row: RowID, rows: SidebarRows) -> FolderReference? {
         switch row {
-        case .add: nil
+        case .add, .addRemote, .remote: nil
         case .open(let id): rows.open.first { $0.id == id }?.root.reference
         case .openChild(_, _), .favoriteChild(_, _): rows.node(for: row)?.reference
         case .favorite(let path): rows.favorites.first { $0.path == path }
@@ -611,6 +741,8 @@ struct FolderSidebarView: View {
         highlightedRow = nil
         typeahead = ""
         switch row {
+        case .remote(let path): openRemote(path)
+        case .addRemote: addRemote()
         case .add(let section):
             addFolder(to: section)
         case .open(let id):
@@ -631,6 +763,7 @@ struct FolderSidebarView: View {
     }
 
     private func preferredRow(in rows: SidebarRows) -> RowID? {
+        if let current = workspace.serverReview?.currentRow { return .remote(current) }
         guard let current = workspace.browser.current?.reference else { return nil }
         switch workspace.browser.preferredSelection {
         case .folders(let id, let path):
@@ -663,7 +796,7 @@ struct FolderSidebarView: View {
             guard !Task.isCancelled else { return }
             let rows = sidebarRows
             let ids = Set(orderedRows(rows))
-            var row = highlightedRow ?? preferredRow(in: rows)
+            var row = highlightedRow?.row ?? preferredRow(in: rows)
             var visited: Set<RowID> = []
             while let current = row, !ids.contains(current) {
                 guard visited.insert(current).inserted else { row = nil; break }
@@ -923,7 +1056,8 @@ private struct FolderSidebarRow<Actions: View>: View {
         HStack(spacing: 4) {
             Button(action: activate) {
                 HStack(spacing: 6) {
-                    FolderSidebarIcon(includesSubfolders: includesSubfolders, sidebarFocused: highlights.hasFocus)
+                    if case .remote(let entry) = row, entry.isRoot && entry.path.isEmpty { Image(systemName: "server.rack").foregroundStyle(.secondary) }
+                    else { FolderSidebarIcon(includesSubfolders: includesSubfolders, sidebarFocused: highlights.hasFocus) }
                     Text(verbatim: name)
                         .font(SidebarTypography.item)
                         .fontWeight(opened ? .semibold : nil)

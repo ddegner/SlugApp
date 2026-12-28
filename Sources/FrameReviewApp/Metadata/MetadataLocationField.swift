@@ -47,7 +47,7 @@ struct MetadataLocationField: View {
     }
 
     private var availabilityHelp: String {
-        if !lookupEnabled { return "Turn on Look Up Missing Location Data in Settings → Location Data to use GPS." }
+        if !lookupEnabled { return "To use GPS, turn on “\(CommandOption.autoLocation.title)” in Settings → Location Data." }
         if !allowsGPS { return "The Location Created rule takes precedence over GPS." }
         switch availability {
         case nil: return "GPS is checked for each selected photo when you apply the template."

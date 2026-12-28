@@ -31,6 +31,7 @@ extension Workspace {
     func usesWorkspaceHistory(_ direction: ReviewHistoryDirection, in window: NSWindow) -> Bool {
         guard permitsReviewCommands(in: window) else { return false }
         guard window.firstResponder is NSText else { return true }
+        if let serverReview { return !serverReview.dirty && metadataHistoryEditor(in: window) != nil }
         guard let (identity, editor) = metadataHistoryEditor(in: window), !editor.hasMarkedText() else { return false }
         if editorialPastes[identity.captureID] != nil { return false }
         let session = draftStore.session(for: identity.captureID)
@@ -41,6 +42,11 @@ extension Workspace {
     /// Find Commands is a sheet. Resolve the workspace step before the
     /// sheet goes away and never substitute a newer step on dismissal.
     func workspaceHistoryAction(_ direction: ReviewHistoryDirection) -> ReviewCommandAction {
+        guard let tab = activeTab else { return historyAction(direction) }
+        return photoSource(for: tab)?.historyAction(direction) ?? .unavailable
+    }
+
+    func historyAction(_ direction: ReviewHistoryDirection) -> ReviewCommandAction {
         let step = reviewUndoHistory.next(direction)
         var action = ReviewCommandAction(isEnabled: step != nil && reviewUndoTask == nil && !reviewInteractionBlocked) {
             guard self.reviewUndoHistory.next(direction) === step else { return }
@@ -52,6 +58,12 @@ extension Workspace {
 
     /// Unsubmitted text changes belong to AppKit. A published save uses its verified file receipt.
     func handleReviewHistoryShortcut(_ direction: ReviewHistoryDirection, in window: NSWindow) -> Bool {
+        if serverReview != nil {
+            guard usesWorkspaceHistory(direction, in: window) else { return false }
+            let action = workspaceHistoryAction(direction)
+            if action.isEnabled { action.perform() }
+            return true
+        }
         if usesWorkspaceHistory(direction, in: window) {
             runReviewHistory(direction)
             return true
@@ -78,10 +90,7 @@ extension Workspace {
     func beginReviewAction(
         _ name: String, leases: [FolderLease], targets: Set<String>, recorder: MetadataChangeRecorder? = nil, id: UUID = UUID()
     ) -> ReviewHistoryAction {
-        let action = ReviewHistoryAction(name: name, leases: leases, targets: targets,
-                                         recorder: recorder ?? MetadataChangeRecorder(budget: reviewUndoHistory.budget), id: id)
-        reviewUndoHistory.begin(action)
-        return action
+        reviewUndoHistory.begin(name, leases: leases, targets: targets, recorder: recorder, id: id)
     }
 
     func finishMetadataReviewAction(_ action: ReviewHistoryAction, succeeded: Bool) {
@@ -308,6 +317,8 @@ extension Workspace {
     private func applyReviewHistory(_ effect: ReviewHistoryEffect, action: ReviewHistoryAction,
                                     direction: ReviewHistoryDirection, jobID: UUID) async throws {
         switch effect {
+        case .serverEdit:
+            throw HandoffAdmissionError(reason: "Open the original server folder to undo this edit.")
         case let .metadata(files, labels):
             try validateHistoryLabels(labels, direction: direction)
             // Admission has already excluded other writers. Publish the same

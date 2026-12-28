@@ -74,6 +74,19 @@ struct WorkspaceView: View {
             ReviewWindowKeyMonitor(workspace: workspace, role: .contactSheet)
                 .allowsHitTesting(false).accessibilityHidden(true)
         }
+        .sheet(item: $workspace.serverTrash) { browser in
+            ServerTrashSheet(browser: browser)
+        }
+        .sheet(item: $workspace.serverCopyDraft) { draft in
+            ServerCopySheet(draft: draft)
+        }
+        .sheet(isPresented: $workspace.addingServerFolder) {
+            AddServerFolderView(workspace: workspace) { folder in
+                showsSources = true
+                workspace.addingServerFolder = false
+                workspace.openServerFolder(folder)
+            }
+        }
         .environment(\.reviewDefaults, workspace.defaults)
         .environment(\.reviewFocusCoordinator, workspace.focusCoordinator(for: .contactSheet))
         .focusedSceneValue(\.reviewWindowCommands, commandContext)
@@ -99,7 +112,7 @@ struct WorkspaceView: View {
         .toolbar(id: ReviewWindow.contactSheet.toolbarIdentifier) {
             reviewToolbarItem("contact-sheet.folder-name", in: colorScheme) {
                 ReviewToolbarTitle(title: workspace.activeTab?.title ?? "Contact Sheet", label: "Folder Name",
-                                   dragTarget: workspace.activeTab.map { .folder($0.lease.url) },
+                                   dragTarget: workspace.activeTab.flatMap { $0.isRemote ? nil : .folder($0.lease.url) },
                                    icon: .folder(includesSubfolders: workspace.activeTab?.includesSubfolders == true),
                                    rename: workspace.activeTab.flatMap { tab in
                     tab.canWrite && workspace.reviewCommandAction(.renameFolder, surfaceMode: .grid).isEnabled
@@ -369,26 +382,26 @@ private struct ContactSheetGridHost: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ContactSheetFolderDrawerView(workspace: workspace, tab: tab)
-                .reviewWindowControl()
-                .frame(height: tab.folderDrawer.isOpen ? ContactSheetFolderShelf.height : 0)
-                .clipped()
-                .allowsHitTesting(tab.folderDrawer.isOpen)
-                .accessibilityHidden(!tab.folderDrawer.isOpen)
-        ZStack {
-            ReviewGrid(
-                workspace: workspace, tab: tab, lease: tab.lease, layout: tab.layoutGeneration,
-                selected: tab.selection, focus: tab.focus, revealRequest: tab.contactSheetReveal,
-                marks: workspace.marksStore.tileRevision,
-                rename: workspace.transferWorkflow.renames,
-                thumbnailSize: workspace.preferences.thumbnailSize, preferPairedJPEG: workspace.preferences.preferPairedJPEG,
-                ingestPresentation: tab.ingestGridPresentation
-            )
-            .id(tab.id)
-            if tab.visible.isEmpty && !tab.showsPlannedIngestSlots {
-                ReviewEmptyState(workspace: workspace, tab: tab, window: .contactSheet)
+            if tab.folderDrawer.isOpen {
+                ContactSheetFolderDrawerView(workspace: workspace, tab: tab)
+                    .reviewWindowControl()
+                    .frame(height: ContactSheetFolderShelf.height)
+                    .clipped()
             }
-        }
+            ZStack {
+                ReviewGrid(
+                    workspace: workspace, tab: tab, lease: tab.lease, layout: tab.layoutGeneration,
+                    selected: tab.selection, focus: tab.focus, revealRequest: tab.contactSheetReveal,
+                    marks: workspace.marksStore.tileRevision,
+                    rename: workspace.transferWorkflow.renames,
+                    thumbnailSize: workspace.preferences.thumbnailSize, preferPairedJPEG: workspace.preferences.preferPairedJPEG,
+                    ingestPresentation: tab.ingestGridPresentation
+                )
+                .id(tab.id)
+                if tab.visible.isEmpty && !tab.showsPlannedIngestSlots {
+                    ReviewEmptyState(workspace: workspace, tab: tab, window: .contactSheet)
+                }
+            }
         }
     }
 }
@@ -423,7 +436,9 @@ struct ReviewFolderUnavailableView: View {
 
     var body: some View {
         Group {
-            if tab.isDriveDisconnected {
+            if let server = workspace.serverReview, server.tab === tab {
+                ServerUnavailableView(server: server)
+            } else if tab.isDriveDisconnected {
                 Text("Drive disconnected.").font(.headline)
             } else {
                 ContentUnavailableView {
@@ -465,6 +480,10 @@ struct WorkspaceStatusBar: View {
 
     @ViewBuilder
     private func photoCount(_ tab: ReviewTab) -> some View {
+        if let server = workspace.serverReview, server.tab === tab {
+            if server.filterRemaining > 0 { Text("Reading metadata · \(server.filterRemaining) left") }
+            if server.busy { ProgressView().controlSize(.small).accessibilityLabel("Working on remote photos") }
+        }
         let arrivals = tab.visibleArrivals
         if tab.mode != .survey, !arrivals.isEmpty {
             let action = workspace.arrivalAction(in: tab, arrivals: arrivals)
@@ -771,18 +790,16 @@ enum WorkspaceSettingsPane {
 
     var height: CGFloat {
         switch self {
-        case .review: 330
-        case .creatorDefaults: 530
-        case .metadata: 390
-        case .locationData: 590
-        case .shortcuts: 520
+        case .review: 312
+        case .metadata: 332
+        case .locationData: 448
+        case .creatorDefaults, .shortcuts: 612
         }
     }
 }
 
 struct SettingsView: View {
     @Bindable var workspace: Workspace
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         TabView(selection: $workspace.settingsPane) {
@@ -812,13 +829,12 @@ struct SettingsView: View {
                 ShortcutSettingsView(library: workspace.shortcutLibrary)
             }
         }
-        .frame(width: workspace.settingsPane == .shortcuts || workspace.settingsPane == .creatorDefaults ? 720 : 535,
-               height: workspace.settingsPane.height)
+        .frame(width: 660, height: workspace.settingsPane.height)
     }
 
     private var reviewSettings: some View {
-        Form {
-            Section("Review") {
+        SettingsForm {
+            Section("Browsing") {
                 Toggle("Auto-advance after rating or tagging", isOn: $workspace.preferences.autoAdvance)
                     .commandOption(.advance)
                 Toggle(CommandOption.jpegPreview.title, isOn: $workspace.preferences.preferPairedJPEG)
@@ -842,14 +858,12 @@ struct SettingsView: View {
                     .commandOption(.card)
             }
         }
-        .formStyle(.grouped)
-        .scrollContentBackground(colorScheme == .dark ? .hidden : .automatic)
         .onChange(of: workspace.preferences) { _, _ in workspace.savePreferences() }
     }
 
     private var metadataSettings: some View {
-        Form {
-            Section("Metadata Read Order") {
+        SettingsForm {
+            Section {
                 Picker("Priority", selection: Binding(
                     get: { workspace.preferences.metadataReadOrder }, set: workspace.setMetadataReadOrder
                 )) {
@@ -859,11 +873,12 @@ struct SettingsView: View {
                 }
                 .accessibilityIdentifier("metadataReadOrder")
                 .commandOption(.readOrder)
-                Text("Each field comes from the first source that contains it. An explicit clear takes priority over older values.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+            } header: {
+                Text("Metadata Read Order")
+            } footer: {
+                Text("Each field comes from the first source that contains it. A deliberately cleared field stays empty.")
             }
-            Section("Save Metadata To") {
+            Section {
                 Toggle("XMP Sidecar", isOn: $workspace.preferences.writeXMPSidecars)
                     .toggleStyle(.checkbox)
                     .disabled(!workspace.preferences.canToggleDestination(\.writeXMPSidecars))
@@ -882,12 +897,12 @@ struct SettingsView: View {
                     .accessibilityIdentifier("metadataEmbedRAW")
                     .commandOption(.raw)
                     .help("Save inside supported RAW originals. Embedding changes the RAW file checksum.")
+            } header: {
+                Text("Save Metadata To")
+            } footer: {
                 Text("Standalone JPEGs and TIFFs save edits in the image by default. TIFFs with Content Credentials and formats without embedding support use their own XMP sidecar, such as Photo.tif.xmp.")
-                    .font(.callout).foregroundStyle(.secondary)
             }
         }
-        .formStyle(.grouped)
-        .scrollContentBackground(colorScheme == .dark ? .hidden : .automatic)
         .onChange(of: workspace.preferences) { _, _ in workspace.savePreferences() }
     }
 }

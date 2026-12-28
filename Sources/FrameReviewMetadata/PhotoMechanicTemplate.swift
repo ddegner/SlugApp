@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationXML)
+import FoundationXML
+#endif
 
 /// The Camera Bits XMP batch template format. Fields carried outside the apply mask are inactive.
 public enum PhotoMechanicTemplate {

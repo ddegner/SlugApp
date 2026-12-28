@@ -114,6 +114,13 @@ extension Workspace {
         transferWorkflow.ingestVolumes.loadInitialList(in: self)
     }
 
+    private func rememberRenameSettings(_ draft: RenameDraft) {
+        saved.renamePattern = draft.renamePattern
+        saved.renameNumber = draft.renameNumber
+        saved.renamePrefix = draft.prefix
+        saveWorkspace()
+    }
+
     func beginRename(in window: ReviewWindow? = nil, targets: [PhotoCapture]? = nil) {
         guard !hasReviewModal, let tab = activeTab else { return }
         let mode = window.map(reviewMode(for:)) ?? activeReviewMode
@@ -123,6 +130,10 @@ extension Workspace {
         if let pattern = saved.renamePattern { draft.renamePattern = pattern }
         draft.renameNumber = saved.renameNumber ?? "0001"
         draft.renameSlug = draft.folderSlug
+        if tab.isRemote, let server = serverReview {
+            draft.serverGeneration = server.generation
+            draft.renameSlug = CopyPhotoOptions.folderSlug(server.path.last ?? server.shareName)
+        }
         draft.renameWindow = window ?? keyReviewWindow
         transferWorkflow.draft = draft
     }
@@ -147,10 +158,15 @@ extension Workspace {
                                      destination: capture.primary.url.path, message: block))
             return nil
         }
+        let recipe = RenameRecipe(prefix: "", exactStem: stem)
+        if tab.isRemote {
+            guard let server = serverReview, server.tab === tab else { return nil }
+            do { return try server.rename([capture], recipe: recipe) }
+            catch { server.message = error.localizedDescription; return nil }
+        }
         guard let operations else { return nil }
         let lease = tab.lease
         let selection = PhotoFileSelection([capture], lease: lease)
-        let recipe = RenameRecipe(prefix: "", exactStem: stem)
         let history = beginReviewAction("rename", leases: [lease], targets: [capture.id])
         let id = history.id
         acceptFileCommand(selection, transferID: id, access: .journal)
@@ -239,6 +255,21 @@ extension Workspace {
     func submitPhotoTransfer(_ draft: TransferDraft) -> Task<Void, Never>? {
         guard canEditTransferDraft(draft), draft.qualifies, draft.setupIssue == nil,
               draft is CopyDraft || draft is RenameDraft else { return nil }
+        if let rename = draft as? RenameDraft, let generation = rename.serverGeneration {
+            guard let server = serverReview, server.generation == generation, server.tab.lease === rename.source else {
+                rename.error = "Reopen Rename from the original server folder."
+                return nil
+            }
+            do {
+                let task = try server.rename(rename.renameCaptures, recipe: rename.renameRecipe())
+                rememberRenameSettings(rename)
+                finishTransferDraft(rename)
+                return task
+            } catch {
+                rename.error = error.localizedDescription
+                return nil
+            }
+        }
         let copy = draft as? CopyDraft
         let captures = copy?.matchingCopyCaptures ?? (draft as? RenameDraft)?.renameCaptures ?? []
         let name = copy == nil ? (captures.count == 1 ? "rename" : "photo renames") : "Copy Photos"
@@ -438,12 +469,7 @@ extension Workspace {
         }
         let leases = [draft.source, draft.primary, copyDestination].compactMap { $0 }
         if draft.rename { jobLeases[job.id] = leases }
-        if let draft = draft as? RenameDraft {
-            saved.renamePattern = draft.renamePattern
-            saved.renameNumber = draft.renameNumber
-            saved.renamePrefix = draft.prefix
-            saveWorkspace()
-        }
+        if let draft = draft as? RenameDraft { rememberRenameSettings(draft) }
         let renameOrigin = draft.rename ? tabs.first { $0.lease === draft.source } : nil
         transferWorkflow.task = start(job: job, leases: leases, firstRun: !alreadyPersisted && copyDestination == nil,
                              renameOrigin: renameOrigin, acceptedAction: draft.acceptedAction, inputs: draft.acceptedInputs, onCompletion: { [weak self] latest in
