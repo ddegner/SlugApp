@@ -37,46 +37,36 @@ struct FolderSidebarRowStyle: ViewModifier {
     }
 }
 
-struct FolderSidebarBranch<RowContent: View>: View {
-    let node: FolderSidebarNode
-    let source: AnyHashable
-    let observesListings: Bool
-    var needsInitialAccess = false
-    let rowID: (FolderReference) -> FolderSidebarView.RowID
-    let expand: (FolderSidebarNode, Bool) -> Void
-    let observe: (FolderSidebarNode) async -> Void
-    @ViewBuilder let row: (FolderSidebarNode) -> RowContent
+/// The native outline owns indentation, disclosure controls and row selection for every source.
+struct FolderSidebarBranch<Node: Identifiable, RowContent: View>: View {
+    let node: Node
+    let rowID: (Node) -> FolderSidebarView.RowID
+    let children: (Node) -> [Node]
+    let disclosure: (Node) -> Binding<Bool>?
+    let request: (Node) -> AnyHashable?
+    let observe: @MainActor (Node) async -> Void
+    @ViewBuilder let row: (Node) -> RowContent
 
     var body: some View {
-        let id = rowID(node.reference)
+        let id = rowID(node)
         Group {
-            if node.children.isEmpty && !needsInitialAccess {
-                row(node)
-            } else {
-                DisclosureGroup(isExpanded: Binding(
-                    get: { node.isExpanded }, set: { expand(node, $0) }
-                )) {
-                    if node.isExpanded {
-                        ForEach(node.children) { child in
-                            FolderSidebarBranch(node: child, source: source, observesListings: observesListings, rowID: rowID,
-                                                expand: expand, observe: observe, row: row)
+            if let expanded = disclosure(node) {
+                DisclosureGroup(isExpanded: expanded) {
+                    if expanded.wrappedValue {
+                        ForEach(children(node)) { child in
+                            FolderSidebarBranch(node: child, rowID: rowID, children: children, disclosure: disclosure,
+                                                request: request, observe: observe, row: row)
                         }
                     }
                 } label: {
                     row(node)
                 }
+            } else {
+                row(node)
             }
         }
         .modifier(FolderSidebarRowStyle(row: id))
         .tag(id)
-        .task(id: Request(source: source, isVisible: observesListings)) {
-            if observesListings && !needsInitialAccess { await observe(node) }
-            else { node.clearAuthorization() }
-        }
-    }
-
-    private struct Request: Hashable {
-        let source: AnyHashable
-        let isVisible: Bool
+        .task(id: request(node)) { await observe(node) }
     }
 }

@@ -14,14 +14,16 @@ struct IssuedFolders {
     private var identities = [[String]: String]()
 
     mutating func remember(_ directory: Directory, refreshing: Bool = false) {
-        for (level, id) in directory.ancestors.enumerated() {
-            identities[Array(directory.path.prefix(level))] = id
-        }
-        identities[directory.path] = directory.dirID
-        for (name, id) in directory.index.childIDs {
-            let path = directory.path + [name]
-            // A watch must not silently retarget an already visible row.
+        // Neither a watch nor a sidebar disclosure may retarget an existing row.
+        func record(_ path: [String], _ id: String) {
             if !refreshing || identities[path] == nil { identities[path] = id }
+        }
+        for (level, id) in directory.ancestors.enumerated() {
+            record(Array(directory.path.prefix(level)), id)
+        }
+        record(directory.path, directory.dirID)
+        for (name, id) in directory.index.childIDs {
+            record(directory.path + [name], id)
         }
     }
 

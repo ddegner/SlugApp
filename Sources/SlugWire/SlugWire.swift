@@ -119,6 +119,7 @@ public struct RemoteHello: Codable, Sendable {
     public let batchTemplates: Bool?
     public let exportSources: Bool?
     public let folderInfo: Bool?
+    public let folderChildren: Bool?
     public let subfolders: Bool?
     public let copyPhotos: Bool?
     public let duplicatePhotos: Bool?
@@ -139,6 +140,7 @@ public struct RemoteHello: Codable, Sendable {
         batchTemplates = true
         exportSources = true
         folderInfo = true
+        folderChildren = true
         subfolders = true
         copyPhotos = true
         duplicatePhotos = true
@@ -243,6 +245,7 @@ public enum RemoteCommand: Codable, Sendable {
     case list(path: [String], known: String?)
     case listTree(path: [String], next: UUID?)
     case folderInfo(path: [String], next: UUID?, stop: Bool = false)
+    case folderChildren(path: [String])
     case watch(path: [String], priority: [String])
     case camera(ids: [String], preferJPEG: Bool)
     case fields(ids: [String], order: [String])
@@ -278,6 +281,7 @@ public enum RemoteReply: Codable, Sendable {
     case folder(RemoteFolder)
     case treePage(RemoteFolder, next: UUID?)
     case folderInfo(RemoteFolderInfo)
+    case folderChildren(path: [String], names: [String])
     case trashBatches([RemoteTrashBatch])
     case copyParent(RemoteCopyParent)
     case copyProgress(RemoteCopyProgress)

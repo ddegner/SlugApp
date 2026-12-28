@@ -292,6 +292,21 @@ final class Directory {
         }
     }
 
+    /// The sidebar and destination picker need immediate folders only.
+    func childFolders() throws -> [String] {
+        var current = stat()
+        try check(fstat(fd, &current))
+        var children = [String: String]()
+        try forEachEntry { name, entry in
+            if entry.st_mode & S_IFMT == S_IFDIR && entry.st_dev == current.st_dev {
+                children[name] = identity(entry)
+            }
+        }
+        try confirm()
+        index.childIDs = children
+        return children.keys.sorted()
+    }
+
     func listing(recursive: Bool = false) throws -> RemoteFolder {
         listingCount += 1
         let started = try stamp()

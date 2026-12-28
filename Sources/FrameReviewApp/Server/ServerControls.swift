@@ -33,7 +33,7 @@ struct ServerFolderActions: View {
         }
         Button(server.connected ? "Refresh" : "Reconnect") { server.open(server.path) }
             .disabled(server.busy || server.loading)
-        Button("Disconnect") { server.workspace?.disconnectServer() }
+        Button("Disconnect") { server.workspace?.disconnectServer(server) }
             .disabled(server.busy)
     }
 }

@@ -36,6 +36,8 @@ final class Workspace {
     var serverTrash: ServerTrashBrowser?
     let pendingServerSave: URL
     var serverReview: ServerReview?
+    // Only serverReview supplies photos and commands to the current Contact Sheet.
+    var idleServers: [UUID?: ServerReview] = [:]
     let printLayout: PrintLayoutModel
     @ObservationIgnored private var memoryPressureObserver: ReviewMemoryPressureObserver?
     let metadataSaves: MetadataSaveCoordinator
@@ -384,7 +386,7 @@ final class Workspace {
         reviewActivity = ReviewActivityState(restored: delivery.unverifiedOutcomes, defaults: defaults)
         exports = ExportWorkflow(root: support.appending(path: "Export", directoryHint: .isDirectory), jobLog: jobLog)
         media = MediaPipeline(cacheDirectory: cache)
-        serverFolders = ServerFolders(url: support.appending(path: "ServerFolders.json"),
+        serverFolders = ServerFolders(url: support.appending(path: "ServerFolders.json"), defaults: defaults,
                                       initial: supportDirectory == nil ? SlugProfile.accounts().first(where: { $0.profileID == nil }) : nil)
         printLayout = PrintLayoutModel(defaults: defaults, media: media)
         if let data = defaults.data(forKey: "reviewPreferences"),
@@ -564,7 +566,12 @@ final class Workspace {
             await jobLog.flush()
             guard saved else { return false }
             ready = unsavedMetadataWarning.map { confirm(.unsavedMetadata($0)) } ?? true
-            if ready { await printLayout.finishForQuit() }
+            if ready {
+                await printLayout.finishForQuit()
+                serverReview?.stop()
+                for server in idleServers.values { server.stop() }
+                idleServers.removeAll()
+            }
             return ready
         }
         quitPreparation = preparation
@@ -774,7 +781,7 @@ final class Workspace {
                              provisionalIngest: provisionalIngest)
             }) { return }
         }
-        if activateTab, !leaveSlugServer() { return }
+        if activateTab, !leaveSlugServer(keepingConnection: true) { return }
         if activateTab, recordsBrowserVisit { cancelSidebarFolderOpen() }
         let visit = recordsBrowserVisit ? (reference ?? folderReference(for: lease)) : nil
         if let visit { sidebarRoots.add(visit) }
@@ -877,7 +884,7 @@ final class Workspace {
             )
         }
         #endif
-        guard tabs.contains(where: { $0 === tab }), leaveSlugServer() else { return }
+        guard tabs.contains(where: { $0 === tab }), leaveSlugServer(keepingConnection: true) else { return }
         if activeID != tab.id, deferSelectionMetadataDeparture(resume: { [weak self, weak tab] in
             guard let tab else { return }
             self?.activate(tab, recordsBrowserVisit: recordsBrowserVisit)

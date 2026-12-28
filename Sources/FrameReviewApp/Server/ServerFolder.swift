@@ -13,6 +13,10 @@ struct ServerFolder: Codable, Hashable, Identifiable {
     var name: String
     var parked: UUID?
 
+    // The original pairing can appear before the first shortcut file is saved.
+    var disclosureKey: String { root == nil ? peer : id.uuidString }
+    var sidebarRoot: ServerFolderRow { ServerFolderRow(folder: self, path: path) }
+
     init(profile: SlugProfile, root: String?, path: [String], name: String = "") {
         id = UUID()
         profileID = profile.profileID
@@ -51,24 +55,33 @@ struct ServerFolder: Codable, Hashable, Identifiable {
     }
 }
 
-struct ServerFolderRow: Hashable {
+struct ServerFolderRow: Hashable, Identifiable {
     let folder: ServerFolder
     let path: [String]
 
+    var id: [String] { path }
     var name: String { isRoot ? folder.name : path.last ?? folder.name }
     var isRoot: Bool { path == folder.path }
-    var parent: Self? { isRoot ? nil : Self(folder: folder, path: Array(path.dropLast())) }
+    var parent: Self? { path.count > folder.path.count ? Self(folder: folder, path: Array(path.dropLast())) : nil }
     func child(_ name: String) -> Self { Self(folder: folder, path: path + [name]) }
 }
 
 @MainActor @Observable
 final class ServerFolders {
     private let url: URL
+    private let defaults: UserDefaults
+    private static let disclosureKey = "reviewServerFolderDisclosure"
+    private var expanded: [String: Set<[String]>] {
+        didSet { defaults.set(expanded.mapValues { Array($0) }, forKey: Self.disclosureKey) }
+    }
     private(set) var items = [ServerFolder]()
     private(set) var problem: String?
 
-    init(url: URL, initial: SlugProfile?) {
+    init(url: URL, defaults: UserDefaults, initial: SlugProfile?) {
         self.url = url
+        self.defaults = defaults
+        let paths = defaults.dictionary(forKey: Self.disclosureKey) as? [String: [[String]]] ?? [:]
+        expanded = paths.mapValues { Set($0) }
         do {
             let saved = try JSONDecoder().decode([ServerFolder].self, from: Data(contentsOf: url))
             guard Set(saved.map(\.id)).count == saved.count,
@@ -103,7 +116,30 @@ final class ServerFolders {
         return folder
     }
 
-    func remove(_ folder: ServerFolder) throws { try store(items.filter { $0.id != folder.id }) }
+    func remove(_ folder: ServerFolder) throws {
+        try store(items.filter { $0.id != folder.id })
+        expanded[folder.disclosureKey] = nil
+    }
+
+    func isExpanded(_ row: ServerFolderRow) -> Bool {
+        expanded[row.folder.disclosureKey]?.contains(row.path) == true
+    }
+
+    func setExpanded(_ value: Bool, for row: ServerFolderRow) {
+        let key = row.folder.disclosureKey
+        var paths = expanded[key] ?? []
+        if value { paths.insert(row.path) } else { paths.remove(row.path) }
+        if expanded[key] != paths { expanded[key] = paths }
+    }
+
+    func reveal(_ row: ServerFolderRow) {
+        // Open a shortcut on its first visit. Respect a later explicit collapse.
+        let key = row.folder.disclosureKey
+        var paths = expanded[key] ?? [row.folder.path]
+        guard row.path.starts(with: row.folder.path) else { return }
+        for depth in row.folder.path.count..<row.path.count { paths.insert(Array(row.path.prefix(depth))) }
+        if expanded[key] != paths { expanded[key] = paths }
+    }
 }
 
 extension ServerFolders {
@@ -129,5 +165,12 @@ extension ServerFolders {
             }
         }
         if items != revised { try store(revised) }
+        if let source = effect.source {
+            for folder in revised where folder.accepts(peer: peer, root: root) && folder.parked == nil {
+                let key = folder.disclosureKey
+                guard let paths = expanded[key], paths.contains(where: { $0.starts(with: source) }) else { continue }
+                expanded[key] = Set(paths.compactMap(effect.following).filter { $0.starts(with: folder.path) })
+            }
+        }
     }
 }

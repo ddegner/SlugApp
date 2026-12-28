@@ -4,6 +4,7 @@ import FrameReviewCore
 import SwiftUI
 import Testing
 @testable import FrameReviewApp
+@testable import SlugWorker
 
 @MainActor
 @Suite(.serialized)
@@ -303,6 +304,97 @@ struct FolderSidebarNavigationTests {
         try await wait(host) { outline.selectedRow == outline.numberOfRows - 3 && outline.numberOfRows >= 12 }
         #expect(workspace.browser.current?.reference.path == delivery.path)
         #expect(workspace.sidebarRoots.roots.count == 2)
+    }
+
+    @Test func remoteOutlineKeepsItsBranchesAndSessionWhileBrowsingLocally() async throws {
+        _ = NSApplication.shared
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let local = try fixture.folder("Local")
+        let archive = try fixture.folder("Archive")
+        _ = try fixture.folder("Archive/Shoot/Selects/Delivery")
+        let state = try fixture.folder("State")
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: state.path)
+        let profile = try JSONDecoder().decode(SlugProfile.self, from: Data(#"{"host":"studio","user":"editor","hostKey":"test"}"#.utf8))
+        let session = try InProcessServer(root: archive, state: state, peer: profile.namespace)
+        let workspace = fixture.workspace()
+        workspace.addTab(FolderLease(local))
+        await settle(workspace)
+        let localTab = try #require(workspace.activeTab)
+        defer { workspace.close(localTab) }
+        let shortcut = try workspace.serverFolders.add(ServerFolder(profile: profile, root: Directory.identifier(archive), path: []))
+        let remote = ServerReview(workspace: workspace, session: session, location: shortcut)
+        workspace.serverReview = remote
+        remote.attach()
+        remote.open([])
+        defer { remote.stop() }
+        let (host, window) = sidebar(workspace, defaults: fixture.defaults)
+        defer { window.close() }
+        let list = try await outline(in: host)
+        let root = 7
+        try await wait(host) { remote.connected && list.numberOfRows == root + 2 && list.selectedRow == root }
+        #expect(list.level(forRow: root) == list.level(forRow: 2))
+        #expect(list.level(forRow: root + 1) == list.level(forRow: root) + 1)
+        let original = remote.tab
+        let shoot = try #require(list.item(atRow: root + 1))
+        list.expandItem(shoot)
+        try await wait(host) { list.numberOfRows == root + 3 }
+        #expect(workspace.activeTab === original && remote.path.isEmpty && remote.navigation.back.isEmpty)
+
+        let localRoot = try #require(workspace.sidebarRoots.root(containing: local))
+        workspace.openSidebarRoot(localRoot)
+        await settle(workspace)
+        try await wait(host) { list.selectedRow == 2 && list.numberOfRows == root + 3 }
+        #expect(workspace.serverReview == nil && workspace.activeTab === localTab)
+        #expect(workspace.serverConnection(for: shortcut) === remote && remote.connected)
+        #expect(!remote.canNavigate && !remote.canEdit)
+        let watches = await session.watchCount
+        await remote.checkFolder()
+        #expect(await session.pings > 0)
+        #expect(await session.watchCount == watches)
+        let selects = try #require(list.item(atRow: root + 2))
+        list.expandItem(selects)
+        try await wait(host) { list.numberOfRows == root + 4 }
+        #expect(workspace.activeTab === localTab)
+        let (preview, previewWindow) = sidebar(workspace, defaults: fixture.defaults, role: .preview)
+        defer { previewWindow.close() }
+        let other = try await outline(in: preview)
+        try await wait(preview) { other.numberOfRows == root + 4 }
+        let previewShoot = try #require(other.item(atRow: root + 1))
+        other.collapseItem(previewShoot)
+        try await wait(host) { list.numberOfRows == root + 2 }
+        let collapsed = try #require(list.item(atRow: root + 1))
+        list.expandItem(collapsed)
+        try await wait(preview) { other.numberOfRows == root + 4 }
+        #expect(await session.folderReads == [["Shoot"], ["Shoot", "Selects"]])
+
+        workspace.openServerFolder(shortcut, path: ["Shoot", "Selects"])
+        try await wait(host) { !remote.loading && list.selectedRow == root + 2 && list.numberOfRows == root + 4 }
+        #expect(workspace.serverReview === remote && remote.connected)
+        #expect(await session.connections == 1)
+        #expect(await session.disconnects == 0)
+        workspace.activate(localTab)
+        workspace.disconnectServer(remote)
+        try await wait(host) { list.numberOfRows == root + 1 }
+        #expect(workspace.activeTab === localTab && workspace.serverConnection(for: shortcut) == nil)
+        #expect(!remote.connected)
+        let restored = fixture.workspace()
+        #expect(restored.serverFolders.isExpanded(shortcut.sidebarRoot.child("Shoot").child("Selects")))
+        #expect(restored.serverConnection(for: shortcut) == nil)
+        let (newHost, newWindow) = sidebar(restored, defaults: fixture.defaults)
+        defer { newWindow.close() }
+        let restoredList = try await outline(in: newHost)
+        try await wait(newHost) { restoredList.numberOfRows == root + 1 }
+        let reconnected = ServerReview(workspace: restored, session: session, location: shortcut)
+        restored.serverReview = reconnected
+        defer { reconnected.stop() }
+        reconnected.attach()
+        reconnected.open([])
+        try await wait(newHost) { restoredList.numberOfRows == root + 4 }
+        #expect(reconnected.path.isEmpty && reconnected.connected)
+        #expect(await session.connections == 2)
+        #expect(await session.disconnects == 1)
+        #expect(await session.folderReads == [["Shoot"], ["Shoot", "Selects"], ["Shoot"], ["Shoot", "Selects"]])
     }
 
     @Test func clickingRemotePlusOpensThePickerAndKeepsTheCurrentFolder() async throws {

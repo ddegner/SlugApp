@@ -61,7 +61,9 @@ You can keep browsing during the job. **Stop** leaves finished photos saved. **U
 
 Both commands use the selection or focused photo on the Contact Sheet, the inspected photo in Preview and the candidate in Compare. They require write access and support Undo. Slug reads and updates the files on the server.
 
-Right-click the active folder in **Remote** for **Save to**, **Include Companions**, **Refresh**, **Retry Write Access** when read-only, or **Disconnect**. Click a local folder to return to local work.
+Right-click the active folder in **Remote** for **Save to**, **Include Companions**, **Refresh**, **Retry Write Access** when read-only, or **Disconnect**. Opening a local folder or another server keeps your connection and expanded folders in place. To release the connection while you work locally, right-click the server in **Remote** and choose **Disconnect**.
+
+Use the disclosure triangle to browse subfolders in either window. With an updated worker, expanding a connected folder leaves your Contact Sheet in place. Earlier workers open the folder to list its children. Slug remembers which branches you expanded and shows them when you connect again.
 
 The [folder feature matrix](folder-feature-matrix.md) compares the two ways of working. The Light Table includes tagged photos even when sheet filters hide them. New photos appear without moving you away from your caption. Click the arrival count or use **Jump to Newest Photo** to see the latest one.
 

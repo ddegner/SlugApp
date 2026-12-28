@@ -35,19 +35,6 @@ extension Directory {
         try Directory(root: root, expected: rootID, path: path)
     }
 
-    /// Destination browsing needs only folder names. Do not issue new photo IDs
-    /// or build a second copy of a large Contact Sheet.
-    func copyChildren() throws -> [String] {
-        var current = stat()
-        try check(fstat(fd, &current))
-        var children: [String] = []
-        try forEachEntry { name, entry in
-            if entry.st_mode & S_IFMT == S_IFDIR && entry.st_dev == current.st_dev { children.append(name) }
-        }
-        try confirm()
-        return children.sorted()
-    }
-
     func makeFolder(_ path: [String]) throws -> Directory {
         guard path.starts(with: self.path), path.count <= 64, path.allSatisfy(SlugWire.isLeaf) else {
             throw RemoteError("Choose a folder within this share.")

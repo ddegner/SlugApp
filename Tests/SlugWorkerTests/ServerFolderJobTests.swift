@@ -24,6 +24,35 @@ extension SlugWorkerTests {
         return source
     }
 
+    func testFolderDisclosureLeavesPhotosWatchAndCopyDestinationIntact() throws {
+        try fixture { root, state, worker in
+            let source = try exampleFolder(root)
+            try jpeg.write(to: root.appendingPathComponent("Frame.jpg"))
+            try FileManager.default.createSymbolicLink(at: source.appendingPathComponent("Link"), withDestinationURL: state)
+            let reader = try SlugWorker(root: root, expected: Directory.identifier(root), state: state)
+            guard case .hello(let hello) = try reader.execute(.hello(version: SlugWire.version)) else { return XCTFail() }
+            XCTAssertFalse(hello.writable)
+            XCTAssertEqual(hello.folderChildren, true)
+            for session in [reader, worker] {
+                let id = try XCTUnwrap(listing(session).photos.first?.id)
+                guard case .folderChildren(let path, let names) = try session.execute(.folderChildren(path: ["Shoot"])) else {
+                    return XCTFail("Missing child folders")
+                }
+                XCTAssertEqual(path, ["Shoot"])
+                XCTAssertEqual(names, ["Day"])
+                XCTAssertThrowsError(try session.execute(.folderChildren(path: ["Shoot", "Link"])))
+                guard case .fields(let fields) = try session.execute(.fields(ids: [id], order: order)) else { return XCTFail() }
+                XCTAssertNotNil(fields[id])
+                guard case .unchanged = try session.execute(.watch(path: [], priority: [id])) else { return XCTFail() }
+            }
+            guard case .copyParent(let parent) = try worker.execute(.copyParent(path: [])) else { return XCTFail() }
+            _ = try worker.execute(.folderChildren(path: ["Shoot"]))
+            let moved = try runFolder(.beginFolder(job: UUID(), source: ["Shoot", "Day"], base: [],
+                                                   operation: .move(parent: parent.token)), on: worker)
+            XCTAssertEqual(moved.folder?.destination, ["Day"])
+        }
+    }
+
     func testFolderDuplicateKeepsAllFilesAndEmptyDirectoriesAndReversesOnce() throws {
         try fixture { root, _, worker in
             let source = try exampleFolder(root)
@@ -153,6 +182,7 @@ extension SlugWorkerTests {
             try refuse(["Shoot", "Day"])
             try fm.moveItem(at: original, to: root.appendingPathComponent("Original"))
             try exampleFolder(root)
+            _ = try worker.execute(.folderChildren(path: ["Shoot"]))
             try refuse(["Shoot"])
             _ = try listing(worker)
             try fm.createSymbolicLink(at: original.appendingPathComponent(".hidden"), withDestinationURL: state)

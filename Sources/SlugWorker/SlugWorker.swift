@@ -79,6 +79,12 @@ public final class SlugWorker {
         switch command {
         case .hello: throw RemoteError("Invalid greeting.")
         case .ping: return .ok
+        case .folderChildren(let path):
+            // Disclosure must leave the current photo IDs, watch and copy destination intact.
+            let folder = try directory.copyFolder(path)
+            let names = try folder.childFolders()
+            issuedFolders.remember(folder, refreshing: true)
+            return .folderChildren(path: path, names: names)
         case .folderInfo(let path, let next, let stop):
             let scan: FolderSizeScan
             if let next {
@@ -183,7 +189,7 @@ public final class SlugWorker {
         case .copyParent(let path):
             guard journal.writable else { throw RemoteError("This session is read-only.") }
             let folder = try directory.copyFolder(path)
-            let value = RemoteCopyParent(path: path, children: try folder.copyChildren())
+            let value = RemoteCopyParent(path: path, children: try folder.childFolders())
             copyParent = (value, folder)
             return .copyParent(value)
         case .beginFolder(let job, let source, let base, let operation):

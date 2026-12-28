@@ -63,6 +63,9 @@ actor InProcessServer: ServerSession {
     var returningWatch = false
     var remembered: RemoteFolder?
     var pings = 0
+    var connections = 0
+    var disconnects = 0
+    var folderReads = [[String]]()
     func pauseWatch(_ value: Bool) { watchPaused = value }
     func rememberListing(_ folder: RemoteFolder) async { remembered = folder }
     var delayCamera = false
@@ -83,6 +86,7 @@ actor InProcessServer: ServerSession {
     func renderPreviews(using media: MediaPipeline) { previewMedia = media }
 
     func connect() throws -> RemoteHello {
+        connections += 1
         guard case .hello(let hello) = try worker.execute(.hello(version: SlugWire.version)) else {
             throw RemoteError("Missing greeting")
         }
@@ -101,9 +105,10 @@ actor InProcessServer: ServerSession {
         return hello
     }
 
-    func disconnect() {}
+    func disconnect() { disconnects += 1 }
 
     func command(_ command: RemoteCommand) async throws -> RemoteReply {
+        if case .folderChildren(let path) = command { folderReads.append(path) }
         if case .outcome(let job) = command { receiptRequests.append(job) }
         if case .camera(let ids, _) = command {
             cameraBatches.append(ids)
@@ -697,6 +702,43 @@ struct ServerSessionTests {
         }
     }
 
+    @Test func switchingAccountsKeepsConnectionsAndDisconnectTargetsOnlyItsOwnServer() async throws {
+        try await fixture { root, workspace, _, previous in
+            previous.stop()
+            @MainActor func connect(_ name: String) async throws -> (ServerFolder, InProcessServer, ServerReview) {
+                let profile = try JSONDecoder().decode(SlugProfile.self, from: Data(
+                    #"{"profileID":"\#(UUID())","host":"\#(name)","user":"editor","hostKey":"test"}"#.utf8))
+                let state = root.deletingLastPathComponent().appending(path: name)
+                try FileManager.default.createDirectory(at: state, withIntermediateDirectories: false,
+                                                        attributes: [.posixPermissions: 0o700])
+                let session = try InProcessServer(root: root, state: state, peer: profile.namespace)
+                let shortcut = try workspace.serverFolders.add(ServerFolder(profile: profile, root: Directory.identifier(root), path: []))
+                let server = ServerReview(workspace: workspace, session: session, location: shortcut)
+                workspace.serverReview = server
+                server.attach()
+                server.open([])
+                try await eventually { server.connected && !server.loading }
+                return (shortcut, session, server)
+            }
+            let (first, session, one) = try await connect("studio")
+            defer { one.stop() }
+            try #require(workspace.leaveSlugServer(keepingConnection: true))
+            let (second, other, two) = try await connect("desk")
+            defer { two.stop() }
+            workspace.openServerFolder(first)
+            try await eventually { workspace.serverReview === one && !one.loading }
+            #expect(workspace.serverConnection(for: second) === two)
+            #expect(one.canEdit && !two.canEdit && two.connected)
+            #expect(await session.connections == 1)
+            #expect(await other.disconnects == 0)
+            workspace.disconnectServer(two)
+            #expect(workspace.serverConnection(for: second) == nil && !two.connected)
+            #expect(workspace.activeTab === one.tab && one.canEdit)
+            #expect(await workspace.prepareToQuit().value)
+            #expect(!one.connected)
+        }
+    }
+
     @Test func namedRemoteFolderReopensAtItsOwnRootAndCannotGoAboveIt() async throws {
         try await fixture { root, workspace, _, previous in
             previous.stop()
@@ -721,9 +763,14 @@ struct ServerSessionTests {
             review.attach()
             review.open([])
             try await eventually { !review.loading }
+            workspace.serverFolders.setExpanded(true, for: top.sidebarRoot.child("Camera Originals"))
             workspace.openServerFolder(folder)
             try await eventually { !review.loading }
             #expect(review.connected && review.currentRow?.parent == nil)
+            #expect(review.folders[[]] == ["Camera Originals"])
+            #expect(workspace.serverConnection(for: top) === review)
+            workspace.serverFolders.setExpanded(false, for: folder.sidebarRoot)
+            #expect(workspace.serverFolders.isExpanded(top.sidebarRoot.child("Camera Originals")))
             #expect(workspace.serverName == "Field work" && review.tab.captures.map(\.filename) == ["Nested.jpg"])
             #expect(review.sharedPath(for: review.tab.lease.url) == ["Camera Originals"])
             let drawer = ContactSheetFolderDrawerView(workspace: workspace, tab: review.tab)
@@ -746,6 +793,8 @@ struct ServerSessionTests {
             review.tab.reverse = true
             workspace.openServerFolder(top)
             try await eventually { !review.loading }
+            #expect(await session.connections == 1)
+            #expect(review.folders[folder.path] == [] && !workspace.serverFolders.isExpanded(folder.sidebarRoot))
             #expect(review.path.isEmpty && review.tab.captures.map(\.filename) == ["A0.jpg"])
             #expect(!review.tab.reverse && review.tab.serverFolderKey != sharedKey)
             review.open(folder.path)
@@ -754,6 +803,7 @@ struct ServerSessionTests {
             #expect(review.tab.lease.url.lastPathComponent == "Camera Originals")
             workspace.removeServerFolder(folder)
             #expect(workspace.serverFolders.items == [top] && FileManager.default.fileExists(atPath: subfolder.path))
+            #expect(workspace.serverFolders.isExpanded(top.sidebarRoot.child("Camera Originals")))
             #expect(throws: RemoteError.self) { try ServerFolder.components("../Other") }
             #expect(try ServerFolder.components("/Trip/Day 1/") == ["Trip", "Day 1"])
             copy.perform()

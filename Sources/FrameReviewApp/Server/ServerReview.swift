@@ -21,6 +21,16 @@ extension Workspace {
         openServerFolder(folder)
     }
 
+    private func server(for profileID: UUID?) -> ServerReview? {
+        if let serverReview, serverReview.location?.profileID == profileID { return serverReview }
+        return idleServers[profileID]
+    }
+
+    func serverConnection(for folder: ServerFolder) -> ServerReview? {
+        guard let review = server(for: folder.profileID), review.matches(folder) else { return nil }
+        return review
+    }
+
     func openServerFolder(_ folder: ServerFolder, path: [String]? = nil) {
         guard !reviewInteractionBlocked, serverFolders.items.contains(folder) else { return }
         guard folder.parked == nil else {
@@ -30,17 +40,23 @@ extension Workspace {
         let destination = path ?? folder.path
         guard destination.starts(with: folder.path) else { return }
         if deferSelectionMetadataDeparture(resume: { [weak self] in self?.openServerFolder(folder, path: destination) }) { return }
-        if let active = serverReview, active.location?.profileID == folder.profileID {
+        let existing = server(for: folder.profileID)
+        if existing?.matches(folder) == false {
+            notice = "This shortcut belongs to a different archive."
+            return
+        }
+        if let active = serverReview, active === existing {
+            cancelSidebarFolderOpen()
             active.open(destination, from: folder)
             return
         }
-        guard leaveSlugServer() else { return }
+        guard leaveSlugServer(keepingConnection: true) else { return }
         cancelSidebarFolderOpen()
-        let review = ServerReview(workspace: self, location: folder)
+        let review = idleServers.removeValue(forKey: folder.profileID) ?? ServerReview(workspace: self, location: folder)
         serverReview = review
         review.attach()
         showGrid()
-        review.open(destination)
+        review.open(destination, from: folder)
     }
 
     func removeServerFolder(_ folder: ServerFolder) {
@@ -48,20 +64,36 @@ extension Workspace {
             if deferSelectionMetadataDeparture(resume: { [weak self] in self?.removeServerFolder(folder) }) { return }
             guard leaveSlugServer() else { return }
         }
-        do { try serverFolders.remove(folder) }
+        do {
+            try serverFolders.remove(folder)
+            if let idle = idleServers[folder.profileID], idle.location?.id == folder.id {
+                disconnectServer(idle)
+            }
+        }
         catch { notice = error.localizedDescription }
     }
 
-    func disconnectServer() {
-        if deferSelectionMetadataDeparture(resume: { [weak self] in self?.disconnectServer() }) { return }
-        leaveSlugServer()
+    func disconnectServer(_ connection: ServerReview? = nil) {
+        guard let review = connection ?? serverReview else { return }
+        if review === serverReview {
+            if deferSelectionMetadataDeparture(resume: { [weak self] in self?.disconnectServer(review) }) { return }
+            leaveSlugServer()
+        } else if let location = review.location, idleServers[location.profileID] === review {
+            idleServers[location.profileID] = nil
+            review.stop()
+        }
     }
 
     @discardableResult
-    func leaveSlugServer() -> Bool {
+    func leaveSlugServer(keepingConnection: Bool = false) -> Bool {
         guard let review = serverReview else { return true }
         guard review.canLeave else { return false }
-        review.stop()
+        if keepingConnection, review.connected, let location = review.location {
+            review.suspend()
+            idleServers[location.profileID] = review
+        } else {
+            review.stop()
+        }
         serverReview = nil
         loadFocusedMetadata()
         return true
@@ -94,6 +126,9 @@ final class ServerReview {
     var path = [String]()
     private(set) var navigation = ServerFolderHistory()
     var folders = [[String]: [String]]()
+    private(set) var supportsFolderChildren = false
+    private(set) var folderProblems = [[String]: String]()
+    @ObservationIgnored private var folderReads = [[String]: Task<Void, Never>]()
     var folderRevision = UUID()
     var canLeave: Bool {
         guard mayDepart, !renderingPrint else {
@@ -204,15 +239,25 @@ final class ServerReview {
     var draftTargets = [String]()
     private(set) var generation = UUID()
 
+    private var isActive: Bool {
+        workspace?.serverReview === self && connected && !loading && !stopped
+    }
+
     /// Only the current, connected review may consume a read or report its
     /// failure. Saves use their job receipts even after the connection ends.
     func acceptsRead(_ token: UUID) -> Bool {
-        !Task.isCancelled && generation == token && connected && !loading && !stopped && workspace?.serverReview === self
+        !Task.isCancelled && generation == token && isActive
     }
 
     var targets: [String] { tab.editingTargets(in: workspace?.activeReviewMode ?? .grid).map(\.id) }
-    var canEdit: Bool { copyStatus == nil && savedMetadataJob == nil && connected && !stopped && writable && !loading && !transferring && !renderingPrint && clearingTags == nil && unresolved == nil && (pending == nil || queued > 0) && workspace?.isQuitting != true }
-    var canNavigate: Bool { connected && !loading && !busy && previewHandoff == nil && finderHandoff == nil && exportRead == nil && !renderingPrint && !dirty && pending == nil && unfinishedEdits.isEmpty && workspace?.isQuitting != true }
+    var canEdit: Bool {
+        isActive && copyStatus == nil && savedMetadataJob == nil && writable && !transferring && !renderingPrint &&
+        clearingTags == nil && unresolved == nil && (pending == nil || queued > 0) && workspace?.isQuitting != true
+    }
+    var canNavigate: Bool {
+        isActive && !busy && previewHandoff == nil && finderHandoff == nil && exportRead == nil &&
+        !renderingPrint && !dirty && pending == nil && unfinishedEdits.isEmpty && workspace?.isQuitting != true
+    }
     var canApplyDraft: Bool {
         canEdit && (!busy || draft.isPaste && queued > 0) && draftSent == nil && !draftBlocked &&
         draft.canApply && !draftTargets.isEmpty && draftTargets.count <= 2_000 &&
@@ -259,6 +304,7 @@ final class ServerReview {
 
     func attach() {
         tab.markDriveDisconnected()
+        if tab.completedOnce { workspace?.reviewSessions.observeServer(self) }
         workspace?.media.setRemoteImageSource { [weak self] request, priority in
             guard let self else { throw RemoteError("Connection required.") }
             return try await self.rendition(request, priority: priority)
@@ -267,7 +313,7 @@ final class ServerReview {
 
     private func rendition(_ request: ReviewImageRequest, priority: ReviewImagePriority) async throws -> ReviewImage {
         let key = request.url.deletingLastPathComponent().lastPathComponent
-        guard connected, !loading, !stopped, let capture = tab.byID[key],
+        guard isActive, let capture = tab.byID[key],
               capture.files.contains(where: { $0.url == request.url && $0.revision == request.revision })
         else { throw CancellationError() }
         if request.requestsRemoteOriginal {
@@ -294,21 +340,41 @@ final class ServerReview {
         return result
     }
 
-    func stop() {
+    func matches(_ folder: ServerFolder) -> Bool {
+        guard folder.profileID == location?.profileID else { return false }
+        guard let rootID else { return location?.peer == folder.peer }
+        return folder.accepts(peer: peerID, root: rootID)
+    }
+
+    private func detach() {
         if workspace?.serverReview === self {
             workspace?.reviewSessions.saveBeforeClosing(tab)
             workspace?.media.setRemoteImageSource(nil)
+            clearMarks()
         }
-        clearMarks()
+        autosave.stopTimer()
+        connectTask?.cancel()
+        cancelRequests()
+        loading = false
+    }
+
+    func suspend() {
+        detach()
+        historyStore = ReviewUndoHistory()
+        submittedSteps.removeAll()
+        startHeartbeat()
+    }
+
+    func stop() {
+        guard !stopped else { return }
         stopped = true
+        connected = false
         previewHandoff?.stop()
         finderHandoff?.stop()
         stopDownload()
         stopCopy()
         for status in waitingTrash { stopCopy(status.id) }
-        autosave.stopTimer()
-        connectTask?.cancel()
-        cancelRequests()
+        detach()
         Task { [client] in await client.disconnect() }
     }
 
@@ -333,6 +399,8 @@ final class ServerReview {
 
     private func cancelRequests() {
         generation = UUID()
+        for read in folderReads.values { read.cancel() }
+        folderReads.removeAll()
         heartbeat?.cancel()
         heartbeat = nil
         tab.cancelArrangementLoad()
@@ -349,7 +417,7 @@ final class ServerReview {
         filterRemaining = 0
         previews.reset()
         inspections.reset()
-        workspace?.media.clearServerImageReferences()
+        if workspace?.serverReview === self { workspace?.media.clearServerImageReferences() }
     }
 
     private func offline(_ error: Error) {
@@ -359,7 +427,7 @@ final class ServerReview {
         writable = false
         cancelRequests()
         tab.markDriveDisconnected()
-        workspace?.loadFocusedMetadata()
+        if workspace?.serverReview === self { workspace?.loadFocusedMetadata() }
         problem = error.localizedDescription
         if let pending {
             workspace?.reportMetadataSaveIssue("Connection lost. Check the save on reconnect.", at: tab.lease.url, jobID: pending)
@@ -371,6 +439,33 @@ final class ServerReview {
               let account = SlugProfile.accounts().first(where: { $0.profileID == location.profileID && $0.namespace == peerID }) else { return }
         do { try workspace.serverFolders.add(ServerFolder(profile: account, root: rootID, path: path)) }
         catch { workspace.notice = error.localizedDescription }
+    }
+
+    /// Both windows and overlapping shortcuts share a single read of each disclosed folder.
+    func loadChildren(of row: ServerFolderRow) {
+        let target = row.path
+        guard connected, supportsFolderChildren, !loading, !stopped, matches(row.folder),
+              target.starts(with: row.folder.path), row.folder.parked == nil,
+              folders[target] == nil, folderReads[target] == nil else { return }
+        folderProblems[target] = nil
+        folderReads[target] = Task { [weak self, client, generation, folderRevision] in
+            defer { if self?.generation == generation { self?.folderReads[target] = nil } }
+            do {
+                let reply = try await client.command(.folderChildren(path: target))
+                guard let self, self.generation == generation, self.folderRevision == folderRevision,
+                      folders[target] == nil else { return }
+                guard case .folderChildren(let path, let names) = reply, path == target,
+                      names.allSatisfy(SlugWire.isLeaf), Set(names).count == names.count else {
+                    throw SlugRefusal(reason: "Invalid server folder listing.")
+                }
+                folders[target] = names
+            } catch is CancellationError { return }
+            catch {
+                guard let self, self.generation == generation, self.folderRevision == folderRevision else { return }
+                if error is SlugRefusal { folderProblems[target] = error.localizedDescription }
+                else { offline(error) }
+            }
+        }
     }
 
     func retryWriting() {
@@ -403,7 +498,8 @@ final class ServerReview {
 
     func open(_ requested: [String], from bookmark: ServerFolder? = nil, history: FolderHistoryMove = .visit,
               includingSubfolders requestedScope: Bool? = nil) {
-        guard !stopped, !loading, !renderingPrint, previewHandoff == nil, finderHandoff == nil, requested.starts(with: bookmark?.path ?? basePath) else { return }
+        guard workspace?.serverReview === self, !stopped, !loading, !renderingPrint, previewHandoff == nil,
+              finderHandoff == nil, requested.starts(with: bookmark?.path ?? basePath) else { return }
         if history == .back && requested != navigation.back.last { return }
         if history == .forward && requested != navigation.forward.last { return }
         if connected, workspace?.deferSelectionMetadataDeparture(in: tab.id, resume: { [weak self] in
@@ -423,7 +519,6 @@ final class ServerReview {
             workspace?.reviewSessions.saveBeforeClosing(tab)
             clearMarks()
             rows.removeAll()
-            folders.removeAll()
             historyStore = ReviewUndoHistory()
             submittedSteps.removeAll()
             navigation = ServerFolderHistory()
@@ -450,6 +545,9 @@ final class ServerReview {
                     }
                     rootID = hello.root
                     peerID = peer
+                    folders.removeAll()
+                    folderProblems.removeAll()
+                    supportsFolderChildren = hello.folderChildren == true
                     writable = hello.writable
                     supportsCameraInfo = hello.cameraInfo == true
                     supportsSavedMetadata = hello.savedMetadata == true
@@ -537,13 +635,7 @@ final class ServerReview {
                     rememberSubfolders(folder.includesSubfolders, at: destination)
                 }
                 if let fallback { message = fallback }
-                heartbeat = Task { [weak self] in
-                    while !Task.isCancelled {
-                        do { try await Task.sleep(for: .seconds(3)) } catch { return }
-                        guard let self, acceptsRead(token) else { return }
-                        await checkFolder()
-                    }
-                }
+                startHeartbeat()
             } catch is CancellationError { return }
             catch { if token == generation && !stopped && !Task.isCancelled { offline(error) } }
         }
@@ -604,6 +696,8 @@ final class ServerReview {
         if changingScope { tab.prepareSubfolderScan(including: folder.includesSubfolders) }
         tab.serverFolderKey = key
         folders[path] = folder.children
+        folderProblems[path] = nil
+        if entering, let currentRow { workspace.serverFolders.reveal(currentRow) }
         rows.removeAll(keepingCapacity: true)
         let photos = folder.photos.map { row in
             let key = old[row.id] ?? UUID().uuidString
@@ -684,7 +778,7 @@ final class ServerReview {
     }
 
     func metadataReadOrderChanged() {
-        guard connected, !loading, !stopped else { return }
+        guard isActive else { return }
         cancelFieldReads()
         clearNeighbors()
         // Revisit only requested photos. Keep the current projection and any
@@ -700,7 +794,7 @@ final class ServerReview {
     /// Neighbors use the existing field reader after all visible work. Only
     /// an actual request can publish marks or make the photo editable.
     func prepareNeighbors(_ keys: [String]) {
-        guard connected, !loading, !stopped else { return }
+        guard isActive else { return }
         neighborKeys = Set(keys.prefix(2))
         preparedFields = preparedFields.filter { neighborKeys.contains($0.key) }
         pendingNeighbors = neighborKeys.filter { fields[$0] == nil && preparedFields[$0] == nil && rows[$0] != nil }
@@ -716,7 +810,7 @@ final class ServerReview {
     /// Only filters, sorts and the Light Table can require fields beyond the
     /// rows nominated by the inspector and visible tiles.
     func requestFields(_ keys: [String] = []) {
-        guard connected, !loading, !stopped else { return }
+        guard isActive else { return }
         let previousCount = fields.count
         for key in keys where fields[key] == nil && rows[key] != nil {
             if let prepared = preparedFields.removeValue(forKey: key) {
@@ -833,7 +927,7 @@ final class ServerReview {
     }
 
     func image(_ key: String, size: Int, priority: ReviewImagePriority = .visible, preferPrimary: Bool = false) async -> ReviewImage? {
-        guard connected, !loading, !stopped, let row = rows[key],
+        guard isActive, let row = rows[key],
               tab.position[key] != nil || tab.positions(in: .survey)[key] != nil ||
               workspace?.printLayout.selection?.contains(key, in: tab) == true else { return nil }
         if priority == .visible || priority == .preview { requestFields([key]) }
@@ -857,7 +951,7 @@ final class ServerReview {
 
     func editorialSnapshot(for photo: PhotoCapture) -> EditorialMetadataSnapshot? {
         let key = photo.id
-        guard connected, !loading, !stopped, !photo.hasAmbiguousCompanions, tab.byID[key] == photo,
+        guard isActive, !photo.hasAmbiguousCompanions, tab.byID[key] == photo,
               let row = rows[key], let source = fields[key], source.problem == nil, let creators = source.creators,
               !advancing.contains(where: { $0.key == key }), !unfinishedEdits.contains(where: { $0.key == key }) else { return nil }
         var values = source.values
@@ -1574,7 +1668,7 @@ final class ServerReview {
         }
         _ = await observation?.value
         try Task.checkCancellation()
-        guard workspace?.serverReview === self, request.inputs.lease === tab.lease, connected, !loading, !stopped else {
+        guard isActive, request.inputs.lease === tab.lease else {
             throw RemoteError("Try again from the connected server folder.")
         }
         guard !transferring, !renderingPrint, queued == 0, pending == nil, unresolved == nil,
@@ -1620,6 +1714,16 @@ final class ServerReview {
 }
 
 extension ServerReview {
+    private func startHeartbeat() {
+        heartbeat = Task { [weak self, generation] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                guard let self, self.generation == generation, connected, workspace != nil else { return }
+                await checkFolder()
+            }
+        }
+    }
+
     /// One ordered check doubles as the session heartbeat. Old workers and
     /// sessions settling a write or transfer still get the original ping.
     func checkFolder() async {
@@ -1631,10 +1735,10 @@ extension ServerReview {
         if let observation { _ = await observation.value; return }
         let token = generation
         let completingFiles = job != nil && copyStatus?.id == job && (queued == 1 || queued == trashSelections.count)
-        guard watchesFolder, !busy || completingFiles, !renderingPrint, pending == nil, unresolved == nil else {
+        guard workspace?.serverReview === self, watchesFolder, !busy || completingFiles, !renderingPrint, pending == nil, unresolved == nil else {
             do { _ = try await client.command(.ping) }
             catch is CancellationError { return }
-            catch { if acceptsRead(token) { offline(error) } }
+            catch { if !Task.isCancelled, token == generation, connected { offline(error) } }
             return
         }
         var priority = [String]()
