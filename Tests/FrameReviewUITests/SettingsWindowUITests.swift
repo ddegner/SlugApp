@@ -34,8 +34,9 @@ final class SettingsWindowUITests: XCTestCase {
             try await fixture.wait { control.exists && control.isHittable }
             XCTAssertEqual(window.frame.width, width, name)
             if name == "Creator Details" {
-                let country = window.textFields["Creator Country"]
-                XCTAssertTrue(country.isHittable)
+                let country = window.textFields["Country"]
+                try await fixture.wait { country.exists && country.isHittable }
+                XCTAssertEqual(window.textFields["Credit"].label, "Credit")
                 XCTAssertLessThan(country.frame.maxY, control.frame.minY)
             }
             let image = XCTAttachment(screenshot: window.screenshot())

@@ -791,7 +791,7 @@ enum WorkspaceSettingsPane {
     var height: CGFloat {
         switch self {
         case .review: 312
-        case .metadata: 332
+        case .metadata: 348
         case .locationData: 448
         case .creatorDefaults, .shortcuts: 612
         }

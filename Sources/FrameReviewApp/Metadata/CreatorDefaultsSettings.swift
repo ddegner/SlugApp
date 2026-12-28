@@ -119,13 +119,21 @@ struct CreatorDefaultsSettings: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            SettingsForm {
-                Section("Default Fields") {
+            // A grouped Form adds a second accessibility label to each editor in the grid.
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Default Fields")
+                        .font(.headline)
+                        .accessibilityAddTraits(.isHeader)
+                        .padding(.horizontal, 10)
                     MetadataFieldsGrid(workspace.metadataLayout(for: .creator).assignment) { field in
                         MetadataTemplateFieldRow(template: $template, field: field)
                             .commandOption(.creator(field.title))
                     }
+                    .padding(10)
+                    .background(.quaternary.opacity(0.35), in: .rect(cornerRadius: 12))
                 }
+                .padding(20)
             }
             SettingsFooter {
                 Button(CommandOption.creatorFields.title) { editingFields = true }
