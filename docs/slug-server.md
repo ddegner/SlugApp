@@ -210,6 +210,8 @@ Follow the [one-page setup guide](../tools/slug-server/README.md). Use a private
 
 ### Shared archive ownership
 
+If an imported archive names users or groups that the Linux container cannot see, the installed Slug Server preserves their access when saving files owned by the serving account. This also applies to existing XMP sidecars. If a save reports that access permissions could not be preserved, check the named file and the Linux server installation. Keep the existing permissions intact.
+
 On Linux, ordinary saves use the serving account’s own files. With `--shared-archive` for a particular pairing, Slug can also replace an existing image or sidecar if the account can read and write that file and create and exchange files in its folder. A writable folder alone is insufficient. Choose **Save to → XMP Sidecar** to leave a protected image intact.
 
 A successful replacement belongs to the serving account. Slug keeps the previous owner’s access through a named ACL entry, preserves user attributes and retains group access. If rootless Podman cannot represent the owners or permissions, the save can be refused. Test [shared access](../tools/qualification/README.md#slug-server) on copies before relying on it. Undo restores the previous contents under the serving account. New uploads and new sidecars begin private to that account.

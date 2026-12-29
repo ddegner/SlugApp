@@ -789,6 +789,7 @@ enum WorkspaceSettingsPane {
 
 struct SettingsView: View {
     @Bindable var workspace: Workspace
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         TabView(selection: $workspace.settingsPane) {
@@ -819,6 +820,7 @@ struct SettingsView: View {
             }
         }
         .frame(width: 660, height: workspace.settingsPane.height)
+        .onExitCommand { dismiss() }
     }
 
     private var reviewSettings: some View {

@@ -1,6 +1,14 @@
 import Foundation
 import SlugServerAdmin
 import SlugWire
+#if os(Linux)
+import CSlugBuild
+
+// Only the local forced-command launcher constructs this argument vector.
+if CommandLine.arguments.dropFirst().first == "--launch-podman" {
+    exit(slug_launch_podman(CommandLine.unsafeArgv.advanced(by: 1)))
+}
+#endif
 
 let help = """
 Slug: Server \(ServerShare.version) (build \(ServerShare.build))

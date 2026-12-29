@@ -448,7 +448,7 @@ extension Workspace {
                 return server.folderAction(command)
             case .openSlugServer, .addServerFolder, .openFolder, .printPhotos, .systemPreview, .showPreview, .showContactSheet, .findByFilename, .jumpToNewest,
                  .revealInFinder, .copyToClipboard,
-                 .reviewSettings, .metadataSettings, .locationSettings, .shortcutSettings, .editFieldLayout, .setCreatorDetails,
+                 .settings, .reviewSettings, .metadataSettings, .locationSettings, .shortcutSettings, .editFieldLayout, .setCreatorDetails,
                  .saveAndNext, .saveAndPrevious, .copyMetadata, .pasteMetadata,
                  .exportPhotos, .exportPrimaryDestination, .exportSecondaryDestination, .exportThirdDestination, .exportFourthDestination,
                  .selectAllPhotos, .deselectPhotos, .toggleFocusedSelection, .singlePhoto,
@@ -564,6 +564,8 @@ extension Workspace {
             return action(parent.path != root.path) { self.navigateFolderAncestor(parent, from: window) }
         case .editFieldLayout:
             return action(canReview) { self.fieldLayoutWindow = window }
+        case .settings:
+            return action(presentSettings != nil) { self.presentSettings?() }
         case .reviewSettings, .metadataSettings, .locationSettings, .shortcutSettings, .setCreatorDetails:
             return action(presentSettings != nil) {
                 self.settingsPane = switch command {

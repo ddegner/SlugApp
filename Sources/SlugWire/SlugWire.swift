@@ -79,10 +79,11 @@ public enum SlugWire {
     }
 }
 
-public struct RemoteError: LocalizedError, Sendable {
+public struct RemoteError: LocalizedError, CustomStringConvertible, Sendable {
     public let message: String
     public init(_ message: String) { self.message = message }
     public var errorDescription: String? { message }
+    public var description: String { message }
 }
 
 public typealias RemoteCameraFacts = FrameReviewMetadata.CameraHeader

@@ -188,7 +188,7 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
     case openFolder, openSlugServer, addServerFolder, closeFolder, recheckFolder, reconnectFolder, includeSubfolders, favoriteFolder
     case folderBack, folderForward, jumpToNewest
     case openFolderInFinder, folderInfo, copyFolderPath, duplicateFolder, renameFolder, trashFolder, moveServerFolder
-    case reviewSettings, metadataSettings, locationSettings
+    case settings, reviewSettings, metadataSettings, locationSettings
     case ingest, rename, copyPhotos, copyOnServer, duplicatePhotos, exportPhotos
     case exportPrimaryDestination, exportSecondaryDestination, exportThirdDestination, exportFourthDestination
     case printPhotos, revealInFinder, moveToTrash
@@ -216,6 +216,7 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
 
     var nativeChord: ShortcutChord? {
         switch self {
+        case .settings: ShortcutChord(key: ",", modifiers: .command)
         case .copyToClipboard: ShortcutChord(key: "c", modifiers: .command)
         case .selectAllPhotos: ShortcutChord(key: "a", modifiers: .command)
         case .undoReview: ShortcutChord(key: "z", modifiers: .command)
@@ -225,7 +226,7 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
     }
 
     static let configurableCommands = allCases.filter {
-        ![Self.tag, .untag, .copyToClipboard, .selectAllPhotos, .undoReview, .redoReview].contains($0)
+        $0.nativeChord == nil && $0 != .tag && $0 != .untag
     }
 
     static let ratingCommands: [Self] = [.rate0, .rate1, .rate2, .rate3, .rate4, .rate5]
@@ -280,8 +281,8 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
 
     var scope: ShortcutScope {
         switch self {
-        case .openFolder, .openSlugServer, .addServerFolder, .ingest, .shortcutSettings, .setCreatorDetails, .reviewSettings, .metadataSettings,
-             .locationSettings, .showContactSheet, .showPreview, .showLog,
+        case .openFolder, .openSlugServer, .addServerFolder, .ingest, .settings, .shortcutSettings, .setCreatorDetails,
+             .reviewSettings, .metadataSettings, .locationSettings, .showContactSheet, .showPreview, .showLog,
              .showShortcutHelp, .printKeyboardShortcuts, .customizeExportPlugins: .application
         case .singlePhoto, .toggleFit, .zoomToEye, .fit, .actualSize,
              .linkZoom, .pinReference, .toggleFilmstrip, .filmstripBottom, .filmstripLeft, .togglePanels: .preview
@@ -331,6 +332,7 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
         case .copyToClipboard, .selectAllPhotos, .toggleFocusedSelection, .deselectPhotos,
              .findByFilename, .findCommands, .undoReview, .redoReview: "Edit"
         case .openParentFolder: "File"
+        case .settings: AppMetadata.displayName
         case .shortcutSettings, .reviewSettings, .metadataSettings, .locationSettings: "Settings"
         case .duplicateFolder, .renameFolder, .trashFolder, .moveServerFolder, .folderInfo, .openFolderInFinder, .copyFolderPath: "Folder Context Menu"
         case .editFieldLayout: "Details"
@@ -365,6 +367,7 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
     func menuPath(title override: String?) -> String {
         let title = override ?? self.title
         switch self {
+        case .settings: return "\(menuGroup) → \(title)…"
         case .reviewSettings: return "Settings → Review"
         case .metadataSettings: return "Settings → Metadata"
         case .locationSettings: return "Settings → Location Data"
@@ -420,6 +423,7 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
         case .renameFolder: FolderMutation.rename.title
         case .trashFolder: FolderMutation.trash.title
         case .moveServerFolder: "Move Folder…"
+        case .settings: "Settings"
         case .reviewSettings: "Review Settings"
         case .metadataSettings: "Metadata Settings"
         case .locationSettings: "Location Data Settings"

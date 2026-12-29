@@ -423,16 +423,33 @@ extension Directory {
         let input = try old.map(openFile)
         let stage = ".slug-\(UUID().uuidString)"
         if let bytes {
+            var named = true
+            #if os(Linux)
+            if let input, slug_use_host_acl(input.fileDescriptor) != 0 { named = false }
+            let out = named ? openat(fd, stage, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+                            : slug_open_unnamed(fd)
+            #else
             let out = openat(fd, stage, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+            #endif
             try check(out)
             let staged = FileHandle(fileDescriptor: out, closeOnDealloc: true)
             do {
                 try staged.write(contentsOf: bytes)
                 if let input {
-                    guard slug_attributes(out, input.fileDescriptor, old?.kind == .xmp ? 0 : 1) == 0 else {
-                        throw RemoteError("Could not preserve file attributes.")
+                    let status = slug_attributes(out, input.fileDescriptor, old?.kind == .xmp ? 0 : 1)
+                    if status == SLUG_ACL_ERROR {
+                        throw RemoteError("Slug Server could not preserve the access permissions on \(name). The file is unchanged.")
+                    }
+                    guard status == 0 else {
+                        throw RemoteError("Slug Server could not preserve the file attributes of \(name). The file is unchanged.")
                     }
                 }
+                #if os(Linux)
+                if !named {
+                    try check(slug_link_unnamed(fd, out, stage))
+                    named = true
+                }
+                #endif
                 try syncBeforeExchange(staged)
                 try staged.seek(toOffset: 0)
                 guard let readback = try staged.readToEnd(), readback == bytes else { throw XMPStoreError.invalidPacket }
@@ -442,7 +459,7 @@ extension Directory {
                 guard try info(name)?.revision == old?.revision else { throw XMPStoreError.sourceChanged }
                 try check(slug_exchange(fd, stage, name, old == nil ? 0 : 1))
             } catch {
-                unlinkat(fd, stage, 0)
+                if named { unlinkat(fd, stage, 0) }
                 throw error
             }
         } else {

@@ -24,7 +24,13 @@ Open **Window → Log** from either review window. Select the job to see the aff
 - For an export with an unknown result, use **Check Result** and inspect the destination before resending. The helper may already have delivered some files.
 - For an interrupted rename, use **Finish Rename** in Log when the original folder is available.
 
-For a bug report, choose **Copy Full Log** and paste the report into the channel that provided your build. It includes the app version, macOS version, and all retained entries, including file paths recorded in the log. Include what you were doing when the problem occurred.
+## Report a bug
+
+Press **⌘K**, type *report bug* and choose **Report Bug**. **Copy Errors** copies just the errors in the log, newest first. **Copy Full Log** includes the app version, macOS version and all retained entries.
+
+Both options replace file paths with `[path]`. If Slug: can’t tell where a path ends, it hides the whole message. Copies made directly from **Window → Log** retain the original paths.
+
+Choose **Open GitHub Issue** or use the channel that provided your build. Describe what you were doing when the problem occurred. If you paste a log with **⌘V**, check it for other private details before posting.
 
 ## Candidate changes
 

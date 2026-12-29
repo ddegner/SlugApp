@@ -89,6 +89,7 @@ extension CommandSearch {
         case .duplicateFolder: return entry(.organizing, "plus.square.on.square", "duplicate current folder")
         case .renameFolder: return entry(.organizing, "pencil", "rename current folder")
         case .trashFolder: return entry(.organizing, "trash", "trash folder", "trash current folder")
+        case .settings: return entry(.browsing, "gearshape", "preferences", "open settings")
         case .reviewSettings: return entry(.browsing, "gearshape", "review preferences")
         case .metadataSettings: return entry(.captioning, "tag", "metadata preferences", "save modes")
         case .locationSettings: return entry(.browsing, "map", "location settings", "location data preferences")

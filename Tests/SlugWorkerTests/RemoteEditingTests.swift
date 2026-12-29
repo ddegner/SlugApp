@@ -168,6 +168,7 @@ extension SlugWorkerTests {
             let denied = try result(worker, .save(job: UUID(), ids: [id], policy: .sidecarAndJPEG,
                 patch: .init(rating: .set(4)), order: order))
             XCTAssertEqual(denied.targets?[id]?.state, .failed)
+            XCTAssertEqual(denied.failures, ["Frame.jpg — No write access to Frame.jpg."])
             XCTAssertTrue(denied.saved.isEmpty)
             XCTAssertNil(denied.uncertain)
             XCTAssertEqual(try Data(contentsOf: image), jpeg)

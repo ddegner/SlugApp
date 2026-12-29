@@ -52,6 +52,29 @@ struct CommandSearchTests {
         #expect(Set(CommandOption.all.map(\.path)).count == CommandOption.all.count)
     }
 
+    @Test @MainActor func settingsOpensTheCurrentPaneWithoutAFolderOrCustomBinding() throws {
+        let workspace = testWorkspace()
+        let matches = CommandSearch.results(for: "settings", among: ShortcutCommand.allCases,
+                                            bindings: [:], preferred: [.reviewSettings], options: .init())
+        let first = try #require(matches.first)
+        #expect(first.command == .settings)
+        #expect(first.title == "Settings")
+        #expect(first.menuPath == "Slug: → Settings…")
+        #expect(first.command.scope == .application)
+        #expect(!ShortcutCommand.configurableCommands.contains(.settings))
+        #expect(search("⌘,").first?.command == .settings)
+        #expect(search("preferences").first?.command == .settings)
+        #expect(matches.contains { $0.command == .reviewSettings && $0.choice == nil })
+
+        var opened = false
+        workspace.presentSettings = { opened = true }
+        workspace.settingsPane = .locationData
+        let action = workspace.paletteAction(first, surfaceMode: .grid)
+        try #require(action.isEnabled)
+        action.perform()
+        #expect(opened && workspace.settingsPane == .locationData)
+    }
+
     @Test @MainActor func optionLinksNavigateWithoutEditingSettingsOrReplacingIngestDraft() throws {
         let workspace = testWorkspace()
         var opened = false

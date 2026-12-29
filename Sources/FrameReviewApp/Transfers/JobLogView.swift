@@ -107,7 +107,7 @@ struct JobLogView: View {
     @State private var exportDocument: JobLogExportDocument?
     @State private var showsLogExporter = false
     @State private var showsEntryDetails = false
-    @State private var copyingFullLog = false
+    @State private var copyingLog = false
     @State private var copiedFullLog = false
 
     private var request: ReadRequest { ReadRequest(query: query, focus: workspace.jobLogRequest) }
@@ -170,8 +170,8 @@ struct JobLogView: View {
         .toolbar {
             ToolbarItemGroup {
                 Button(copiedFullLog ? "Copied" : "Copy Full Log",
-                       systemImage: copiedFullLog ? "checkmark" : "document.on.document", action: copyFullLog)
-                    .disabled(copyingFullLog)
+                       systemImage: copiedFullLog ? "checkmark" : "document.on.document") { copyLog(.fullLog) }
+                    .disabled(copyingLog)
                     .accessibilityIdentifier("jobLogCopyFull")
                 Menu("Log Options", systemImage: "ellipsis.circle") {
                     Toggle("Show File Events", isOn: $query.includesFileEvents)
@@ -179,13 +179,9 @@ struct JobLogView: View {
                     Button("Copy Selected Rows") { JobLogEvent.copyToPasteboard(entriesSelected(in: selection)) }
                         .disabled(selection.isEmpty)
                     Button("Copy Errors") {
-                        Task {
-                            let scope = JobLogQuery(jobID: query.jobID, workflow: query.workflow, errorsOnly: true)
-                            let snapshot = await workspace.jobLog.snapshot(matching: scope)
-                            let text = await JobLogEvent.encodeForClipboard(snapshot.entries)
-                            if let text { ReviewPasteboard.copy(text) }
-                        }
+                        copyLog(.errors(jobID: query.jobID, workflow: query.workflow))
                     }
+                    .disabled(copyingLog)
                     Button("Save Log…", action: saveLog).disabled(exportDocument != nil)
                     Button("Open Log File", action: openFile)
                     Divider()
@@ -511,18 +507,18 @@ struct JobLogView: View {
         }
     }
 
-    private func copyFullLog() {
-        guard !copyingFullLog else { return }
-        copyingFullLog = true
+    private func copyLog(_ request: JobLogCopy) {
+        guard !copyingLog else { return }
+        copyingLog = true
         copiedFullLog = false
         Task {
-            defer { copyingFullLog = false }
-            do {
-                let report = try await workspace.jobLog.fullReport()
-                copiedFullLog = ReviewPasteboard.copy(report)
-                openError = copiedFullLog ? nil : "Couldn’t copy the log."
-            } catch {
-                openError = error.localizedDescription
+            defer { copyingLog = false }
+            switch await request.copy(from: workspace.jobLog, for: .log) {
+            case .copied:
+                copiedFullLog = request == .fullLog
+                openError = nil
+            case .noErrors: break
+            case .failed(let message): openError = message
             }
         }
     }
@@ -552,25 +548,5 @@ extension JobLogEvent {
         severity != .info || message.contains("\n") || affectedPath != nil
             || context?.sourcePath != nil || context?.transferID != nil || context?.failure != nil
             || context?.verifiedPaths?.isEmpty == false
-    }
-
-    @concurrent static func encodeForClipboard(_ entries: [Self]) async -> String? { encodedRows(entries) }
-
-    static func encodedRows(_ entries: [Self]) -> String? {
-        guard !entries.isEmpty else { return nil }
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        let date = Date.ISO8601FormatStyle(includingFractionalSeconds: true, timeZone: .gmt)
-        encoder.dateEncodingStrategy = .custom { timestamp, destination in
-            try date.format(timestamp).encode(to: destination)
-        }
-        return entries.compactMap { event in
-            (try? encoder.encode(event)).map { String(decoding: $0, as: UTF8.self) }
-        }.joined(separator: "\n")
-    }
-
-    @MainActor static func copyToPasteboard(_ entries: [Self]) {
-        guard let text = encodedRows(entries) else { return }
-        ReviewPasteboard.copy(text)
     }
 }

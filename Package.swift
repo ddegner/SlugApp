@@ -57,7 +57,7 @@ let package = Package(
         .target(name: "SlugWire", dependencies: ["FrameReviewMetadata", "CSlugBuild"]),
         .target(name: "SlugWorker", dependencies: ["SlugWire", "FrameReviewMetadata", "CSlugPlatform"]),
         .target(name: "SlugServerAdmin", dependencies: ["SlugWire"]),
-        .executableTarget(name: "SlugServerCLI", dependencies: ["SlugServerAdmin", "SlugWire"]),
+        .executableTarget(name: "SlugServerCLI", dependencies: ["SlugServerAdmin", "SlugWire", "CSlugBuild"]),
         .executableTarget(name: "SlugServer", dependencies: ["SlugWorker", "SlugWire"]),
         .testTarget(name: "SlugWorkerTests", dependencies: ["SlugServerAdmin", "SlugWorker", "SlugWire", "FrameReviewMetadata"]),
     ],
@@ -68,7 +68,7 @@ let package = Package(
 #if os(Linux)
 package.targets += [
         .systemLibrary(name: "CVips", pkgConfig: "vips", providers: [.apt(["libvips-dev"])]),
-        .target(name: "CSlugPlatform", dependencies: [.target(name: "CVips", condition: .when(platforms: [.linux]))],
+        .target(name: "CSlugPlatform", dependencies: ["CSlugBuild", .target(name: "CVips", condition: .when(platforms: [.linux]))],
                 linkerSettings: [.linkedLibrary("acl", .when(platforms: [.linux])),
                                  .linkedLibrary("crypto", .when(platforms: [.linux])),
                                  .linkedLibrary("raw", .when(platforms: [.linux]))]),

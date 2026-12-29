@@ -487,6 +487,126 @@ struct JobLogTests {
         }
     }
 
+    @Test @MainActor func bugReportCopiesRetainedErrorsAcrossJobsAndRespectsLogWindowScope() async throws {
+        try await withLogPath { path in
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally() }
+            let log = JobLog(fileURL: path, limits: .init(coalescingMilliseconds: 10_000))
+            let first = UUID(), second = UUID()
+            log.record(.init(jobID: first, workflow: .ingest, step: "Start", message: "Preparing"))
+            log.record(.init(jobID: first, workflow: .ingest, severity: .warning, step: "Retry", message: "Waiting"))
+            log.record(.init(jobID: first, workflow: .ingest, severity: .error, step: "Verify", message: "Read failed",
+                             affectedPath: "/Volumes/Card/photo.jpg"))
+            log.record(.init(jobID: second, workflow: .export, severity: .error, step: "Send", message: "Offline"))
+
+            let result = await JobLogCopy.errors().copy(from: log, for: .bugReport, to: board)
+            #expect(result == .copied)
+            let text = try #require(board.string(forType: .string))
+            let rows = try text.split(separator: "\n").map { line in
+                try #require(JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
+            }
+            #expect(rows.compactMap { $0["message"] as? String } == ["Offline", "Read failed"])
+            #expect(rows.last?["affectedPath"] as? String == "[path]")
+
+            let filtered = JobLogCopy.errors(jobID: first, workflow: .ingest)
+            #expect(await filtered.copy(from: log, for: .log, to: board) == .copied)
+            let local = try #require(board.string(forType: .string))
+            #expect(local.contains("/Volumes/Card/photo.jpg"))
+            #expect(!local.contains("Offline"))
+            #expect(await log.snapshot().totalEntryCount == 4)
+        }
+    }
+
+    @Test @MainActor func bothBugReportCopiesHidePathsWithoutChangingTheLog() async throws {
+        try await withLogPath { path in
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally() }
+            let log = JobLog(fileURL: path)
+            let job = UUID()
+            let photo = "/Users/Photographer/Private Job/Élodie 01.jpg"
+            let source = "/Volumes/Private Card/Original.RAF"
+            let error = JobLogEvent(
+                jobID: job, workflow: .copyPhotos, severity: .error, step: "Write copy",
+                message: "I/O error for Élodie 01.jpg at \(photo). 2/3 copied.", affectedPath: photo,
+                context: .init(action: "Copy \(source)",
+                               failure: .init(stage: .writeCopy, error: FileOperationError.io(path, ENOSPC)),
+                               sourcePath: source, transfer: .init(primary: .init(completed: 2, total: 3),
+                                                                  backup: nil, backupPath: "Private Backup"),
+                               verifiedPaths: ["Private Client/proofs.xmp", "Secret Portrait.tiff"]))
+            log.record(.init(jobID: job, workflow: .application, step: "Verified metadata",
+                             message: "/private/tmp/Private Folder/draft.jpg"))
+            log.record(error)
+            for request in [JobLogCopy.errors(), .fullLog] {
+                #expect(await request.copy(from: log, for: .bugReport, to: board) == .copied)
+                let text = try #require(board.string(forType: .string))
+                for part in ["Photographer", "Private", "Élodie", "Original.RAF", "proofs.xmp", "Secret Portrait"] {
+                    #expect(!text.contains(part))
+                }
+                let lines = text.split(separator: "\n")
+                #expect(lines.count == (request == .fullLog ? 3 : 1))
+                if request == .fullLog {
+                    #expect(text.contains("Frame Review Job Log"))
+                    #expect(text.contains("Verified metadata"))
+                }
+                let decoder = JSONDecoder()
+                decoder.dateDecodingStrategy = .custom { source in
+                    try Date.ISO8601FormatStyle(includingFractionalSeconds: true, timeZone: .gmt)
+                        .parse(source.singleValueContainer().decode(String.self))
+                }
+                let line = try #require(lines.last)
+                let copy = try decoder.decode(JobLogEvent.self, from: Data(line.utf8))
+                #expect(copy.id == error.id && copy.jobID == job)
+                #expect(copy.step == "Write copy")
+                #expect(copy.message == "I/O error for [path] at [path]. 2/3 copied.")
+                #expect(copy.affectedPath == "[path]")
+                #expect(copy.context?.action == "Copy [path]")
+                #expect(copy.context?.sourcePath == "[path]")
+                #expect(copy.context?.transfer?.backupPath == "[path]")
+                #expect(copy.context?.verifiedPaths == ["[path]", "[path]"])
+                #expect(copy.context?.failure == error.context?.failure)
+                #expect(copy.context?.transfer?.primary.completed == 2)
+            }
+            #expect(await JobLogCopy.fullLog.copy(from: log, for: .log, to: board) == .copied)
+            let local = try #require(board.string(forType: .string))
+            #expect(local.contains(photo) && local.contains(source))
+            #expect(await log.snapshot().entries.contains(error))
+            #expect(try String(contentsOf: path, encoding: .utf8).contains(photo))
+        }
+    }
+
+    @Test func bugReportHandlesPathsInFreeTextAndRejectsInvalidRows() async throws {
+        let report = #"""
+        {"storageError":"Cannot open \/Users\/Photographer\/Private Folder\/Jobs.log"}
+        {"step":"Open ~/Private Images","message":"Failed at file:///Volumes/Private%20Disk/A.jpg","context":{"action":"Open C:\\Private\\draft.jpg"}}
+        {"step":"Rename","message":"Source: /private/tmp/a\nDestination: /Volumes/Private Disk/B"}
+        """#
+        let text = try await BugReportLog.redactingPaths(in: report)
+        #expect(!text.localizedCaseInsensitiveContains("private"))
+        #expect(text.contains("Rename"))
+        #expect(text.split(separator: "\n").count == 3)
+        await #expect(throws: (any Error).self) {
+            try await BugReportLog.redactingPaths(in: report + "\ninvalid row /Users/Private")
+        }
+    }
+
+    @Test @MainActor func emptyOrUnreadableErrorsLeaveTheClipboardAlone() async throws {
+        try await withLogPath { path in
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally() }
+            try #require(board.setString("Keep this", forType: .string))
+            let log = JobLog(fileURL: path)
+            log.record(.init(jobID: nil, workflow: .application, step: "Done", message: "Saved"))
+            #expect(await JobLogCopy.errors().copy(from: log, for: .bugReport, to: board) == .noErrors)
+            let unreadable = JobLog(fileURL: path.appending(path: "Jobs.log"))
+            let failure = await JobLogCopy.errors().copy(from: unreadable, for: .bugReport, to: board)
+            guard case .failed = failure else {
+                Issue.record("An unreadable log must be distinguished from an empty one.")
+                return
+            }
+            #expect(board.string(forType: .string) == "Keep this")
+        }
+    }
+
     @Test func fullClipboardReportIncludesHiddenAndPendingEntriesWithTheirContext() async throws {
         try await withLogPath { path in
             let log = JobLog(fileURL: path, limits: .init(coalescingMilliseconds: 10_000))
@@ -522,7 +642,7 @@ struct JobLogTests {
         }
     }
 
-    private func withLogPath(_ body: (URL) async throws -> Void) async throws {
+    private func withLogPath(isolation: isolated (any Actor)? = #isolation, _ body: (URL) async throws -> Void) async throws {
         let root = testTemporaryDirectory.appending(path: "frame-review-log-\(UUID())", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }

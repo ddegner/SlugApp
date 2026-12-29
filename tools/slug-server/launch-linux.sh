@@ -24,7 +24,15 @@ IFS= read -r image < image-id || exit 64
 [[ -d receipts && ! -L receipts && "$(stat -c '%u:%a' receipts)" == "$(id -u):700" ]] || exit 64
 # A client key can never select a daemon, image, mount or UID.
 [[ "$EUID" != 0 && "$(/usr/bin/podman --remote=false info --format '{{.Host.Security.Rootless}}')" == true ]] || exit 64
-exec /usr/bin/podman --remote=false run --rm -i --pull=never --network=none --read-only \
+# The installed CLI passes one private descriptor to this worker. Manual
+# worker-only installations retain the in-container permission checks.
+launcher=(/usr/bin/podman)
+access=()
+if [[ -x ./bin/slug-server ]]; then
+  launcher=(./bin/slug-server --launch-podman)
+  access=(--preserve-fds=1 --env SLUG_HOST_ACL=1)
+fi
+exec "${launcher[@]}" --remote=false run "${access[@]}" --rm -i --pull=never --network=none --read-only \
   --userns=keep-id --group-add keep-groups \
   --env "SLUG_SHARED_ARCHIVE=$shared" "${client[@]}" \
   --cap-drop ALL --security-opt no-new-privileges --user "$(id -u):$(id -g)" \

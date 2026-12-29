@@ -13,6 +13,7 @@
 #include <copyfile.h>
 #include <CommonCrypto/CommonDigest.h>
 #else
+#include "SlugBuild.h"
 #include <sys/vfs.h>
 #include <linux/magic.h>
 #include <pthread.h>
@@ -79,6 +80,26 @@ int slug_can_replace(int original) {
 }
 
 #ifdef __linux__
+static const char access_acl[] = "system.posix_acl_access";
+
+int slug_use_host_acl(int original) {
+    struct stat st;
+    const char *enabled = getenv("SLUG_HOST_ACL");
+    return enabled && !strcmp(enabled, "1") && !fstat(original, &st) &&
+           st.st_uid == geteuid() && fgetxattr(original, access_acl, NULL, 0) > 0;
+}
+
+int slug_open_unnamed(int dir) {
+    return openat(dir, ".", O_TMPFILE | O_RDWR | O_CLOEXEC, 0600);
+}
+
+int slug_link_unnamed(int dir, int fd, const char *name) {
+    // Linking via our own descriptor avoids requiring CAP_DAC_READ_SEARCH.
+    char path[64];
+    snprintf(path, sizeof path, "/proc/self/fd/%d", fd);
+    return linkat(AT_FDCWD, path, dir, name, AT_SYMLINK_FOLLOW);
+}
+
 // The archive account owns the replacement. Keep the former owner's access
 // as a named user. Never widen a masked ACL entry when adding that user.
 static int add_entry(acl_t *acl, acl_tag_t tag, const void *id, int bits) {
@@ -167,14 +188,19 @@ static int attributes(int fd, int original, int preserve_time, int copying) {
     if (n < 0) return -1;
     for (char *key=names; key<names+n; key+=strlen(key)+1) {
         if (st.st_uid != geteuid() && strncmp(key, "user.", 5)) {
-            if (copying || !strcmp(key, "system.posix_acl_access")) continue;
+            if (copying || !strcmp(key, access_acl)) continue;
             return -1;
+        }
+        int is_acl = !strcmp(key, access_acl);
+        if (is_acl && !copying && (fcntl(fd, F_GETFL) & O_TMPFILE) == O_TMPFILE) {
+            if (slug_request_access_acl(original, fd)) return SLUG_ACL_ERROR;
+            continue;
         }
         unsigned char value[65536];
         ssize_t len = fgetxattr(original, key, value, sizeof value);
-        if (len < 0 || fsetxattr(fd, key, value, (size_t)len, 0)) return -1;
+        if (len < 0 || fsetxattr(fd, key, value, (size_t)len, 0)) return is_acl ? SLUG_ACL_ERROR : -1;
     }
-    if (!copying && st.st_uid != geteuid() && shared_access(fd, original, &st)) return -1;
+    if (!copying && st.st_uid != geteuid() && shared_access(fd, original, &st)) return SLUG_ACL_ERROR;
     if (!preserve_time) return 0;
     struct timespec times[2] = {st.st_atim, st.st_mtim};
 #endif

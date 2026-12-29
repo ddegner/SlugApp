@@ -20,7 +20,9 @@ Slug: suggests up to four available commands based on your current view, selecti
 
 Search for a setting or a control in a window. Press Return to reveal the control. Slug: keeps existing drafts and leaves changes and confirmation up to you.
 
-When a search has no matches, **Suggest Feature** opens a new Ideas discussion on GitHub and **Report Bug** opens a new GitHub issue. Return alone stays in the search. Click a row or explicitly select it with the arrow keys and press Return. The search text stays on your Mac. You decide what to submit on GitHub.
+When a search has no matches, click **Suggest Feature** to start an Ideas discussion on GitHub or **Report Bug** to prepare a GitHub issue. You can also select a row with the arrow keys and press Return. Return alone stays in the search.
+
+In **Report Bug**, choose **Copy Errors** or **Copy Full Log** if you want to include details. Both replace file paths with `[path]`. Choose **Open GitHub Issue** with or without copying. The link contains no search text or log data. Paste with **⌘V** and check for other private details before posting. Press Escape to return to your search.
 
 Try *collection* to learn how to group photos with tags, or *fix the capture time* to see how to handle a camera clock error before Ingest. Neither query changes a file. Search for *Option-Tab* to find the keyboard route to setup controls.
 
@@ -35,6 +37,7 @@ Try *collection* to learn how to group photos with tags, or *fix the capture tim
 | *open recent* | Open Recent | Choose a recent folder. Same-named folders show their paths. |
 | *sort by lens* | Sort by Lens | Use the saved sort by its current name. |
 | *latest arrival* | Jump to Newest Photo | Move to the most recent new photo in view. You can assign a shortcut. |
+| *settings* | Settings | Reopen the last Settings pane, just like Command-Comma. Press Escape to close the window. |
 | *metadata settings* | Metadata Settings | Go directly to the metadata pane. |
 | *show picks* | Show Tagged | Filter the view to tagged photos. |
 | *compare picks* | Light Table | Bring the folder’s tagged photos together. |

@@ -3,6 +3,28 @@ import XCTest
 
 @MainActor
 final class SettingsWindowUITests: XCTestCase {
+    func testEscapeDismissesTheFieldEditorBeforeSettings() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        try await fixture.start(openPreview: false)
+        let app = fixture.app
+        app.typeKey(",", modifierFlags: .command)
+        let window = app.windows.containing(.button, identifier: "Keyboard Shortcuts").firstMatch
+        let creator = window.toolbars.buttons["Creator Details"].firstMatch
+        try await fixture.wait { creator.isHittable }
+        creator.click()
+        let edit = window.buttons["Edit Fields…"]
+        try await fixture.wait { edit.isHittable }
+        edit.click()
+        let sheet = window.sheets.firstMatch
+        try await fixture.wait { sheet.buttons["Cancel"].isHittable }
+        app.typeKey(.escape, modifierFlags: [])
+        try await fixture.wait { !sheet.exists && edit.isHittable }
+        window.textFields["Credit"].click()
+        app.typeKey(.escape, modifierFlags: [])
+        try await fixture.wait { !window.exists }
+    }
+
     func testSwitchingPanesKeepsWindowWidthAndShowsControls() async throws {
         try await checkPanes(appearance: .aqua)
         try await checkPanes(appearance: .darkAqua)

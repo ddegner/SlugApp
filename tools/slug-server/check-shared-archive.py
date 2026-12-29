@@ -67,6 +67,10 @@ def exercise(stage, image, jpeg, policy, access, shared, allowed):
                 assert target.stat().st_uid == os.getuid() and os.access(target, os.R_OK | os.W_OK)
             else:
                 assert result["failures"] and not result["saved"] and not result.get("uncertain"), result
+                if access == "unmapped":
+                    # This direct invocation has no host ACL channel.
+                    reason, = result["failures"]
+                    assert target.name in reason and "access permissions" in reason and "RemoteError(" not in reason, reason
                 assert target.stat().st_ino == original.st_ino and target.stat().st_uid == original.st_uid
                 assert subprocess.check_output(["getfacl", "-ncp", target]) == original_acl
             assert target.read_bytes() == before and photo.read_bytes() == jpeg

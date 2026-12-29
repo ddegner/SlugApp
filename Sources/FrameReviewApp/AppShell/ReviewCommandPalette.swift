@@ -1,4 +1,5 @@
 import AppKit
+import FrameReviewCore
 import SwiftUI
 
 enum CommandPaletteRequest: Equatable {
@@ -89,6 +90,11 @@ private struct ReviewCommandPalette: View {
         }
     }
 
+    private enum Detail {
+        case shortcut(CommandSearch.Result)
+        case reportBug
+    }
+
     @Environment(\.openURL) private var openURL
     @State private var selectedHelp: HelpAction?
 
@@ -104,7 +110,7 @@ private struct ReviewCommandPalette: View {
     @State private var prompt: CommandPalettePrompt?
     @State private var suggestions: [ShortcutCommand] = []
     @State private var selection: String?
-    @State private var editing: CommandSearch.Result?
+    @State private var detail: Detail?
 
     private var surfaceMode: ReviewMode {
         workspace.reviewMode(for: role)
@@ -116,9 +122,12 @@ private struct ReviewCommandPalette: View {
 
     var body: some View {
         Group {
-            if let editing {
-                PaletteShortcutEditor(result: editing, library: workspace.shortcutLibrary) { self.editing = nil }
-            } else {
+            switch detail {
+            case .shortcut(let result):
+                PaletteShortcutEditor(result: result, library: workspace.shortcutLibrary) { detail = nil }
+            case .reportBug:
+                PaletteBugReport(log: workspace.jobLog, back: { detail = nil }, openIssue: { openGitHub(.bug) })
+            case nil:
                 search
             }
         }
@@ -336,7 +345,7 @@ private struct ReviewCommandPalette: View {
         .accessibilityHint(Text(verbatim: help))
         .contextMenu {
             if result.choice == nil, workspace.shortcutLibrary.loadError == nil, ShortcutCommand.configurableCommands.contains(command) {
-                Button("Change Keyboard Shortcut…") { editing = result }
+                Button("Change Keyboard Shortcut…") { detail = .shortcut(result) }
             }
         }
     }
@@ -350,7 +359,8 @@ private struct ReviewCommandPalette: View {
                     .accessibilityHidden(true)
                 Text(action.rawValue)
                 Spacer()
-                Image(systemName: "arrow.up.right").accessibilityHidden(true)
+                Image(systemName: action == .feature ? "arrow.up.right" : "chevron.right")
+                    .accessibilityHidden(true)
             }
             .foregroundStyle(selected ? Color(nsColor: .alternateSelectedControlTextColor) : Color.primary)
             .padding(.horizontal, 11)
@@ -361,10 +371,19 @@ private struct ReviewCommandPalette: View {
         .buttonStyle(.plain)
         .accessibilityIdentifier(action == .feature ? "commandPaletteFeature" : "commandPaletteReportBug")
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .help(action == .feature ? "Open a new idea in GitHub Discussions" : "Open a bug report in GitHub Issues")
+        .help(action == .feature ? "Open a new idea in GitHub Discussions" : "Copy errors or the full log and report a bug on GitHub")
     }
 
     private func openHelp(_ action: HelpAction) {
+        switch action {
+        case .feature: openGitHub(action)
+        case .bug:
+            selectedHelp = nil
+            detail = .reportBug
+        }
+    }
+
+    private func openGitHub(_ action: HelpAction) {
         dismiss()
         openURL(action.destination)
     }
@@ -390,6 +409,57 @@ private struct ReviewCommandPalette: View {
     private func invoke(_ result: CommandSearch.Result) {
         let action = workspace.paletteAction(result, surfaceMode: surfaceMode)
         if action.isEnabled { run(result, action) }
+    }
+}
+
+private struct PaletteBugReport: View {
+    let log: JobLog
+    let back: () -> Void
+    let openIssue: () -> Void
+    @State private var copying: JobLogCopy?
+    @State private var feedback: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Report Bug").font(.headline)
+            Text("Slug hides file paths in these copies. Paste with ⌘V on GitHub and check for other private details before posting.")
+                .font(.callout)
+            HStack {
+                Button("Copy Errors") { copying = .errors() }
+                    .help("Copy all errors in the log, newest first")
+                    .accessibilityIdentifier("bugReportCopyErrors")
+                Button("Copy Full Log") { copying = .fullLog }
+                    .help("Copy the app and macOS versions and all retained log entries")
+                    .accessibilityIdentifier("bugReportCopyFull")
+                if let feedback {
+                    Text(feedback)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("bugReportFeedback")
+                }
+            }
+            .disabled(copying != nil)
+            HStack {
+                Spacer()
+                Button("Back", role: .cancel, action: back)
+                    .keyboardShortcut(.cancelAction)
+                Button("Open GitHub Issue", systemImage: "arrow.up.right", action: openIssue)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(copying != nil)
+                    .accessibilityIdentifier("bugReportOpenIssue")
+            }
+        }
+        .padding(18)
+        .task(id: copying) {
+            guard let request = copying else { return }
+            feedback = "Copying…"
+            switch await request.copy(from: log, for: .bugReport) {
+            case .copied: feedback = request == .fullLog ? "Full log copied." : "Errors copied."
+            case .noErrors: feedback = "No errors in the log."
+            case .failed(let message): feedback = message
+            }
+            copying = nil
+        }
     }
 }
 

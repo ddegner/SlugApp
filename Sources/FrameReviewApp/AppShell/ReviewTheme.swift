@@ -104,8 +104,7 @@ enum ReviewPasteboard {
         #endif
     }
 
-    @discardableResult static func copy(_ text: String) -> Bool {
-        let board = destination
+    @discardableResult static func copy(_ text: String, to board: NSPasteboard = destination) -> Bool {
         board.clearContents()
         return board.setString(text, forType: .string)
     }

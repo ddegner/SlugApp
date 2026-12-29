@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 
 @MainActor
@@ -294,6 +295,34 @@ final class CommandPaletteUITests: XCTestCase {
         try await fixture.wait { toggle.value as? Int == 1 }
     }
 
+    func testSettingsReopensTheLastPaneAndEscapeKeepsThePhotoSelected() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        try await fixture.start(openPreview: false)
+        let app = fixture.app
+        let window = app.windows.containing(.button, identifier: "Keyboard Shortcuts").firstMatch
+        let metadata = window.toolbars.buttons["Metadata"].firstMatch
+        let sidecar = window.checkBoxes["metadataWriteXMPSidecar"]
+
+        app.typeKey(",", modifierFlags: .command)
+        try await fixture.wait { metadata.isHittable }
+        metadata.click()
+        try await fixture.wait { sidecar.isHittable }
+        app.typeKey(.escape, modifierFlags: [])
+        try await fixture.wait { !window.exists }
+
+        let search = try await openPalette(in: fixture)
+        search.typeText("settings")
+        let settings = result("settings", in: app)
+        try await fixture.wait { settings.isHittable && settings.isSelected }
+        XCTAssertEqual(settings.label, "Settings, ⌘,")
+        app.typeKey(.return, modifierFlags: [])
+        try await fixture.wait { !search.exists && sidecar.isHittable }
+        app.typeKey(.escape, modifierFlags: [])
+        try await fixture.wait { !window.exists }
+        XCTAssertTrue(fixture.gridPhoto(1).isSelected)
+    }
+
     func testCommandBarShowsMetadataPathAndOpensSettingsWithoutToggling() async throws {
         let fixture = try ReviewUIFixture()
         defer { fixture.stop() }
@@ -358,6 +387,60 @@ final class CommandPaletteUITests: XCTestCase {
         app.typeText("Loupe View")
         try await fixture.wait { self.result("showPreview", in: app).isHittable }
         XCTAssertFalse(feature.exists || bug.exists)
+    }
+
+    func testReportBugCopiesOnlyOnRequestAndReturnsToTheSameSearch() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        let app = fixture.app
+        let clipboard = NSPasteboard.withUniqueName()
+        defer { clipboard.releaseGlobally() }
+        app.launchEnvironment["FRAME_REVIEW_UI_PASTEBOARD"] = clipboard.name.rawValue
+        XCTAssertTrue(clipboard.setString("Keep this", forType: .string))
+        try await fixture.start(openPreview: false)
+
+        // Put a real destination path in the Log without touching the clipboard.
+        app.typeKey("y", modifierFlags: .command)
+        let copy = app.windows["Copy Photos"]
+        let folder = copy.textFields["Folder Name"]
+        try await fixture.wait { folder.exists }
+        app.typeKey("2", modifierFlags: .command)
+        try await fixture.wait { (folder.value as? String)?.contains("Selects") == true }
+        app.typeKey(.return, modifierFlags: [])
+        let destination = fixture.root.appending(path: "Selects").appending(path: ReviewUIFixture.filename(1))
+        try await fixture.wait { !copy.exists && FileManager.default.fileExists(atPath: destination.path) }
+
+        let search = try await openPalette(in: fixture)
+        let bug = app.buttons["commandPaletteReportBug"]
+        let errors = app.buttons["bugReportCopyErrors"]
+        let full = app.buttons["bugReportCopyFull"]
+        let github = app.buttons["bugReportOpenIssue"]
+        let feedback = app.staticTexts["bugReportFeedback"]
+        app.typeText("report bug")
+        try await fixture.wait { bug.isHittable }
+        app.typeKey(.downArrow, modifierFlags: [])
+        try await fixture.wait { bug.isSelected }
+        app.typeKey(.return, modifierFlags: [])
+        try await fixture.wait { errors.isHittable && full.isHittable && github.isHittable }
+        XCTAssertEqual(clipboard.string(forType: .string), "Keep this")
+        errors.click()
+        try await fixture.wait { feedback.exists && (feedback.value as? String ?? feedback.label) == "No errors in the log." }
+        XCTAssertEqual(clipboard.string(forType: .string), "Keep this")
+
+        full.click()
+        try await fixture.wait { clipboard.string(forType: .string)?.contains("Frame Review Job Log") == true }
+        let report = try XCTUnwrap(clipboard.string(forType: .string))
+        XCTAssertFalse(report.contains("report bug"))
+        XCTAssertTrue(report.contains("[path]"))
+        XCTAssertFalse(report.contains(fixture.root.lastPathComponent))
+        XCTAssertTrue(github.isEnabled)
+        app.typeKey(.escape, modifierFlags: [])
+        try await fixture.wait { search.isHittable && bug.isHittable && !github.exists }
+        XCTAssertEqual(search.value as? String, "report bug")
+        XCTAssertFalse(bug.isSelected)
+        bug.click()
+        try await fixture.wait { github.isHittable && errors.isHittable && full.isHittable }
+        XCTAssertEqual(clipboard.string(forType: .string), report)
     }
 
     func testRightClickChangesTheShortcutAndRunsWithTheNewKey() async throws {

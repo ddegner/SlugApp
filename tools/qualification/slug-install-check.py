@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import runpy
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -15,6 +16,50 @@ client = runpy.run_path(str(tools / "test-client.py"))
 greeting = client["greeting"]
 linux = sys.platform == "linux"
 ask = client["ask"]
+
+
+def check_archive_tag(root, session, jpeg):
+    # A migrated archive can have distinct users missing from the worker's
+    # ID map, including a denied user and masked group permissions.
+    folder = root / "Imported"
+    folder.mkdir(mode=0o700)
+    subprocess.run(["setfacl", "-dm", "u:0:rwx,u:1:---,g::---,g:0:rwx,m::rwx,o::---", folder], check=True)
+    seed = (b'<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+            b'<rdf:Description rdf:about=""/></rdf:RDF>')
+    raw = struct.pack("<2sHIHHHIII", b"II", 42, 8, 1, 700, 1, len(seed), 26, 0) + seed
+    originals = {"Frame.arw": raw, "Frame.jpg": jpeg, "Frame.xmp": seed}
+    for name, data in originals.items():
+        path = folder / name
+        path.write_bytes(data)
+        subprocess.run(["setfacl", "-m", "u:0:rwx,u:1:---,g::rw-,g:0:rwx,m::r--,o::---", path], check=True)
+        os.setxattr(path, "user.slug-test", b"keep")
+
+    def permissions(path):
+        info = path.stat()
+        return (info.st_uid, info.st_gid, info.st_mode, os.getxattr(path, "system.posix_acl_access"),
+                os.getxattr(path, "user.slug-test"))
+
+    before = {p.name: permissions(p) for p in folder.iterdir()}
+    patch = {f: {"unchanged": {}} for f in
+             ("rating", "label", "headline", "caption", "creator", "credit", "copyright", "keywords")}
+    patch["storedIPTC"] = {"photoMechanicTag": {"set": {"_0": {"text": {"_0": "True"}}}}}
+    order = ["XMP Sidecar", "Developed Image", "RAW"]
+    with session() as proc:
+        assert ask(proc, "hello", **greeting)["hello"]["_0"]["writable"]
+        row, = ask(proc, "list", path=[folder.name])["folder"]["_0"]["photos"]
+        job = str(uuid.uuid4())
+        saved = ask(proc, "save", job=job, ids=[row["id"]], policy="sidecarAndJPEG",
+                    patch=patch, order=order)["result"]["_0"]
+        assert not saved["failures"] and set(saved["saved"]) == {"Frame.jpg", "Frame.xmp"}, saved
+        updated = saved["photos"][row["id"]]["id"]
+        assert ask(proc, "fields", ids=[updated], order=order)["fields"]["_0"][updated]["tagged"]
+        assert (folder / "Frame.arw").read_bytes() == raw
+        assert {p.name: permissions(p) for p in folder.iterdir()} == before
+        undone = ask(proc, "undo", job=str(uuid.uuid4()), previous=job)["result"]["_0"]
+        assert not undone["failures"] and set(undone["saved"]) == set(saved["saved"]), undone
+        assert {p.name: p.read_bytes() for p in folder.iterdir()} == originals
+        assert {p.name: permissions(p) for p in folder.iterdir()} == before
+    print("Verified a paired RAW tag and Undo with exact host ACLs, user attributes and original bytes.")
 
 
 def test(stage, current, previous, sample, other_patch, admin):
@@ -49,6 +94,9 @@ def test(stage, current, previous, sample, other_patch, admin):
     launcher = install / script
     shutil.copyfile(tools / script, launcher)
     launcher.chmod(0o700)
+    if linux and admin:
+        (install / "bin").mkdir(mode=0o700)
+        shutil.copy(admin, install / "bin/slug-server")
     env = {**os.environ, "SSH_ORIGINAL_COMMAND": "slug-server"}
 
     def pin(worker):
@@ -152,6 +200,9 @@ def test(stage, current, previous, sample, other_patch, admin):
     assert result["skipped_links_or_other_volumes"] == 1
     assert (folder / "copy.jpg").read_bytes() == old_bytes
     print("Verified forced command, root pin, mismatches, reconnect, Undo and storage report.")
+    if linux and admin:
+        pin(current)
+        check_archive_tag(root, session, old_bytes)
 
 
 parser = argparse.ArgumentParser(description=__doc__)
