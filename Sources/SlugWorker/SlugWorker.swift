@@ -24,12 +24,8 @@ public final class SlugWorker {
     private let journal: Journal
     private var visit: Visit
     private var visits = [UUID: Visit]()
-    private var writing: Visit?
 
-    private var directory: Directory {
-        get { visit.directory }
-        set { visit.directory = newValue }
-    }
+    private var directory: Directory { visit.directory }
     var listingCount: Int { directory.listingCount }
     private final class MetadataJob {
         enum Replies { case finalOnly, progress, template }
@@ -52,10 +48,21 @@ public final class SlugWorker {
             progress = RemoteMetadataProgress(job: record.result.job)
         }
     }
-    private var activeFolder: ServerFolderJob?
-    private var activeCopy: ServerCopyJob?
-    private var activeUpload: ServerUploadJob?
-    private var activeMetadata: MetadataJob?
+    /// The session has exactly one writer. Its visit owns every continuation,
+    /// even if another visit has opened the same directory in the meantime.
+    private enum Job {
+        case metadata(MetadataJob), copy(ServerCopyJob), folder(ServerFolderJob), upload(ServerUploadJob)
+
+        var id: UUID {
+            switch self {
+            case .metadata(let job): job.progress.job
+            case .copy(let job): job.progress.job
+            case .folder(let job): job.progress.job
+            case .upload(let job): job.progress.job
+            }
+        }
+    }
+    private var active: (visit: Visit, job: Job)?
     private var ready = false
     private let displayName: String
 
@@ -86,7 +93,7 @@ public final class SlugWorker {
         read: @Sendable (RemotePhoto, Result<PhotoReader, Error>) -> Value?
     ) -> [String: Value] {
         let work = photos.map { photo in
-            (photo, Result { PhotoReader(handle: try owner(photo).handle) })
+            (photo, Result { try PhotoReader(owner(photo)) })
         }
         let count = min(parallelism, work.count)
         let results = Mutex([String: Value]())
@@ -122,10 +129,10 @@ public final class SlugWorker {
         case .releaseVisit(let id):
             guard ready else { throw RemoteError("Connect before browsing.") }
             if let id {
-                guard let old = visits[id], old !== writing else { throw RemoteError("Check the previous job.") }
+                guard let old = visits[id], old !== active?.visit else { throw RemoteError("Check the previous job.") }
                 visits[id] = nil
             } else {
-                guard visit !== writing else { throw RemoteError("Check the previous job.") }
+                guard visit !== active?.visit else { throw RemoteError("Check the previous job.") }
                 visit = Visit(root)
             }
             return .ok
@@ -146,24 +153,15 @@ public final class SlugWorker {
             return .hello(RemoteHello(root: root.rootID, name: displayName, writable: journal.writable))
         }
         guard ready else { throw RemoteError("Connect before browsing.") }
-        defer {
-            if activeMetadata == nil && activeCopy == nil && activeFolder == nil && activeUpload == nil {
-                writing = nil
-            } else if writing == nil {
-                writing = visit
-            }
-        }
-        if let writing {
+        if let writing = active?.visit {
             switch command {
             case .save, .writeMetadata, .beginTemplate, .beginCopy, .beginUpload, .beginDuplicate, .beginRename, .beginTrash, .restoreTrash,
-                 .beginFolder, .undo:
+                 .beginFolder, .undo, .resumeHistory:
                 throw RemoteError("Finish or stop the current job first.")
             case .list, .listTree, .watch:
                 if writing === visit { throw RemoteError("Finish or stop the current job first.") }
             case .continueCopy, .uploadChunk, .continueTemplate, .outcome:
                 guard writing === visit else { throw RemoteError("Check the original folder.") }
-            case .resumeHistory:
-                throw RemoteError("Finish or stop the current job first.")
             default: break
             }
         }
@@ -208,7 +206,7 @@ public final class SlugWorker {
             let page = try scan.page()
             if scan.next == nil {
                 try scan.root.confirm()
-                directory = scan.root
+                visit.directory = scan.root
                 visit.issuedFolders.remember(directory)
                 visit.issued = scan.takePhotos()
                 visit.issuedChildren = scan.children
@@ -223,7 +221,7 @@ public final class SlugWorker {
             visit.scanning = nil
             let folder = try Directory(root: directory.root, expected: directory.rootID, path: path)
             let listing = try folder.listing()
-            directory = folder
+            visit.directory = folder
             visit.tree = nil
             folder.observe(listing)
             visit.issuedFolders.remember(folder)
@@ -255,7 +253,7 @@ public final class SlugWorker {
             visit.issued = Dictionary(uniqueKeysWithValues: folder.photos.map { ($0.id, $0) })
             return granted ? .writeAccess(changes: changes) : .changes(changes)
         case .camera(let ids, let preferJPEG):
-            guard ids.count <= 12 else { throw RemoteError("Request fewer photographs.") }
+            guard ids.count <= SlugWire.factsBatch else { throw RemoteError("Request fewer photographs.") }
             var facts = [String: RemoteCameraFacts]()
             for id in ids {
                 guard let value = visit.issued[id] else { continue }
@@ -265,7 +263,7 @@ public final class SlugWorker {
         case .fields(let ids, let order), .marks(let ids, let order):
             let marksOnly: Bool
             if case .marks = command { marksOnly = true } else { marksOnly = false }
-            guard ids.count <= (marksOnly ? SlugWire.markBatch : 32) else { throw RemoteError("Request fewer photographs.") }
+            guard ids.count <= (marksOnly ? SlugWire.markBatch : SlugWire.fieldBatch) else { throw RemoteError("Request fewer photographs.") }
             let photos = ids.compactMap { visit.issued[$0] }
             // A fallback parser may need a whole file. Keep oversized
             // originals out of the concurrent working set.
@@ -289,7 +287,7 @@ public final class SlugWorker {
                 guard let revisions, revisions[row.id] != row.revision else { return true }
                 // Until the final receipt the Mac still has the original
                 // revision. A verified sidecar change leaves pixels intact.
-                guard writing === visit, let job = activeMetadata,
+                guard active?.visit === visit, case .metadata(let job) = active?.job,
                       job.record.result.photos[row.id] == row,
                       let original = job.photos.first(where: { $0.id == row.id }),
                       original.revision == revisions[row.id] else { return false }
@@ -325,112 +323,56 @@ public final class SlugWorker {
                 try folder.prepare(operation, source: source, base: base, issued: visit.issuedFolders, choice: choice)
             }
         case .listTrash:
-            let publishing = activeFolder?.progress.job ?? activeCopy?.progress.job
-            return .trashBatches(try journal.trashBatches(in: directory, excluding: publishing))
+            return .trashBatches(try journal.trashBatches(in: directory, excluding: active?.job.id))
         case .beginTrash(let job, let targets):
-            if let prior = try priorCopy(job) { return prior }
-            let removal = ServerCopyJob(job: job, directory: directory, journal: journal,
-                                        destination: directory.path, removing: true, kind: .trash)
-            let reply = try removal.begin {
-                try removal.prepareTrash(targets, rows: editTargets(targets.map(\.id)), owner: owner)
+            return try copyJob(job, kind: .trash, removing: true) {
+                try $0.prepareInPlace(targets, rows: editTargets(targets.map(\.id)), owner: owner)
             }
-            if case .copyProgress = reply { activeCopy = removal }
-            return reply
         case .restoreTrash(let job, let previous):
-            if let old = try journal.lookup(previous), old.result.copy?.kind.isFolder == true {
+            let receipt = try journal.lookup(previous)
+            if let old = receipt, old.result.copy?.kind.isFolder == true {
                 return try folderJob(job, kind: .folderRestore) { try $0.reverse(old, restoring: true) }
             }
             if let prior = try priorCopy(job) { return prior }
-            guard var old = try journal.lookup(previous), old.rootID == directory.rootID, old.trashedAt != nil,
+            guard var old = receipt, old.rootID == directory.rootID, old.trashedAt != nil,
                   old.result.copy?.kind.usesTrash == true, old.result.copy?.removed == true else {
                 throw RemoteError("No such Server Trash batch for this folder.")
             }
             let remaining = old.groupsForRestore(in: directory)
             guard !remaining.isEmpty else { throw RemoteError("No such Server Trash batch for this folder.") }
             old.copies = remaining
-            let restore = ServerCopyJob(job: job, directory: directory, journal: journal,
-                                        destination: directory.path, removing: false, kind: .restore)
-            let reply = try restore.begin { try restore.prepare(reversing: old, remainingOnly: true, owner: owner) }
-            if case .copyProgress = reply { activeCopy = restore }
-            return reply
+            let restore = ServerCopyJob(job: job, directory: directory, journal: journal, kind: .restore)
+            return try step(.copy(restore)) {
+                try restore.prepareGroups { try restore.prepare(reversing: old, remainingOnly: true, owner: owner) }
+            }
         case .beginRename(let job, let targets):
-            if let prior = try priorCopy(job) { return prior }
-            let rename = ServerCopyJob(job: job, directory: directory, journal: journal, destination: directory.path,
-                                       removing: false, kind: .rename)
-            let reply = try rename.begin {
-                try rename.prepareRenames(targets, rows: editTargets(targets.map(\.photo.id)), owner: owner)
+            return try copyJob(job, kind: .rename) {
+                try $0.prepareInPlace(targets.map(\.photo), rows: editTargets(targets.map(\.photo.id)),
+                                      stems: targets.map(\.stem), owner: owner)
             }
-            if case .copyProgress = reply { activeCopy = rename }
-            return reply
         case .beginDuplicate(let job, let targets):
-            if let prior = try priorCopy(job) { return prior }
-            let copy = ServerCopyJob(job: job, directory: directory, journal: journal, destination: directory.path,
-                                     removing: false, kind: .duplicate)
-            let reply = try copy.begin {
-                try copy.prepareDuplicates(targets, rows: editTargets(targets.map(\.id)), owner: owner)
+            return try copyJob(job, kind: .duplicate) {
+                try $0.prepareInPlace(targets, rows: editTargets(targets.map(\.id)), owner: owner)
             }
-            if case .copyProgress = reply { activeCopy = copy }
-            return reply
         case .beginUpload(let job, let destination, let groups):
-            if let prior = try priorCopy(job) { return prior }
-            let upload = ServerUploadJob(job: job, directory: directory, journal: journal, destination: destination)
-            let reply = try upload.begin(groups, issued: visit.issuedFolders)
-            if case .copyProgress = reply { activeUpload = upload }
-            return reply
+            return try uploadJob(job, destination: destination) { try $0.upload(groups, issued: visit.issuedFolders) }
         case .uploadChunk(let progress, let member, let offset, let data, let checksum):
-            guard let upload = activeUpload, upload.progress == progress else {
+            guard case .upload(let upload) = active?.job, upload.progress == progress else {
                 throw RemoteError("Check the upload result before continuing.")
             }
-            activeUpload = nil
-            let reply = try upload.receive(member: member, offset: offset, data: data, checksum: checksum)
-            if case .ok = reply { activeUpload = upload }
-            return reply
+            return try step(.upload(upload)) {
+                try upload.receive(member: member, offset: offset, data: data, checksum: checksum)
+            }
         case .beginCopy(let job, let plan):
-            if let prior = try priorCopy(job) { return prior }
             let choice = visit.destinations[plan.parent]
             let destination = (choice?.0.path ?? []) + (plan.subfolder.map { [$0] } ?? [])
-            let copy = ServerCopyJob(job: job, directory: directory, journal: journal,
-                                     destination: destination, removing: false)
-            let reply = try copy.begin {
-                try copy.prepare(plan: plan, choice: choice, rows: editTargets(plan.items.map(\.photo.id)), owner: owner)
+            return try copyJob(job, kind: .copy, destination: destination) {
+                try $0.prepare(plan: plan, choice: choice, rows: editTargets(plan.items.map(\.photo.id)), owner: owner)
             }
-            if case .copyProgress = reply { activeCopy = copy }
-            return reply
         case .continueCopy(let progress, let stop):
-            if let upload = activeUpload {
-                guard upload.progress == progress else { throw RemoteError("Check the upload result before continuing.") }
-                activeUpload = nil
-                if !stop { visit.tree?.notePublication(in: upload.path) }
-                let reply = try upload.advance(stop: stop)
-                if case .copyProgress = reply { activeUpload = upload }
-                return reply
-            }
-            if let job = activeFolder {
-                guard job.progress == progress else { throw RemoteError("Check the previous folder change.") }
-                activeFolder = nil
-                let reply = try job.advance(stop: stop)
-                if case .copyProgress = reply { activeFolder = job }
-                if let opened = job.opened {
-                    directory = opened
-                    visit.issued.removeAll()
-                    visit.issuedChildren = nil
-                    visit.tree = nil
-                    visit.scanning = nil
-                    visit.destinations.removeAll()
-                    visit.folderSize = nil
-                }
-                return reply
-            }
-            guard let copy = activeCopy, copy.progress == progress else {
-                throw RemoteError("Check the copy result before continuing.")
-            }
-            activeCopy = nil
-            if !stop { visit.tree?.notePublication(in: copy.currentPath) }
-            let reply = try copy.advance(stop: stop, owner: owner)
-            if case .copyProgress = reply { activeCopy = copy }
-            return reply
+            return try continueCopy(progress, stop: stop)
         case .checkExport(let targets):
-            guard !targets.isEmpty, targets.count <= 32 else { throw RemoteError("Check up to 32 export photos.") }
+            guard !targets.isEmpty, targets.count <= SlugWire.fieldBatch else { throw RemoteError("Check up to 32 export photos.") }
             for target in targets {
                 let row = try photo(target.id)
                 guard target.revision == row.revision else { throw XMPStoreError.sourceChanged }
@@ -449,7 +391,7 @@ public final class SlugWorker {
             guard data.count == n, try directory.info(name)?.revision == item.revision else { throw XMPStoreError.sourceChanged }
             return .chunk(data, end: offset + Int64(data.count) == item.bytes)
         case .templateFacts(let targets, let order, let date, let place, let gps):
-            guard targets.count <= 12, !gps || place else { throw RemoteError("Invalid template request.") }
+            guard targets.count <= SlugWire.factsBatch, !gps || place else { throw RemoteError("Invalid template request.") }
             var facts: [String: RemoteTemplateFacts] = [:]
             for target in targets {
                 let value = try photo(target.id)
@@ -462,14 +404,13 @@ public final class SlugWorker {
                 try directory.templateChanges(row, template: template, at: index)
             }
         case .continueTemplate(let progress, let stop):
-            guard let job = activeMetadata, progress == job.progress else {
+            guard case .metadata(let job) = active?.job, progress == job.progress else {
                 throw RemoteError("Check the last metadata save before continuing.")
             }
-            activeMetadata = nil
-            return try advance(job, stop: stop)
+            return try step(.metadata(job)) { try advance(job, stop: stop) }
         case .resumeHistory(let jobs):
             // Only the worker's private receipts can establish a revision transition.
-            guard jobs.count <= 256 else { throw RemoteError("Request fewer history records.") }
+            guard jobs.count <= SlugWire.historyBatch else { throw RemoteError("Request fewer history records.") }
             for id in jobs {
                 if let prior = try journal.lookup(id), prior.rootID == directory.rootID {
                     journal.remember(prior)
@@ -477,10 +418,7 @@ public final class SlugWorker {
             }
             return .ok
         case .outcome(let job):
-            if activeUpload?.progress.job == job { activeUpload = nil }
-            if activeFolder?.progress.job == job { activeFolder = nil }
-            if activeCopy?.progress.job == job { activeCopy = nil }
-            if activeMetadata?.progress.job == job { activeMetadata = nil }
+            if active?.job.id == job { active = nil }
             guard let receipt = try journal.lookup(job), receipt.rootID == directory.rootID else {
                 throw RemoteError("No save record found. Check the photograph before editing again.")
             }
@@ -491,7 +429,7 @@ public final class SlugWorker {
                 try directory.changes(value, policy: policy, patch: patch, order: order, pasteCreators: pasteCreators)
             }
         case .reviewJPEG(let targets, let options):
-            guard !targets.isEmpty, targets.count <= 32 else { throw RemoteError("Review up to 32 pairs.") }
+            guard !targets.isEmpty, targets.count <= SlugWire.fieldBatch else { throw RemoteError("Review up to 32 pairs.") }
             var changes = [String: [PairedJPEGMetadataChange]]()
             for target in targets {
                 let row = try photo(target.id)
@@ -515,27 +453,20 @@ public final class SlugWorker {
             if let old = previousReceipt, let kind = old.result.copy?.kind, kind.isFolder {
                 return try folderJob(job, kind: kind) { try $0.reverse(old, restoring: false) }
             }
-            guard let old = previousReceipt, old.folderID == directory.dirID,
-                  old.rootID == directory.rootID, old.path == directory.path else {
+            guard let old = previousReceipt, old.belongs(to: directory) else {
                 throw RemoteError("No verified edits for this folder.")
             }
             if let summary = old.result.copy {
-                if let prior = try priorCopy(job) { return prior }
                 if summary.kind == .upload {
-                    let reversal = ServerUploadJob(job: job, directory: directory, journal: journal,
-                                                   destination: summary.destination, removing: !summary.removed)
-                    let reply = try reversal.reverse(old)
-                    if case .copyProgress = reply { activeUpload = reversal }
-                    return reply
+                    return try uploadJob(job, destination: summary.destination, removing: !summary.removed) {
+                        try $0.reverse(old)
+                    }
                 }
-                let copy = ServerCopyJob(job: job, directory: directory, journal: journal,
-                                         destination: summary.destination, removing: !summary.removed, kind: summary.kind)
-                let reply = try copy.begin { try copy.prepare(reversing: old, owner: owner) }
-                if case .copyProgress = reply { activeCopy = copy }
-                return reply
+                return try copyJob(job, kind: summary.kind, destination: summary.destination, removing: !summary.removed) {
+                    try $0.prepare(reversing: old, owner: owner)
+                }
             }
-            if let prior = try journal.lookup(job), prior.rootID == directory.rootID,
-               prior.folderID == directory.dirID, prior.path == directory.path { return .result(prior.result) }
+            if let prior = try journal.lookup(job), prior.belongs(to: directory) { return .result(prior.result) }
             guard !old.changes.isEmpty, old.result.uncertain == nil, old.pending == nil else {
                 throw RemoteError("No verified edits for this folder.")
             }
@@ -583,30 +514,80 @@ public final class SlugWorker {
             }
             return .result(old.result)
         }
-        let folder = ServerFolderJob(job: job, directory: directory, journal: journal)
-        let reply = try folder.begin(kind: kind) { try prepare(folder) }
-        if case .copyProgress = reply { activeFolder = folder }
+        let folder = ServerFolderJob(job: job, directory: directory, journal: journal, kind: kind)
+        return try step(.folder(folder)) { try folder.begin { try prepare(folder) } }
+    }
+
+    private func copyJob(_ job: UUID, kind: RemoteFileJobKind, destination: [String]? = nil, removing: Bool = false,
+                         prepare: (ServerCopyJob) throws -> Void) throws -> RemoteReply {
+        if let prior = try priorCopy(job) { return prior }
+        let copy = ServerCopyJob(job: job, directory: directory, journal: journal, kind: kind,
+                                 destination: destination, removing: removing)
+        return try step(.copy(copy)) { try copy.prepareGroups { try prepare(copy) } }
+    }
+
+    private func uploadJob(_ job: UUID, destination: [String], removing: Bool = false,
+                           prepare: (ServerUploadJob) throws -> RemoteReply) throws -> RemoteReply {
+        if let prior = try priorCopy(job) { return prior }
+        let upload = ServerUploadJob(job: job, directory: directory, journal: journal,
+                                     destination: destination, removing: removing)
+        return try step(.upload(upload)) { try prepare(upload) }
+    }
+
+    /// Validate the continuation first. A stale token must leave the real job
+    /// alone. After a failed step, use its receipt instead of replaying it.
+    private func step(_ job: Job, _ perform: () throws -> RemoteReply) throws -> RemoteReply {
+        active = nil
+        let reply = try perform()
+        switch reply {
+        case .copyProgress, .templateProgress, .ok: active = (visit, job)
+        default: break
+        }
         return reply
+    }
+
+    private func continueCopy(_ progress: RemoteCopyProgress, stop: Bool) throws -> RemoteReply {
+        switch active?.job {
+        case .upload(let job):
+            guard job.progress == progress else { throw RemoteError("Check the upload result before continuing.") }
+            if !stop { visit.tree?.notePublication(in: job.path) }
+            return try step(.upload(job)) { try job.advance(stop: stop) }
+        case .folder(let job):
+            guard job.progress == progress else { throw RemoteError("Check the previous folder change.") }
+            let reply = try step(.folder(job)) { try job.advance(stop: stop) }
+            if let opened = job.opened {
+                visit.directory = opened
+                visit.issued.removeAll()
+                visit.issuedChildren = nil
+                visit.tree = nil
+                visit.scanning = nil
+                visit.destinations.removeAll()
+                visit.folderSize = nil
+            }
+            return reply
+        case .copy(let job) where job.progress == progress:
+            if !stop { visit.tree?.notePublication(in: job.currentPath) }
+            return try step(.copy(job)) { try job.advance(stop: stop, owner: owner) }
+        default: throw RemoteError("Check the copy result before continuing.")
+        }
     }
 
     private func priorCopy(_ job: UUID) throws -> RemoteReply? {
         guard journal.writable else { throw RemoteError("This session is read-only.") }
         guard let record = try journal.lookup(job) else { return nil }
-        guard record.result.copy?.kind.isFolder == false, record.rootID == directory.rootID, record.folderID == directory.dirID,
-              record.path == directory.path else { throw RemoteError("This receipt belongs to another job.") }
+        guard record.result.copy?.kind.isFolder == false, record.belongs(to: directory) else { throw RemoteError("This receipt belongs to another job.") }
         return .result(record.result)
     }
 
     private func editTargets(_ ids: [String]) throws -> [RemotePhoto] {
-        guard journal.writable, !ids.isEmpty, ids.count <= 2000, Set(ids).count == ids.count else {
+        guard journal.writable, !ids.isEmpty, ids.count <= SlugWire.maxEditCount, Set(ids).count == ids.count else {
             throw RemoteError("This session cannot accept the edit.")
         }
         return try ids.map(photo)
     }
 
     private func receipt(job: UUID, targets: [RemotePhoto]) -> Receipt {
-        var record = Receipt(rootID: directory.rootID, folderID: directory.dirID, path: directory.path,
-                             result: RemoteResult(job: job))
+        var record = Receipt(job: job, in: directory)
         record.result.targets = Dictionary(uniqueKeysWithValues: targets.map { ($0.id, RemoteTarget($0.relativeName)) })
         return record
     }
@@ -636,7 +617,7 @@ public final class SlugWorker {
         let task = MetadataJob(photos: targets, replies: replies, plan: plan,
                                log: try journal.startMetadata(record), record: record)
         task.checking = (preflight && targets.count > 1) || replies == .template
-        return try advance(task, stop: false)
+        return try step(.metadata(task)) { try advance(task, stop: false) }
     }
 
     private func advance(_ job: MetadataJob, stop: Bool) throws -> RemoteReply {
@@ -665,7 +646,6 @@ public final class SlugWorker {
             }
             job.checking = job.progress.checked < total
             if job.replies == .template || job.checking {
-                activeMetadata = job
                 return .templateProgress(job.progress)
             }
         }
@@ -687,7 +667,6 @@ public final class SlugWorker {
             if !job.record.result.failures.isEmpty { break }
             job.progress.verified += 1
             if pause {
-                activeMetadata = job
                 return .templateProgress(job.progress)
             }
         }

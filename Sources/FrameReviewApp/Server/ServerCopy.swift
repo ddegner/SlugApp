@@ -19,30 +19,19 @@ struct ServerCopyTemplate: Codable, Equatable {
 
 extension ServerReview {
     func copyAction(in mode: ReviewMode) -> ReviewCommandAction {
-        let reason: String
-        if !hasSession { reason = "Reconnect to the server." }
-        else if !writable { reason = "Copy on Server requires write access." }
-        else if !canStartCommand || !canEdit { reason = "Finish the current operation first." }
-        else { reason = "Select up to 2,000 photos to copy." }
         let photos = hasSession && canEdit && canStartCommand ? workspace?.fileTargets(in: mode) ?? [] : []
-        return .init(isEnabled: (1...2000).contains(photos.count), reason: reason) {
+        let problem = fileProblem(photos, for: .copy)
+        return .init(isEnabled: problem == nil, reason: problem) {
             [weak self, generation] in
-            guard let self, let workspace, workspace.serverReview === self, canStartCommand, canEdit,
+            guard let self, let workspace, workspace.serverReview === self,
                   self.generation == generation, let scope = copyScope,
                   workspace.serverCopyDraft == nil else { return }
-            let selected = photos.compactMap { tab.byID[$0.id] == $0 ? rows[$0.id] : nil }
-            guard selected.count == photos.count, !selected.contains(where: \.ambiguous) else {
-                message = "Check the selection and its \(MetadataReadOrder.Source.sidecar.title) files before copying."
-                return
-            }
+            if let problem = fileProblem(photos, for: .copy) { message = problem; return }
+            let selected = photos.compactMap { rows[$0.id] }
             let draft = ServerCopyDraft(server: self, scope: scope, keys: photos.map(\.id), photos: selected)
             if mode.window == .preview { workspace.showGrid() }
             workspace.serverCopyDraft = draft
         }
-    }
-
-    func stopCopy(_ id: UUID? = nil) {
-        commands.first { $0.files != nil && (id == nil || $0.status.id == id) }?.stop()
     }
 
     func finishCopy(_ result: RemoteResult, action: History) {
@@ -216,8 +205,7 @@ final class ServerCopyDraft: Identifiable {
         catch { issue = error.localizedDescription; return nil }
         let selected = items(choice)
         let files = ServerFileRequest.copy(parent, folder, keepSubfolders, ServerFileSelection(choice, sidecars: sidecars))
-        guard let work = server.enqueue(.edit, patch: XMPPatch(), keys: selected.map(\.0), files: files,
-                                        openCopies: options.completion == .open) else { return nil }
+        guard let work = server.enqueue(.files(files, openCopies: options.completion == .open), keys: selected.map(\.0)) else { return nil }
         if saveTemplate {
             var settings = options
             if settings.slug == defaultSlug { settings.slug = "" }
@@ -261,10 +249,8 @@ extension ServerDestination {
             guard target.starts(with: server.basePath), current else {
                 throw RemoteError("Choose a destination again from the current folder.")
             }
-            let response = try await server.destination(at: target)
+            let result = try await server.destination(at: target)
             guard attempt == browsing, !Task.isCancelled else { return }
-            guard case .copyParent(let result) = response, result.path == target,
-                  result.children.allSatisfy(SlugWire.isLeaf) else { throw RemoteError("Check the destination folder.") }
             parent = result
         } catch {
             if browsing == attempt && !Task.isCancelled { issue = error.localizedDescription }

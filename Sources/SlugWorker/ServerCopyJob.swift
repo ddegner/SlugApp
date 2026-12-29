@@ -2,32 +2,14 @@ import Foundation
 import SlugWire
 import FrameReviewMetadata
 
-/// One acknowledged group per round trip. Between groups the receipt describes
-/// a stopped job, so a disconnected client never has to repeat a copy.
-final class ServerCopyJob {
-    private var record: Receipt
+final class ServerCopyJob: ServerFileJob {
     private var steps = [CopiedGroup]()
     private var sources = [String: RemotePhoto]()
     private var trashDirectories = [String: String]()
     private var usesTrash: Bool { record.result.copy?.kind.usesTrash == true }
     private var inspected = [String: Directory.Membership]()
-    private(set) var progress: RemoteCopyProgress
-    private let root: Directory
-    private let journal: Journal
 
     var currentPath: [String] { steps[progress.completed].path }
-
-    init(job: UUID, directory: Directory, journal: Journal, destination: [String], removing: Bool,
-         kind: RemoteFileJobKind = .copy) {
-        root = directory
-        self.journal = journal
-        record = Receipt(rootID: directory.rootID, folderID: directory.dirID, path: directory.path,
-                         result: RemoteResult(job: job), copies: [])
-        record.result.copy = RemoteCopySummary(destination: destination, removed: removing, kind: kind)
-        if kind.usesTrash && removing { record.trashedAt = Date() }
-        record.result.targets = [:]
-        progress = RemoteCopyProgress(job: job, total: 0)
-    }
 
     func prepare(plan: RemoteCopyPlan, choice: (RemoteCopyParent, Directory)?, rows: [RemotePhoto],
                  owner: (RemotePhoto) throws -> Directory) throws {
@@ -60,46 +42,34 @@ final class ServerCopyJob {
         }
     }
 
-    /// Duplicate is always in place and includes the entire issued capture.
-    /// The caller cannot choose alternate files, a stem or a destination.
-    func prepareDuplicates(_ targets: [RemotePhotoVersion], rows: [RemotePhoto],
-                           owner: (RemotePhoto) throws -> Directory) throws {
-        var reserved: [String: DuplicateNames] = [:]
-        for (row, target) in zip(rows, targets) {
-            guard RemotePhotoVersion(row) == target else { throw XMPStoreError.sourceChanged }
-            let folder = try owner(row)
-            try folder.validate(row)
-            if reserved[folder.dirID] == nil { reserved[folder.dirID] = try DuplicateNames(folder) }
-            guard let names = try reserved[folder.dirID]?.reserve(row) else { throw XMPStoreError.sourceChanged }
-            let members = zip(row.files, names).map { CopiedGroup.Member(file: $0, parked: nil, proposedName: $1) }
-            steps.append(CopiedGroup(key: row.id, path: folder.path, directoryID: folder.dirID, members: members))
-            sources[row.id] = row
-            record.result.targets?[row.id] = RemoteTarget(row.relativeName)
-        }
-    }
-
     private var renaming: Bool { record.result.copy?.kind == .rename }
 
-    func prepareRenames(_ targets: [RemoteRename], rows: [RemotePhoto],
+    /// All in-place commands operate on the entire capture in its issued
+    /// folder. Only Rename may supply a stem. Duplicate reserves its own.
+    func prepareInPlace(_ targets: [RemotePhotoVersion], rows: [RemotePhoto], stems: [String] = [],
                         owner: (RemotePhoto) throws -> Directory) throws {
-        for (row, target) in zip(rows, targets) {
-            let stem = target.stem
-            guard target.photo == RemotePhotoVersion(row), SlugWire.isLeaf(stem), !stem.contains(":"),
-                  stem.rangeOfCharacter(from: .controlCharacters) == nil else {
-                throw RemoteError("Check the selected photo and its new filename.")
-            }
+        guard rows.count == targets.count, renaming ? stems.count == rows.count : stems.isEmpty else {
+            throw XMPStoreError.sourceChanged
+        }
+        var reserved = [String: DuplicateNames]()
+        for (index, row) in rows.enumerated() {
+            guard RemotePhotoVersion(row) == targets[index] else { throw XMPStoreError.sourceChanged }
             let folder = try owner(row)
             try folder.validate(row)
-            let members = try row.files.map { file in
-                let suffix = MediaFileKind.companionExtension(file.name as NSString)
-                let name = stem + "." + suffix
-                guard SlugWire.isLeaf(name), MediaFileKind.companionExtension(name as NSString) == suffix else {
-                    throw RemoteError("Choose a name that preserves the \(MetadataReadOrder.Source.sidecar.title) files of \(row.name).")
-                }
-                return CopiedGroup.Member(file: file, parked: nil, proposedName: name)
+            let members: [CopiedGroup.Member]
+            switch record.result.copy?.kind {
+            case .duplicate:
+                if reserved[folder.dirID] == nil { reserved[folder.dirID] = try DuplicateNames(folder) }
+                guard let names = try reserved[folder.dirID]?.reserve(row) else { throw XMPStoreError.sourceChanged }
+                members = zip(row.files, names).map { .init(file: $0, parked: nil, proposedName: $1) }
+            case .rename:
+                members = try renamedMembers(of: row, stem: stems[index])
+            case .trash:
+                members = row.files.map { .init(file: $0, parked: nil) }
+            default: throw XMPStoreError.sourceChanged
             }
             record.result.targets?[row.id] = RemoteTarget(row.relativeName)
-            if members.allSatisfy({ $0.file.name.utf8.elementsEqual($0.destinationName.utf8) }) {
+            if renaming && members.allSatisfy({ $0.file.name.utf8.elementsEqual($0.destinationName.utf8) }) {
                 record.result.targets?[row.id]?.state = .unchanged
                 continue
             }
@@ -108,16 +78,17 @@ final class ServerCopyJob {
         }
     }
 
-    func prepareTrash(_ targets: [RemotePhotoVersion], rows: [RemotePhoto],
-                      owner: (RemotePhoto) throws -> Directory) throws {
-        for (row, target) in zip(rows, targets) {
-            guard target == RemotePhotoVersion(row) else { throw XMPStoreError.sourceChanged }
-            let folder = try owner(row)
-            try folder.validate(row)
-            let members = row.files.map { CopiedGroup.Member(file: $0, parked: nil) }
-            steps.append(CopiedGroup(key: row.id, path: folder.path, directoryID: folder.dirID, members: members))
-            sources[row.id] = row
-            record.result.targets?[row.id] = RemoteTarget(row.relativeName)
+    private func renamedMembers(of row: RemotePhoto, stem: String) throws -> [CopiedGroup.Member] {
+        guard SlugWire.isLeaf(stem), !stem.contains(":"), stem.rangeOfCharacter(from: .controlCharacters) == nil else {
+            throw RemoteError("Check the selected photo and its new filename.")
+        }
+        return try row.files.map { file in
+            let suffix = MediaFileKind.companionExtension(file.name as NSString)
+            let name = stem + "." + suffix
+            guard SlugWire.isLeaf(name), MediaFileKind.companionExtension(name as NSString) == suffix else {
+                throw RemoteError("Choose a name that preserves the \(MetadataReadOrder.Source.sidecar.title) files of \(row.name).")
+            }
+            return .init(file: file, parked: nil, proposedName: name)
         }
     }
 
@@ -126,12 +97,12 @@ final class ServerCopyJob {
         guard var groups = old.copies, !groups.isEmpty, old.result.complete,
               old.result.uncertain == nil else { throw RemoteError("No verified photos to undo.") }
         if remainingOnly {
-            groups = try journal.remainingTrash(groups, in: root)
+            groups = try journal.remainingTrash(groups, in: directory)
             guard !groups.isEmpty else { throw RemoteError("This batch is no longer in Server Trash.") }
         }
         for group in groups.reversed() {
             guard let target = old.result.targets?[group.key] else { throw XMPStoreError.sourceChanged }
-            let folder = try root.copyFolder(group.path)
+            let folder = try directory.copyFolder(group.path)
             guard folder.dirID == group.directoryID else { throw XMPStoreError.sourceChanged }
             let members = try group.members.map { previous -> CopiedGroup.Member in
                 guard let file = try folder.storedMember(previous),
@@ -158,26 +129,26 @@ final class ServerCopyJob {
         }
     }
 
-    func begin(_ prepare: () throws -> Void) throws -> RemoteReply {
-        do {
+    func prepareGroups(_ prepare: () throws -> Void) throws -> RemoteReply {
+        try begin {
             try prepare()
-            let removing = record.result.copy?.removed == true
-            for (id, groups) in Dictionary(grouping: steps, by: \.directoryID) {
-                let folder = try root.copyFolder(groups[0].path)
-                inspected[id] = try folder.checkCopies(groups, removing: removing && !renaming,
-                                                        renaming: renaming, trashing: usesTrash && removing)
+            for groups in Dictionary(grouping: steps, by: \.directoryID).values {
+                try inspect(groups, in: directory.copyFolder(groups[0].path))
             }
-            progress = RemoteCopyProgress(job: record.result.job, total: steps.count)
-            record.result.stopped = !steps.isEmpty
-        } catch {
-            record.result.failures = [error.localizedDescription]
+            progress = RemoteCopyProgress(job: progress.job, total: steps.count)
         }
-        record.result.complete = true
-        try journal.store(record)
-        return record.result.failures.isEmpty && !steps.isEmpty ? .copyProgress(progress) : .result(record.result)
     }
 
-    private func publishTrash(_ step: CopiedGroup, in folder: Directory, removing: Bool,
+    private func inspect(_ groups: [CopiedGroup], in folder: Directory) throws {
+        inspected[folder.dirID] = try folder.checkCopies(groups, removing: removing && !renaming,
+                                                       renaming: renaming, trashing: usesTrash && removing)
+    }
+
+    private func inspectRemaining(in folder: Directory) throws {
+        try inspect(steps[progress.completed...].filter { $0.directoryID == folder.dirID }, in: folder)
+    }
+
+    private func publishTrash(_ step: CopiedGroup, in folder: Directory,
                               publishing: inout Bool) throws -> CopiedGroup {
         let trash: UUID
         let id: String
@@ -189,8 +160,7 @@ final class ServerCopyJob {
             } else {
                 id = try folder.makeTrash(trash)
                 trashDirectories[folder.dirID] = id
-                let remaining = steps[progress.completed...].filter { $0.directoryID == folder.dirID }
-                inspected[folder.dirID] = try folder.checkCopies(remaining, removing: true, trashing: true)
+                try inspectRemaining(in: folder)
             }
         } else {
             guard let previous = step.members.first?.parked, let stored = step.members.first?.trashDirectoryID,
@@ -200,18 +170,14 @@ final class ServerCopyJob {
             trash = previous
             id = stored
         }
-        record.result.targets?[step.key]?.state = .uncertain
-        record.result.uncertain = target.name
-        record.result.complete = false
-        record.pendingMove = step
-        try journal.store(record)
+        try willPublish(target.name, key: step.key, move: step)
         guard try folder.stamp() == inspected[folder.dirID] else { throw XMPStoreError.sourceChanged }
         let moved = try folder.moveToOrFromTrash(step, trash: trash, directoryID: id,
                                                  removing: removing, publishing: &publishing)
         publishing = true
-        let relative = Array(step.path.dropFirst(root.path.count))
+        let relative = Array(step.path.dropFirst(directory.path.count))
         if !removing {
-            let source = try Directory(root: root.root, expected: root.rootID, path: step.path, relativeFolder: relative)
+            let source = try Directory(root: directory.root, expected: directory.rootID, path: step.path, relativeFolder: relative)
             guard source.dirID == step.directoryID else { throw XMPStoreError.sourceChanged }
             record.result.photos[step.key] = try source.capture(from: moved.members.map(\.file))
         }
@@ -234,26 +200,22 @@ final class ServerCopyJob {
     func advance(stop: Bool, owner: (RemotePhoto) throws -> Directory) throws -> RemoteReply {
         if stop { return .result(record.result) }
         let step = steps[progress.completed]
-        let removing = record.result.copy?.removed == true
         var saved = CopiedGroup(key: step.key, path: step.path, directoryID: step.directoryID, members: [])
         var publishing = false
-        record.result.stopped = false
         do {
             let source = try sources[step.key].map { row in
                 let folder = try owner(row)
                 try folder.validate(row)
                 return folder
             }
-            let folder = try root.copyFolder(step.path)
+            let folder = try directory.copyFolder(step.path)
             guard folder.dirID == step.directoryID else { throw XMPStoreError.sourceChanged }
             if try folder.stamp() != inspected[folder.dirID] {
-                let remaining = steps[progress.completed...].filter { $0.directoryID == folder.dirID }
-                inspected[folder.dirID] = try folder.checkCopies(remaining, removing: removing && !renaming,
-                                                        renaming: renaming, trashing: usesTrash && removing)
+                try inspectRemaining(in: folder)
             }
             if usesTrash {
                 let before = inspected[folder.dirID]
-                saved = try publishTrash(step, in: folder, removing: removing, publishing: &publishing)
+                saved = try publishTrash(step, in: folder, publishing: &publishing)
                 let after = try folder.stamp()
                 inspected[folder.dirID] = after
                 if removing, let source, let row = sources[step.key], let before {
@@ -261,11 +223,7 @@ final class ServerCopyJob {
                 }
             } else if renaming {
                 guard let source, let row = sources[step.key] else { throw XMPStoreError.sourceChanged }
-                record.result.targets?[step.key]?.state = .uncertain
-                record.result.uncertain = row.relativeName
-                record.result.complete = false
-                record.pendingMove = step
-                try journal.store(record)
+                try willPublish(row.relativeName, key: step.key, move: step)
                 guard try source.stamp() == inspected[folder.dirID] else { throw XMPStoreError.sourceChanged }
                 let (published, updated) = try source.renamePhoto(step, source: row, job: progress.job, publishing: &publishing)
                 record.result.photos[step.key] = updated
@@ -287,10 +245,7 @@ final class ServerCopyJob {
                 let before = inspected[folder.dirID]
                 for member in step.members {
                     let path = (step.path + [member.destinationName]).joined(separator: "/")
-                    record.result.targets?[step.key]?.state = .uncertain
-                    record.result.uncertain = path
-                    record.result.complete = false
-                    try journal.store(record)
+                    try willPublish(path, key: step.key)
                     guard try folder.stamp() == inspected[folder.dirID] else { throw XMPStoreError.sourceChanged }
                     let copy: CopiedGroup.Member
                     if let source {
@@ -311,21 +266,12 @@ final class ServerCopyJob {
                     source.didDuplicate(from: before, to: after)
                 }
             }
-            progress.completed += 1
-            record.result.targets?[step.key]?.state = .saved
-            record.result.stopped = progress.completed < progress.total
         } catch {
             let name = record.result.uncertain ?? record.result.targets?[step.key]?.name ?? "Copy"
-            record.result.failures.append("\(name) — \(error.localizedDescription)")
-            if !publishing {
-                record.pendingMove = nil
-                record.result.uncertain = nil
-                record.result.targets?[step.key]?.state = saved.members.isEmpty ? .failed : .partial
-            }
+            return try failure("\(name) — \(error.localizedDescription)", publishing: publishing,
+                               key: step.key, partial: !saved.members.isEmpty)
         }
-        record.result.complete = record.result.uncertain == nil
-        try journal.store(record)
-        return record.result.stopped == true ? .copyProgress(progress) : .result(record.result)
+        return try finishedGroup(step.key)
     }
 }
 

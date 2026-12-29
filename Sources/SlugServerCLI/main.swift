@@ -1,5 +1,6 @@
 import Foundation
 import SlugServerAdmin
+import SlugWire
 
 let help = """
 Slug: Server \(ServerShare.version) (build \(ServerShare.build))
@@ -8,9 +9,9 @@ Slug: Server \(ServerShare.version) (build \(ServerShare.build))
   slug-server share --root PATH --install PATH
   slug-server install --install PATH [--root PATH] [--from RELEASE]
   slug-server pair --install PATH [pairing options]
-  slug-server status --install PATH
+  slug-server status --install PATH [--offline]
   slug-server check --install PATH
-  slug-server revoke --install PATH --fingerprint SHA256:...
+  slug-server revoke --install PATH (--name NAME | --fingerprint SHA256:...)
   slug-server unshare --install PATH
   slug-server update --install PATH --from RELEASE
   slug-server --version | --build | --help
@@ -18,7 +19,7 @@ Slug: Server \(ServerShare.version) (build \(ServerShare.build))
 Setup installs from the release beside this program and prompts for missing
 paths. Pair now, or press Return to pair later. For unattended setup use
 --no-pair or pass --key with an Ed25519 public key or its .pub file.
-Pairing options include --name NAME, --host HOST, --host-key FILE.pub,
+Pairing options include --name NAME, --host HOST, --port PORT, --host-key FILE.pub,
 --authorized-keys PATH and, on Linux, --shared-archive for this client.
 Use a separate private installation for each photo folder. Unshare keeps
 the photos, settings and recovery records. Share enables the folder again.
@@ -46,7 +47,7 @@ func run(_ arguments: [String]) throws {
     if arguments == ["--version"] { print("Slug: Server \(ServerShare.version)"); return }
     if arguments == ["--build"] { print(ServerShare.build); return }
 
-    let pairing = ["--key", "--name", "--authorized-keys", "--host", "--host-key", "--shared-archive"]
+    let pairing = ["--key", "--name", "--authorized-keys", "--host", "--port", "--host-key", "--shared-archive"]
     let allowed: [String]
     switch command {
     case "setup": allowed = ["--root", "--from", "--no-pair"] + pairing
@@ -54,8 +55,9 @@ func run(_ arguments: [String]) throws {
     case "install": allowed = ["--root", "--from"]
     case "update": allowed = ["--from"]
     case "pair": allowed = pairing
-    case "status", "check", "unshare": allowed = []
-    case "revoke": allowed = ["--fingerprint"]
+    case "status": allowed = ["--offline"]
+    case "check", "unshare": allowed = []
+    case "revoke": allowed = ["--fingerprint", "--name"]
     default: throw ShareError("Unknown command. Run slug-server --help.")
     }
     var options = [String: String]()
@@ -64,7 +66,7 @@ func run(_ arguments: [String]) throws {
         guard key == "--install" || allowed.contains(key), options[key] == nil else {
             throw ShareError("Unexpected or repeated option \(key). Run slug-server --help.")
         }
-        if ["--no-pair", "--shared-archive"].contains(key) { options[key] = "yes"; continue }
+        if ["--no-pair", "--shared-archive", "--offline"].contains(key) { options[key] = "yes"; continue }
         guard let value = remaining.next(), !value.hasPrefix("--"), !value.isEmpty else {
             throw ShareError("Supply a value for \(key).")
         }
@@ -82,12 +84,19 @@ func run(_ arguments: [String]) throws {
         throw ShareError("Supply \(flag) for \(command).")
     }
 
+    guard let port = Int(options["--port"] ?? "22"), (1...65535).contains(port) else {
+        throw ShareError("Use a numeric SSH port from 1 to 65535.")
+    }
     let photos = try command == "setup" || command == "share"
         ? required("--root", "Which photo folder should this account share? Enter its full path.") : options["--root"]
     let path = try required("--install", "Where should the private installation go? Enter a separate folder path.")
     if command == "revoke" || command == "unshare" {
         let access = try ServerPairing(installation: path)
-        let count = try command == "unshare" ? access.unshare() : access.revoke(fingerprint: required("--fingerprint", ""))
+        let count: Int
+        if command == "unshare" { count = try access.unshare() }
+        else if let name = options["--name"], options["--fingerprint"] == nil { count = try access.revoke(name: name) }
+        else if let hash = options["--fingerprint"], options["--name"] == nil { count = try access.revoke(fingerprint: hash) }
+        else { throw ShareError("Choose one Mac by --name or --fingerprint.") }
         print("Removed \(count) managed authorization(s). Photographs and recovery records were preserved.")
         if command == "unshare" { print("Share disabled.") }
         return
@@ -108,11 +117,15 @@ func run(_ arguments: [String]) throws {
     if command == "status" {
         print("Host CLI              \(ServerShare.version) (build \(ServerShare.build))")
         print("Launcher              \(access.disabled ? "Disabled" : share.installed ? "Installed" : "Missing")")
+        if options["--offline"] == nil { print("Updates               \(ServerShare.updateStatus())") }
         let storage = try share.recoveryStorage()
         print("Recovery              \(storage.records) records, \(storage.bytes) bytes, \(storage.unfinished) in progress")
     }
     if ["check", "status"].contains(command) {
-        if command == "check" { show(try share.check()) }
+        if command == "check" {
+            for warning in try access.accountWarnings() { print("Check access          \(warning)") }
+            show(try share.check())
+        }
         let clients = try access.clients()
         print("Paired Macs           \(clients.count) managed, \(clients.filter(\.connected).count) connected")
         for client in clients {
@@ -137,13 +150,18 @@ func run(_ arguments: [String]) throws {
     show(verified)
     guard command == "pair" || (command == "setup" && options["--no-pair"] == nil) else { return }
 
-    print("SSH host              \(options["--host"] ?? ProcessInfo.processInfo.hostName)")
+    let address = options["--host"] ?? ProcessInfo.processInfo.hostName
+    print("SSH host              \(address)")
+    print("SSH port              \(port)")
     print("SSH account           \(NSUserName())")
     let hostFile = options["--host-key"] ?? "/etc/ssh/ssh_host_ed25519_key.pub"
     if options["--host-key"] != nil || FileManager.default.isReadableFile(atPath: hostFile) {
         let host = try publicKey(hostFile)
         print("Host public key       \(host.publicKey)")
         print("Host fingerprint      \(host.fingerprint)")
+        let invite = try ServerInvitation(host: address, user: NSUserName(), hostKey: host.publicKey, port: port, root: share.identity)
+        print("Copy this whole line into Add Server Folder on the Mac:")
+        print(invite.line)
     } else {
         print("Obtain the host’s verified Ed25519 public key from its administrator.")
     }

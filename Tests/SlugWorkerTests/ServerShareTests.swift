@@ -1,10 +1,31 @@
 import Foundation
-import SlugServerAdmin
+@testable import SlugServerAdmin
 import SlugWire
 import XCTest
 @testable import SlugWorker
 
 extension SlugWorkerTests {
+    func testPairingOnlyAcceptsOnePublicKeyWithoutSSHOptions() throws {
+        let key = Data([0,0,0,11] + Array("ssh-ed25519".utf8) + [0,0,0,32] + [UInt8](repeating: 7, count: 32))
+            .base64EncodedString()
+        let line = "ssh-ed25519 \(key)"
+        XCTAssertEqual(try ServerInvitation(host: "archive", user: "editor", hostKey: key).hostKey, key)
+        XCTAssertEqual(ServerInvitation.keyBody(line + " editor"), key)
+        XCTAssertThrowsError(try ClientKey(key))
+        for invalid in [line + "\n" + line, "restrict " + line, "ssh-rsa " + key, line + "x"] {
+            XCTAssertThrowsError(try ClientKey(invalid))
+            XCTAssertThrowsError(try ServerInvitation(host: "archive", user: "editor", hostKey: invalid))
+        }
+    }
+
+    func testPairingAndUpdateChecksRequireCanonicalVersions() throws {
+        XCTAssertNoThrow(try SlugWire.checkVersion(app: "0.3.1", server: "0.3.19"))
+        for invalid in ["0.3", "0.3.0.1", "0..3.0", "0.03.1", "0.3.-1", "0.3.1beta"] {
+            XCTAssertNil(SlugWire.versionNumbers(invalid))
+            XCTAssertThrowsError(try SlugWire.checkVersion(app: "0.3.1", server: invalid))
+        }
+    }
+
     func testClientGrantProtectsActiveSessionsAndCannotBeReusedAfterRevocation() throws {
         try fixture { _, state, _ in
             let fm = FileManager.default
@@ -70,6 +91,39 @@ extension SlugWorkerTests {
             XCTAssertEqual(try Data(contentsOf: photo), jpeg)
             XCTAssertThrowsError(try share.checkLauncher())
         }
+    }
+
+    func testVolumePinsAndFileRevisionsExcludeTheMountDevice() throws {
+        try fixture { photos, _, _ in
+            let folder = try Directory(root: photos, expected: Directory.identifier(photos), path: [])
+            var before = stat()
+            XCTAssertEqual(fstat(folder.fd, &before), 0)
+            var after = before
+            after.st_dev += 4
+            let remounted = try ServerVolume(fd: folder.fd, state: after)
+            XCTAssertEqual(folder.volume.identity(before), remounted.identity(after))
+            XCTAssertEqual(folder.volume.fileRevision(before), remounted.fileRevision(after))
+            XCTAssertNotNil(UUID(uuidString: String(folder.rootID.prefix(36))))
+            after.st_ino += 1
+            XCTAssertNotEqual(folder.volume.identity(before), remounted.identity(after))
+            let other = UUID().uuidString + ":\(before.st_ino)"
+            XCTAssertThrowsError(try Directory(root: photos, expected: other, path: []))
+            let install = photos.deletingLastPathComponent().appendingPathComponent("Legacy")
+            _ = try ServerShare.setup(photos: photos.path, installation: install.path)
+            let pin = install.appendingPathComponent("photo-id")
+            let old = Data("\(before.st_dev):\(before.st_ino)\n".utf8)
+            try old.write(to: pin)
+            XCTAssertThrowsError(try ServerShare.setup(photos: photos.path, installation: install.path))
+            XCTAssertEqual(try Data(contentsOf: pin), old)
+        }
+    }
+
+    func testUpdateAdvisoryUnderstandsNumericReleasesAndIgnoresInvalidData() {
+        let current = ServerShare.version
+        XCTAssertTrue(ServerShare.describeUpdate(Data("{\"version\":\"\(current)\",\"build\":\(ServerShare.build + 1)}".utf8)).contains("available"))
+        XCTAssertTrue(ServerShare.describeUpdate(Data(#"{"version":"0.0.1","build":9000}"#.utf8)).contains("No newer"))
+        XCTAssertTrue(ServerShare.describeUpdate(Data(#"{"version":"99.10.0","build":1}"#.utf8)).contains("Mac app"))
+        XCTAssertTrue(ServerShare.describeUpdate(Data("bad".utf8)).contains("Unavailable"))
     }
 
     func testSetupCannotRepinAnotherDirectoryOrFollowLinks() throws {

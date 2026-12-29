@@ -24,18 +24,14 @@ struct ServerDropTarget {
     var current: Bool {
         guard server.generation == generation, server.tab.id == tabID,
               let workspace = server.workspace, workspace.serverReview === server, !workspace.hasReviewModal,
-              server.hasSession, server.canEdit, server.canStartCommand,
-              path.starts(with: server.basePath), path.allSatisfy(SlugWire.isLeaf) else { return false }
-        return server.path.starts(with: path) ||
-            path.last.map { server.folders[Array(path.dropLast())]?.contains($0) == true } == true
+              server.hasSession, server.canEdit, server.canStartCommand else { return false }
+        return path.allSatisfy(SlugWire.isLeaf) && server.hasListedFolder(path)
     }
 
     /// Avoid downloading our own file promises just to upload them again.
     func copy(_ selection: PhotoFileSelection) -> Bool {
         let captures = selection.captures
-        guard current, server.tab.lease === selection.lease,
-              (1...2000).contains(captures.count),
-              captures.allSatisfy({ server.tab.byID[$0.id] == $0 && server.rows[$0.id]?.ambiguous == false }) else { return false }
+        guard current, server.tab.lease === selection.lease, server.fileProblem(captures, for: .copy) == nil else { return false }
         let keys = captures.map(\.id)
         let sameParent = keys.allSatisfy { key in
             guard let row = server.rows[key] else { return false }
@@ -43,14 +39,14 @@ struct ServerDropTarget {
         }
         let request: ServerFileRequest = sameParent ? .duplicate : .dropCopy(path)
         server.message = nil
-        return server.enqueue(.edit, patch: XMPPatch(), keys: keys, files: request) != nil
+        return server.enqueue(.files(request), keys: keys) != nil
     }
 
     /// The file receiver owns the source grants until publication. Reserve
     /// the server position before a provider can suspend or the view changes.
     func reserveUpload(_ id: UUID) -> (files: AsyncStream<RemoteUpload>.Continuation, task: Task<Void, Never>)? {
         let (delivery, files) = AsyncStream<RemoteUpload>.makeStream()
-        guard current, let task = server.enqueue(.edit, patch: XMPPatch(), keys: [], job: id, files: .upload(path, delivery))
+        guard current, let task = server.enqueue(.files(.upload(path, delivery)), keys: [], job: id)
         else { return nil }
         // A delayed file provider must not hold up the next server job
         // after Stop. The receiver still owns cleanup of its staged files.
@@ -63,11 +59,11 @@ struct ServerDropTarget {
     }
 }
 
-extension ServerReview {
+extension ServerCommand {
     /// Stop before publication if the Mac can no longer read the accepted
     /// file. A transport failure goes through the usual job receipt lookup.
-    func sendUpload(_ source: RemoteUpload, progress: RemoteCopyProgress) async throws -> RemoteReply {
-        while copyStatus?.phase != .stopping {
+    func sendUpload(_ source: RemoteUpload, progress: RemoteCopyProgress, client: any ServerSession) async throws -> RemoteReply {
+        while !stopping {
             let block: RemoteCommand?
             do { block = try await source.next(progress) }
             catch {
@@ -79,11 +75,11 @@ extension ServerReview {
                 result.failures.append(error.localizedDescription)
                 return .result(result)
             }
-            guard copyStatus?.phase != .stopping, let block else { break }
+            guard !stopping, let block else { break }
             let reply = try await client.command(block)
             if case .result = reply { return reply }
             guard case .ok = reply else { throw RemoteError("Check the upload status on reconnect.") }
         }
-        return try await client.command(.continueCopy(progress: progress, stop: copyStatus?.phase == .stopping))
+        return try await client.command(.continueCopy(progress: progress, stop: stopping))
     }
 }

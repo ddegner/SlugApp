@@ -204,6 +204,10 @@ public actor SlugClient {
         visit = nil
         let hello = try await channel.open(session: token) { try SlugTransport(profile: profile) }
         guard session == token else { throw CancellationError() }
+        if let expected = profile.approvedRoot, hello.root != expected {
+            await disconnect()
+            throw RemoteError("This connection reached a different shared folder. Check the pairing with the administrator.")
+        }
         peerID = profile.namespace
         namespace = [profile.namespace, hello.root, hello.renderer].joined(separator: "|")
         return hello
@@ -222,15 +226,21 @@ public actor SlugClient {
         return result
     }
 
+    private func listingCacheKey(for path: [String]) -> String {
+        namespace + "|" + path.joined(separator: "/")
+    }
+
     public func list(_ path: [String]) async throws -> RemoteFolder {
         let token = UUID()
         generation = token
-        let key = namespace + "|" + path.joined(separator: "/")
+        let key = listingCacheKey(for: path)
         let cached = await media.serverListing(for: key)
         let result = try await command(.list(path: path, known: cached?.revision))
         let folder: RemoteFolder
         switch result {
-        case .unchanged where cached != nil: folder = cached!
+        case .unchanged:
+            guard let cached else { throw RemoteError("Incomplete folder listing.") }
+            folder = cached
         case .folder(let received): folder = received
         default: throw RemoteError("Incomplete folder listing.")
         }
@@ -248,13 +258,13 @@ public actor SlugClient {
         guard token == generation else { throw CancellationError() }
         // The photo ID already binds the owning directory. Reuse the same
         // preview for a photo at the top level in either view.
-        listingKey = namespace + "|" + path.joined(separator: "/")
+        listingKey = listingCacheKey(for: path)
         return folder
     }
 
     public func rememberListing(_ folder: RemoteFolder) async {
         guard !folder.includesSubfolders else { return }
-        let key = namespace + "|" + folder.path.joined(separator: "/")
+        let key = listingCacheKey(for: folder.path)
         guard key == listingKey else { return }
         await media.storeServerListing(folder, key: key)
     }

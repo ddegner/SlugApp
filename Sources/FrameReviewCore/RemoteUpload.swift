@@ -46,7 +46,7 @@ public actor RemoteUpload {
 
     @concurrent public static func prepare(_ input: PhotoDropPlan.Input, staged: [URL]) async throws -> RemoteUpload {
         let groups = try PhotoDropPlan.uploadGroups(input, staged: staged)
-        guard (1...2000).contains(groups.count) else { throw RemoteError("Drop up to 2,000 photos or files at a time.") }
+        guard (1...SlugWire.maxEditCount).contains(groups.count) else { throw RemoteError("Drop up to 2,000 photos or files at a time.") }
         return RemoteUpload(try groups.map { group in
             try Task.checkCancellation()
             return try group.files.map { url in

@@ -78,9 +78,8 @@ extension ServerReview {
             if let cached = cameraReads.lookup(key, source: photo.file) { add(cached, at: index) }
             else if let row = rows[key] { pending.append((index, row)) }
         }
-        for start in stride(from: 0, to: pending.count, by: 12) {
+        for batch in SlugWire.batches(pending, size: SlugWire.factsBatch) {
             try Task.checkCancellation()
-            let batch = pending[start..<min(start + 12, pending.count)]
             let facts = try await cameraBatch(batch.map(\.row.id), preferJPEG: selection.prefersPairedJPEG)
             for (index, row) in batch {
                 if let value = facts[row.id] { add(value, at: index) }

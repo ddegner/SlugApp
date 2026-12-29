@@ -11,6 +11,11 @@ struct AddServerFolderView: View {
     @State private var accounts = SlugProfile.accounts()
     @State private var selected = ""
     @State private var host = ""
+    @State private var port = "22"
+    @State private var invitation: ServerInvitation?
+    @State private var returningKey: String?
+    @State private var clientFingerprint: String?
+    @State private var confirmingForget = false
     @State private var user = ""
     @State private var hostKey = ""
     @State private var name = ""
@@ -44,7 +49,7 @@ struct AddServerFolderView: View {
             Text("Add Server Folder").font(.title2.bold())
             Picker("Server", selection: $selected) {
                 ForEach(accounts) { profile in
-                    Text("\(profile.displayName)  ·  \(profile.user)").tag(profile.id)
+                    Text(profile.label(among: accounts)).tag(profile.id)
                 }
                 if !accounts.isEmpty { Divider() }
                 Text("New Slug Server…").tag("")
@@ -52,14 +57,24 @@ struct AddServerFolderView: View {
             .disabled(preparing)
             .accessibilityIdentifier("server-folder-account")
             if let account {
-                folderPicker(account)
+                folderPicker(account).disabled(preparing)
             } else {
-                pairing
+                pairing.disabled(preparing)
             }
             if let problem {
                 Text(problem).foregroundStyle(.red).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
             HStack {
+                if let account {
+                    Button("Forget Server…", role: .destructive) { confirmingForget = true }
+                        .disabled(preparing || request != nil)
+                        .alert("Forget \(account.label(among: accounts))?", isPresented: $confirmingForget) {
+                            Button("Forget Server", role: .destructive) { forget(account) }
+                            Button("Cancel", role: .cancel) {}
+                        } message: {
+                            Text("This removes the client key, shortcuts and cached previews from this Mac. Older server caches without account labels also clear. Downloaded photos stay on this Mac. Ask the owner to revoke the key on the server. This can’t be undone.")
+                        }
+                }
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 if account != nil {
@@ -67,6 +82,10 @@ struct AddServerFolderView: View {
                         .keyboardShortcut(.defaultAction)
                         .disabled(verified == nil || request != nil)
                         .accessibilityIdentifier("server-folder-add")
+                } else {
+                    Button("Create Client Key", action: pair)
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(preparing || (invitation == nil && (host.isEmpty || user.isEmpty || hostKey.isEmpty)))
                 }
             }
         }
@@ -84,7 +103,9 @@ struct AddServerFolderView: View {
             name = ""
             problem = nil
             path = ""
-            if let account { browse(account, []) }
+            clientFingerprint = nil
+            if selected != returningKey { returningKey = nil }
+            if let account, returningKey == nil { browse(account, []) }
         }
         .task(id: request?.id) {
             if let request { await check(request) }
@@ -93,21 +114,36 @@ struct AddServerFolderView: View {
 
     @ViewBuilder
     private var pairing: some View {
-        Text("Enter the Slug Server address, SSH account and public host key supplied by the server administrator.")
-            .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        Button("Paste Server Details") {
+            do {
+                invitation = try ServerInvitation(pasting: ReviewPasteboard.destination.string(forType: .string) ?? "")
+                problem = nil
+            } catch {
+                invitation = nil
+                problem = error.localizedDescription
+            }
+        }
+        .help("Copy the slug-server-v1 line from setup, then paste it here.")
         Grid(alignment: .leading, verticalSpacing: 9) {
-            GridRow { Text("Server"); TextField("Host name or IP address", text: $host) }
-            GridRow { Text("Account"); TextField("SSH user", text: $user) }
-            GridRow { Text("Host key"); TextField("ssh-ed25519 …", text: $hostKey) }
+            if let invitation {
+                GridRow { Text("Host"); Text(invitation.host).textSelection(.enabled) }
+                GridRow { Text("SSH port"); Text(String(invitation.port)) }
+                GridRow { Text("Account"); Text(invitation.user).textSelection(.enabled) }
+            } else {
+                GridRow { Text("Host"); TextField("Host name or IP address", text: $host) }
+                GridRow { Text("SSH port"); TextField("22", text: $port) }
+                GridRow { Text("Account"); TextField("SSH user", text: $user) }
+                GridRow { Text("Host key"); TextField("ssh-ed25519 …", text: $hostKey) }
+            }
         }
-        HStack {
-            Button("Create Client Key", action: pair)
-                .keyboardShortcut(.defaultAction)
-                .disabled(preparing || host.isEmpty || user.isEmpty || hostKey.isEmpty)
-            if preparing { ProgressView().controlSize(.small) }
+        if let details = try? connectionDetails() {
+            Text("Host fingerprint  " + SlugProfile.fingerprint(details.hostKey))
+                .font(.caption).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
         }
-        Text("Only enter a verified public host key. The private client key stays on this Mac.")
-            .font(.callout).foregroundStyle(.secondary)
+        Text("Check the host fingerprint with the owner. The private key stays on this Mac. Turn on FileVault to protect it.")
+            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        if invitation != nil { Button("Enter Manually", action: clearDetails) }
+        if preparing { ProgressView().controlSize(.small) }
     }
 
     @ViewBuilder
@@ -153,14 +189,55 @@ struct AddServerFolderView: View {
                     TextField(verified.name, text: $name).accessibilityLabel("Sidebar name")
                 }
             }
-        } else if problem != nil {
-            Text("For a new connection, ask the administrator to authorize this Mac’s public key for the restricted Slug Server command. Then click Browse.")
-                .font(.callout).foregroundStyle(.secondary)
+        } else if problem != nil || returningKey == account.id {
+            Text("Paste this Mac’s public key into setup on the server. Compare the fingerprints, allow access, then click Browse.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Button("Copy Client Public Key") {
-                do { ReviewPasteboard.copy(try account.publicKey()) }
-                catch { problem = error.localizedDescription }
+                do {
+                    let key = try account.publicKey()
+                    ReviewPasteboard.copy(key)
+                    clientFingerprint = SlugProfile.fingerprint(key)
+                } catch { problem = error.localizedDescription }
+            }
+            if let clientFingerprint {
+                Text("Mac fingerprint  " + clientFingerprint).font(.caption).textSelection(.enabled)
             }
         }
+    }
+
+    private func connectionDetails() throws -> ServerInvitation {
+        if let invitation { return invitation }
+        guard let number = Int(port) else { throw RemoteError("Enter an SSH port from 1 to 65535.") }
+        return try ServerInvitation(host: host.trimmingCharacters(in: .whitespacesAndNewlines),
+            user: user.trimmingCharacters(in: .whitespacesAndNewlines),
+            hostKey: hostKey.trimmingCharacters(in: .whitespacesAndNewlines), port: number)
+    }
+
+    private func forget(_ account: SlugProfile) {
+        let connection = browser
+        browser = nil
+        preparing = true
+        request = nil
+        verified = nil
+        Task {
+            defer { preparing = false }
+            await connection?.client.disconnect()
+            do {
+                try await workspace.forgetServer(account)
+                accounts = SlugProfile.accounts()
+                selected = ""
+                clearDetails()
+            } catch { problem = error.localizedDescription }
+        }
+    }
+
+    private func clearDetails() {
+        host = ""
+        port = "22"
+        user = ""
+        hostKey = ""
+        invitation = nil
+        problem = nil
     }
 
     private func pair() {
@@ -169,8 +246,9 @@ struct AddServerFolderView: View {
         Task {
             defer { preparing = false }
             do {
-                let profile = try await SlugProfile.prepare(host: host.trimmingCharacters(in: .whitespacesAndNewlines),
-                    user: user.trimmingCharacters(in: .whitespacesAndNewlines), hostKey: hostKey.trimmingCharacters(in: .whitespacesAndNewlines))
+                let profile = try await SlugProfile.prepare(connectionDetails())
+                returningKey = profile.id
+                clearDetails()
                 accounts = SlugProfile.accounts()
                 selected = profile.id
             } catch { problem = error.localizedDescription }

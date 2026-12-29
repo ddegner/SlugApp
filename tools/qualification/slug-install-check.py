@@ -1,37 +1,27 @@
 """Clean install, forced command, upgrade and rollback in a disposable share."""
 import argparse
 import hashlib
-import json
 import os
 from pathlib import Path
 import runpy
 import shutil
-import struct
 import subprocess
 import sys
 import tempfile
 import uuid
 
 tools = Path(__file__).resolve().parents[1] / "slug-server"
-release = runpy.run_path(str(tools / "release.py"))
-greeting = release["greeting"]
+client = runpy.run_path(str(tools / "test-client.py"))
+greeting = client["greeting"]
 linux = sys.platform == "linux"
-
-
-def ask(proc, command, **values):
-    request = json.dumps({command: values}).encode()
-    proc.stdin.write(struct.pack(">I", len(request)) + request)
-    proc.stdin.flush()
-    size, = struct.unpack(">I", proc.stdout.read(4))
-    assert 0 < size <= 32 * 1024 * 1024
-    return json.loads(proc.stdout.read(size))
+ask = client["ask"]
 
 
 def test(stage, current, previous, sample, other_patch, admin):
     root, install = stage / "Test photos", stage / "Private installation"
     state = install / "receipts"
     root.mkdir(mode=0o700)
-    identity = f"{root.stat().st_dev}:{root.stat().st_ino}"
+    identity = client["folder_id"](current, root)
 
     def cli(*arguments, succeeds=True, answers=""):
         run = subprocess.run([admin, *arguments], input=answers, capture_output=True, text=True)
@@ -44,7 +34,7 @@ def test(stage, current, previous, sample, other_patch, admin):
         cli("setup", "--root", root, "--install", root / "private", succeeds=False)
         assert not list(root.iterdir())
         assert identity in cli("share", "--root", root, "--install", install)
-        assert identity in cli("status", "--install", install)
+        assert identity in cli("status", "--install", install, "--offline")
         assert all(path.stat().st_mode & 0o777 == 0o700 for path in (install, state))
         cli("check", "--install", install, succeeds=False)
     else:
@@ -62,6 +52,8 @@ def test(stage, current, previous, sample, other_patch, admin):
     env = {**os.environ, "SSH_ORIGINAL_COMMAND": "slug-server"}
 
     def pin(worker):
+        approved = f"{root.stat().st_dev}:{root.stat().st_ino}" if previous and worker == previous else identity
+        (install / "photo-id").write_text(approved + "\n")
         if linux:
             (install / "image-id").write_text(worker + "\n")
         else:
@@ -163,11 +155,12 @@ def test(stage, current, previous, sample, other_patch, admin):
 
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("worker", help="Absolute executable path on macOS or pinned Docker image ID on Linux")
+parser.add_argument("worker", help="Absolute executable path on macOS or pinned Podman image ID on Linux")
 parser.add_argument("jpeg", type=Path)
 parser.add_argument("--previous", help="Previous protocol 1 release to verify upgrade and rollback")
 parser.add_argument("--other-patch", help="Another worker from this minor release to reconnect and Undo")
 parser.add_argument("--admin", help="Path to the host slug-server CLI for guided setup and checks")
 args = parser.parse_args()
+os.umask(0o077)
 with tempfile.TemporaryDirectory(prefix="install-", dir=os.environ["SLUG_TEST_ROOT"]) as directory:
     test(Path(directory).resolve(), args.worker, args.previous, args.jpeg, args.other_patch, args.admin)

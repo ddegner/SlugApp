@@ -182,3 +182,12 @@ final class ServerPreviewQueue {
         }
     }
 }
+
+extension SlugWire {
+    /// Each request uses the worker’s limit and keeps the original indices.
+    static func batches<Element>(_ items: [Element], size: Int) -> some Sequence<ArraySlice<Element>> {
+        stride(from: 0, to: items.count, by: size).lazy.map { start in
+            items[start..<min(start + size, items.count)]
+        }
+    }
+}

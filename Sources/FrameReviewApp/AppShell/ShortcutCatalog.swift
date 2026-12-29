@@ -185,7 +185,7 @@ enum ShortcutScope: String, CaseIterable, Sendable {
 }
 
 enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
-    case openFolder, openSlugServer, closeFolder, recheckFolder, reconnectFolder, includeSubfolders, favoriteFolder
+    case openFolder, openSlugServer, addServerFolder, closeFolder, recheckFolder, reconnectFolder, includeSubfolders, favoriteFolder
     case folderBack, folderForward, jumpToNewest
     case openFolderInFinder, folderInfo, copyFolderPath, duplicateFolder, renameFolder, trashFolder, moveServerFolder
     case reviewSettings, metadataSettings, locationSettings
@@ -280,7 +280,7 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
 
     var scope: ShortcutScope {
         switch self {
-        case .openFolder, .openSlugServer, .ingest, .shortcutSettings, .setCreatorDetails, .reviewSettings, .metadataSettings,
+        case .openFolder, .openSlugServer, .addServerFolder, .ingest, .shortcutSettings, .setCreatorDetails, .reviewSettings, .metadataSettings,
              .locationSettings, .showContactSheet, .showPreview, .showLog,
              .showShortcutHelp, .printKeyboardShortcuts, .customizeExportPlugins: .application
         case .singlePhoto, .toggleFit, .zoomToEye, .fit, .actualSize,
@@ -324,7 +324,7 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
 
     var menuGroup: String {
         switch self {
-        case .openFolder, .openSlugServer, .closeFolder, .recheckFolder, .reconnectFolder, .includeSubfolders, .favoriteFolder,
+        case .openFolder, .openSlugServer, .addServerFolder, .closeFolder, .recheckFolder, .reconnectFolder, .includeSubfolders, .favoriteFolder,
              .ingest, .rename, .copyPhotos, .duplicatePhotos, .exportPhotos, .printPhotos,
              .exportPrimaryDestination, .exportSecondaryDestination, .exportThirdDestination, .exportFourthDestination,
              .revealInFinder, .moveToTrash, .systemPreview: "File"
@@ -410,6 +410,7 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
         return switch self {
         case .openFolder: "Open Folder…"
         case .openSlugServer: "Open Slug Server…"
+        case .addServerFolder: "Add Server Folder…"
         case .closeFolder: "Close Folder"
         case .jumpToNewest: "Jump to Newest Photo"
         case .openFolderInFinder: "Open Folder in Finder"

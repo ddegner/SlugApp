@@ -455,7 +455,7 @@ private struct ShortcutSetDocument: Codable {
             .moveToTrash, .findCommands, .printPhotos, .setCreatorDetails,
             .exportPrimaryDestination, .exportSecondaryDestination, .exportThirdDestination, .exportFourthDestination,
             .printKeyboardShortcuts, .customizeExportPlugins, .duplicatePhotos, .toggleFocusedSelection, .embedTIFF,
-            .openSlugServer, .copyOnServer, .moveServerFolder
+            .openSlugServer, .addServerFolder, .copyOnServer, .moveServerFolder
         ]
         var unknown = missing.subtracting(individualAdditions)
         for group in groups where group.isSubset(of: unknown) { unknown.subtract(group) }

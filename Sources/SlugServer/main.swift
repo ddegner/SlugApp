@@ -11,8 +11,17 @@ if args.count == 2, args[1] == "--build" {
     print(SlugWire.build)
     exit(0)
 }
+if args.count == 3, args[1] == "--folder-id" {
+    do {
+        print(try ServerVolume.identifier(args[2]))
+        exit(0)
+    } catch {
+        FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
+        exit(1)
+    }
+}
 guard args.count == 4 else {
-    FileHandle.standardError.write(Data("Usage: slug-server-worker ROOT DEVICE:INODE PRIVATE_STATE\n".utf8))
+    FileHandle.standardError.write(Data("Usage: slug-server-worker ROOT VOLUME:INODE PRIVATE_STATE\n".utf8))
     exit(64)
 }
 signal(SIGPIPE, SIG_IGN)

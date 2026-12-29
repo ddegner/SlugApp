@@ -42,8 +42,7 @@ extension ServerReview: ReviewPhotoSource {
             workspace.registerReviewMark(value, for: current, in: tab, mode: mode, clearingFolder: clearingFolder)
         }) { return nil }
         let job = UUID()
-        let task = enqueue(.edit, patch: visible.patch, keys: targets.map(\.id), job: job,
-                           toggle: value == nil, optimistic: visible)
+        let task = enqueue(value == nil ? .toggleTag : .mark(visible), keys: targets.map(\.id), job: job)
         if task != nil {
             workspace.presentMark(visible, command: job, targets: targets, tab: tab, mode: mode,
                                   clearingFolder: clearingFolder, inspecting: inspecting,

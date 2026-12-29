@@ -387,6 +387,13 @@ public actor MediaPipeline {
             serverFiles[key] = file
         }
 
+        mutating func forgetServer(_ prefix: String) {
+            for key in entries.keys.filter({ $0.url.scheme == "slug" && $0.url.host == "preview" &&
+                $0.url.lastPathComponent.hasPrefix(prefix) }) {
+                _ = remove(key)
+            }
+        }
+
         mutating func clearServerReferences() {
             serverGeneration = UUID()
             for request in inspections.values.filter(\.requestsRemoteOriginal) { _ = remove(request) }
@@ -1398,10 +1405,29 @@ private final class ReviewPreviewDiskCache: @unchecked Sendable {
         store(data as Data, at: path)
     }
 
-    func remoteData(key: String, storing data: Data? = nil) -> Data? {
+    func forgetServer(_ prefix: String) throws {
+        try queue.sync {
+            let manager = FileManager.default
+            let files: [URL]
+            do { files = try manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isRegularFileKey]) }
+            catch CocoaError.fileReadNoSuchFile { return }
+            for url in files where url.pathExtension == "slug" && url.lastPathComponent.hasPrefix(Self.prefix) {
+                let stem = url.deletingPathExtension().lastPathComponent.dropFirst(Self.prefix.count)
+                // Old, one-way hashes carry no account information. Retire only
+                // that legacy remote cache format, never local photos or pixels.
+                let legacy = stem.count == 64 && stem.allSatisfy(\.isHexDigit)
+                guard legacy || stem.hasPrefix(prefix),
+                      try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { continue }
+                try manager.removeItem(at: url)
+                totalBytes -= inventory?.removeValue(forKey: url)?.bytes ?? 0
+            }
+        }
+    }
+
+    func remoteData(key: String, prefix: String, storing data: Data? = nil) -> Data? {
         queue.sync {
             let hash = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
-            let path = directory.appendingPathComponent(Self.prefix + hash + ".slug")
+            let path = directory.appendingPathComponent(Self.prefix + prefix + hash + ".slug")
             guard let data else {
                 guard let size = try? path.resourceValues(forKeys: [.fileSizeKey]).fileSize,
                       size <= SlugWire.maxFrame else { return nil }
@@ -1474,13 +1500,24 @@ private final class ReviewPreviewDiskCache: @unchecked Sendable {
 }
 
 extension MediaPipeline {
+    private func accountPrefix(_ namespace: String) -> String {
+        let account = namespace.prefix { $0 != "|" }
+        return SHA256.hash(data: Data(account.utf8)).map { String(format: "%02x", $0) }.joined() + "-"
+    }
+
+    public func forgetServerCache(peer: String) throws {
+        let prefix = accountPrefix(peer)
+        try disk?.forgetServer(prefix)
+        memory.withLock { $0.forgetServer(prefix) }
+    }
+
     func serverListing(for key: String) -> RemoteFolder? {
-        guard let data = disk?.remoteData(key: "folder-" + key) else { return nil }
+        guard let data = disk?.remoteData(key: "folder-" + key, prefix: accountPrefix(key)) else { return nil }
         return try? JSONDecoder().decode(RemoteFolder.self, from: data)
     }
 
     func storeServerListing(_ folder: RemoteFolder, key: String) {
-        if let data = try? JSONEncoder().encode(folder) { _ = disk?.remoteData(key: "folder-" + key, storing: data) }
+        if let data = try? JSONEncoder().encode(folder) { _ = disk?.remoteData(key: "folder-" + key, prefix: accountPrefix(key), storing: data) }
     }
 
     /// Use the local header, orientation, RAW rendering and memory reservations.
@@ -1504,11 +1541,12 @@ extension MediaPipeline {
             photo.files.filter(\.kind.isImage).flatMap { [$0.name, $0.revision] }
         guard let encoded = try? JSONEncoder().encode(parts) else { return nil }
         let key = SHA256.hash(data: encoded).map { String(format: "%02x", $0) }.joined()
-        guard let url = URL(string: "slug://preview/" + key) else { return nil }
+        let prefix = accountPrefix(namespace)
+        guard let url = URL(string: "slug://preview/" + prefix + key) else { return nil }
         let request = ReviewImageRequest(url: url, revision: key, isRAW: false,
             representation: size <= 512 ? .thumbnail : .fit, maximumPixelSize: size)
         if let image = peekCachedImage(for: request) { return image }
-        guard let data = received ?? disk?.remoteData(key: key), data.count <= 8 << 20,
+        guard let data = received ?? disk?.remoteData(key: key, prefix: prefix), data.count <= 8 << 20,
               let decoder = CGImageSourceCreateWithData(data as CFData, nil),
               CGImageSourceGetType(decoder) == UTType.jpeg.identifier as CFString,
               let info = CGImageSourceCopyPropertiesAtIndex(decoder, 0, nil) as? [CFString: Any],
@@ -1517,7 +1555,7 @@ extension MediaPipeline {
               let pixels = CGImageSourceCreateImageAtIndex(decoder, 0, [kCGImageSourceShouldCacheImmediately:true] as CFDictionary)
         else { return nil }
         let image = ReviewImage(image: pixels, source: .raster, serverRequest: request)
-        if received != nil { _ = disk?.remoteData(key: key, storing: data) }
+        if received != nil { _ = disk?.remoteData(key: key, prefix: prefix, storing: data) }
         if image.cost <= memoryLimit - reservedCost - diskWriteCost {
             evictDecodedImages(toFit: image.cost)
             memory.withLock { $0.insert(image, for: request) }

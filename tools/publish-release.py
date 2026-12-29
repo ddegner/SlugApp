@@ -14,6 +14,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import tarfile
 import zipfile
 
 
@@ -21,7 +22,7 @@ REPOSITORY = "ddegner/SlugApp"
 SERVER = Path(__file__).resolve().parent / "slug-server"
 RELEASE = runpy.run_path(str(SERVER / "release.py"))
 BUNDLE = runpy.run_path(str(SERVER / "bundle.py"))
-SERVER_NAME = "Slug-Server.tar.gz"
+SERVER_NAME = "Slug-Server.pkg"
 # GitHub's /releases/latest/download/ link in README.md needs the same name on every release.
 ARCHIVE_NAME = "Slug-macOS-arm64.zip"
 DEVELOPER_ID = (
@@ -88,39 +89,100 @@ def archive_and_checksum(archive):
     return {archive: archive_digest, checksum: sha256(checksum)}
 
 
-def prepare_server(worker, image, source_id, directory):
-    if not re.fullmatch(r"sha256:[a-f0-9]{64}", image):
-        raise ValueError("Expected the qualified Docker image ID.")
-    fingerprint = subprocess.check_output([sys.executable, "-IB", SERVER / "source-id.py"], text=True).split()[0]
-    if fingerprint != source_id:
-        raise ValueError("Worker sources differ from the qualified release.")
-    requirement = DEVELOPER_ID.replace("com.degner.framereview", "com.degner.slug-server")
-    subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "-R", requirement, worker], check=True)
-    subprocess.run(["/usr/bin/lipo", worker, "-verify_arch", "arm64"], check=True)
-    if subprocess.check_output([worker, "--version"], text=True).strip() != RELEASE["version"]:
-        raise ValueError("The signed macOS worker has a different version.")
-    if subprocess.check_output([worker, "--build"], text=True).strip() != str(RELEASE["build"]):
-        raise ValueError("The signed macOS worker has a different build.")
-    source = directory / "linux-source.tar.gz"
+def verify_server_files(folder, names):
+    files = {name: folder / name for name in [*names, "SHA256SUMS", "SHA256SUMS.sig"]}
+    if any(path.is_symlink() or not path.is_file() for path in files.values()):
+        raise ValueError("A server release file is missing or is a link.")
+    expected = "".join(f"{sha256(files[name])}  {name}\n" for name in names)
+    if files["SHA256SUMS"].read_bytes() != expected.encode("ascii"):
+        raise ValueError("Invalid server checksums.")
+    source = subprocess.check_output([sys.executable, "-IB", SERVER / "source-id.py"], text=True).split()[0]
+    if files["source-id"].read_text().strip() != source:
+        raise ValueError("Server sources differ from the qualified release.")
+    for name in names:
+        if name.startswith("launch-") and sha256(files[name]) != sha256(SERVER / name):
+            raise ValueError("The packaged launcher differs from this checkout.")
+    return files
+
+
+def verify_mac_server(folder):
+    files = verify_server_files(folder, ["slug-server", "slug-server-worker", "launch-macos.sh", "source-id"])
+    for name, suffix in (("SHA256SUMS", ".manifest"), ("slug-server", ".admin"), ("slug-server-worker", "")):
+        requirement = DEVELOPER_ID.replace("com.degner.framereview", "com.degner.slug-server" + suffix)
+        args = ["/usr/bin/codesign", "--verify", "--strict", "-R", requirement]
+        if name == "SHA256SUMS":
+            args += ["--detached", files["SHA256SUMS.sig"]]
+        subprocess.run([*args, files[name]], check=True)
+        if name == "SHA256SUMS":
+            continue
+        subprocess.run(["/usr/bin/lipo", files[name], "-verify_arch", "arm64"], check=True)
+        expected = ("Slug: Server " if name == "slug-server" else "") + RELEASE["version"]
+        if (subprocess.check_output([files[name], "--version"], text=True).strip() != expected or
+                subprocess.check_output([files[name], "--build"], text=True).strip() != str(RELEASE["build"])):
+            raise ValueError(f"The signed {name} belongs to a different release.")
+
+
+def verify_linux_server(folder, arch, signers):
+    files = verify_server_files(folder, ["slug-server", "worker.oci", "image-id", "launch-linux.sh", "source-id"])
+    subprocess.run(["ssh-keygen", "-Y", "verify", "-f", signers, "-I", "slug-server", "-n", "slug-server-release",
+                    "-s", files["SHA256SUMS.sig"]], input=files["SHA256SUMS"].read_bytes(), check=True)
+    with files["slug-server"].open("rb") as stream:
+        header = stream.read(20)
+    if (not header.startswith(b"\x7fELF\x02\x01") or int.from_bytes(header[18:20], "little") !=
+            {"arm64": 183, "amd64": 62}[arch]):
+        raise ValueError(f"Expected a Linux {arch} administration command.")
+    with tarfile.open(files["worker.oci"]) as image:
+        def read_json(name):
+            entry = image.getmember(name)
+            if not entry.isfile() or entry.size > 4 << 20:
+                raise ValueError(f"Invalid OCI image metadata at {name}.")
+            data = image.extractfile(entry).read()
+            if name.startswith("blobs/") and hashlib.sha256(data).hexdigest() != name.split("/")[-1]:
+                raise ValueError("Mismatched OCI metadata digest.")
+            return json.loads(data)
+
+        def blob(digest):
+            if not re.fullmatch(r"sha256:[a-f0-9]{64}", digest):
+                raise ValueError("Invalid OCI digest.")
+            return read_json("blobs/sha256/" + digest[7:])
+
+        manifest, = read_json("index.json")["manifests"]
+        pin = blob(manifest["digest"])["config"]["digest"]
+        config = blob(pin)
+        if (pin != files["image-id"].read_text().strip() or config["os"] != "linux" or
+                config["architecture"] != arch or config["config"]["Entrypoint"] != ["/usr/local/bin/slug-server"]):
+            raise ValueError(f"Expected the pinned Linux {arch} worker.")
+    return files
+
+
+def prepare_server(args, directory):
+    package = directory / SERVER_NAME
+    shutil.copyfile(args.server_pkg, package)
+    signature = subprocess.check_output(["pkgutil", "--check-signature", package], text=True)
+    if not re.search(r"Developer ID Installer: .+ \(Q26G342EEL\)", signature):
+        raise ValueError("Expected the Slug Developer ID Installer.")
+    subprocess.run(["xcrun", "stapler", "validate", package], check=True)
+    subprocess.run(["spctl", "--assess", "--type", "install", package], check=True)
+    expanded = directory / "expanded"
+    subprocess.run(["pkgutil", "--expand-full", package, expanded], check=True)
+    verify_mac_server(expanded / "Payload")
+    assets = archive_and_checksum(package)
+    for arch, folder in (("amd64", args.linux_amd64), ("arm64", args.linux_arm64)):
+        files = verify_linux_server(folder, arch, args.linux_signers)
+        archive = directory / f"Slug-Server-linux-{arch}.tar.gz"
+        BUNDLE["archive"](archive, files)
+        assets.update(archive_and_checksum(archive))
+    source = directory / "Slug-Server-source.tar.gz"
     BUNDLE["bundle"](RELEASE["root"], source)
-    parts = {name: SERVER / name for name in ("README.md", "launch-linux.sh", "launch-macos.sh", "storage-report.py")}
-    parts.update({"slug-server": worker, source.name: source})
-    manifest = directory / "release.json"
-    manifest.write_text(json.dumps({
-        "version": RELEASE["version"], "build": RELEASE["build"],
-        "source_sha256": fingerprint, "qualified_image": image, "worker_sha256": sha256(worker),
-        "linux_source_sha256": sha256(source)
-    }, indent=2, sort_keys=True) + "\n")
-    parts[manifest.name] = manifest
-    sums = directory / "SHA256SUMS"
-    sums.write_text("".join(f"{sha256(file)}  {name}\n" for name, file in sorted(parts.items())))
-    parts[sums.name] = sums
-    archive = directory / SERVER_NAME
-    BUNDLE["archive"](archive, parts)
-    return archive_and_checksum(archive)
+    assets.update(archive_and_checksum(source))
+    advisory = directory / "Slug-Server-version.json"
+    advisory.write_text(json.dumps(RELEASE["greeting"]) + "\n")
+    assets[advisory] = sha256(advisory)
+    return assets
 
 
-def prepare_assets(source, tag, directory, worker, image, source_id):
+def prepare_assets(args, directory):
+    source, tag = args.archive, args.tag
     if tag.startswith("-"):
         raise ValueError("A release tag cannot start with a hyphen.")
     if not re.search(r"[A-Za-z0-9_]", tag):
@@ -130,7 +192,7 @@ def prepare_assets(source, tag, directory, worker, image, source_id):
     shutil.copyfile(source, archive)
     verify_distribution(archive)
     assets = archive_and_checksum(archive)
-    assets.update(prepare_server(worker, image, source_id, directory))
+    assets.update(prepare_server(args, directory))
     return assets
 
 
@@ -181,7 +243,7 @@ def missing_assets(release, expected):
     expected_names = {path.name for path in expected}
     extra_archives = [
         name for name in uploaded
-        if name.lower().endswith((".zip", ".zip.sha256", ".tar.gz", ".tar.gz.sha256")) and name not in expected_names
+        if name.lower().endswith((".zip", ".zip.sha256", ".tar.gz", ".tar.gz.sha256", ".pkg", ".pkg.sha256")) and name not in expected_names
     ]
     if extra_archives:
         raise ValueError(f"Release has a different archive or checksum file ({', '.join(extra_archives)}).")
@@ -231,7 +293,7 @@ def publish(args, expected, directory):
            *(path.name for path in missing), cwd=directory)
         release = json.loads(gh("api", release_endpoint))
         if release["tag_name"] != args.tag or missing_assets(release, expected):
-            raise ValueError("GitHub did not return both uploaded release files.")
+            raise ValueError("GitHub did not return all expected release files.")
 
     if release["draft"] and not args.draft:
         release = json.loads(gh("api", "--method", "PATCH", release_endpoint, "--input", "-",
@@ -247,22 +309,22 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("tag", help="GitHub release tag, for example v0.1.17")
     parser.add_argument("archive", type=Path, help="Final ZIP containing the signed, notarized and stapled app")
-    parser.add_argument("--server-worker", required=True, type=Path, help="Signed macOS slug-server binary")
-    parser.add_argument("--server-image", required=True, help="Qualified Docker image ID including sha256 prefix")
-    parser.add_argument("--server-source-id", required=True, help="Qualified worker source SHA-256")
+    parser.add_argument("--server-pkg", required=True, type=Path, help="Notarized and stapled Slug Server installer")
+    parser.add_argument("--linux-amd64", required=True, type=Path, help="Signed Intel Linux host release directory")
+    parser.add_argument("--linux-arm64", required=True, type=Path, help="Signed ARM Linux host release directory")
+    parser.add_argument("--linux-signers", required=True, type=Path, help="Independently trusted OpenSSH allowed_signers")
     parser.add_argument("--notes-file", type=Path, help="Release notes")
     parser.add_argument("--prerelease", action="store_true", help="Mark a new release as a prerelease")
     parser.add_argument("--draft", action="store_true", help="Upload and verify the files in a draft")
     parser.add_argument("--target", help="Commit or branch to tag when the release tag does not already exist")
     parser.add_argument("--prepare-only", type=Path, metavar="DIRECTORY",
-                        help="Write both archives and checksums locally without contacting GitHub")
+                        help="Write all artifacts and checksums locally without contacting GitHub")
     args = parser.parse_args()
 
     try:
         with tempfile.TemporaryDirectory(prefix="slug-release-") as directory:
             staging = Path(directory)
-            expected = prepare_assets(args.archive, args.tag, staging, args.server_worker.resolve(),
-                                      args.server_image, args.server_source_id)
+            expected = prepare_assets(args, staging)
             if args.prepare_only:
                 args.prepare_only.mkdir(parents=True, exist_ok=True)
                 destinations = [args.prepare_only / path.name for path in expected]
@@ -276,7 +338,7 @@ def main():
                 publish(args, expected, staging)
     except subprocess.CalledProcessError as error:
         parser.exit(1, f"{Path(error.cmd[0]).name} failed with exit code {error.returncode}.\n")
-    except (OSError, ValueError, zipfile.BadZipFile) as error:
+    except (OSError, ValueError, KeyError, tarfile.TarError, zipfile.BadZipFile) as error:
         parser.exit(1, f"{error}\n")
 
 

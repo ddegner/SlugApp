@@ -1,5 +1,7 @@
 import AppKit
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 @testable import FrameReviewCore
 import os
 import SwiftUI
@@ -382,13 +384,8 @@ struct RenameWorkflowTests {
     func toolbarDoubleClickFocusesImmediatelyAndReturnRenamesOnDisk(role: ReviewWindow) async throws {
         let fixture = try RenameFixture()
         defer { fixture.remove() }
-        let original = try fixture.photo("Original.JPG")
-        let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 16, pixelsHigh: 16,
-                                                  bitsPerSample: 8, samplesPerPixel: 3, hasAlpha: false,
-                                                  isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
-        bitmap.bitmapData?.initialize(repeating: 128, count: bitmap.bytesPerRow * bitmap.pixelsHigh)
-        let bytes = try #require(bitmap.representation(using: .jpeg, properties: [:]))
-        try bytes.write(to: original)
+        let original = try fixture.rendering("Original.JPG", type: .jpeg)
+        let bytes = try Data(contentsOf: original)
         let tab = await fixture.open()
         tab.choose(tab.captures[0].id, extending: false, toggling: false)
         tab.mode = role == .preview ? .preview : .grid
@@ -486,7 +483,7 @@ struct RenameWorkflowTests {
         defer { fixture.remove() }
         let raw = try fixture.photo("Keep_01.NEF")
         let raster = try fixture.photo("Keep_01.jPeG")
-        let next = try fixture.photo("Keep_02.HeIc")
+        let next = try fixture.rendering("Keep_02.HeIc", type: .heic)
         let hidden = try fixture.photo("Other.JPG")
         let tab = await fixture.open()
         tab.selection = Set(tab.captures.map(\.id))
@@ -580,7 +577,7 @@ struct RenameWorkflowTests {
         let fixture = try RenameFixture()
         defer { fixture.remove() }
         let raw = try fixture.photo("Original.NEF")
-        let rendering = try fixture.photo("Original.\(suffix)")
+        let rendering = try fixture.rendering("Original.\(suffix)", type: suffix == "HiF" ? .heic : .jpeg)
         let sidecar = fixture.source.appending(path: "Original.xmp")
         let writer = XMPStore()
         let original = try await writer.read(sidecar)
@@ -590,6 +587,7 @@ struct RenameWorkflowTests {
         let capture = try #require(tab.captures.first)
         #expect(capture.isPair)
         #expect(capture.files.count == 3)
+        #expect(try await writer.readReviewMetadata(for: capture).values.caption == "Keep the saved metadata")
         fixture.workspace.select(capture.id)
         let request = try #require(fixture.workspace.renamePhotoInline(capture, stem: stem, in: tab))
         await fixture.finishRename(request, in: tab)
@@ -1178,6 +1176,19 @@ struct RenameWorkflowTests {
         func photo(_ name: String) throws -> URL {
             let url = source.appending(path: name)
             try Data([1]).write(to: url)
+            return url
+        }
+
+        /// Background review can read the pair before Rename. A one-byte
+        /// HEIF placeholder fails that read and correctly blocks the handoff.
+        func rendering(_ name: String, type: UTType) throws -> URL {
+            let url = source.appending(path: name)
+            let context = try #require(CGContext(data: nil, width: 32, height: 32, bitsPerComponent: 8, bytesPerRow: 0,
+                                                 space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+            let image = try #require(context.makeImage())
+            let output = try #require(CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil))
+            CGImageDestinationAddImage(output, image, nil)
+            try #require(CGImageDestinationFinalize(output))
             return url
         }
 

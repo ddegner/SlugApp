@@ -20,41 +20,48 @@ func check(_ result: Int32) throws {
     if result < 0 { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
 }
 
-func identity(_ info: stat) -> String { "\(info.st_dev):\(info.st_ino)" }
+extension ServerVolume {
+    func fileRevision(_ state: stat) -> String {
+        #if os(Linux)
+        let m = state.st_mtim, c = state.st_ctim
+        #else
+        let m = state.st_mtimespec, c = state.st_ctimespec
+        #endif
+        return "\(identity(state)):\(state.st_size):\(m.tv_sec):\(m.tv_nsec):\(c.tv_sec):\(c.tv_nsec)"
+    }
 
-func fileRevision(_ state: stat) -> String {
-    #if os(Linux)
-    let m = state.st_mtim, c = state.st_ctim
-    #else
-    let m = state.st_mtimespec, c = state.st_ctimespec
-    #endif
-    return "\(identity(state)):\(state.st_size):\(m.tv_sec):\(m.tv_nsec):\(c.tv_sec):\(c.tv_nsec)"
-}
-
-private func file(_ name: String, _ state: stat) -> RemoteFile? {
-    guard state.st_mode & S_IFMT == S_IFREG, state.st_nlink == 1, state.st_size >= 0,
-          let kind = MediaFileKind.from(extension: (name as NSString).pathExtension) else { return nil }
-    #if os(Linux)
-    let m = state.st_mtim
-    let created: Date? = nil
-    #else
-    let m = state.st_mtimespec
-    let birth = state.st_birthtimespec
-    let created = birth.tv_sec > 0 ? Date(timeIntervalSince1970: Double(birth.tv_sec) + 1e-9 * Double(birth.tv_nsec)) : nil
-    #endif
-    let revision = fileRevision(state)
-    return RemoteFile(name: name, kind: kind, revision: revision, bytes: Int64(state.st_size),
-                      modified: Date(timeIntervalSince1970: Double(m.tv_sec) + 1e-9 * Double(m.tv_nsec)), created: created)
+    fileprivate func file(_ name: String, _ state: stat) -> RemoteFile? {
+        guard state.st_dev == device, state.st_mode & S_IFMT == S_IFREG, state.st_nlink == 1, state.st_size >= 0,
+              let kind = MediaFileKind.from(extension: (name as NSString).pathExtension) else { return nil }
+        #if os(Linux)
+        let m = state.st_mtim
+        let created: Date? = nil
+        #else
+        let m = state.st_mtimespec
+        let birth = state.st_birthtimespec
+        let created = birth.tv_sec > 0 ? Date(timeIntervalSince1970: Double(birth.tv_sec) + 1e-9 * Double(birth.tv_nsec)) : nil
+        #endif
+        let revision = fileRevision(state)
+        return RemoteFile(name: name, kind: kind, revision: revision, bytes: Int64(state.st_size),
+                          modified: Date(timeIntervalSince1970: Double(m.tv_sec) + 1e-9 * Double(m.tv_nsec)), created: created)
+    }
 }
 
 /// A read batch retains only the pinned directory handle. Each image and
 /// sidecar is opened separately, with its own cursor and revision check.
 protocol DirectoryReading {
+    var volume: ServerVolume { get }
     var handle: FileHandle { get }
 }
 
 struct PhotoReader: DirectoryReading, Sendable {
     let handle: FileHandle
+    let volume: ServerVolume
+
+    init(_ owner: Directory) {
+        handle = owner.handle
+        volume = owner.volume
+    }
 }
 
 /// Resolve every component from the pinned directory, including on a cache hit.
@@ -62,6 +69,7 @@ struct PhotoReader: DirectoryReading, Sendable {
 final class Directory: DirectoryReading {
     let root: URL
     let rootID: String
+    let volume: ServerVolume
     let path: [String]
     let handle: FileHandle
     let dirID: String
@@ -70,10 +78,7 @@ final class Directory: DirectoryReading {
     let index: Index
 
     static func identifier(_ root: URL) throws -> String {
-        var state = stat()
-        try check(lstat(root.path, &state))
-        guard state.st_mode & S_IFMT == S_IFDIR else { throw RemoteError("Expected a photo directory.") }
-        return identity(state)
+        try ServerVolume.identifier(root.path)
     }
 
     init(root: URL, expected: String, path: [String], relativeFolder: [String] = [], index: Index? = nil) throws {
@@ -87,11 +92,12 @@ final class Directory: DirectoryReading {
         var current = FileHandle(fileDescriptor: initial, closeOnDealloc: true)
         var state = stat()
         try check(fstat(initial, &state))
-        guard identity(state) == expected else { throw RemoteError("The configured archive is unavailable.") }
+        volume = try ServerVolume(fd: initial, state: state)
+        guard volume.identity(state) == expected else { throw RemoteError("The configured archive is unavailable.") }
         let device = state.st_dev
         var parents = [String]()
         for name in path {
-            parents.append(identity(state))
+            parents.append(volume.identity(state))
             let next = openat(current.fileDescriptor, name, flags)
             try check(next)
             current = FileHandle(fileDescriptor: next, closeOnDealloc: true)
@@ -99,7 +105,7 @@ final class Directory: DirectoryReading {
             guard state.st_dev == device else { throw RemoteError("Nested volumes are unavailable.") }
         }
         handle = current
-        dirID = identity(state)
+        dirID = volume.identity(state)
         ancestors = parents
         self.relativeFolder = relativeFolder
         if let index, index.identity != dirID { throw XMPStoreError.sourceChanged }
@@ -109,17 +115,6 @@ final class Directory: DirectoryReading {
     func confirm() throws {
         let current = try Directory(root: root, expected: rootID, path: path)
         guard current.dirID == dirID else { throw XMPStoreError.sourceChanged }
-    }
-
-    static func info(_ name: String, parked: UUID? = nil, in fd: Int32) throws -> RemoteFile? {
-        guard SlugWire.isLeaf(name) else { throw RemoteError("Invalid file name.") }
-        var st = stat()
-        if fstatat(fd, Self.copyName(name, parked: parked), &st, AT_SYMLINK_NOFOLLOW) < 0 {
-            if errno == ENOENT { return nil }
-            try check(-1)
-        }
-        guard let item = file(name, st) else { throw RemoteError("Not a private regular photo file.") }
-        return item
     }
 
     struct Membership: Equatable {
@@ -272,11 +267,23 @@ final class Directory: DirectoryReading {
     }
 
     static func entries(in fd: Int32, includingHidden: Bool, _ visit: (String, stat) throws -> Void) throws {
+        var names = Set<String>()
+        try forEachName(in: fd, requireValidName: includingHidden) { name in
+            if name == "." || name == ".." || (!includingHidden && !SlugWire.isLeaf(name)) { return }
+            guard names.insert(name).inserted else { throw RemoteError("Ambiguous Unicode filenames.") }
+            var info = stat()
+            try check(fstatat(fd, name, &info, AT_SYMLINK_NOFOLLOW))
+            try visit(name, info)
+        }
+    }
+
+    /// Reopen "." for an independent offset. A duplicate or move must see
+    /// even hidden entries. A listing may skip names it cannot represent.
+    static func forEachName(in fd: Int32, requireValidName: Bool, _ visit: (String) throws -> Void) throws {
         let streamFD = openat(fd, ".", O_DIRECTORY | O_RDONLY | O_CLOEXEC)
         try check(streamFD)
         guard let stream = fdopendir(streamFD) else { close(streamFD); throw RemoteError("Cannot open folder.") }
         defer { closedir(stream) }
-        var names = Set<String>()
         while true {
             errno = 0
             guard let entry = readdir(stream) else {
@@ -286,14 +293,10 @@ final class Directory: DirectoryReading {
             guard let name = withUnsafeBytes(of: &entry.pointee.d_name, { bytes in
                 String(validatingCString: bytes.baseAddress!.assumingMemoryBound(to: CChar.self))
             }) else {
-                if includingHidden { throw RemoteError("The folder contains a filename Slug cannot read.") }
+                if requireValidName { throw RemoteError("The folder contains a filename Slug cannot read.") }
                 continue
             }
-            if name == "." || name == ".." || (!includingHidden && !SlugWire.isLeaf(name)) { continue }
-            guard names.insert(name).inserted else { throw RemoteError("Ambiguous Unicode filenames.") }
-            var info = stat()
-            try check(fstatat(fd, name, &info, AT_SYMLINK_NOFOLLOW))
-            try visit(name, info)
+            try visit(name)
         }
     }
 
@@ -304,7 +307,7 @@ final class Directory: DirectoryReading {
         var children = [String: String]()
         try forEachEntry { name, entry in
             if entry.st_mode & S_IFMT == S_IFDIR && entry.st_dev == current.st_dev {
-                children[name] = identity(entry)
+                children[name] = volume.identity(entry)
             }
         }
         try confirm()
@@ -322,10 +325,10 @@ final class Directory: DirectoryReading {
         try forEachEntry { name, info in
             if info.st_mode & S_IFMT == S_IFDIR {
                 if !recursive || info.st_dev == directoryState.st_dev { children.append(name) }
-                if info.st_dev == directoryState.st_dev { childIDs[name] = identity(info) }
+                if info.st_dev == directoryState.st_dev { childIDs[name] = volume.identity(info) }
             } else if MediaFileKind.from(extension: (name as NSString).pathExtension) != nil {
                 let key = MediaFileKind.captureStem(name as NSString).lowercased()
-                if let member = file(name, info) { groups[key, default: []].append(member) }
+                if let member = volume.file(name, info) { groups[key, default: []].append(member) }
                 else { blocked.insert(key) }
             }
         }
@@ -352,10 +355,21 @@ final class Directory: DirectoryReading {
 }
 
 extension DirectoryReading {
+    func info(_ name: String, parked: UUID? = nil, in fd: Int32) throws -> RemoteFile? {
+        guard SlugWire.isLeaf(name) else { throw RemoteError("Invalid file name.") }
+        var st = stat()
+        if fstatat(fd, Directory.copyName(name, parked: parked), &st, AT_SYMLINK_NOFOLLOW) < 0 {
+            if errno == ENOENT { return nil }
+            try check(-1)
+        }
+        guard let item = volume.file(name, st) else { throw RemoteError("Not a private regular photo file.") }
+        return item
+    }
+
     var fd: Int32 { handle.fileDescriptor }
 
     func info(_ name: String, parked: UUID? = nil) throws -> RemoteFile? {
-        try Directory.info(name, parked: parked, in: fd)
+        try info(name, parked: parked, in: fd)
     }
 
     func hasManifest(_ name: String) throws -> Bool {
@@ -374,7 +388,7 @@ extension DirectoryReading {
         let result = FileHandle(fileDescriptor: n, closeOnDealloc: true)
         var st = stat()
         try check(fstat(n, &st))
-        guard file(item.name, st)?.revision == item.revision else { throw XMPStoreError.sourceChanged }
+        guard volume.file(item.name, st)?.revision == item.revision else { throw XMPStoreError.sourceChanged }
         return result
     }
 
@@ -443,7 +457,7 @@ extension Directory {
             var original = stat(), displaced = stat()
             try check(fstat(input.fileDescriptor, &original))
             try check(fstatat(fd, stage, &displaced, AT_SYMLINK_NOFOLLOW))
-            guard identity(original) == identity(displaced), displaced.st_nlink == 1 else {
+            guard original.st_dev == displaced.st_dev, original.st_ino == displaced.st_ino, displaced.st_nlink == 1 else {
                 try check(slug_exchange(fd, stage, name, bytes == nil ? 0 : 1))
                 throw XMPStoreError.sourceChanged
             }

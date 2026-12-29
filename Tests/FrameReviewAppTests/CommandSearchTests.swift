@@ -85,6 +85,7 @@ struct CommandSearchTests {
         ("undo", .undoReview), ("redo", .redoReview), ("up one folder", .openParentFolder),
         ("edit shortcuts", .shortcutSettings), ("Photoshop", .exportPhotos), ("FTP", .exportPhotos),
         ("download card", .ingest), ("import from card", .ingest),
+        ("forget server", .addServerFolder), ("pair server", .addServerFolder), ("ssh port", .addServerFolder),
         ("offload card", .ingest), ("download memory card", .ingest),
         ("loupe", .showPreview), ("rescan", .recheckFolder), ("hide sidebars", .togglePanels),
         ("details drawer", .toggleDetails), ("folders drawer", .toggleFolders),

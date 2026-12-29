@@ -12,12 +12,10 @@ package struct ClientKey: Equatable, Sendable {
 
     package init(_ text: String) throws {
         let line = text.trimmingCharacters(in: .newlines)
-        let words = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
-        guard !line.contains(where: \.isNewline), words.count >= 2, words[0] == "ssh-ed25519",
-              SlugWire.validEd25519Key(String(words[1])) else {
+        guard let body = ServerInvitation.keyBody(line, requirePrefix: true) else {
             throw ShareError("Use one Ed25519 public key beginning with ssh-ed25519.")
         }
-        body = String(words[1])
+        self.body = body
         let result = try ServerShare.run("/usr/bin/ssh-keygen", ["-l", "-E", "sha256", "-f", "-"],
                                          input: Data("ssh-ed25519 \(body)\n".utf8))
         guard let hash = result.split(separator: " ").dropFirst().first, hash.hasPrefix("SHA256:") else {
@@ -127,6 +125,29 @@ package struct ServerPairing {
         return try operation(data, lines(data).compactMap(entry))
     }
 
+    /// Forwarding restrictions alone still allow an interactive shell.
+    package func accountWarnings() throws -> [String] {
+        let count = lines(try readKeys()).filter { line in
+            let text = String(decoding: line, as: UTF8.self).trimmingCharacters(in: .whitespaces)
+            guard !text.isEmpty, !text.hasPrefix("#") else { return false }
+            // Match a complete forced-command option before the key type.
+            let pattern = #"^(?:[A-Za-z-]+(?:="(?:[^"\\]|\\.)*")?,)*command="(?:[^"\\]|\\.)+"(?:,|\s)"#
+            return text.range(of: pattern, options: .regularExpression) == nil
+        }.count
+        var warnings = [String]()
+        if count > 0 {
+            warnings.append("\(count) SSH key line(s) without a recognized forced command in \(keys). Check for unrestricted login and use key-only SSH.")
+        }
+        #if os(Linux)
+        if geteuid() == 0 || access("/var/run/docker.sock", W_OK) == 0 {
+            warnings.append("This account has root or potentially root-equivalent Docker access. Use a separate ordinary account with rootless Podman.")
+        }
+        #else
+        warnings.append("A local check cannot prove SSH can read external drives. Test Browse from Slug. If access fails, review Remote Login → Allow full disk access for remote users and limit login to the intended account.")
+        #endif
+        return warnings
+    }
+
     package func clients() throws -> [PairedMac] {
         guard ServerShare.exists(setting) else { return [] }
         return try lines(readKeys()).compactMap(entry).map { record in
@@ -156,7 +177,7 @@ package struct ServerPairing {
         let lock = try ServerAccess.directoryLock(path)
         defer { try? lock.close() }
         try ServerShare.separate(verified.share.photos, keys)
-        guard verified.share.installation == path, !disabled, ServerShare.exists(path + "/launcher.sha256") else {
+        guard verified.share.installation == path, !disabled, ServerShare.managed(path) else {
             throw ShareError("Install and enable this share before pairing a Mac.")
         }
         _ = try ServerShare.directory(grants, privateToOwner: true)
@@ -197,30 +218,47 @@ package struct ServerPairing {
         guard fingerprint.hasPrefix("SHA256:"), ServerShare.exists(setting) else {
             throw ShareError("Choose a paired Mac’s SHA256 fingerprint from status.")
         }
-        return try remove(fingerprint: fingerprint)
+        return try remove(.fingerprint(fingerprint))
+    }
+
+    @discardableResult
+    package func revoke(name: String) throws -> Int {
+        guard !name.isEmpty, ServerShare.exists(setting) else { throw ShareError("Choose a paired Mac from status.") }
+        return try remove(.name(name))
     }
 
     @discardableResult
     package func unshare() throws -> Int {
-        try remove(fingerprint: nil)
+        try remove(.share)
     }
 
-    private func remove(fingerprint: String?) throws -> Int {
+    private enum Removal { case share, name(String), fingerprint(String) }
+
+    private func remove(_ removal: Removal) throws -> Int {
         let lock = try ServerAccess.directoryLock(path)
         defer { try? lock.close() }
         _ = try ServerShare.directory(grants, privateToOwner: true)
-        if fingerprint == nil {
-            guard ServerShare.exists(path + "/launcher.sha256") else {
+        if case .share = removal {
+            guard ServerShare.managed(path) else {
                 throw ShareError("This is a manual installation. Review its existing launcher and authorizations first.")
             }
             if !disabled { try ServerShare.write("disabled", to: path + "/disabled") }
             if !ServerShare.exists(setting) { return 0 }
         }
         return try modifyKeys { original, entries in
-            let selected = entries.filter { fingerprint == nil || $0.key.fingerprint == fingerprint }
-            guard !selected.isEmpty else {
-                if fingerprint == nil { return 0 }
-                throw ShareError("No managed key on this share has that fingerprint.")
+            let selected: [Entry]
+            switch removal {
+            case .share:
+                guard !entries.isEmpty else { return 0 }
+                selected = entries
+            case .name(let name):
+                selected = entries.filter { $0.name == name }
+                guard selected.count == 1 else {
+                    throw ShareError("Choose a unique Mac name from status or use its fingerprint.")
+                }
+            case .fingerprint(let hash):
+                selected = entries.filter { $0.key.fingerprint == hash }
+                guard !selected.isEmpty else { throw ShareError("No managed key on this share has that fingerprint.") }
             }
             let removed = Set(selected.map(\.line))
             let updated = Data(lines(original).filter { !removed.contains($0) }.joined(separator: [10]))

@@ -1,30 +1,25 @@
 """Measure previews, metadata or folder changes on disposable photos."""
 import argparse
-import json
 import runpy
 import os
 from pathlib import Path
 import shutil
 import statistics
-import struct
 import subprocess
 import tempfile
 import time
 import threading
 import uuid
 
-greeting = runpy.run_path(str(Path(__file__).resolve().parents[1] / "slug-server/release.py"))["greeting"]
+client = runpy.run_path(str(Path(__file__).resolve().parents[1] / "slug-server/test-client.py"))
+greeting = client["greeting"]
 
 def ask(command):
-    request = json.dumps(command).encode()
-    worker.stdin.write(struct.pack(">I", len(request)) + request)
-    worker.stdin.flush()
-    n, = struct.unpack(">I", worker.stdout.read(4))
-    assert 0 < n <= 32 * 1024 * 1024
-    response = json.loads(worker.stdout.read(n))
+    response, size = client["exchange"](worker, command)
     if "failure" in response:
         raise RuntimeError(response)
-    return response, n
+    return response, size
+
 
 def measure(name, command, count):
     samples = []
@@ -234,9 +229,9 @@ for binary in [args.worker, *args.compare]:
                         stem = "Photo"
                     shutil.copyfile(os.environ["FRAME_REVIEW_TEST_SONY_ARW"], folder / (stem + ".ARW"))
                     shutil.copyfile(args.jpeg, folder / (stem + ".jpg"))
-            st = root.stat()
+            command = client["worker_command"](binary, root, journal)
             print(Path(binary).parent.name, flush=True)
-            with subprocess.Popen([binary, str(root), f"{st.st_dev}:{st.st_ino}", str(journal)],
+            with subprocess.Popen(command,
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as worker:
                 try:
                     hello, _ = ask({"hello": greeting})

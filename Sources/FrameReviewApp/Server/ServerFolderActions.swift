@@ -2,10 +2,15 @@ import SwiftUI
 import FrameReviewCore
 
 extension ServerReview {
+    func hasListedFolder(_ target: [String]) -> Bool {
+        guard target.starts(with: basePath) else { return false }
+        if path.starts(with: target) { return true }
+        guard let name = target.last else { return false }
+        return folders[Array(target.dropLast())]?.contains(name) == true
+    }
+
     func canChangeFolder(_ source: [String]) -> Bool {
-        guard hasSession, canStartCommand, canEdit, workspace?.serverReview === self,
-              source.starts(with: basePath), source.count > basePath.count, let name = source.last else { return false }
-        return path.starts(with: source) || folders[Array(source.dropLast())]?.contains(name) == true
+        hasSession && canStartCommand && canEdit && source.count > basePath.count && hasListedFolder(source)
     }
 
     func folderEdit(_ command: ShortcutCommand, at source: [String], in window: ReviewWindow) -> ReviewCommandAction {
@@ -33,7 +38,7 @@ extension ServerReview {
     func changeFolder(_ source: [String], operation: RemoteFolderOperation) -> Task<Void, Never>? {
         guard canChangeFolder(source) else { return nil }
         message = nil
-        return enqueue(.edit, patch: XMPPatch(), keys: [], files: .folder(source, base: basePath, operation))
+        return enqueue(.files(.folder(source, base: basePath, operation)), keys: [])
     }
 }
 

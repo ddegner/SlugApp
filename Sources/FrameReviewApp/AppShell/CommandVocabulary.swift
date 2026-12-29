@@ -65,6 +65,7 @@ extension CommandSearch {
 
         // Menu titles and active keys continue to come from the shortcut catalog and library.
         switch command {
+        case .addServerFolder: return entry(.importing, "server.rack", "pair server", "forget server", "manage server", "ssh port")
         case .openSlugServer: return entry(.importing, "server.rack", "remote photos", "connect to server", "archive")
         case .openFolder: return entry(.importing, "folder", "browse folder", "open photos")
         case .ingest:

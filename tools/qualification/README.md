@@ -6,14 +6,22 @@ Run from the repository root on macOS with the supported Xcode selected. Use dis
 
 Test the [host CLI](../slug-server/README.md#prepare-one-share) on an ordinary Mac or Linux account with OpenSSH client and server tools. Use the same steps on APFS and Linux ext4 or Btrfs. Set `SLUG_TEST_ROOT` and `TMPDIR` to a private disposable directory on the test volume. Choose an unused `release` directory inside it.
 
+The [test client](../slug-server/test-client.py) builds the worker command and reads length-prefixed replies across the process, SSH and shared-archive checks. Use `checked` when a refusal should fail the test, `request` to inspect a refusal and `emit` to interrupt a command before reading its reply.
+
+Follow the [host build and signing instructions](../../docs/development.md#build-and-sign-a-server-release). Use a disposable SSH signer and an isolated account for Linux test builds. Never replace an operator’s trust file. For a Mac development check use the Developer ID Application identity and `SLUG_TIMESTAMP=none` only for local disposable artifacts.
+
 ~~~sh
 tools/slug-server/build.sh "$SLUG_TEST_ROOT/release"
 python3 -IB tools/qualification/slug-ssh-check.py "$SLUG_TEST_ROOT/release"
 ~~~
 
-The [SSH test](slug-ssh-check.py) starts its own loopback-only sshd on an ephemeral port. OpenSSH checks every parent of its authorization file, so the test creates a temporary owner-only folder under the account’s home. Set `SLUG_SSH_HOME` to that real home if the runner overrides `HOME`. The test uses generated host and client keys. It leaves system SSH settings and the user’s keys alone. It checks repeat setup, command restrictions, simultaneous sessions, revocation, updates and rollback, captions, Undo, transfer, Rename, Trash, Restore and offline unshare. The test removes its own fixtures and keys on exit. Remove the disposable build directory and any new unused test image after the run. Keep any image already used by another installation.
+On macOS, run `python3 -IB tools/qualification/slug-remount-check.py "$SLUG_TEST_ROOT/release"`. The test creates two temporary APFS images and requires the photo disk’s device number to change. It reopens the saved installation, restores a trashed JPEG and undoes a caption. Never substitute a real photo volume.
 
-See [host preparation and worker verification](../../docs/slug-server.md#verification-and-removal) for the camera suite and the pinned Linux build. The optional independent metadata comparison uses ExifTool only on copies of the four public fixtures. Supply an absolute path to the ExifTool executable. Run with a current Mac toolchain from the repository root.
+On Linux, set `SLUG_TEST_ROOT` to a private test directory on ext4 and repeat on Btrfs. Run `python3 -IB tools/slug-server/check-shared-archive.py "$(cat "$SLUG_TEST_ROOT/release/image-id")" "$SAMPLE_JPEG"` with the acl tools and rootless Podman. The test maps two subordinate IDs, checks prior-owner access, masked ACLs, refusal of an unmapped ACL, attributes and Undo. Compare `--folder-id` for two Btrfs subvolumes with equal root inode numbers. Their IDs must differ.
+
+The [SSH test](slug-ssh-check.py) starts its own loopback-only sshd on an ephemeral port. Repeat with `--ipv6` to verify IPv6 host pinning on a custom port. OpenSSH checks every parent of its authorization file, so the test creates a temporary owner-only folder under the account’s home. Set `SLUG_SSH_HOME` to that real home if the runner overrides `HOME`. The test uses generated host and client keys. It leaves system SSH settings and the user’s keys alone. It checks repeat setup, command restrictions, simultaneous sessions, name revocation, signature rejection, failed activation with rollback, updates, captions, Undo, transfer, Rename, Trash, Restore and offline unshare. The test removes its own fixtures and keys on exit. Remove the disposable build directory and any new unused test image after the run. Keep any image already used by another installation.
+
+See [worker qualification](#worker-qualification) for the camera suite and the pinned Linux build. The optional independent metadata comparison uses ExifTool only on copies of the four public fixtures. Supply an absolute path to the ExifTool executable. Run with a current Mac toolchain from the repository root.
 
 ```sh
 (
@@ -31,6 +39,16 @@ See [host preparation and worker verification](../../docs/slug-server.md#verific
 The [wire smoke test](slug-wire-smoke.py) takes the worker path and a test JPEG. It checks Photo Info for a JPEG and a damaged neighbor, observes an arrival, an in-place change and a removal, drops a reply, reopens the worker, checks Undo and compares two downloads. It also drops a Batch Template reply between two photos, checks the saved sequence in a fresh worker and undoes the verified edit. For the optional companion interruption check, pass the pinned `04_Sony.ARW` as the third argument. It creates a private copy and terminates its own worker between the XMP and RAW writes. The saved sidecar must be reversible while the RAW bytes stay unchanged. The probe then checks the primary RAW clock and dimensions and compares the paired JPEG with the standalone JPEG. A missed interruption window is inconclusive. Run again in a quiet environment. Keep `TMPDIR` and `SLUG_TEST_ROOT` in the disposable run directory on the test volume.
 
 To measure monitoring separately, run `python3 -IB tools/qualification/slug-server-metrics.py --watch "$worker" "$small_jpeg"` with the same disposable directory settings. Use a small JPEG, since the script makes 2,000 copies. Run with builds and other tests idle for timing comparisons. It reports the median time and reply payload size for a full listing, idle checks, one arrival, a focused in-place edit and a removal. Without `--watch`, it measures 12 pairs using `FRAME_REVIEW_TEST_SONY_ARW` and the JPEG.
+
+## Worker qualification
+
+Use a temporary run directory on the test filesystem. Run [the pinned fixture fetcher](slug-camera-fixtures.py) with a new output directory under that run. Use the four [camera environment variables](#automated-checks) for the Sony, Ricoh, Canon and Nikon files. Set both `TMPDIR` and `SLUG_TEST_ROOT` to the same private writable directory on the test filesystem. Podman’s default temporary directory may be on a different filesystem. Run `/usr/local/bin/slug-tests` inside the builder image with network disabled, fixtures mounted read-only and the run directory mounted read-write. On a Mac, use `tools/qualification/run-tests.sh --filter SlugWorkerTests`. A skipped camera test leaves qualification incomplete.
+
+Check the clock, lens and dimensions against the corresponding originals. The Nikon Z 6 sample should report 6048 × 4024, the Sony and Ricoh samples 6000 × 4000 and the Canon sample 6720 × 4480. For a Fujifilm RAF, compare the RAW dimensions with the smaller embedded JPEG. The worker reads Nikon’s CropArea and Fujifilm’s RawImageCroppedSize when present. [ExifTool’s Nikon definitions](https://github.com/exiftool/exiftool/blob/master/lib/Image/ExifTool/Nikon.pm#L2129-L2134) and [Fujifilm definitions](https://github.com/exiftool/exiftool/blob/master/lib/Image/ExifTool/FujiFilm.pm#L1306-L1319) document the field order.
+
+Check folder containment, stale files, all seven destinations, competing sessions, interrupted replies and Undo. Check cold and warm browsing, select A and B, inspect and rate C, download the selection and undo the rating. Verify the bytes in the copied files. Remove disposable test inputs and builds on both success and failure.
+
+With `SLUG_TEST_ROOT` set to the temporary directory, run `python3 -IB tools/slug-server/check-writer.py WORKER`. Supply the built executable path on the Mac or the pinned local Podman image ID on Linux. The check keeps the writer’s input pipe open with no traffic for one minute. A second session must remain read-only until the writer exits, then gain write access on the same connection. A third session that only pings must stay read-only.
 
 ## Automated checks
 
@@ -159,7 +177,7 @@ A qualification report must explicitly identify missing authorized camera RAW/JP
 
 ### Matched server releases
 
-Use an owner-only SLUG_TEST_ROOT and TMPDIR on the target volume. The [installation check](slug-install-check.py) takes a signed macOS worker or a pinned Linux Docker image ID and a small JPEG. Build the local CLI with `--product slug-server` and the restricted worker with `--product slug-server-worker`. Run from the checkout matching the first worker.
+Use an owner-only SLUG_TEST_ROOT and TMPDIR on the target volume. The [installation check](slug-install-check.py) takes a signed macOS worker or a pinned Linux Podman image ID and a small JPEG. Build the local CLI with `--product slug-server` and the restricted worker with `--product slug-server-worker`. Run from the checkout matching the first worker.
 
 ~~~sh
 python3 -IB tools/qualification/slug-install-check.py "$WORKER" "$JPEG" --admin "$ADMIN" --other-patch "$SECOND_WORKER"
@@ -169,4 +187,4 @@ Repeat from the second patch with both workers reversed. The test uses temporary
 
 Run the [batch comparison](slug-server-metrics.py) with `--batches`, the release executable and a small JPEG. Add `--progress` to use the Mac app’s requests and measure the intervals between worker replies for both Save and Undo. On Linux use a wrapper with the same three arguments that mounts the supplied folders into the isolated container and forwards stdin and stdout. Time Save and Undo separately for 50, 100, 200, 500 and 2,000 photographs. Check the original bytes after Undo. Compare the sum of the incremental log and final receipt per photo. The test fails when bytes per photo diverge by 20% or more. Compare elapsed times only on the same host under comparable load.
 
-Run [the interruption test](slug-wire-smoke.py) directly against the worker process. On Linux run it inside the builder with the executable copied into the runtime image. Killing a Docker client can leave the worker running. After the first verified companion a pending second intent must block Undo. Without an outstanding intent only the verified companion can be reversed.
+Run [the interruption test](slug-wire-smoke.py) directly against the worker process. On Linux run it inside the builder with the executable copied into the runtime image. Killing a Podman client can leave the worker running. After the first verified companion a pending second intent must block Undo. Without an outstanding intent only the verified companion can be reversed.

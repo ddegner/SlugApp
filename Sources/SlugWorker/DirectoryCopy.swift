@@ -176,7 +176,7 @@ extension Directory {
         defer {
             var opened = stat(), current = stat()
             if fstat(out, &opened) == 0, fstatat(fd, stage, &current, AT_SYMLINK_NOFOLLOW) == 0,
-               identity(opened) == identity(current) { unlinkat(fd, stage, 0) }
+               volume.identity(opened) == volume.identity(current) { unlinkat(fd, stage, 0) }
             try? output.close()
         }
         let started = try stamp()
@@ -187,13 +187,13 @@ extension Directory {
         try check(fstat(out, &staged))
         try check(fstatat(fd, stage, &stored, AT_SYMLINK_NOFOLLOW))
         guard try source.info(member.name) == member, try stamp() == started,
-              identity(staged) == identity(stored), staged.st_size == member.bytes,
+              volume.identity(staged) == volume.identity(stored), staged.st_size == member.bytes,
               staged.st_nlink == 1 else { throw XMPStoreError.sourceChanged }
         try check(slug_exchange(fd, stage, name, 0))
         publishing = true
         try check(fsync(fd))
         try confirm()
-        guard let file = try info(name), file.revision.hasPrefix(identity(staged) + ":"),
+        guard let file = try info(name), file.revision.hasPrefix(volume.identity(staged) + ":"),
               file.bytes == member.bytes else { throw XMPStoreError.sourceChanged }
         return .init(file: file, parked: nil)
     }

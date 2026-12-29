@@ -1,8 +1,9 @@
 #!/bin/bash
 # Forced command. Provision this file and the identity file in a private installation directory.
 set -euo pipefail
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 umask 077
-cd "$(dirname "$0")"
+cd -P "$(dirname "$0")" || exit 64
 [[ "$SSH_ORIGINAL_COMMAND" == slug-server ]] || exit 64
 # Only the operator's fixed launch command can opt a share in.
 shared=0
@@ -15,16 +16,19 @@ if (( $# )); then
   client=(--env "SLUG_CLIENT_ID=$2")
 fi
 [[ ! -e disabled ]] || exit 64
-IFS= read -r root < photo-root
-IFS= read -r expected < photo-id
-IFS= read -r image < image-id
-[[ "$root" == /* && -d "$root" && ! -L "$root" && "$(realpath "$root")" == "$root" ]]
-[[ "$expected" == "$(stat -c '%d:%i' "$root")" && "$image" =~ ^sha256:[a-f0-9]{64}$ ]]
-[[ -d receipts && ! -L receipts && "$(stat -c '%u:%a' receipts)" == "$(id -u):700" ]]
-exec /usr/bin/docker run --rm -i --pull=never --network=none --read-only \
+IFS= read -r root < photo-root || exit 64
+IFS= read -r expected < photo-id || exit 64
+IFS= read -r image < image-id || exit 64
+[[ "$root" == /* && -d "$root" && ! -L "$root" && "$(realpath "$root")" == "$root" ]] || exit 64
+[[ "$image" =~ ^sha256:[a-f0-9]{64}$ ]] || exit 64
+[[ -d receipts && ! -L receipts && "$(stat -c '%u:%a' receipts)" == "$(id -u):700" ]] || exit 64
+# A client key can never select a daemon, image, mount or UID.
+[[ "$EUID" != 0 && "$(/usr/bin/podman --remote=false info --format '{{.Host.Security.Rootless}}')" == true ]] || exit 64
+exec /usr/bin/podman --remote=false run --rm -i --pull=never --network=none --read-only \
+  --userns=keep-id --group-add keep-groups \
   --env "SLUG_SHARED_ARCHIVE=$shared" "${client[@]}" \
   --cap-drop ALL --security-opt no-new-privileges --user "$(id -u):$(id -g)" \
   --memory 3g --pids-limit 64 --cpus 4 --tmpfs /tmp:rw,nosuid,nodev,noexec,size=128m \
-  --mount "type=bind,source=$root,target=/Photos,bind-recursive=disabled" \
-  --mount "type=bind,source=$PWD/receipts,target=/receipts,bind-recursive=disabled" \
-  "$image" /Photos "$expected" /receipts
+  --mount "type=bind,source=$root,target=/Photos,bind-nonrecursive" \
+  --mount "type=bind,source=$PWD/receipts,target=/receipts,bind-nonrecursive" \
+  "${image#sha256:}" /Photos "$expected" /receipts

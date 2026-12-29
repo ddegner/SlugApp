@@ -55,10 +55,7 @@ struct FolderProof: Codable {
     let viewID: String
 }
 
-final class ServerFolderJob {
-    private let directory: Directory
-    private let journal: Journal
-    private var record: Receipt
+final class ServerFolderJob: ServerFileJob {
     private var from: FolderParent?
     private var to: FolderParent?
     private var original: FolderNode?
@@ -67,15 +64,6 @@ final class ServerFolderJob {
     private var caseOnly = false
     private var reservedTrash: FolderSlot?
     private(set) var opened: Directory?
-    private(set) var progress: RemoteCopyProgress
-
-    init(job: UUID, directory: Directory, journal: Journal) {
-        self.directory = directory
-        self.journal = journal
-        record = Receipt(rootID: directory.rootID, folderID: directory.dirID,
-                         path: directory.path, result: RemoteResult(job: job))
-        progress = RemoteCopyProgress(job: job, total: 0)
-    }
 
     private func parking(_ name: String, under parent: Directory) throws -> FolderSlot {
         let slot = try FolderSlot.parking(name, under: parent, job: progress.job)
@@ -197,19 +185,6 @@ final class ServerFolderJob {
         }
     }
 
-    func begin(kind: RemoteFileJobKind, _ prepare: () throws -> Void) throws -> RemoteReply {
-        record.result.copy = RemoteCopySummary(destination: directory.path, removed: false, kind: kind)
-        do {
-            try prepare()
-            record.result.stopped = true
-        } catch {
-            record.result.failures = [error.localizedDescription]
-        }
-        record.result.complete = true
-        try journal.store(record)
-        return record.result.failures.isEmpty ? .copyProgress(progress) : .result(record.result)
-    }
-
     private func relocate(_ source: FolderParent, _ target: FolderParent, expected: String,
                           publishing: inout Bool) throws {
         if caseOnly {
@@ -235,9 +210,7 @@ final class ServerFolderJob {
         let depth = max(source.slot.parent.count, target.slot.parent.count) + 1
         let installed = stage?.root.id ?? root.id
         let contents = stage?.inventory ?? snapshot
-        record.result.uncertain = (effect.destination ?? effect.source ?? []).joined(separator: "/")
-        record.result.complete = false
-        try journal.store(record)
+        try willPublish((effect.destination ?? effect.source ?? []).joined(separator: "/"))
         guard try FolderInventory(root, depth: depth, duplicating: stage != nil) == snapshot else {
             throw XMPStoreError.sourceChanged
         }
@@ -290,15 +263,10 @@ final class ServerFolderJob {
                 } while progress.completed < end && ContinuousClock.now < deadline
                 return .copyProgress(progress)
             }
-            record.result.stopped = false
             try publish(source, root, target, effect: effect, publishing: &publishing)
         } catch {
-            record.result.stopped = false
-            if !publishing {
-                record.result.uncertain = nil
-                record.result.complete = true
-            }
-            record.result.failures = [error.localizedDescription]
+            stage = nil
+            return try failure(error.localizedDescription, publishing: publishing)
         }
         stage = nil
         try journal.store(record)

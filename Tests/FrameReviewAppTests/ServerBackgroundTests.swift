@@ -4,6 +4,59 @@ import Testing
 @testable import FrameReviewApp
 
 extension ServerSessionTests {
+    @Test func continuationsRequireForwardProgressForTheAcceptedCommand() {
+        let job = UUID()
+        var cursor = RemoteMetadataProgress(job: job)
+        #expect(!cursor.advances(job: job, after: nil, total: 3))
+        cursor.checked = 2
+        #expect(cursor.advances(job: job, after: nil, total: 3))
+        #expect(!cursor.advances(job: UUID(), after: nil, total: 3))
+        #expect(!cursor.advances(job: job, after: cursor, total: 3))
+        let first = cursor
+        cursor.verified = 1
+        #expect(cursor.advances(job: job, after: first, total: 3))
+        cursor.checked = 1
+        #expect(!cursor.advances(job: job, after: first, total: 3))
+        cursor.checked = 4
+        #expect(!cursor.advances(job: job, after: first, total: 3))
+        cursor.checked = 3
+        cursor.verified = 3
+        #expect(!cursor.advances(job: job, after: first, total: 3))
+    }
+
+    @Test func onlyVerifiedTargetsAdvanceEvenWhenTheReceiptHasOtherFailures() throws {
+        let job = UUID()
+        var result = RemoteResult(job: job)
+        result.complete = true
+        #expect(result.acceptsMetadata(for: "photo"))
+        result.failures = ["A different photo changed."]
+        #expect(!result.acceptsMetadata(for: "photo"))
+        let reply = RemoteReply.result(result)
+        #expect(throws: RemoteError.self) { try reply.result(for: UUID()) }
+        #expect(try reply.result(for: job).job == job)
+        for state in [RemoteTarget.State.saved, .unchanged, .partial, .failed, .unattempted, .uncertain] {
+            var target = RemoteTarget("Photo.jpg")
+            target.state = state
+            result.targets = ["photo": target]
+            #expect(result.acceptsMetadata(for: "photo") == (state == .saved || state == .unchanged))
+            #expect(!result.acceptsMetadata(for: "unlisted"))
+        }
+        result.failures.removeAll()
+        #expect(!result.acceptsMetadata(for: "unlisted"))
+    }
+
+    @Test func serverBatchesCoverEveryIndexOnceAndKeepTheLastPartialRequest() {
+        for size in [SlugWire.factsBatch, SlugWire.fieldBatch, SlugWire.historyBatch] {
+            for count in [0, 1, size, size + 1, 2 * size + 3] {
+                let inputs = Array(0..<count)
+                let batches = Array(SlugWire.batches(inputs, size: size))
+                #expect(batches.allSatisfy { !$0.isEmpty && $0.count <= size })
+                #expect(batches.flatMap { $0.indices } == inputs)
+                #expect(batches.flatMap { $0 } == inputs)
+            }
+        }
+    }
+
     @Test func heldCorrectionsAndCaptionsKeepTheirOrderAndIndividualUndo() async throws {
         try await fixture(count: 3) { _, workspace, session, server in
             let tab = server.tab
@@ -389,7 +442,7 @@ extension ServerSessionTests {
                     try #require(image != nil)
                 case "command":
                     try await eventually { tab.byID[first.id].map { server.fileProblem([$0], for: .duplicate) == nil } == true }
-                    try #require(server.enqueue(.edit, patch: XMPPatch(), keys: [first.id], files: .duplicate) != nil)
+                    try #require(server.enqueue(.files(.duplicate), keys: [first.id]) != nil)
                 case "caption":
                     tab.inspect(next.id, in: .grid)
                     server.requestViewportFields([next.id])

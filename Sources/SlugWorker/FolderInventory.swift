@@ -71,7 +71,7 @@ struct FolderParent {
     func identityAtName() throws -> String? {
         try confirm()
         var item = stat()
-        if fstatat(fd, slot.name, &item, AT_SYMLINK_NOFOLLOW) == 0 { return identity(item) }
+        if fstatat(fd, slot.name, &item, AT_SYMLINK_NOFOLLOW) == 0 { return directory.volume.identity(item) }
         if errno == ENOENT { return nil }
         try check(-1)
         return nil
@@ -79,16 +79,17 @@ struct FolderParent {
 
     func openRoot(expected: String? = nil) throws -> FolderNode {
         try confirm()
-        return try FolderNode(in: fd, name: slot.name, expected: expected)
+        return try FolderNode(in: fd, volume: directory.volume, name: slot.name, expected: expected)
     }
 }
 
 struct FolderNode {
     let handle: FileHandle
     let id: String
+    let volume: ServerVolume
     var fd: Int32 { handle.fileDescriptor }
 
-    init(in parent: Int32, name: String, expected: String? = nil) throws {
+    init(in parent: Int32, volume: ServerVolume, name: String, expected: String? = nil) throws {
         guard !name.isEmpty, name != ".", name != "..", !name.contains("/"), !name.utf8.contains(0) else {
             throw RemoteError("Invalid folder name.")
         }
@@ -98,7 +99,8 @@ struct FolderNode {
         var item = stat(), owner = stat()
         try check(fstat(descriptor, &item))
         try check(fstat(parent, &owner))
-        id = identity(item)
+        self.volume = volume
+        id = volume.identity(item)
         guard item.st_dev == owner.st_dev, expected == nil || expected == id else { throw XMPStoreError.sourceChanged }
     }
 
@@ -108,7 +110,7 @@ struct FolderNode {
         for name in path {
             key += name + "/"
             guard let id = directories[key] else { throw XMPStoreError.sourceChanged }
-            node = try FolderNode(in: node.fd, name: name, expected: id)
+            node = try FolderNode(in: node.fd, volume: volume, name: name, expected: id)
         }
         return node
     }
@@ -117,7 +119,7 @@ struct FolderNode {
         var item = stat()
         try check(fstatat(fd, entry.name, &item, AT_SYMLINK_NOFOLLOW))
         guard item.st_mode & S_IFMT == S_IFREG, item.st_nlink == 1,
-              fileRevision(item) == entry.revision else { throw XMPStoreError.sourceChanged }
+              volume.fileRevision(item) == entry.revision else { throw XMPStoreError.sourceChanged }
     }
 }
 
@@ -165,17 +167,17 @@ struct FolderInventory: Codable, Equatable {
             switch entry.st_mode & S_IFMT {
             case S_IFDIR:
                 let key = next.joined(separator: "/") + "/"
-                directories[key] = identity(entry)
-                let child = try FolderNode(in: folder.fd, name: name, expected: identity(entry))
+                directories[key] = folder.volume.identity(entry)
+                let child = try FolderNode(in: folder.fd, volume: folder.volume, name: name, expected: folder.volume.identity(entry))
                 try scan(child, path: next, depth: depth + 1, duplicating: duplicating)
             case S_IFREG where entry.st_nlink == 1 && entry.st_size >= 0:
-                files.append(File(path: next, name: name, revision: fileRevision(entry), bytes: Int64(entry.st_size)))
+                files.append(File(path: next, name: name, revision: folder.volume.fileRevision(entry), bytes: Int64(entry.st_size)))
             default:
                 throw RemoteError("Check \(name). The folder contains a link or special file.")
             }
         }
         try check(fstat(folder.fd, &after))
-        guard fileRevision(before) == fileRevision(after) else { throw XMPStoreError.sourceChanged }
+        guard folder.volume.fileRevision(before) == folder.volume.fileRevision(after) else { throw XMPStoreError.sourceChanged }
     }
 
     func verify(_ saved: FolderInventory, journal: Journal) throws {

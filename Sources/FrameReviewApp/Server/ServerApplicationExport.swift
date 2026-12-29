@@ -3,12 +3,8 @@ import FrameReviewCore
 
 extension ServerExportSource {
     static func chooseFolder(for item: ExportDestination, count: Int) -> URL? {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.canCreateDirectories = true
-        panel.prompt = "Save Copies"
-        panel.message = "Choose where to keep \(count == 1 ? "this photo" : "these \(count) photos") for \(item.name). The originals stay on the server."
+        let panel = NSOpenPanel.serverDestination(prompt: "Save Copies",
+            message: "Choose where to keep \(count == 1 ? "this photo" : "these \(count) photos") for \(item.name). The originals stay on the server.")
         return panel.runModal() == .OK ? panel.url : nil
     }
 }

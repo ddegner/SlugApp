@@ -32,7 +32,7 @@ struct TrashDirectory {
         guard folder.st_dev == owner.st_dev, folder.st_uid == geteuid(), folder.st_mode & 0o077 == 0 else {
             throw RemoteError("Server Trash must be private and on the same volume.")
         }
-        id = identity(folder)
+        id = parent.volume.identity(folder)
     }
 }
 
@@ -42,7 +42,7 @@ extension Directory {
             guard let job = member.parked else { throw XMPStoreError.sourceChanged }
             let directory = try TrashDirectory(parent: self, job: job, create: false)
             guard directory.id == id else { throw XMPStoreError.sourceChanged }
-            return try Self.info(member.file.name, in: directory.fd)
+            return try info(member.file.name, in: directory.fd)
         }
         return try info(member.file.name, parked: member.parked)
     }
@@ -65,10 +65,10 @@ extension Directory {
                 let name = member.file.name
                 try confirm()
                 guard try TrashDirectory(parent: self, job: trash, create: false).id == directoryID,
-                      try Self.info(name, in: from) == member.file else { throw XMPStoreError.sourceChanged }
+                      try info(name, in: from) == member.file else { throw XMPStoreError.sourceChanged }
                 try check(slug_relocate(from, name, to, name))
                 publishing = true
-                guard let moved = try Self.info(name, in: to), moved.matchesMovedFile(member.file) else {
+                guard let moved = try info(name, in: to), moved.matchesMovedFile(member.file) else {
                     throw XMPStoreError.sourceChanged
                 }
                 saved.members.append(.init(file: moved, parked: removing ? trash : nil,
@@ -82,13 +82,13 @@ extension Directory {
                 throw XMPStoreError.sourceChanged
             }
             for member in saved.members {
-                guard try Self.info(member.file.name, in: to) == member.file else { throw XMPStoreError.sourceChanged }
+                guard try info(member.file.name, in: to) == member.file else { throw XMPStoreError.sourceChanged }
             }
             return saved
         } catch {
             for moved in saved.members.reversed() {
                 let name = moved.file.name
-                guard (try? Self.info(name, in: to)) == moved.file, slug_relocate(to, name, from, name) == 0 else {
+                guard (try? info(name, in: to)) == moved.file, slug_relocate(to, name, from, name) == 0 else {
                     publishing = true
                     continue
                 }
@@ -104,29 +104,18 @@ extension Journal {
     /// leaves its original private directory empty and drops out of this list.
     func trashBatches(in root: Directory, excluding publishing: UUID?) throws -> [RemoteTrashBatch] {
         try root.confirm()
-        let fd = openat(handle.fileDescriptor, ".", O_DIRECTORY | O_RDONLY | O_CLOEXEC)
-        try check(fd)
-        guard let stream = fdopendir(fd) else { close(fd); throw RemoteError("Cannot read Server Trash.") }
-        defer { closedir(stream) }
         var batches = [RemoteTrashBatch]()
-        while true {
-            errno = 0
-            guard let entry = readdir(stream) else {
-                if errno != 0 { try check(-1) }
-                break
-            }
-            guard let name = withUnsafeBytes(of: &entry.pointee.d_name, { bytes in
-                String(validatingCString: bytes.baseAddress!.assumingMemoryBound(to: CChar.self))
-            }), name.hasSuffix(".trash"), let job = UUID(uuidString: String(name.dropLast(6))),
+        try Directory.forEachName(in: handle.fileDescriptor, requireValidName: false) { name in
+            guard name.hasSuffix(".trash"), let job = UUID(uuidString: String(name.dropLast(6))),
                   job != publishing, let receipt = try lookup(job), let date = receipt.trashedAt,
-                  receipt.rootID == root.rootID, receipt.result.copy?.removed == true else { continue }
+                  receipt.rootID == root.rootID, receipt.result.copy?.removed == true else { return }
             if receipt.result.copy?.kind.isFolder == true {
                 if let batch = folderBatch(receipt, in: root, date: date) { batches.append(batch) }
-                continue
+                return
             }
-            guard receipt.result.copy?.kind.usesTrash == true else { continue }
+            guard receipt.result.copy?.kind.usesTrash == true else { return }
             var groups = receipt.groupsForRestore(in: root)
-            guard !groups.isEmpty || receipt.folderID == root.dirID else { continue }
+            guard !groups.isEmpty || receipt.folderID == root.dirID else { return }
             var problem: String?
             if !receipt.result.complete || receipt.result.uncertain != nil {
                 problem = "The move was interrupted. Check the original folder and its private Trash folder on the server."
@@ -138,7 +127,7 @@ extension Journal {
                     problem = "Files in this batch changed or cannot be checked. Inspect them on the server."
                 }
             }
-            guard !groups.isEmpty else { continue }
+            guard !groups.isEmpty else { return }
             let examples = groups.prefix(3).compactMap { receipt.result.targets?[$0.key]?.name }
             batches.append(RemoteTrashBatch(id: job, date: date, count: groups.count,
                                              files: groups.reduce(0) { $0 + $1.members.count },

@@ -22,7 +22,7 @@ extension ServerReview {
         } else {
             guard let current = historyStore.next(command == .undo ? .undo : .redo) else { return nil }
             step = current
-            if case .serverEdit(let receipt, _, _) = current.effect { previous = receipt }
+            if let receipt = current.effect?.serverReceipt { previous = receipt }
             else if command == .undo, submittedSteps[current.id]?.action === current {
                 // Reserve Undo against this job. A failed edit must never
                 // turn it into an Undo of the next older photograph.
@@ -80,7 +80,7 @@ extension ServerReview {
         let direction: ReviewHistoryDirection = command == .undo ? .undo : .redo
         guard command != .edit, let workspace, let step = historyStore.next(direction), canReplay(step) else { return }
         if step.effect?.serverReceipt != nil || submittedSteps[step.id]?.action === step {
-            enqueue(command, patch: XMPPatch(), keys: [])
+            enqueue(.history(direction), keys: [])
             return
         }
         let start = historyStore.generation

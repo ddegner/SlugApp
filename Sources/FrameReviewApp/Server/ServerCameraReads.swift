@@ -52,11 +52,11 @@ extension ServerReview {
     func sortCameraFacts(_ photos: [PhotoCapture], sort: ReviewCustomSort? = nil) async throws -> [String: RemoteCameraFacts] {
         let token = generation
         var result = [String: RemoteCameraFacts]()
-        for start in stride(from: 0, to: photos.count, by: 12) {
+        for group in SlugWire.batches(photos, size: SlugWire.factsBatch) {
             try Task.checkCancellation()
             guard token == generation, connected, !loading else { throw CancellationError() }
             var batch: [(key: String, row: RemotePhoto, source: PhotoFile)] = []
-            for photo in photos[start..<min(start + 12, photos.count)] {
+            for photo in group {
                 guard let row = rows[photo.id], tab.byID[photo.id]?.files == photo.files else { continue }
                 let source = sort?.imageFactsSource(for: photo) ?? photo.primary
                 if let facts = cameraReads.lookup(photo.id, source: source) {

@@ -31,7 +31,7 @@ final class FolderDuplicateStage {
             guard let name = path.last else { throw XMPStoreError.sourceChanged }
             let parent = try root.descend(path.dropLast(), directories: inventory.directories)
             try check(mkdirat(parent.fd, name, 0o700))
-            let folder = try FolderNode(in: parent.fd, name: name)
+            let folder = try FolderNode(in: parent.fd, volume: parent.volume, name: name)
             inventory.directories[key] = folder.id
             try check(fsync(parent.fd))
         }
@@ -46,7 +46,7 @@ final class FolderDuplicateStage {
         let input = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         var before = stat()
         try check(fstat(fd, &before))
-        guard fileRevision(before) == file.revision else { throw XMPStoreError.sourceChanged }
+        guard parent.volume.fileRevision(before) == file.revision else { throw XMPStoreError.sourceChanged }
         let destination = try root.descend(enclosing, directories: inventory.directories)
         let out = openat(destination.fd, file.name, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
         try check(out)
@@ -56,14 +56,14 @@ final class FolderDuplicateStage {
         var complete = false
         defer {
             if !complete, fstatat(destination.fd, file.name, &current, AT_SYMLINK_NOFOLLOW) == 0,
-               identity(current) == identity(created) {
+               current.st_dev == created.st_dev, current.st_ino == created.st_ino {
                 unlinkat(destination.fd, file.name, 0)
             }
         }
         try Directory.copyBytes(input, to: output, count: file.bytes)
         try check(fstat(out, &current))
         guard current.st_nlink == 1, current.st_size == file.bytes else { throw XMPStoreError.sourceChanged }
-        let installed = FolderInventory.File(path: file.path, name: file.name, revision: fileRevision(current), bytes: file.bytes)
+        let installed = FolderInventory.File(path: file.path, name: file.name, revision: destination.volume.fileRevision(current), bytes: file.bytes)
         try parent.confirm(file)
         try destination.confirm(installed)
         try check(fsync(destination.fd))
@@ -89,7 +89,7 @@ final class FolderDuplicateStage {
         for key in inventory.directories.keys.sorted().reversed() {
             let path = key.split(separator: "/").map(String.init)
             guard let name = path.last, let parent = try? root.descend(path.dropLast(), directories: inventory.directories),
-                  let node = try? FolderNode(in: parent.fd, name: name), node.id == inventory.directories[key] else { continue }
+                  let node = try? FolderNode(in: parent.fd, volume: parent.volume, name: name), node.id == inventory.directories[key] else { continue }
             unlinkat(parent.fd, name, AT_REMOVEDIR)
         }
         if (try? location.identityAtName()) == root.id {

@@ -8,14 +8,19 @@ public struct SlugProfile: Codable, Sendable, Hashable, Identifiable {
     // client keys and known_hosts files, even for two accounts on one host.
     public private(set) var profileID: UUID?
     public var id: String { profileID?.uuidString ?? "primary" }
-    public var displayName: String { host.prefix(1).uppercased() + host.dropFirst() }
+    private var sshPort: Int?
+    var approvedRoot: String?
+    public var port: Int { sshPort ?? 22 }
+    public var displayName: String { port == 22 ? host.prefix(1).uppercased() + host.dropFirst() : hostPattern }
+    private var hostPattern: String { port == 22 ? host : "[\(host)]:\(port)" }
+    private var knownHost: String { "\(hostPattern) ssh-ed25519 \(hostKey)\n" }
     var base: URL { Self.base(for: profileID) }
     public static var pairedHost: String? { try? load().host }
     public let host: String
     public let user: String
     public let hostKey: String
     public var namespace: String {
-        SHA256.hash(data: Data("\(user)@\(host)/\(hostKey)".utf8)).map { String(format: "%02x", $0) }.joined()
+        SHA256.hash(data: Data("\(user)@\(hostPattern)/\(hostKey)\(approvedRoot.map { "/" + $0 } ?? "")".utf8)).map { String(format: "%02x", $0) }.joined()
     }
     static var directory: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -39,16 +44,30 @@ public struct SlugProfile: Codable, Sendable, Hashable, Identifiable {
         return result
     }
 
+    public func label(among accounts: [Self]) -> String {
+        let title = "\(displayName)  ·  \(user)"
+        let similar = accounts.filter { $0.id != id && $0.displayName == displayName && $0.user == user }
+        guard !similar.isEmpty else { return title }
+        // One SSH login can serve several separately pinned folders. Use the
+        // same folder ID as setup when a host and account alone are ambiguous.
+        let folder = approvedRoot ?? "Manual pairing"
+        let sameFolder = similar.contains { $0.approvedRoot == approvedRoot }
+        return title + "  ·  " + folder + (sameFolder ? "  ·  " + Self.fingerprint(hostKey).suffix(8) : "")
+    }
+
+    public static func fingerprint(_ key: String) -> String {
+        guard let body = ServerInvitation.keyBody(key), let bytes = Data(base64Encoded: body) else { return "" }
+        return "SHA256:" + Data(SHA256.hash(data: bytes)).base64EncodedString().replacingOccurrences(of: "=", with: "")
+    }
+
     public func publicKey() throws -> String {
         try String(contentsOf: base.appending(path: "identity.pub"), encoding: .utf8)
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    static func validate(_ host: String, _ user: String, _ key: String) throws {
-        guard [host,user].allSatisfy({ text in
-            !text.isEmpty && !text.hasPrefix("-") && text.utf8.count < 256 &&
-            text.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "._-".contains($0)) }
-        }), SlugWire.validEd25519Key(key) else { throw RemoteError("Invalid server profile.") }
+    private func matches(_ server: ServerInvitation) -> Bool {
+        host == server.host && user == server.user && hostKey == server.hostKey &&
+            port == server.port && approvedRoot == server.root
     }
 
     static func load(id: UUID? = nil, in root: URL = directory) throws -> Self {
@@ -59,31 +78,27 @@ public struct SlugProfile: Codable, Sendable, Hashable, Identifiable {
         }
         var profile = try JSONDecoder().decode(Self.self, from: Data(contentsOf: url))
         profile.profileID = id
-        try validate(profile.host, profile.user, profile.hostKey)
+        let server = try ServerInvitation(host: profile.host, user: profile.user, hostKey: profile.hostKey,
+                                          port: profile.port, root: profile.approvedRoot)
+        guard profile.matches(server) else { throw RemoteError("Invalid server profile.") }
         let known = try String(contentsOf: directory.appendingPathComponent("known_hosts"), encoding: .utf8)
-        guard known == "\(profile.host) ssh-ed25519 \(profile.hostKey)\n" else { throw RemoteError("Changed host key.") }
+        guard known == profile.knownHost else { throw RemoteError("Changed host key.") }
         return profile
     }
 
-    public static func prepare(host: String, user: String, hostKey: String) async throws -> Self {
+    public static func prepare(_ invitation: ServerInvitation) async throws -> Self {
         try await Task.detached(priority: .userInitiated) {
-            let parts = hostKey.split(whereSeparator: \.isWhitespace)
-            let key = parts.count >= 2 && parts[0] == "ssh-ed25519" ? String(parts[1]) : hostKey
-            try validate(host, user, key)
-            if let account = accounts().first(where: { $0.host == host && $0.user == user && $0.hostKey == key }) {
-                return account
-            }
-            return try create(host, user, key, id: UUID(), in: directory)
+            if let account = accounts().first(where: { $0.matches(invitation) }) { return account }
+            return try create(invitation, id: UUID(), in: directory)
         }.value
     }
 
-    static func create(_ host: String, _ user: String, _ key: String, id: UUID?, in root: URL) throws -> Self {
-        try validate(host, user, key)
+    static func create(_ server: ServerInvitation, id: UUID?, in root: URL) throws -> Self {
         let directory = base(for: id, in: root)
         let manager = FileManager.default
         if manager.fileExists(atPath: directory.appending(path: "profile.json").path) {
             let current = try load(id: id, in: root)
-            guard current.host == host, current.user == user, current.hostKey == key else {
+            guard current.matches(server) else {
                 throw RemoteError("A different server is already configured.")
             }
             return current
@@ -98,10 +113,30 @@ public struct SlugProfile: Codable, Sendable, Hashable, Identifiable {
         try p.run()
         p.waitUntilExit()
         guard p.terminationStatus == 0 else { throw RemoteError("Slug could not create a client key.") }
-        try Data("\(host) ssh-ed25519 \(key)\n".utf8).write(to: directory.appending(path: "known_hosts"), options: .withoutOverwriting)
-        let profile = Self(profileID: id, host: host, user: user, hostKey: key)
+        let profile = Self(profileID: id, sshPort: server.port == 22 ? nil : server.port, approvedRoot: server.root,
+                           host: server.host, user: server.user, hostKey: server.hostKey)
+        try Data(profile.knownHost.utf8).write(to: directory.appending(path: "known_hosts"), options: .withoutOverwriting)
         try JSONEncoder().encode(profile).write(to: directory.appending(path: "profile.json"), options: .withoutOverwriting)
         return try load(id: id, in: root)
+    }
+
+    public func forgetCredentials() throws { try forgetCredentials(in: Self.directory) }
+
+    func forgetCredentials(in root: URL) throws {
+        // The original account shares its parent with Accounts. Never remove a directory tree.
+        let folder = Self.base(for: profileID, in: root)
+        guard folder.resolvingSymlinksInPath().path == root.resolvingSymlinksInPath().path +
+                (profileID.map { "/Accounts/" + $0.uuidString } ?? ""),
+              try Self.load(id: profileID, in: root) == self else { throw RemoteError("The pairing changed. Reopen the server list.") }
+        let fd = open(folder.path, O_DIRECTORY | O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { throw RemoteError("Cannot open the private server account folder.") }
+        defer { close(fd) }
+        for name in ["identity", "identity.pub", "known_hosts", "profile.json"] {
+            guard unlinkat(fd, name, 0) == 0 || errno == ENOENT else {
+                throw RemoteError("Cannot remove \(name) from this Mac. Check the account folder permissions.")
+            }
+        }
+        if profileID != nil { _ = rmdir(folder.path) }
     }
 
     /// Setup runs inside the signed app, under the same sandbox as the Contact Sheet.
@@ -123,7 +158,8 @@ public struct SlugProfile: Codable, Sendable, Hashable, Identifiable {
         guard let flag = arguments.dropFirst().first, ["--slug-pair", "--slug-check"].contains(flag) else { return }
         do {
             if flag == "--slug-pair", arguments.count == 5 {
-                let account = try create(arguments[2], arguments[3], arguments[4], id: nil, in: directory)
+                let server = try ServerInvitation(host: arguments[2], user: arguments[3], hostKey: arguments[4])
+                let account = try create(server, id: nil, in: directory)
                 print(try account.publicKey())
             } else if flag == "--slug-check", arguments.count == 2 {
                 let transport = try SlugTransport(profile: load())
@@ -164,22 +200,25 @@ final class SlugTransport: SlugConnection {
     private var closed = false
 
     init(profile: SlugProfile) throws {
-        let base = profile.base
         process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
-        process.arguments = [
+        process.arguments = Self.arguments(for: profile)
+        process.standardInput = input
+        process.standardOutput = output
+        process.standardError = FileHandle.standardError
+        try process.run()
+        _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+    }
+    static func arguments(for profile: SlugProfile) -> [String] {
+        let base = profile.base
+        return [
             "-T", "-F", "/dev/null", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
             "-o", "IdentityAgent=none", "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no",
             "-o", "GlobalKnownHostsFile=/dev/null", "-o", "HostKeyAlgorithms=ssh-ed25519",
             "-o", "UserKnownHostsFile=\"\(base.appendingPathComponent("known_hosts").path)\"",
             "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2",
             "-o", "ClearAllForwardings=yes", "-i", base.appendingPathComponent("identity").path,
-            "-l", profile.user, profile.host, "slug-server"
+            "-p", String(profile.port), "-l", profile.user, profile.host, "slug-server"
         ]
-        process.standardInput = input
-        process.standardOutput = output
-        process.standardError = FileHandle.standardError
-        try process.run()
-        _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
     }
     func send(_ command: RemoteCommand) throws -> FileHandle {
         guard !closed, process.isRunning else { throw RemoteError("Disconnected from Slug Server.") }

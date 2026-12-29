@@ -1,0 +1,58 @@
+name: Rebuild and test Slug Server for Linux
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 6 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-26.04
+            arch: amd64
+          - runner: ubuntu-26.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare an ordinary rootless account
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y podman crun uidmap acl openssh-server
+          podman info --format '{{.Host.Security.Rootless}}' | grep -x true
+      - name: Build and qualify with an ephemeral test signature
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          stage="$(mktemp -d "$RUNNER_TEMP/slug.XXXXXXXX")"
+          export SLUG_TEST_ROOT="$stage" TMPDIR="$stage" SLUG_SIGNING_KEY="$stage/test-signing"
+          trust="$HOME/.config/slug-server/allowed_signers"
+          mkdir -p "$(dirname "$trust")"
+          ssh-keygen -q -t ed25519 -N '' -f "$SLUG_SIGNING_KEY"
+          (set -C; printf 'slug-server %s\n' "$(cat "$SLUG_SIGNING_KEY.pub")" > "$trust")
+          trap 'rm -f "$trust"; rm -rf "$stage"' EXIT
+          tools/slug-server/build.sh "$stage/release"
+          python3 -IB tools/qualification/slug-ssh-check.py "$stage/release"
+          python3 -IB -c 'import runpy,sys; sys.stdout.buffer.write(runpy.run_path("tools/qualification/slug-ssh-check.py")["jpeg"])' > "$stage/sample.jpg"
+          pin="$(cat "$stage/release/image-id")"
+          python3 -IB tools/slug-server/check-shared-archive.py "$pin" "$stage/sample.jpg"
+          python3 -IB tools/qualification/slug-install-check.py "$pin" "$stage/sample.jpg" --admin "$stage/release/slug-server"
+          # Keep executable modes in the artifact. No signing key or test signature leaves the runner.
+          tar -C "$stage/release" -czf "$RUNNER_TEMP/unsigned-${{ matrix.arch }}.tar.gz" \
+            slug-server worker.oci image-id source-id launch-linux.sh SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-server-${{ matrix.arch }}
+          path: ${{ runner.temp }}/unsigned-${{ matrix.arch }}.tar.gz
+          retention-days: 7
+          if-no-files-found: error

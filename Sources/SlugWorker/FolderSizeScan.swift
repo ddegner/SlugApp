@@ -84,7 +84,7 @@ final class FolderSizeScan {
             guard state.st_dev == device else { continue }
             if state.st_mode & S_IFMT == S_IFDIR {
                 let child = try Directory(root: parent.root, expected: parent.rootID, path: parent.path + [name])
-                guard child.dirID == identity(state) else { throw RemoteError("The folder changed.") }
+                guard child.dirID == parent.volume.identity(state) else { throw RemoteError("The folder changed.") }
                 stack.append(try Level(child))
                 folders += 1
             } else if state.st_mode & S_IFMT == S_IFREG, state.st_nlink == 1 {

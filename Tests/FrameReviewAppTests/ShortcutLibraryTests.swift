@@ -13,6 +13,7 @@ struct ShortcutLibraryTests {
             let standard = ShortcutPreset.builtIns[0].bindings
             #expect(preset.bindings[.embedTIFF] == nil)
             #expect(preset.bindings[.openSlugServer] == nil)
+            #expect(preset.bindings[.addServerFolder] == nil)
             #expect(preset.bindings[.copyOnServer] == nil)
             #expect(preset.bindings[.moveServerFolder] == nil)
             #expect(preset.bindings[.duplicateFolder] == nil)

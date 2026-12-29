@@ -69,7 +69,7 @@ extension ServerShare {
     package func install(from source: String, updating: Bool = false) throws -> ServerCheck {
         let lock = try ServerAccess.directoryLock(installation)
         defer { try? lock.close() }
-        let root = try Self.directory(source).path
+        let root = try Self.directory(source)
         try Self.separate(photos, root)
         let fm = FileManager.default
         let clients = installation + "/receipts/.clients"
@@ -84,9 +84,10 @@ extension ServerShare {
         try Self.makePrivateFolder(staging)
         var keepBackups = false
         defer { if !keepBackups { try? fm.removeItem(atPath: staging) } }
-        let sums = try String(contentsOfFile: root + "/SHA256SUMS", encoding: .utf8).split(separator: "\n")
+        let sums = try Self.verifiedManifest(from: root, staging: staging)
         #if os(Linux)
-        let inputs = [("slug-server", "bin/slug-server"), (Self.launcher, Self.launcher), ("image-id", "image-id")]
+        let inputs = [("slug-server", "bin/slug-server"), (Self.launcher, Self.launcher), ("image-id", "image-id"),
+                      ("worker.oci", "")]
         #else
         let inputs = [("slug-server", "bin/slug-server"), (Self.launcher, Self.launcher), ("slug-server-worker", "slug-server")]
         #endif
@@ -103,6 +104,7 @@ extension ServerShare {
             guard sums.contains(Substring(hash + "  " + name)) else {
                 throw ShareError("Checksum mismatch for \(name). Check the release before installing.")
             }
+            if destination.isEmpty { continue } // Import the verified image into the account’s local store.
             try fm.setAttributes([.posixPermissions: name == "image-id" ? 0o600 : 0o700], ofItemAtPath: path)
             files.append((path, installation + "/" + destination))
             #if !os(Linux)
@@ -113,18 +115,11 @@ extension ServerShare {
             #endif
         }
         #if os(Linux)
-        let pin = try Self.readLine(staging + "/image-id")
-        try Self.validateImage(pin)
-        guard try Self.run("/usr/bin/docker", ["image", "inspect", "--format", "{{.Id}}", pin]) == pin else {
-            throw ShareError("The pinned Docker image is unavailable.")
-        }
+        try Self.prepareWorkerImage(staging: staging)
         #else
-        _ = try Self.run("/usr/bin/codesign", ["--verify", "--strict", staging + "/slug-server"])
-        _ = try Self.run("/usr/bin/codesign", ["--verify", "--strict", staging + "/slug-server-worker"])
+        try Self.verifyDeveloperID(staging + "/slug-server", identifier: "com.degner.slug-server.admin")
+        try Self.verifyDeveloperID(staging + "/slug-server-worker", identifier: "com.degner.slug-server")
         #endif
-        let launcherHash = try Self.digest(staging + "/" + Self.launcher)
-        try Self.write(launcherHash, to: staging + "/launcher.sha256")
-        files.append((staging + "/launcher.sha256", installation + "/launcher.sha256"))
         let changed = try files.filter { next, current in
             guard Self.exists(current) else { return true }
             _ = try Self.file(current)
@@ -174,7 +169,7 @@ extension ServerShare {
     static func validateImage(_ pin: String) throws {
         guard pin.hasPrefix("sha256:"), pin.utf8.count == 71,
               pin.dropFirst(7).utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
-            throw ShareError("Pin the qualified local Docker image ID in image-id.")
+            throw ShareError("Pin the qualified local Podman image ID in image-id.")
         }
     }
 
@@ -183,14 +178,16 @@ extension ServerShare {
     package func check() throws -> ServerCheck {
         try checkLauncher()
         let launcher = installation + "/" + Self.launcher
-        let pin = installation + "/launcher.sha256"
-        if Self.exists(pin), try Self.readLine(pin) != Self.digest(launcher) {
-            throw ShareError("The launcher changed. Verify the release and use update.")
-        }
         let worker = Process(), input = Pipe(), output = Pipe()
         worker.executableURL = URL(fileURLWithPath: launcher)
         worker.environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": NSHomeDirectory(),
                               "SSH_ORIGINAL_COMMAND": "slug-server"]
+        #if os(Linux)
+        // Rootless Podman uses the serving user's run directory and systemd session.
+        for name in ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"] {
+            worker.environment?[name] = ProcessInfo.processInfo.environment[name]
+        }
+        #endif
         worker.standardInput = input
         worker.standardOutput = output
         worker.standardError = FileHandle.nullDevice

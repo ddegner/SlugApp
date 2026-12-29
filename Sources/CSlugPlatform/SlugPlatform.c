@@ -68,7 +68,10 @@ int slug_can_replace(int original) {
     if (st.st_uid == geteuid()) return (st.st_mode & S_IWUSR) != 0;
 #ifdef __linux__
     const char *shared = getenv("SLUG_SHARED_ARCHIVE");
+    // A user namespace can report unrelated unmapped owners as "nobody".
+    // Never transfer their access to that placeholder on a replacement.
     return shared && !strcmp(shared, "1") && geteuid() != 0 &&
+           st.st_uid != 65534 && st.st_gid != 65534 &&
            faccessat(original, "", R_OK | W_OK, AT_EMPTY_PATH | AT_EACCESS) == 0;
 #else
     return 0;
@@ -121,6 +124,11 @@ static int shared_access(int fd, int original, const struct stat *st) {
         } else {
             void *id = acl_get_qualifier(entry);
             if (!id) goto finish;
+            if ((tag == ACL_USER && *(uid_t *)id == 65534) ||
+                (tag == ACL_GROUP && *(gid_t *)id == 65534)) {
+                acl_free(id);
+                goto finish;
+            }
             int skip = tag == ACL_USER && (*(uid_t *)id == st->st_uid || *(uid_t *)id == geteuid());
             int failed = !skip && add_entry(&dst, tag, id, bits);
             acl_free(id);

@@ -11,7 +11,7 @@ extension ServerReview {
         let job = try ServerTemplateJob(input: input, preparation: preparation, run: run, sequenceStart: sequenceStart)
         let execution = job.execution
         let id = execution.jobID
-        guard let task = enqueue(.edit, patch: XMPPatch(), keys: input.selected.map(\.id), job: id, template: job) else {
+        guard let task = enqueue(.template(job), keys: input.selected.map(\.id), job: id) else {
             throw BatchTemplateReviewError("Check the previous save before applying the template.")
         }
         templateRuns.append(job)
@@ -66,10 +66,9 @@ final class ServerTemplateJob {
         let gps = allowed && !preparation.requestedGPSFields.isEmpty
         var facts: [String: RemoteTemplateFacts] = [:]
         if preparation.needsCaptureDate || preparation.needsPlace {
-            for start in stride(from: 0, to: versions.count, by: 12) {
+            for group in SlugWire.batches(versions, size: SlugWire.factsBatch) {
                 if execution.stopRequested { throw CancellationError() }
-                let group = Array(versions[start..<min(start + 12, versions.count)])
-                let request = RemoteCommand.templateFacts(targets: group, order: order,
+                let request = RemoteCommand.templateFacts(targets: Array(group), order: order,
                     captureDate: preparation.needsCaptureDate, place: preparation.needsPlace, gps: gps)
                 guard case .templateFacts(let reply) = try await client.command(request) else {
                     throw SlugRefusal(reason: "Could not check the selected photos.")
@@ -124,18 +123,6 @@ final class ServerTemplateJob {
             throw RemoteError("The template is too large. Apply it to fewer photos at a time.")
         }
         return (command, warnings.message(lookupAllowed: places.lookupAllowed, results: places.results))
-    }
-
-    func next(_ progress: RemoteMetadataProgress) throws -> RemoteCommand {
-        guard progress.job == execution.jobID, progress.checked <= execution.total, progress.verified < execution.total,
-              progress.checked >= execution.checked, progress.verified >= execution.verified,
-              progress.checked > execution.checked || progress.verified > execution.verified else {
-            throw SlugRefusal(reason: "Check the last Batch Template result before continuing.")
-        }
-        execution.checked = progress.checked
-        execution.verified = progress.verified
-        execution.isWriting = progress.checked == execution.total
-        return .continueTemplate(progress: progress, stop: execution.stopRequested)
     }
 
     func receive(_ reply: RemoteResult) {

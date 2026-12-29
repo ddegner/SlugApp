@@ -58,8 +58,7 @@ struct ReviewCommands: Commands {
         CommandMenu("File") {
             item(.openFolder)
             item(.openSlugServer)
-            Button("Add Server Folder…") { workspace.presentAddServerFolder() }
-                .disabled(!available(.openSlugServer))
+            item(.addServerFolder)
             item(.openParentFolder)
             Menu("Open Recent") {
                 ForEach(CommandSearch.recentFolders(workspace.recents), id: \.rowID) { result in

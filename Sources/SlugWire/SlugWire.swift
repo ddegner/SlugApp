@@ -8,34 +8,34 @@ public enum SlugWire {
     public static let version = String(cString: slug_release_version())
     public static let build = Int(slug_release_build())
 
-    package static func validEd25519Key(_ key: String) -> Bool {
-        guard let bytes = Data(base64Encoded: key), bytes.count == 51 else { return false }
-        return bytes.starts(with: [0,0,0,11] + Array("ssh-ed25519".utf8) + [0,0,0,32]) &&
-            bytes.base64EncodedString() == key
+    /// Pairing and update advice accept the same canonical major.minor.patch.
+    package static func versionNumbers(_ text: String) -> [Int]? {
+        let numbers = text.split(separator: ".").compactMap { Int($0) }
+        guard numbers.count == 3, numbers.allSatisfy({ $0 >= 0 }),
+              numbers.map(String.init).joined(separator: ".") == text else { return nil }
+        return numbers
     }
 
     /// Every patch of a release speaks the same commands and can recover its receipts.
     package static func checkVersion(app: String, server: String) throws {
-        func series(_ version: String) throws -> (Int, Int) {
-            let parts = version.split(separator: ".", omittingEmptySubsequences: false)
-            guard parts.count == 3,
-                  let major = Int(parts[0]), let minor = Int(parts[1]), let patch = Int(parts[2]),
-                  major >= 0, minor >= 0, patch >= 0, version == "\(major).\(minor).\(patch)" else {
-                throw RemoteError("Invalid Slug version. Check the versions of Slug and Slug Server.")
-            }
-            return (major, minor)
+        guard let client = versionNumbers(app)?.prefix(2), let worker = versionNumbers(server)?.prefix(2) else {
+            throw RemoteError("Invalid Slug version. Check the versions of Slug and Slug Server.")
         }
-        let client = try series(app), worker = try series(server)
         guard client != worker else { return }
-        let action = client < worker ? "Update Slug on this Mac" : "Update Slug Server on the archive computer"
-        let required = client < worker ? worker : client
-        throw RemoteError("Slug \(app) and Slug Server \(server) are incompatible. \(action) to \(required.0).\(required.1).x.")
+        let updateMac = client.lexicographicallyPrecedes(worker)
+        let action = updateMac ? "Update Slug on this Mac" : "Update Slug Server on the archive computer"
+        let required = (updateMac ? worker : client).map(String.init).joined(separator: ".")
+        throw RemoteError("Slug \(app) and Slug Server \(server) are incompatible. \(action) to \(required).x.")
     }
     #if os(Linux)
     public static let renderer = "fit-srgb-5"
     #else
     public static let renderer = "fit-srgb-3"
     #endif
+    public static let maxEditCount = 2_000
+    public static let fieldBatch = 32
+    public static let factsBatch = 12
+    public static let historyBatch = 256
     public static let markBatch = 128
     public static let chunk = 1024 * 1024
     public static let maximumPreviewSourceBytes = 512 << 20

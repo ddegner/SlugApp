@@ -4,34 +4,23 @@ import base64
 import contextlib
 import getpass
 import hashlib
-import json
 import os
 from pathlib import Path
 import re
 import runpy
 import shutil
 import socket
-import struct
 import subprocess
 import tempfile
 import time
 import uuid
 
 repo = Path(__file__).resolve().parents[2]
-greeting = runpy.run_path(str(repo / "tools/slug-server/release.py"))["greeting"]
+client = runpy.run_path(str(repo / "tools/slug-server/test-client.py"))
+greeting = client["greeting"]
 jpeg = base64.b64decode(re.search(r'let jpeg = Data\(base64Encoded: "([^"]+)"',
                       (repo / "Tests/SlugWorkerTests/SlugWorkerTests.swift").read_text())[1])
-
-
-def ask(proc, command, **args):
-    body = json.dumps({command: args}).encode()
-    proc.stdin.write(struct.pack(">I", len(body)) + body)
-    proc.stdin.flush()
-    header = proc.stdout.read(4)
-    assert len(header) == 4, "Worker disconnected before replying"
-    size, = struct.unpack(">I", header)
-    assert 0 < size <= 32 << 20
-    return json.loads(proc.stdout.read(size))
+ask = client["ask"]
 
 
 def job(proc, command, **args):
@@ -54,13 +43,14 @@ def version(row):
 
 
 @contextlib.contextmanager
-def daemon(keys):
+def daemon(keys, address):
     # StrictModes checks ownership all the way to the user's home directory.
     config = keys / "sshd_config"
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
+    with socket.socket(socket.AF_INET6 if ":" in address else socket.AF_INET) as listener:
+        listener.bind((address, 0))
         port = listener.getsockname()[1]
-    config.write_text(f"""ListenAddress 127.0.0.1:{port}
+    endpoint = f"[{address}]:{port}" if ":" in address else f"{address}:{port}"
+    config.write_text(f"""ListenAddress {endpoint}
 HostKey {keys}/host
 AuthorizedKeysFile {keys}/authorized_keys
 PidFile {keys}/pid
@@ -90,7 +80,7 @@ LogLevel ERROR
         process.wait(timeout=10)
 
 
-def exercise(release, stage, keys):
+def exercise(release, stage, keys, address):
     photos = stage / "Test photos"
     photos.mkdir(mode=0o700)
     photo = photos / "Test.jpg"
@@ -103,7 +93,6 @@ def exercise(release, stage, keys):
     untouched = b'# Keep this comment\nrestrict,command="/usr/bin/false" ' + (keys / "other.pub").read_bytes()
     authorized.write_bytes(untouched)
     known = keys / "known_hosts"
-    known.write_text("testhost " + (keys / "host.pub").read_text())
     cli = release / "slug-server"
 
     def run(*args, success=True, answers=""):
@@ -111,12 +100,16 @@ def exercise(release, stage, keys):
         assert (result.returncode == 0) == success, (args[0], result.stdout, result.stderr)
         return result.stdout if success else result.stderr
 
-    host = ["--host-key", keys / "host.pub", "--host", "testhost"]
+    host = ["--host-key", keys / "host.pub", "--host", "testhost", "--port", "2222"]
     first = ["--name", "First Mac", "--key", keys / "first.pub"]
     where = ["--install", install]
     public = (keys / "first.pub").read_text()
-    run("setup", "--authorized-keys", authorized, *host, "--name", "First Mac",
+    invitation = run("setup", "--authorized-keys", authorized, *host, "--name", "First Mac",
         answers=f"{photos}\n{install}\n{public}yes\n")
+    host_public = " ".join((keys / "host.pub").read_text().split()[:2])
+    root_id = (install / "photo-id").read_text().strip()
+    assert f"slug-server-v1 testhost 2222 {getpass.getuser()} {host_public} {root_id}" in invitation.splitlines()
+    assert not (install / "launcher.sha256").exists()
     cli = install / "bin/slug-server"
     assert cli.is_file() and authorized.read_bytes().startswith(untouched)
     initial = authorized.read_bytes()
@@ -128,16 +121,23 @@ def exercise(release, stage, keys):
     run("pair", *where, *host, "--key", keys / "second.pub", "--name", "Second Mac")
     paired = authorized.read_bytes()
     assert paired.startswith(initial)
-    assert "2 managed" in run("check", *where)
+    check = run("check", *where)
+    assert "2 managed" in check and "without a recognized forced command" not in check
+    authorized.write_bytes(paired + (keys / "other.pub").read_bytes())
+    assert "1 SSH key line(s) without a recognized forced command" in run("check", *where)
+    authorized.write_bytes(paired)
+    run("revoke", *where, "--name", "Unknown", success=False)
+    assert authorized.read_bytes() == paired
     fingerprint = subprocess.check_output(["ssh-keygen", "-lf", keys / "first.pub"], text=True).split()[1]
     print("Installed, repeated setup and paired two independent clients. Unrelated entries preserved.", flush=True)
 
-    with daemon(keys) as port:
+    with daemon(keys, address) as port:
+        known.write_text(f"[{address}]:{port} {host_public}\n")
         def ssh(key, command="slug-server"):
             return ["ssh", "-T", "-F", "/dev/null", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
-                    "-o", "IdentityAgent=none", "-o", "StrictHostKeyChecking=yes", "-o", "HostKeyAlias=testhost",
+                    "-o", "IdentityAgent=none", "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no",
                     "-o", f"UserKnownHostsFile={known}", "-o", "GlobalKnownHostsFile=/dev/null",
-                    "-i", keys / key, "-p", str(port), "127.0.0.1", command]
+                    "-i", keys / key, "-p", str(port), address, command]
 
         @contextlib.contextmanager
         def connect(key, writable):
@@ -157,7 +157,7 @@ def exercise(release, stage, keys):
             assert "failure" in ask(proc, "hello", version="999.0.0", build=greeting["build"])
             assert proc.wait(timeout=10) != 0
         with connect("first", True) as writer, connect("second", False) as reader:
-            assert "2 connected" in run("status", *where)
+            assert "2 connected" in run("status", *where, "--offline")
             run("update", *where, "--from", release, success=False)
             row = locate(writer, photo.name)
             assert ask(reader, "list", path=[])["folder"]["_0"]["photos"]
@@ -171,7 +171,8 @@ def exercise(release, stage, keys):
             saved = job(writer, "save", ids=[row["id"]], patch=patch, policy="sidecar",
                         order=["XMP Sidecar", "Developed Image", "RAW"])
             assert b"Save once" in (photos / "Test.jpg.xmp").read_bytes()
-            run("revoke", *where, "--fingerprint", fingerprint)
+            run("revoke", *where, "--name", "First Mac")
+            run("revoke", *where, "--fingerprint", fingerprint, success=False)
             assert "failure" in ask(writer, "list", path=[])
             writer.wait(timeout=20)
             assert subprocess.run(ssh("first"), input=b"", capture_output=True, timeout=10).returncode == 255
@@ -186,27 +187,37 @@ def exercise(release, stage, keys):
         script, = newer.glob("launch-*.sh")
         original = script.read_bytes()
 
-        def write_test_checksums():
-            (newer / "SHA256SUMS").write_text("".join(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n"
-                                                       for p in newer.iterdir() if p.name != "SHA256SUMS"))
-
         script.write_bytes(b"#!/bin/bash\nexit 1\n")
         assert "Checksum mismatch" in run("update", *where, "--from", newer, success=False)
-        assert (install / script.name).read_bytes() == original
-        write_test_checksums()
+        sums = newer / "SHA256SUMS"
+        sums.write_text(sums.read_text().replace(hashlib.sha256(original).hexdigest(),
+                                                 hashlib.sha256(script.read_bytes()).hexdigest()))
         run("update", *where, "--from", newer, success=False)
         assert (install / script.name).read_bytes() == original
         assert "Verified worker" in run("check", *where)
         assert not list(install.glob(".stage-*"))
-        script.write_bytes(original + b"\n# test replacement\n")
-        write_test_checksums()
+        # A valid signed update can repair a locally modified launcher only once idle.
+        installed = install / script.name
+        modified = original + b"\n# local change\n"
+        installed.write_bytes(modified)
         pending = records / (str(uuid.uuid4()) + ".progress")
         pending.write_bytes(b"test unfinished save")
-        assert "interrupted save" in run("update", *where, "--from", newer, success=False)
-        assert pending.read_bytes() == b"test unfinished save"
+        assert "interrupted save" in run("update", *where, "--from", release, success=False)
+        assert pending.read_bytes() == b"test unfinished save" and installed.read_bytes() == modified
         pending.unlink()
-        run("update", *where, "--from", newer)
-        assert (install / script.name).read_bytes() == script.read_bytes()
+        # Fail the final installed CLI probe after the launcher has been switched.
+        # The trusted release CLI still runs when the installed one is disabled.
+        admin = cli
+        cli = release / "slug-server"
+        admin.chmod(0o600)
+        try:
+            run("update", *where, "--from", release, success=False)
+            assert installed.read_bytes() == modified and not list(install.glob(".stage-*"))
+        finally:
+            admin.chmod(0o700)
+            cli = admin
+        run("update", *where, "--from", release)
+        assert installed.read_bytes() == original
         assert evidence == {p.name: p.read_bytes() for p in records.glob("*.json")}
         with connect("second", True) as proc:
             locate(proc, photo.name)
@@ -235,7 +246,7 @@ def exercise(release, stage, keys):
         assert "0 managed" in run("check", *where)
         assert authorized.read_bytes() == untouched
         assert photo.read_bytes() == jpeg and evidence.keys() <= {p.name for p in records.glob("*.json")}
-        print("Verified rollback, update, reconnect, Undo, upload, Rename, Trash, Restore and offline unshare.", flush=True)
+        print("Verified signature rejection, rollback, update, reconnect, Undo, upload, Rename, Trash, Restore and offline unshare.", flush=True)
 
 
 if __name__ == "__main__":
@@ -243,8 +254,10 @@ if __name__ == "__main__":
         raise SystemExit("Run with Python assertions enabled.")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("release", type=Path)
+    parser.add_argument("--ipv6", action="store_true", help="Use the IPv6 loopback interface.")
     args = parser.parse_args()
     os.umask(0o077)
     with tempfile.TemporaryDirectory(dir=os.environ["SLUG_TEST_ROOT"]) as workspace, \
             tempfile.TemporaryDirectory(prefix=".slug-keys-", dir=os.environ.get("SLUG_SSH_HOME", Path.home())) as keydir:
-        exercise(args.release.resolve(), Path(workspace).resolve(), Path(keydir).resolve())
+        exercise(args.release.resolve(), Path(workspace).resolve(), Path(keydir).resolve(),
+                 "::1" if args.ipv6 else "127.0.0.1")

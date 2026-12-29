@@ -446,7 +446,7 @@ extension Workspace {
                 return action(!server.loading && !server.busy) { server.open(server.path) }
             case .openParentFolder, .folderBack, .folderForward:
                 return server.folderAction(command)
-            case .openSlugServer, .openFolder, .printPhotos, .systemPreview, .showPreview, .showContactSheet, .findByFilename, .jumpToNewest,
+            case .openSlugServer, .addServerFolder, .openFolder, .printPhotos, .systemPreview, .showPreview, .showContactSheet, .findByFilename, .jumpToNewest,
                  .revealInFinder, .copyToClipboard,
                  .reviewSettings, .metadataSettings, .locationSettings, .shortcutSettings, .editFieldLayout, .setCreatorDetails,
                  .saveAndNext, .saveAndPrevious, .copyMetadata, .pasteMetadata,
@@ -503,6 +503,7 @@ extension Workspace {
             }
         case .openFolder: return action { self.openFolder() }
         case .openSlugServer: return action { self.openSlugServer() }
+        case .addServerFolder: return action { self.presentAddServerFolder() }
         case .jumpToNewest:
             guard let tab else { return .unavailable }
             return arrivalAction(in: tab, arrivals: tab.visibleArrivals)

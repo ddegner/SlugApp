@@ -67,22 +67,38 @@ The Release app links the `FrameReviewCore` Swift package. The test suite exerci
 
 Format smoke tests covered Sony a7 III ARW, Canon EOS R CR3, Nikon Z 6 NEF, Fujifilm X-T4 RAF, and Ricoh GR III DNG. Other camera models depend on macOS decoder support.
 
-### Publish a GitHub release
+### Build and sign a server release
 
-Build the app, its RAW helper and both workers from one clean revision. Increase both values in Config/Version.xcconfig for the release and use fresh build directories. Verify each artifact against its own full version and build. The current combined archive packages one revision. For a local installation with the management CLI, build a [host release](../tools/slug-server/README.md#set-up-from-a-trusted-source-tree) on each platform. Use the [isolated SSH check](../tools/qualification/README.md#slug-server) on both. Build the administration tool with `--product slug-server` and the restricted worker with `--product slug-server-worker`. Only the worker goes in `--server-worker`. Run the full Mac tests and qualify the [two host installations](../tools/slug-server/README.md) before distribution.
+Use one clean revision and fresh output paths. Run the [Mac suite and isolated SSH tests](../tools/qualification/README.md#slug-server) on APFS and Linux ext4 and Btrfs. Check compatibility and rollback with the previous patch. Keep the previous signed artifacts.
 
-On Apple silicon, sign the release worker using the same Developer ID as Slug with identifier com.degner.slug-server. Record the fingerprint from source-id.py and the full image ID from the tested Linux host. Use those recorded values when packaging. Sign the app, notarize the distribution with Apple and staple the app ticket before making its ZIP. Keep the exact signed worker for retries.
+On Apple silicon set `SIGNING_IDENTITY` to the Developer ID Application certificate fingerprint. The builder signs the host CLI, worker and detached manifest with distinct identifiers. For distribution export `INSTALLER_IDENTITY` for the Developer ID Installer certificate and `NOTARY_PROFILE` for the Apple keychain profile. The second command submits the package to Apple, staples the ticket and checks distribution policy. Run it only when preparing a distribution.
 
 ~~~sh
-codesign --force --options runtime --timestamp --identifier com.degner.slug-server --sign "$SIGNING_IDENTITY" "$WORKER"
-"$WORKER" --version
-"$WORKER" --build
-python3 -IB tools/slug-server/source-id.py
-python3 -IB tools/publish-release.py "$TAG" "$APP_ZIP" --notes-file release-notes.md \
-  --server-worker "$WORKER" --server-image "$QUALIFIED_IMAGE_ID" \
-  --server-source-id "$QUALIFIED_SOURCE_SHA256" --prepare-only Build/ReleaseAssets
+tools/slug-server/build.sh "$MAC_RELEASE"
+tools/slug-server/package-macos.sh "$MAC_RELEASE" "$SERVER_PKG"
 ~~~
 
-The local check validates the app and embedded helper versions, signatures, app ticket and distribution policy. It checks the signed arm64 worker, release source fingerprint and Docker ID format. Keep Slug-macOS-arm64.zip and Slug-Server.tar.gz with their matching SHA-256 files. The server archive contains checksums, a manifest, both launchers, the macOS worker, Linux sources and operator instructions. Extract a clean copy, verify SHA256SUMS and run the [installation check](../tools/qualification/slug-install-check.py) before publishing.
+The [Linux workflow](../.github/workflows/slug-server-linux.yml) uses native Intel and ARM runners weekly and on demand. It tests with a disposable signer and retains unsigned candidates for seven days. For a local build run `tools/slug-server/build.sh "$LINUX_RELEASE"` in a clean rootless Podman environment on each architecture. Leave `SLUG_SIGNING_KEY` unset for unsigned output. Never put a production signing key in CI. The [source bundle](../tools/slug-server/bundle.py) is the allowed container build context.
+
+Verify the build run and source revision. Check `source-id` against `python3 -IB tools/slug-server/source-id.py`, review the image dependencies and validate the exact files on both architectures. In each trusted release folder verify `SHA256SUMS` and use the separate release signing key on the signing host.
+
+~~~sh
+shasum -a 256 -c SHA256SUMS &&
+ssh-keygen -Y sign -f "$RELEASE_SIGNING_KEY" -n slug-server-release SHA256SUMS
+~~~
+
+Distribute the public key and fingerprint independently. Follow [Linux signature verification](slug-server-operations.md#verify-a-linux-download) and the [security update routine](slug-server-operations.md#security-updates). Test a clean setup and an idle upgrade with the final signed files. A download should require neither the compiler nor a container build.
+
+### Publish a GitHub release
+
+Verify the versions in `Config/Version.xcconfig`. Sign and notarize Slug and staple the app ticket before creating the ZIP. Use the package and signed, unpacked Linux release directories from the same revision. Use an independently trusted allowed_signers file. Prepare the complete set locally first.
+
+~~~sh
+python3 -IB tools/publish-release.py "$TAG" "$APP_ZIP" --notes-file release-notes.md \
+  --server-pkg "$SERVER_PKG" --linux-amd64 "$INTEL_RELEASE" --linux-arm64 "$ARM_RELEASE" \
+  --linux-signers "$SIGNERS" --prepare-only Build/ReleaseAssets
+~~~
+
+The publisher checks the Mac app and RAW service versions, the package ticket and signer, the extracted CLI and worker, both signed Linux manifests, image IDs, processor architectures and the source fingerprint. Keep `Slug-macOS-arm64.zip`, `Slug-Server.pkg`, both `Slug-Server-linux-ARCH.tar.gz` archives, `Slug-Server-source.tar.gz`, their checksums and `Slug-Server-version.json` together. The last file supplies the public update advisory.
 
 Only run without --prepare-only when ready to upload with the authenticated GitHub CLI. Use --draft to leave the verified files in a draft. Use --target for the build commit when creating a missing tag and --prerelease for a prerelease. With no draft option the publisher publishes after verifying all uploads. Resume an interrupted upload with the same command and signed artifacts. Preserve the stable filenames used by the download links.

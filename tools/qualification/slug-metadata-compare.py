@@ -6,13 +6,13 @@ import runpy
 import os
 from pathlib import Path
 import shutil
-import struct
 import subprocess
 import sys
 import tempfile
 import uuid
 
-greeting = runpy.run_path(str(Path(__file__).resolve().parents[1] / "slug-server/release.py"))["greeting"]
+client = runpy.run_path(str(Path(__file__).resolve().parents[1] / "slug-server/test-client.py"))
+greeting = client["greeting"]
 
 worker, exiftool, samples = map(Path, sys.argv[1:])
 manifest = json.loads((Path(__file__).parents[1] / "compatibility/fixture-sources.json").read_bytes())
@@ -32,22 +32,14 @@ def read(path):
 
 
 def request(proc, name, **payload):
-    data = json.dumps({name: payload}).encode()
-    proc.stdin.write(struct.pack(">I", len(data)) + data)
-    proc.stdin.flush()
-    length, = struct.unpack(">I", proc.stdout.read(4))
-    if not 0 < length <= 32 * 1024 * 1024:
-        raise ValueError("Invalid reply length")
-    reply = json.loads(proc.stdout.read(length))
-    if "failure" in reply:
-        raise ValueError(reply)
+    reply = client["checked"](proc, {name: payload})
     return next(iter(reply.values()))["_0"]
 
 
 @contextmanager
 def exercise(folder, receipts, path, original, policy="raw"):
-    root = folder.stat()
-    with subprocess.Popen([worker, folder, f"{root.st_dev}:{root.st_ino}", receipts],
+    command = client["worker_command"](worker, folder, receipts)
+    with subprocess.Popen(command,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
         try:
             hello = request(proc, "hello", **greeting)

@@ -5,31 +5,20 @@ import json
 import runpy
 import os
 from pathlib import Path
-import struct
 import subprocess
 import sys
 import tempfile
 import time
 import uuid
 
-greeting = runpy.run_path(str(Path(__file__).resolve().parents[1] / "slug-server/release.py"))["greeting"]
+client = runpy.run_path(str(Path(__file__).resolve().parents[1] / "slug-server/test-client.py"))
+greeting = client["greeting"]
+emit, request = client["emit"], client["request"]
 
-def emit(proc, request):
-    value = json.dumps(request).encode()
-    proc.stdin.write(struct.pack(">I", len(value)) + value)
-    proc.stdin.flush()
-
-def request(proc, command):
-    emit(proc, command)
-    header = proc.stdout.read(4)
-    assert len(header) == 4, "unexpected EOF"
-    n, = struct.unpack(">I", header)
-    assert 0 < n <= 32 * 1024 * 1024
-    return json.loads(proc.stdout.read(n))
 
 def connect():
-    state = root.stat()
-    worker = subprocess.Popen([sys.argv[1], str(root), f"{state.st_dev}:{state.st_ino}", str(receipts)],
+    command = client["worker_command"](sys.argv[1], root, receipts)
+    worker = subprocess.Popen(command,
                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     response = request(worker, {"hello": greeting})
     hello = response["hello"]["_0"]

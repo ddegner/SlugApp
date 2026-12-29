@@ -57,7 +57,7 @@ let package = Package(
         .target(name: "SlugWire", dependencies: ["FrameReviewMetadata", "CSlugBuild"]),
         .target(name: "SlugWorker", dependencies: ["SlugWire", "FrameReviewMetadata", "CSlugPlatform"]),
         .target(name: "SlugServerAdmin", dependencies: ["SlugWire"]),
-        .executableTarget(name: "SlugServerCLI", dependencies: ["SlugServerAdmin"]),
+        .executableTarget(name: "SlugServerCLI", dependencies: ["SlugServerAdmin", "SlugWire"]),
         .executableTarget(name: "SlugServer", dependencies: ["SlugWorker", "SlugWire"]),
         .testTarget(name: "SlugWorkerTests", dependencies: ["SlugServerAdmin", "SlugWorker", "SlugWire", "FrameReviewMetadata"]),
     ],

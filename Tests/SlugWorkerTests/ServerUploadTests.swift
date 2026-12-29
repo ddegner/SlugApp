@@ -31,6 +31,45 @@ extension SlugWorkerTests {
         return result
     }
 
+    func testOnlyTheOriginalVisitAndExactCursorCanFinishAnUpload() throws {
+        try fixture { root, _, worker in
+            _ = try listing(worker)
+            let cursor = try uploadStart(worker, [[upload("A.jpg", jpeg)]])
+            let other = UUID()
+            _ = try worker.execute(.visit(id: other, request: .list(path: [], known: nil)))
+            let finish = RemoteCommand.continueCopy(progress: cursor, stop: false)
+            XCTAssertThrowsError(try worker.execute(.visit(id: other, request: finish)))
+            XCTAssertThrowsError(try worker.execute(.releaseVisit(id: nil)))
+            var stale = cursor
+            stale.completed += 1
+            XCTAssertThrowsError(try worker.execute(.continueCopy(progress: stale, stop: true)))
+            XCTAssertThrowsError(try worker.execute(.continueTemplate(progress: .init(job: cursor.job), stop: true)))
+            try send(worker, cursor, 0, jpeg)
+            XCTAssertThrowsError(try worker.execute(.visit(id: other, request: .outcome(job: cursor.job))))
+            let file = root.appendingPathComponent("A.jpg")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+            let saved = try result(worker, finish)
+            XCTAssertEqual(saved.saved, ["A.jpg"])
+            XCTAssertThrowsError(try worker.execute(finish))
+            XCTAssertEqual(try result(worker, .outcome(job: cursor.job)).saved, saved.saved)
+            XCTAssertEqual(try Data(contentsOf: file), jpeg)
+            _ = try worker.execute(.releaseVisit(id: other))
+        }
+    }
+
+    func testRecoveringAnUploadDiscardsUnpublishedBytesAndRetiresItsCursor() throws {
+        try fixture { root, _, worker in
+            _ = try listing(worker)
+            let cursor = try uploadStart(worker, [[upload("A.jpg", jpeg)]])
+            try send(worker, cursor, 0, jpeg)
+            let receipt = try result(worker, .outcome(job: cursor.job))
+            XCTAssertTrue(receipt.complete && receipt.stopped == true && receipt.saved.isEmpty)
+            XCTAssertThrowsError(try worker.execute(.continueCopy(progress: cursor, stop: false)))
+            XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty)
+            XCTAssertTrue(try listing(worker).photos.isEmpty)
+        }
+    }
+
     func testUploadVerifiesEveryBlockBeforePublishingAPairAndSupportsUndoRedo() throws {
         try fixture { root, _, worker in
             _ = try listing(worker)

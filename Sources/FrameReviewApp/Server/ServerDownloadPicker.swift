@@ -2,6 +2,19 @@ import AppKit
 import Observation
 import FrameReviewCore
 
+extension NSOpenPanel {
+    static func serverDestination(prompt: String, title: String? = nil, message: String? = nil) -> NSOpenPanel {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.prompt = prompt
+        if let title { panel.title = title }
+        if let message { panel.message = message }
+        return panel
+    }
+}
+
 /// A photo has the same members whether the destination is on the Mac
 /// or the server. A nil choice means the primary image of each photo.
 struct ServerFileSelection {
@@ -101,13 +114,9 @@ final class ServerDownloadPicker: NSObject, NSOpenSavePanelDelegate, NSTextField
     }
 
     func chooseFolder() -> URL? {
-        let panel = NSOpenPanel()
+        let panel = NSOpenPanel.serverDestination(prompt: "Download")
         self.panel = panel
         panel.delegate = self
-        panel.prompt = "Download"
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.canCreateDirectories = true
         panel.accessoryView = accessory()
         panel.isAccessoryViewDisclosed = true
         return panel.runModal() == .OK ? panel.url : nil
@@ -174,10 +183,6 @@ extension ServerReview {
             download(selected, choice: choice, root: root, parent: lease, to: destination, keep: template.keepSubfolders == true,
                      open: template.options.completion == .open, save: save)
         } catch { message = error.localizedDescription }
-    }
-
-    func stopDownload() {
-        for download in downloads { download.stop() }
     }
 
     private func download(_ photos: [PhotoCapture], choice: ServerFileSelection, root: IngestDirectorySnapshot,

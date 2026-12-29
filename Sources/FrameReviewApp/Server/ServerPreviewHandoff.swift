@@ -15,14 +15,9 @@ final class ServerPreviewHandoff {
     }
 
     static func chooseFolder(_ count: Int) -> URL? {
-        let panel = NSOpenPanel()
-        panel.title = ShortcutCommand.systemPreview.title
         let subject = count == 1 ? "a copy" : "\(count.formatted()) copies"
-        panel.message = "Choose where to save \(subject) for Preview. Edits in Preview stay on this Mac."
-        panel.prompt = "Save & Open"
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.canCreateDirectories = true
+        let panel = NSOpenPanel.serverDestination(prompt: "Save & Open", title: ShortcutCommand.systemPreview.title,
+            message: "Choose where to save \(subject) for Preview. Edits in Preview stay on this Mac.")
         return panel.runModal() == .OK ? panel.url : nil
     }
 

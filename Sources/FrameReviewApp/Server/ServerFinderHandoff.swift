@@ -17,14 +17,9 @@ final class ServerFinderHandoff {
         }
 
         @MainActor func chooseFolder(count: Int) -> URL? {
-            let panel = NSOpenPanel()
-            panel.title = title
             let subject = count == 1 ? "this photo and its" : "these \(count.formatted()) photos and their"
-            panel.message = "Choose where to keep \(subject) companion files. The originals stay on the server."
-            panel.prompt = self == .copy ? "Save & Copy" : "Save & Reveal"
-            panel.canChooseFiles = false
-            panel.canChooseDirectories = true
-            panel.canCreateDirectories = true
+            let panel = NSOpenPanel.serverDestination(prompt: self == .copy ? "Save & Copy" : "Save & Reveal", title: title,
+                message: "Choose where to keep \(subject) companion files. The originals stay on the server.")
             return panel.runModal() == .OK ? panel.url : nil
         }
     }

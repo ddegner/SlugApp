@@ -803,6 +803,24 @@ struct ServerSessionTests {
         }
     }
 
+    @Test func forgettingRequiresDisconnectAndRemovesOnlyThatAccountsShortcuts() async throws {
+        try await fixture { root, workspace, _, _ in
+            let primary = try JSONDecoder().decode(SlugProfile.self, from: Data(#"{"host":"studio","user":"editor","hostKey":"test"}"#.utf8))
+            let other = try JSONDecoder().decode(SlugProfile.self, from: Data(
+                #"{"profileID":"\#(UUID())","host":"desk","user":"editor","hostKey":"test"}"#.utf8))
+            let folder = try workspace.serverFolders.add(ServerFolder(profile: primary, root: "a", path: []))
+            let child = try workspace.serverFolders.add(ServerFolder(profile: primary, root: "a", path: ["day"]))
+            let retained = try workspace.serverFolders.add(ServerFolder(profile: other, root: "b", path: []))
+            workspace.serverFolders.setExpanded(true, for: child.sidebarRoot)
+            await #expect(throws: RemoteError.self) { try await workspace.forgetServer(primary) }
+            #expect(workspace.serverFolders.items.contains(folder))
+            try workspace.serverFolders.removeShortcuts(for: primary)
+            #expect(workspace.serverFolders.items == [retained])
+            #expect(!workspace.serverFolders.isExpanded(child.sidebarRoot))
+            #expect(FileManager.default.fileExists(atPath: root.appending(path: "A0.jpg").path))
+        }
+    }
+
     @Test func switchingAccountsKeepsConnectionsAndDisconnectTargetsOnlyItsOwnServer() async throws {
         try await fixture { root, workspace, _, previous in
             previous.stop()

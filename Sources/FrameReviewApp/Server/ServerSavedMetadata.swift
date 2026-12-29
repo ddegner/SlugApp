@@ -23,12 +23,7 @@ extension ServerReview {
             return writable ? "Finish the current edit or operation first." : "Connect with write access to change metadata."
         }
         guard !photos.isEmpty else { return "Select photos with saved metadata." }
-        guard photos.count <= 2_000 else { return "Select up to 2,000 photos for a server edit." }
-        for photo in photos {
-            guard tab.byID[photo.id] == photo else { return XMPStoreError.sourceChanged.localizedDescription }
-            if let reason = markProblem(for: photo, in: tab) { return reason }
-        }
-        return nil
+        return metadataProblem(photos)
     }
 
     func embeddingAction(_ format: MetadataEmbeddingFormat, in mode: ReviewMode) -> ReviewCommandAction {
@@ -42,7 +37,7 @@ extension ServerReview {
         return ReviewCommandAction(isEnabled: problem == nil, reason: problem) { [weak self, weak tab] in
             guard let self, let tab, self.tab === tab, self.workspace?.serverReview === self,
                   self.workspace?.hasReviewModal == false, self.savedMetadataProblem(targets) == nil else { return }
-            self.enqueue(.edit, patch: XMPPatch(), keys: targets.map(\.id), operation: .embed(format))
+            self.enqueue(.write(.embed(format)), keys: targets.map(\.id))
         }
     }
 
@@ -77,12 +72,11 @@ extension ServerReview {
             return RemotePhotoVersion(row)
         }
         var pairs = [PairedJPEGPreview.Pair]()
-        for start in stride(from: 0, to: targets.count, by: 32) {
+        for batch in SlugWire.batches(targets, size: SlugWire.fieldBatch) {
             try Task.checkCancellation()
-            let range = start..<min(targets.count, start + 32)
-            guard case .jpegReview(let fields) = try await client.command(.reviewJPEG(targets: Array(targets[range]), options: options)),
-                  fields.count == range.count else { throw BatchTemplateReviewError("Couldn’t read the paired JPEGs.") }
-            for index in range {
+            guard case .jpegReview(let fields) = try await client.command(.reviewJPEG(targets: Array(batch), options: options)),
+                  fields.count == batch.count else { throw BatchTemplateReviewError("Couldn’t read the paired JPEGs.") }
+            for index in batch.indices {
                 guard let changes = fields[targets[index].id] else { throw XMPStoreError.sourceChanged }
                 pairs.append(.init(capture: photos[index], changes: changes))
             }
@@ -96,7 +90,7 @@ extension ServerReview {
             }) else { throw XMPStoreError.sourceChanged }
             let keys = pairs.filter { !$0.changes.isEmpty }.map(\.capture.id)
             guard !keys.isEmpty,
-                  self.enqueue(.edit, patch: XMPPatch(), keys: keys, operation: .importJPEG(options)) != nil else {
+                  self.enqueue(.write(.importJPEG(options)), keys: keys) != nil else {
                 throw BatchTemplateReviewError("No paired JPEG edits could be submitted.")
             }
         }

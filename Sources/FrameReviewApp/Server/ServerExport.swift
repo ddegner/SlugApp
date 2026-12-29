@@ -77,9 +77,9 @@ final class ServerExportSource {
     }
 
     private func check(_ rows: [RemotePhoto], server: ServerReview) async throws {
-        for start in stride(from: 0, to: rows.count, by: 32) {
+        for group in SlugWire.batches(rows, size: SlugWire.fieldBatch) {
             try Task.checkCancellation()
-            let targets = rows[start..<min(rows.count, start + 32)].map(RemotePhotoVersion.init)
+            let targets = group.map(RemotePhotoVersion.init)
             guard case .ok = try await server.client.command(.checkExport(targets: targets)) else {
                 throw RemoteError("Check the photos and try again.")
             }

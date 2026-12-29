@@ -1,26 +1,15 @@
 """Exercise the Linux worker as a different UID on a disposable Btrfs or ext4 folder."""
 import argparse
-import json
 import runpy
 import os
 from pathlib import Path
-import struct
 import subprocess
 import tempfile
 import uuid
 
-greeting = runpy.run_path(str(Path(__file__).resolve().parents[1] / "slug-server/release.py"))["greeting"]
-
-
-def call(proc, command):
-    data = json.dumps(command).encode()
-    proc.stdin.write(struct.pack(">I", len(data)) + data)
-    proc.stdin.flush()
-    size, = struct.unpack(">I", proc.stdout.read(4))
-    assert 0 < size <= 32 << 20
-    reply = json.loads(proc.stdout.read(size))
-    assert "failure" not in reply, reply
-    return reply
+client = runpy.run_path(str(Path(__file__).with_name("test-client.py")))
+greeting = client["greeting"]
+call = client["checked"]
 
 
 def exercise(stage, image, jpeg, policy, access, shared, allowed):
@@ -38,21 +27,24 @@ def exercise(stage, image, jpeg, policy, access, shared, allowed):
             photo.chmod(0o444)
         before = target.read_bytes()
         os.setxattr(target, "user.slug-test", b"keep")
-        if access == "acl":
-            target.chmod(0o600)
-            # Another named reader has a masked execute permission. Expanding
-            # the mask to keep the old owner's rw must not release that bit.
-            subprocess.run(["setfacl", "-m", "u:65534:rw-,u:65533:r-x,m::rw-", target], check=True)
+        # In Podman's rootless parent namespace UID 0 is the serving
+        # account. IDs 2 and 3 are separate mapped owners, never host root.
+        unshare = ["podman", "--remote=false", "unshare"]
+        target.chmod(0o600 if isinstance(access, str) else access)
+        if access == "unmapped":
+            # Host UID 0 is outside this rootless namespace. Refuse a save
+            # if copying the ACL would turn it into a different user's grant.
+            subprocess.run(["setfacl", "-m", "u:0:r--", target], check=True)
         else:
-            target.chmod(access)
+            subprocess.run([*unshare, "chown", "2:2", target], check=True)
+        if access == "acl":
+            subprocess.run([*unshare, "setfacl", "-m", "u:0:rw-,u:3:r-x,m::rw-", target], check=True)
         original = target.stat()
-        state = root.stat()
-        args = ["docker", "run", "--rm", "-i", "--pull=never", "--network=none",
-                "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
-                "--user=65534:65534", "--tmpfs=/receipts:uid=65534,gid=65534,mode=0700",
-                "--tmpfs=/tmp:mode=1777", "--mount", f"type=bind,source={root},target=/Photos",
-                "-e", f"SLUG_SHARED_ARCHIVE={int(shared)}", image, "/Photos",
-                f"{state.st_dev}:{state.st_ino}", "/receipts"]
+        assert (original.st_uid == os.getuid()) == (access == "unmapped")
+        original_acl = subprocess.check_output(["getfacl", "-ncp", target])
+        receipts = Path(stage) / "receipts"
+        receipts.mkdir(mode=0o700, exist_ok=True)
+        args = client["worker_command"](image, root, receipts, shared=shared)
         with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as worker:
             assert call(worker, {"hello": greeting})["hello"]["_0"]["writable"]
             rows = call(worker, {"list": {"path": []}})["folder"]["_0"]["photos"]
@@ -64,17 +56,19 @@ def exercise(stage, image, jpeg, policy, access, shared, allowed):
                           "patch": patch, "order": ["XMP Sidecar", "Developed Image", "RAW"]}})["result"]["_0"]
             if allowed:
                 assert result["saved"] == [target.name] and not result["failures"], result
-                assert target.stat().st_uid == 65534 and target.read_bytes() != before
+                assert target.stat().st_uid == os.getuid() and target.read_bytes() != before
                 assert os.access(target, os.R_OK | os.W_OK)
+                acl = subprocess.check_output([*unshare, "getfacl", "-ncp", target], text=True)
+                assert "user:2:rw-" in acl, acl
                 if access == "acl":
-                    acl = subprocess.check_output(["getfacl", "-ncp", target], text=True)
-                    assert "user:65533:r--" in acl and "other::---" in acl, acl
+                    assert "user:3:r--" in acl and "other::---" in acl, acl
                 undo = call(worker, {"undo": {"job": str(uuid.uuid4()), "previous": job}})["result"]["_0"]
                 assert undo["saved"] == [target.name] and not undo["failures"], undo
-                assert target.stat().st_uid == 65534 and os.access(target, os.R_OK | os.W_OK)
+                assert target.stat().st_uid == os.getuid() and os.access(target, os.R_OK | os.W_OK)
             else:
                 assert result["failures"] and not result["saved"] and not result.get("uncertain"), result
                 assert target.stat().st_ino == original.st_ino and target.stat().st_uid == original.st_uid
+                assert subprocess.check_output(["getfacl", "-ncp", target]) == original_acl
             assert target.read_bytes() == before and photo.read_bytes() == jpeg
             assert os.getxattr(target, "user.slug-test") == b"keep"
             assert set(root.iterdir()) == {photo, target}
@@ -92,5 +86,5 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(dir=os.environ["SLUG_TEST_ROOT"]) as stage:
         for policy in ("jpeg", "sidecar"):
             for access, shared, allowed in [(0o666, False, False), (0o644, True, False),
-                                            (0o666, True, True), ("acl", True, True)]:
+                                            (0o666, True, True), ("acl", True, True), ("unmapped", True, False)]:
                 exercise(stage, args.image, data, policy, access, shared, allowed)

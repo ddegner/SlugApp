@@ -53,7 +53,7 @@ final class ServerTrashBrowser: Identifiable {
             server.history(.undo)
         } else {
             let request: ServerFileRequest = batch.isFolder ? .restoreFolder(batch.id) : .restore(batch.id)
-            server.enqueue(.edit, patch: XMPPatch(), keys: [], files: request)
+            server.enqueue(.files(request), keys: [])
         }
     }
 }

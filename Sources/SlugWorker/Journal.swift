@@ -85,6 +85,17 @@ struct Receipt: Codable {
     }
 }
 
+extension Receipt {
+    init(job: UUID, in directory: Directory) {
+        self.init(rootID: directory.rootID, folderID: directory.dirID, path: directory.path,
+                  result: RemoteResult(job: job))
+    }
+
+    func belongs(to directory: Directory) -> Bool {
+        rootID == directory.rootID && folderID == directory.dirID && path == directory.path
+    }
+}
+
 final class Journal {
     let url: URL
     let handle: FileHandle

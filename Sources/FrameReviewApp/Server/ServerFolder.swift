@@ -121,6 +121,13 @@ final class ServerFolders {
         expanded[folder.disclosureKey] = nil
     }
 
+    func removeShortcuts(for account: SlugProfile) throws {
+        let matching = items.filter { $0.profileID == account.profileID && $0.peer == account.namespace }
+        guard !matching.isEmpty else { return }
+        try store(items.filter { !matching.contains($0) })
+        for item in matching { expanded[item.disclosureKey] = nil }
+    }
+
     func isExpanded(_ row: ServerFolderRow) -> Bool {
         expanded[row.folder.disclosureKey]?.contains(row.path) == true
     }

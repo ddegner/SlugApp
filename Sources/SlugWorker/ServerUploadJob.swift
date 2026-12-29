@@ -20,7 +20,7 @@ struct UploadedGroup: Codable {
         func verified(in folder: Directory, journal: Journal) throws -> Self {
             var info = stat()
             try check(fstatat(folder.fd, leaf, &info, AT_SYMLINK_NOFOLLOW))
-            let current = fileRevision(info)
+            let current = folder.volume.fileRevision(info)
             guard info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1,
                   journal.recognizes(revision, as: current) else {
                 throw RemoteError("\(name) changed since the upload.")
@@ -38,7 +38,7 @@ struct UploadedGroup: Codable {
             try folder.confirm()
             var checked = stat()
             try check(fstatat(folder.fd, target, &checked, AT_SYMLINK_NOFOLLOW))
-            let after = fileRevision(checked)
+            let after = folder.volume.fileRevision(checked)
             guard checked.st_nlink == 1, sameMovedFile(after, revision) else { throw XMPStoreError.sourceChanged }
             return Self(name: name, revision: after, parked: next)
         }
@@ -69,7 +69,7 @@ private final class UploadStage {
         output = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         var opened = stat()
         try check(fstat(fd, &opened))
-        id = identity(opened)
+        id = folder.volume.identity(opened)
     }
 
     func append(_ bytes: Data, at position: Int64, checksum: String) throws {
@@ -92,10 +92,10 @@ private final class UploadStage {
         try output.synchronize()
         var done = stat()
         try check(fstat(output.fileDescriptor, &done))
-        guard identity(done) == id, done.st_nlink == 1, done.st_size == file.bytes else {
+        guard folder.volume.identity(done) == id, done.st_nlink == 1, done.st_size == file.bytes else {
             throw XMPStoreError.sourceChanged
         }
-        proof = UploadedGroup.Member(name: file.name, revision: fileRevision(done), parked: token)
+        proof = UploadedGroup.Member(name: file.name, revision: folder.volume.fileRevision(done), parked: token)
         try output.close()
         self.output = nil
     }
@@ -104,8 +104,8 @@ private final class UploadStage {
         let leaf = Directory.copyName(file.name, parked: token)
         var current = stat()
         if fstatat(folder.fd, leaf, &current, AT_SYMLINK_NOFOLLOW) == 0,
-           identity(current) == id, current.st_nlink == 1,
-           proof == nil || proof?.revision == fileRevision(current) {
+           folder.volume.identity(current) == id, current.st_nlink == 1,
+           proof == nil || proof?.revision == folder.volume.fileRevision(current) {
             unlinkat(folder.fd, leaf, 0)
         }
     }
@@ -113,29 +113,18 @@ private final class UploadStage {
 
 /// Acknowledging a block never publishes anything. The Mac verifies the
 /// original through its last read before asking to publish a whole group.
-final class ServerUploadJob {
+final class ServerUploadJob: ServerFileJob {
     let path: [String]
-    private let root: Directory
-    private let journal: Journal
-    private let removing: Bool
     private var destination: Directory?
-    private var record: Receipt
     private var recipe = [[RemoteUploadFile]]()
     private var reversing = [UploadedGroup]()
     private var stages = [UploadStage]()
     private var inspected: Directory.Membership?
-    private(set) var progress: RemoteCopyProgress
 
     init(job: UUID, directory: Directory, journal: Journal, destination: [String], removing: Bool = false) {
-        root = directory
-        self.journal = journal
         path = destination
-        self.removing = removing
-        progress = RemoteCopyProgress(job: job, total: 0)
-        record = Receipt(rootID: directory.rootID, folderID: directory.dirID, path: directory.path,
-                         result: RemoteResult(job: job), uploads: [])
-        record.result.targets = [:]
-        record.result.copy = RemoteCopySummary(destination: destination, removed: removing, kind: .upload)
+        super.init(job: job, directory: directory, journal: journal, kind: .upload,
+                   destination: destination, removing: removing)
     }
 
     private var key: String {
@@ -147,9 +136,9 @@ final class ServerUploadJob {
         return recipe.dropFirst(progress.completed).map { $0.map(\.name) }
     }
 
-    func begin(_ groups: [[RemoteUploadFile]], issued: IssuedFolders) throws -> RemoteReply {
+    func upload(_ groups: [[RemoteUploadFile]], issued: IssuedFolders) throws -> RemoteReply {
         try prepare {
-            guard (1...2000).contains(groups.count), groups.allSatisfy({ (1...64).contains($0.count) }),
+            guard (1...SlugWire.maxEditCount).contains(groups.count), groups.allSatisfy({ (1...64).contains($0.count) }),
                   groups.allSatisfy({ $0.allSatisfy { $0.bytes >= 0 } }) else {
                 throw RemoteError("Drop up to 2,000 photos or files at a time.")
             }
@@ -174,9 +163,9 @@ final class ServerUploadJob {
     }
 
     private func prepare(_ plan: () throws -> String) throws -> RemoteReply {
-        do {
+        try begin {
             let id = try plan()
-            let folder = try root.copyFolder(path)
+            let folder = try directory.copyFolder(path)
             guard folder.dirID == id else { throw RemoteError("The destination folder changed. Open it again.") }
             destination = folder
             let names = remainingNames()
@@ -185,13 +174,7 @@ final class ServerUploadJob {
                 for member in group.members { _ = try member.verified(in: folder, journal: journal) }
             }
             progress = RemoteCopyProgress(job: progress.job, total: names.count)
-            record.result.stopped = true
-        } catch {
-            record.result.failures = [error.localizedDescription]
         }
-        record.result.complete = true
-        try journal.store(record)
-        return record.result.failures.isEmpty ? .copyProgress(progress) : .result(record.result)
     }
 
     private func checkDestination(_ folder: Directory) throws {
@@ -218,20 +201,8 @@ final class ServerUploadJob {
             try stage.append(data, at: offset, checksum: checksum)
             return .ok
         } catch {
-            return try failure(error, key: key, publishing: false, partial: false)
+            return try failure(error.localizedDescription, publishing: false, key: key)
         }
-    }
-
-    private func failure(_ error: Error, key: String, publishing: Bool, partial: Bool) throws -> RemoteReply {
-        record.result.stopped = false
-        record.result.failures = [error.localizedDescription]
-        if !publishing {
-            record.result.uncertain = nil
-            record.result.targets?[key]?.state = partial ? .partial : .failed
-        }
-        record.result.complete = !publishing
-        try journal.store(record)
-        return .result(record.result)
     }
 
     func advance(stop: Bool) throws -> RemoteReply {
@@ -251,13 +222,9 @@ final class ServerUploadJob {
             } else { members = reversing[progress.completed].members }
             let verified = try members.map { try $0.verified(in: folder, journal: journal) }
             var saved = UploadedGroup(key: key, folderID: folder.dirID, members: [])
-            record.result.stopped = false
             for member in verified {
                 let location = (path + [member.name]).joined(separator: "/")
-                record.result.targets?[key]?.state = .uncertain
-                record.result.uncertain = location
-                record.result.complete = false
-                try journal.store(record)
+                try willPublish(location, key: key)
                 try folder.confirm()
                 guard try folder.stamp() == inspected else { throw XMPStoreError.sourceChanged }
                 let current = try member.verified(in: folder, journal: journal)
@@ -272,14 +239,9 @@ final class ServerUploadJob {
                 inspected = try folder.stamp()
             }
             stages.removeAll()
-            record.result.targets?[key]?.state = .saved
-            progress.completed += 1
-            record.result.stopped = progress.completed < progress.total
-            record.result.complete = true
         } catch {
-            return try failure(error, key: key, publishing: publishing, partial: count > 0)
+            return try failure(error.localizedDescription, publishing: publishing, key: key, partial: count > 0)
         }
-        try journal.store(record)
-        return record.result.stopped == true ? .copyProgress(progress) : .result(record.result)
+        return try finishedGroup(key)
     }
 }

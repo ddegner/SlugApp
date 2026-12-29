@@ -82,9 +82,7 @@ enum ServerFileRequest {
             upload = reader
             return .beginUpload(job: job, destination: path, groups: reader.groups)
         case .dropCopy(let path):
-            guard case .copyParent(let parent) = try await server.destination(at: path), parent.path == path else {
-                throw SlugRefusal(reason: "Choose the destination again.")
-            }
+            let parent = try await server.destination(at: path)
             let items = photos.map { RemoteCopyPlan.Item($0, names: $0.files.map(\.name)) }
             return .beginCopy(job: job, plan: RemoteCopyPlan(parent: parent, subfolder: nil, keepSubfolders: false, items: items))
         case .copy(let parent, let folder, let keep, let choice):
@@ -106,8 +104,11 @@ enum ServerFileRequest {
 }
 
 extension ServerReview {
-    func destination(at path: [String]) async throws -> RemoteReply {
-        try await client.command(.copyParent(path: path, retaining: commands.compactMap(\.destinationToken)))
+    func destination(at path: [String]) async throws -> RemoteCopyParent {
+        let reply = try await client.command(.copyParent(path: path, retaining: commands.compactMap(\.destinationToken)))
+        guard case .copyParent(let parent) = reply, parent.path == path, parent.children.allSatisfy(SlugWire.isLeaf)
+        else { throw SlugRefusal(reason: "Check the destination folder.") }
+        return parent
     }
 
     func fileProblem(_ photos: [PhotoCapture], for kind: RemoteFileJobKind) -> String? {
@@ -116,7 +117,7 @@ extension ServerReview {
         guard canEdit && canStartCommand else {
             return "Finish the current operation first."
         }
-        guard (1...2000).contains(photos.count) else { return "Select up to 2,000 photos." }
+        guard (1...SlugWire.maxEditCount).contains(photos.count) else { return "Select up to 2,000 photos." }
         guard photos.allSatisfy({ tab.byID[$0.id] == $0 && rows[$0.id]?.ambiguous == false &&
             !tab.pendingTrashIDs.contains($0.id) }) else {
             return "Check the selected photos and their companions."
@@ -131,33 +132,30 @@ extension ServerReview {
         let stems = try photos.enumerated().map { offset, photo in
             try recipe.filename(groupOffset: offset, extension: "", original: photo.storageStem)
         }
-        guard let task = enqueue(.edit, patch: XMPPatch(), keys: photos.map(\.id), files: .rename(stems)) else {
+        guard let task = enqueue(.files(.rename(stems)), keys: photos.map(\.id)) else {
             throw RemoteError("Check the selected photos and try again.")
         }
         message = nil
         return task
     }
 
-    func trashAction(_ photos: [PhotoCapture]) -> ReviewCommandAction {
-        let problem = fileProblem(photos, for: .trash)
-        var command = ReviewCommandAction(isEnabled: problem == nil, reason: problem) { [weak self, generation] in
+    private func fileAction(_ request: ServerFileRequest, photos: [PhotoCapture]) -> ReviewCommandAction {
+        let problem = fileProblem(photos, for: request.kind)
+        return .init(isEnabled: problem == nil, reason: problem) { [weak self, generation] in
             guard let self, self.generation == generation, workspace?.serverReview === self,
-                  fileProblem(photos, for: .trash) == nil else { return }
+                  fileProblem(photos, for: request.kind) == nil else { return }
             message = nil
-            enqueue(.edit, patch: XMPPatch(), keys: photos.map(\.id), files: .trash)
+            enqueue(.files(request), keys: photos.map(\.id))
         }
+    }
+
+    func trashAction(_ photos: [PhotoCapture]) -> ReviewCommandAction {
+        var command = fileAction(.trash, photos: photos)
         command.title = RemoteFileJobKind.trash.title
         return command
     }
 
     func duplicateAction(in mode: ReviewMode) -> ReviewCommandAction {
-        let photos = workspace?.fileTargets(in: mode) ?? []
-        let problem = fileProblem(photos, for: .duplicate)
-        return .init(isEnabled: problem == nil, reason: problem) { [weak self, generation] in
-            guard let self, self.generation == generation, workspace?.serverReview === self,
-                  fileProblem(photos, for: .duplicate) == nil else { return }
-            message = nil
-            enqueue(.edit, patch: XMPPatch(), keys: photos.map(\.id), files: .duplicate)
-        }
+        fileAction(.duplicate, photos: workspace?.fileTargets(in: mode) ?? [])
     }
 }

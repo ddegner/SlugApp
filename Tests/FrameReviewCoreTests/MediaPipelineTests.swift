@@ -643,6 +643,18 @@ struct MediaPipelineTests {
         #expect(try await second.image(for: request, priority: .visible).pixelWidth == 96)
         second.setRemoteImageSource(nil)
         await #expect(throws: RemoteError.self) { try await second.image(for: request, priority: .visible) }
+        _ = await second.serverImage(original, namespace: "host2/root", size: 384, received: data)
+        await second.storeServerListing(folder, key: "host2/root")
+        let legacy = cache.appending(path: "frame-preview-v1-" + String(repeating: "a", count: 64) + ".slug")
+        try data.write(to: legacy)
+        try await second.forgetServerCache(peer: "host1/root")
+        #expect(await second.serverImage(original, namespace: "host1/root", size: 384) == nil)
+        #expect(!FileManager.default.fileExists(atPath: legacy.path))
+        let fresh = MediaPipeline(cacheDirectory: cache)
+        #expect(await fresh.serverListing(for: "host1/root") == nil)
+        #expect(await fresh.serverImage(original, namespace: "host1/root", size: 384) == nil)
+        #expect(await fresh.serverListing(for: "host2/root")?.revision == "v1")
+        #expect(await fresh.serverImage(original, namespace: "host2/root", size: 384) != nil)
         let offline = SlugClient(media: second)
         await #expect(throws: RemoteError.self) { try await offline.images([original], size: 384) }
     }

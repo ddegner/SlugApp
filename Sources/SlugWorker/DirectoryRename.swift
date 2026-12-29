@@ -72,7 +72,7 @@ func sameMovedFile(_ current: String, _ original: String) -> Bool {
 }
 
 extension RemoteFile {
-    /// A move can change ctime. Match device, inode, byte count and mtime
+    /// A move can change ctime. Match volume, inode, byte count and mtime
     /// with full nanosecond precision before accepting the new revision.
     func matchesMovedFile(_ original: RemoteFile) -> Bool {
         sameMovedFile(revision, original.revision)
