@@ -184,7 +184,7 @@ int slug_copy_attributes(int fd, int original) {
 }
 
 #ifdef __APPLE__
-int slug_preview(const void *data, size_t length, int raw, int size, void **bytes, size_t *count) {return -1;}
+int slug_preview(const void *data, size_t length, int raw, int orientation, int size, void **bytes, size_t *count) {return -1;}
 void slug_free(void *buffer) { free(buffer); }
 #else
 // Keep the camera rendering when it has enough detail. Camera thumbnails
@@ -281,10 +281,15 @@ static void initialize_preview(void) {
     preview_ready = 1;
 }
 
-int slug_preview(const void *data, size_t length, int raw, int size, void **bytes, size_t *count) {
+int slug_preview(const void *data, size_t length, int raw, int orientation, int size, void **bytes, size_t *count) {
     if (pthread_once(&preview_once, initialize_preview) || !preview_ready) return -1;
     int result = -1;
-    if (!raw) {
+    if (orientation) {
+        // TIFF 8 is LibRaw flip 5. A nonzero flip keeps the embedded
+        // decoder from applying a second rotation based on the JPEG.
+        int flip = orientation == 8 ? 5 : orientation;
+        result = raster_preview(data, length, 1, flip, size, bytes, count);
+    } else if (!raw) {
         result = raster_preview(data, length, 0, 0, size, bytes, count);
     } else {
         libraw_data_t *camera = libraw_init(0);

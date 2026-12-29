@@ -282,6 +282,9 @@ final class ServerReview {
     @ObservationIgnored private(set) var preparedFields = [String: RemoteFields]()
     @ObservationIgnored private var readToken = UUID()
     @ObservationIgnored private var scanIndex = 0
+    // A filter result can project marks, but cannot authorize editing a caption.
+    private var marksOnly = Set<String>()
+    private var supportsBulkMarks = false
     var filterRemaining = 0
     @ObservationIgnored private var heartbeat: Task<Void, Never>?
     @ObservationIgnored private var watchesFolder = false
@@ -567,6 +570,7 @@ final class ServerReview {
                     supportsUploadFiles = hello.uploadFiles == true
                     shareName = hello.name
                     supportsCropInfo = hello.cropInfo == true
+                    supportsBulkMarks = hello.bulkMarks == true
                     watchesFolder = hello.folderChanges == true
                     if let saved = try PendingServerSave.read(at: recoveryFile) {
                         guard saved.root == hello.root, saved.peer == peer else {
@@ -712,6 +716,7 @@ final class ServerReview {
         }
         reportedReads = reportedReads.filter { rows[$0.key] != nil }
         fields = [:]
+        marksOnly.removeAll()
         wantedFields.removeAll()
         viewportFields.removeAll()
         rejected.removeAll()
@@ -736,8 +741,13 @@ final class ServerReview {
         if entering && key != nil { workspace.reviewSessions.observeServer(self) }
     }
 
-    private func publish(_ value: RemoteFields, for key: String) {
-        fields[key] = value
+    private func publish(_ value: RemoteFields, for key: String, onlyMarks: Bool = false) {
+        if onlyMarks {
+            marksOnly.insert(key)
+        } else {
+            marksOnly.remove(key)
+            fields[key] = value
+        }
         // Group the folder's reads in Issues, retaining one Log entry per failed
         // photo. A refresh of the same failure must not undo an acknowledgment.
         if let problem = value.problem, let row = rows[key] {
@@ -764,6 +774,18 @@ final class ServerReview {
 
     private var needsAllFields: Bool {
         clearingTags != nil || projectsMarks || tab.customSortRequest?.needsRemoteFields == true
+    }
+
+    private var filteringByMarks: Bool {
+        supportsBulkMarks && projectsMarks && clearingTags == nil && tab.customSortRequest?.needsRemoteFields != true
+    }
+
+    var hasReadAllMarks: Bool {
+        fields.count + marksOnly.count == rows.count && reportedReads.isEmpty
+    }
+
+    private var unreadCount: Int {
+        max(0, rows.count - fields.count - (filteringByMarks ? marksOnly.count : 0))
     }
 
     func untagFolder(in mode: ReviewMode) {
@@ -807,6 +829,7 @@ final class ServerReview {
         // draft while the worker resolves each photo with the new priority.
         wantedFields.formUnion(fields.keys)
         fields.removeAll(keepingCapacity: true)
+        marksOnly.removeAll()
         if tab.sort == .custom {
             workspace?.synchronizeCustomSort(in: tab, forceRefresh: true, updatesVisible: false)
         }
@@ -854,8 +877,12 @@ final class ServerReview {
                 return
             }
         }
+        if needsAllFields && !filteringByMarks && !marksOnly.isEmpty {
+            marksOnly.removeAll()
+            scanIndex = 0
+        }
         if !needsAllFields { filterRemaining = 0; scanIndex = 0 }
-        else { filterRemaining = max(0, rows.count - fields.count) }
+        else { filterRemaining = unreadCount }
         finishUntagFolderIfReady()
         guard updates == nil, queued == 0, pending == nil,
               !wantedFields.isEmpty || filterRemaining > 0 || !pendingNeighbors.isEmpty else { return }
@@ -874,9 +901,10 @@ final class ServerReview {
                         batch.append(key)
                         if batch.count == 12 { break }
                     }
-                    // Return the first screen promptly. Fill subsequent bulk
-                    // requests to the worker's limit to amortize the round trip.
-                    let limit = batch.isEmpty ? 32 : 12
+                    // A viewport, selection or edit always needs complete fields.
+                    // Only a background filter scan can omit the editorial text.
+                    let compact = filteringByMarks && batch.isEmpty && wantedFields.isEmpty && unreadCount > 32
+                    let limit = compact ? SlugWire.markBatch : (batch.isEmpty ? 32 : 12)
                     // A mark can preempt this read. Keep every visible row pending
                     // until its reply arrives, even if the filter scan restarts.
                     for key in wantedFields.prefix(limit) where batch.count < limit && !batch.contains(key) {
@@ -885,7 +913,7 @@ final class ServerReview {
                     while needsAllFields && scanIndex < tab.scannedCaptures.count && batch.count < limit {
                         let key = tab.scannedCaptures[scanIndex].id
                         scanIndex += 1
-                        if fields[key] == nil && !batch.contains(key) { batch.append(key) }
+                        if fields[key] == nil && !marksOnly.contains(key) && !batch.contains(key) { batch.append(key) }
                     }
                     let predicting = batch.isEmpty
                     if predicting {
@@ -896,7 +924,7 @@ final class ServerReview {
                     guard !requested.isEmpty else { return }
                     let values: [String: RemoteFields]
                     do {
-                        values = try await read(requested.map(\.1), order: order)
+                        values = try await read(requested.map(\.1), order: order, onlyMarks: compact)
                     } catch let error as SlugRefusal {
                         guard token == readToken, !Task.isCancelled else { return }
                         if predicting { continue }
@@ -906,7 +934,17 @@ final class ServerReview {
                         })
                     }
                     guard token == readToken, !Task.isCancelled else { return }
+                    if compact && !filteringByMarks {
+                        scanIndex = 0
+                        continue
+                    }
                     for (key, row) in requested where rows[key] == row {
+                        if compact {
+                            if fields[key] == nil {
+                                publish(values[row.id] ?? RemoteFields(problem: "Refresh the changed photograph."), for: key, onlyMarks: true)
+                            }
+                            continue
+                        }
                         pendingNeighbors.remove(key)
                         if predicting, !needsAllFields, !wantedFields.contains(key) {
                             if neighborKeys.contains(key), let value = values[row.id], value.problem == nil {
@@ -921,10 +959,10 @@ final class ServerReview {
                     if projectsMarks || (needsAllFields && fields.count == rows.count) {
                         workspace?.updateVisible(in: tab)
                     } else if needsAllFields {
-                        filterRemaining = rows.count - fields.count
+                        filterRemaining = unreadCount
                     }
                     finishUntagFolderIfReady()
-                    if tab.isRestoringReviewPosition && (!needsAllFields || fields.count == rows.count),
+                    if tab.isRestoringReviewPosition && (!needsAllFields || unreadCount == 0),
                        let workspace, workspace.resolveReviewPosition(in: tab) {
                         workspace.loadFocusedMetadata()
                     }
@@ -936,10 +974,12 @@ final class ServerReview {
         }
     }
 
-    private func read(_ photos: [RemotePhoto], order: [String]) async throws -> [String: RemoteFields] {
+    private func read(_ photos: [RemotePhoto], order: [String], onlyMarks: Bool = false) async throws -> [String: RemoteFields] {
         _ = await observation?.value
         try Task.checkCancellation()
-        guard case .fields(let values) = try await client.command(.fields(ids: photos.map(\.id), order: order))
+        let ids = photos.map(\.id)
+        let command: RemoteCommand = onlyMarks ? .marks(ids: ids, order: order) : .fields(ids: ids, order: order)
+        guard case .fields(let values) = try await client.command(command)
         else { throw SlugRefusal(reason: "The server did not return metadata.") }
         return values
     }
@@ -968,7 +1008,9 @@ final class ServerReview {
         if priority == .visible || priority == .preview { requestFields([key]) }
         let token = generation
         do {
-            let image = try await previews.image(row, size: size, priority: priority, preferPrimary: preferPrimary)
+            let focused = priority == .visible && tab.focused?.id == key
+            let image = try await previews.image(row, size: size, priority: priority,
+                                                 preferPrimary: preferPrimary, focused: focused)
             guard acceptsRead(token), rows[key] == row else { return nil }
             return image
         } catch is CancellationError { return nil }
@@ -1886,6 +1928,7 @@ extension ServerReview {
             tab.dates[key] = nil
             tab.datedRevisions[key] = nil
         }
+        marksOnly.subtract(affected)
         for key in affected {
             fields[key] = nil
             preparedFields[key] = nil

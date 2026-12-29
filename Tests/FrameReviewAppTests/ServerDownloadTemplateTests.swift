@@ -169,7 +169,7 @@ extension ServerSessionTests {
                     try fm.moveItem(at: folder, to: moved)
                     try fm.createDirectory(at: folder, withIntermediateDirectories: false)
                     try existing.write(to: folder.appendingPathComponent(name))
-                    return .chunk(image, end: true)
+                    return [.chunk(image, end: true)]
                 }
                 Issue.record("Saved through a replaced directory")
             } catch {
@@ -182,7 +182,7 @@ extension ServerSessionTests {
             await #expect(throws: RemoteError.self) {
                 _ = try await RemoteDownload.write([transfer], to: folder, expected: expected) { _ in
                     Issue.record("Requested a stale destination")
-                    return .chunk(image, end: true)
+                    return [.chunk(image, end: true)]
                 }
             }
         }

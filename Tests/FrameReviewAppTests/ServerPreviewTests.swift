@@ -4,6 +4,54 @@ import Testing
 @testable import FrameReviewApp
 
 extension ServerSessionTests {
+    @Test func pickerReusesOneConnectionAndRevalidatesAnAcceptedPath() async throws {
+        try await withServerFolders(count: 1) { root, state in
+            let session = try InProcessServer(root: root, state: state)
+            let browser = ServerFolderBrowser(client: session)
+            let child = root.appendingPathComponent("Empty")
+            try FileManager.default.createDirectory(at: child, withIntermediateDirectories: false)
+            let peer = session.peerID
+            let (identity, parent) = try await browser.list([], peer: peer)
+            #expect(parent.children == ["Empty"])
+            let (second, folder) = try await browser.list(["Empty"], peer: peer)
+            #expect(identity == second && folder.photos.isEmpty)
+            try FileManager.default.removeItem(at: child)
+            await #expect(throws: (any Error).self) { try await browser.list(["Empty"], peer: peer) }
+            await #expect(throws: (any Error).self) { try await browser.list([], peer: "other") }
+            #expect(await session.connections == 1)
+            await session.disconnect()
+        }
+    }
+
+    @Test func focusedTileLeadsAndFitCanOvertakeWaitingNeighbors() async throws {
+        try await fixture(count: 12) { _, workspace, session, server in
+            let photos = server.tab.visible
+            let focus = try #require(server.tab.focused)
+            let id = try #require(server.rows[focus.id]?.id)
+            let fit = reviewRequest(focus, representation: .fit, pixels: 1280, pairedJPEG: true)
+            let large = reviewRequest(focus, representation: .fit, pixels: 1281, pairedJPEG: true)
+            #expect(fit.serverPreviewSize == 1280 && large.serverPreviewSize == 2048)
+            let original = await PreviewRequestPlan.detailRequest(for: focus).inspectionRequest()
+            #expect(PreviewRequestPlan.coversFailedFit(original, for: fit, nativePixels: true))
+            #expect(!PreviewRequestPlan.coversFailedFit(original, for: fit, nativePixels: false))
+            let other = reviewRequest(photos[1], representation: .fit, pixels: 1280, pairedJPEG: true)
+            #expect(!PreviewRequestPlan.coversFailedFit(original, for: other, nativePixels: true))
+            await session.renderPreviews(using: workspace.media)
+            let tasks = photos.map { photo in Task { await server.image(photo.id, size: 512) } }
+            let deadline = ContinuousClock.now + .seconds(2)
+            while await session.previewGroups.isEmpty, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(1))
+            }
+            _ = await server.image(focus.id, size: 1280, priority: .preview)
+            for task in tasks { _ = await task.value }
+            let groups = await session.previewGroups
+            #expect(groups.first == [id])
+            #expect(groups.allSatisfy { $0.count <= 4 })
+            #expect(await session.previews.prefix(2) == [512, 1280])
+            #expect(groups.flatMap { $0 }.count == 13)
+        }
+    }
+
     @Test(arguments: [ReviewImagePriority.visible, .prefetch])
     func pendingPreviewsSeparateRevisionsOfTheSamePrimary(firstPriority: ReviewImagePriority) async throws {
         try await fixture { root, workspace, session, server in

@@ -1003,7 +1003,14 @@ private struct PreviewPane: View {
                 return planned
             }
             let cached = request.flatMap { workspace.media.peekCachedImage(for: $0) }
-            let exact = cached ?? (retained?.request == request ? retained?.image : nil)
+            let exact = cached ?? retained.flatMap { frame -> ReviewImage? in
+                guard let request else { return nil }
+                if frame.request == request { return frame.image }
+                guard failure?.request == request,
+                      PreviewRequestPlan.coversFailedFit(frame.request, for: request, nativePixels: frame.image.isNativeResolution)
+                else { return nil }
+                return frame.image
+            }
             let error = exact == nil && failure?.request == request ? failure?.message : nil
             let alternate = (prepared ?? bounded) == nil ? nil : fitRequest
             // Keep Fit visible until inspection resolves. A failed inspection can use a

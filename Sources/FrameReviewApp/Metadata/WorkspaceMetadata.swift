@@ -1443,7 +1443,7 @@ extension Workspace {
     func knownTagCount(in tab: ReviewTab) -> Int? {
         guard !tab.isLoading, tab.canReviewPhotos else { return nil }
         if let server = serverReview, tab === server.tab {
-            guard server.fields.count == server.rows.count else { return nil }
+            guard server.hasReadAllMarks else { return nil }
             return marksStore.knownTagCount(in: tab.captures) { server.rows[$0.id]?.revision ?? "" }
         }
         return marksStore.knownTagCount(in: tab.captures, version: metadataSignature)

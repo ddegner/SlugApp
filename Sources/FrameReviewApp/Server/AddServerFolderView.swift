@@ -15,6 +15,7 @@ struct AddServerFolderView: View {
     @State private var hostKey = ""
     @State private var name = ""
     @State private var path = ""
+    @State private var browser: ServerFolderBrowser?
     @State private var request: Request?
     @State private var verified: ServerFolder?
     @State private var children = [String]()
@@ -26,6 +27,7 @@ struct AddServerFolderView: View {
         let id = UUID()
         let profile: SlugProfile
         let path: [String]
+        var accepting = false
     }
 
     private var account: SlugProfile? { accounts.first { $0.id == selected } }
@@ -74,7 +76,9 @@ struct AddServerFolderView: View {
             let previous = workspace.serverReview?.location?.profileID
             selected = accounts.first { $0.profileID == previous }?.id ?? accounts.first?.id ?? ""
         }
+        .onDisappear { closeBrowser() }
         .onChange(of: selected) { _, _ in
+            closeBrowser()
             request = nil
             verified = nil
             name = ""
@@ -186,32 +190,60 @@ struct AddServerFolderView: View {
         request = Request(profile: account, path: components)
     }
 
+    private func closeBrowser() {
+        guard let browser else { return }
+        self.browser = nil
+        Task { await browser.client.disconnect() }
+    }
+
     private func check(_ requested: Request) async {
-        let client = SlugClient(media: workspace.media, profileID: requested.profile.profileID)
+        let profile = requested.profile
+        let current = browser ?? ServerFolderBrowser(client: SlugClient(media: workspace.media, profileID: profile.profileID))
+        browser = current
         do {
-            let hello = try await client.connect()
-            guard await client.peerID == requested.profile.namespace else { throw RemoteError("The server identity changed.") }
-            try Task.checkCancellation()
-            let folder = try await client.list(requested.path)
-            guard folder.path == requested.path else { throw RemoteError("The server returned a different folder.") }
-            await client.disconnect()
+            let (root, folder) = try await current.list(requested.path, peer: profile.namespace)
             guard !Task.isCancelled, request?.id == requested.id else { return }
-            children = folder.children
-            photoCount = folder.photos.count
-            verified = ServerFolder(profile: requested.profile, root: hello.root, path: folder.path)
+            if requested.accepting {
+                guard verified?.root == root else { throw RemoteError("The server identity changed.") }
+                browser = nil
+                await current.client.disconnect()
+                guard !Task.isCancelled, request?.id == requested.id else { return }
+                let shortcut = ServerFolder(profile: profile, root: root, path: folder.path, name: name)
+                open(try workspace.serverFolders.add(shortcut))
+            } else {
+                children = folder.children
+                photoCount = folder.photos.count
+                verified = ServerFolder(profile: profile, root: root, path: folder.path)
+            }
         } catch {
-            await client.disconnect()
             guard !Task.isCancelled, request?.id == requested.id else { return }
+            closeBrowser()
+            verified = nil
             problem = error.localizedDescription
         }
         request = nil
     }
 
     private func add() {
-        guard let account, let verified, let root = verified.root, account.namespace == verified.peer else { return }
-        do {
-            let folder = ServerFolder(profile: account, root: root, path: verified.path, name: name)
-            open(try workspace.serverFolders.add(folder))
-        } catch { problem = error.localizedDescription }
+        guard let account, let verified, account.namespace == verified.peer else { return }
+        request = Request(profile: account, path: verified.path, accepting: true)
+    }
+}
+
+/// One sheet and one account. Never change the active review's issued photo IDs.
+@MainActor
+final class ServerFolderBrowser {
+    let client: any ServerSession
+    private var root: String?
+
+    init(client: any ServerSession) { self.client = client }
+
+    func list(_ path: [String], peer: String) async throws -> (String, RemoteFolder) {
+        if root == nil { root = try await client.connect().root }
+        guard let root, await client.peerID == peer else { throw RemoteError("The server identity changed.") }
+        try Task.checkCancellation()
+        let folder = try await client.list(path)
+        guard folder.path == path else { throw RemoteError("The server returned a different folder.") }
+        return (root, folder)
     }
 }

@@ -196,15 +196,21 @@ public final class SlugWorker {
                 facts[id] = try? owner(value).camera(value, preferJPEG: preferJPEG)
             }
             return .camera(facts)
-        case .fields(let ids, let order):
-            guard ids.count <= 32 else { throw RemoteError("Request fewer photographs.") }
+        case .fields(let ids, let order), .marks(let ids, let order):
+            let marksOnly: Bool
+            if case .marks = command { marksOnly = true } else { marksOnly = false }
+            guard ids.count <= (marksOnly ? SlugWire.markBatch : 32) else { throw RemoteError("Request fewer photographs.") }
             let photos = ids.compactMap { issued[$0] }
             // A fallback parser may need a whole file. Keep oversized
             // originals out of the concurrent working set.
             let large = photos.contains { $0.files.contains { $0.bytes > 128 << 20 } }
             return .fields(readBatch(photos, parallelism: large ? 1 : 3) { photo, reader in
-                do { return try reader.get().read(photo, order: order) }
-                catch { return RemoteFields(problem: "\(photo.relativeName) — \(error)") }
+                do {
+                    let fields = try reader.get().read(photo, order: order)
+                    guard marksOnly else { return fields }
+                    return RemoteFields(values: .init(rating: fields.values.rating, label: fields.values.label),
+                                        tagged: fields.tagged, problem: fields.problem)
+                } catch { return RemoteFields(problem: "\(photo.relativeName) — \(error)") }
             })
         case .previews(let ids, let size, let preferPrimary, let revisions):
             guard [384, 512, 1280, 2048].contains(size), ids.count <= (size > 512 ? 1 : 16) else {

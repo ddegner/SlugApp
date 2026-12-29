@@ -51,6 +51,7 @@ actor InProcessServer: ServerSession {
     var reads = [String]()
     var fieldBatches = [[String]]()
     var previews = [Int]()
+    var previewGroups = [[String]]()
     var preferredPrimary = [Bool]()
     var downloads = [[String]]()
     var downloadedFiles = [[RemoteFile]]()
@@ -198,6 +199,7 @@ actor InProcessServer: ServerSession {
 
     func images(_ photos: [RemotePhoto], size: Int, preferPrimary: Bool) async throws -> [String: ReviewImage] {
         previews.append(size)
+        previewGroups.append(photos.map(\.id))
         preferredPrimary.append(preferPrimary)
         try await Task.sleep(for: .milliseconds(30))
         let revisions = Dictionary(photos.map { ($0.id, $0.revision) }, uniquingKeysWith: { first, _ in first })
@@ -219,7 +221,7 @@ actor InProcessServer: ServerSession {
         downloadedFiles.append(photos.flatMap(\.files))
         downloadFolders.append(folder)
         while let delayDownloadAfter, downloads.count > delayDownloadAfter { try await Task.sleep(for: .milliseconds(5)) }
-        return try await RemoteDownload.write(photos, to: folder, expected: expected, progress: progress) { try worker.execute($0) }
+        return try await RemoteDownload.write(photos, to: folder, expected: expected, progress: progress) { try $0.map(worker.execute) }
     }
 
     func value(_ id: String) throws -> RemoteFields {
@@ -623,7 +625,7 @@ struct ServerSessionTests {
     }
 
     @Test func fieldsFollowTheViewAndFilteringCompletesTheFolder() async throws {
-        try await fixture(count: 60) { _, _, session, server in
+        try await fixture(count: 60) { _, workspace, session, server in
             try await eventually { server.fields.count >= 12 }
             #expect(await session.reads.count < 60)
             let last = try #require(server.tab.captures.last)
@@ -631,7 +633,17 @@ struct ServerSessionTests {
             try await eventually { server.fields[last.id] != nil }
             server.tab.scope = .picks
             server.requestFields()
-            try await eventually { server.fields.count == 60 && server.filterRemaining == 0 }
+            try await eventually { server.filterRemaining == 0 }
+            let hidden = try #require(server.tab.captures.first { server.fields[$0.id] == nil })
+            #expect(server.fields.count < 60)
+            #expect(workspace.knownTagCount(in: server.tab) == 0)
+            #expect(!server.readyForEditing([hidden.id]))
+            server.requestFields([hidden.id])
+            try await eventually { server.fields[hidden.id] != nil }
+            #expect(server.filterRemaining == 0)
+            server.untagFolder(in: .grid)
+            try await eventually { !server.busy && server.fields.count == 60 }
+            #expect(await session.saveCount == 0)
         }
     }
 

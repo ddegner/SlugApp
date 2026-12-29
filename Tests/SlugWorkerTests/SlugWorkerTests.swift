@@ -118,6 +118,79 @@ final class SlugWorkerTests: XCTestCase {
         return bytes
     }
 
+    func testCropUsesTheImageSubjectAcrossXMPSpellings() throws {
+        func crop(_ attributes: String, _ children: String = "") throws -> Bool? {
+            try XMPPacket(Data("""
+                <x:xmpmeta xmlns:x="adobe:ns:meta/">
+                <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+                         xmlns:a="http://ns.adobe.com/camera-raw-settings/1.0/">
+                  <rdf:Description rdf:about="" \(attributes)>\(children)</rdf:Description>
+                  <rdf:Description rdf:about="another" a:HasCrop="False"/>
+                </rdf:RDF></x:xmpmeta>
+                """.utf8)).cropState()
+        }
+        let bounds = #"a:CropLeft=".1" a:CropTop=".125" a:CropRight=".9" a:CropBottom=".875""#
+        XCTAssertEqual(try crop("a:HasCrop='True' " + bounds), true)
+        XCTAssertEqual(try crop("", """
+            <a:HasCrop>1</a:HasCrop><a:CropLeft>.1</a:CropLeft><a:CropRight>.9</a:CropRight>
+            <a:CropTop>.125</a:CropTop><a:CropBottom>.875</a:CropBottom>
+            """), true)
+        XCTAssertEqual(try crop("a:HasCrop='0'"), false)
+        XCTAssertNil(try crop(""))
+        XCTAssertThrowsError(try crop("a:HasCrop='true'"))
+        XCTAssertThrowsError(try crop("a:HasCrop='true' " + bounds, "<a:CropTop>2</a:CropTop>"))
+        XCTAssertThrowsError(try crop("a:HasCrop='true' " + bounds.replacingOccurrences(of: ".125", with: "NaN")))
+    }
+
+    func testDJISubjectIsOnlyReadableInsideAnUnambiguousCameraDNG() throws {
+        func packet(make: String = "DJI", extra: String = "") -> Data {
+            Data("""
+                <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                <rdf:Description rdf:about="DJI Meta Data" xmlns:t="http://ns.adobe.com/tiff/1.0/"
+                    xmlns:d="http://www.dji.com/drone-dji/1.0/" t:Make="\(make)" d:Version="1.6"
+                    xmlns:x="http://ns.adobe.com/xap/1.0/" x:Rating="3"/>
+                \(extra)</rdf:RDF>
+                """.utf8)
+        }
+        XCTAssertThrowsError(try XMPPacket(packet()))
+        XCTAssertThrowsError(try XMPPacket(packet(make: "Unknown"), readingDNG: true))
+        XCTAssertThrowsError(try XMPPacket(packet(extra: "<rdf:Description rdf:about=''/>"), readingDNG: true))
+        try fixture { folder, _, worker in
+            let raw = folder.appendingPathComponent("Flight.DNG")
+            let original = cameraHeader(packet())
+            try original.write(to: raw)
+            let id = try XCTUnwrap(listing(worker).photos.first?.id)
+            guard case .fields(let fields) = try worker.execute(.fields(ids: [id], order: order)) else { return XCTFail() }
+            XCTAssertNil(fields[id]?.problem)
+            XCTAssertEqual(fields[id]?.values.rating, 3)
+            let edit = try result(worker, .save(job: UUID(), ids: [id], policy: .sidecar,
+                                                patch: .init(caption: .set("Cliffs")), order: order))
+            XCTAssertEqual(edit.saved, ["Flight.xmp"], "\(edit.failures)")
+            XCTAssertEqual(try Data(contentsOf: raw), original)
+            let revised = try XCTUnwrap(edit.photos[id]?.id)
+            guard case .fields(let after) = try worker.execute(.fields(ids: [revised], order: order)) else { return XCTFail() }
+            XCTAssertEqual(after[revised]?.values.caption, "Cliffs")
+            XCTAssertEqual(after[revised]?.values.rating, 3)
+        }
+    }
+
+    func testBulkMarksKeepReadOrderWithoutSendingCaptions() throws {
+        try fixture { folder, _, worker in
+            try jpeg.write(to: folder.appendingPathComponent("A.jpg"))
+            try seed.write(to: folder.appendingPathComponent("A.jpg.xmp"))
+            let id = try XCTUnwrap(listing(worker).photos.first?.id)
+            let edit = try result(worker, .save(job: UUID(), ids: [id], policy: .sidecar,
+                patch: .init(rating: .set(4), caption: .set("Private text")), order: order))
+            let revised = try XCTUnwrap(edit.photos[id]?.id)
+            guard case .fields(let marks) = try worker.execute(.marks(ids: [revised], order: order)),
+                  case .fields(let full) = try worker.execute(.fields(ids: [revised], order: order)) else { return XCTFail() }
+            XCTAssertEqual(marks[revised]?.values.rating, 4)
+            XCTAssertNil(marks[revised]?.values.caption)
+            XCTAssertEqual(full[revised]?.values.caption, "Private text")
+            XCTAssertThrowsError(try worker.execute(.marks(ids: Array(repeating: id, count: SlugWire.markBatch + 1), order: order)))
+        }
+    }
+
     func testARWReadAndTagDoNotRequireAnEmbeddingProfile() throws {
         try fixture { folder, _, worker in
             let original = cameraHeader(seed)

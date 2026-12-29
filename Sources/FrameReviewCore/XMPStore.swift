@@ -653,7 +653,7 @@ public actor XMPStore {
                                                  metadataReaderVersion: version, requiresReadablePacket: true).packet
         }
         return try TIFFCaptureMetadata.readEditorialPacket(from: image, trimmingUTF8Padding: true)
-            .map { try XMPPacket($0, metadataReaderVersion: version) }
+            .map { try XMPPacket($0, metadataReaderVersion: version, readingDNG: image.pathExtension.lowercased() == "dng") }
     }
 
     /// An opaque companion can travel unchanged with its sidecar. An actual
@@ -1129,7 +1129,7 @@ public actor XMPStore {
                 container, image: image, includesAttribution: false, requiresReadablePacket: true
             ).packet
         } else if let data = try TIFFCaptureMetadata.readEditorialPacketForInheritance(from: image) {
-            packet = try XMPPacket(data)
+            packet = try XMPPacket(data, readingDNG: image.pathExtension.lowercased() == "dng")
         } else if let metadata = nativeImage.metadata, let data = CGImageMetadataCreateXMPData(metadata, nil) {
             packet = try XMPPacket(data as Data)
         } else {
@@ -1175,7 +1175,7 @@ public actor XMPStore {
         if BMFFCaptureMetadata(image: image, version: metadataReaderVersion) == nil,
            TIFFCaptureMetadata.mayContainClassicTIFF(image) {
             storedTIFFDate = TIFFCaptureMetadata.readEditorialDate(from: image) { data in
-                let packet = try? XMPPacket(data, metadataReaderVersion: metadataReaderVersion)
+                let packet = try? XMPPacket(data, metadataReaderVersion: metadataReaderVersion, readingDNG: image.pathExtension.lowercased() == "dng")
                 if usesStoredLabels { storedTIFFPacket = packet }
                 return try? packet?.editorialValue(.dateCreated)
             }
@@ -1328,11 +1328,11 @@ public actor XMPStore {
         let inheritancePacket: XMPPacket?
         if requiresReadablePacket {
             inheritancePacket = try TIFFCaptureMetadata.readEditorialPacketForInheritance(from: image).map {
-                try XMPPacket($0, metadataReaderVersion: metadataReaderVersion)
+                try XMPPacket($0, metadataReaderVersion: metadataReaderVersion, readingDNG: image.pathExtension.lowercased() == "dng")
             }
         } else if creatorIdentityAppend != nil,
                   let data = TIFFCaptureMetadata.readEditorialPacket(from: image, trimmingUTF8Padding: true) {
-            inheritancePacket = try? XMPPacket(data, metadataReaderVersion: metadataReaderVersion)
+            inheritancePacket = try? XMPPacket(data, metadataReaderVersion: metadataReaderVersion, readingDNG: image.pathExtension.lowercased() == "dng")
         } else {
             inheritancePacket = nil
         }

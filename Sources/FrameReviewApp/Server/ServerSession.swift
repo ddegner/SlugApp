@@ -68,6 +68,7 @@ final class ServerPreviewQueue {
         let row: RemotePhoto
         let size: Int
         let preferPrimary: Bool
+        let focused: Bool
         let priority: ReviewImagePriority
         let reply: CheckedContinuation<ReviewImage?, Error>
     }
@@ -89,12 +90,14 @@ final class ServerPreviewQueue {
         inspectionMedia != nil ? lhs.hasSamePrimary(as: rhs) : lhs == rhs
     }
 
-    func image(_ row: RemotePhoto, size: Int, priority: ReviewImagePriority, preferPrimary: Bool = false) async throws -> ReviewImage? {
+    func image(_ row: RemotePhoto, size: Int, priority: ReviewImagePriority, preferPrimary: Bool = false,
+               focused: Bool = false) async throws -> ReviewImage? {
         let token = UUID()
         return try await withTaskCancellationHandler {
             try Task.checkCancellation()
             return try await withCheckedThrowingContinuation { continuation in
-                let request = Request(token: token, row: row, size: size, preferPrimary: preferPrimary, priority: priority, reply: continuation)
+                let request = Request(token: token, row: row, size: size, preferPrimary: preferPrimary,
+                                      focused: focused, priority: priority, reply: continuation)
                 if active.contains(where: { $0.size == size && $0.preferPrimary == preferPrimary && matches($0.row, row) }) {
                     active.append(request)
                 } else {
@@ -134,18 +137,22 @@ final class ServerPreviewQueue {
             defer {
                 if token == generation { running = nil; schedule() }
             }
-            guard let first = waiting.max(by: { $0.priority < $1.priority }) else { return }
+            guard let first = waiting.max(by: {
+                $0.priority == $1.priority ? (!$0.focused && $1.focused) : $0.priority < $1.priority
+            }) else { return }
             func sameSource(_ request: Request) -> Bool {
                 request.size == first.size && request.preferPrimary == first.preferPrimary
             }
             // Choose the highest-priority work before attaching viewers. A
             // prefetch or reference pane may have asked for the same row first.
-            let limit = inspectionMedia != nil || first.size > 512 ? 1 : 12
-            var rows = [RemotePhoto]()
-            for request in waiting where request.priority == first.priority && sameSource(request) {
-                // The worker returns one revision per primary ID.
-                if !rows.contains(where: { $0.id == request.row.id }) { rows.append(request.row) }
-                if rows.count == limit { break }
+            // The first useful tile should not wait for the entire screen.
+            // Small following batches let Fit or a save take the next turn.
+            var rows = [first.row]
+            if inspectionMedia == nil, first.size <= 512, !first.focused {
+                for request in waiting where request.priority == first.priority && sameSource(request) {
+                    if !rows.contains(where: { $0.id == request.row.id }) { rows.append(request.row) }
+                    if rows.count == 4 { break }
+                }
             }
             let requests = waiting
             waiting.removeAll(keepingCapacity: true)

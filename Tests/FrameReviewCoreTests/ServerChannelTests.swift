@@ -14,6 +14,7 @@ private final class DelayedConnection: SlugConnection, Sendable {
         case .hello: try respond(.hello(RemoteHello(root: "test", name: "Photos", writable: true)))
         case .fields: sent.withLock { $0.append("fields") }
         case .previews: sent.withLock { $0.append("previews") }
+        case .download(_, _, _, let offset): sent.withLock { $0.append(String(offset)) }
         case .save: sent.withLock { $0.append("save") }
         default: throw RemoteError("Unexpected request")
         }
@@ -84,5 +85,31 @@ struct ServerChannelTests {
         await #expect(throws: (any Error).self) { try await fields.value }
         await #expect(throws: (any Error).self) { try await preview.value }
         #expect(await channel.session == nil)
+    }
+
+    @Test func cancelledDownloadPairDrainsBothRepliesBeforeASave() async throws {
+        let channel = ServerChannel()
+        let connection = DelayedConnection()
+        let session = UUID()
+        _ = try await channel.open(session: session) { connection }
+        let requests = [0, SlugWire.chunk].map {
+            RemoteCommand.download(id: "A", name: "A.raw", revision: "v1", offset: Int64($0))
+        }
+        let transfer = Task { try await channel.download(requests, session: session) }
+        try await connection.waitForRequests(2)
+        #expect(connection.requests == ["0", String(SlugWire.chunk)])
+        transfer.cancel()
+        let save = Task {
+            try await channel.send(.save(job: UUID(), ids: ["B"], policy: .sidecar, patch: .init(), order: []), session: session)
+        }
+        try connection.respond(.failure("Source changed"))
+        try await Task.sleep(for: .milliseconds(10))
+        #expect(connection.requests.count == 2)
+        try connection.respond(.chunk(Data([1]), end: true))
+        await #expect(throws: SlugRefusal.self) { try await transfer.value }
+        try await connection.waitForRequests(3)
+        try connection.respond(.ok)
+        guard case .ok = try await save.value else { Issue.record("Wrong reply after cancelled transfer"); return }
+        await channel.close()
     }
 }

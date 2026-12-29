@@ -56,24 +56,42 @@ actor ServerChannel {
     }
 
     func send(_ command: RemoteCommand, session: UUID) async throws -> RemoteReply {
-        let slot: Slot = switch command {
+        try await exchange([command], session: session)[0]
+    }
+
+    /// Two adjacent chunks of one file share a round trip. Keep a save,
+    /// navigation or cancellation from splitting the pair on the wire.
+    func download(_ commands: [RemoteCommand], session: UUID) async throws -> [RemoteReply] {
+        guard (1...2).contains(commands.count), commands.allSatisfy({
+            if case .download = $0 { return true }
+            return false
+        }) else { throw RemoteError("Invalid download request.") }
+        return try await exchange(commands, session: session)
+    }
+
+    private func exchange(_ commands: [RemoteCommand], session: UUID) async throws -> [RemoteReply] {
+        let slot: Slot = switch commands[0] {
         case .previews: .previews
-        case .fields: .fields
+        case .fields, .marks: .fields
         default: .exclusive
         }
         await acquire(slot)
         defer { release(slot) }
         try Task.checkCancellation()
         guard session == self.session, let transport else { throw RemoteError("Reconnect to Slug Server.") }
-        let reply: RemoteReply
+        let received: [RemoteReply]
         do {
-            let stream = try transport.send(command)
+            let stream = try transport.send(commands[0])
+            for next in commands.dropFirst() { _ = try transport.send(next) }
             // Enqueue the read before yielding. Once sent, even a cancelled
             // request must consume its own reply to keep the next one aligned.
-            reply = try await withCheckedThrowingContinuation { continuation in
+            let count = commands.count
+            received = try await withCheckedThrowingContinuation { continuation in
                 replies.async {
-                    do { continuation.resume(returning: try SlugWire.read(RemoteReply.self, from: stream)) }
-                    catch {
+                    do {
+                        let results = try (0..<count).map { _ in try SlugWire.read(RemoteReply.self, from: stream) }
+                        continuation.resume(returning: results)
+                    } catch {
                         try? stream.close()
                         continuation.resume(throwing: error)
                     }
@@ -83,8 +101,8 @@ actor ServerChannel {
             invalidate()
             throw error
         }
-        if case .failure(let message) = reply { throw SlugRefusal(reason: message) }
-        return reply
+        for case .failure(let message) in received { throw SlugRefusal(reason: message) }
+        return received
     }
 
     func close() async {
@@ -253,9 +271,11 @@ public actor SlugClient {
                                expected: IngestDirectorySnapshot? = nil,
                                progress: (@Sendable (Int) async -> Void)? = nil) async throws -> [PhotoFile] {
         let token = generation
-        return try await RemoteDownload.write(photos, to: folder, expected: expected, progress: progress) { request in
+        return try await RemoteDownload.write(photos, to: folder, expected: expected, progress: progress) { requests in
             guard token == generation else { throw RemoteError("Transfer interrupted.") }
-            return try await command(request)
+            let replies = try await channel.download(requests, session: session)
+            guard token == generation else { throw RemoteError("Transfer interrupted.") }
+            return replies
         }
     }
 }
@@ -283,7 +303,7 @@ extension RemoteDownload {
     /// Publish a file only after receiving its exact size at the requested revision.
     static func write(_ photos: [RemoteDownload], to folder: URL, expected: IngestDirectorySnapshot? = nil,
                       progress: (@Sendable (Int) async -> Void)? = nil, isolation: isolated (any Actor)? = #isolation,
-                      command: (RemoteCommand) async throws -> RemoteReply) async throws -> [PhotoFile] {
+                      download: ([RemoteCommand]) async throws -> [RemoteReply]) async throws -> [PhotoFile] {
         let scoped = folder.startAccessingSecurityScopedResource()
         defer { if scoped { folder.stopAccessingSecurityScopedResource() } }
         // Anchor both publication and cleanup to the directory the caller
@@ -322,16 +342,30 @@ extension RemoteDownload {
                     }
                     guard fstat(fd, &original) == 0 else { throw changed }
                     var offset: Int64 = 0
-                    while true {
+                    var complete = false
+                    while !complete {
                         try Task.checkCancellation()
-                        guard case .chunk(let data, let end) = try await command(
-                            .download(id: row.id, name: item.name, revision: item.revision, offset: offset)),
-                            data.count <= SlugWire.chunk, !data.isEmpty || end,
-                            Int64(data.count) <= item.bytes - offset else { throw RemoteError("Transfer interrupted.") }
-                        try output.write(contentsOf: data)
-                        offset += Int64(data.count)
-                        if end { break }
+                        func request(_ start: Int64) -> RemoteCommand {
+                            .download(id: row.id, name: item.name, revision: item.revision, offset: start)
+                        }
+                        var requests = [request(offset)]
+                        if item.bytes - offset > Int64(SlugWire.chunk) {
+                            requests.append(request(offset + Int64(SlugWire.chunk)))
+                        }
+                        let replies = try await download(requests)
+                        try Task.checkCancellation()
+                        guard replies.count == requests.count else { throw RemoteError("Transfer interrupted.") }
+                        for (index, reply) in replies.enumerated() {
+                            guard case .chunk(let data, let end) = reply, !complete,
+                                  data.count <= SlugWire.chunk, !data.isEmpty || end,
+                                  index + 1 == replies.count || data.count == SlugWire.chunk,
+                                  Int64(data.count) <= item.bytes - offset else { throw RemoteError("Transfer interrupted.") }
+                            try output.write(contentsOf: data)
+                            offset += Int64(data.count)
+                            complete = end
+                        }
                     }
+                    try Task.checkCancellation()
                     guard offset == item.bytes else { throw RemoteError("Incomplete download of \(item.name).") }
                     try output.synchronize()
                     // Keep the identity of the file we wrote. A later handoff must

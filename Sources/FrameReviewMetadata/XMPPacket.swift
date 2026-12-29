@@ -149,7 +149,7 @@ package struct XMPPacket {
     }
 
     package init(_ bytes: Data?, metadataReaderVersion: ImageMetadataReaderVersion = .current,
-         jpegSubjectPolicy: JPEGSubjectPolicy = .ordinary) throws {
+         jpegSubjectPolicy: JPEGSubjectPolicy = .ordinary, readingDNG: Bool = false) throws {
         let bytes = bytes ?? Self.empty
         preservesSupplementalCategoryPositions = metadataReaderVersion.preservesSupplementalCategoryPositions
         guard bytes.count <= Self.maxSize else { throw XMPStoreError.tooLarge }
@@ -189,7 +189,18 @@ package struct XMPPacket {
         let hasNamedDescription = jpegSubjectPolicy != .ordinary && rdfChildren.contains {
             !($0.attribute(forLocalName: "about", uri: Self.rdfNamespace)?.stringValue ?? "").isEmpty
         }
-        if jpegSubjectPolicy == .singleUUID, !hasOrdinarySubject, hasNamedDescription {
+        // DJI identifies its camera packet with a fixed RDF subject. Only the
+        // DNG reader may use it. Sidecar and embedding policies stay strict.
+        let djiSubject = "DJI Meta Data"
+        if readingDNG, rdfChildren.contains(where: { Self.imageSubjectURI($0) == djiSubject }) {
+            guard rdfChildren.count == 1 else { throw XMPStoreError.invalidPacket }
+            namedImageSubject = djiSubject
+            let make = XMPProperty(prefix: "tiff", namespace: "http://ns.adobe.com/tiff/1.0/", name: "Make")
+            let version = XMPProperty(prefix: "drone-dji", namespace: "http://www.dji.com/drone-dji/1.0/", name: "Version")
+            guard try literal(make) == "DJI", try literal(version)?.isEmpty == false else {
+                throw XMPStoreError.invalidPacket
+            }
+        } else if jpegSubjectPolicy == .singleUUID, !hasOrdinarySubject, hasNamedDescription {
             guard rdfChildren.count == 1, let description = rdfChildren.first,
                   let soleSubject = Self.imageSubjectURI(description) else {
                 throw XMPStoreError.ambiguousNamedJPEGXMPSubject
@@ -1717,22 +1728,11 @@ package struct XMPPacket {
 extension XMPPacket {
     package func cropState() throws -> Bool? {
         let cameraRaw = "http://ns.adobe.com/camera-raw-settings/1.0/"
-        let rdf = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
-
-        guard let root = document.rootElement() else { return nil }
-        let node = root.uri == rdf ? root : root.elements(forLocalName: "RDF", uri: rdf).first
-        let subjects = node?.children?.compactMap { $0 as? XMLElement } ?? []
         func value(_ name: String) throws -> String? {
-            let nodes = subjects.flatMap { subject in
-                let children: [XMLNode] = subject.elements(forLocalName: name, uri: cameraRaw)
-                let attribute = subject.attribute(forLocalName: name, uri: cameraRaw)
-                return children + (attribute.map { [$0] } ?? [])
-            }
-            guard nodes.count <= 1,
-                  nodes.allSatisfy({ $0.children?.allSatisfy { $0.kind == .text } ?? true }) else {
-                throw XMPStoreError.unsupportedProperty("crs:\(name)")
-            }
-            return nodes.first?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let key = XMPProperty(prefix: "crs", namespace: cameraRaw, name: name)
+            guard let node = try property(key) else { return nil }
+            guard node.children?.allSatisfy({ $0.kind == .text }) != false else { throw key.unsupported }
+            return try self.value(node, key: key).trimmingCharacters(in: .whitespacesAndNewlines)
         }
         switch try value("HasCrop")?.lowercased() {
         case nil: return nil

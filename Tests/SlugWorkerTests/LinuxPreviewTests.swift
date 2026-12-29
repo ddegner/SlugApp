@@ -15,6 +15,39 @@ extension SlugWorkerTests {
         return try CameraHeader.read(MetadataBuffer(bytes: data), suffix: "jpg")
     }
 
+    func testUnrecognizedSonyUsesOnlyABoundedOrientedCameraJPEG() throws {
+        guard let source = ProcessInfo.processInfo.environment["FRAME_REVIEW_TEST_SONY_ARW"] else {
+            throw XCTSkip("Requires the pinned Sony ARW")
+        }
+        let original = try Data(contentsOf: URL(fileURLWithPath: source))
+        let camera = try XCTUnwrap(SonyARWXMPLayout.cameraJPEG(in: original))
+        var sample = Data([73, 73, 42, 0, 8, 0, 0, 0, 6, 0])
+        func entry(_ tag: UInt16, _ type: UInt16, _ count: UInt32, _ value: UInt32) {
+            withUnsafeBytes(of: tag.littleEndian) { sample.append(contentsOf: $0) }
+            withUnsafeBytes(of: type.littleEndian) { sample.append(contentsOf: $0) }
+            withUnsafeBytes(of: count.littleEndian) { sample.append(contentsOf: $0) }
+            withUnsafeBytes(of: value.littleEndian) { sample.append(contentsOf: $0) }
+        }
+        entry(254, 4, 1, 1)
+        entry(259, 3, 1, 6)
+        entry(271, 2, 5, 86)
+        entry(274, 3, 1, 6)
+        entry(513, 4, 1, 92)
+        entry(514, 4, 1, UInt32(camera.range.count))
+        sample.append(contentsOf: [0, 0, 0, 0, 83, 79, 78, 89, 0, 0])
+        sample.append(original[camera.range])
+        try fixture { folder, _, worker in
+            let url = folder.appendingPathComponent("Camera.ARW")
+            try sample.write(to: url)
+            XCTAssertEqual(try rendition(worker, size: 384)?.height, 384)
+            XCTAssertEqual(try rendition(worker)?.height, 1616)
+            sample.removeLast()
+            XCTAssertNil(SonyARWXMPLayout.cameraJPEG(in: sample))
+            try sample.write(to: url, options: .atomic)
+            XCTAssertNil(try rendition(worker))
+        }
+    }
+
     // The two JPEG directories below belong to the pinned Sony a7 III fixture.
     // Edit only the disposable copy, never the camera samples or sensor bytes.
     func testLinuxRAWUsesCameraPreviewOrDevelopsMissingTinyAndDamagedPreviews() throws {

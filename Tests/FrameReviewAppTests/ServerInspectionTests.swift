@@ -34,7 +34,10 @@ extension ServerSessionTests {
             workspace.select(photo.id, surfaceMode: mode)
             tab.selection = [selected.id]
             let frame = NSRect(x: 0, y: 0, width: 1080, height: 720)
-            let host = NSHostingView(rootView: PreviewWindowView(workspace: workspace))
+            // Fix the scale so the two modes exercise both wire sizes even on a headless Mac.
+            let fitSize = mode == .compare ? 1280 : 2048
+            let host = NSHostingView(rootView: PreviewWindowView(workspace: workspace)
+                .environment(\.displayScale, mode == .compare ? 1 : 2))
             host.frame = frame
             let window = PreviewReplayWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: true)
             defer { window.orderOut(nil); window.contentView = nil }
@@ -47,7 +50,7 @@ extension ServerSessionTests {
                 }
             }
             let viewer = workspace.previewPresentation
-            let fit = reviewRequest(photo, representation: .fit, pixels: 2048, pairedJPEG: true)
+            let fit = reviewRequest(photo, representation: .fit, pixels: fitSize, pairedJPEG: true)
             let base = PreviewRequestPlan.detailRequest(for: photo)
             let original = await base.inspectionRequest()
             try await waitForImage {
@@ -55,7 +58,7 @@ extension ServerSessionTests {
                 return viewer.image === image.image
             }
             let preview = try #require(viewer.image)
-            #expect(preview.height == 2048 && preview.width < preview.height)
+            #expect(preview.height == fitSize && preview.width < preview.height)
             #expect(await session.downloads.isEmpty)
             #expect(media.peekCachedImage(for: original) == nil)
             let command = workspace.reviewCommandAction(.actualSize, surfaceMode: mode)

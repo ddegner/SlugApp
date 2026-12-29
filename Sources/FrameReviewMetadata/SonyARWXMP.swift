@@ -57,6 +57,43 @@ package struct SonyARWXMPLayout {
         directory = try reader.read()
     }
 
+    /// Some ARWs carry a camera JPEG that LibRaw cannot open. Follow only
+    /// Sony's main IFD chain (preview, thumbnail, full preview), never sensor
+    /// strips, MakerNotes or an unverified search for JPEG markers.
+    package static func cameraJPEG(in data: Data) -> (range: Range<Int>, orientation: Int)? {
+        func read(_ offset: Int, _ count: Int) -> Data? {
+            guard offset >= 0, count <= data.count - offset else { return nil }
+            return data.subdata(in: offset..<(offset + count))
+        }
+        guard let header = TIFFEditorial.directoryHeader(read), header.order == .little,
+              let root = TIFFEditorial.directory(at: header.offset, order: .little, reading: read),
+              case .present(_, 2, 5, let make) = TIFFEditorial.field(271, in: root.entries, order: .little),
+              read(make, 5) == Data("SONY\0".utf8),
+              case .present(_, 3, 1, let orientation) = TIFFEditorial.field(274, in: root.entries, order: .little),
+              [1, 3, 6, 8].contains(orientation) else { return nil }
+
+        var directory = root
+        var best: Range<Int>?
+        for index in 0..<3 {
+            let entries = directory.entries
+            if case .present(_, 4, 1, 1) = TIFFEditorial.field(254, in: entries, order: .little),
+               case .present(_, 3, 1, let compression) = TIFFEditorial.field(259, in: entries, order: .little),
+               compression == 6 || compression == 7,
+               case .present(_, 4, 1, let start) = TIFFEditorial.field(513, in: entries, order: .little),
+               case .present(_, 4, 1, let count) = TIFFEditorial.field(514, in: entries, order: .little),
+               start >= 8, (5...16 << 20).contains(count), count <= data.count - start,
+               read(start, 2) == Data([0xff, 0xd8]), read(start + count - 2, 2) == Data([0xff, 0xd9]),
+               count > (best?.count ?? 0) {
+                best = start..<(start + count)
+            }
+            guard index < 2 else { break }
+            let next = entries.withUnsafeBytes { Int(header.order.uint32($0, at: $0.count - 4)) }
+            guard let child = TIFFEditorial.directory(at: next, order: .little, reading: read) else { break }
+            directory = child
+        }
+        return best.map { ($0, orientation) }
+    }
+
     package func packet(in arw: Data) -> Data? {
         packet { arw.subdata(in: $0) }
     }

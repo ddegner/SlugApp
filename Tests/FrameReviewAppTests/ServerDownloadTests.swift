@@ -132,8 +132,8 @@ extension ServerSessionTests {
             let transfer = try #require(RemoteDownload(row, types: [.jpeg], primaryOnly: false))
             do {
                 _ = try await RemoteDownload.write([transfer], to: empty) { request in
-                    guard case .download(_, _, _, 0) = request else { throw RemoteError("Disconnected") }
-                    return .chunk(Data([1]), end: false)
+                    guard case .download(_, _, _, 0) = request.first else { throw RemoteError("Disconnected") }
+                    return [.chunk(Data([1]), end: false)]
                 }
                 Issue.record("An incomplete photo was published")
             } catch {

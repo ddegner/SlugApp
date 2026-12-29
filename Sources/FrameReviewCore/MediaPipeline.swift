@@ -87,7 +87,9 @@ public struct ReviewImageRequest: Hashable, Sendable {
     public static let maximumCameraPreviewPixels = 2048
 
     public var serverPreviewSize: Int {
-        representation == .thumbnail ? (maximumPixelSize <= 384 ? 384 : 512) : Self.maximumCameraPreviewPixels
+        if representation == .thumbnail { return maximumPixelSize <= 384 ? 384 : 512 }
+        if representation.isFit && maximumPixelSize <= Self.browsingFallbackPixels { return Self.browsingFallbackPixels }
+        return Self.maximumCameraPreviewPixels
     }
 
     public let url: URL

@@ -56,7 +56,7 @@ extension DirectoryReading {
             if item.suffix == "arw", let bytes, SonyARWXMPLayout.isReservedPacket(bytes) {
                 packet = try XMPPacket(nil)
             } else {
-                packet = try XMPPacket(bytes)
+                packet = try XMPPacket(bytes, readingDNG: item.suffix == "dng")
             }
         } else {
             guard let header = try JPEGXMPLayout.readHeaderMetadata(input, includesAllLegacyFields: true,
@@ -100,13 +100,20 @@ extension DirectoryReading {
                 [kCGImageDestinationLossyCompressionQuality: size <= 512 ? 0.78 : 0.88] as CFDictionary)
             if CGImageDestinationFinalize(destination) { return output as Data }
             #else
-            var output: UnsafeMutableRawPointer?
-            var count = 0
-            let status = input.withUnsafeBytes {
-                slug_preview($0.baseAddress, $0.count, file.kind == .raw ? 1 : 0, Int32(size), &output, &count)
+            func render(_ range: Range<Int>, orientation: Int = 0) -> Data? {
+                var output: UnsafeMutableRawPointer?
+                var count = 0
+                let status = input.withUnsafeBytes { bytes in
+                    slug_preview(bytes.baseAddress?.advanced(by: range.lowerBound), range.count,
+                                 file.kind == .raw ? 1 : 0, Int32(orientation), Int32(size), &output, &count)
+                }
+                defer { if let output { slug_free(output) } }
+                guard status == 0, let output, (1...8 << 20).contains(count) else { return nil }
+                return Data(bytes: output, count: count)
             }
-            defer { if let output { slug_free(output) } }
-            if status == 0, let output, count > 0, count <= 8 * 1024 * 1024 { return Data(bytes: output, count: count) }
+            if let image = render(input.indices) { return image }
+            if file.suffix == "arw", let jpeg = SonyARWXMPLayout.cameraJPEG(in: input),
+               let image = render(jpeg.range, orientation: jpeg.orientation) { return image }
             #endif
         }
         return nil

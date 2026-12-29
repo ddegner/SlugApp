@@ -6,10 +6,11 @@ import FrameReviewMetadata
 public enum SlugWire {
     public static let version = 1
     #if os(Linux)
-    public static let renderer = "fit-srgb-4"
+    public static let renderer = "fit-srgb-5"
     #else
     public static let renderer = "fit-srgb-3"
     #endif
+    public static let markBatch = 128
     public static let chunk = 1024 * 1024
     public static let maximumPreviewSourceBytes = 512 << 20
     public static let maxFrame = 32 * 1024 * 1024
@@ -122,6 +123,7 @@ public struct RemoteHello: Codable, Sendable {
     public let renderer: String
     public let cameraInfo: Bool?
     public let cropInfo: Bool?
+    public let bulkMarks: Bool?
     public let folderChanges: Bool?
     public let savedMetadata: Bool?
     public let batchTemplates: Bool?
@@ -143,6 +145,7 @@ public struct RemoteHello: Codable, Sendable {
         renderer = SlugWire.renderer
         cameraInfo = true
         cropInfo = true
+        bulkMarks = true
         folderChanges = true
         savedMetadata = true
         batchTemplates = true
@@ -256,6 +259,7 @@ public enum RemoteCommand: Codable, Sendable {
     case folderChildren(path: [String])
     case watch(path: [String], priority: [String], requestWriteAccess: Bool? = nil)
     case camera(ids: [String], preferJPEG: Bool)
+    case marks(ids: [String], order: [String])
     case fields(ids: [String], order: [String])
     case previews(ids: [String], size: Int, preferPrimary: Bool? = nil, revisions: [String: String]? = nil)
     case copyParent(path: [String])

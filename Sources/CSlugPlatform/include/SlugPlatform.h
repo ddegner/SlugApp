@@ -10,5 +10,5 @@ int slug_can_replace(int original);
 int slug_attributes(int file, int original, int preserve_time);
 int slug_supported_volume(int dir);
 int slug_digest(const void *data, size_t length, uint8_t out[32]);
-int slug_preview(const void *data, size_t length, int raw, int size, void **bytes, size_t *count);
+int slug_preview(const void *data, size_t length, int raw, int orientation, int size, void **bytes, size_t *count);
 void slug_free(void *buffer);

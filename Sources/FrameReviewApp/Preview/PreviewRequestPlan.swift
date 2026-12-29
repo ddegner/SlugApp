@@ -61,6 +61,13 @@ struct PreviewRequestPlan: Equatable {
             && current.maximumPixelSize >= (fitPixels ?? ReviewImageRequest.browsingFallbackPixels)
     }
 
+    /// Prefer the chosen Fit rendering. If it failed, a verified original
+    /// already on screen can still show this exact file without a warning.
+    static func coversFailedFit(_ current: ReviewImageRequest, for failed: ReviewImageRequest, nativePixels: Bool) -> Bool {
+        nativePixels && current.requestsRemoteOriginal && failed.representation.isFit &&
+            current.url == failed.url && current.revision == failed.revision
+    }
+
     static func browsingFit(for fit: ReviewImageRequest) -> ReviewImageRequest {
         guard fit.maximumPixelSize > ReviewImageRequest.browsingFallbackPixels else { return fit }
         return ReviewImageRequest(url: fit.url, revision: fit.revision, isRAW: fit.isRAW, representation: .browsingFit,
