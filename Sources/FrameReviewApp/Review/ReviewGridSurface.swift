@@ -137,24 +137,19 @@ final class GridSurface: NSCollectionView, NSMenuItemValidation {
             monitorArrangementPointer()
             return
         }
-        if event.clickCount == 1, !event.modifierFlags.contains(.shift) {
+        if event.clickCount < 2, !flags.contains(.shift) {
             photoPress = PhotoPress(image: capture.imageIdentity, lease: owner.tab.lease,
                                     point: event.locationInWindow, modifiers: flags)
             return
         }
-        owner.choose(at: index, modifiers: event.modifierFlags, opensPreview: doubleClick)
+        owner.click(capture, modifiers: flags, opensPreview: doubleClick)
     }
 
     override func mouseUp(with event: NSEvent) {
         if let photoPress {
             self.photoPress = nil
             guard let owner, let capture = photoPress.currentPhoto(in: owner) else { return }
-            if photoPress.modifiers.isEmpty, let window {
-                owner.workspace.windowRouter.thumbnailClick.begin(capture, in: owner.tab,
-                    mode: .grid, workspace: owner.workspace, window: window)
-            } else {
-                owner.selectFrame(capture.id, modifiers: photoPress.modifiers)
-            }
+            owner.click(capture, modifiers: photoPress.modifiers)
             return
         }
         if !routeArrangementPointer(event) { super.mouseUp(with: event) }
@@ -237,9 +232,8 @@ final class GridSurface: NSCollectionView, NSMenuItemValidation {
             if let target = owner.arrangementTarget(at: point) {
                 owner.workspace.moveArrangement(ids, to: target.boundary, in: owner.tab)
             }
-        } else if let capture = owner.tab.byID[press.id], let window {
-            owner.workspace.windowRouter.thumbnailClick.begin(capture, in: owner.tab, mode: .grid,
-                                                              workspace: owner.workspace, window: window)
+        } else if let capture = owner.tab.byID[press.id] {
+            owner.click(capture)
         }
     }
 

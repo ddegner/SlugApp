@@ -96,7 +96,10 @@ final class ReviewUIFixture {
         try await openWith([root])
         let first = gridPhoto(1)
         try await wait { first.exists }
-        if selectFirstPhoto { first.click() }
+        if selectFirstPhoto {
+            XCUIElement.perform(withKeyModifiers: .command) { first.click() }
+            try await wait { first.isSelected }
+        }
         guard openPreview else { return }
         app.typeKey("r", modifierFlags: [])
         try await wait { self.preview.exists }
@@ -131,6 +134,13 @@ final class ReviewUIFixture {
         try await wait { tile.isSelected != wasSelected }
         app.typeKey(" ", modifierFlags: [])
         try await wait { tile.isSelected == wasSelected }
+    }
+
+    func selectOnly(_ tile: XCUIElement) async throws {
+        tile.click()
+        app.typeKey("d", modifierFlags: .command)
+        app.typeKey(" ", modifierFlags: [])
+        try await wait { tile.isSelected }
     }
 
     var deliveredInput: [[String: String]] {

@@ -12,7 +12,7 @@ struct ThumbnailClickTests {
     enum Surface: CaseIterable { case sheet, arrangement, lightTable }
 
     @Test(arguments: Surface.allCases)
-    func doubleClickInspectsWithoutChangingSelectionOrRangeAnchor(surface: Surface) async throws {
+    func clickBrowsesAndDoubleClickInspectsWithoutChangingSelectionOrRangeAnchor(surface: Surface) async throws {
         let mode: ReviewMode = surface == .lightTable ? .survey : .grid
         let root = testTemporaryDirectory.appending(path: UUID().uuidString)
         let folder = root.appending(path: "Photos", directoryHint: .isDirectory)
@@ -66,7 +66,7 @@ struct ThumbnailClickTests {
                                                 tiles: tiles, orientation: .rows, lift: .constant(nil))
             view = surface
         }
-        func click(_ index: Int, count: Int, modifiers: NSEvent.ModifierFlags = []) throws {
+        func click(_ index: Int, count: Int = 1, modifiers: NSEvent.ModifierFlags = []) throws {
             let tile = tiles[index]
             let location = view.convert(NSPoint(x: tile.midX, y: tile.midY), to: nil)
             for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
@@ -76,16 +76,18 @@ struct ThumbnailClickTests {
                 if type == .leftMouseDown { view.mouseDown(with: event) } else { view.mouseUp(with: event) }
             }
         }
-        let a = photos[0].id, b = photos[1].id
+        let a = photos[0].id, b = photos[1].id, c = photos[2].id
         for (selection, index) in [(Set([a, b]), 1), ([a, b], 2), ([a], 2), ([], 2)] {
             tab.mode = mode
             tab.selection = selection
             tab.anchor = selection.isEmpty ? nil : a
             tab.inspect(a, in: mode)
             let anchor = tab.anchor
-            try click(index, count: 1)
+            try click(index)
             #expect(tab.thumbnailFocus(in: mode) == photos[index].id)
             #expect(tab.selection == selection)
+            #expect(tab.anchor == anchor)
+            #expect(tab.editingTargets(in: mode) == (selection.isEmpty ? [photos[index]] : photos.filter { selection.contains($0.id) }))
             try click(index, count: 2)
             #expect(tab.previewFocused == photos[index])
             #expect(tab.mode == (mode == .grid ? .preview : .survey))
@@ -107,23 +109,33 @@ struct ThumbnailClickTests {
             #expect(tab.selection == selection)
             #expect(tab.anchor == anchor)
         }
-        try await Task.sleep(for: .seconds(NSEvent.doubleClickInterval + 0.05))
-        #expect(tab.selection.isEmpty)
         tab.mode = mode
-        try click(1, count: 1)
+        try click(1)
         try await Task.sleep(for: .seconds(NSEvent.doubleClickInterval + 0.05))
-        #expect(tab.selection == [b])
-        // A key pressed before the timer fires must act on the single click.
-        try click(0, count: 1)
+        #expect(tab.thumbnailFocus(in: mode) == b)
+        #expect(tab.selection.isEmpty && tab.anchor == nil)
+        #expect(!workspace.exportAction(in: mode).isEnabled)
+
+        // Browse inside and outside a group. The next key must see the original group.
+        try click(0, modifiers: .command)
+        try click(1, modifiers: .shift)
+        try #require(tab.selection == [a, b] && tab.anchor == a)
+        try click(0)
+        try click(2)
         let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
-            windowNumber: window.windowNumber, context: nil, characters: "t", charactersIgnoringModifiers: "t",
-            isARepeat: false, keyCode: 17))
+            windowNumber: window.windowNumber, context: nil, characters: " ", charactersIgnoringModifiers: " ",
+            isARepeat: false, keyCode: 49))
         workspace.windowRouter.thumbnailClick.finish(before: key)
-        #expect(tab.selection == [a])
-        try click(1, count: 1, modifiers: .command)
-        #expect(tab.selection == [a, b])
-        try click(1, count: 2, modifiers: .command)
-        #expect(tab.selection == [a])
+        #expect(tab.thumbnailFocus(in: mode) == c)
+        #expect(tab.selection == [a, b] && tab.anchor == a)
+        #expect(tab.editingTargets(in: mode) == Array(photos.prefix(2)))
+        try #require(workspace.routeReviewKey(.init(chord: .init(key: "space")),
+                                               surface: mode == .grid ? .grid : .lightTable, mode: mode))
+        #expect(tab.selection == [a, b, c] && tab.anchor == a)
+        try click(2, modifiers: .command)
+        #expect(tab.selection == [a, b] && tab.anchor == a)
+        try click(2, count: 2, modifiers: .command)
+        #expect(tab.selection == [a, b, c])
         #expect(tab.mode == mode && !tab.survey.isInspecting)
         if surface == .arrangement { await tab.arrangementTask?.value }
     }

@@ -143,6 +143,7 @@ func waitUntil(_ description: String, timeout: Duration = .seconds(12), _ predic
         for kind in [CGEventType.leftMouseDown, .leftMouseUp] {
             CGEvent(mouseEventSource: nil, mouseType: kind, mouseCursorPosition: point, mouseButton: .left)?.postToPid(pid)
         }
+        key(pid, 49) // Space selects the focused photo.
         try await waitUntil("first photo selection") {
             (ax(photo, kAXValueAttribute) as? String)?.hasPrefix("Selected") == true
         }

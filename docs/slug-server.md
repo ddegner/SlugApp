@@ -19,7 +19,7 @@ A shortcut opens directly at the chosen folder. Its path in both windows starts 
 
 **Archive-1** opens the dedicated Photos folder in Slug Server Test. Four editable JPEGs are at the top level. Try adding **Camera Originals** as a second shortcut for the four corresponding RAW files. They are copies of public samples. The personal archive is outside this share. **File → Recheck Folder** refreshes an already open listing.
 
-Use the arrows to browse, Space to select and Return to inspect. In Details, type a caption, headline, credit, keywords or another editorial field. Slug saves a single photograph after a short pause or when you leave the editor. For a selection, check the fields you want to change and use **Apply** or **Discard**. The selection stays on the Contact Sheet while you edit the photograph in Preview.
+Click a thumbnail or use the arrows to browse. Use Space or ⌘-click to select and Return to inspect. In Details, type a caption, headline, credit, keywords or another editorial field. Slug saves a single photograph after a short pause or when you leave the editor. For a selection, check the fields you want to change and use **Apply** or **Discard**. The selection stays on the Contact Sheet while you edit the photograph in Preview.
 
 **Can I review a RAW without a JPEG?** Yes, when the host supports the camera file. On Linux the worker tries the camera preview first. If it is missing, damaged or too small, the worker can render the RAW for Fit. The result may look different from the camera JPEG and take longer to appear. Only the preview travels to the Mac. In a pair, Slug still tries your preferred image first.
 

@@ -1575,7 +1575,7 @@ struct ReviewWindowTests {
         }
     }
 
-    @Test func selectingThePinInTheContactSheetKeepsTheClickedPhotoAsTheMarkTarget() async throws {
+    @Test func clickingThePinInTheContactSheetKeepsTheSelectedCandidateAsTheMarkTarget() async throws {
         try await withReview(sidecarTags: true) { workspace, tab, captures in
             let reference = captures[0]
             let candidate = captures[1]
@@ -1603,15 +1603,15 @@ struct ReviewWindowTests {
                 #expect(workspace.marksStore.entry(for: candidate.id).isTagged != true)
 
                 workspace.select(candidate.id, surfaceMode: .grid)
-                controller.choose(at: pin, modifiers: [])
+                controller.click(try #require(controller.capture(at: pin)))
                 #expect(tab.mode == .compare)
                 #expect(tab.focused?.id == reference.id)
-                #expect(tab.selection == [reference.id])
+                #expect(tab.selection == [candidate.id])
                 #expect(tab.pinned?.id == reference.id)
                 workspace.toggleReviewTag(surfaceMode: .grid)
                 await workspace.metadataSaves.drainWrites()
-                #expect(workspace.marksStore.entry(for: reference.id).isTagged == false)
-                #expect(workspace.marksStore.entry(for: candidate.id).isTagged != true)
+                #expect(workspace.marksStore.entry(for: reference.id).isTagged == true)
+                #expect(workspace.marksStore.entry(for: candidate.id).isTagged == true)
             }
         }
     }
@@ -2213,8 +2213,9 @@ struct ReviewWindowTests {
                 #expect(next.view.accessibilityLabel()?.contains(names[target.item]) == true)
                 #expect(next.view.accessibilityHelp() == "Thumbnail loading")
                 #expect(next.view.subviews.first?.layer?.contents == nil)
+                let selection = tab.selection
                 #expect(next.view.accessibilityPerformPress())
-                #expect(tab.selection == [captures[target.item].id])
+                #expect(tab.focus == captures[target.item].id && tab.selection == selection)
                 #expect(layout.layoutAttributesForItem(at: target)?.frame == nextFrame)
             }
         }
@@ -2274,8 +2275,9 @@ struct ReviewWindowTests {
                 #expect(layout.layoutAttributesForItem(at: target)?.frame == frame)
                 #expect(abs(scroll.documentVisibleRect.origin.y - scrollOrigin.y) <= 0.5)
                 #expect(scroll.documentVisibleRect.origin.x == scrollOrigin.x)
+                let selection = tab.selection
                 #expect(ready.view.accessibilityPerformPress())
-                #expect(tab.selection == [arrived.id])
+                #expect(tab.focus == arrived.id && tab.selection == selection)
             }
         }
     }

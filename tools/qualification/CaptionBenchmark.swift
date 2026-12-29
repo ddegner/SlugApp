@@ -130,6 +130,7 @@ func type(_ pid: Int32, _ value: String) {
             })
         else { throw failure("Missing first tile") }
         AXUIElementPerformAction(tile, kAXPressAction as CFString)
+        key(pid, 49) // Space selects the focused photo.
         try await wait("first photo selection") {
             (ax(tile, kAXValueAttribute) as? String)?.hasPrefix("Selected") == true
         }

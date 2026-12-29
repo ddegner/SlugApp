@@ -923,6 +923,7 @@ final class ReviewInteractionUITests: XCTestCase {
         XCTAssertTrue(grid.waitForExistence(timeout: 5))
         let second = fixture.gridPhoto(2)
         second.click()
+        fixture.app.typeKey("d", modifierFlags: .command)
         fixture.app.typeKey(.rightArrow, modifierFlags: .shift)
         fixture.app.typeKey("v", modifierFlags: [.command, .shift])
         let review = fixture.app.windows["review"]
@@ -980,6 +981,8 @@ final class ReviewInteractionUITests: XCTestCase {
         try await fixture.wait { !batchApply.isEnabled && headline.value as? String == "For both photos" }
         let fourth = fixture.gridPhoto(4)
         fourth.click()
+        XCTAssertTrue(batchApply.exists && second.isSelected && !fourth.isSelected)
+        fixture.app.typeKey("d", modifierFlags: .command)
         try await fixture.wait { !batchApply.exists && !review.textViews["selection-caption"].exists }
         // The I shortcut in Preview temporarily revealed its own Caption editor.
         // Reveal it here as well if the contact sheet started with Metadata collapsed.

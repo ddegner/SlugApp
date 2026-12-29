@@ -146,7 +146,7 @@ final class PhotoContextMenuUITests: XCTestCase {
         let app = fixture.app
         let photo = fixture.gridPhoto(named: image.lastPathComponent)
         try await fixture.wait { photo.exists && photo.isHittable }
-        photo.click()
+        try await fixture.selectOnly(photo)
         app.typeKey(.delete, modifierFlags: .command)
         XCTAssertFalse(app.buttons["Move to Trash"].exists)
         try await fixture.wait {

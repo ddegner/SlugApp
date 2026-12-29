@@ -284,7 +284,10 @@ private struct SurveyPhoto: View {
         .accessibilityValue(entry.accessibilityValue(selected: selected))
         .accessibilityHint(active ? "Current photo" : "")
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
-        .accessibilityAction { workspace.chooseSurvey(capture.id) }
+        .accessibilityAction {
+            workspace.focusPhoto(in: .preview)
+            workspace.browsePhoto(capture.id, in: tab, mode: .survey)
+        }
         .accessibilityAction(named: Text(ShortcutCommand.removeFromSurvey.title)) {
             workspace.removeSurveyAction(capture).perform()
         }
@@ -398,15 +401,15 @@ struct SurveyPointerSurface: NSViewRepresentable {
             }
             let tile = input.tiles[index]
             guard tile.contains(point) else { return }
-            if event.clickCount == 1, event.modifierFlags.intersection([.command, .shift, .option]).isEmpty,
-               let window {
+            let modifiers = event.modifierFlags.intersection([.command, .shift, .option])
+            if event.clickCount != 2, modifiers.isEmpty {
+                guard let window else { return }
                 input.workspace.windowRouter.thumbnailClick.begin(press.photo, in: input.tab, mode: .survey,
                                                                   workspace: input.workspace, window: window)
                 return
             }
             let location = CGPoint(x: (point.x - tile.minX) / tile.width, y: (point.y - tile.minY) / tile.height)
-            input.workspace.chooseSurvey(press.photo.id, modifiers: event.modifierFlags,
-                                         inspectAt: event.clickCount == 2 && event.modifierFlags.intersection([.command, .shift, .option]).isEmpty ? location : nil)
+            input.workspace.chooseSurvey(press.photo.id, modifiers: modifiers, inspectAt: modifiers.isEmpty ? location : nil)
         }
 
         override func mouseDragged(with event: NSEvent) {

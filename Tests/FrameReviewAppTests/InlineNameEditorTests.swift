@@ -19,7 +19,7 @@ struct InlineNameEditorTests {
         defer { workspace.close(tab) }
         workspace.preferences.thumbnailSize = 300
         tab.mode = .grid
-        tab.choose(tab.captures[0].id, extending: false, toggling: false)
+        tab.choose(tab.captures[1].id, extending: false, toggling: false)
 
         let controller = GridController(workspace: workspace, tab: tab)
         let scroll = try #require(controller.view as? NSScrollView)
@@ -51,11 +51,12 @@ struct InlineNameEditorTests {
         try #require(workspace.renameProblem(for: [tab.captures[0]], in: tab) == nil)
         let clickPoint = overlay.convert(NSPoint(x: hit.midX, y: hit.midY), to: nil)
 
-        // Single-click selects without entering inline edit mode.
+        // Clicking the name browses without selecting the photo or starting a rename.
         try clickGrid(grid, count: 1, at: clickPoint, in: window)
         try await Task.sleep(for: .milliseconds(25))
         #expect(descendants(firstTile.view).compactMap { $0 as? InlineNameField }.isEmpty)
-        #expect(tab.selection == [tab.captures[0].id])
+        #expect(tab.focus == tab.captures[0].id)
+        #expect(tab.selection == [tab.captures[1].id])
 
         // Double-click opens shared InlineNameField and selects stem only.
         try clickGrid(grid, count: 2, at: clickPoint, in: window)

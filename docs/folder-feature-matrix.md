@@ -70,7 +70,7 @@ You can cull, compare, inspect at 100%, rate, apply caption templates, print and
 | Contact Sheet, thumbnail sizing, Folders and Details | Yes | Yes |
 | Group known RAW + JPEG or HIF pairs and their sidecars | Yes | Yes |
 | Hover for filenames, sizes and access warnings | Yes | Yes |
-| Browse with arrows, toggle with Space or ⌘-click, select ranges, select all or deselect | Yes | Yes |
+| Browse with a click or the arrows, toggle with Space or ⌘-click, select ranges, select all or deselect | Yes | Yes |
 | Open Preview with Return or a double-click and keep the selection | Yes | Yes |
 | Preload thumbnails while scrolling | Favors the direction of travel. The limit varies from 24 to 120 nearby requests with thumbnail size | Same scheduling. Visible photos take priority over background requests |
 | Preload Fit previews | Up to 36 ahead and 5 behind, adapting to direction | Same lookahead, using server previews and the Mac’s cache |

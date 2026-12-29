@@ -27,9 +27,9 @@ Each square on the Contact Sheet represents **one photograph**. It can be a RAW 
 
 **Scrolling preserves selection. Filtering narrows it.** When a photograph is filtered out, it leaves the selection. Clearing the filter brings the photograph back without selecting it again.
 
-**Keyboard focus determines where my keystrokes go.** In the grid, the arrows change the focused image. When I move into Caption, the field takes keyboard focus and the focused image stays the same. Return starts a new line. Escape leaves the current task first. On the Contact Sheet with nothing to close, it clears my selection and keeps my place.
+**Keyboard focus determines where my keystrokes go.** When I move into Caption, the field takes keyboard focus and the focused image stays the same. Return starts a new line. Escape leaves the current task first. On the Contact Sheet with nothing to close, it clears my selection and keeps my place.
 
-**Equivalent gestures produce the same result.** In a thumbnail grid, Space and ⌘-click both toggle selection on the focused image. Return and a double-click both open it for inspection.
+**Equivalent gestures produce the same result.** On the Contact Sheet and Light Table, a single click moves focus just like the arrow keys. The corners move and my selection stays exactly as I left it. Space and ⌘-click toggle selection. Return and a double-click open the photo for inspection.
 
 **Navigation and inspection preserve selection.** I can browse, zoom in or inspect a photograph outside the selected group. When I return, my selection is exactly as I left it, even if it was empty.
 
@@ -55,7 +55,7 @@ Keep the photographs, files, fields, order and destination the photographer chos
 
 **Among thumbnails, I edit my selection. With nothing selected, I edit the focused image. When inspecting one photograph, I edit that photograph.** This holds for tags, stars, colors, captions and pasted metadata. Details names the photo or counts the group I’m editing.
 
-I can arrow through photos on the Contact Sheet or Light Table and caption each one without selecting it. Once I select A, I can look at C while finishing A’s caption. Ordinary browsing keeps my choices. When I’ve selected just one thumbnail, Save & Next moves my selection and focus to the next editable photo.
+I can click or arrow through photos on the Contact Sheet or Light Table and caption each one without selecting it. Once I select A, I can click C while finishing A’s caption. Ordinary browsing keeps my choices. When I’ve selected just one thumbnail, Save & Next moves my selection and focus to the next editable photo.
 
 With A and B selected and C focused, rating from the thumbnails changes A and B. Open C for inspection and only C receives the rating. Export still uses A and B. In Compare the reference stays pinned while I edit the candidate.
 

@@ -1789,6 +1789,44 @@ extension SurveyTests {
     }
 
     @Test(arguments: [ReviewMode.grid, .survey])
+    func thumbnailClickOnlyAsksWhenLeavingThePastedPhoto(mode: ReviewMode) async throws {
+        let fixture = try await Fixture()
+        defer { fixture.close() }
+        let (w, tab, photos) = (fixture.workspace, fixture.tab, fixture.photos)
+        if mode == .survey {
+            fixture.seedTags(photos)
+            w.showSurvey()
+        }
+        let window = NSWindow(contentRect: .zero, styleMask: .titled, backing: .buffered, defer: true)
+        let (a, c) = (photos[0], photos[2])
+        w.select(a.id, surfaceMode: mode)
+        await w.focusedMetadataTask?.value
+        w.editorialClipboard = EditorialClipboard(sourceName: "Source.jpg",
+            snapshot: .init(values: XMPMetadata(caption: "Pending"), creators: []))
+        w.rememberMetadataPasteFields([.metadata(.caption)])
+        w.pasteEditorialMetadata(surface: mode)
+        let paste = try #require(w.editorialPastes[a.id])
+        try #require(paste.draft.hasPendingChanges)
+
+        let click = w.windowRouter.thumbnailClick
+        click.begin(c, in: tab, mode: mode, workspace: w, window: window)
+        #expect(tab.focused(in: mode) == c && tab.selection == [a.id])
+        click.finish()
+        #expect(w.selectionMetadataState.departure == nil && w.editorialPastes[a.id] === paste)
+
+        click.begin(a, in: tab, mode: mode, workspace: w, window: window)
+        w.clearSelection(surfaceMode: mode, keepingFocus: true)
+        try #require(tab.selection.isEmpty && tab.focused(in: mode) == a)
+        click.begin(c, in: tab, mode: mode, workspace: w, window: window)
+        click.finish()
+        let departure = try #require(w.selectionMetadataState.departure)
+        #expect(tab.focused(in: mode) == a && tab.selection.isEmpty)
+        w.resolveSelectionMetadataDeparture(departure, decision: .discard)
+        #expect(tab.focused(in: mode) == c && tab.selection.isEmpty && tab.anchor == nil)
+        #expect(!FileManager.default.fileExists(atPath: a.sidecar.path))
+    }
+
+    @Test(arguments: [ReviewMode.grid, .survey])
     func selectionChangesKeepingTheSamePasteTargetDoNotPrompt(mode: ReviewMode) async throws {
         let fixture = try await Fixture()
         defer { fixture.close() }

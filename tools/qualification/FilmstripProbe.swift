@@ -131,6 +131,7 @@ func key(_ pid: Int32, _ code: CGKeyCode) {
     }
     let tile = try await findTile("Frame_000001.jpg", inFilmstrip: false)
     try click(pid, tile)
+    key(pid, 49) // Space selects the focused photo.
     try await wait("first photo selection") {
       (ax(tile, kAXValueAttribute) as? String)?.hasPrefix("Selected") == true
     }

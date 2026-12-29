@@ -3,6 +3,39 @@ import XCTest
 
 @MainActor
 final class SurveyUITests: XCTestCase {
+    func testPlainClickMovesOnlyFocusOnTheSheetAndLightTable() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        try await fixture.start(openPreview: false, selectFirstPhoto: false)
+        let app = fixture.app
+
+        func checkBrowsing(_ a: XCUIElement, _ b: XCUIElement, _ c: XCUIElement) async throws {
+            try await fixture.wait { a.isHittable && b.isHittable && c.isHittable }
+            c.click()
+            XCTAssertFalse(a.isSelected || b.isSelected || c.isSelected)
+            app.typeKey(" ", modifierFlags: [])
+            try await fixture.wait { c.isSelected && !a.isSelected && !b.isSelected }
+            XCUIElement.perform(withKeyModifiers: .command) { a.click() }
+            try await fixture.wait { a.isSelected && c.isSelected }
+            c.click()
+            b.click()
+            XCTAssertTrue(a.isSelected && !b.isSelected && c.isSelected)
+            app.typeKey(" ", modifierFlags: [])
+            try await fixture.wait { a.isSelected && b.isSelected && c.isSelected }
+        }
+
+        try await checkBrowsing(fixture.gridPhoto(1), fixture.gridPhoto(2), fixture.gridPhoto(3))
+        app.typeKey("t", modifierFlags: [])
+        app.typeKey("d", modifierFlags: .command)
+        app.typeKey("n", modifierFlags: [])
+        let table = app.windows["Light Table"]
+        func photo(_ index: Int) -> XCUIElement {
+            table.descendants(matching: .any).matching(
+                NSPredicate(format: "label == %@", ReviewUIFixture.filename(index))).firstMatch
+        }
+        try await checkBrowsing(photo(1), photo(2), photo(3))
+    }
+
     func testSharedSelectionWithBothWindowsOpen() async throws {
         let fixture = try ReviewUIFixture()
         defer { fixture.stop() }
@@ -74,14 +107,14 @@ final class SurveyUITests: XCTestCase {
         let edits = try FileManager.default.contentsOfDirectory(atPath: fixture.root.path).filter { $0.hasSuffix(".xmp") }
         XCTAssertEqual(Set(edits), Set(tagged.map(\.lastPathComponent)))
         photo(1).click()
-        try await fixture.wait { sheetShows(4, "Unselected, Untagged") && sheetShows(1, "Selected, Tagged") }
+        XCTAssertTrue(sheetShows(4, "Selected, Untagged") && sheetShows(1, "Selected, Tagged"))
         app.typeKey("/", modifierFlags: [])
         try await fixture.wait { !photo(1).exists && photo(2).exists }
         record(table, "Light Table after removing the last selected photo")
         XCTAssertFalse(photo(2).isSelected)
         XCTAssertFalse(photo(3).isSelected)
         XCTAssertTrue(sheetShows(1, "Unselected, Untagged"), String(describing: fixture.gridPhoto(1).value))
-        XCTAssertTrue(sheetShows(4, "Unselected, Untagged"), String(describing: fixture.gridPhoto(4).value))
+        XCTAssertTrue(sheetShows(4, "Selected, Untagged"), String(describing: fixture.gridPhoto(4).value))
     }
 
     func testCompareTaggedPhotosInspectAndUndoUntagAll() async throws {
@@ -134,6 +167,9 @@ final class SurveyUITests: XCTestCase {
         try await fixture.wait { viewer.exists }
         app.typeKey("-", modifierFlags: .command)
         try await fixture.wait { photo.exists && !viewer.exists }
+        XCTAssertFalse(photo.isSelected)
+        app.typeKey(" ", modifierFlags: [])
+        try await fixture.wait { photo.isSelected }
         app.typeKey("/", modifierFlags: [])
         try await fixture.wait { tagCount(3) }
         app.typeKey("u", modifierFlags: [.command, .shift])

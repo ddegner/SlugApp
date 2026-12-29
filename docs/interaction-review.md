@@ -58,7 +58,7 @@ Select A and B. Scrolling past B keeps it selected. [Filtering B out of the Cont
 
 When Preview is closed, `showPreview` opens the focused image via `openPreview`, matching Return and double-click. When Preview is already open, `showPreview` raises the window with its layout intact.
 
-**Double-click (implemented).** [Double-clicking a thumbnail](design-reference.md#keep-the-keyboard-with-the-work) inspects that photo without changing the selection. A single click chooses it. The [pointer tests](../Tests/FrameReviewAppTests/ThumbnailClickTests.swift) cover the sheet, arrangements and the Light Table.
+**Thumbnail clicks (implemented).** [A single click](design-reference.md#keep-the-keyboard-with-the-work) moves focus like the arrows. A double-click inspects the photo. Both preserve the selection. The [pointer tests](../Tests/FrameReviewAppTests/ThumbnailClickTests.swift) cover the sheet, arrangements and the Light Table.
 
 ### 6. Keyboard focus visibility and empty Folders (implemented)
 
@@ -68,7 +68,7 @@ When Preview is closed, `showPreview` opens the focused image via `openPreview`,
 
 ### 7. Light Table navigation (implemented) and filmstrip selection
 
-The [Light Table](../Sources/FrameReviewApp/Preview/SurveyCanvas.swift) now uses corners and gray like the sheet. Arrows browse, Space toggles one choice, Return inspects it and Escape returns to the arrangement. The [keyboard tests](../Tests/FrameReviewAppTests/SurveyTests.swift) check that inspection waits for a decision on a pending edit to two other photos.
+The [Light Table](../Sources/FrameReviewApp/Preview/SurveyCanvas.swift) now uses corners and gray like the sheet. Clicks and arrows browse, Space toggles one choice, Return inspects it and Escape returns to the arrangement. The [keyboard tests](../Tests/FrameReviewAppTests/SurveyTests.swift) check that inspection waits for a decision on a pending edit to two other photos.
 
 **Filmstrip (implemented).** The [filmstrip](../Sources/FrameReviewApp/Preview/PreviewFilmstrip.swift) shows the focused image and saved marks. Selection stays visible on the sheet.
 

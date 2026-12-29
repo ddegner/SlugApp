@@ -118,6 +118,7 @@ func waitUntil(_ name: String, _ predicate: () -> Bool) async throws {
         }
         let tile = elements(ui).first { (ax($0, kAXDescriptionAttribute) as? String)?.hasPrefix("Frame_000001.jpg") == true }!
         click(tile)
+        key(pid, 49) // Space selects the focused photo.
         try await waitUntil("initial selection") { (ax(tile, kAXValueAttribute) as? String)?.hasPrefix("Selected") == true }
         key(pid, 15)
         try await waitUntil("Preview") { title() == "Frame_000001" }

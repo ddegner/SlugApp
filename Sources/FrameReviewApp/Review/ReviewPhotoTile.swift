@@ -2,7 +2,7 @@ import AppKit
 import FrameReviewCore
 
 final class AccessiblePhotoTile: PhotoHoverSurface {
-    var onSelect: (() -> Void)?
+    var onPress: (() -> Void)?
     var onAppearanceChange: (() -> Void)?
     let pixelsView = NSView()
 
@@ -21,8 +21,8 @@ final class AccessiblePhotoTile: PhotoHoverSurface {
     }
 
     override func accessibilityPerformPress() -> Bool {
-        guard let onSelect else { return false }
-        onSelect()
+        guard let onPress else { return false }
+        onPress()
         return true
     }
 }
@@ -105,8 +105,8 @@ final class PhotoTile: NSCollectionViewItem {
     var showsThumbnailPlaceholder = false
     var imageReady: (() -> Void)?
 
-    var accessibilitySelect: (() -> Void)? {
-        didSet { surface.onSelect = accessibilitySelect }
+    var accessibilityPress: (() -> Void)? {
+        didSet { surface.onPress = accessibilityPress }
     }
 
     override init(nibName nibNameOrNil: NSNib.Name?, bundle nibBundleOrNil: Bundle?) {
@@ -320,7 +320,7 @@ final class PhotoTile: NSCollectionViewItem {
         surface.setAccessibilityRole(.cell)
         surface.setAccessibilitySelected(false)
         surface.setAccessibilityValue(nil)
-        accessibilitySelect = nil
+        accessibilityPress = nil
         imageReady = nil
     }
 }

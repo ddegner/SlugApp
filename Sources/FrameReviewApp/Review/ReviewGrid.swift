@@ -992,13 +992,13 @@ final class GridController: NSViewController, NSCollectionViewDelegate {
         }
     }
 
-    private func configureAccessibilitySelection(_ item: PhotoTile, id: String) {
-        item.accessibilitySelect = { [weak self] in
+    private func configureAccessibilityPress(_ item: PhotoTile, id: String) {
+        item.accessibilityPress = { [weak self] in
             guard let self, workspace.activeTab === tab, !workspace.hasReviewModal else { return }
             // An accessibility press should move the keyboard into photos just like a click.
             sheet.window?.makeFirstResponder(sheet)
             finishThumbnailZoomForInteraction()
-            selectFrame(id)
+            workspace.browsePhoto(id, in: tab, mode: .grid)
         }
     }
 
@@ -1032,7 +1032,7 @@ final class GridController: NSViewController, NSCollectionViewDelegate {
                 profile.recordThumbnail(at: index)
             }
         }
-        configureAccessibilitySelection(item, id: id)
+        configureAccessibilityPress(item, id: id)
         let previewImage = thumbnailZoomPreview?.anchor?.id == id ? thumbnailZoomPreview?.thumbnail : nil
         let selected = tab.selection.contains(id)
         let focused = tab.focus == id
@@ -1147,10 +1147,13 @@ final class GridController: NSViewController, NSCollectionViewDelegate {
         return item.dragImage
     }
 
-    func choose(at index: IndexPath, modifiers: NSEvent.ModifierFlags, opensPreview: Bool = false) {
-        guard let capture = capture(at: index), tab.position[capture.id] != nil else { return }
+    func click(_ capture: PhotoCapture, modifiers: NSEvent.ModifierFlags = [], opensPreview: Bool = false) {
+        guard tab.position[capture.id] != nil else { return }
         if opensPreview {
             workspace.presentOnePhoto(capture, in: tab)
+        } else if modifiers.isEmpty {
+            guard let window = view.window else { return }
+            workspace.windowRouter.thumbnailClick.begin(capture, in: tab, mode: .grid, workspace: workspace, window: window)
         } else {
             selectFrame(capture.id, modifiers: modifiers)
         }

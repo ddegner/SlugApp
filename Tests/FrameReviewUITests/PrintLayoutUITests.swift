@@ -16,7 +16,7 @@ final class PrintLayoutUITests: XCTestCase {
         let filename = ReviewUIFixture.filename(3)
         let third = fixture.gridPhoto(named: filename)
         try await fixture.wait { !window.exists && third.isHittable }
-        third.click()
+        try await fixture.selectOnly(third)
         let reopened = try await openPrint(in: fixture)
         let photo = reopened.descendants(matching: .any).matching(NSPredicate(format: "label ENDSWITH %@", filename)).firstMatch
         try await fixture.wait { photo.exists && reopened.buttons["Print…"].isEnabled }
@@ -144,7 +144,7 @@ final class PrintLayoutUITests: XCTestCase {
         let filename2 = ReviewUIFixture.filename(2)
         let second = fixture.gridPhoto(named: filename2)
         try await fixture.wait { second.isHittable }
-        second.click()
+        try await fixture.selectOnly(second)
         let reopened = try await openPrint(in: fixture)
         let photo = reopened.descendants(matching: .any).matching(NSPredicate(format: "label ENDSWITH %@", filename2)).firstMatch
         try await fixture.wait { photo.exists && reopened.buttons["Print…"].isEnabled }
