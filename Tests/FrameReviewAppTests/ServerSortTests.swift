@@ -51,6 +51,8 @@ private actor SortSession: ServerSession {
         return .fields(fields.filter { ids.contains($0.key) })
     }
     func connect() throws -> RemoteHello { throw RemoteError("Unexpected connection") }
+    func anotherVisit() throws -> any ServerSession { throw RemoteError("Unexpected visit") }
+    func releaseVisit() {}
     func disconnect() { releaseBatch() }
     func list(_ path: [String]) throws -> RemoteFolder { throw RemoteError("Unexpected listing") }
     func images(_ photos: [RemotePhoto], size: Int, preferPrimary: Bool) throws -> [String: ReviewImage] { throw RemoteError("Unexpected image") }

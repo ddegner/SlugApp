@@ -20,10 +20,14 @@ extension ServerReview {
             step = historyStore.begin(name, leases: [], targets: Set(keys), id: job)
             previous = nil
         } else {
-            guard let current = historyStore.next(command == .undo ? .undo : .redo),
-                  case .serverEdit(let receipt, _, _) = current.effect else { return nil }
+            guard let current = historyStore.next(command == .undo ? .undo : .redo) else { return nil }
             step = current
-            previous = receipt
+            if case .serverEdit(let receipt, _, _) = current.effect { previous = receipt }
+            else if command == .undo, submittedSteps[current.id]?.action === current {
+                // Reserve Undo against this job. A failed edit must never
+                // turn it into an Undo of the next older photograph.
+                previous = current.id
+            } else { return nil }
         }
         submittedSteps[job] = SubmittedStep(action: step, generation: historyStore.generation)
         return previous
@@ -62,12 +66,12 @@ extension ServerReview {
     }
 
     func canReplay(_ step: ReviewHistoryAction) -> Bool {
-        guard canNavigate, unresolved == nil, workspace?.serverReview === self else { return false }
+        guard canStartCommand, !dirty, !commands.contains(where: { $0.action != .edit }), workspace?.serverReview === self else { return false }
         switch step.effect {
         case .serverEdit(_, let nested, let files):
             return canEdit && (!nested || tab.includesSubfolders) && (files.map(supportsFileJob) ?? true)
         case .arrangement, .surveyRows, .templateLoad: return true
-        case nil: return !step.settled && submittedSteps.isEmpty
+        case nil: return !step.settled && (submittedSteps[step.id] == nil || canEdit)
         default: return false
         }
     }
@@ -75,7 +79,7 @@ extension ServerReview {
     func history(_ command: History) {
         let direction: ReviewHistoryDirection = command == .undo ? .undo : .redo
         guard command != .edit, let workspace, let step = historyStore.next(direction), canReplay(step) else { return }
-        if case .serverEdit = step.effect {
+        if step.effect?.serverReceipt != nil || submittedSteps[step.id]?.action === step {
             enqueue(command, patch: XMPPatch(), keys: [])
             return
         }

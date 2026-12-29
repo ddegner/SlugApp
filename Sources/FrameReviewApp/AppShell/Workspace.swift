@@ -38,6 +38,8 @@ final class Workspace {
     var serverReview: ServerReview?
     // Only serverReview supplies photos and commands to the current Contact Sheet.
     var idleServers: [UUID?: ServerReview] = [:]
+    var finishingServers: [ServerReview] = []
+    var serverVisits: [ServerReview] { [serverReview].compactMap { $0 } + idleServers.values + finishingServers }
     let printLayout: PrintLayoutModel
     @ObservationIgnored private var memoryPressureObserver: ReviewMemoryPressureObserver?
     let metadataSaves: MetadataSaveCoordinator
@@ -519,6 +521,7 @@ final class Workspace {
 
     func prepareToQuit(confirm: @escaping @MainActor (QuitPrompt) -> Bool = { _ in false }) -> Task<Bool, Never> {
         if let quitPreparation { return quitPreparation }
+        serverReview?.endMetadataEditing()
         let move = exports.applicationMoveTask
         quitPhase = .confirming
         let preparation = Task {
@@ -527,7 +530,7 @@ final class Workspace {
                 quitPreparation = nil
                 if !ready { quitPhase = .idle }
             }
-            if let review = serverReview, !(await review.readyToQuit()) { return false }
+            for review in serverVisits { if !(await review.readyToQuit()) { return false } }
             if batchEditor.busy {
                 guard confirm(.finishTemplate) else { return false }
                 await batchEditor.waitForAllRuns()

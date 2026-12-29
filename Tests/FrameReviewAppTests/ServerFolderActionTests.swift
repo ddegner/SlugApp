@@ -46,6 +46,33 @@ extension ServerSessionTests {
         }
     }
 
+    @Test func queuedCaptionFollowsTheVerifiedMoveOfItsOpenFolder() async throws {
+        try await fixture { root, _, session, server in
+            let original = try makeFolder("Day", in: root)
+            server.open(["Day"])
+            try await eventually { !server.loading && server.fields.count == 1 }
+            let photo = try #require(server.tab.focused)
+            await session.holdSaves(true)
+            defer { Task { await session.holdSaves(false) } }
+            server.changeCaption("First", keys: [photo.id])
+            server.applyMetadata()
+            try await eventually { server.pending != nil }
+            _ = try #require(server.changeFolder(["Day"], operation: .rename("Final")))
+            server.changeCaption("Final caption", keys: [photo.id])
+            server.applyMetadata()
+            #expect(server.queued == 3)
+            await session.holdSaves(false)
+            try await eventually { !server.busy }
+            let result = root.appending(path: "Final/One.jpg.xmp")
+            #expect(try await XMPStore().read(result).metadata.caption == "Final caption")
+            #expect(!FileManager.default.fileExists(atPath: original.path))
+            #expect(server.tab.focus == photo.id && server.undo.count == 3 && server.unfinishedEdits.isEmpty)
+            server.history(.undo)
+            try await eventually { !server.busy }
+            #expect(try await XMPStore().read(result).metadata.caption == "First")
+        }
+    }
+
     @Test func folderOnServerMenuTargetsTheClickedBranchAndKeepsBothSidesOfAMove() async throws {
         try await fixture { root, _, session, server in
             try makeFolder("Day", in: root)

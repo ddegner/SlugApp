@@ -134,6 +134,50 @@ extension SlugWorkerTests {
         }
     }
 
+    func testOtherFolderCanReadDuringSaveAndUndoButCannotTakeOverTheWriter() throws {
+        try fixture { root, _, worker in
+            let child = root.appendingPathComponent("Next")
+            try FileManager.default.createDirectory(at: child, withIntermediateDirectories: false)
+            try jpeg.write(to: child.appendingPathComponent("A0.jpg"))
+            for index in 0..<35 { try jpeg.write(to: root.appendingPathComponent("A\(index).jpg")) }
+            let ids = try listing(worker).photos.map(\.id)
+            let save = UUID(), visit = UUID()
+            let request = RemoteCommand.save(job: save, ids: ids, policy: .sidecar,
+                patch: .init(caption: .set("Original folder")), order: order, reportProgress: true)
+            guard case .templateProgress(let cursor) = try worker.execute(request),
+                  case .folder(let next) = try worker.execute(.visit(id: visit, request: .list(path: ["Next"], known: nil)))
+            else { return XCTFail() }
+            let id = try XCTUnwrap(next.photos.first?.id)
+            func checkChild() throws {
+                guard case .fields(let fields) = try worker.execute(.visit(id: visit, request: .fields(ids: [id], order: order))),
+                      case .previews(let tiles) = try worker.execute(.visit(id: visit, request: .previews(ids: [id], size: 384)))
+                else { return XCTFail() }
+                XCTAssertNil(try XCTUnwrap(fields[id]).values.caption)
+                XCTAssertNotNil(tiles[id])
+                XCTAssertThrowsError(try worker.execute(.visit(id: visit, request: request)))
+                XCTAssertThrowsError(try worker.execute(.releaseVisit(id: nil)))
+            }
+            try checkChild()
+            XCTAssertThrowsError(try worker.execute(.visit(id: visit, request: .continueTemplate(progress: cursor, stop: true))))
+            var reply = try worker.execute(.continueTemplate(progress: cursor, stop: false))
+            while case .templateProgress(let next) = reply {
+                reply = try worker.execute(.continueTemplate(progress: next, stop: false))
+            }
+            guard case .result(let done) = reply else { return XCTFail() }
+            XCTAssertEqual(done.saved.count, ids.count)
+            let undo = RemoteCommand.undo(job: UUID(), previous: save, reportProgress: true)
+            guard case .templateProgress(let step) = try worker.execute(undo) else { return XCTFail() }
+            try checkChild()
+            let partial = try result(worker, .continueTemplate(progress: step, stop: true))
+            XCTAssertEqual(partial.stopped, true)
+            XCTAssertEqual(partial.saved.count, step.verified)
+            XCTAssertEqual(try result(worker, undo).saved, partial.saved)
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: child.path), ["A0.jpg"])
+            _ = try worker.execute(.releaseVisit(id: visit))
+            XCTAssertThrowsError(try worker.execute(.visit(id: visit, request: .fields(ids: [id], order: order))))
+        }
+    }
+
     func testSaveCheckpointAllowsReadsAndSurvivesStopOrLostReply() throws {
         for stop in [true, false] {
             try fixture { root, state, worker in
@@ -145,6 +189,14 @@ extension SlugWorkerTests {
                     patch: .init(caption: .set("Once")), order: order, reportProgress: true)
                 guard case .templateProgress(let cursor) = try worker.execute(save) else { return XCTFail() }
                 XCTAssertTrue((1...32).contains(cursor.verified))
+                let first = try XCTUnwrap(rows.first)
+                guard case .previews(let current) = try worker.execute(.previews(ids: [first.id], size: 384,
+                        revisions: [first.id: first.revision])),
+                      case .previews(let stale) = try worker.execute(.previews(ids: [first.id], size: 384,
+                        revisions: [first.id: "unrelated"])),
+                      case .trashBatches = try worker.execute(.listTrashWithFolders) else { return XCTFail() }
+                XCTAssertNotNil(current[first.id])
+                XCTAssertTrue(stale.isEmpty)
                 let pending = try XCTUnwrap(ids.last)
                 guard case .fields(let fields) = try worker.execute(.fields(ids: [pending], order: order)),
                       case .previews(let tiles) = try worker.execute(.previews(ids: [pending], size: 384)) else { return XCTFail() }

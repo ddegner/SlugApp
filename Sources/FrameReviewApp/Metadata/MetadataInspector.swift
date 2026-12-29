@@ -17,7 +17,7 @@ extension CreatorSuggestion {
     @MainActor init?(_ field: InspectorField, server: ServerReview, photoID: String) {
         // An explicit clear looks empty, even while its save is in flight.
         guard let workspace = server.workspace, server.readyForEditing([photoID]),
-              !server.draft.isPaste, server.draft.edits[field] == nil, server.draftSent?[field] == nil else { return nil }
+              !server.draft.isPaste, server.draft.edits[field] == nil, !server.submitted(field, for: photoID) else { return nil }
         self.init(field, state: server.value(for: field, keys: [photoID]), defaults: workspace.ingestCreatorDefaults)
     }
 
@@ -342,7 +342,7 @@ struct MetadataInspector: View {
     }
 
     private func isSaving(_ snapshot: InspectorPresentationSnapshot, session: SelectionMetadataSession?) -> Bool {
-        if let server { return server.draftSent != nil }
+        if server != nil { return false }
         if let session { return session.isSaving }
         guard snapshot.pending, let photo = snapshot.capture else { return false }
         return workspace.editorialPastes[photo.id]?.canFollowMark(in: workspace.marksStore) != true

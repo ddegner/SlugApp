@@ -13,6 +13,46 @@ extension ServerSessionTests {
         return try #require(workspace.dropTransferTask)
     }
 
+    @Test func serverDropReservesItsFolderBeforeReceivingFiles() async throws {
+        try await fixture { root, workspace, session, server in
+            let source = root.deletingLastPathComponent().appending(path: "Notes.txt")
+            try Data([1, 2, 3]).write(to: source)
+            let child = root.appending(path: "Child")
+            try FileManager.default.createDirectory(at: child, withIntermediateDirectories: false)
+            await session.holdUpload(true)
+            defer { Task { await session.holdUpload(false) } }
+            let photo = server.tab.visible[0]
+            let receiving = try drop([source], into: server.tab.lease.url, in: workspace)
+            let rating = try #require(workspace.registerReviewMark(.rating(4), for: [photo], in: server.tab, mode: .grid))
+            #expect(server.commands.first?.files == .upload && server.commands.last?.status.isQueued == true)
+            server.open(["Child"])
+            try await eventually { workspace.serverReview?.path == ["Child"] }
+            #expect(await session.saveCount == 0)
+            await session.holdUpload(false)
+            await receiving.value
+            await rating.value
+            try await eventually { workspace.finishingServers.isEmpty }
+            #expect(try Data(contentsOf: root.appending(path: "Notes.txt")) == Data([1, 2, 3]))
+            #expect(try FileManager.default.contentsOfDirectory(atPath: child.path).isEmpty)
+            #expect(try await XMPStore().read(root.appending(path: "A0.jpg.xmp")).metadata.rating == 4)
+        }
+    }
+
+    @Test func stoppingAnUploadBeforeDeliveryReleasesTheNextCommand() async throws {
+        try await fixture { root, workspace, _, server in
+            let target = try #require(ServerDropTarget(server.tab.lease.url, in: workspace))
+            let receiving = try #require(target.reserveUpload(UUID()))
+            defer { receiving.files.finish() }
+            let photo = try #require(server.tab.focused)
+            _ = try #require(workspace.registerReviewMark(.rating(5), for: [photo], in: server.tab, mode: .grid))
+            await Task.yield()
+            workspace.stopJob(try #require(server.copyStatus))
+            try await eventually { !server.busy }
+            #expect(server.undo.count == 1)
+            #expect(try await XMPStore().read(root.appending(path: "A0.jpg.xmp")).metadata.rating == 5)
+        }
+    }
+
     @Test func serverDropReceivesOnlyExplicitFilesAndUndoKeepsTheMacOriginals() async throws {
         try await fixture { root, workspace, session, server in
             let source = root.deletingLastPathComponent()

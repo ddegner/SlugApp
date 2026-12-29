@@ -26,6 +26,25 @@ extension SlugWorkerTests {
         return value
     }
 
+    func testQueuedDestinationsSurviveBrowsingWithoutRetargeting() throws {
+        try fixture { root, _, worker in
+            try jpeg.write(to: root.appendingPathComponent("A.jpg"))
+            for name in ["First", "Second"] {
+                try FileManager.default.createDirectory(at: root.appendingPathComponent(name), withIntermediateDirectories: false)
+            }
+            let photos = try listing(worker).photos
+            let first = try parent(worker, ["First"])
+            guard case .copyParent(let second) = try worker.execute(.copyParent(path: ["Second"], retaining: [first.token]))
+            else { return XCTFail() }
+            for choice in [first, second] {
+                let receipt = try runCopy(worker, copy(photos, to: choice, folder: nil))
+                XCTAssertEqual(receipt.copy?.destination, choice.path)
+                XCTAssertEqual(receipt.saved.count, 1)
+                XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent(choice.path[0] + "/A.jpg")), jpeg)
+            }
+        }
+    }
+
     func testCopyPreservesGroupBytesTimesAndSelectionAndCanUndoRedoAfterListing() throws {
         try fixture { root, _, worker in
             let raw = Data(repeating: 83, count: 2_200_011)

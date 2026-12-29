@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 import FrameReviewCore
 
 /// A photo has the same members whether the destination is on the Mac
@@ -113,6 +114,26 @@ final class ServerDownloadPicker: NSObject, NSOpenSavePanelDelegate, NSTextField
     }
 }
 
+@MainActor @Observable
+final class ServerDownload {
+    var status: JobStatus
+    @ObservationIgnored var task: Task<Void, Never>?
+
+    init(_ status: JobStatus) { self.status = status }
+
+    func progress(_ count: Int, total: Int) {
+        status.progress = .init(completed: count, total: total)
+        if count == total { status.canStop = false }
+    }
+
+    func stop() {
+        guard status.canStop else { return }
+        status.canStop = false
+        status.phase = .stopping
+        task?.cancel()
+    }
+}
+
 extension ServerReview {
     /// Resolve only folders needed by the chosen file types. Check the
     /// entire set before two photos can land at the same path or silently
@@ -138,88 +159,91 @@ extension ServerReview {
         return targets
     }
 
-    func acceptDownload(_ rows: [RemotePhoto], picker: ServerDownloadPicker, parent: URL) {
+    func acceptDownload(_ photos: [PhotoCapture], picker: ServerDownloadPicker, parent: URL) {
         do {
             let name = try picker.subfolder(in: parent)
-            let transfers = picker.transfers(for: rows)
-            guard !transfers.isEmpty else { return }
+            let choice = ServerFileSelection(picker.components, sidecars: picker.includesSidecars)
+            let selected = photos.filter { photo in rows[photo.id].flatMap(choice.transfer) != nil }
+            guard !selected.isEmpty else { return }
             let lease = FolderLease(parent)
             guard let root = IngestDirectorySnapshot(lease.url) else { throw RemoteError("Choose the download folder again.") }
             let template = picker.template(in: parent)
             let save = picker.saveTemplate.state == .on ? template : nil
-            let checkNames = name != nil || rows.contains { !$0.relativeFolder.isEmpty }
-            let paths = checkNames ? Dictionary(uniqueKeysWithValues: rows.map {
-                ($0.id, template.keepSubfolders == true ? $0.relativeFolder : [])
-            }) : nil
             let destination = name.map { root.url.appendingPathComponent($0, isDirectory: true) } ?? root.url
             message = nil
-            download(transfers, root: root, parent: lease, to: destination, paths: paths,
+            download(selected, choice: choice, root: root, parent: lease, to: destination, keep: template.keepSubfolders == true,
                      open: template.options.completion == .open, save: save)
         } catch { message = error.localizedDescription }
     }
 
     func stopDownload() {
-        guard downloadStatus?.canStop == true else { return }
-        downloadStatus?.canStop = false
-        downloadStatus?.phase = .stopping
-        downloadTask?.cancel()
+        for download in downloads { download.stop() }
     }
 
-    private func downloadProgress(_ count: Int, total: Int) {
-        downloadStatus?.progress = .init(completed: count, total: total)
-        if count == total { downloadStatus?.canStop = false }
-    }
-
-    private func download(_ selected: [RemoteDownload], root: IngestDirectorySnapshot, parent: FolderLease,
-                          to destination: URL, paths: [String: [String]]?, open: Bool, save: ServerDownloadTemplate?) {
-        let total = selected.count
+    private func download(_ photos: [PhotoCapture], choice: ServerFileSelection, root: IngestDirectorySnapshot,
+                          parent: FolderLease, to destination: URL, keep: Bool, open: Bool, save: ServerDownloadTemplate?) {
+        let total = photos.count
+        let request = ServerImageRequest(PhotoFileSelection(photos, lease: tab.lease), prefersPairedJPEG: false, wholeCapture: true)
+        let read = reserveRead(request)
         let job = JobStatus(id: UUID(), workflow: .application, phase: .preparing,
                             progress: .init(completed: 0, total: total), destination: destination.path,
                             canStop: true, titleOverride: "Downloading photos")
-        downloadStatus = job
-        transferring = true
-        downloadTask = Task {
+        let transfer = ServerDownload(job)
+        transfer.status.isQueued = read.predecessor != nil
+        downloads.append(transfer)
+        transfer.task = Task {
             defer {
                 withExtendedLifetime(parent) {}
-                downloadTask = nil
-                downloadStatus = nil
-                transferring = false
+                transfer.task = nil
+                downloads.removeAll { $0 === transfer }
+                finishRead(read)
             }
             do {
-                try Task.checkCancellation()
+                try await waitForImageSources(read)
+                let sources = try request.inputs.captures.map { photo -> RemotePhoto in
+                    guard tab.byID[photo.id] == photo, let row = rows[photo.id] else { throw XMPStoreError.sourceChanged }
+                    return row
+                }
+                let selected = sources.compactMap(choice.transfer)
+                guard selected.count == total else { throw XMPStoreError.sourceChanged }
+                transfer.status.isQueued = false
+                let checkNames = destination != root.url || sources.contains { !$0.relativeFolder.isEmpty }
+                let paths = checkNames ? Dictionary(uniqueKeysWithValues: sources.map {
+                    ($0.id, keep ? $0.relativeFolder : [])
+                }) : nil
                 let target = try await ExportSubfolder.prepare(destination.path, in: root)
                 let targets: [IngestDirectorySnapshot]
                 if let paths {
                     targets = try await Self.prepareDownload(selected, paths: paths, in: target)
                 } else { targets = [] }
                 try Task.checkCancellation()
-                downloadStatus?.phase = .running
+                transfer.status.phase = .running
                 if targets.isEmpty {
                     _ = try await client.downloadCopies(selected, to: target.url, expected: target) { count in
-                        await self.downloadProgress(count, total: total)
+                        await transfer.progress(count, total: total)
                     }
                 } else {
                     for (index, photo) in selected.enumerated() {
                         try Task.checkCancellation()
                         let folder = targets[index]
                         _ = try await client.downloadCopies(photo, to: folder.url, expected: folder)
-                        downloadProgress(index + 1, total: total)
+                        transfer.progress(index + 1, total: total)
                     }
                 }
                 guard IngestDirectorySnapshot(target.url) == target else {
                     throw RemoteError("The download folder changed. Check the saved copies.")
                 }
-                guard let workspace, workspace.serverReview === self, !workspace.isQuitting else { return }
+                guard let workspace else { return }
                 if let save { workspace.rememberDownloadTemplate(save, parent: parent) }
-                if open {
+                if open, isActive, !workspace.isQuitting {
                     let lease = FolderLease(target.url, parent: parent)
                     if targets.contains(where: { $0 != target }) { workspace.setFolderIncludesSubfolders(true, at: target.url) }
                     workspace.finishCopyPhotos(at: lease, action: .open)
                 }
-                downloadStatus?.phase = .done
-                if let status = downloadStatus { workspace.showJobOutcome(status) }
+                transfer.status.phase = .done
+                workspace.showJobOutcome(transfer.status)
             } catch {
-                guard var outcome = downloadStatus else { return }
+                var outcome = transfer.status
                 let stopped = Task.isCancelled || error is CancellationError
                 outcome.phase = stopped ? .stopped : .failed
                 outcome.canStop = false
@@ -228,7 +252,7 @@ extension ServerReview {
                 let result = "\(count) of \(total) photos saved in \(destination.path)."
                 outcome.message = stopped ? result : "\(error.localizedDescription) \(result)"
                 message = stopped ? "Download stopped. \(result)" : outcome.message
-                if workspace?.serverReview === self { workspace?.showJobOutcome(outcome) }
+                workspace?.showJobOutcome(outcome)
             }
         }
     }

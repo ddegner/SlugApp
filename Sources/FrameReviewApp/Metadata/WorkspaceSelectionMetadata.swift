@@ -228,7 +228,7 @@ extension Workspace {
         matchingTarget includes: (String, PhotoCapture?) -> Bool
     ) -> SelectionMetadataDeparture.Edit? {
         if let server = serverReview, server.dirty, (tabID == nil || tabID == server.tab.id),
-           server.connected || server.pending == nil, !excludingSaves || server.draftSent == nil,
+           server.connected || server.pending == nil,
            server.draftTargets.contains(where: { includes($0, server.tab.byID[$0]) }) {
             return .remote(server)
         }
@@ -332,6 +332,7 @@ extension Workspace {
         let departure = request(edit)
         if case .remote(let server) = edit, server.draftTargets.count == 1 && server.connected && !server.draft.isPaste {
             server.endMetadataEditing()
+            if !server.dirty { return false }
         }
         // Apply and ⌘S already made the decision. Never present a choice while waiting for their write.
         if !waitForDepartureSave(departure) { state.departure = departure }
@@ -430,7 +431,7 @@ extension Workspace {
         case .discard:
             switch departure.edit {
             case .remote(let server):
-                guard serverReview === server, server.draftSent == nil else { state.departure = nil; return }
+                guard serverReview === server else { state.departure = nil; return }
                 server.discardDraft(refresh: false)
             case .selection(let session):
                 guard !session.isSaving else { return }
@@ -446,7 +447,10 @@ extension Workspace {
             let action = departureApplyAction(departure)
             guard action.isEnabled else { return }
             action.perform()
-            if !waitForDepartureSave(departure) { state.departure = nil }
+            if case .remote(let server) = departure.edit {
+                state.departure = nil
+                if !server.dirty { departure.resume() }
+            } else if !waitForDepartureSave(departure) { state.departure = nil }
         }
     }
 
@@ -456,10 +460,7 @@ extension Workspace {
         let save: Task<Void, Never>
         let succeeded: @MainActor () -> Bool
         switch departure.edit {
-        case .remote(let server):
-            guard let task = server.departureSave else { return false }
-            save = task
-            succeeded = { !server.dirty && server.pending == nil && server.unresolved == nil && server.connected }
+        case .remote: return false
         case .selection(let session):
             guard let task = session.saveTask, let execution = session.execution else { return false }
             save = task

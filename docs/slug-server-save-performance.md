@@ -1,5 +1,57 @@
 # A 2,000-photo Save and Undo on Archive-1
 
+## Working while the server saves · 29 December 2026
+
+The Mac used to wait for the current save to finish before accepting several commands or changing folders. It could already read another photo between Save replies. Build 82 keeps the command order and lets the photographer move on. It also returns progress during metadata Undo and Redo. On Archive-1 the extra turns during Undo had a measurable cost.
+
+### Time until the next action
+
+[The Mac test](../Tests/FrameReviewAppTests/ServerBackgroundTests.swift) uses 41 disposable photographs, starts a rating change on 40 and holds the first save reply for 500 ms. Each action starts a fresh run. The second column of timings uses the focused server suite on the final sources. The preview test inspects the last photo and waits for a decoded 1,280-pixel request. The caption test waits for editable fields and enters text. The command test submits Duplicate. The folder test waits for the child listing to be displayed by the review model. Stop measures both the immediate Activity change and the settled result.
+
+| Mac review controller | Build 81 | Build 82 |
+| --- | ---: | ---: |
+| View next photo | 63.23 ms | 58.97 ms |
+| Accept next command | 524.53 ms | 0.10 ms |
+| Type next caption | 30.54 ms | 35.90 ms |
+| Open child folder | 539.12 ms | 28.58 ms |
+| Show Stop requested | 0.39 ms | 0.06 ms |
+| Receive stopped result | 512.42 ms | 507.20 ms |
+
+Run `SLUG_MEASURE_SERVER=1 tools/qualification/run-tests.sh --filter heldSaveMeasurements` for the current implementation. This measures the controller with an in-process session, including its simulated read delays. It excludes physical keystrokes and screen presentation. Small differences in the fast paths vary with Mac load.
+
+### A live worker on each host
+
+A separate Mac client used the release worker over local pipes on macOS and a persistent SSH stream to Archive-1. During a 40-photo caption save, the client requested a preview and editable fields for the 41st photo at the first progress reply. It then followed each build’s folder rules. Build 81 finished the remaining save before listing the child. Build 82 listed it immediately in a separate visit on the same connection. Releasing the old visit costs one additional request after its work finishes. No extra request is needed to create a visit.
+
+| Time from request | Mac 81 | Mac 82 | Archive-1 81 | Archive-1 82 |
+| --- | ---: | ---: | ---: | ---: |
+| First Save progress | 27.10 ms | 24.94 ms | 917.07 ms | 905.64 ms |
+| Next preview reply | 3.54 ms | 3.34 ms | 82.45 ms | 75.28 ms |
+| Next caption fields | 1.33 ms | 1.09 ms | 58.91 ms | 39.76 ms |
+| Open child folder | 7.90 ms | 0.28 ms | 2,056.88 ms | 39.03 ms |
+| Stop reply from a progress boundary | 1.61 ms | 1.56 ms | 108.48 ms | 101.15 ms |
+
+Stop used a separate run with no intervening reads. It kept 32 verified photographs on the Mac and 11 on Archive-1 in both builds. A request during publication must also wait for the next safe boundary. In these Stop runs the first boundary took 24.96 and 24.18 ms on the Mac, 869.41 and 899.07 ms on Archive-1.
+
+### Full Save and Undo, 2,000 photos
+
+| Host and command | Build 81 | Build 82 | Round trips 81 → 82 |
+| --- | ---: | ---: | ---: |
+| Mac Save | 1.461 s | 1.352 s | 63 → 63 |
+| Mac Undo | 1.764 s | 0.966 s | 1 → 63 |
+| **Mac total** | **3.225 s** | **2.318 s** | **64 → 126** |
+| Archive-1 Save | 165.931 s | 161.907 s | 187 → 181 |
+| Archive-1 Undo | 139.711 s | 154.171 s | 1 → 175 |
+| **Archive-1 total** | **305.642 s** | **316.078 s** | **188 → 356** |
+
+Archive-1 Save took 4.024 s less. Undo took 14.460 s more. The two commands took 10.436 s longer together (3.4%). Previously the worker held the connection throughout Undo. With progress, the median interval between replies on Archive-1 was 866 ms during Save and 861 ms during Undo. The longest intervals were 2.452 s and 1.424 s. Disk and network stalls can extend these intervals. Each reply gives reads and Stop a turn. The cursor checks after 32 publications or 750 ms, whichever comes first, once the current photograph has settled.
+
+The baseline was `31c3185` (build 81). Both new workers used the same build 82 sources. Each timed run used fresh 752-byte JPEGs, a new XMP caption per photo and one Undo. We checked the caption and filename of all 2,000 sidecars, the exact Undo set, every original JPEG byte and the absence of extra files after Undo. The Linux runs used disposable fixtures in **Slug Server Test/State** on Archive-1. Each duration includes the final reply and decoding. It excludes connection setup, listing and independent verification. One pair per host with normal background work cannot separate network cost from variation in storage latency.
+
+Use [the batch tool](../tools/qualification/slug-server-metrics.py) with `--batches --progress` to exercise both progress loops. Its smaller groups and its 2,000-photo group also check receipt growth.
+
+## Earlier storage measurements
+
 **Performance and recovery checks · 28–29 December 2026 · build 80.** The slow part was waiting for storage. In the first measurement on Archive-1, the worker waited for syncs for 166.75 of 171.72 seconds during Save and 181.88 of 184.89 seconds during Undo. Rendering the caption took 2.14 seconds across 2,000 photographs. There were no full folder rescans during either command.
 
 ## Full commands over SSH

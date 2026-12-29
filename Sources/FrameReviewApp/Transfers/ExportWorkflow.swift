@@ -394,6 +394,7 @@ final class ExportWorkflow {
         let source = draft.remote
         let inputs = reserve(draft, excluding: excluded, destination: destinationSnapshot?.url,
                              beginRead: source == nil ? beginRead : nil)
+        source?.reserve(inputs)
         let downloads = source == nil ? 0 : inputs.captures.count
         let steps = inputs.captures.count + downloads
         activity = .preparing(jobID, completed: 0, total: steps)
@@ -402,6 +403,7 @@ final class ExportWorkflow {
         task = Task { [weak self] in
             guard let self else { return }
             defer {
+                source?.release()
                 activity = nil
                 stoppingPreparation = false
                 release(inputs)

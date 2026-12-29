@@ -75,7 +75,7 @@ struct ServerEditRecovery: View {
         if server.dirty && server.draftBlocked {
             Text(server.draftText).textSelection(.enabled)
         }
-        if server.dirty && (server.draftTargets.count <= 1 && !server.draft.isPaste || server.draftBlocked) && server.draftSent == nil {
+        if server.dirty && (server.draftTargets.count <= 1 && !server.draft.isPaste || server.draftBlocked) {
             HStack {
                 Button("Discard") { server.discardDraft() }
                 Button("Apply Draft") { server.applyMetadata() }.disabled(!server.canApplyDraft)

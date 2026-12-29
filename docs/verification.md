@@ -4,6 +4,18 @@
 
 Local signed builds and app tests used Apple silicon with macOS 27.2.1. App tests used generated or public camera fixtures and temporary destinations.
 
+## Slug Server background commands · 29 December 2026
+
+**[Show the intended change immediately](design-philosophy.md#separate-the-interface-from-the-worker).** The previous Mac client waited for the server queue before enabling several actions. One pending draft could represent more than one decision and a new listing could invalidate the current writer’s file identities. The Mac now admits the original instructions in order. Each submitted edit, file command and source read keeps its place. A different folder can use the same connection while the old visit finishes. A pending Undo targets only its own receipt.
+
+**[What the photographer can do](design-reference.md#slug-server).** Hold a save reply and correct one rating twice. Type three captions, including a return to the first value. Check six separate steps in history and verify each Undo and Redo. Caption, rename, export and caption again. The staged export must carry the renamed file and the earlier caption. Try both caption directions, Auto-advance, thumbnails, camera fields, navigation to a folder with identical filenames, a failed listing and a lost reply. Check [the reviewed files and selection](../Tests/FrameReviewAppTests/ServerBackgroundTests.swift), [the writer boundary across visits](../Tests/SlugWorkerTests/HistoryParityTests.swift) and [the actual timings](slug-server-save-performance.md).
+
+**Release check.** Unsigned disposable Mac app and RAW preview service, version 0.1.76 build 82. Both host workers required build 82. Normalized worker source SHA-256 was `2f73b162ac981abb1b58060527bdc5bd786dda8e0945ca1aa723574e55ffb2f5`. Both process checks exercised interrupted metadata publication, lost replies, paired RAW and JPEG, folder operations, Trash, Restore, uploads, Undo and Redo. On Archive-1 the Linux release suite passed 91 tests and skipped two camera tests. Both passed on a separate run with the four public camera fixtures. Verified removal of the disposable Archive-1 run, test containers and temporary tags. The deployed pair was unchanged.
+
+**Mac regression checks.** The full disposable run reported 1,702 app tests, 493 core tests and seven metadata rules tests with 38 skips across those suites. XCTest reported 92 worker tests and 222 core tests, including 12 optional skips. No failures. A local caption Undo test failed once during an earlier full run and passed on its own and on subsequent complete runs. The delayed Back test exposed an old visit clearing a newly loaded rating. After assigning private display keys on return, the rating, Selected filter and new caption all survived. The test checked both fields on disk.
+
+**Limits.** The camera and JPEG compatibility matrix, live application handoffs and multi-volume fixtures include opt-in tests outside this run. Timing the controller and SSH requests does not measure physical keyboard or screen latency. No installed session, production archive or power-loss experiment was used.
+
 ## Slug Server Save and Undo · 28–29 December 2026
 
 **[Protect the next keystroke and account for every edit](design-philosophy.md#slug-server).** Saving a caption on the server keeps the accepted order and gives the photographer one Undo. The worker may wait for the private file and its intent together. It still verifies and syncs each changed file before proceeding. Undo keeps the entire removed sidecar in its intent and commits the checked removal with one directory sync.

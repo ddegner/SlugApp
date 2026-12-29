@@ -472,7 +472,6 @@ struct WorkspaceStatusBar: View {
     private func photoCount(_ tab: ReviewTab) -> some View {
         if let server = workspace.serverReview, server.tab === tab {
             if server.filterRemaining > 0 { Text("Reading metadata · \(server.filterRemaining) left") }
-            if server.busy { ProgressView().controlSize(.small).accessibilityLabel("Working on remote photos") }
         }
         let arrivals = tab.visibleArrivals
         if tab.mode != .survey, !arrivals.isEmpty {

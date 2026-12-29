@@ -45,11 +45,13 @@ extension Workspace {
         guard !isQuitting, exports.draft === draft, exports.canPerformJobAction, canStartExport,
               let identity = FolderScanRootIdentity.identity(at: root.url) else { throw CancellationError() }
         let inputs = exports.reserve(draft, excluding: excluded, destination: root.url)
+        remote.reserve(inputs)
         let jobID = UUID()
         exports.serverHandoff = JobStatus(id: jobID, workflow: .application, phase: .preparing,
                                          progress: .init(completed: 0, total: count), destination: root.url.path,
                                          canStop: true, titleOverride: "Downloading for \(item.name)")
         defer {
+            remote.release()
             exports.release(inputs)
             exports.applicationOpenTask = nil
             exports.serverHandoff = nil

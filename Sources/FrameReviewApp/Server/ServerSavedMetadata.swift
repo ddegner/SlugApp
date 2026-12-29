@@ -20,7 +20,7 @@ extension RemoteMetadataOperation {
 extension ServerReview {
     private func savedMetadataProblem(_ photos: [PhotoCapture]) -> String? {
         guard supportsSavedMetadata else { return "Update Slug Server to use this metadata command." }
-        guard canEdit, canNavigate, !draft.isPaste else {
+        guard canEdit, canStartCommand, !draft.isPaste else {
             return writable ? "Finish the current edit or operation first." : "Connect with write access to change metadata."
         }
         guard !photos.isEmpty else { return "Select photos with saved metadata." }
@@ -34,7 +34,11 @@ extension ServerReview {
 
     func embeddingAction(_ format: MetadataEmbeddingFormat, in mode: ReviewMode) -> ReviewCommandAction {
         let targets = tab.editingTargets(in: mode).filter { format.member(of: $0) != nil && !$0.requiresImageSidecar }
-        guard !targets.isEmpty, targets.allSatisfy({ $0.reviewSidecar != nil }) else { return .unavailable }
+        guard !targets.isEmpty, targets.allSatisfy({ photo in
+            photo.reviewSidecar != nil ||
+                (dirty && canSubmitTyping && draftTargets == [photo.id] && policy.writesSidecar) ||
+                commands.contains { $0.writesSidecar && !$0.stopping && $0.request.inputs.contains(photo) }
+        }) else { return .unavailable }
         let problem = savedMetadataProblem(targets)
         return ReviewCommandAction(isEnabled: problem == nil, reason: problem) { [weak self, weak tab] in
             guard let self, let tab, self.tab === tab, self.workspace?.serverReview === self,

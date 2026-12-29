@@ -6,7 +6,7 @@ import Observation
 @MainActor @Observable
 final class PhotoFileSelection {
     private(set) var captures: [PhotoCapture]
-    let lease: FolderLease
+    private(set) var lease: FolderLease
     @ObservationIgnored private var positions: [String: Int]
 
     let duplicateInPlace: Bool
@@ -26,6 +26,15 @@ final class PhotoFileSelection {
     }
 
     func contains(_ photo: PhotoCapture) -> Bool { position(of: photo) != nil }
+
+    /// Follow a verified server folder move only when every issued member
+    /// survived the move. Preserve the original order and review keys.
+    func followServerFolder(to destination: FolderLease, matching: (PhotoCapture) -> PhotoCapture?) {
+        let moved = captures.compactMap(matching)
+        guard moved.map(\.id) == captures.map(\.id) else { return }
+        captures = moved
+        lease = destination
+    }
 
     /// Only the worker's verified source-to-photo mapping can replace paths.
     /// Apply it in one pass so a swap never consumes an already moved target.
@@ -161,6 +170,9 @@ extension Workspace {
 
     func displayFilename(for capture: PhotoCapture, member: URL? = nil) -> String {
         let file = member ?? capture.primary.url
+        if let stem = serverReview?.commands.reversed().lazy.compactMap({ $0.stopping ? nil : $0.names[capture.id] }).first {
+            return stem + "." + file.captureFileExtension
+        }
         for rename in transferWorkflow.renames.reversed() {
             if let name = rename.filename(for: capture, member: file) { return name }
         }

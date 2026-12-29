@@ -78,7 +78,7 @@ extension ServerSessionTests {
                 try await Task.sleep(for: .milliseconds(5))
             }
             let status = try #require(server.copyStatus)
-            #expect(status.canStop && !server.canEdit && !server.canNavigate)
+            #expect(status.canStop && server.canEdit && server.canNavigate)
             workspace.stopJob(status)
             #expect(server.copyStatus?.phase == .stopping)
             await session.holdCopy(false)

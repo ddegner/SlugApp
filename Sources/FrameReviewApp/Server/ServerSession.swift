@@ -6,6 +6,8 @@ protocol ServerSession: Actor {
     var peerID: String { get }
     func connect() async throws -> RemoteHello
     func disconnect() async
+    func anotherVisit() async throws -> any ServerSession
+    func releaseVisit() async
     func command(_ command: RemoteCommand) async throws -> RemoteReply
     func list(_ path: [String]) async throws -> RemoteFolder
     func listTree(_ path: [String]) async throws -> RemoteFolder
@@ -49,7 +51,9 @@ extension ServerSession {
     }
 }
 
-extension SlugClient: ServerSession {}
+extension SlugClient: ServerSession {
+    func anotherVisit() -> any ServerSession { SlugClient(sharing: self) }
+}
 
 extension RemotePhoto {
     /// An inspection reads only this member. A new rating in an XMP sidecar

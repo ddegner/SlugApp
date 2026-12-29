@@ -311,7 +311,7 @@ extension ServerSessionTests {
             let output = Task { try await self.printPDF(selection, in: workspace) }
             try await waitForTransfer(session)
             let folder = try #require(await session.downloadFolders.first)
-            #expect(server.renderingPrint && !server.canNavigate && !server.canEdit)
+            #expect(server.renderingPrint && !server.canNavigate && server.canEdit)
             output.cancel()
             await #expect(throws: CancellationError.self) { try await output.value }
             #expect(!FileManager.default.fileExists(atPath: folder.path))

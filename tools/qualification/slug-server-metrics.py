@@ -147,25 +147,34 @@ def measure_batch(count):
             except FileNotFoundError:
                 finished.wait(0.0005)
 
-    observer = threading.Thread(target=observe)
-    observer.start()
-    try:
+    def timed(request, expected):
         start = last = time.perf_counter()
-        response = ask(command)[0]
-        verified = 0
+        response = ask(request)[0]
+        verified = checked = 0
         intervals = []
         while "templateProgress" in response:
             cursor = response["templateProgress"]["_0"]
-            assert args.progress and cursor["job"] == job and verified < cursor["verified"] < count
-            verified = cursor["verified"]
+            assert args.progress and cursor["job"] == expected
+            assert verified <= cursor["verified"] < count and checked <= cursor["checked"] <= count
+            assert verified < cursor["verified"] or checked < cursor["checked"]
+            verified, checked = cursor["verified"], cursor["checked"]
             now = time.perf_counter()
             intervals.append(now - last)
             last = now
             response = ask({"continueTemplate": {"progress": cursor, "stop": False}})[0]
         end = time.perf_counter()
-        elapsed = end - start
         intervals.append(end - last)
-        result = response["result"]["_0"]
+        return response["result"]["_0"], end - start, intervals
+
+    def report_intervals(intervals):
+        if args.progress:
+            print(f"{len(intervals)} replies, median {statistics.median(intervals)*1000:.1f} ms, "
+                  f"longest {max(intervals)*1000:.1f} ms", flush=True)
+
+    observer = threading.Thread(target=observe)
+    observer.start()
+    try:
+        result, elapsed, intervals = timed(command, job)
     finally:
         finished.set()
         observer.join()
@@ -177,18 +186,18 @@ def measure_batch(count):
     assert not (journal / (job + ".progress")).exists()
     assert len(list(root.glob("*.xmp"))) == count
     print(f"{count} photos, Save {elapsed:.3f} s, {written:,} journal bytes, {written/count:.1f} per photo", flush=True)
-    if args.progress:
-        print(f"{len(intervals)} replies, median {statistics.median(intervals)*1000:.1f} ms, "
-              f"longest {max(intervals)*1000:.1f} ms", flush=True)
+    report_intervals(intervals)
     undo = str(uuid.uuid4()).upper()
-    start = time.perf_counter()
-    inverse = ask({"undo": {"job": undo, "previous": job}})[0]["result"]["_0"]
-    elapsed = time.perf_counter() - start
+    request = {"job": undo, "previous": job}
+    if args.progress:
+        request["reportProgress"] = True
+    inverse, elapsed, intervals = timed({"undo": request}, undo)
     assert inverse["job"] == undo and inverse["complete"] and not inverse["failures"] and not inverse.get("uncertain")
     assert set(inverse["saved"]) == set(result["saved"]) and len(inverse["saved"]) == count
     original = args.jpeg.read_bytes()
     assert len(list(root.iterdir())) == count and all((root / f"p{i:04d}.jpg").read_bytes() == original for i in range(count))
     print(f"{count} photos, Undo {elapsed:.3f} s, original bytes verified", flush=True)
+    report_intervals(intervals)
     return written/count
 
 

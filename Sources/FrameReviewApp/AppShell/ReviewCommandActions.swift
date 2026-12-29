@@ -687,7 +687,7 @@ extension Workspace {
         let lease = tab.lease
         if tab.isRemote {
             guard let server = serverReview, server.tab === tab else { return .unavailable }
-            let problem = server.imageReadProblem(for: photos)
+            let problem = server.previewProblem(for: photos)
             var action = ReviewCommandAction(isEnabled: problem == nil, reason: problem) {
                 self.openPhotosInPreview(photos, lease: lease)
             }

@@ -3,7 +3,7 @@ import FrameReviewCore
 
 extension ServerReview {
     func canChangeFolder(_ source: [String]) -> Bool {
-        guard supportsFolderJobs, canNavigate, canEdit, workspace?.serverReview === self,
+        guard supportsFolderJobs, canStartCommand, canEdit, workspace?.serverReview === self,
               source.starts(with: basePath), source.count > basePath.count, let name = source.last else { return false }
         return path.starts(with: source) || folders[Array(source.dropLast())]?.contains(name) == true
     }

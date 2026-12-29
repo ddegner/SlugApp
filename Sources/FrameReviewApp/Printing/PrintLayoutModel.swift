@@ -424,7 +424,9 @@ extension Workspace {
             guard let server = serverReview, server.tab.lease === selection.lease else {
                 throw RemoteError("Reopen Print Layout from the connected server folder.")
             }
-            try await server.waitForImageSources(request)
+            let read = server.reserveRead(request)
+            defer { server.finishRead(read) }
+            try await server.waitForImageSources(read)
             let indices = artwork.map { Set($0.pages.flatMap { $0.placements.map(\.sourceIndex) }) }
             let photos = try server.printSources(selection, indices: indices)
             if !preparing { server.renderingPrint = true }

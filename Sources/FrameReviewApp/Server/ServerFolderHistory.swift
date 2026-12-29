@@ -48,14 +48,21 @@ struct ServerFolderHistory {
     private var recent = [Path]()
 
     mutating func move(from path: Path, to destination: Path, direction: FolderHistoryMove,
-                       tab: ReviewTab, rows: [String: RemotePhoto]) -> Visit? {
+                       tab: ReviewTab, rows: [String: RemotePhoto], retiring: Bool = false) -> Visit? {
         guard tab.completedOnce, path != destination else { return nil }
         let settings = tab.reviewSettings
-        var keys = settings.selectedIDs ?? []
-        if let focus = settings.position?.captureID { keys.insert(focus) }
-        if let reference = settings.referenceID { keys.insert(reference) }
-        let pairs = keys.compactMap { key in rows[key].map { ($0.id, key) } }
-        visits[path] = Visit(settings: settings, keysByPhotoID: Dictionary(uniqueKeysWithValues: pairs))
+        if retiring {
+            // Back can arrive before the outgoing queue has cleared its
+            // marks. Restore by issued photo ID with fresh display keys.
+            let saved = settings.relocated(to: settings.folderPath, move: nil) { rows[$0]?.id }
+            visits[path] = Visit.restore(saved)
+        } else {
+            var keys = settings.selectedIDs ?? []
+            if let focus = settings.position?.captureID { keys.insert(focus) }
+            if let reference = settings.referenceID { keys.insert(reference) }
+            let pairs = keys.compactMap { key in rows[key].map { ($0.id, key) } }
+            visits[path] = Visit(settings: settings, keysByPhotoID: Dictionary(uniqueKeysWithValues: pairs))
+        }
         recent.removeAll { $0 == path }
         recent.append(path)
         if recent.count > FolderBrowserState.inactiveContextLimit { visits[recent.removeFirst()] = nil }

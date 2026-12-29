@@ -23,12 +23,12 @@ extension ServerReview {
         if !connected { reason = "Reconnect to the server." }
         else if !supportsCopyPhotos { reason = "Update Slug Server to copy within the share." }
         else if !writable { reason = "Copy on Server requires write access." }
-        else if !canNavigate || !canEdit { reason = "Finish the current operation first." }
+        else if !canStartCommand || !canEdit { reason = "Finish the current operation first." }
         else { reason = "Select up to 2,000 photos to copy." }
-        let photos = supportsCopyPhotos && canEdit && canNavigate ? workspace?.fileTargets(in: mode) ?? [] : []
+        let photos = supportsCopyPhotos && canEdit && canStartCommand ? workspace?.fileTargets(in: mode) ?? [] : []
         return .init(isEnabled: (1...2000).contains(photos.count), reason: reason) {
             [weak self, generation] in
-            guard let self, let workspace, workspace.serverReview === self, canNavigate, canEdit,
+            guard let self, let workspace, workspace.serverReview === self, canStartCommand, canEdit,
                   supportsCopyPhotos, self.generation == generation, let scope = copyScope,
                   workspace.serverCopyDraft == nil else { return }
             let selected = photos.compactMap { tab.byID[$0.id] == $0 ? rows[$0.id] : nil }
@@ -43,14 +43,7 @@ extension ServerReview {
     }
 
     func stopCopy(_ id: UUID? = nil) {
-        if let id, let index = waitingTrash.firstIndex(where: { $0.id == id }) {
-            waitingTrash[index].phase = .stopping
-            waitingTrash[index].canStop = false
-            return
-        }
-        guard id == nil || id == copyStatus?.id, copyStatus?.canStop == true else { return }
-        copyStatus?.canStop = false
-        copyStatus?.phase = .stopping
+        commands.first { $0.files != nil && (id == nil || $0.status.id == id) }?.stop()
     }
 
     func finishCopy(_ result: RemoteResult, action: History) {
@@ -98,6 +91,7 @@ extension ServerReview {
 final class ServerCopyDraft: Identifiable {
     let server: ServerReview
     let keys: [String]
+    let request: ServerImageRequest
     let photos: [RemotePhoto]
     let scope: String
     let generation: UUID
@@ -120,6 +114,8 @@ final class ServerCopyDraft: Identifiable {
          date: Date = Date(), timeZone: TimeZone = .current) {
         self.server = server
         self.keys = keys
+        let inputs = PhotoFileSelection(keys.compactMap { server.tab.byID[$0] }, lease: server.tab.lease)
+        request = ServerImageRequest(inputs, prefersPairedJPEG: false, wholeCapture: true)
         self.photos = photos
         self.scope = scope
         generation = server.generation
@@ -146,8 +142,9 @@ final class ServerCopyDraft: Identifiable {
 
     var current: Bool {
         server.workspace?.serverReview === server && server.copyScope == scope && server.generation == generation &&
-        server.supportsCopyPhotos && server.canEdit && server.canNavigate &&
-        zip(keys, photos).allSatisfy { server.rows[$0.0] == $0.1 }
+        server.supportsCopyPhotos && server.canEdit && server.canStartCommand &&
+        !request.failedSave && request.inputs.captures.count == keys.count &&
+        request.inputs.captures.allSatisfy { server.tab.byID[$0.id] == $0 }
     }
 
     var choice: CopyPhotoComponents? {
@@ -219,9 +216,8 @@ final class ServerCopyDraft: Identifiable {
         do { folder = try folderName() }
         catch { issue = error.localizedDescription; return nil }
         let selected = items(choice)
-        let plan = RemoteCopyPlan(parent: parent, subfolder: folder, keepSubfolders: keepSubfolders,
-                                  items: selected.map(\.1))
-        guard let work = server.enqueue(.edit, patch: XMPPatch(), keys: selected.map(\.0), files: .copy(plan),
+        let files = ServerFileRequest.copy(parent, folder, keepSubfolders, ServerFileSelection(choice, sidecars: sidecars))
+        guard let work = server.enqueue(.edit, patch: XMPPatch(), keys: selected.map(\.0), files: files,
                                         openCopies: options.completion == .open) else { return nil }
         if saveTemplate {
             var settings = options
@@ -266,7 +262,7 @@ extension ServerDestination {
             guard target.starts(with: server.basePath), current else {
                 throw RemoteError("Choose a destination again from the current folder.")
             }
-            let response = try await server.client.command(.copyParent(path: target))
+            let response = try await server.destination(at: target)
             guard attempt == browsing, !Task.isCancelled else { return }
             guard case .copyParent(let result) = response, result.path == target,
                   result.children.allSatisfy(SlugWire.isLeaf) else { throw RemoteError("Check the destination folder.") }

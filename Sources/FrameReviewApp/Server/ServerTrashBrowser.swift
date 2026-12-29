@@ -3,7 +3,7 @@ import SwiftUI
 
 extension ServerReview {
     var canShowTrash: Bool {
-        supportsTrashPhotos && canNavigate && workspace?.serverReview === self && workspace?.hasReviewModal == false
+        supportsTrashPhotos && canStartCommand && workspace?.serverReview === self && workspace?.hasReviewModal == false
     }
 
     func showTrash() {
@@ -27,7 +27,7 @@ final class ServerTrashBrowser: Identifiable {
 
     private var current: Bool {
         server.generation == generation && server.workspace?.serverReview === server &&
-        server.workspace?.serverTrash === self && server.canNavigate && server.supportsTrashPhotos
+        server.workspace?.serverTrash === self && server.canStartCommand && server.supportsTrashPhotos
     }
 
     func load() async {

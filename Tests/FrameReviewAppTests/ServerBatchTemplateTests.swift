@@ -134,7 +134,7 @@ extension ServerSessionTests {
     }
 
     @Test func remoteBatchTemplateChecksCapabilitiesDraftsAndLoadHistory() async throws {
-        try await fixture { _, workspace, session, server in
+        try await fixture(count: 2) { _, workspace, session, server in
             let tab = server.tab
             let first = tab.visible[0]
             tab.selection = [first.id]
@@ -158,7 +158,8 @@ extension ServerSessionTests {
             try await eventually { !server.busy }
             #expect(workspace.batchEditor.editing.draft.caption == "Two")
             try await eventually { server.fields[first.id] != nil }
-            server.changeCaption("Unfinished", keys: [first.id])
+            try await eventually { server.fields.count == tab.visible.count }
+            server.changeCaption("Unfinished", keys: tab.visible.map(\.id))
             #expect(throws: BatchTemplateReviewError.self) { try workspace.startBatchTemplate(.init(caption: "Blocked")) }
             server.discardDraft()
             var numbered = CaptionTemplate()

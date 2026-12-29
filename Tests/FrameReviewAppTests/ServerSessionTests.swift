@@ -9,7 +9,21 @@ import Testing
 /// or an app profile. A lost response occurs after the real publication.
 actor InProcessServer: ServerSession {
     let peerID: String
-    let worker: SlugWorker
+    private let parent: InProcessServer?
+    private var visit: UUID?
+    func anotherVisit() -> any ServerSession { InProcessServer(parent: parent ?? self) }
+    func releaseVisit() async {
+        _ = try? await (parent ?? self).command(.releaseVisit(id: visit))
+    }
+
+    private init(parent: InProcessServer) {
+        self.parent = parent
+        visit = UUID()
+        peerID = parent.peerID
+        worker = nil
+    }
+
+    let worker: SlugWorker!
     var dropReply = false
     var refuseSave = false
     var saveCount = 0
@@ -77,6 +91,7 @@ actor InProcessServer: ServerSession {
     var startedFields = [String]()
 
     init(root: URL, state: URL, peer: String = "test-client") throws {
+        parent = nil
         peerID = peer
         worker = try SlugWorker(root: root, expected: Directory.identifier(root), state: state)
     }
@@ -87,7 +102,8 @@ actor InProcessServer: ServerSession {
     func holdSaves(_ value: Bool) { holdSaveResponse = value }
     func renderPreviews(using media: MediaPipeline) { previewMedia = media }
 
-    func connect() throws -> RemoteHello {
+    func connect() async throws -> RemoteHello {
+        if let parent { visit = nil; return try await parent.connect() }
         connections += 1
         guard case .hello(let hello) = try worker.execute(.hello(version: SlugWire.version)) else {
             throw RemoteError("Missing greeting")
@@ -110,6 +126,7 @@ actor InProcessServer: ServerSession {
     func disconnect() { disconnects += 1 }
 
     func command(_ command: RemoteCommand) async throws -> RemoteReply {
+        if let parent { return try await parent.command(visit.map { .visit(id: $0, request: command) } ?? command) }
         if case .folderChildren(let path) = command { folderReads.append(path) }
         if case .outcome(let job) = command { receiptRequests.append(job) }
         if case .camera(let ids, _) = command {
@@ -190,8 +207,8 @@ actor InProcessServer: ServerSession {
         return reply
     }
 
-    func list(_ path: [String]) throws -> RemoteFolder {
-        guard case .folder(let folder) = try worker.execute(.list(path: path, known: nil)) else {
+    func list(_ path: [String]) async throws -> RemoteFolder {
+        guard case .folder(let folder) = try await command(.list(path: path, known: nil)) else {
             throw RemoteError("Missing listing")
         }
         return folder
@@ -204,7 +221,7 @@ actor InProcessServer: ServerSession {
         try await Task.sleep(for: .milliseconds(30))
         let revisions = Dictionary(photos.map { ($0.id, $0.revision) }, uniquingKeysWith: { first, _ in first })
         guard let previewMedia,
-              case .previews(let data) = try worker.execute(.previews(ids: photos.map(\.id), size: size,
+              case .previews(let data) = try await command(.previews(ids: photos.map(\.id), size: size,
                   preferPrimary: preferPrimary, revisions: revisions)) else { return [:] }
         var result = [String: ReviewImage]()
         for photo in photos {
@@ -221,11 +238,15 @@ actor InProcessServer: ServerSession {
         downloadedFiles.append(photos.flatMap(\.files))
         downloadFolders.append(folder)
         while let delayDownloadAfter, downloads.count > delayDownloadAfter { try await Task.sleep(for: .milliseconds(5)) }
-        return try await RemoteDownload.write(photos, to: folder, expected: expected, progress: progress) { try $0.map(worker.execute) }
+        return try await RemoteDownload.write(photos, to: folder, expected: expected, progress: progress) { requests in
+            var replies = [RemoteReply]()
+            for request in requests { replies.append(try await command(request)) }
+            return replies
+        }
     }
 
-    func value(_ id: String) throws -> RemoteFields {
-        guard case .fields(let fields) = try worker.execute(.fields(ids: [id], order: MetadataReadOrder.default.wire)),
+    func value(_ id: String) async throws -> RemoteFields {
+        guard case .fields(let fields) = try await command(.fields(ids: [id], order: MetadataReadOrder.default.wire)),
               let value = fields[id] else { throw RemoteError("Missing fields") }
         return value
     }
@@ -304,7 +325,7 @@ struct ServerSessionTests {
             tab.selection = [photos[2].id]
             server.includeCompanions = false
             action.perform()
-            #expect(workspace.reviewCommandAction(.copyPhotos, surfaceMode: .preview).disabledReason?.contains("Wait") == true)
+            #expect(workspace.reviewCommandAction(.copyPhotos, surfaceMode: .preview).isEnabled)
             try await eventually { !server.busy }
             #expect(await session.downloads == [expected])
             #expect(await session.downloadedFiles.first?.map(\.name) == photos.prefix(2).map(\.filename))
@@ -715,9 +736,9 @@ struct ServerSessionTests {
             server.editFromDetails(.metadata(.keywords), value: .text("red, green"), keys: [key], mode: .grid)
             server.editFromDetails(.iptc(.city), value: .text("Boston"), keys: [key], mode: .grid)
             var resumed = false
-            #expect(workspace.deferSelectionMetadataDeparture { resumed = true })
-            #expect(workspace.selectionMetadataState.departure?.isSaving == true)
-            try await eventually { resumed }
+            if !workspace.deferSelectionMetadataDeparture(resume: { resumed = true }) { resumed = true }
+            #expect(resumed && workspace.selectionMetadataState.departure == nil)
+            try await eventually { !server.busy }
             #expect(!server.dirty && server.undo.count == 1)
             let id = try #require(server.rows[key]?.id)
             let values = try await session.value(id).values
@@ -776,8 +797,12 @@ struct ServerSessionTests {
             let prompt = try #require(workspace.selectionMetadataState.departure)
             #expect(!prompt.isSaving && prompt.applyTitle == "Apply to 2 Photos")
             #expect(workspace.departureApplyAction(prompt).isEnabled)
+            await session.holdSaves(true)
             workspace.resolveSelectionMetadataDeparture(prompt, decision: .save)
-            try await eventually { resumed }
+            #expect(resumed && !server.dirty && server.busy)
+            #expect(server.readyForEditing([server.tab.captures[2].id]))
+            await session.holdSaves(false)
+            try await eventually { !server.busy }
             for key in server.tab.captures.map(\.id) {
                 let id = try #require(server.rows[key]?.id)
                 let values = try await session.value(id).values

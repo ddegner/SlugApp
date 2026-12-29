@@ -26,7 +26,9 @@ final class ServerPhotoDrag {
         let pickup = ServerFinderHandoff(inputs, server: server, purpose: .drag)
         server.finderHandoff = pickup
         defer { server.finderHandoff = nil }
-        try await server.waitForImageSources(pickup.source.request)
+        let read = server.reserveRead(pickup.source.request)
+        defer { server.finishRead(read) }
+        try await server.waitForImageSources(read)
         guard inputs.captures.allSatisfy({ server.tab.byID[$0.id] == $0 && !$0.hasAmbiguousCompanions })
         else { throw XMPStoreError.sourceChanged }
         return ServerPhotoDrag(server, photos: inputs.captures)

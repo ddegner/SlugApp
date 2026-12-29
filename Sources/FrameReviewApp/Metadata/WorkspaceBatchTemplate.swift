@@ -140,8 +140,8 @@ extension Workspace {
             }
             guard input.selected.count <= 2000 else { throw BatchTemplateReviewError("Select up to 2,000 photos.") }
             let ids = Set(input.selected.map(\.id))
-            if (server.dirty && !ids.isDisjoint(with: server.draftTargets)) ||
-                server.unfinishedEdits.contains(where: { ids.contains($0.key) }) {
+            if (!server.canSubmitTyping && !ids.isDisjoint(with: server.draftTargets)) ||
+                server.unfinishedEdits.contains(where: { !ids.isDisjoint(with: $0.keys) }) {
                 throw BatchTemplateReviewError("Apply or discard the selected photos’ pending edits first.")
             }
             for capture in input.selected {

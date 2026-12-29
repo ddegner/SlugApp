@@ -284,9 +284,20 @@ extension Workspace {
 
     private func activeJobStatuses(includingBriefMetadataJobs: Bool = false) -> [JobStatus] {
         var statuses: [JobStatus] = []
-        if let status = serverReview?.copyStatus { statuses.append(status) }
-        if let waiting = serverReview?.waitingTrash { statuses += waiting }
-        if let status = serverReview?.downloadStatus { statuses.append(status) }
+        for server in serverVisits {
+            for command in server.commands {
+                if let job = command.template {
+                    var status = job.execution.jobStatus
+                    status.isQueued = !job.started
+                    statuses.append(status)
+                } else if !command.isMetadata || includingBriefMetadataJobs || jobActivityClock.visibleIDs.contains(command.status.id) {
+                    statuses.append(command.status)
+                }
+            }
+            statuses += server.downloads.map(\.status)
+            if let status = server.previewHandoff?.status { statuses.append(status) }
+            if let status = server.finderHandoff?.status { statuses.append(status) }
+        }
         if let status = serverReview?.subfolderScan {
             statuses.append(status)
         } else if let tab = activeTab, let title = tab.isLoading ? "Reading folder" :
@@ -298,10 +309,8 @@ extension Workspace {
                       destination: $0.value, titleOverride: "Reading subfolders")
         }
         if let printJobStatus { statuses.append(printJobStatus) }
-        if let status = serverReview?.previewHandoff?.status { statuses.append(status) }
-        if let status = serverReview?.finderHandoff?.status { statuses.append(status) }
         for (index, request) in transferWorkflow.fileJobs.enumerated() {
-            if request.status.id == serverReview?.copyStatus?.id { continue }
+            if statuses.contains(where: { $0.id == request.status.id }) { continue }
             var status = request.status
             status.canStop = status.phase != .stopping
             status.isQueued = index > 0
@@ -342,16 +351,6 @@ extension Workspace {
                 statuses.append(JobStatus(id: record?.commandID ?? id, workflow: .export, phase: stopRequested ? .stopping : .running,
                                           destination: record?.manifest.destination,
                                           message: exports.jobError(for: id), canStop: !stopRequested))
-            }
-        }
-        if let server = serverReview {
-            if let status = server.saveStatus, includingBriefMetadataJobs || jobActivityClock.visibleIDs.contains(status.id) {
-                statuses.append(status)
-            }
-            for job in server.templateRuns {
-                var status = job.execution.jobStatus
-                status.isQueued = !job.started
-                statuses.append(status)
             }
         }
         if let catalog = captureOneCatalogStatus { statuses.append(catalog) }
@@ -404,13 +403,17 @@ extension Workspace {
 
     func stopJob(_ status: JobStatus) {
         guard let current = activeJobStatuses(includingBriefMetadataJobs: true).first(where: { $0.id == status.id }), current.canStop else { return }
+        for server in serverVisits {
+            if let command = server.commands.first(where: { $0.status.id == current.id }) { command.stop(); return }
+            if let download = server.downloads.first(where: { $0.status.id == current.id }) { download.stop(); return }
+            if let handoff = server.finderHandoff, current.id == handoff.status?.id { handoff.stop(); return }
+            if let handoff = server.previewHandoff, current.id == handoff.status?.id { handoff.stop(); return }
+        }
         switch current.workflow {
         case .export:
             Task { await exports.stop(jobID: current.id) }
         case .application:
-            if current.id == serverReview?.copyStatus?.id || serverReview?.waitingTrash.contains(where: { $0.id == current.id }) == true {
-                serverReview?.stopCopy(current.id)
-            } else if let index = transferWorkflow.fileJobs.firstIndex(where: { $0.status.id == current.id }) {
+            if let index = transferWorkflow.fileJobs.firstIndex(where: { $0.status.id == current.id }) {
                 transferWorkflow.fileJobs[index].status.phase = .stopping
                 if index == 0 { cancelPhotoTransferConflict() }
                 transferWorkflow.fileJobs[index].task.cancel()
@@ -418,14 +421,8 @@ extension Workspace {
                 exports.serverHandoff?.phase = .stopping
                 exports.serverHandoff?.canStop = false
                 exports.applicationOpenTask?.cancel()
-            } else if current.id == serverReview?.downloadStatus?.id {
-                serverReview?.stopDownload()
             } else if current.id == serverReview?.subfolderScan?.id {
                 serverReview?.stopReadingSubfolders()
-            } else if let handoff = serverReview?.finderHandoff, current.id == handoff.status?.id {
-                handoff.stop()
-            } else if let handoff = serverReview?.previewHandoff, current.id == handoff.status?.id {
-                handoff.stop()
             } else if current.id == reviewUndoProgress?.id {
                 reviewUndoProgress?.phase = .stopping
                 reviewUndoTask?.cancel()
@@ -435,15 +432,6 @@ extension Workspace {
             printJobStatus?.canStop = false
             printTask?.cancel()
         case .batchMetadata, .embedMetadata:
-            if serverReview?.saveStatus?.id == current.id {
-                serverReview?.saveStatus?.phase = .stopping
-                serverReview?.saveStatus?.canStop = false
-                return
-            }
-            if let job = serverReview?.templateRuns.first(where: { $0.execution.jobID == current.id }) {
-                job.execution.stopRequested = true
-                return
-            }
             if let stopped = metadataSaves.requestStop(for: current.id),
                case let .embed(progress) = stopped.operation {
                 recordJobLog(jobID: current.id, workflow: .embedMetadata, step: "Stop requested",

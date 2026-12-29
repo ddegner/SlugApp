@@ -261,6 +261,9 @@ public struct RemoteFolderInfo: Codable, Sendable {
 public enum RemoteCommand: Codable, Sendable {
     case hello(version: Int, build: Int? = SlugWire.build)
     case ping
+    // A second listing on the same stream while the original has accepted work.
+    indirect case visit(id: UUID, request: RemoteCommand)
+    case releaseVisit(id: UUID?)
     case list(path: [String], known: String?)
     case listTree(path: [String], next: UUID?)
     case folderInfo(path: [String], next: UUID?, stop: Bool = false)
@@ -270,7 +273,7 @@ public enum RemoteCommand: Codable, Sendable {
     case marks(ids: [String], order: [String])
     case fields(ids: [String], order: [String])
     case previews(ids: [String], size: Int, preferPrimary: Bool? = nil, revisions: [String: String]? = nil)
-    case copyParent(path: [String])
+    case copyParent(path: [String], retaining: [UUID]? = nil)
     case beginFolder(job: UUID, source: [String], base: [String], operation: RemoteFolderOperation)
     case listTrash
     case listTrashWithFolders
@@ -291,8 +294,8 @@ public enum RemoteCommand: Codable, Sendable {
     // Preserve the original wire spelling for the shared metadata cursor.
     case continueTemplate(progress: RemoteMetadataProgress, stop: Bool)
     case reviewJPEG(targets: [RemotePhotoVersion], options: RemoteJPEGImport)
-    case writeMetadata(job: UUID, targets: [RemotePhotoVersion], operation: RemoteMetadataOperation)
-    case undo(job: UUID, previous: UUID)
+    case writeMetadata(job: UUID, targets: [RemotePhotoVersion], operation: RemoteMetadataOperation, reportProgress: Bool? = nil)
+    case undo(job: UUID, previous: UUID, reportProgress: Bool? = nil)
     case resumeHistory(jobs: [UUID])
     case outcome(job: UUID)
 }

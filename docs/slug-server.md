@@ -21,6 +21,8 @@ Start in a test folder with copies of a few photographs, including a RAW and JPE
 
 Click a thumbnail or use the arrows to browse. Use Space or ⌘-click to select and Return to inspect. In Details, type a caption, headline, credit, keywords or another editorial field. Slug saves a single photograph after a short pause or when you leave the editor. For a selection, check the fields you want to change and use **Apply** or **Discard**. The selection stays on the Contact Sheet while you edit the photograph in Preview.
 
+**Do I need to wait for a save?** Keep browsing, type the next caption or give another command. For example, caption a photo, rename it and export it. Slug uses the new name and saved caption for that export. You can open another folder while this work finishes. If a batch edit or paste is still open, choose **Apply** or **Discard** first. Activity shows each queued command. Leave the connection open until the work finishes.
+
 **Can I stop a long save?** Open Activity and choose **Stop** beside **Saving metadata**. Slug keeps the photographs already saved and reports how far it got. **Undo** reverses the verified changes together. If the connection drops, reconnect to check the result before applying any edits again.
 
 **Can I review a RAW without a JPEG?** Yes, when the host supports the camera file. On Linux the worker tries the camera preview first. If it is missing, damaged or too small, the worker can render the RAW for Fit. The result may look different from the camera JPEG and take longer to appear. Only the preview travels to the Mac. In a pair, Slug still tries your preferred image first.

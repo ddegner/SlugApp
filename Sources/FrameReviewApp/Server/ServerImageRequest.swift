@@ -38,18 +38,44 @@ final class ServerImageRequest {
     }
 }
 
-extension ServerReview {
-    var imageRequests: [ServerImageRequest] {
-        [workspace?.printLayout.selection?.remote, previewHandoff?.request,
-         workspace?.exports.draft?.remote?.request, finderHandoff?.source.request, exportRead].compactMap { $0 }.filter { $0.inputs.lease === tab.lease }
+/// The caller owns the lifetime of staging, the queue owns its position.
+/// Releasing early (e.g. Stop) cannot let a later edit pass the predecessor.
+@MainActor
+final class ServerRead {
+    let request: ServerImageRequest
+    let predecessor: Task<Void, Never>?
+    let finished: Task<Void, Never>
+    private let releaseSignal: AsyncStream<Void>.Continuation
+
+    init(_ request: ServerImageRequest, after predecessor: Task<Void, Never>?) {
+        self.request = request
+        self.predecessor = predecessor
+        let (signal, continuation) = AsyncStream<Void>.makeStream()
+        releaseSignal = continuation
+        finished = Task {
+            await predecessor?.value
+            for await _ in signal {}
+        }
     }
 
-    func imageReadProblem(for targets: [PhotoCapture], allowing request: ServerImageRequest? = nil) -> String? {
+    func release() { releaseSignal.finish() }
+}
+
+extension ServerReview {
+    var imageRequests: [ServerImageRequest] {
+        let drafts = [workspace?.printLayout.selection?.remote, previewHandoff?.request,
+                      workspace?.exports.draft?.remote?.request, finderHandoff?.source.request,
+                      workspace?.serverCopyDraft?.request, choosingDownload].compactMap { $0 }
+        return (drafts + commands.map(\.request) + reads.map(\.request)).filter { $0.inputs.lease === tab.lease }
+    }
+
+    func previewProblem(for targets: [PhotoCapture]) -> String? {
+        guard previewHandoff == nil else { return "Finish the current Preview transfer first." }
+        return imageReadProblem(for: targets)
+    }
+
+    func imageReadProblem(for targets: [PhotoCapture]) -> String? {
         guard connected, !loading else { return "Connect to the server." }
-        guard !transferring, !renderingPrint, previewHandoff == nil, exportRead == nil,
-              finderHandoff == nil || finderHandoff?.source.request === request else {
-            return "Wait for the current transfer to finish."
-        }
         guard !targets.isEmpty else { return "Select photos or inspect a photo." }
         guard !targets.contains(where: \.hasAmbiguousCompanions) else {
             return "Resolve the ambiguous companions first."
@@ -60,7 +86,7 @@ extension ServerReview {
            draft.isPaste || draftTargets.count > 1 || draftBlocked || draft.hasInvalidKeywords {
             return "Apply or discard the pending metadata changes first."
         }
-        if unfinishedEdits.contains(where: { keys.contains($0.key) }) { return "Resolve the failed edit first." }
+        if unfinishedEdits.contains(where: { !keys.isDisjoint(with: $0.keys) }) { return "Resolve the failed edit first." }
         return nil
     }
 }

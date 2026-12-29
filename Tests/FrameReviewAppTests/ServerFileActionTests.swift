@@ -261,13 +261,13 @@ extension ServerSessionTests {
                 #expect(action.isEnabled)
                 action.perform()
             }
-            #expect(server.waitingTrash.count == 2 && tab.visible.map(\.filename) == ["A3.jpg"])
-            let second = try #require(server.waitingTrash.first)
+            #expect(server.commands.dropFirst().count == 2 && tab.visible.map(\.filename) == ["A3.jpg"])
+            let second = try #require(server.commands.dropFirst().first?.status)
             workspace.stopJob(second)
             await session.holdCopy(false)
             try await eventually { !server.busy }
             #expect(tab.visible.map(\.filename) == ["A1.jpg", "A3.jpg"])
-            #expect(server.waitingTrash.isEmpty && server.undo.count == 2)
+            #expect(server.commands.isEmpty && server.undo.count == 2)
             #expect(await session.copyPublications == 2)
             for _ in 0..<2 {
                 server.history(.undo)

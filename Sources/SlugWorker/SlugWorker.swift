@@ -6,10 +6,30 @@ import FrameReviewMetadata
 
 /// One instance per SSH process. The writer lock is held for this session only.
 public final class SlugWorker {
-    private var directory: Directory
+    // Keep issued handles with the visit that obtained them. All visits share
+    // the same journal, active operation and synchronous command loop.
+    private final class Visit {
+        var directory: Directory
+        var issued = [String: RemotePhoto]()
+        var issuedChildren: [String]?
+        var issuedFolders = IssuedFolders()
+        var destinations = [UUID: (RemoteCopyParent, Directory)]()
+        var folderSize: FolderSizeScan?
+        var tree: DirectoryTree?
+        var scanning: DirectoryTree?
+
+        init(_ directory: Directory) { self.directory = directory }
+    }
+    private let root: Directory
     private let journal: Journal
-    private var issued = [String: RemotePhoto]()
-    private var issuedChildren: [String]?
+    private var visit: Visit
+    private var visits = [UUID: Visit]()
+    private var writing: Visit?
+
+    private var directory: Directory {
+        get { visit.directory }
+        set { visit.directory = newValue }
+    }
     var listingCount: Int { directory.listingCount }
     private final class MetadataJob {
         enum Replies { case finalOnly, progress, template }
@@ -19,6 +39,7 @@ public final class SlugWorker {
         let replies: Replies
         let plan: Plan
         let log: MetadataLog?
+        var checking = false
         var progress: RemoteMetadataProgress
         var record: Receipt
 
@@ -31,32 +52,28 @@ public final class SlugWorker {
             progress = RemoteMetadataProgress(job: record.result.job)
         }
     }
-    private var issuedFolders = IssuedFolders()
     private var activeFolder: ServerFolderJob?
     private var activeCopy: ServerCopyJob?
     private var activeUpload: ServerUploadJob?
-    private var copyParent: (RemoteCopyParent, Directory)?
     private var activeMetadata: MetadataJob?
-    private var folderSize: FolderSizeScan?
-    private var tree: DirectoryTree?
-    private var scanning: DirectoryTree?
     private var ready = false
     private let displayName: String
 
     public init(root: URL, expected: String, state: URL) throws {
         let folder = try Directory(root: root, expected: expected, path: [])
-        directory = folder
+        self.root = folder
+        visit = Visit(folder)
         displayName = root.lastPathComponent
         journal = try Journal(url: state, directory: folder)
     }
 
     private func photo(_ id: String) throws -> RemotePhoto {
-        guard let value = issued[id] else { throw XMPStoreError.sourceChanged }
+        guard let value = visit.issued[id] else { throw XMPStoreError.sourceChanged }
         return value
     }
 
     private func owner(_ photo: RemotePhoto) throws -> Directory {
-        if let tree { return try tree.owner(of: photo) }
+        if let tree = visit.tree { return try tree.owner(of: photo) }
         guard photo.relativeFolder.isEmpty else { throw XMPStoreError.sourceChanged }
         return directory
     }
@@ -85,45 +102,94 @@ public final class SlugWorker {
     }
 
     public func execute(_ command: RemoteCommand) throws -> RemoteReply {
+        switch command {
+        case .visit(let id, let request):
+            guard ready else { throw RemoteError("Connect before browsing.") }
+            let original = visit
+            defer { visit = original }
+            if let existing = visits[id] {
+                visit = existing
+            } else {
+                switch request {
+                case .list, .listTree: break
+                default: throw RemoteError("Reopen the original folder.")
+                }
+                guard visits.count < 16 else { throw RemoteError("Finish an earlier folder before opening another.") }
+                visit = Visit(root)
+                visits[id] = visit
+            }
+            return try executeHere(request)
+        case .releaseVisit(let id):
+            guard ready else { throw RemoteError("Connect before browsing.") }
+            if let id {
+                guard let old = visits[id], old !== writing else { throw RemoteError("Check the previous job.") }
+                visits[id] = nil
+            } else {
+                guard visit !== writing else { throw RemoteError("Check the previous job.") }
+                visit = Visit(root)
+            }
+            return .ok
+        default:
+            return try executeHere(command, allowGreeting: true)
+        }
+    }
+
+    private func executeHere(_ command: RemoteCommand, allowGreeting: Bool = false) throws -> RemoteReply {
         try directory.confirm()
         if case .hello(let version, let build) = command {
+            guard allowGreeting else { throw RemoteError("Invalid greeting.") }
+            visits.removeAll()
+            writing = nil
             ready = false
             guard version == SlugWire.version, build == SlugWire.build else {
                 throw RemoteError("This worker is build \(SlugWire.build). Install the matching Slug app and server together.")
             }
             activeMetadata = nil
             activeFolder = nil
-            issuedFolders = IssuedFolders()
+            visit.issuedFolders = IssuedFolders()
             activeCopy = nil
             activeUpload = nil
-            copyParent = nil
-            folderSize = nil
-            scanning = nil
+            visit.destinations.removeAll()
+            visit.folderSize = nil
+            visit.scanning = nil
             ready = true
             return .hello(RemoteHello(root: directory.rootID, name: displayName, writable: journal.writable))
         }
         guard ready else { throw RemoteError("Connect before browsing.") }
-        if activeMetadata != nil || activeCopy != nil || activeFolder != nil || activeUpload != nil {
+        defer {
+            if activeMetadata == nil && activeCopy == nil && activeFolder == nil && activeUpload == nil {
+                writing = nil
+            } else if writing == nil {
+                writing = visit
+            }
+        }
+        if let writing {
             switch command {
-            case .save, .writeMetadata, .beginTemplate, .beginCopy, .beginUpload, .beginDuplicate, .beginRename, .beginTrash, .restoreTrash, .listTrash,
-                 .beginFolder, .listTrashWithFolders, .undo, .list, .listTree, .watch:
+            case .save, .writeMetadata, .beginTemplate, .beginCopy, .beginUpload, .beginDuplicate, .beginRename, .beginTrash, .restoreTrash,
+                 .beginFolder, .undo:
+                throw RemoteError("Finish or stop the current job first.")
+            case .list, .listTree, .watch:
+                if writing === visit { throw RemoteError("Finish or stop the current job first.") }
+            case .continueCopy, .uploadChunk, .continueTemplate, .outcome:
+                guard writing === visit else { throw RemoteError("Check the original folder.") }
+            case .resumeHistory:
                 throw RemoteError("Finish or stop the current job first.")
             default: break
             }
         }
         switch command {
-        case .hello: throw RemoteError("Invalid greeting.")
+        case .hello, .visit, .releaseVisit: throw RemoteError("Invalid greeting.")
         case .ping: return .ok
         case .folderChildren(let path):
             // Disclosure must leave the current photo IDs, watch and copy destination intact.
             let folder = try directory.copyFolder(path)
             let names = try folder.childFolders()
-            issuedFolders.remember(folder, refreshing: true)
+            visit.issuedFolders.remember(folder, refreshing: true)
             return .folderChildren(path: path, names: names)
         case .folderInfo(let path, let next, let stop):
             let scan: FolderSizeScan
             if let next {
-                guard let active = folderSize, active.path == path, active.next == next else {
+                guard let active = visit.folderSize, active.path == path, active.next == next else {
                     throw RemoteError("Reopen Get Info for this folder.")
                 }
                 scan = active
@@ -131,78 +197,78 @@ public final class SlugWorker {
                 guard !stop else { throw RemoteError("Invalid folder request.") }
                 scan = try FolderSizeScan(root: directory.root, expected: directory.rootID, path: path)
             }
-            folderSize = nil
+            visit.folderSize = nil
             if stop { return .ok }
             let info = try scan.read()
-            if info.next != nil { folderSize = scan }
+            if info.next != nil { visit.folderSize = scan }
             return .folderInfo(info)
         case .listTree(let path, let next):
-            copyParent = nil
+            visit.destinations.removeAll()
             let scan: DirectoryTree
             if let next {
-                guard let prior = scanning, prior.next == next, prior.root.path == path else {
+                guard let prior = visit.scanning, prior.next == next, prior.root.path == path else {
                     throw RemoteError("Reopen the folder to include its subfolders.")
                 }
                 scan = prior
             } else {
                 scan = DirectoryTree(root: try Directory(root: directory.root, expected: directory.rootID, path: path))
             }
-            scanning = nil
-            folderSize = nil
+            visit.scanning = nil
+            visit.folderSize = nil
             let page = try scan.page()
             if scan.next == nil {
                 try scan.root.confirm()
                 directory = scan.root
-                issuedFolders.remember(directory)
-                issued = scan.takePhotos()
-                issuedChildren = scan.children
-                tree = scan
+                visit.issuedFolders.remember(directory)
+                visit.issued = scan.takePhotos()
+                visit.issuedChildren = scan.children
+                visit.tree = scan
             } else {
-                scanning = scan
+                visit.scanning = scan
             }
             return .treePage(page, next: scan.next)
         case .list(let path, let known):
-            copyParent = nil
-            folderSize = nil
-            scanning = nil
+            visit.destinations.removeAll()
+            visit.folderSize = nil
+            visit.scanning = nil
             let folder = try Directory(root: directory.root, expected: directory.rootID, path: path)
             let listing = try folder.listing()
             directory = folder
-            tree = nil
+            visit.tree = nil
             folder.observe(listing)
-            issuedFolders.remember(folder)
-            issuedChildren = listing.children
-            issued = Dictionary(uniqueKeysWithValues: listing.photos.map { ($0.id, $0) })
+            visit.issuedFolders.remember(folder)
+            visit.issuedChildren = listing.children
+            visit.issued = Dictionary(uniqueKeysWithValues: listing.photos.map { ($0.id, $0) })
             return known == listing.revision ? .unchanged : .folder(listing)
         case .watch(let path, let priority, let requestWriteAccess):
-            guard let children = issuedChildren, path == directory.path, priority.count <= 16 else {
+            guard let children = visit.issuedChildren, path == directory.path, priority.count <= 16 else {
                 throw RemoteError("Check the current folder only.")
             }
             // Only an active review that asked for access understands this reply.
             // Older clients and parked sessions continue to receive ordinary replies.
             let granted = requestWriteAccess == true && journal.tryWriteAccess(directory: directory)
             let unchanged: RemoteReply = granted ? .writeAccess(changes: nil) : .unchanged
-            let focus = priority.compactMap { issued[$0] }
+            let focus = priority.compactMap { visit.issued[$0] }
             let folder: RemoteFolder
-            if let tree {
+            if let tree = visit.tree {
                 guard let changed = try tree.changedFolder(priority: focus) else { return unchanged }
-                do { folder = try tree.refresh(changed, issued: issued) }
+                do { folder = try tree.refresh(changed, issued: visit.issued) }
                 catch XMPStoreError.sourceChanged { try directory.confirm(); return unchanged }
                 catch let error as POSIXError where error.code == .ENOENT { try directory.confirm(); return unchanged }
             } else {
                 guard let changed = try directory.updatedListing(priority: focus) else { return unchanged }
                 folder = changed
             }
-            issuedFolders.remember(directory, refreshing: true)
-            guard let changes = RemoteFolderChanges(from: issued, children: children, to: folder) else { return unchanged }
-            issuedChildren = folder.children
-            issued = Dictionary(uniqueKeysWithValues: folder.photos.map { ($0.id, $0) })
+            visit.issuedFolders.remember(directory, refreshing: true)
+            guard let changes = RemoteFolderChanges(from: visit.issued, children: children, to: folder) else { return unchanged }
+            visit.issuedChildren = folder.children
+            visit.issued = Dictionary(uniqueKeysWithValues: folder.photos.map { ($0.id, $0) })
             return granted ? .writeAccess(changes: changes) : .changes(changes)
         case .camera(let ids, let preferJPEG):
             guard ids.count <= 12 else { throw RemoteError("Request fewer photographs.") }
             var facts = [String: RemoteCameraFacts]()
             for id in ids {
-                guard let value = issued[id] else { continue }
+                guard let value = visit.issued[id] else { continue }
                 facts[id] = try? owner(value).camera(value, preferJPEG: preferJPEG)
             }
             return .camera(facts)
@@ -210,7 +276,7 @@ public final class SlugWorker {
             let marksOnly: Bool
             if case .marks = command { marksOnly = true } else { marksOnly = false }
             guard ids.count <= (marksOnly ? SlugWire.markBatch : 32) else { throw RemoteError("Request fewer photographs.") }
-            let photos = ids.compactMap { issued[$0] }
+            let photos = ids.compactMap { visit.issued[$0] }
             // A fallback parser may need a whole file. Keep oversized
             // originals out of the concurrent working set.
             let large = photos.contains { $0.files.contains { $0.bytes > 128 << 20 } }
@@ -229,7 +295,16 @@ public final class SlugWorker {
             guard [384, 512, 1280, 2048].contains(size), ids.count <= (size > 512 ? 1 : 16) else {
                 throw RemoteError("Unsupported preview request.")
             }
-            let photos = ids.compactMap { issued[$0] }.filter { revisions == nil || revisions?[$0.id] == $0.revision }
+            let photos = ids.compactMap { visit.issued[$0] }.filter { row in
+                guard let revisions, revisions[row.id] != row.revision else { return true }
+                // Until the final receipt the Mac still has the original
+                // revision. A verified sidecar change leaves pixels intact.
+                guard writing === visit, let job = activeMetadata,
+                      job.record.result.photos[row.id] == row,
+                      let original = job.photos.first(where: { $0.id == row.id }),
+                      original.revision == revisions[row.id] else { return false }
+                return original.files.filter(\.kind.isImage) == row.files.filter(\.kind.isImage)
+            }
             // Decode two ordinary JPEG thumbnails together. Serialize large
             // sources and RAW fallback, which may develop a full sensor plane.
             let heavy = Mutex(())
@@ -243,20 +318,27 @@ public final class SlugWorker {
                 }
                 return heavy.withLock { _ in reader.preview(images, size: size) }
             })
-        case .copyParent(let path):
+        case .copyParent(let path, let retaining):
             guard journal.writable else { throw RemoteError("This session is read-only.") }
             let folder = try directory.copyFolder(path)
             let value = RemoteCopyParent(path: path, children: try folder.childFolders())
-            copyParent = (value, folder)
+            // Keep only the open handles that accepted commands still own.
+            let keep = Set(retaining ?? [])
+            visit.destinations = visit.destinations.filter { keep.contains($0.key) }
+            visit.destinations[value.token] = (value, folder)
             return .copyParent(value)
         case .beginFolder(let job, let source, let base, let operation):
             return try folderJob(job, kind: operation.kind) { folder in
-                try folder.prepare(operation, source: source, base: base, issued: issuedFolders, choice: copyParent)
+                let choice: (RemoteCopyParent, Directory)?
+                if case .move(let token) = operation { choice = visit.destinations[token] }
+                else { choice = nil }
+                try folder.prepare(operation, source: source, base: base, issued: visit.issuedFolders, choice: choice)
             }
-        case .listTrash:
-            return .trashBatches(try journal.trashBatches(in: directory, includeFolders: false))
-        case .listTrashWithFolders:
-            return .trashBatches(try journal.trashBatches(in: directory, includeFolders: true))
+        case .listTrash, .listTrashWithFolders:
+            let folders: Bool
+            if case .listTrashWithFolders = command { folders = true } else { folders = false }
+            let publishing = activeFolder?.progress.job ?? activeCopy?.progress.job
+            return .trashBatches(try journal.trashBatches(in: directory, includeFolders: folders, excluding: publishing))
         case .beginTrash(let job, let targets):
             if let prior = try priorCopy(job) { return prior }
             let removal = ServerCopyJob(job: job, directory: directory, journal: journal,
@@ -304,7 +386,7 @@ public final class SlugWorker {
         case .beginUpload(let job, let destination, let groups):
             if let prior = try priorCopy(job) { return prior }
             let upload = ServerUploadJob(job: job, directory: directory, journal: journal, destination: destination)
-            let reply = try upload.begin(groups, issued: issuedFolders)
+            let reply = try upload.begin(groups, issued: visit.issuedFolders)
             if case .copyProgress = reply { activeUpload = upload }
             return reply
         case .uploadChunk(let progress, let member, let offset, let data, let checksum):
@@ -317,11 +399,12 @@ public final class SlugWorker {
             return reply
         case .beginCopy(let job, let plan):
             if let prior = try priorCopy(job) { return prior }
-            let destination = (copyParent?.0.path ?? []) + (plan.subfolder.map { [$0] } ?? [])
+            let choice = visit.destinations[plan.parent]
+            let destination = (choice?.0.path ?? []) + (plan.subfolder.map { [$0] } ?? [])
             let copy = ServerCopyJob(job: job, directory: directory, journal: journal,
                                      destination: destination, removing: false)
             let reply = try copy.begin {
-                try copy.prepare(plan: plan, choice: copyParent, rows: editTargets(plan.items.map(\.photo.id)), owner: owner)
+                try copy.prepare(plan: plan, choice: choice, rows: editTargets(plan.items.map(\.photo.id)), owner: owner)
             }
             if case .copyProgress = reply { activeCopy = copy }
             return reply
@@ -329,7 +412,7 @@ public final class SlugWorker {
             if let upload = activeUpload {
                 guard upload.progress == progress else { throw RemoteError("Check the upload result before continuing.") }
                 activeUpload = nil
-                if !stop { tree?.notePublication(in: upload.path) }
+                if !stop { visit.tree?.notePublication(in: upload.path) }
                 let reply = try upload.advance(stop: stop)
                 if case .copyProgress = reply { activeUpload = upload }
                 return reply
@@ -341,12 +424,12 @@ public final class SlugWorker {
                 if case .copyProgress = reply { activeFolder = job }
                 if let opened = job.opened {
                     directory = opened
-                    issued.removeAll()
-                    issuedChildren = nil
-                    tree = nil
-                    scanning = nil
-                    copyParent = nil
-                    folderSize = nil
+                    visit.issued.removeAll()
+                    visit.issuedChildren = nil
+                    visit.tree = nil
+                    visit.scanning = nil
+                    visit.destinations.removeAll()
+                    visit.folderSize = nil
                 }
                 return reply
             }
@@ -354,7 +437,7 @@ public final class SlugWorker {
                 throw RemoteError("Check the copy result before continuing.")
             }
             activeCopy = nil
-            if !stop { tree?.notePublication(in: copy.currentPath) }
+            if !stop { visit.tree?.notePublication(in: copy.currentPath) }
             let reply = try copy.advance(stop: stop, owner: owner)
             if case .copyProgress = reply { activeCopy = copy }
             return reply
@@ -430,16 +513,16 @@ public final class SlugWorker {
                 changes[row.id] = try directory.pairedJPEGImport(row, options: options).changes
             }
             return .jpegReview(changes)
-        case .writeMetadata(let job, let targets, let operation):
+        case .writeMetadata(let job, let targets, let operation, let progress):
             let versions = Dictionary(targets.map { ($0.id, $0.revision) }, uniquingKeysWith: { first, _ in first })
-            return try apply(job: job, ids: targets.map(\.id), preflight: true) { directory, row, _ in
+            return try apply(job: job, ids: targets.map(\.id), preflight: true, replies: progress == true ? .progress : .finalOnly) { directory, row, _ in
                 guard row.revision == versions[row.id] else { throw XMPStoreError.sourceChanged }
                 switch operation {
                 case .embed(let format): return try directory.embedSaved(row, format: format)
                 case .importJPEG(let options): return try directory.pairedJPEGImport(row, options: options).edits
                 }
             }
-        case .undo(let job, let previous):
+        case .undo(let job, let previous, let progress):
             let previousReceipt = try journal.lookup(previous)
             if let old = previousReceipt, let kind = old.result.copy?.kind, kind.isFolder {
                 return try folderJob(job, kind: kind) { try $0.reverse(old, restoring: false) }
@@ -469,7 +552,7 @@ public final class SlugWorker {
                 throw RemoteError("No verified edits for this folder.")
             }
             let byPhoto = Dictionary(grouping: old.changes, by: \.photo)
-            let currentRows = Dictionary(grouping: issued.values, by: \.relativeName)
+            let currentRows = Dictionary(grouping: visit.issued.values, by: \.relativeName)
             var changes = [String: (RemotePhoto, [Reversal])]()
             for (id, list) in byPhoto {
                 guard let saved = old.result.photos[id] else { throw XMPStoreError.sourceChanged }
@@ -491,7 +574,7 @@ public final class SlugWorker {
             }
             // A filename only locates the candidate. Check every member, including
             // the untouched owner of a sidecar, before changing the first photo.
-            return try apply(job: job, ids: changes.keys.sorted(), preflight: true) { [journal] directory, row, _ in
+            return try apply(job: job, ids: changes.keys.sorted(), preflight: true, replies: progress == true ? .progress : .finalOnly) { [journal] directory, row, _ in
                 guard let (saved, list) = changes[row.id],
                       CaptureGroup.matchesHistory(saved.files, row.files, sameVersion: { previous, current in
                           journal.recognizes(previous.revision, as: current.revision)
@@ -557,19 +640,21 @@ public final class SlugWorker {
         }
         let targets = try editTargets(ids)
         var record = receipt(job: job, targets: targets)
-        if replies == .template {
-            // Losing the connection during template preflight changes no files.
+        if replies == .template || preflight {
+            // Losing the connection during preflight changes no files.
             record.result.stopped = true
             record.result.complete = true
         }
         let task = MetadataJob(photos: targets, replies: replies, plan: plan,
                                log: try journal.startMetadata(record), record: record)
-        return try advance(task, stop: false, preflight: preflight && targets.count > 1)
+        task.checking = (preflight && targets.count > 1) || replies == .template
+        return try advance(task, stop: false)
     }
 
-    private func advance(_ job: MetadataJob, stop: Bool, preflight: Bool = false) throws -> RemoteReply {
+    private func advance(_ job: MetadataJob, stop: Bool) throws -> RemoteReply {
         let total = job.photos.count
-        if !stop && (preflight || job.replies == .template && job.progress.checked < total) {
+        let deadline = ContinuousClock.now + .milliseconds(750)
+        if !stop && job.checking {
             // Check the whole selection before the first reviewed write or Undo.
             // Templates also allow Stop between checks.
             let end = job.replies == .template ? min(total, job.progress.checked + 8) : total
@@ -580,6 +665,7 @@ public final class SlugWorker {
                     try directory.validate(row)
                     _ = try checkedReversals(job.plan(directory, row, index), in: directory, photo: row.id)
                     job.progress.checked += 1
+                    if job.replies == .progress && ContinuousClock.now >= deadline { break }
                 } catch {
                     job.record.result.targets?[row.id]?.state = .failed
                     job.record.result.failures.append("\(row.relativeName) — \(error)")
@@ -589,7 +675,8 @@ public final class SlugWorker {
                     return .result(job.record.result)
                 }
             }
-            if job.replies == .template {
+            job.checking = job.progress.checked < total
+            if job.replies == .template || job.checking {
                 activeMetadata = job
                 return .templateProgress(job.progress)
             }
@@ -597,7 +684,6 @@ public final class SlugWorker {
 
         // Each progress reply costs a round trip. Yield for previews and Stop
         // between settled photos, roughly once a second or every 32 photos.
-        let deadline = ContinuousClock.now + .milliseconds(750)
         let limit = job.progress.verified + 32
         job.record.result.complete = false
         job.record.result.stopped = stop
@@ -688,8 +774,8 @@ public final class SlugWorker {
             record.result.failures.append("\(value.relativeName) — \(error)")
         }
         if current != value {
-            issued[id] = nil
-            issued[current.id] = current
+            visit.issued[id] = nil
+            visit.issued[current.id] = current
         }
         return pause
     }

@@ -98,7 +98,7 @@ extension ServerSessionTests {
             let end = ContinuousClock.now + .seconds(5)
             while await session.downloads.isEmpty, ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(5)) }
             try #require(await session.downloads.count == 1)
-            #expect(!server.canNavigate)
+            #expect(server.canNavigate && server.canEdit)
             board.clearContents()
             board.setString("Just copied", forType: .string)
             await session.holdDownloads(false)

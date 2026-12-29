@@ -64,14 +64,14 @@ actor ServerChannel {
     /// navigation or cancellation from splitting the pair on the wire.
     func download(_ commands: [RemoteCommand], session: UUID) async throws -> [RemoteReply] {
         guard (1...2).contains(commands.count), commands.allSatisfy({
-            if case .download = $0 { return true }
+            if case .download = $0.request { return true }
             return false
         }) else { throw RemoteError("Invalid download request.") }
         return try await exchange(commands, session: session)
     }
 
     private func exchange(_ commands: [RemoteCommand], session: UUID) async throws -> [RemoteReply] {
-        let slot: Slot = switch commands[0] {
+        let slot: Slot = switch commands[0].request {
         case .previews: .previews
         case .fields, .marks: .fields
         default: .exclusive
@@ -152,9 +152,17 @@ public struct RemoteDownload: Sendable {
     }
 }
 
+private extension RemoteCommand {
+    var request: RemoteCommand {
+        if case .visit(_, let request) = self { return request }
+        return self
+    }
+}
+
 public actor SlugClient {
     private let media: MediaPipeline
-    private let channel = ServerChannel()
+    private let channel: ServerChannel
+    private var visit: UUID?
     private var session = UUID()
     public private(set) var peerID = ""
     private var namespace = ""
@@ -166,12 +174,34 @@ public actor SlugClient {
     public init(media: MediaPipeline, profileID: UUID? = nil) {
         self.media = media
         self.profileID = profileID
+        channel = ServerChannel()
+    }
+
+    /// Another listing on this connection. Keep cancellation, preview keys
+    /// and download generations local to their originating review.
+    public init(sharing client: isolated SlugClient) {
+        media = client.media
+        channel = client.channel
+        profileID = client.profileID
+        peerID = client.peerID
+        session = client.session
+        namespace = client.namespace
+        visit = UUID()
+    }
+
+    public func releaseVisit() async {
+        _ = try? await channel.send(.releaseVisit(id: visit), session: session)
+    }
+
+    private func scoped(_ command: RemoteCommand) -> RemoteCommand {
+        visit.map { .visit(id: $0, request: command) } ?? command
     }
 
     public func connect() async throws -> RemoteHello {
         let profile = try SlugProfile.load(id: profileID)
         let token = UUID()
         session = token
+        visit = nil
         let hello = try await channel.open(session: token) { try SlugTransport(profile: profile) }
         guard session == token else { throw CancellationError() }
         peerID = profile.namespace
@@ -187,7 +217,7 @@ public actor SlugClient {
 
     public func command(_ command: RemoteCommand) async throws -> RemoteReply {
         let requested = session
-        let result = try await channel.send(command, session: requested)
+        let result = try await channel.send(scoped(command), session: requested)
         guard requested == session else { throw CancellationError() }
         return result
     }
@@ -274,7 +304,7 @@ public actor SlugClient {
         let token = generation
         return try await RemoteDownload.write(photos, to: folder, expected: expected, progress: progress) { requests in
             guard token == generation else { throw RemoteError("Transfer interrupted.") }
-            let replies = try await channel.download(requests, session: session)
+            let replies = try await channel.download(requests.map(scoped), session: session)
             guard token == generation else { throw RemoteError("Transfer interrupted.") }
             return replies
         }

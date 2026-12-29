@@ -20,6 +20,21 @@ final class ServerExportSource {
     private weak var server: ServerReview?
     private let path: [String]
     private let rootName: String
+    private var reservation: ServerRead?
+
+    func reserve(_ inputs: PhotoFileSelection) {
+        guard let server, reservation == nil, server.workspace?.serverReview === server,
+              inputs.lease === server.tab.lease, server.imageReadProblem(for: inputs.captures) == nil else { return }
+        for latest in request.inputs.captures where inputs.captureIDs.contains(latest.id) {
+            inputs.advance(latest.id) { _ in latest }
+        }
+        reservation = server.reserveRead(ServerImageRequest(inputs, prefersPairedJPEG: false, wholeCapture: true))
+    }
+
+    func release() {
+        if let reservation { server?.finishRead(reservation) }
+        reservation = nil
+    }
 
     init(server: ServerReview, inputs: PhotoFileSelection) {
         request = ServerImageRequest(inputs, prefersPairedJPEG: false, wholeCapture: true)
@@ -69,27 +84,22 @@ final class ServerExportSource {
                 throw RemoteError("Check the photos and try again.")
             }
         }
-        guard server.connected, server.workspace?.serverReview === server, server.tab.lease === request.inputs.lease,
-              server.path == path else { throw RemoteError("Reconnect to the original server folder.") }
+        guard server.connected, server.tab.lease === reservation?.request.inputs.lease else {
+            throw RemoteError("Reconnect to the original server folder.")
+        }
     }
 
     func prepare(_ inputs: PhotoFileSelection, use: Use, naming: ExportNaming? = nil,
                  beside destination: IngestDirectorySnapshot? = nil,
                  progress: @MainActor (Int) -> Void) async throws -> ServerExportInputs {
-        guard let server, server.workspace?.serverReview === server, server.tab.lease === inputs.lease,
-              server.path == path, server.supportsExport, !request.failedSave else {
+        if reservation == nil { reserve(inputs) }
+        defer { release() }
+        guard let server, let reservation, reservation.request.inputs === inputs, server.tab.lease === inputs.lease,
+              server.supportsExport, !request.failedSave else {
             throw RemoteError("Check the saved photos and try again from the original server folder.")
         }
-        if let issue = server.imageReadProblem(for: inputs.captures, allowing: request) { throw RemoteError(issue) }
         let fields = try naming?.validate().fields ?? []
-        // A verified edit can settle between the click and this task starting.
-        for latest in request.inputs.captures where inputs.captureIDs.contains(latest.id) {
-            inputs.advance(latest.id) { _ in latest }
-        }
-        let active = ServerImageRequest(inputs, prefersPairedJPEG: false, wholeCapture: true)
-        server.exportRead = active
-        defer { server.exportRead = nil }
-        try await server.waitForImageSources(active)
+        try await server.waitForImageSources(reservation)
         let photos = inputs.captures
         let rows = try photos.map { photo -> RemotePhoto in
             guard server.tab.byID[photo.id] == photo, let row = server.rows[photo.id],

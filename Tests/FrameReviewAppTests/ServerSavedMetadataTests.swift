@@ -46,14 +46,14 @@ extension ServerSessionTests {
         }
     }
 
-    @Test func serverEmbeddingRequiresSettledEditsAndChecksLostReceiptBeforeRetry() async throws {
+    @Test func serverEmbeddingAcceptsDirectTypingAndChecksLostReceiptBeforeRetry() async throws {
         try await fixture(seed: .init(credit: .set("Newsroom"))) { root, workspace, session, server in
             let photo = server.tab.visible[0]
             let file = root.appending(path: photo.filename)
             let before = try Data(contentsOf: file)
             try await eventually { server.fields[photo.id] != nil }
             server.changeCaption("Draft", keys: [photo.id])
-            #expect(!workspace.reviewCommandAction(.embedJPEG, surfaceMode: .grid).isEnabled)
+            #expect(workspace.reviewCommandAction(.embedJPEG, surfaceMode: .grid).isEnabled)
             server.discardDraft()
             await session.dropNextReply()
             workspace.reviewCommandAction(.embedJPEG, surfaceMode: .grid).perform()

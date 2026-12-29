@@ -192,7 +192,7 @@ extension ServerSessionTests {
             try #require(task != nil)
             try await eventually { server.previewHandoff?.status?.progress?.completed == 1 }
             let status = try #require(server.previewHandoff?.status)
-            #expect(status.canStop && server.transferring && !server.canNavigate && !server.canEdit)
+            #expect(status.canStop && server.transferring && server.canNavigate && server.canEdit)
             #expect(!workspace.reviewCommandAction(.systemPreview, surfaceMode: .grid).isEnabled)
             #expect(!workspace.leaveSlugServer())
             #expect(FileManager.default.fileExists(atPath: first.path))

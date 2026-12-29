@@ -129,7 +129,7 @@ extension ServerSessionTests {
             } catch { #expect((error is CancellationError) == stop) }
             #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
             #expect(workspace.exports.applicationOpenTask == nil)
-            #expect(server.exportRead == nil)
+            #expect(server.reads.isEmpty)
             #expect(!server.transferring)
         }
     }
@@ -312,7 +312,7 @@ extension ServerSessionTests {
                 try JSONEncoder().encode(result).write(to: resultURL, options: .atomic)
             }
             if metadata {
-                try await eventually { server.exportRead != nil || !workspace.exports.isWorking }
+                try await eventually { !server.reads.isEmpty || !workspace.exports.isWorking }
                 #expect(await session.downloads.isEmpty)
             }
             await session.holdSaves(false)

@@ -139,7 +139,7 @@ extension ServerSessionTests {
             }.perform()
             try await eventually { server.downloadStatus?.progress?.completed == 1 }
             let status = try #require(server.downloadStatus)
-            #expect(status.canStop && status.progress?.total == 2 && !server.canNavigate)
+            #expect(status.canStop && status.progress?.total == 2 && server.canNavigate)
             workspace.stopJob(status)
             #expect(server.downloadStatus?.phase == .stopping)
             try await eventually { !server.busy }

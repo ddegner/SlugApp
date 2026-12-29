@@ -118,7 +118,7 @@ extension Workspace {
 
     var canUntagAll: Bool {
         guard let tab = activeTab, tab.canReviewPhotos, !tab.isLoading, !tab.captures.isEmpty else { return false }
-        if let server = serverReview, server.tab === tab { return server.canEdit && !server.busy && !server.draftBlocked }
+        if let server = serverReview, server.tab === tab { return server.canEdit && !server.draftBlocked }
         return tab.canWrite
     }
 

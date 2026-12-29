@@ -450,6 +450,11 @@ extension Workspace {
             ? beginReviewAction("Receive Drop", leases: [destination.lease].compactMap { $0 }, targets: [])
             : nil
         let id = history?.id ?? UUID()
+        let upload = destination.remote?.reserveUpload(id)
+        guard destination.remote == nil || upload != nil else {
+            if let staging { try? FileManager.default.removeItem(at: staging) }
+            return false
+        }
         func dropSourceCandidates(_ files: [FolderLease]) -> PhotoFileSelection? {
             guard let first = files.first else { return nil }
             let matches = reviewedSourceCandidates(for: files.map(\.url))
@@ -466,6 +471,7 @@ extension Workspace {
         transferWorkflow.enqueueFileJob(status) { [self] in
             var inputs = initial
             defer {
+                upload?.files.finish()
                 if let history, !history.settled { reviewUndoHistory.finish(history, with: nil) }
                 transferWorkflow.reservations?[id] = nil
                 if let inputs { finishFileCommand(inputs) }
@@ -522,7 +528,7 @@ extension Workspace {
                 reportDropFailure(CancellationError(), at: folder, title: "Receive Drop", id: id)
                 return
             }
-            guard !isQuitting else { return }
+            guard !isQuitting || upload != nil else { return }
             if !folders.isEmpty {
                 if destination.remote != nil && (!opensFolders || folders.count != received.files.count || !received.stagedFiles.isEmpty) {
                     reportDropFailure(RemoteError("Drop files to upload, or drop a folder on the Contact Sheet to open it."),
@@ -542,7 +548,7 @@ extension Workspace {
                 }
                 return
             }
-            if let target = destination.remote {
+            if let upload {
                 defer { withExtendedLifetime(received) {} }
                 do {
                     if !received.failures.isEmpty { throw RemoteError(received.failures.joined(separator: "\n")) }
@@ -553,7 +559,10 @@ extension Workspace {
                         if let inputs { try await awaitEarlierMetadata(for: inputs) }
                         input = .files(received.files.map(\.url))
                     }
-                    try await target.upload(input, staged: received.stagedFiles.map(\.url), id: id)
+                    let source = try await RemoteUpload.prepare(input, staged: received.stagedFiles.map(\.url))
+                    try Task.checkCancellation()
+                    upload.files.yield(source)
+                    await upload.task.value
                 } catch {
                     reportDropFailure(error, at: folder, title: "Upload Files", id: id)
                 }

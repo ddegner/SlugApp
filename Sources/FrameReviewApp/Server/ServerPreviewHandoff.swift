@@ -39,14 +39,16 @@ final class ServerPreviewHandoff {
         var job = JobStatus(id: UUID(), workflow: .application, phase: .preparing,
                             destination: destination.url.path, canStop: true, titleOverride: "Preparing photos for Preview")
         status = job
+        let read = server.reserveRead(request)
         let running = Task {
             defer {
+                server.finishRead(read)
                 server.previewHandoff = nil
                 task = nil
             }
             var copies = [PhotoFile]()
             do {
-                try await server.waitForImageSources(request)
+                try await server.waitForImageSources(read)
                 let downloads = try request.inputs.captures.indices.map { index in
                     guard let download = request.download(at: index, from: server) else {
                         throw RemoteError("\(request.inputs.captures[index].filename) changed. Check the photos and try again.")
@@ -108,7 +110,7 @@ extension Workspace {
             notice = "The server photos changed. Check the selection and try again."
             return nil
         }
-        if let problem = server.imageReadProblem(for: inputs.captures) {
+        if let problem = server.previewProblem(for: inputs.captures) {
             notice = problem
             return nil
         }

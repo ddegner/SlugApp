@@ -153,7 +153,7 @@ extension ServerSessionTests {
             let action = workspace.reviewCommandAction(.untagAll, surfaceMode: .grid)
             try #require(action.isEnabled)
             action.perform()
-            #expect(server.busy && !server.canNavigate && !server.canEdit)
+            #expect(server.busy && server.canNavigate && server.canEdit)
             #expect(await session.saveCount == 1)
             await session.delayReads(false)
             try await eventually { !server.busy && server.fields.count == 18 }

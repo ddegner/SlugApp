@@ -30,9 +30,9 @@ extension RemoteFileJobKind {
 /// The server owns paths, membership checks and publication. Only a Copy
 /// command has a separate destination and an explicit component selection.
 enum ServerFileRequest {
-    case copy(RemoteCopyPlan)
+    case copy(RemoteCopyParent, String?, Bool, ServerFileSelection)
     case dropCopy([String])
-    case upload([String], RemoteUpload)
+    case upload([String], AsyncStream<RemoteUpload>)
     case duplicate
     case rename([String])
     case trash
@@ -61,21 +61,39 @@ enum ServerFileRequest {
     }
 
     var keepSubfolders: Bool {
-        if case .copy(let plan) = self { return plan.keepSubfolders }
+        if case .copy(_, _, let keep, _) = self { return keep }
         return false
     }
 
-    @MainActor func command(job: UUID, photos: [RemotePhoto], client: any ServerSession) async throws -> RemoteCommand {
+    var destinationToken: UUID? {
         switch self {
-        case .upload(let path, let reader):
+        case .copy(let parent, _, _, _): parent.token
+        case .folder(_, _, .move(let token)): token
+        default: nil
+        }
+    }
+
+    @MainActor func command(job: UUID, photos: [RemotePhoto], server: ServerReview,
+                            upload: inout RemoteUpload?) async throws -> RemoteCommand {
+        switch self {
+        case .upload(let path, let delivery):
+            var files = delivery.makeAsyncIterator()
+            guard let reader = await files.next() else { throw CancellationError() }
+            upload = reader
             return .beginUpload(job: job, destination: path, groups: reader.groups)
         case .dropCopy(let path):
-            guard case .copyParent(let parent) = try await client.command(.copyParent(path: path)), parent.path == path else {
+            guard case .copyParent(let parent) = try await server.destination(at: path), parent.path == path else {
                 throw SlugRefusal(reason: "Choose the destination again.")
             }
             let items = photos.map { RemoteCopyPlan.Item($0, names: $0.files.map(\.name)) }
             return .beginCopy(job: job, plan: RemoteCopyPlan(parent: parent, subfolder: nil, keepSubfolders: false, items: items))
-        case .copy(let plan): return .beginCopy(job: job, plan: plan)
+        case .copy(let parent, let folder, let keep, let choice):
+            let items = try photos.map { photo in
+                guard let match = choice.transfer(photo) else { throw SlugRefusal(reason: "Check the files to copy.") }
+                return RemoteCopyPlan.Item(photo, names: match.files.map(\.name))
+            }
+            return .beginCopy(job: job, plan: RemoteCopyPlan(parent: parent, subfolder: folder,
+                                                             keepSubfolders: keep, items: items))
         case .duplicate: return .beginDuplicate(job: job, targets: photos.map(RemotePhotoVersion.init))
         case .trash: return .beginTrash(job: job, targets: photos.map(RemotePhotoVersion.init))
         case .restore(let previous), .restoreFolder(let previous): return .restoreTrash(job: job, previous: previous)
@@ -88,6 +106,10 @@ enum ServerFileRequest {
 }
 
 extension ServerReview {
+    func destination(at path: [String]) async throws -> RemoteReply {
+        try await client.command(.copyParent(path: path, retaining: commands.compactMap(\.destinationToken)))
+    }
+
     func supportsFileJob(_ kind: RemoteFileJobKind) -> Bool {
         switch kind {
         case .copy: supportsCopyPhotos
@@ -103,7 +125,7 @@ extension ServerReview {
         guard connected else { return "Reconnect to the server." }
         guard supportsFileJob(kind) else { return "Update Slug Server to use \(kind.title)." }
         guard writable else { return "\(kind.title) requires write access." }
-        guard (canEdit && canNavigate) || (kind == .trash && canQueueTrash) else {
+        guard canEdit && canStartCommand else {
             return "Finish the current operation first."
         }
         guard (1...2000).contains(photos.count) else { return "Select up to 2,000 photos." }

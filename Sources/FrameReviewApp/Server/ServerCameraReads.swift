@@ -86,7 +86,7 @@ extension ServerReview {
             if tab.sort != .custom { cameraReads.sorted.removeAll() }
             return
         }
-        guard connected, !loading, queued == 0, tab.dateTask == nil else { return }
+        guard connected, !loading, tab.dateTask == nil else { return }
         guard supportsCameraInfo else {
             tab.sort = .filename
             workspace?.notice = "Update Slug Server to sort by capture time. Sorting by filename."

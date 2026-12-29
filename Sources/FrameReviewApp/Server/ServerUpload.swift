@@ -24,7 +24,7 @@ struct ServerDropTarget {
     var current: Bool {
         guard server.generation == generation, server.tab.id == tabID,
               let workspace = server.workspace, workspace.serverReview === server, !workspace.hasReviewModal,
-              server.supportsUploadFiles, server.canEdit, server.canNavigate,
+              server.supportsUploadFiles, server.canEdit, server.canStartCommand,
               path.starts(with: server.basePath), path.allSatisfy(SlugWire.isLeaf) else { return false }
         return server.path.starts(with: path) ||
             path.last.map { server.folders[Array(path.dropLast())]?.contains($0) == true } == true
@@ -47,14 +47,20 @@ struct ServerDropTarget {
         return server.enqueue(.edit, patch: XMPPatch(), keys: keys, files: request) != nil
     }
 
-    func upload(_ input: PhotoDropPlan.Input, staged: [URL], id: UUID) async throws {
-        let source = try await RemoteUpload.prepare(input, staged: staged)
-        try Task.checkCancellation()
-        guard current, let job = server.enqueue(.edit, patch: XMPPatch(), keys: [], job: id, files: .upload(path, source)) else {
-            throw RemoteError("The destination changed. Check the open server folder and drop the files again.")
+    /// The file receiver owns the source grants until publication. Reserve
+    /// the server position before a provider can suspend or the view changes.
+    func reserveUpload(_ id: UUID) -> (files: AsyncStream<RemoteUpload>.Continuation, task: Task<Void, Never>)? {
+        let (delivery, files) = AsyncStream<RemoteUpload>.makeStream()
+        guard current, let task = server.enqueue(.edit, patch: XMPPatch(), keys: [], job: id, files: .upload(path, delivery))
+        else { return nil }
+        // A delayed file provider must not hold up the next server job
+        // after Stop. The receiver still owns cleanup of its staged files.
+        server.commands.last?.stopReceiving = { [weak workspace = server.workspace] in
+            files.finish()
+            workspace?.transferWorkflow.fileJobs.first { $0.status.id == id }?.task.cancel()
         }
         server.message = nil
-        await job.value
+        return (files, task)
     }
 }
 
