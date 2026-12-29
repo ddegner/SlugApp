@@ -31,13 +31,11 @@ struct TemplateEditor: View {
     private enum Prompt {
         case saveNamed
         case renameNamed(CaptionTemplatePreset)
-        case error(title: String, message: String)
 
         var title: String {
             switch self {
             case .saveNamed: "Save Named Template"
             case .renameNamed: "Rename Template"
-            case .error(let title, _): title
             }
         }
     }
@@ -69,8 +67,6 @@ struct TemplateEditor: View {
             }
             .alert(prompt?.title ?? "", item: $prompt) { prompt in
                 promptActions(prompt)
-            } message: { prompt in
-                promptMessage(prompt)
             }
             .onDisappear { fileReadTask?.cancel() }
     }
@@ -85,10 +81,13 @@ struct TemplateEditor: View {
 
     private var selector: some View {
         HStack(spacing: 8) {
-            Text("Template").font(.callout).foregroundStyle(.secondary)
+            Text("Template").font(SidebarTypography.item).foregroundStyle(.secondary)
             savedTemplatesMenu
         }
-        .disabled(!session.canEditTemplate || isFileOperationActive)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, InspectorSpacing.inset)
+        .padding(.vertical, 4)
+        .disabled(isFileOperationActive)
     }
 
     private func attachFileDialogs<Content: View>(_ view: Content) -> some View {
@@ -114,83 +113,60 @@ struct TemplateEditor: View {
 
     private var editor: some View {
         let selection = BatchTemplateSelection(tab: workspace.activeTab, mode: mode)
-        let fields = BatchTemplateFields(layout: workspace.metadataLayout(for: .batch), template: session.editing.draft,
-                                         lookupAllowed: workspace.preferences.automaticLocationLookupEnabled)
+        let fields = session.fields(in: workspace)
         let hidden = session.hidden(fields, for: selection)
-        let count = (session.applyingTo ?? selection)?.scope.count ?? 0
+        let count = selection?.scope.count ?? 0
         let apply = session.applyAction(fields, to: selection, in: workspace,
                                         enabled: !isFileOperationActive && !editingFields && prompt == nil)
-        return VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("Metadata").font(SidebarTypography.sectionHeading)
-                    Spacer()
-                    MetadataTemplateApplySummary(template: session.editing.draft, fields: fields)
-                    InspectorEditButton(title: "Choose fields for Metadata") { editingFields = true }
-                        .disabled(!session.canEditTemplate || isFileOperationActive)
-                }
-                selector
+        return InspectorMetadataEditor {
+            MetadataInspector.selectionHeading(count)
+            InspectorMetadataHeader(canConfigure: !isFileOperationActive,
+                                    configure: { editingFields = true }) {
+                MetadataTemplateApplySummary(template: session.editing.draft, fields: fields)
             }
-            .padding(8)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
-                    HiddenMetadataReview(changes: hidden, accepted: session.accepted) {
-                        session.accepted = hidden
-                    } omit: { field in
-                        session.editing.draft.setTemplateFieldChecked(false, for: field)
-                    }
-                    if fields.preparation.requiredVariables.contains("slug") {
-                        LabeledContent("Slug") {
-                            TextField("Slug", text: $session.slug)
-                                .labelsHidden().textFieldStyle(.roundedBorder)
-                                .ingestMetadataTabStop().environment(\.ingestMetadataTabIndex, -2)
-                                .help("Fills {slug} in the template fields.")
-                        }
-                    }
-                    if fields.preparation.requiredVariables.contains("sequence") {
-                        LabeledContent("Starting Sequence") {
-                            TextField("Starting Sequence", text: $session.sequence)
-                                .labelsHidden().monospacedDigit().textFieldStyle(.roundedBorder)
-                                .ingestMetadataTabStop().environment(\.ingestMetadataTabIndex, -1)
-                                .help("Numbers the selected photos in Contact Sheet order for {sequence}.")
-                        }
-                    }
-                    MetadataTemplateForm(workspace: workspace, window: window, template: $session.editing.draft,
-                                         fields: fields, inherited: session.inherited(from: workspace.ingestCreatorDefaults))
-                        .id(session.revision)
-                    if let issues = session.issues { BatchTemplateIssuesView(result: issues) }
+            selector
+        } fields: {
+            Group {
+                HiddenMetadataReview(changes: hidden, accepted: session.accepted) {
+                    session.accepted = hidden
+                } omit: { field in
+                    session.editing.draft.setTemplateFieldChecked(false, for: field)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 8).padding(.vertical, 4)
-                .disabled(!session.canEditTemplate || isFileOperationActive)
+                if fields.preparation.requiredVariables.contains("slug") {
+                    LabeledContent("Slug") {
+                        TextField("Slug", text: $session.slug)
+                            .labelsHidden().textFieldStyle(.roundedBorder)
+                            .ingestMetadataTabStop().environment(\.ingestMetadataTabIndex, -2)
+                            .help("Fills {slug} in the template fields.")
+                    }
+                }
+                if fields.preparation.requiredVariables.contains("sequence") {
+                    LabeledContent("Starting Sequence") {
+                        TextField("Starting Sequence", text: $session.sequence)
+                            .labelsHidden().monospacedDigit().textFieldStyle(.roundedBorder)
+                            .ingestMetadataTabStop().environment(\.ingestMetadataTabIndex, -1)
+                            .help("Numbers the selected photos in Contact Sheet order for {sequence}.")
+                    }
+                }
+                MetadataTemplateForm(workspace: workspace, window: window, template: $session.editing.draft,
+                                     fields: fields, inherited: session.inherited(from: workspace.ingestCreatorDefaults))
+                    .id(session.revision)
             }
-            Divider()
-            VStack(alignment: .leading, spacing: 5) {
-                if let message = apply.disabledReason {
-                    Text(message).font(.caption).foregroundStyle(.red)
-                } else if let warning = session.locationWarning {
-                    Text(warning).font(.caption).foregroundStyle(.orange)
-                } else if let status = session.status {
-                    Text(verbatim: status).font(.caption).foregroundStyle(.secondary)
-                }
-                HStack {
-                    Button("Revert") {
-                        session.editing.restoreSaved()
-                        session.reset()
-                    }.disabled(!session.editing.hasChanges || !session.canEditTemplate || isFileOperationActive)
-                    Spacer(minLength: 0)
-                    if session.busy || isFileOperationActive {
-                        ProgressView().accessibilityLabel(session.busy ? "Applying template" : "Template file operation")
-                    }
-                    Button(count == 0 ? "Apply" : "Apply to \(count.formatted()) \(count == 1 ? "Photo" : "Photos")",
-                           action: apply.perform)
-                        .buttonStyle(.borderedProminent)
-                        .disabled(!apply.isEnabled)
-                        .help(selection?.folder.path ?? "Select photos to apply this template")
-                }.controlSize(.small)
-            }.padding(8)
+            .disabled(isFileOperationActive)
+        } actions: {
+            Button("Revert") {
+                session.editing.restoreSaved()
+                session.reset()
+            }.disabled(!session.editing.hasChanges || isFileOperationActive)
+            if session.busy || isFileOperationActive {
+                ProgressView().accessibilityLabel(session.busy ? "Applying template" : "Template file operation")
+            }
+            Button("Apply", action: apply.perform)
+                .buttonStyle(.borderedProminent)
+                .accessibilityLabel(count == 0 ? "Apply" : "Apply to \(count.formatted()) \(count == 1 ? "Photo" : "Photos")")
+                .disabled(!apply.isEnabled)
+                .help(selection?.folder.path ?? "Select photos to apply this template")
         }
-        .font(SidebarTypography.item)
         .background {
             ReviewShortcutRegistration(workspace: workspace, window: window,
                 actions: [.saveMetadata: apply, .saveAndNext: .unavailable, .saveAndPrevious: .unavailable],
@@ -225,18 +201,6 @@ struct TemplateEditor: View {
             Button("Cancel", role: .cancel) {}
             Button("Rename") { renameTemplate(preset) }
                 .disabled(trimmedTemplateName.isEmpty)
-        case .error:
-            Button("OK", role: .cancel) {}
-        }
-    }
-
-    @ViewBuilder
-    private func promptMessage(_ prompt: Prompt) -> some View {
-        switch prompt {
-        case .saveNamed, .renameNamed:
-            EmptyView()
-        case .error(_, let message):
-            Text(message)
         }
     }
 
@@ -327,7 +291,7 @@ struct TemplateEditor: View {
         guard differsFromCurrent, workspace.saveCurrentCaptionTemplate(session.editing.draft) else { return }
         session.editing.didSave()
         session.origin = .current
-        session.status = "Saved as Current Template"
+        workspace.postReviewStatus("Saved as Current Template")
     }
 
     private func saveNamedTemplate() {
@@ -342,19 +306,19 @@ struct TemplateEditor: View {
             if direct == nil {
                 session.editing.didSave()
                 session.origin = .named(preset.id)
-                session.status = "Saved \(preset.name)"
+                workspace.postReviewStatus("Saved \(preset.name)")
             }
         } catch {
-            reportNamedTemplateError("Could Not Save Template", error)
+            reportTemplateError("Could Not Save Template", error)
         }
     }
 
     private func renameTemplate(_ preset: CaptionTemplatePreset) {
         do {
             let renamed = try workspace.renameNamedCaptionTemplate(preset.id, to: trimmedTemplateName)
-            session.status = "Renamed to \(renamed.name)"
+            workspace.postReviewStatus("Renamed to \(renamed.name)")
         } catch {
-            reportNamedTemplateError("Could Not Rename Template", error)
+            reportTemplateError("Could Not Rename Template", error)
         }
     }
 
@@ -362,13 +326,12 @@ struct TemplateEditor: View {
         do {
             try workspace.deleteNamedCaptionTemplate(preset.id)
         } catch {
-            reportNamedTemplateError("Could Not Delete Template", error)
+            reportTemplateError("Could Not Delete Template", error)
         }
     }
 
-    private func reportNamedTemplateError(_ title: String, _ error: any Error) {
-        let message = error.localizedDescription
-        Task { @MainActor in prompt = .error(title: title, message: message) }
+    private func reportTemplateError(_ title: String, _ error: any Error) {
+        workspace.reviewStatusMessage.postWarning("\(title). \(error.localizedDescription)")
     }
 
     private func openTemplateFile() {
@@ -381,7 +344,7 @@ struct TemplateEditor: View {
         do {
             try fileDialogs.beginExport(for: session.editing.draft)
         } catch {
-            prompt = .error(title: "Could Not Export Template", message: error.localizedDescription)
+            reportTemplateError("Could Not Export Template", error)
         }
     }
 
@@ -400,12 +363,12 @@ struct TemplateEditor: View {
                 } catch is CancellationError {
                     return
                 } catch {
-                    prompt = .error(title: "Could Not Open Template", message: error.localizedDescription)
+                    reportTemplateError("Could Not Open Template", error)
                 }
             }
         case .failure(let error):
             if !isUserCancelledError(error) {
-                prompt = .error(title: "Could Not Open Template", message: error.localizedDescription)
+                reportTemplateError("Could Not Open Template", error)
             }
         }
     }
@@ -413,9 +376,9 @@ struct TemplateEditor: View {
     private func handleExportTemplate(_ result: Result<URL, any Error>) {
         switch fileDialogs.finishExport(result) {
         case .exported(let status):
-            session.status = status
+            workspace.postReviewStatus(status)
         case .failed(let message):
-            prompt = .error(title: "Could Not Export Template", message: message)
+            workspace.reviewStatusMessage.postWarning("Could Not Export Template. \(message)")
         case nil:
             break
         }

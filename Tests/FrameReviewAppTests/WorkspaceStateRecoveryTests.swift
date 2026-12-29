@@ -57,6 +57,7 @@ struct WorkspaceStateRecoveryTests {
         let restored = testWorkspace(supportDirectory: fixture.root)
         let notice = try #require(restored.workspaceRecoveryNotices.first)
         #expect(notice.title == "Restored workspace state")
+        #expect(restored.reviewWarning(in: .contactSheet)?.text == notice.title)
         #expect(!notice.blocksSaving)
         #expect(restored.marksStore.localSnapshot["keep"]?.picked == true)
         if primaryIsCorrupt {
@@ -68,6 +69,7 @@ struct WorkspaceStateRecoveryTests {
         }
         restored.dismissWorkspaceRecoveryNotice(notice.id)
         #expect(restored.workspaceRecoveryNotices.isEmpty)
+        #expect(restored.reviewWarning(in: .contactSheet) == nil)
 
         let reopened = testWorkspace(supportDirectory: fixture.root)
         #expect(reopened.workspaceRecoveryNotices.isEmpty)

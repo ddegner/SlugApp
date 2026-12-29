@@ -30,9 +30,6 @@ struct ServerFolderActions: View {
         if server.connected && !server.writable {
             Button("Retry Write Access") { server.retryWriting() }.disabled(!server.canNavigate)
         }
-        if server.message != nil || !server.unfinishedEdits.isEmpty {
-            Button("Show Save Details") { server.workspace?.showsContactSheetDetails = true }
-        }
         Button(server.connected ? "Refresh" : "Reconnect") { server.open(server.path) }
             .disabled(server.busy || server.loading)
         Button("Disconnect") { server.workspace?.disconnectServer(server) }
@@ -49,7 +46,7 @@ struct ServerUnfinishedEdits: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(server.unfinishedEdits) { edit in
-                        Text("Couldn’t confirm the edit to \(edit.name)").fontWeight(.medium)
+                        Text(verbatim: edit.name).fontWeight(.medium)
                         Text(edit.text).textSelection(.enabled)
                         Button("Discard Draft for \(edit.name)") { server.discardUnfinishedEdit(edit.id) }
                     }
@@ -63,35 +60,26 @@ struct ServerUnfinishedEdits: View {
     }
 }
 
-/// Errors stay with the edit. Unsent text remains selectable when the target is no longer available.
-struct ServerSaveNotice: View {
+/// Recovery stays available from the warning even when Details is hidden.
+struct ServerEditRecovery: View {
     let server: ServerReview
 
     var body: some View {
-        if server.message != nil || server.draftBlocked || !server.writable || server.draft.hasInvalidKeywords {
-            VStack(alignment: .leading, spacing: 6) {
-                if !server.writable {
-                    Text("Read-only").foregroundStyle(.secondary)
-                    Button("Retry Write Access") { server.retryWriting() }.disabled(!server.canNavigate)
-                }
-                if let message = server.message {
-                    Text(message).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                    Button(server.unresolved == nil ? "Dismiss" : "Acknowledge") { server.acknowledge() }
-                }
-                if server.draft.hasInvalidKeywords { Text("Check keyword quotes").foregroundStyle(.orange) }
-                if server.dirty && server.draftBlocked {
-                    Text("The save target changed or could not be confirmed. Copy your edits before discarding this draft.")
-                    Text(server.draftText).textSelection(.enabled)
-                }
-                if server.dirty && (server.draftTargets.count <= 1 && !server.draft.isPaste || server.draftBlocked) && server.draftSent == nil {
-                    HStack {
-                        Button("Discard") { server.discardDraft() }
-                        Button("Apply Draft") { server.applyMetadata() }.disabled(!server.canApplyDraft)
-                    }
-                }
+        ServerUnfinishedEdits(server: server)
+        if !server.writable {
+            Button("Retry Write Access") { server.retryWriting() }.disabled(!server.canNavigate)
+        }
+        if server.message != nil {
+            Button(server.unresolved == nil ? "Dismiss" : "Acknowledge") { server.acknowledge() }
+        }
+        if server.dirty && server.draftBlocked {
+            Text(server.draftText).textSelection(.enabled)
+        }
+        if server.dirty && (server.draftTargets.count <= 1 && !server.draft.isPaste || server.draftBlocked) && server.draftSent == nil {
+            HStack {
+                Button("Discard") { server.discardDraft() }
+                Button("Apply Draft") { server.applyMetadata() }.disabled(!server.canApplyDraft)
             }
-            .font(.callout).controlSize(.small)
-            .padding(8).frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }

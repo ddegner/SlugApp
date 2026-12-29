@@ -78,7 +78,7 @@ struct MetadataLayoutTests {
         #expect(!workspace.needsHiddenReview(draft))
         draft.edit(.iptc(.altText), value: nil, original: .mixed)
         #expect(workspace.needsHiddenReview(draft))
-        #expect(workspace.hiddenChanges(for: draft).items.first?.action == "Will clear")
+        #expect(workspace.hiddenChanges(for: draft).items.first?.action == "Clear")
         draft.setChecked(false, for: .iptc(.altText))
         #expect(!workspace.needsHiddenReview(draft))
         #expect(draft.patch.iptc[.altText] == nil)

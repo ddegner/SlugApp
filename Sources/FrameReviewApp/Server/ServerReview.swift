@@ -1022,6 +1022,10 @@ final class ServerReview {
         requestFields(targets)
     }
 
+    func hasOtherDraft(than keys: [String]) -> Bool {
+        (dirty || draft.isPaste) && !matchesDraft(keys)
+    }
+
     func matchesDraft(_ keys: [String]) -> Bool {
         draftTargets == keys || (keys.count > 1 && draftTargets.count == keys.count && Set(draftTargets) == Set(keys))
     }
@@ -1079,7 +1083,7 @@ final class ServerReview {
 
     func readyForEditing(_ keys: [String]) -> Bool {
         canEdit && !keys.isEmpty && !draftBlocked && (draftSent == nil || keys.count == 1 && !draft.isPaste) &&
-            (!(dirty || draft.isPaste) || matchesDraft(keys)) &&
+            !hasOtherDraft(than: keys) &&
             keys.allSatisfy { fields[$0] != nil && canAdvance(to: $0) }
     }
 
@@ -1099,6 +1103,19 @@ final class ServerReview {
             if state == .mixed { break }
         }
         return state
+    }
+
+    /// Expanded fields and pins follow the same photo through typing and a save in flight.
+    func photoInfoMetadata(for key: String) -> XMPMetadata? {
+        guard var values = fields[key]?.values else { return nil }
+        if draftTargets == [key], !draft.isPaste {
+            if let draftSent { values = draftSent.applying(to: values) }
+            values = draft.checkedEdits.applying(to: values)
+        }
+        for edit in advancing where edit.key == key {
+            values = edit.values.applying(to: values)
+        }
+        return values
     }
 
     func value(for field: InspectorField, keys: [String]) -> SelectionMetadataFieldState {
@@ -1132,7 +1149,7 @@ final class ServerReview {
 
     func edit(_ field: InspectorField, value: IPTCValue?, keys: [String], mode: ReviewMode) {
         guard draftSent == nil || keys.count == 1 && !draft.isPaste,
-              !(dirty || draft.isPaste) || matchesDraft(keys) else { return }
+              !hasOtherDraft(than: keys) else { return }
         saveAfterMarks = false
         if !dirty && !draft.isPaste { bindDraft(keys, mode: mode) }
         let initial = original(field, keys: keys)

@@ -927,9 +927,10 @@ final class ReviewInteractionUITests: XCTestCase {
         fixture.app.typeKey(.rightArrow, modifierFlags: .shift)
         fixture.app.typeKey("v", modifierFlags: [.command, .shift])
         let review = fixture.app.windows["review"]
-        let batchApply = review.buttons["Apply to 2 Photos"]
+        let batchApply = review.buttons["Apply"]
         try await fixture.wait { review.buttons["Apply"].isEnabled && review.checkBoxes["include-metadata-Caption"].exists }
-        XCTAssertFalse(batchApply.exists)
+        XCTAssertFalse(review.buttons["Apply to 2 Photos"].exists)
+        XCTAssertTrue(review.buttons["Check Populated Fields"].exists)
         XCTAssertTrue(review.staticTexts["metadata-editing-target"].exists)
         assertNoMarksInMetadataEditor(review)
         fixture.app.menuBars.menuBarItems["Review"].click()
@@ -997,12 +998,14 @@ final class ReviewInteractionUITests: XCTestCase {
         fixture.app.typeKey("v", modifierFlags: [.command, .shift])
         try await fixture.wait { review.buttons["Check All"].exists }
         review.buttons["Check All"].click()
-        try await fixture.wait { review.buttons["Uncheck All"].exists && review.staticTexts["Will clear"].firstMatch.exists }
+        let status = review.buttons["reviewFooterWarning"]
+        try await fixture.wait { review.buttons["Uncheck All"].exists && status.exists && status.label.contains("Will clear") }
+        XCTAssertFalse(review.staticTexts["Will clear"].firstMatch.exists)
         XCTAssertTrue(review.checkBoxes["include-metadata-Credit"].exists)
         XCTAssertTrue(review.checkBoxes["include-metadata-Copyright"].exists)
         review.buttons["Check Populated Fields"].click()
         try await fixture.wait {
-            review.buttons["Apply"].isEnabled && !review.staticTexts["Will clear"].firstMatch.exists
+            review.buttons["Apply"].isEnabled && (!status.exists || !status.label.contains("Will clear"))
         }
         XCTAssertEqual(review.checkBoxes["include-metadata-Caption"].value as? Int, 1)
         XCTAssertEqual(review.checkBoxes["include-metadata-Credit"].value as? Int, 0)

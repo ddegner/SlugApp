@@ -19,6 +19,10 @@ struct MetadataTemplateSelector<Commands: View>: View {
     }
 }
 
+extension EnvironmentValues {
+    @Entry var isSidebarTemplate = false
+}
+
 struct MetadataTemplateForm: View {
     let workspace: Workspace
     let window: ReviewWindow
@@ -43,6 +47,7 @@ struct MetadataTemplateForm: View {
                                 derived: fields.derived.contains(field))
             }
         }
+        .environment(\.isSidebarTemplate, true)
     }
 }
 
@@ -86,6 +91,7 @@ struct MetadataRuleRow: View {
 
 /// Shared presentation of an assignment value and the operation it will perform.
 struct MetadataAssignmentField<Content: View>: View {
+    @Environment(\.isSidebarTemplate) private var isSidebar
     let field: MetadataTemplateField
     let template: CaptionTemplate
     var sample: String? = nil
@@ -94,14 +100,16 @@ struct MetadataAssignmentField<Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             if template.ingestPreservedFields?.contains(field) == true {
-                Text(field.title).font(.caption.weight(.semibold))
+                Text(field.title).font(isSidebar ? SidebarTypography.item : .caption.weight(.semibold))
                 Text("Keep Incoming").font(.caption).foregroundStyle(.secondary)
             } else {
                 content()
-                if template.isApplied(field) && template.isExplicitClear(field) {
-                    Text("Clear").font(.caption).foregroundStyle(.secondary)
-                } else if template.isApplied(field) && template.templateKeywordAppends(field) {
-                    Text("Append").font(.caption).foregroundStyle(.secondary)
+                if template.isApplied(field) {
+                    if template.isExplicitClear(field) {
+                        if !isSidebar { Text("Clear").font(.caption).foregroundStyle(.secondary) }
+                    } else if template.templateKeywordAppends(field) {
+                        Text("Append").font(.caption).foregroundStyle(.secondary)
+                    }
                 }
                 if let sample, field != .common(.caption),
                    !(field == .iptc(.dateCreated) && template.iptcAction(for: .dateCreated) == .captureTime),
@@ -118,6 +126,7 @@ struct MetadataAssignmentField<Content: View>: View {
 
 /// A single collection keeps field identity and Tab order intact as the grid reflows.
 struct MetadataFieldsGrid<Row: View>: View {
+    @Environment(\.isSidebarTemplate) private var isSidebar
     let fields: [MetadataTemplateField]
     @ViewBuilder let row: (MetadataTemplateField) -> Row
 
@@ -128,7 +137,8 @@ struct MetadataFieldsGrid<Row: View>: View {
     }
 
     var body: some View {
-        InspectorFieldLayout(minimumColumnWidth: 244, verticalSpacing: 5) {
+        let layout = isSidebar ? InspectorFieldLayout() : InspectorFieldLayout(minimumColumnWidth: 244, verticalSpacing: 5)
+        layout {
             ForEach(fields) { field in
                 row(field).frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -137,6 +147,7 @@ struct MetadataFieldsGrid<Row: View>: View {
 }
 
 struct MetadataApplyField<Heading: View, Input: View>: View {
+    @Environment(\.isSidebarTemplate) private var isSidebar
     let title: String
     @Binding var applies: Bool
     var checkboxTint: Color? = nil
@@ -146,6 +157,24 @@ struct MetadataApplyField<Heading: View, Input: View>: View {
     @ViewBuilder let input: () -> Input
 
     var body: some View {
+        if isSidebar {
+            InspectorCheckedField(title: "Apply \(title)", included: $applies, enabled: checkboxEnabled,
+                                  help: applyHelp, heading: heading) {
+                fieldInput
+            }
+        } else {
+            formRow
+        }
+    }
+
+    private var fieldInput: some View {
+        input()
+            .labelsHidden()
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var formRow: some View {
         HStack(alignment: .top, spacing: 8) {
             Toggle("Apply \(title)", isOn: $applies)
                 .labelsHidden()
@@ -158,11 +187,9 @@ struct MetadataApplyField<Heading: View, Input: View>: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 heading()
+                    .font(.caption.weight(.semibold))
                     .frame(maxWidth: .infinity, minHeight: 20, alignment: .leading)
-                input()
-                    .labelsHidden()
-                    .multilineTextAlignment(.leading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                fieldInput
             }
         }
         .padding(.vertical, 2)
@@ -212,7 +239,7 @@ struct MetadataTemplateFieldRow: View {
 
     private var fieldHeading: some View {
         HStack {
-            Text(field.title).font(.caption.weight(.semibold))
+            Text(field.title)
             if derived { Text("From location rules").font(.caption).foregroundStyle(.secondary) }
             if showsKeywordAppend && (field == .common(.keywords) || field == .iptc(.hierarchicalKeywords)) {
                 Spacer(minLength: 4)
@@ -371,9 +398,8 @@ struct MetadataTemplateApplySummary: View {
         Button {
             showingSummary.toggle()
         } label: {
-            let clears = CaptionTemplateSummary(template.xmpPatch).clearedTemplateFields.count
             Image(systemName: "checklist")
-                .foregroundStyle(clears > 0 ? Color.orange : Color.secondary)
+                .foregroundStyle(.secondary)
         }
         .buttonStyle(.borderless)
         .accessibilityLabel("Fields to Apply")

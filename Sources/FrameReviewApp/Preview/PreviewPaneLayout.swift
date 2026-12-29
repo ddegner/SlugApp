@@ -261,13 +261,27 @@ private struct ReviewDivider: View {
     }
 }
 
-struct ReviewDetailsPane<Content: View>: View {
+struct ReviewDetailsPane: View {
+    let workspace: Workspace
+    let window: ReviewWindow
+    var coalescesBackgroundPresentation = false
     @Environment(\.colorScheme) private var colorScheme
-    @ViewBuilder let content: () -> Content
+    @Environment(\.reviewPaneIsVisible) private var isVisible
 
     var body: some View {
         Rectangle()
             .fill(ReviewTheme.sidebarBackground(in: colorScheme))
-            .overlay(alignment: .topLeading, content: content)
+            .overlay(alignment: .topLeading) {
+                if isVisible, workspace.windowRouter.isPresented(window) {
+                    let mode = workspace.reviewMode(for: window)
+                    if workspace.batchEditor.window == window {
+                        TemplateEditor(workspace: workspace, mode: mode)
+                    } else if let tab = workspace.activeTab, tab.canReviewPhotos {
+                        MetadataInspector(workspace: workspace, tab: tab, surfaceMode: mode,
+                                          coalescesBackgroundPresentation: coalescesBackgroundPresentation)
+                            .id(window == .preview ? tab.id : nil)
+                    }
+                }
+            }
     }
 }

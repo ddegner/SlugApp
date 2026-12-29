@@ -10,19 +10,15 @@ struct InspectorReadoutValue: Equatable, Identifiable {
 
 struct InspectorReadout: View, Equatable {
     let value: InspectorReadoutValue
-    var showsTitle = true
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 1) {
-            if showsTitle { Text(value.field.title).foregroundStyle(.secondary) }
-            Text(value.display)
-                .lineLimit(value.field.needsFullWidth ? 2 : 1, reservesSpace: true)
-                .help(value.display).textSelection(.enabled)
-        }
-        .font(SidebarTypography.item)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(value.field.title).accessibilityValue(value.display)
+        Text(value.display)
+            .lineLimit(value.field.needsFullWidth ? 2 : 1, reservesSpace: true)
+            .help(value.display).textSelection(.enabled)
+            .font(SidebarTypography.item)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(value.field.title).accessibilityValue(value.display)
     }
 }
 

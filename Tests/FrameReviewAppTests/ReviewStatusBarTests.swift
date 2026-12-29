@@ -59,6 +59,20 @@ struct ReviewStatusBarTests {
         #expect(ReviewStatusBarLayout(window: window, data: restored.data) == restored)
     }
 
+    @Test(arguments: [ReviewWindow.contactSheet, .preview])
+    func aWarningTemporarilyRevealsStatusTextWithoutChangingTheLayout(window: ReviewWindow) {
+        var layout = ReviewStatusBarLayout(window: window)
+        layout.move([.statusMessages], before: .progress)
+        layout.setVisible(false, for: .statusMessages)
+        layout.setVisible(false, for: .log)
+        let saved = layout
+        #expect(layout.items(showWarning: true, showIssues: true) == [
+            .statusMessages, .progress, .folderPath, .alignmentDivider, .log
+        ])
+        #expect(layout.items(showWarning: false, showIssues: false) == [.progress, .folderPath, .alignmentDivider])
+        #expect(layout == saved)
+    }
+
     @Test func movingTheDividerChangesWhichEdgeControlsAlignTo() {
         var layout = ReviewStatusBarLayout(window: .preview)
         layout.move([.alignmentDivider], before: .progress)

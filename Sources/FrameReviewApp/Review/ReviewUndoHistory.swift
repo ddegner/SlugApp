@@ -468,6 +468,13 @@ final class ReviewUndoHistory {
 @MainActor @Observable
 final class ReviewStatusMessage {
     private(set) var text: String?
+    private(set) var isWarning = false
+
+    func postWarning(_ message: String) {
+        post(message)
+        isWarning = true
+    }
+
     @ObservationIgnored private var currentID: UUID?
     @ObservationIgnored private var expiration: Task<Void, Never>?
 
@@ -476,6 +483,7 @@ final class ReviewStatusMessage {
         expiration?.cancel()
         let id = UUID()
         currentID = id
+        isWarning = false
         self.text = text
         let readingTime = Duration.milliseconds(max(3_000, text.count * 55))
         expiration = Task { [weak self] in
@@ -491,5 +499,6 @@ final class ReviewStatusMessage {
         expiration?.cancel()
         expiration = nil
         text = nil
+        isWarning = false
     }
 }

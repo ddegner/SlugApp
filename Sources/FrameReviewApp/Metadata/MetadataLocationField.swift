@@ -123,9 +123,7 @@ struct MetadataLocationField: View {
                 .accessibilityLabel("\(title) from GPS")
                 .accessibilityHint(globeHelp)
                 .help(globeHelp)
-                Text(title)
-                    .font(.caption.weight(.semibold))
-                    .help(outcome)
+                Text(title).help(outcome)
                 if automatic && matches > 0 && matches < examples.total {
                     Text(coverage)
                         .font(.caption)

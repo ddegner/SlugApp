@@ -260,7 +260,8 @@ struct MetadataSidebarTests {
                 capture.primary.url: .init(message: "\(MetadataReadOrder.Source.sidecar.title) saved. JPEG write failed.", publicationUncertain: false)
             ]
             await settle(host)
-            #expect(caption.convert(caption.bounds, to: host).minY != originalY)
+            #expect(workspace.reviewWarning(in: .contactSheet)?.text.contains("JPEG write failed.") == true)
+            #expect(caption.convert(caption.bounds, to: host).minY == originalY)
             #expect(editor("Caption value", in: host) === caption)
             #expect(window.firstResponder === responder)
             workspace.marksStore.entry(for: capture.id).failedWrites = [:]
@@ -396,6 +397,129 @@ struct MetadataSidebarTests {
         let narrowCaption = caption.convert(caption.bounds, to: host)
         #expect(abs(narrowHeadline.minX - narrowCaption.minX) < 1)
         #expect(abs(narrowHeadline.minY - narrowCaption.minY) > narrowCaption.height)
+    }
+
+    @Test(arguments: [false, true])
+    func warningRecoveryUsesThePreviewPhotoEvenWhenTheContactSheetIsActive(keepDraft: Bool) async throws {
+        let root = testTemporaryDirectory.appending(path: "FrameReview-Recovery-\(UUID())")
+        let photos = root.appending(path: "Photos", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for name in ["First", "Second"] { try testJPEG().write(to: photos.appending(path: name + ".JPG")) }
+        let (workspace, tab) = try await open(photos, layout: InspectorLayout())
+        defer { workspace.close(tab) }
+        let first = try #require(tab.focused)
+        let second = try #require(tab.captures.first { $0.id != first.id })
+        tab.mode = .preview
+        tab.selection = [second.id]
+        workspace.updateMetadata(first) { $0.caption = "Unfinished caption" }
+        workspace.marksStore.setError("Check the caption.", for: first.id)
+
+        try #require(workspace.editingPhoto == second)
+        #expect(workspace.reviewWarning(in: .contactSheet) == nil)
+        guard case .photo(let photo) = workspace.reviewWarning(in: .preview)?.recovery else {
+            Issue.record("Expected a recovery action in Preview")
+            return
+        }
+        #expect(photo == first)
+        workspace.reloadMetadata(photo, in: .contactSheet)
+        #expect(workspace.drafts[first.id]?.isDirty == true)
+        if keepDraft {
+            try await #require(workspace.recheckMetadataVersion(photo, in: .preview)).value
+        } else {
+            workspace.reloadMetadata(photo, in: .preview)
+            await workspace.focusedMetadataTask?.value
+        }
+        let draft = try #require(workspace.drafts[first.id])
+        #expect(draft.isDirty == keepDraft)
+        #expect(draft.value.caption == (keepDraft ? "Unfinished caption" : nil))
+        #expect(workspace.reviewWarning(in: .preview) == nil)
+        #expect(tab.selection == [second.id])
+        #expect(workspace.editingPhoto == second)
+    }
+
+    @Test func batchAndTemplateReflowAtTheSameWidthInTheSharedPane() async throws {
+        _ = NSApplication.shared
+        let root = testTemporaryDirectory.appending(path: "FrameReview-Columns-\(UUID())")
+        let photos = root.appending(path: "Photos", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for name in ["First", "Second"] { try testJPEG().write(to: photos.appending(path: name + ".JPG")) }
+        let (workspace, tab) = try await open(photos, layout: InspectorLayout())
+        defer { workspace.close(tab) }
+        workspace.selectAll(surfaceMode: .grid)
+        workspace.refreshSelectionMetadata()
+        await workspace.selectionMetadataLoadTask?.value
+        let session = try #require(workspace.selectionMetadataSession)
+        let draft = session.draft
+        draft.edit(.metadata(.caption), value: .text("Caption value"))
+        draft.edit(.metadata(.headline), value: .text("Headline value"))
+        let host = NSHostingView(rootView: ReviewDetailsPane(workspace: workspace, window: .contactSheet))
+        let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 220, height: 700),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        workspace.windowRouter.register(window, as: .contactSheet)
+        window.orderBack(nil)
+        defer { window.close() }
+
+        @MainActor func checkColumns() async throws {
+            window.setContentSize(NSSize(width: 220, height: 700))
+            await settle(host)
+            let caption = try #require(editor("Caption value", in: host))
+            let headline = try #require(editor("Headline value", in: host))
+            let narrow = caption.convert(caption.bounds, to: host)
+            #expect(narrow.width > 180)
+            #expect(abs(narrow.minX - headline.convert(headline.bounds, to: host).minX) < 1)
+            window.setContentSize(NSSize(width: 515, height: 700))
+            await settle(host)
+            #expect(editor("Caption value", in: host) === caption)
+            #expect(editor("Headline value", in: host) === headline)
+            #expect(headline.convert(headline.bounds, to: host).minX > caption.convert(caption.bounds, to: host).maxX)
+        }
+
+        try await checkColumns()
+        workspace.discardSelectionMetadataEdits(in: session.scope)
+        var template = CaptionTemplate()
+        template.editTemplateText("Caption value", for: .caption)
+        template.editTemplateText("Headline value", for: .headline)
+        workspace.batchEditor.load(template, origin: .detached("Example"), details: CaptionTemplate())
+        workspace.batchEditor.window = .contactSheet
+        try await checkColumns()
+    }
+
+    @Test(arguments: [false, true])
+    func pasteWarningsFollowTheCheckedEditsWithoutOverwritingStatus(batch: Bool) async throws {
+        let root = testTemporaryDirectory.appending(path: "FrameReview-PasteStatus-\(UUID())")
+        let photos = root.appending(path: "Photos", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for name in ["First", "Second"] { try testJPEG().write(to: photos.appending(path: name + ".JPG")) }
+        let (workspace, tab) = try await open(photos, layout: InspectorLayout())
+        defer { workspace.close(tab) }
+        let first = try #require(tab.focused)
+        try await #require(workspace.copyEditorialMetadata(from: first)).value
+        if batch {
+            workspace.selectAll(surfaceMode: .grid)
+            workspace.refreshSelectionMetadata()
+            await workspace.selectionMetadataLoadTask?.value
+        }
+        workspace.pasteEditorialMetadata()
+        let draft = try #require(workspace.selectionMetadataSession?.draft ?? workspace.editorialPastes[first.id]?.draft)
+        draft.setAll(false)
+        workspace.postReviewStatus("Previous command")
+        draft.editKeywords("\"unfinished")
+        #expect(workspace.reviewWarning(in: .contactSheet)?.text == "Check keyword quotes")
+        #expect(!draft.canApply)
+        #expect(workspace.focusedMetadataActivity(in: .contactSheet) == nil)
+        draft.setChecked(false, for: .metadata(.keywords))
+        #expect(workspace.reviewWarning(in: .contactSheet) == nil)
+        draft.setChecked(true, for: .metadata(.headline))
+        #expect(workspace.reviewWarning(in: .contactSheet)?.text == "Will clear Headline")
+        draft.setChecked(false, for: .metadata(.headline))
+        #expect(workspace.reviewWarning(in: .contactSheet) == nil)
+        #expect(workspace.reviewStatusMessage.text == "Previous command")
+        #expect(!FileManager.default.fileExists(atPath: first.sidecar.path))
     }
 
     private func open(_ photos: URL, layout: InspectorLayout) async throws -> (Workspace, ReviewTab) {

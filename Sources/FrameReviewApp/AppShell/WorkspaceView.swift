@@ -261,7 +261,10 @@ private struct ContactSheetPaneContents: View {
                     .foregroundStyle(ReviewTheme.text(in: colorScheme))
                     .reviewPhotoDrop(workspace: workspace, into: workspace.activeTab?.lease.url, opensFolders: true)
             },
-            details: { detailsPane },
+            details: {
+                ReviewDetailsPane(workspace: workspace, window: .contactSheet,
+                                  coalescesBackgroundPresentation: input.fastContactInspector)
+            },
             onHidePanes: { hidden, _, _ in workspace.prepareFocusForHiding(hidden, in: .contactSheet) },
             sizeChanged: input.sizeChanged
         )
@@ -299,19 +302,6 @@ private struct ContactSheetPaneContents: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private var detailsPane: some View {
-        ReviewDetailsPane {
-            if input.presentation.visible.contains(.details), workspace.windowRouter.isPresented(.contactSheet) {
-                if workspace.batchEditor.window == .contactSheet {
-                    TemplateEditor(workspace: workspace, mode: .grid)
-                } else if let tab = workspace.activeTab, tab.canReviewPhotos {
-                    MetadataInspector(workspace: workspace, tab: tab, surfaceMode: .grid,
-                                      coalescesBackgroundPresentation: input.fastContactInspector)
-                }
-            }
-        }
     }
 }
 

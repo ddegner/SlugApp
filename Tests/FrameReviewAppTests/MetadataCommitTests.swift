@@ -1080,7 +1080,7 @@ struct MetadataCommitTests {
             #expect(try field("description", in: photo.sidecar) == "Submitted caption")
             #expect(try field("description", in: jpeg) == "Old on JPEG")
             #expect(workspace.marksStore.hasFailedWrite(for: photo.id))
-            let presentation = InspectorPresentationSnapshot(workspace: workspace, tab: tab).save
+            let presentation = workspace.reviewWarning(in: .contactSheet)
             if failReadback {
                 #expect(workspace.draftStore.session(for: photo.id).revision == nil)
                 #expect(workspace.ratingVersions[photo.id] == nil)
@@ -1112,7 +1112,7 @@ struct MetadataCommitTests {
             try context.command(.saveMetadata)
             await workspace.metadataSaves.drainWrites()
 
-            let presentation = InspectorPresentationSnapshot(workspace: workspace, tab: context.tab).save
+            let presentation = workspace.reviewWarning(in: .contactSheet)
             let conflict = try #require(presentation?.conflict)
             #expect(conflict.isKnown)
             #expect(conflict.currentValues?.caption == "Outside caption")
@@ -1134,7 +1134,7 @@ struct MetadataCommitTests {
             try damaged.write(to: photo.sidecar, options: .atomic)
             try context.command(.saveMetadata)
             await workspace.metadataSaves.drainWrites()
-            let damagedPresentation = InspectorPresentationSnapshot(workspace: workspace, tab: context.tab).save
+            let damagedPresentation = workspace.reviewWarning(in: .contactSheet)
             let damagedConflict = try #require(damagedPresentation?.conflict)
             #expect(!damagedConflict.isKnown)
             #expect(damagedConflict.readError != nil)

@@ -51,7 +51,7 @@ struct MetadataDraftRecoveryTests {
         #expect(workspace.focusedMetadataActivity(in: .contactSheet) == nil)
         let progress = workspace.jobStatuses(includingBriefMetadataJobs: true).filter { $0.workflow == .saveMetadata }
         #expect(progress.map(\.message) == ["A.jpg"])
-        #expect(InspectorPresentationSnapshot(workspace: workspace, tab: tab).save?.warning == nil)
+        #expect(workspace.reviewWarning(in: .contactSheet)?.text == nil)
         workspace.updateInspectorMetadata(capture, in: tab, surfaceMode: .grid) { $0.caption = nil }
         #expect(!workspace.hasScheduledMetadataAutosave(for: capture))
         #expect(workspace.focusedMetadataActivity(in: .contactSheet) == nil)
@@ -76,11 +76,11 @@ struct MetadataDraftRecoveryTests {
         ]
         workspace.marksStore.entry(for: photo.id).failedWrites = issues
         let snapshot = InspectorPresentationSnapshot(workspace: workspace, tab: tab)
-        let warning = try #require(snapshot.save?.warning)
+        let warning = try #require(workspace.reviewWarning(in: .contactSheet)?.text)
         #expect(warning.contains("A.ARW") && warning.contains("unconfirmed"))
         #expect(warning.contains("A.jpg · Embedding was not attempted."))
         #expect(!warning.contains("XMP"))
-        #expect(workspace.focusedMetadataActivity(in: .contactSheet) == warning)
+        #expect(workspace.focusedMetadataActivity(in: .contactSheet) == nil)
         #expect(snapshot.availableDraft != nil)
         #expect(workspace.marksStore.entry(for: photo.id).failedWrites == issues)
         #expect(!workspace.metadataSaves.hasWork)
@@ -401,9 +401,8 @@ struct MetadataDraftRecoveryTests {
         let interrupted = try #require(workspace.metadataSaves.interruptedSidecars[capture.id])
         #expect(workspace.drafts[capture.id]?.isDirty == true)
         #expect(workspace.sidecarWriteProblem(for: capture)?.contains("Check Result") == true)
-        let tab = try #require(workspace.activeTab)
-        #expect(InspectorPresentationSnapshot(workspace: workspace, tab: tab).save?.warning == InterruptedSidecarWrite.message)
-        #expect(workspace.focusedMetadataActivity(in: .contactSheet) == "A.jpg · " + InterruptedSidecarWrite.message)
+        #expect(workspace.reviewWarning(in: .contactSheet)?.text == InterruptedSidecarWrite.message)
+        #expect(workspace.focusedMetadataActivity(in: .contactSheet) == nil)
         try FileManager.default.moveItem(at: movedFolder, to: originalFolder)
         let published = try Data(contentsOf: capture.sidecar)
         if replaceSidecar { try published.write(to: capture.sidecar, options: .atomic) }
@@ -858,8 +857,8 @@ struct MetadataDraftRecoveryTests {
         workspace.preferences.metadataWriteMode = .sidecar
 
         workspace.updateInspectorKeywords("\"Cambridge, MA", in: first, tab: tab, surfaceMode: .grid)
-        #expect(InspectorPresentationSnapshot(workspace: workspace, tab: tab).save?.keywordWarning == "Check keyword quotes")
-        #expect(workspace.focusedMetadataActivity(in: .contactSheet) == "A.jpg · Check keyword quotes")
+        #expect(workspace.reviewWarning(in: .contactSheet)?.text == "Check keyword quotes")
+        #expect(workspace.focusedMetadataActivity(in: .contactSheet) == nil)
         workspace.select(second.id)
         await workspace.focusedMetadataTask?.value
         workspace.updateInspectorMetadata(second, in: tab, surfaceMode: .grid) { $0.caption = "Caption before quit" }

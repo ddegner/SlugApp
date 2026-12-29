@@ -620,9 +620,9 @@ struct FolderRefreshTests {
         #expect(tab.focus == camera.id)
         #expect(tab.selection == [camera.id])
 
-        // A writer can update the file list and issues while the grid is stationary.
+        // File facts stay in hover. A save warning belongs only in the status bar.
         workspace.marksStore.setError("Metadata could not be saved.", for: tiff.id)
-        #expect(hover().contains("\nMetadata could not be saved."))
+        #expect(hover() == before)
         workspace.marksStore.removeError(for: tiff.id)
         #expect(hover() == before)
         try Data([1]).write(to: tiff.sidecar)
@@ -669,7 +669,7 @@ struct FolderRefreshTests {
         workspace.marksStore.entry(for: tiff.id).failedWrites = [
             tiff.primary.url: MetadataWriteIssue(message: "Unable to verify the edit.", publicationUncertain: true)
         ]
-        #expect(try help("Proof.tiff").contains("Proof.tiff · Update unconfirmed. Unable to verify the edit."))
+        #expect(try !help("Proof.tiff").contains("unconfirmed"))
         #expect(try !help("Proof.jpg").contains("unconfirmed"))
     }
 

@@ -75,7 +75,12 @@ struct ReviewStatusBarLayout: Equatable {
         return (try? JSONEncoder().encode(saved)) ?? Data()
     }
 
-    var visibleItems: [ReviewStatusBarItem] { order.filter { !hidden.contains($0) } }
+    var visibleItems: [ReviewStatusBarItem] { items(showWarning: false, showIssues: false) }
+
+    func items(showWarning: Bool, showIssues: Bool) -> [ReviewStatusBarItem] {
+        let items = order.filter { !hidden.contains($0) || (showWarning && $0 == .statusMessages) }
+        return showIssues ? items.filter { $0 != .log } + [.log] : items
+    }
 
     func isVisible(_ item: ReviewStatusBarItem) -> Bool { order.contains(item) && !hidden.contains(item) }
 
@@ -127,6 +132,22 @@ struct ReviewFooter<Content: View>: View {
     private var canCustomize: Bool { !workspace.hasReviewModal && !workspace.isQuitting }
 
     var body: some View {
+        let warning = workspace.reviewWarning(in: window)
+        if window == .preview && workspace.activeTab?.mode == .survey {
+            // Light Table normally hides the bar. Reserve space only for an active warning.
+            if let warning {
+                ReviewWarningText(workspace: workspace, window: window, warning: warning)
+                    .padding(.horizontal, 12)
+                    .frame(maxWidth: .infinity, minHeight: height, alignment: .trailing)
+                    .background(ReviewTheme.sidebarBackground(in: colorScheme))
+                    .accessibilityIdentifier("review-status-bar")
+            }
+        } else {
+            bar(warning: warning)
+        }
+    }
+
+    private func bar(warning: ReviewWarning?) -> some View {
         VStack(spacing: 0) {
             Divider()
             Group {
@@ -136,10 +157,9 @@ struct ReviewFooter<Content: View>: View {
                     }
                 } else {
                     HStack(spacing: 8) {
-                        let items = cached.layout.visibleItems
-                        let warning = workspace.reviewActivity.issueCount > 0
-                        ForEach(warning ? items.filter { $0 != .log } + [.log] : items) { item in
-                            itemView(item)
+                        let items = cached.layout.items(showWarning: warning != nil, showIssues: workspace.reviewActivity.issueCount > 0)
+                        ForEach(items) { item in
+                            itemView(item, warning: warning)
                         }
                     }
                 }
@@ -187,12 +207,17 @@ struct ReviewFooter<Content: View>: View {
     }
 
     @ViewBuilder
-    private func itemView(_ item: ReviewStatusBarItem) -> some View {
+    private func itemView(_ item: ReviewStatusBarItem, warning: ReviewWarning?) -> some View {
         switch item {
         case .progress:
             ReviewActivityControl(workspace: workspace, window: window, pane: .progress)
         case .statusMessages:
-            HStack(spacing: 8) { statusMessage }
+            if let warning {
+                ReviewWarningText(workspace: workspace, window: window, warning: warning)
+                    .layoutPriority(1)
+            } else {
+                HStack(spacing: 8) { statusMessage }
+            }
         case .folderPath:
             FolderBrowserNavigationBar(workspace: workspace, window: window, customizeStatusBar: customize)
                 .reviewWindowControl()

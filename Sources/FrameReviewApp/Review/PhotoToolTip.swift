@@ -11,7 +11,7 @@ struct PhotoToolTip: Equatable {
     }
 
     struct Note: Equatable {
-        enum Kind: String { case protection = "shield", restriction = "lock", problem = "exclamationmark.triangle", sidecar = "doc" }
+        enum Kind: String { case protection = "shield", restriction = "lock", thumbnail = "photo", sidecar = "doc" }
         let kind: Kind
         let title: String
         var detail: String?
@@ -37,7 +37,7 @@ struct PhotoToolTip: Equatable {
     }
 
     init(capture: PhotoCapture, canWrite: Bool, folderRoot: URL? = nil,
-         thumbnailUnavailable: Bool = false, warning: String? = nil,
+         thumbnailUnavailable: Bool = false,
          filename: (URL) -> String = { $0.lastPathComponent }) {
         let members = capture.files.sorted { $0.kind.displayOrder < $1.kind.displayOrder }
         images = members.filter(\.kind.isImage).map(\.photoFormat).joined(separator: " + ")
@@ -65,10 +65,9 @@ struct PhotoToolTip: Equatable {
         }
         if !canWrite { notes.append(Note(kind: .restriction, title: "Slug: has read-only access to this folder.")) }
         if capture.hasAmbiguousCompanions {
-            notes.append(Note(kind: .problem, title: "Metadata editing is blocked until the companion files are matched."))
+            notes.append(Note(kind: .restriction, title: "Unmatched companion files · Metadata is read-only"))
         }
-        if let warning { notes.append(Note(kind: .problem, title: warning)) }
-        if thumbnailUnavailable { notes.append(Note(kind: .problem, title: "Thumbnail unavailable")) }
+        if thumbnailUnavailable { notes.append(Note(kind: .thumbnail, title: "Thumbnail unavailable")) }
 
         if let reason = capture.imageSidecarReason {
             let title = MetadataReadOrder.Source.sidecar.title
@@ -91,23 +90,19 @@ struct PhotoToolTip: Equatable {
 }
 
 extension Workspace {
-    /// Use the folder scan and current diagnostics without opening the files.
+    /// Describe the files and their restrictions without opening them.
     func photoToolTip(for capture: PhotoCapture, in tab: ReviewTab?, thumbnailUnavailable: Bool = false) -> PhotoToolTip {
         let photo = tab?.byID[capture.id] ?? capture
         let canWrite: Bool
-        let warning: String?
         if let tab, tab.isRemote {
             let server = serverReview
             canWrite = server?.tab === tab && server?.connected == true && server?.writable == true
-            warning = server?.fields[photo.id]?.problem
         } else {
             canWrite = tab?.canWrite ?? true
-            warning = MetadataSavePresentation(workspace: self, capture: photo, draft: nil).warning
         }
         return PhotoToolTip(capture: photo, canWrite: canWrite,
                             folderRoot: tab?.includesSubfolders == true ? tab?.resolvedFolder : nil,
                             thumbnailUnavailable: thumbnailUnavailable,
-                            warning: warning,
                             filename: { displayFilename(for: photo, member: $0) })
     }
 }
@@ -166,7 +161,7 @@ struct PhotoToolTipView: View {
                     let note = info.notes[index]
                     HStack(alignment: .top, spacing: 6) {
                         Image(systemName: note.kind.rawValue)
-                            .foregroundStyle(note.kind == .protection || note.kind == .sidecar ? Color.blue : .orange)
+                            .foregroundStyle(note.kind == .protection || note.kind == .sidecar ? Color.blue : .secondary)
                             .saturation(note.kind == .protection ? 0.45 : 1)
                             .frame(width: 16).accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 3) {

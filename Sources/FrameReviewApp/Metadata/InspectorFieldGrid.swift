@@ -2,7 +2,7 @@ import SwiftUI
 
 struct InspectorFieldGrid<FieldContent: View>: View {
     let fields: [InspectorField]
-    var minimumColumnWidth: CGFloat = 240
+    var minimumColumnWidth = InspectorFieldLayout().minimumColumnWidth
     var isEnabled = true
     let move: ([InspectorField], InspectorField?) -> Void
     @ViewBuilder let content: (InspectorField, InspectorFieldTitle) -> FieldContent

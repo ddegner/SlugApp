@@ -1003,7 +1003,7 @@ struct SurveyTests {
         #expect(tab.survey.frames.count == 4)
     }
 
-    @Test func metadataActivityFollowsEachWindowsInspectorRegardlessOfKeyWindow() async throws {
+    @Test func metadataWarningFollowsEachWindowsInspectorRegardlessOfKeyWindow() async throws {
         let fixture = try await Fixture()
         defer { fixture.close() }
         let (workspace, tab, frames) = (fixture.workspace, fixture.tab, fixture.photos)
@@ -1019,9 +1019,10 @@ struct SurveyTests {
         for (window, mode, frame) in [(ReviewWindow.contactSheet, ReviewMode.grid, frames[0]), (.preview, .survey, frames[2])] {
             workspace.surveyHasFocus = window == .contactSheet
             let inspector = InspectorPresentationSnapshot(workspace: workspace, tab: tab, mode: mode)
-            let warning = try #require(inspector.save?.warning)
+            let warning = try #require(workspace.reviewWarning(in: window)?.text)
             #expect(inspector.capture == frame)
-            #expect(workspace.focusedMetadataActivity(in: window) == frame.filename + " · " + warning)
+            #expect(warning == (window == .contactSheet ? "Contact sheet issue" : "Light table issue"))
+            #expect(workspace.focusedMetadataActivity(in: window) == nil)
         }
     }
 

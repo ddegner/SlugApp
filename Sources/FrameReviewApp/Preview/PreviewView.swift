@@ -200,10 +200,8 @@ struct PreviewWindowView: View {
                 enabled: !workspace.reviewInteractionBlocked, sizeChanged: { pane, extent in paneSizes[pane] = extent }
             ).equatable()
                 .overlay(alignment: .top) { if !isSurvey { ReviewToolbarShadow() } }
-            if !isSurvey {
-                ReviewFooter(workspace: workspace, window: .preview, height: 34) { item in
-                    if let content { content.statusBarItem(item) }
-                }
+            ReviewFooter(workspace: workspace, window: .preview, height: 34) { item in
+                if let content { content.statusBarItem(item) }
             }
         }
         .foregroundStyle(ReviewTheme.text(in: colorScheme))
@@ -395,7 +393,7 @@ private struct PreviewPaneContents: View {
                         .background(ReviewTheme.sidebarBackground(in: colorScheme))
                 },
                 canvas: { previewCanvas(content, tab: tab, focus: focus) },
-                details: { previewDetails(content) },
+                details: { ReviewDetailsPane(workspace: workspace, window: .preview) },
                 filmstrip: {
                     if let content {
                         PreviewFilmstrip(
@@ -430,20 +428,6 @@ private struct PreviewPaneContents: View {
             }
         }
     }
-
-    private func previewDetails(_ content: PreviewContent?) -> some View {
-        ReviewDetailsPane {
-            if splitPresentation.visible.contains(.details), workspace.windowRouter.isPresented(.preview) {
-                if workspace.batchEditor.window == .preview {
-                    TemplateEditor(workspace: workspace, mode: workspace.reviewMode(for: .preview))
-                } else if let content {
-                    MetadataInspector(workspace: workspace, tab: content.tab, surfaceMode: content.mode)
-                        .id(content.tab.id)
-                }
-            }
-        }
-    }
-
 }
 
 private struct PreviewCanvasView: View {

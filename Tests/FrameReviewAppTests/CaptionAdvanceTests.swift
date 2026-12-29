@@ -1692,7 +1692,7 @@ struct CaptionAdvanceTests {
             let inspector = InspectorPresentationSnapshot(workspace: workspace, tab: tab)
             let current = try #require(inspector.capture)
             #expect(inspector.pending)
-            #expect(inspector.save?.warning == nil)
+            #expect(workspace.reviewWarning(in: .contactSheet) == nil)
             #expect(workspace.focusedMetadataActivity(in: .contactSheet) == nil)
             let progress = workspace.jobStatuses(includingBriefMetadataJobs: true).filter { $0.workflow == .saveMetadata }
             #expect(progress.map(\.message) == [current.filename])

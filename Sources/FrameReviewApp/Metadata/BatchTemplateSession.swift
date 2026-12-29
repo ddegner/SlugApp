@@ -21,7 +21,6 @@ final class BatchTemplateSession {
     var sequence = "00001"
     var revision = UUID()
     var accepted: HiddenMetadataChanges?
-    var applyingTo: BatchTemplateSelection?
     @ObservationIgnored private var activeRuns: [UUID: Task<Void, Never>] = [:]
     private var activeRunCount = 0
     @ObservationIgnored private var latestRunID: UUID?
@@ -32,8 +31,6 @@ final class BatchTemplateSession {
 
     var hasActiveRuns: Bool { activeRunCount > 0 }
     var busy: Bool { hasActiveRuns }
-    /// Editing and loading stay enabled while the local or server worker applies an earlier template.
-    var canEditTemplate: Bool { true }
 
     var preparation: Task<Void, Never>? {
         _ = activeRunCount
@@ -72,6 +69,11 @@ final class BatchTemplateSession {
         return Set(details.appliedFields.filter { !editing.saved.suppliesField($0) })
     }
 
+    func fields(in workspace: Workspace) -> BatchTemplateFields {
+        BatchTemplateFields(layout: workspace.metadataLayout(for: .batch), template: editing.draft,
+                            lookupAllowed: workspace.preferences.automaticLocationLookupEnabled)
+    }
+
     func hidden(_ fields: BatchTemplateFields, for selection: BatchTemplateSelection?) -> HiddenMetadataChanges {
         .init(layout: fields.layout, patch: fields.preparation.patch,
               gps: fields.lookupAllowed ? fields.preparation.requestedGPSFields : [], selection: selection?.scope)
@@ -103,7 +105,6 @@ final class BatchTemplateSession {
         status = nil
         locationWarning = nil
         issues = nil
-        applyingTo = selection
         let submittedOrigin = origin
         let submittedSaved = editing.saved
         let submittedDraft = editing.draft
@@ -120,7 +121,6 @@ final class BatchTemplateSession {
                     activeRunCount = activeRuns.count
                     if execution?.jobID == runID {
                         execution = nil
-                        applyingTo = nil
                     }
                 }
                 await job.waitForCompletion()
@@ -151,7 +151,6 @@ final class BatchTemplateSession {
             activeRuns[runID] = task
             activeRunCount = activeRuns.count
         } catch {
-            applyingTo = nil
             status = error.localizedDescription
         }
     }

@@ -30,7 +30,7 @@ struct HiddenMetadataChanges: Equatable {
             guard hidden.contains(field) else { return nil }
             let value = patch.ingestDisplayValue(for: field) ?? ""
             let action: String
-            if clears.contains(field) { action = "Will clear" }
+            if clears.contains(field) { action = "Clear" }
             else if automatic.contains(field) { action = "Fill from GPS" }
             else if field == .common(.caption), let placement = patch.captionPlacement {
                 action = placement == .prefix ? "Prefix with \(value)" : "Append \(value)"

@@ -444,9 +444,9 @@ struct MetadataBackgroundWritesTests {
             #expect(workspace.ratings[frame.id] == 3)
             #expect(workspace.marksStore.entry(for: frame.id).failedFields == [.rating])
             #expect(workspace.deliveryHandoffBlock(for: frame) != nil)
-            let warning = try #require(InspectorPresentationSnapshot(workspace: workspace, tab: tab).save?.warning)
+            let warning = try #require(workspace.reviewWarning(in: .contactSheet)?.text)
             #expect(warning.components(separatedBy: "\(MetadataReadOrder.Source.sidecar.title) saved.").count == 2)
-            #expect(workspace.focusedMetadataActivity(in: .contactSheet) == warning)
+            #expect(workspace.focusedMetadataActivity(in: .contactSheet) == nil)
             #expect(gate.calls == 2)
         }
     }
@@ -461,6 +461,7 @@ struct MetadataBackgroundWritesTests {
             workspace.saveTagChanges()
             await workspace.writeTask?.value
             #expect(workspace.tagSaveIssue?.contains("Tags were not saved") == true)
+            #expect(workspace.reviewWarning(in: .contactSheet)?.text == workspace.tagSaveIssue)
             #expect(frames.allSatisfy { workspace.marksStore.localSnapshot[$0.id]?.picked == true })
             #expect(!workspace.canRename)
 
@@ -471,6 +472,7 @@ struct MetadataBackgroundWritesTests {
             workspace.retryTagSave()
             await workspace.writeTask?.value
             #expect(workspace.tagSaveIssue == nil)
+            #expect(workspace.reviewWarning(in: .contactSheet) == nil)
             let reopened = testWorkspace(supportDirectory: support)
             #expect(frames.allSatisfy { reopened.marksStore.localSnapshot[$0.id]?.picked == true })
         }

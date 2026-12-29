@@ -276,7 +276,14 @@ extension Workspace {
         editingPhoto ?? focusedCapture
     }
 
-    func loadFocusedMetadata(force: Bool = false, advancing: Bool = false) {
+    // A recovery popover can take key-window status. Read the photo in its
+    // originating window and check that same target when the read completes.
+    private func metadataReadPhoto(in window: ReviewWindow?) -> PhotoCapture? {
+        if let window { return editingPhoto(in: window) }
+        return metadataReadPhoto
+    }
+
+    func loadFocusedMetadata(force: Bool = false, advancing: Bool = false, in window: ReviewWindow? = nil) {
         publishPreviewTargets()
         dismissEmptyPastesLeavingFocus()
         finishMetadataAutosavesLeavingFocus()
@@ -285,7 +292,7 @@ extension Workspace {
             serverReview.requestTargetFields()
             return
         }
-        guard let capture = metadataReadPhoto, let lease = activeTab?.lease,
+        guard let capture = metadataReadPhoto(in: window), let lease = activeTab?.lease,
               permitsFocusedMetadataRead(for: capture.id) else {
             cancelFocusedMetadata()
             return
@@ -332,7 +339,7 @@ extension Workspace {
             }
             @MainActor func currentCapture() -> PhotoCapture? {
                 guard !Task.isCancelled, focusedMetadataRequest == request, activeTab?.lease === lease,
-                      let current = metadataReadPhoto, current.id == capture.id,
+                      let current = metadataReadPhoto(in: window), current.id == capture.id,
                       metadataSignature(current) == version, permitsFocusedMetadataRead(for: capture.id),
                       metadataSaves.generation(for: capture.id) == writeGeneration else { return nil }
                 return current
@@ -664,14 +671,15 @@ extension Workspace {
         }
     }
 
-    func reloadMetadata(_ capture: PhotoCapture) {
+    func reloadMetadata(_ capture: PhotoCapture, in window: ReviewWindow? = nil) {
+        if let window, editingPhoto(in: window) != capture { return }
         guard !marksStore.isWriting(capture.id) else { return }
         cancelMetadataAutosave(for: capture.id)
         metadataSaves.advance(capture.id)
         setMetadataDraft(nil, for: capture.id)
         draftStore.session(for: capture.id).revision = nil
         marksStore.removeError(for: capture.id)
-        loadFocusedMetadata(force: true)
+        loadFocusedMetadata(force: true, in: window)
     }
 
     func interruptedSidecar(forJobID jobID: UUID) -> InterruptedSidecarWrite? {
@@ -771,9 +779,9 @@ extension Workspace {
     }
 
     @discardableResult
-    func recheckMetadataVersion(_ capture: PhotoCapture) -> Task<Void, Never>? {
+    func recheckMetadataVersion(_ capture: PhotoCapture, in window: ReviewWindow? = nil) -> Task<Void, Never>? {
         let id = capture.id
-        guard let tab = activeTab, editingPhoto?.id == id, !capture.hasAmbiguousCompanions,
+        guard let tab = activeTab, editingPhoto(in: window) == capture, !capture.hasAmbiguousCompanions,
               let draft = draftStore.draft(for: id), draft.isDirty,
               !marksStore.isWriting(id) else { return nil }
         let lease = tab.lease

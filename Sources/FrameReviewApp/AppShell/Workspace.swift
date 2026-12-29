@@ -312,7 +312,12 @@ final class Workspace {
     }
     var surveyHasFocus = false
     @ObservationIgnored let surveyPresentation = SurveyWindowPresentation()
-    var editingPhoto: PhotoCapture? { activeTab?.editingTarget(in: activeReviewMode).photo }
+    func editingPhoto(in window: ReviewWindow?) -> PhotoCapture? {
+        let mode = window.map { reviewMode(for: $0) } ?? activeReviewMode
+        return activeTab?.editingTarget(in: mode).photo
+    }
+
+    var editingPhoto: PhotoCapture? { editingPhoto(in: nil) }
     var focusedCapture: PhotoCapture? { activeTab?.focused(in: activeReviewMode) }
     var currentSelection: [PhotoCapture] { selection(in: activeReviewMode) }
     var currentSelectionIDs: Set<String> { activeTab?.selectedIDs(in: activeReviewMode) ?? [] }

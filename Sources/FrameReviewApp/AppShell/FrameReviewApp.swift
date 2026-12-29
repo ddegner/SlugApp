@@ -492,27 +492,6 @@ private struct ReviewScene: ViewModifier {
         content
             .defaultAppStorage(workspace.defaults)
             .focusedSceneValue(\.reviewToolbarWindow, role)
-            .safeAreaInset(edge: .top, spacing: 0) {
-                if !workspace.workspaceRecoveryNotices.isEmpty || workspace.tagSaveIssue != nil {
-                    VStack(spacing: 0) {
-                        ForEach(workspace.workspaceRecoveryNotices) { notice in
-                            recoveryNotice(notice)
-                        }
-                        if let issue = workspace.tagSaveIssue {
-                            HStack {
-                                Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
-                                Text(issue).lineLimit(2).help(issue)
-                                Spacer()
-                            }
-                            .controlSize(.small)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            Divider()
-                        }
-                    }
-                    .background(.bar)
-                }
-            }
             .background {
                 ReviewWindowRegistration(workspace: workspace, role: role, toolbarLayout: toolbarLayout)
                     .allowsHitTesting(false)
@@ -580,35 +559,6 @@ private struct ReviewScene: ViewModifier {
             workspace.resolveSelectionMetadataDeparture(request, decision: .cancel)
         }
         workspace.reviewWindowDidClose(role)
-    }
-
-    private func recoveryNotice(_ notice: WorkspaceStateNotice) -> some View {
-        VStack(spacing: 0) {
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.orange)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(notice.title).fontWeight(.semibold)
-                    Text(notice.message).font(.caption).textSelection(.enabled)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                Button("Reveal in Finder") {
-                    NSWorkspace.shared.activateFileViewerSelecting([notice.fileURL])
-                }
-                if !notice.blocksSaving {
-                    Button("Dismiss", systemImage: "xmark") {
-                        workspace.dismissWorkspaceRecoveryNotice(notice.id)
-                    }
-                    .labelStyle(.iconOnly)
-                    .help("Dismiss recovery notice")
-                }
-            }
-            .controlSize(.small)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            Divider()
-        }
     }
 }
 

@@ -266,6 +266,54 @@ extension ServerSessionTests {
         }
     }
 
+    @Test func pinnedServerPhotoInfoTracksTheSameValuesAsExpandedFields() async throws {
+        let seed = XMPPatch(headline: .set("Boston Fish Pier"), iptc: [.city: .set(.text("Boston"))])
+        try await fixture(count: 2, seed: seed) { _, workspace, _, server in
+            try await eventually { server.fields.count == 2 }
+            let tab = server.tab
+            let photo = try #require(tab.visible.first)
+            let next = try #require(tab.visible.last)
+            var layout = InspectorLayout()
+            for field in layout.summaryFields { layout.setPinned(false, field: field) }
+            for field in [InspectorField.metadata(.headline), .iptc(.city)] {
+                layout.setShown(true, field: field, section: .photoInfo)
+                layout.setPinned(true, field: field)
+            }
+            @MainActor func summary() -> String {
+                let snapshot = InspectorPresentationSnapshot(workspace: workspace, tab: tab, mode: .grid)
+                return layout.summary(captureInfo: .empty, metadata: snapshot.photoInfoMetadata)
+            }
+            tab.selection = [photo.id]
+            #expect(summary() == "Boston Fish Pier · Boston")
+            server.edit(.metadata(.headline), value: .text("On the docks"), keys: [photo.id], mode: .grid)
+            #expect(summary() == "On the docks · Boston")
+            server.discardDraft()
+            #expect(summary() == "Boston Fish Pier · Boston")
+            tab.selection = [next.id]
+            #expect(summary().isEmpty)
+        }
+    }
+
+    @Test func serverValidationFollowsTheCheckedFieldsAndWindowTarget() async throws {
+        try await fixture(count: 2) { _, workspace, _, server in
+            try await eventually { server.fields.count == 2 }
+            let tab = server.tab
+            let keys = tab.visible.map(\.id)
+            tab.selection = Set(keys)
+            server.edit(.metadata(.keywords), value: .text("\"unfinished"), keys: keys, mode: .grid)
+            #expect(workspace.reviewWarning(in: .contactSheet)?.text == "Check keyword quotes")
+            #expect(!server.applyAction.isEnabled)
+            tab.selection = [keys[0]]
+            #expect(workspace.reviewWarning(in: .contactSheet)?.text == "Finish the edit in the other selection.")
+            tab.selection = Set(keys)
+            server.draft.setChecked(false, for: .metadata(.keywords))
+            #expect(workspace.reviewWarning(in: .contactSheet) == nil)
+            server.discardDraft()
+            server.writable = false
+            #expect(workspace.reviewWarning(in: .contactSheet)?.text == "Read-only")
+        }
+    }
+
     @Test func serverDetailsSeparatesMissingValuesFromPendingReadsAndDrafts() async throws {
         try await fixture(count: 2) { _, _, _, server in
             let keys = server.tab.visible.map(\.id)

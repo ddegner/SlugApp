@@ -185,6 +185,7 @@ private struct IPTCChoiceFocus: ViewModifier {
 }
 
 struct IPTCFieldsEditor: View {
+    @Environment(\.isSidebarTemplate) private var isSidebarTemplate
     var value: (IPTCField) -> IPTCValue?
     var edit: (IPTCField, IPTCValue) -> Void
     var templateOperation: IPTCTemplateAction? = nil
@@ -257,7 +258,7 @@ struct IPTCFieldsEditor: View {
                 Text("Keeps each photo’s time of day.")
                     .foregroundStyle(.secondary)
                     .font(.caption)
-            } else if !day.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            } else if !isSidebarTemplate && !day.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Text(CaptionTemplate.ValidationError.invalidFixedDay.localizedDescription)
                     .foregroundStyle(.orange)
                     .font(.caption)

@@ -7,6 +7,89 @@ enum SidebarTypography {
     static let sectionHeading = item.weight(.semibold)
 }
 
+enum InspectorSpacing {
+    static let inset: CGFloat = 8
+    static let field: CGFloat = 3
+}
+
+/// Keep the header and actions fixed while the metadata fields scroll.
+struct InspectorMetadataEditor<Header: View, Fields: View, Actions: View>: View {
+    @ViewBuilder let header: () -> Header
+    @ViewBuilder let fields: () -> Fields
+    @ViewBuilder let actions: () -> Actions
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10, content: fields)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding([.horizontal, .bottom], InspectorSpacing.inset)
+            }
+            Divider()
+            HStack(spacing: 8) {
+                Spacer(minLength: 0)
+                actions()
+            }
+            .controlSize(.small)
+            .padding(InspectorSpacing.inset)
+        }
+        .font(SidebarTypography.item)
+    }
+}
+
+struct InspectorMetadataHeader<Actions: View>: View {
+    var isPaste = false
+    var canConfigure = true
+    let configure: () -> Void
+    @ViewBuilder let actions: () -> Actions
+
+    var body: some View {
+        HStack(spacing: 4) {
+            if !isPaste {
+                Text("Metadata").font(SidebarTypography.sectionHeading)
+                Spacer()
+            }
+            actions()
+            InspectorEditButton(title: "Choose fields for Metadata", action: configure)
+                .disabled(!canConfigure)
+                .focusable(false)
+        }
+        .padding(.horizontal, InspectorSpacing.inset)
+        .padding(.vertical, 2)
+    }
+}
+
+/// Use the same checkbox baseline and full column width for every checked field in Details.
+struct InspectorCheckedField<Heading: View, Input: View>: View {
+    let title: String
+    @Binding var included: Bool
+    let enabled: Bool
+    let help: String
+    @ViewBuilder let heading: () -> Heading
+    @ViewBuilder let input: () -> Input
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: InspectorSpacing.field) {
+            HStack(spacing: 5) {
+                Toggle(title, isOn: $included)
+                    .labelsHidden()
+                    .toggleStyle(.checkbox)
+                    .controlSize(.small)
+                    .focusable(true)
+                    .accessibilityLabel(title)
+                    .accessibilityIdentifier("include-metadata-\(title)")
+                    .disabled(!enabled)
+                    .help(help)
+                heading()
+            }
+            .font(SidebarTypography.item)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            input()
+        }
+    }
+}
+
 struct PaneIconButton: View {
     static let size: CGFloat = 30
     let title: String

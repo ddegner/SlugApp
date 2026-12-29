@@ -1616,6 +1616,26 @@ struct BatchTemplateReviewTests {
         }
     }
 
+    @Test func templateWarningsStayInTheOriginatingWindowAndClearWithTheEdit() async throws {
+        try await withFrames { workspace, tab, frames in
+            tab.selection = [frames[0].id]
+            workspace.showBatchTemplate(in: .contactSheet)
+            let editor = workspace.batchEditor
+            var template = CaptionTemplate()
+            template.editTemplateText("{seqn}", for: .headline)
+            editor.load(template, origin: .detached("Sequence"), details: CaptionTemplate())
+            editor.sequence = "invalid"
+            #expect(workspace.reviewWarning(in: .contactSheet)?.text == "Enter a valid starting sequence.")
+            #expect(workspace.reviewWarning(in: .preview) == nil)
+            editor.sequence = "001"
+            #expect(workspace.reviewWarning(in: .contactSheet) == nil)
+            editor.editing.draft.setBatchRule(.clear, for: .common(.headline))
+            #expect(workspace.reviewWarning(in: .contactSheet)?.text == "Will clear Headline")
+            editor.editing.draft.setTemplateFieldChecked(false, for: .common(.headline))
+            #expect(workspace.reviewWarning(in: .contactSheet) == nil)
+        }
+    }
+
     @Test func sidebarTemplateSurvivesEmptySelectionAndAppliesOnlyToReviewedFrames() async throws {
         try await withFrames { workspace, tab, frames in
             tab.selection = []
@@ -1808,19 +1828,15 @@ struct BatchTemplateReviewTests {
             defer { gate.resumeAll() }
             workspace.preferences.metadataWriteMode = .sidecar
             let editor = workspace.batchEditor
-            let layout = workspace.metadataLayout(for: .batch)
-            let lookup = workspace.preferences.automaticLocationLookupEnabled
 
             // 1. Load Template 1 and apply to frames[0] — pauses inside gate call 1.
             tab.selection = [frames[0].id]
             let firstSelection = try #require(BatchTemplateSelection(tab: tab))
             let template1 = CaptionTemplate(caption: "Template One")
             editor.load(template1, origin: .current, details: CaptionTemplate())
-            let fields1 = BatchTemplateFields(layout: layout, template: template1, lookupAllowed: lookup)
-            editor.apply(fields1, to: firstSelection, in: workspace)
+            editor.apply(editor.fields(in: workspace), to: firstSelection, in: workspace)
             try await gate.wait(for: 1)
             #expect(editor.busy)
-            #expect(editor.canEditTemplate)
 
             // 2. While Run 1 is paused, immediately load Template 2, apply to frames[1], then type a newer edit!
             tab.selection = [frames[1].id]
@@ -1828,7 +1844,7 @@ struct BatchTemplateReviewTests {
             let template2 = CaptionTemplate(caption: "Template Two")
             workspace.loadBatchTemplate(template2, origin: .detached("Second"))
             #expect(editor.editing.draft.caption == "Template Two")
-            let fields2 = BatchTemplateFields(layout: layout, template: editor.editing.draft, lookupAllowed: lookup)
+            let fields2 = editor.fields(in: workspace)
             #expect(editor.applyAction(fields2, to: secondSelection, in: workspace).isEnabled)
             editor.apply(fields2, to: secondSelection, in: workspace)
 
@@ -1842,7 +1858,6 @@ struct BatchTemplateReviewTests {
             await workspace.metadataSaves.drainWrites()
 
             #expect(!editor.busy)
-            #expect(editor.canEditTemplate)
             #expect(editor.origin == .detached("Second"))
             #expect(editor.editing.draft.caption == "Template Two")
             #expect(editor.editing.draft.headline == "Newer unsaved edit")

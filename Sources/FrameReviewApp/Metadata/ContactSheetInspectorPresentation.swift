@@ -3,21 +3,22 @@ import Foundation
 import Observation
 
 struct InspectorPresentationSnapshot: Equatable {
-    let capture: PhotoCapture?
+    let target: ReviewTab.EditingTarget
+    var capture: PhotoCapture? { target.photo }
+    let photoInfoMetadata: XMPMetadata?
     let mark: LocalMark
     let label: String
     let rating: Int
     let pending: Bool
-    let draft: MetadataDraft?
     let availableDraft: MetadataDraft?
-    let save: MetadataSavePresentation?
     let writeProblem: String?
     #if FRAME_REVIEW_PROFILE_PREVIEW
     let profileIndex: Int
     #endif
 
     @MainActor init(workspace: Workspace, tab: ReviewTab, mode: ReviewMode? = nil) {
-        capture = tab.editingTarget(in: mode ?? workspace.activeReviewMode).photo
+        target = tab.editingTarget(in: mode ?? workspace.activeReviewMode)
+        let capture = target.photo
         let id = capture?.id
         #if FRAME_REVIEW_PROFILE_PREVIEW
         profileIndex = id.flatMap { tab.position[$0] } ?? -1
@@ -27,11 +28,15 @@ struct InspectorPresentationSnapshot: Equatable {
         label = entry?.displayedLabel ?? ""
         rating = entry?.displayedRating ?? 0
         pending = entry?.isPending ?? false
-        draft = id.flatMap { workspace.draftStore.session(for: $0).draft }
-        let verifiedDraft = capture.flatMap { workspace.inspectorDraft(for: $0) }
-        availableDraft = verifiedDraft
-        save = capture.map { MetadataSavePresentation(workspace: workspace, capture: $0, draft: verifiedDraft) }
-        writeProblem = capture.flatMap { workspace.metadataWriteProblem(for: $0, in: tab) }
+        if let server = workspace.serverReview, server.tab === tab {
+            availableDraft = nil
+            photoInfoMetadata = id.flatMap { server.photoInfoMetadata(for: $0) }
+            writeProblem = nil
+        } else {
+            availableDraft = capture.flatMap { workspace.inspectorDraft(for: $0) }
+            photoInfoMetadata = availableDraft?.value
+            writeProblem = capture.flatMap { workspace.metadataWriteProblem(for: $0, in: tab) }
+        }
     }
 }
 

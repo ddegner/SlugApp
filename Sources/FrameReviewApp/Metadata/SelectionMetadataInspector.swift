@@ -3,7 +3,7 @@ import SwiftUI
 
 /// A selection starts with the photos' shared or mixed values. Paste supplies a new
 /// starting point for the same controls, including when there is just one photo.
-struct EditorialMetadataInspector<Status: View>: View {
+struct EditorialMetadataInspector: View {
     let workspace: Workspace
     let mode: ReviewMode
     let session: SelectionMetadataSession?
@@ -21,7 +21,6 @@ struct EditorialMetadataInspector<Status: View>: View {
     let move: ([InspectorField], InspectorField?, InspectorFieldCollection) -> Void
     var remote: ServerReview? = nil
     var remoteKeys = [String]()
-    @ViewBuilder let status: () -> Status
     @State private var replacing: Set<InspectorField> = []
     @State private var retainedRows: Set<InspectorField> = []
     @FocusState private var applyFocused: Bool
@@ -31,37 +30,31 @@ struct EditorialMetadataInspector<Status: View>: View {
 
     var body: some View {
         let available = draft.availableFields
-        VStack(spacing: 0) {
+        InspectorMetadataEditor {
             header(available.intersection(layout.visibleMetadataFields(includingExtended: true)))
             if !draft.isPaste && (remote == nil || remote?.supportsBatchTemplates == true && remote?.writable == true) {
                 TemplateEditor(workspace: workspace, mode: mode, direct: draft)
-                    .padding(.horizontal, 8).padding(.vertical, 4)
             }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
-                    status()
-                    let changes = workspace.hiddenChanges(for: draft)
-                    HiddenMetadataReview(changes: changes, accepted: draft.acceptedHiddenChanges) {
-                        draft.acceptedHiddenChanges = changes
-                    } omit: { field in
-                        if let key = field.inspectorField { draft.setChecked(false, for: key) }
-                    }
-                    .disabled(!canEdit)
-                    InspectorMetadataFields(layout: layout, isExtendedExpanded: $extendedMetadataExpanded,
-                                            editorialOnly: true, checkedFields: draft.checked.union(retainedRows),
-                                            isPaste: draft.isPaste,
-                                            canReorder: canReorder, move: move) { field, title in
-                        row(field, title: title, available: available.contains(field))
-                    }
-                }
-                .padding(.horizontal, 8)
-                .padding(.bottom, 8)
-                .frame(maxWidth: .infinity, alignment: .leading)
+        } fields: {
+            if let remote, remoteKeys.contains(where: { remote.fields[$0] == nil }) {
+                ProgressView("Reading metadata…").controlSize(.small)
             }
-            Divider()
+            let changes = workspace.hiddenChanges(for: draft)
+            HiddenMetadataReview(changes: changes, accepted: draft.acceptedHiddenChanges) {
+                draft.acceptedHiddenChanges = changes
+            } omit: { field in
+                if let key = field.inspectorField { draft.setChecked(false, for: key) }
+            }
+            .disabled(!canEdit)
+            InspectorMetadataFields(layout: layout, isExtendedExpanded: $extendedMetadataExpanded,
+                                    editorialOnly: true, checkedFields: draft.checked.union(retainedRows),
+                                    isPaste: draft.isPaste,
+                                    canReorder: canReorder, move: move) { field, title in
+                row(field, title: title, available: available.contains(field))
+            }
+        } actions: {
             footer
         }
-        .font(SidebarTypography.item)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("editorial-metadata-editor")
         .onExitCommand {
@@ -83,7 +76,7 @@ struct EditorialMetadataInspector<Status: View>: View {
 
     private func header(_ available: Set<InspectorField>) -> some View {
         let allChecked = !draft.checked.isEmpty && available.isSubset(of: draft.checked)
-        return HStack(spacing: 4) {
+        return InspectorMetadataHeader(isPaste: draft.isPaste, configure: configure) {
             if draft.isPaste {
                 ControlGroup {
                     Button("Check All", systemImage: "checkmark.square") {
@@ -113,8 +106,6 @@ struct EditorialMetadataInspector<Status: View>: View {
                 .fixedSize()
                 Spacer()
             } else {
-                Text("Metadata").font(SidebarTypography.sectionHeading)
-                Spacer()
                 Button(allChecked ? "Uncheck All" : "Check All") {
                     draft.setAll(!allChecked, within: available)
                 }
@@ -124,11 +115,7 @@ struct EditorialMetadataInspector<Status: View>: View {
                 .disabled(!canEdit || (available.isEmpty && draft.checked.isEmpty))
                 .help("Toggle the fields you edited for this selection")
             }
-            InspectorEditButton(title: "Choose fields for Metadata", action: configure)
-                .focusable(false)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 2)
     }
 
     // Only explicit choices move focus. Typing can also check a field and must keep its insertion point.
@@ -142,27 +129,17 @@ struct EditorialMetadataInspector<Status: View>: View {
         let dimmed = !checked && available
         let mutedPaste = dimmed && draft.isPaste
         let value = value(for: field)
-        return VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 5) {
-                Toggle(field.title, isOn: Binding(get: { draft.checked.contains(field) }, set: {
-                    // Keep an individually unchecked row in place for correction or rechecking.
-                    if draft.isPaste && !extendedMetadataExpanded && !$0 { retainedRows.insert(field) }
-                    draft.setChecked($0, for: field)
-                    if NSApp.currentEvent?.type != .keyDown { focusAfterChoice() }
-                }))
-                    .labelsHidden()
-                    .toggleStyle(.checkbox)
-                    .controlSize(.small)
-                    .accessibilityLabel(field.title)
-                    .focusable(true)
-                    .accessibilityIdentifier("include-metadata-\(field.title)")
-                    .disabled(!canEdit || !available)
-                title.foregroundStyle(dimmed ? .secondary : .primary)
-                if checked && value == .empty {
-                    Text("Will clear").font(.caption).foregroundStyle(.orange)
-                }
-                if !draft.isPaste && canEdit { fieldMenu(field) }
-            }
+        let included = Binding(get: { draft.checked.contains(field) }, set: { checked in
+            // Keep an individually unchecked row in place for correction or rechecking.
+            if draft.isPaste && !extendedMetadataExpanded && !checked { retainedRows.insert(field) }
+            draft.setChecked(checked, for: field)
+            if NSApp.currentEvent?.type != .keyDown { focusAfterChoice() }
+        })
+        return InspectorCheckedField(title: field.title, included: included, enabled: canEdit && available,
+                                     help: "Apply \(field.title) to the target photos") {
+            title.foregroundStyle(dimmed ? .secondary : .primary)
+            if !draft.isPaste && canEdit { fieldMenu(field) }
+        } input: {
             editor(field, value: value)
                 .disabled(!canEdit)
                 .opacity(dimmed ? 0.55 : 1)
@@ -246,41 +223,28 @@ struct EditorialMetadataInspector<Status: View>: View {
         else { draft.editKeywords(text) }
     }
 
-    private var footer: some View {
+    @ViewBuilder private var footer: some View {
         let canApply = canEdit && apply.isEnabled
-        let clears = draft.checked.count { value(for: $0) == .empty }
         let count = session?.scope.count ?? max(1, remoteKeys.count)
-        let applyTitle = draft.isPaste || count == 1 ? "Apply" : "Apply to \(count.formatted()) Photos"
-        return HStack(spacing: 8) {
-            if draft.hasInvalidKeywords {
-                Text("Check keyword quotes").font(.caption).foregroundStyle(.orange)
-            } else if clears > 0 {
-                Text(clears == 1 ? "Clears 1 field" : "Clears \(clears) fields")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 0)
-            Button("Discard", action: discard)
-                .disabled(isSaving || !draft.canDiscard)
-            Button(applyTitle, action: applyFields)
-                .buttonStyle(.borderedProminent)
-                .focusable(true)
-                .focused($applyFocused)
-                .onKeyPress(phases: [.down, .repeat]) { press in
-                    guard draft.isPaste, canApply, let chord = ShortcutChord(keyPress: press) else { return .ignored }
-                    if chord == ShortcutChord(key: "return") || chord == workspace.shortcutLibrary.binding(for: .saveMetadata) {
-                        if press.phase == .down { applyFields() }
-                        return .handled
-                    }
-                    return .ignored
+        Button("Discard", action: discard)
+            .disabled(isSaving || !draft.canDiscard)
+        Button("Apply", action: applyFields)
+            .buttonStyle(.borderedProminent)
+            .focusable(true)
+            .focused($applyFocused)
+            .onKeyPress(phases: [.down, .repeat]) { press in
+                guard draft.isPaste, canApply, let chord = ShortcutChord(keyPress: press) else { return .ignored }
+                if chord == ShortcutChord(key: "return") || chord == workspace.shortcutLibrary.binding(for: .saveMetadata) {
+                    if press.phase == .down { applyFields() }
+                    return .handled
                 }
-                .disabled(!canApply)
-                .accessibilityHint(apply.disabledReason ?? "")
-                .help(apply.disabledReason ?? workspace.shortcutHelp(
-                    count == 1 ? "Apply checked fields to this photo" : "Apply checked fields to \(count.formatted()) photos",
-                    for: .saveMetadata))
-        }
-        .controlSize(.small)
-        .padding(8)
+                return .ignored
+            }
+            .disabled(!canApply)
+            .accessibilityHint(apply.disabledReason ?? "")
+            .help(workspace.shortcutHelp(
+                count == 1 ? "Apply checked fields to this photo" : "Apply checked fields to \(count.formatted()) photos",
+                for: .saveMetadata))
     }
 
     private func applyFields() {
