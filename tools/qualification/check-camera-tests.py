@@ -1,4 +1,4 @@
-"""Require evidence of every listed camera test in an unfiltered Swift Testing log."""
+"""Require evidence of every listed camera test in one full or several grouped Swift Testing logs."""
 import argparse
 import json
 import re
@@ -7,10 +7,10 @@ from pathlib import Path
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("log", type=Path)
+    parser.add_argument("log", nargs="+", type=Path)
     args = parser.parse_args()
     manifest = json.loads(Path(__file__).with_name("required-camera-tests.json").read_text())
-    log = args.log.read_text(errors="replace")
+    log = "\n".join(path.read_text(errors="replace") for path in args.log)
     missing = []
     if not manifest or not re.search(r"Test run with .* passed after ", log) or "recorded an issue" in log:
         missing.append("A successful test run is required")

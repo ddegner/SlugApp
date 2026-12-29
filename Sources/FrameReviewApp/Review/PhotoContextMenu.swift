@@ -137,7 +137,7 @@ struct PhotoContextActions {
             .submenu("Set Rating", ShortcutCommand.ratingCommands.map(markItem)),
             .submenu("Set Color Label", ShortcutCommand.colorCommands.map(markItem)),
             .separator,
-            .item(item(tab.isRemote ? "Move to Server Trash" :
+            .item(item(tab.isRemote ? RemoteFileJobKind.trash.title :
                 markingTargets.count == 1 ? "Move to Trash" : "Move \(subject) to Trash", .moveToTrash)),
         ]
     }

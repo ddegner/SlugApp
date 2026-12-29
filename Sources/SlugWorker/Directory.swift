@@ -399,7 +399,9 @@ extension Directory {
     }
 
     /// Keep the previous file until the replacement and directory are durable.
-    func publish(_ name: String, replacing old: RemoteFile?, with bytes: Data?, verify: (Data) throws -> Void) throws {
+    func publish(_ name: String, replacing old: RemoteFile?, with bytes: Data?,
+                 syncBeforeExchange: (FileHandle?) throws -> Void,
+                 verify: (Data) throws -> Void) throws {
         try confirm()
         guard slug_supported_volume(fd) != 0, try info(name)?.revision == old?.revision else {
             throw XMPStoreError.sourceChanged
@@ -417,7 +419,7 @@ extension Directory {
                         throw RemoteError("Could not preserve file attributes.")
                     }
                 }
-                try staged.synchronize()
+                try syncBeforeExchange(staged)
                 try staged.seek(toOffset: 0)
                 guard let readback = try staged.readToEnd(), readback == bytes else { throw XMPStoreError.invalidPacket }
                 try verify(readback)
@@ -433,6 +435,7 @@ extension Directory {
             guard old?.kind == .xmp, let input, slug_can_replace(input.fileDescriptor) == 1 else {
                 throw XMPStoreError.invalidLocation
             }
+            try syncBeforeExchange(nil)
             try check(slug_exchange(fd, name, stage, 0))
         }
         // After publication, leave a displaced file in place on an ambiguous failure.
@@ -445,11 +448,14 @@ extension Directory {
                 throw XMPStoreError.sourceChanged
             }
         }
-        try check(fsync(fd))
         if let bytes {
+            try check(fsync(fd))
             guard let published = try info(name),
                   try contents(published, limit: bytes.count) == bytes else { throw XMPStoreError.invalidPacket }
         } else if try info(name) != nil { throw XMPStoreError.sourceChanged }
+        // Removing a sidecar has no replacement to make durable. The synced
+        // intent holds its entire contents for Redo. Commit the checked move
+        // and unlink together before verifying this removal in the log.
         if input != nil {
             try check(unlinkat(fd, stage, 0))
             try check(fsync(fd))

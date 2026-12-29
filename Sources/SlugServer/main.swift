@@ -3,6 +3,10 @@ import SlugWorker
 import SlugWire
 
 let args = CommandLine.arguments
+if args.count == 2, args[1] == "--build" {
+    print(SlugWire.build)
+    exit(0)
+}
 guard args.count == 4 else {
     FileHandle.standardError.write(Data("Usage: slug-server ROOT DEVICE:INODE PRIVATE_STATE\n".utf8))
     exit(64)

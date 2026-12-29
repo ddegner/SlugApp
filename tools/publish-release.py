@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Prepare and publish the final macOS release ZIP and its SHA-256 file."""
+"""Verify and publish the matching Slug app and server archives with checksums."""
 
 import argparse
 import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
+import plistlib
+import runpy
 import re
 import shutil
 import stat
@@ -16,6 +18,10 @@ import zipfile
 
 
 REPOSITORY = "ddegner/SlugApp"
+SERVER = Path(__file__).resolve().parent / "slug-server"
+RELEASE = runpy.run_path(str(SERVER / "release.py"))
+BUNDLE = runpy.run_path(str(SERVER / "bundle.py"))
+SERVER_NAME = "Slug-Server.tar.gz"
 # GitHub's /releases/latest/download/ link in README.md needs the same name on every release.
 ARCHIVE_NAME = "Slug-macOS-arm64.zip"
 DEVELOPER_ID = (
@@ -32,6 +38,17 @@ def sha256(path):
         for chunk in iter(lambda: binary.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def verify_versions(app):
+    helpers = list((app / "Contents/XPCServices").glob("*.xpc"))
+    if len(helpers) != 1:
+        raise ValueError("Expected the embedded RAW preview service.")
+    for path in (app, *helpers):
+        info = plistlib.loads((path / "Contents/Info.plist").read_bytes())
+        if (info.get("CFBundleShortVersionString"), info.get("CFBundleVersion")) != (
+                RELEASE["version"], str(RELEASE["build"])):
+            raise ValueError(f"{path.name} differs from the server release.")
 
 
 def verify_distribution(archive):
@@ -59,18 +76,49 @@ def verify_distribution(archive):
             raise ValueError("The release ZIP must contain the app bundle itself.")
         subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", app], check=True)
         subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "-R", DEVELOPER_ID, app], check=True)
+        verify_versions(app)
         subprocess.run(["/usr/bin/xcrun", "stapler", "validate", app], check=True)
         subprocess.run(["/usr/bin/syspolicy_check", "distribution", app], check=True)
 
 
 def archive_and_checksum(archive):
-    checksum = archive.with_suffix(".zip.sha256")
+    checksum = archive.with_name(archive.name + ".sha256")
     archive_digest = sha256(archive)
     checksum.write_text(f"{archive_digest}  {archive.name}\n", encoding="ascii")
     return {archive: archive_digest, checksum: sha256(checksum)}
 
 
-def prepare_assets(source, tag, directory):
+def prepare_server(worker, image, source_id, directory):
+    if not re.fullmatch(r"sha256:[a-f0-9]{64}", image):
+        raise ValueError("Expected the qualified Docker image ID.")
+    fingerprint = subprocess.check_output([sys.executable, "-IB", SERVER / "source-id.py"], text=True).split()[0]
+    if fingerprint != source_id:
+        raise ValueError("Worker sources differ from the qualified release.")
+    requirement = DEVELOPER_ID.replace("com.degner.framereview", "com.degner.slug-server")
+    subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "-R", requirement, worker], check=True)
+    subprocess.run(["/usr/bin/lipo", worker, "-verify_arch", "arm64"], check=True)
+    if subprocess.check_output([worker, "--build"], text=True).strip() != str(RELEASE["build"]):
+        raise ValueError("The signed macOS worker has a different build.")
+    source = directory / "linux-source.tar.gz"
+    BUNDLE["bundle"](RELEASE["root"], source)
+    parts = {name: SERVER / name for name in ("README.md", "launch-linux.sh", "launch-macos.sh", "storage-report.py")}
+    parts.update({"slug-server": worker, source.name: source})
+    manifest = directory / "release.json"
+    manifest.write_text(json.dumps({
+        "version": RELEASE["version"], "build": RELEASE["build"], "protocol": RELEASE["greeting"]["version"],
+        "source_sha256": fingerprint, "qualified_image": image, "worker_sha256": sha256(worker),
+        "linux_source_sha256": sha256(source)
+    }, indent=2, sort_keys=True) + "\n")
+    parts[manifest.name] = manifest
+    sums = directory / "SHA256SUMS"
+    sums.write_text("".join(f"{sha256(file)}  {name}\n" for name, file in sorted(parts.items())))
+    parts[sums.name] = sums
+    archive = directory / SERVER_NAME
+    BUNDLE["archive"](archive, parts)
+    return archive_and_checksum(archive)
+
+
+def prepare_assets(source, tag, directory, worker, image, source_id):
     if tag.startswith("-"):
         raise ValueError("A release tag cannot start with a hyphen.")
     if not re.search(r"[A-Za-z0-9_]", tag):
@@ -79,7 +127,9 @@ def prepare_assets(source, tag, directory):
     archive = directory / ARCHIVE_NAME
     shutil.copyfile(source, archive)
     verify_distribution(archive)
-    return archive_and_checksum(archive)
+    assets = archive_and_checksum(archive)
+    assets.update(prepare_server(worker, image, source_id, directory))
+    return assets
 
 
 def gh(*arguments, cwd=None, request=None):
@@ -129,7 +179,7 @@ def missing_assets(release, expected):
     expected_names = {path.name for path in expected}
     extra_archives = [
         name for name in uploaded
-        if name.lower().endswith((".zip", ".zip.sha256")) and name not in expected_names
+        if name.lower().endswith((".zip", ".zip.sha256", ".tar.gz", ".tar.gz.sha256")) and name not in expected_names
     ]
     if extra_archives:
         raise ValueError(f"Release has a different archive or checksum file ({', '.join(extra_archives)}).")
@@ -195,18 +245,22 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("tag", help="GitHub release tag, for example v0.1.17")
     parser.add_argument("archive", type=Path, help="Final ZIP containing the signed, notarized and stapled app")
+    parser.add_argument("--server-worker", required=True, type=Path, help="Signed macOS slug-server binary")
+    parser.add_argument("--server-image", required=True, help="Qualified Docker image ID including sha256 prefix")
+    parser.add_argument("--server-source-id", required=True, help="Qualified worker source SHA-256")
     parser.add_argument("--notes-file", type=Path, help="Release notes")
     parser.add_argument("--prerelease", action="store_true", help="Mark a new release as a prerelease")
     parser.add_argument("--draft", action="store_true", help="Upload and verify the files in a draft")
     parser.add_argument("--target", help="Commit or branch to tag when the release tag does not already exist")
     parser.add_argument("--prepare-only", type=Path, metavar="DIRECTORY",
-                        help="Write the two files locally without contacting GitHub")
+                        help="Write both archives and checksums locally without contacting GitHub")
     args = parser.parse_args()
 
     try:
         with tempfile.TemporaryDirectory(prefix="slug-release-") as directory:
             staging = Path(directory)
-            expected = prepare_assets(args.archive, args.tag, staging)
+            expected = prepare_assets(args.archive, args.tag, staging, args.server_worker.resolve(),
+                                      args.server_image, args.server_source_id)
             if args.prepare_only:
                 args.prepare_only.mkdir(parents=True, exist_ok=True)
                 destinations = [args.prepare_only / path.name for path in expected]

@@ -11,17 +11,24 @@ public final class SlugWorker {
     private var issued = [String: RemotePhoto]()
     private var issuedChildren: [String]?
     var listingCount: Int { directory.listingCount }
-    private final class TemplateJob {
+    private final class MetadataJob {
+        enum Replies { case finalOnly, progress, template }
+        typealias Plan = (Directory, RemotePhoto, Int) throws -> [Directory.Change]
+
         let photos: [RemotePhoto]
-        let template: RemoteBatchTemplate
-        var progress: RemoteTemplateProgress
+        let replies: Replies
+        let plan: Plan
+        let log: MetadataLog?
+        var progress: RemoteMetadataProgress
         var record: Receipt
 
-        init(photos: [RemotePhoto], template: RemoteBatchTemplate, record: Receipt) {
+        init(photos: [RemotePhoto], replies: Replies, plan: @escaping Plan, log: MetadataLog?, record: Receipt) {
             self.photos = photos
-            self.template = template
-            progress = RemoteTemplateProgress(job: record.result.job)
+            self.replies = replies
+            self.plan = plan
+            self.log = log
             self.record = record
+            progress = RemoteMetadataProgress(job: record.result.job)
         }
     }
     private var issuedFolders = IssuedFolders()
@@ -29,7 +36,7 @@ public final class SlugWorker {
     private var activeCopy: ServerCopyJob?
     private var activeUpload: ServerUploadJob?
     private var copyParent: (RemoteCopyParent, Directory)?
-    private var activeTemplate: TemplateJob?
+    private var activeMetadata: MetadataJob?
     private var folderSize: FolderSizeScan?
     private var tree: DirectoryTree?
     private var scanning: DirectoryTree?
@@ -79,9 +86,12 @@ public final class SlugWorker {
 
     public func execute(_ command: RemoteCommand) throws -> RemoteReply {
         try directory.confirm()
-        if case .hello(let version) = command {
-            guard version == SlugWire.version else { throw RemoteError("Unsupported protocol.") }
-            activeTemplate = nil
+        if case .hello(let version, let build) = command {
+            ready = false
+            guard version == SlugWire.version, build == SlugWire.build else {
+                throw RemoteError("This worker is build \(SlugWire.build). Install the matching Slug app and server together.")
+            }
+            activeMetadata = nil
             activeFolder = nil
             issuedFolders = IssuedFolders()
             activeCopy = nil
@@ -93,7 +103,7 @@ public final class SlugWorker {
             return .hello(RemoteHello(root: directory.rootID, name: displayName, writable: journal.writable))
         }
         guard ready else { throw RemoteError("Connect before browsing.") }
-        if activeTemplate != nil || activeCopy != nil || activeFolder != nil || activeUpload != nil {
+        if activeMetadata != nil || activeCopy != nil || activeFolder != nil || activeUpload != nil {
             switch command {
             case .save, .writeMetadata, .beginTemplate, .beginCopy, .beginUpload, .beginDuplicate, .beginRename, .beginTrash, .restoreTrash, .listTrash,
                  .beginFolder, .listTrashWithFolders, .undo, .list, .listTree, .watch:
@@ -208,8 +218,11 @@ public final class SlugWorker {
                 do {
                     let fields = try reader.get().read(photo, order: order)
                     guard marksOnly else { return fields }
-                    return RemoteFields(values: .init(rating: fields.values.rating, label: fields.values.label),
-                                        tagged: fields.tagged, problem: fields.problem)
+                    var marks = fields
+                    marks.values = .init(rating: fields.values.rating, label: fields.values.label)
+                    marks.hasCrop = nil
+                    marks.creators = nil
+                    return marks
                 } catch { return RemoteFields(problem: "\(photo.relativeName) — \(error)") }
             })
         case .previews(let ids, let size, let preferPrimary, let revisions):
@@ -374,34 +387,36 @@ public final class SlugWorker {
             }
             return .templateFacts(facts)
         case .beginTemplate(let job, let template):
-            if let recorded = try journal.lookup(job), recorded.rootID == directory.rootID {
-                return .result(recorded.result)
+            return try apply(job: job, ids: template.entries.map { $0.target.id }, replies: .template) { directory, row, index in
+                try directory.templateChanges(row, template: template, at: index)
             }
-            let photos = try editTargets(template.entries.map { $0.target.id })
-            var record = receipt(job: job, targets: photos)
-            // If the connection drops between requests, no more writes happen.
-            // Recovery sees the last settled boundary and never resumes it.
-            record.result.stopped = true
-            record.result.complete = true
-            try journal.store(record)
-            return try advance(TemplateJob(photos: photos, template: template, record: record), stop: false)
         case .continueTemplate(let progress, let stop):
-            guard let job = activeTemplate, progress == job.progress else {
-                throw RemoteError("Check the last Batch Template result before continuing.")
+            guard let job = activeMetadata, progress == job.progress else {
+                throw RemoteError("Check the last metadata save before continuing.")
             }
-            activeTemplate = nil
+            activeMetadata = nil
             return try advance(job, stop: stop)
+        case .resumeHistory(let jobs):
+            // Only the worker's private receipts can establish a revision transition.
+            guard jobs.count <= 256 else { throw RemoteError("Request fewer history records.") }
+            for id in jobs {
+                if let prior = try journal.lookup(id), prior.rootID == directory.rootID {
+                    journal.remember(prior)
+                }
+            }
+            return .ok
         case .outcome(let job):
             if activeUpload?.progress.job == job { activeUpload = nil }
             if activeFolder?.progress.job == job { activeFolder = nil }
             if activeCopy?.progress.job == job { activeCopy = nil }
-            if activeTemplate?.progress.job == job { activeTemplate = nil }
+            if activeMetadata?.progress.job == job { activeMetadata = nil }
             guard let receipt = try journal.lookup(job), receipt.rootID == directory.rootID else {
                 throw RemoteError("No save record found. Check the photograph before editing again.")
             }
+            journal.remember(receipt)
             return .result(receipt.result)
-        case .save(let job, let ids, let policy, let patch, let order, let pasteCreators):
-            return try apply(job: job, ids: ids) { directory, value in
+        case .save(let job, let ids, let policy, let patch, let order, let pasteCreators, let progress):
+            return try apply(job: job, ids: ids, replies: progress == true ? .progress : .finalOnly) { directory, value, _ in
                 try directory.changes(value, policy: policy, patch: patch, order: order, pasteCreators: pasteCreators)
             }
         case .reviewJPEG(let targets, let options):
@@ -417,7 +432,7 @@ public final class SlugWorker {
             return .jpegReview(changes)
         case .writeMetadata(let job, let targets, let operation):
             let versions = Dictionary(targets.map { ($0.id, $0.revision) }, uniquingKeysWith: { first, _ in first })
-            return try apply(job: job, ids: targets.map(\.id), preflight: true) { directory, row in
+            return try apply(job: job, ids: targets.map(\.id), preflight: true) { directory, row, _ in
                 guard row.revision == versions[row.id] else { throw XMPStoreError.sourceChanged }
                 switch operation {
                 case .embed(let format): return try directory.embedSaved(row, format: format)
@@ -425,11 +440,11 @@ public final class SlugWorker {
                 }
             }
         case .undo(let job, let previous):
-            let receipt = try journal.lookup(previous)
-            if let old = receipt, let kind = old.result.copy?.kind, kind.isFolder {
+            let previousReceipt = try journal.lookup(previous)
+            if let old = previousReceipt, let kind = old.result.copy?.kind, kind.isFolder {
                 return try folderJob(job, kind: kind) { try $0.reverse(old, restoring: false) }
             }
-            guard let old = receipt, old.folderID == directory.dirID,
+            guard let old = previousReceipt, old.folderID == directory.dirID,
                   old.rootID == directory.rootID, old.path == directory.path else {
                 throw RemoteError("No verified edits for this folder.")
             }
@@ -448,29 +463,41 @@ public final class SlugWorker {
                 if case .copyProgress = reply { activeCopy = copy }
                 return reply
             }
-            guard !old.changes.isEmpty else { throw RemoteError("No verified edits for this folder.") }
+            if let prior = try journal.lookup(job), prior.rootID == directory.rootID,
+               prior.folderID == directory.dirID, prior.path == directory.path { return .result(prior.result) }
+            guard !old.changes.isEmpty, old.result.uncertain == nil, old.pending == nil else {
+                throw RemoteError("No verified edits for this folder.")
+            }
             let byPhoto = Dictionary(grouping: old.changes, by: \.photo)
-            let currentRows = Dictionary(issued.values.map { ($0.relativeName, $0) }, uniquingKeysWith: { first, _ in first })
-            var changes = [String: [Reversal]]()
+            let currentRows = Dictionary(grouping: issued.values, by: \.relativeName)
+            var changes = [String: (RemotePhoto, [Reversal])]()
             for (id, list) in byPhoto {
-                guard let saved = old.result.photos[id], let current = currentRows[saved.relativeName],
-                      try saved.relativeFolder.isEmpty || old.nestedOwners?[id] == owner(current).dirID,
-                      current.files.map(\.name) == saved.files.map(\.name) else { throw XMPStoreError.sourceChanged }
-                changes[current.id] = list
-            }
-            let reply = try apply(job: job, ids: changes.keys.sorted()) { directory, row in
-                try (changes[row.id] ?? []).reversed().map { try $0.reverse(in: directory) }
-            }
-            if case .result(let result) = reply {
-                for (id, row) in result.photos where result.targets?[id]?.state == .saved {
-                    for edit in changes[id] ?? [] {
-                        if let original = edit.originalRevision, let restored = row.files.first(where: { $0.name == edit.name }) {
-                            journal.restored(original, to: restored.revision)
-                        }
-                    }
+                guard let saved = old.result.photos[id] else { throw XMPStoreError.sourceChanged }
+                guard let rows = currentRows[saved.relativeName], rows.count == 1,
+                      let current = rows.first, !saved.ambiguous, !current.ambiguous,
+                      saved.relativeFolder.isEmpty || (old.nestedOwners?[id] != nil &&
+                          old.nestedOwners?[id] == (try? owner(current).dirID)),
+                      changes[current.id] == nil else {
+                    // A known refusal also needs a receipt. Otherwise a lost
+                    // reply looks like a publication with an unknown outcome.
+                    var refused = receipt(job: job, targets: byPhoto.keys.compactMap { old.result.photos[$0] })
+                    refused.result.targets?[id]?.state = .failed
+                    refused.result.failures = ["\(saved.relativeName) — \(XMPStoreError.sourceChanged)"]
+                    refused.result.complete = true
+                    try journal.store(refused)
+                    return .result(refused.result)
                 }
+                changes[current.id] = (saved, list)
             }
-            return reply
+            // A filename only locates the candidate. Check every member, including
+            // the untouched owner of a sidecar, before changing the first photo.
+            return try apply(job: job, ids: changes.keys.sorted(), preflight: true) { [journal] directory, row, _ in
+                guard let (saved, list) = changes[row.id],
+                      CaptureGroup.matchesHistory(saved.files, row.files, sameVersion: { previous, current in
+                          journal.recognizes(previous.revision, as: current.revision)
+                      }) else { throw XMPStoreError.sourceChanged }
+                return try list.reversed().map { try $0.reverse(in: directory) }
+            }
         }
     }
 
@@ -513,75 +540,117 @@ public final class SlugWorker {
         return record
     }
 
-    private func advance(_ job: TemplateJob, stop: Bool) throws -> RemoteReply {
+    private func checkedReversals(_ edits: [Directory.Change], in directory: Directory,
+                                  photo: String) throws -> [Reversal] {
+        // Check permissions and the inverse size for every companion before
+        // the first publication. Publication still rechecks each file.
+        try edits.map { edit in
+            if let file = edit.file { try directory.requireWriteAccess(file) }
+            return try Reversal(edit, photo: photo)
+        }
+    }
+
+    private func apply(job: UUID, ids: [String], preflight: Bool = false, replies: MetadataJob.Replies = .finalOnly,
+                       plan: @escaping MetadataJob.Plan) throws -> RemoteReply {
+        if let recorded = try journal.lookup(job), recorded.rootID == directory.rootID {
+            return .result(recorded.result)
+        }
+        let targets = try editTargets(ids)
+        var record = receipt(job: job, targets: targets)
+        if replies == .template {
+            // Losing the connection during template preflight changes no files.
+            record.result.stopped = true
+            record.result.complete = true
+        }
+        let task = MetadataJob(photos: targets, replies: replies, plan: plan,
+                               log: try journal.startMetadata(record), record: record)
+        return try advance(task, stop: false, preflight: preflight && targets.count > 1)
+    }
+
+    private func advance(_ job: MetadataJob, stop: Bool, preflight: Bool = false) throws -> RemoteReply {
         let total = job.photos.count
-        if !stop && job.progress.checked < total {
-            // Bound both the memory held and the time before the next Stop.
-            let end = min(total, job.progress.checked + 8)
+        if !stop && (preflight || job.replies == .template && job.progress.checked < total) {
+            // Check the whole selection before the first reviewed write or Undo.
+            // Templates also allow Stop between checks.
+            let end = job.replies == .template ? min(total, job.progress.checked + 8) : total
             for index in job.progress.checked..<end {
                 let row = job.photos[index]
                 do {
                     let directory = try owner(row)
                     try directory.validate(row)
-                    let edits = try directory.templateChanges(row, template: job.template, at: index)
-                    for edit in edits { _ = try Reversal(edit, photo: row.id) }
+                    _ = try checkedReversals(job.plan(directory, row, index), in: directory, photo: row.id)
                     job.progress.checked += 1
                 } catch {
                     job.record.result.targets?[row.id]?.state = .failed
                     job.record.result.failures.append("\(row.relativeName) — \(error)")
                     job.record.result.stopped = false
-                    try journal.store(job.record)
+                    job.record.result.complete = true
+                    try journal.finishMetadata(job.record, log: job.log)
                     return .result(job.record.result)
                 }
             }
-            activeTemplate = job
-            return .templateProgress(job.progress)
-        }
-        if !stop {
-            let index = job.progress.verified
-            job.record.result.complete = false
-            job.record.result.stopped = false
-            publish(job.photos[index], record: &job.record) { directory, photo in
-                try directory.templateChanges(photo, template: job.template, at: index)
+            if job.replies == .template {
+                activeMetadata = job
+                return .templateProgress(job.progress)
             }
-            if job.record.result.failures.isEmpty {
-                job.progress.verified += 1
-                job.record.result.stopped = job.progress.verified < total
+        }
+
+        // Each progress reply costs a round trip. Yield for previews and Stop
+        // between settled photos, roughly once a second or every 32 photos.
+        let deadline = ContinuousClock.now + .milliseconds(750)
+        let limit = job.progress.verified + 32
+        job.record.result.complete = false
+        job.record.result.stopped = stop
+        while !stop && job.progress.verified < total {
+            let index = job.progress.verified
+            let more = index + 1 < total
+            let pause = publish(job.photos[index], record: &job.record, log: job.log, checkpoint: {
+                more && (job.replies == .template ||
+                    (job.replies == .progress && (index + 1 == limit || ContinuousClock.now >= deadline)))
+            }) { directory, photo in
+                try job.plan(directory, photo, index)
+            }
+            if !job.record.result.failures.isEmpty { break }
+            job.progress.verified += 1
+            if pause {
+                activeMetadata = job
+                return .templateProgress(job.progress)
             }
         }
         job.record.result.complete = job.record.pending == nil
-        try journal.store(job.record)
-        if !stop && job.record.result.stopped == true {
-            activeTemplate = job
-            return .templateProgress(job.progress)
-        }
+        try journal.finishMetadata(job.record, log: job.log)
         return .result(job.record.result)
     }
 
-    private func publish(_ value: RemotePhoto, record: inout Receipt,
-                         plan: (Directory, RemotePhoto) throws -> [Directory.Change]) {
+    private func publish(_ value: RemotePhoto, record: inout Receipt, log: MetadataLog?, checkpoint: () -> Bool,
+                         plan: (Directory, RemotePhoto) throws -> [Directory.Change]) -> Bool {
         let id = value.id
         var current = value
+        var pause = false
         do {
             let directory = try owner(value)
             try directory.validate(value)
             let edits = try plan(directory, value)
-            // Refuse a known permission failure before publishing a companion
-            // or recording an uncertain write. Each publication checks again.
-            for edit in edits {
-                if let file = edit.file { try directory.requireWriteAccess(file) }
-            }
+            let reversals = try checkedReversals(edits, in: directory, photo: id)
             if !value.relativeFolder.isEmpty {
                 if record.nestedOwners == nil { record.nestedOwners = [:] }
                 record.nestedOwners?[id] = directory.dirID
             }
-            for edit in edits {
-                let reverse = try Reversal(edit, photo: id)
-                record.pending = reverse
-                record.result.uncertain = (value.relativeFolder + [edit.name]).joined(separator: "/")
-                record.result.targets?[id]?.state = .uncertain
-                try journal.store(record)
-                try directory.publish(edit.name, replacing: edit.file, with: edit.after, verify: edit.verify)
+            for (index, edit) in edits.enumerated() {
+                let reverse = reversals[index]
+                let path = (value.relativeFolder + [edit.name]).joined(separator: "/")
+                try directory.publish(edit.name, replacing: edit.file, with: edit.after,
+                    syncBeforeExchange: { staged in
+                        record.pending = reverse
+                        record.result.uncertain = path
+                        record.result.targets?[id]?.state = .uncertain
+                        if let log {
+                            try log.intent(reverse, path: path, owner: record.nestedOwners?[id], staged: staged)
+                        } else {
+                            try journal.store(record)
+                            try staged?.synchronize()
+                        }
+                    }, verify: edit.verify)
                 current = try directory.published(edit, in: current)
                 if let prior = edit.file, prior.kind.isImage,
                    let updated = current.files.first(where: { $0.name == prior.name }) {
@@ -589,16 +658,30 @@ public final class SlugWorker {
                     revisions[prior.revision] = updated.revision
                     record.result.targets?[id]?.replacedImages = revisions
                 }
+                if let original = edit.restoresRevision,
+                   let restored = current.files.first(where: { $0.name == edit.name }) {
+                    record.restored(original, to: restored.revision)
+                }
                 record.pending = nil
                 record.result.uncertain = nil
                 record.changes.append(reverse)
-                record.result.saved.append((value.relativeFolder + [edit.name]).joined(separator: "/"))
+                record.result.saved.append(path)
                 record.result.photos[id] = current
-                record.result.targets?[id]?.state = .partial
-                try journal.store(record)
+                let last = index + 1 == edits.count
+                record.result.targets?[id]?.state = last ? .saved : .partial
+                pause = last && checkpoint()
+                if let log, let target = record.result.targets?[id] {
+                    try log.verified(current, id: id, target: target, restored: edit.restoresRevision, boundary: pause)
+                } else { try journal.store(record) }
             }
-            record.result.targets?[id]?.state = edits.isEmpty ? .unchanged : .saved
-            record.result.photos[id] = current
+            if edits.isEmpty {
+                pause = checkpoint()
+                record.result.targets?[id]?.state = .unchanged
+                record.result.photos[id] = current
+                if let target = record.result.targets?[id] {
+                    try log?.verified(current, id: id, target: target, restored: nil, boundary: pause)
+                }
+            }
         } catch {
             record.result.targets?[id]?.state = record.pending != nil ? .uncertain :
                 (record.result.photos[id] == nil ? .failed : .partial)
@@ -608,39 +691,6 @@ public final class SlugWorker {
             issued[id] = nil
             issued[current.id] = current
         }
-    }
-
-    private func apply(job: UUID, ids: [String], preflight: Bool = false,
-                       plan: (Directory, RemotePhoto) throws -> [Directory.Change]) throws -> RemoteReply {
-        if let recorded = try journal.lookup(job), recorded.rootID == directory.rootID {
-            return .result(recorded.result)
-        }
-        let targets = try editTargets(ids)
-        var record = receipt(job: job, targets: targets)
-        try journal.store(record)
-        if preflight && targets.count > 1 {
-            // Check every selected image before replacing the first. Discard
-            // rendered bytes between photos to bound the cost of a large job.
-            for row in targets {
-                do {
-                    let directory = try owner(row)
-                    try directory.validate(row)
-                    _ = try plan(directory, row)
-                } catch {
-                    record.result.targets?[row.id]?.state = .failed
-                    record.result.failures.append("\(row.relativeName) — \(error)")
-                    record.result.complete = true
-                    try journal.store(record)
-                    return .result(record.result)
-                }
-            }
-        }
-        for value in targets {
-            publish(value, record: &record, plan: plan)
-            if !record.result.failures.isEmpty { break }
-        }
-        record.result.complete = record.pending == nil
-        try journal.store(record)
-        return .result(record.result)
+        return pause
     }
 }

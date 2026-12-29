@@ -1,4 +1,5 @@
 import Foundation
+import FrameReviewCore
 
 /// Searches the command catalog. Aliases describe an existing action, and bindings come from the selected set.
 enum CommandSearch {
@@ -28,7 +29,8 @@ enum CommandSearch {
 
         var choice: Choice?
         var showsShortcut = true
-        var isDownload = false
+        var remote = false
+        var isDownload: Bool { remote && command == .copyPhotos }
         var destinationID: UUID? {
             if case .destination(let id, _) = choice { return id }
             return nil
@@ -56,7 +58,7 @@ enum CommandSearch {
             case .recent(_, let name): "Open Recent → \(name)"
             case .instruction(let text): text
             case .option(let option): option.title
-            case nil: isDownload ? ShortcutCommand.downloadTitle : command.searchVocabulary.title
+            case nil: remote ? command.remoteTitle ?? command.searchVocabulary.title : command.searchVocabulary.title
             }
         }
 
@@ -73,7 +75,7 @@ enum CommandSearch {
             case .destination(_, let name): "Export → " + name
             case .sort(let preset): "View → Sort By → \(preset.name)"
             case .recent(_, let name): "File → Open Recent → " + name
-            default: command.menuPath(title: title ?? (isDownload ? self.title : nil))
+            default: command.menuPath(title: title ?? (remote ? command.remoteTitle : nil))
             }
         }
 
@@ -110,8 +112,11 @@ enum CommandSearch {
     }
 
     fileprivate static let catalog = Dictionary(uniqueKeysWithValues: ShortcutCommand.allCases.map { ($0, Entry($0)) })
-    private static let download = Entry(.copyPhotos, title: ShortcutCommand.downloadTitle,
-                                        phrases: ["download selected photos", "download originals", "download from server"])
+    private static let remoteEntries = Dictionary(uniqueKeysWithValues: ShortcutCommand.allCases.compactMap { command -> (ShortcutCommand, Entry)? in
+        guard let title = command.remoteTitle else { return nil }
+        let terms = command == .copyPhotos ? ["download selected photos", "download originals", "download from server"] : []
+        return (command, Entry(command, title: title, phrases: terms))
+    })
 
     static func results(for input: String, among commands: [ShortcutCommand],
                         bindings: [ShortcutCommand: ShortcutChord], preferred: [ShortcutCommand] = [],
@@ -119,13 +124,13 @@ enum CommandSearch {
         let commands = remote ? commands : commands.filter { $0 != .copyOnServer && $0 != .moveServerFolder }
         func isDownload(_ command: ShortcutCommand) -> Bool { remote && command == .copyPhotos }
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return commands.map { Result(command: $0, alias: nil, isDownload: isDownload($0)) } }
+        guard !text.isEmpty else { return commands.map { Result(command: $0, alias: nil, remote: remote) } }
 
         let words = normalizedWords(text)
         let shortcut = ShortcutQuery(text)
         typealias Match = (result: Result, score: Int, preference: Int, offset: Int)
         var matches = commands.enumerated().compactMap { offset, command -> Match? in
-            guard let entry = isDownload(command) ? download : catalog[command] else { return nil }
+            guard let entry = (remote ? remoteEntries[command] : nil) ?? catalog[command] else { return nil }
             if command == .deselectPhotos, words == "select all" || words.hasPrefix("select all ") { return nil }
             let chord = command.nativeChord ?? bindings[command]
             // A bare rating or color also names a filter. List the setter first and show both verbs.
@@ -152,7 +157,7 @@ enum CommandSearch {
                 rank = max(rank, 20)
             }
             guard rank > 0 else { return nil }
-            let result = Result(command: command, alias: alias, isDownload: isDownload(command))
+            let result = Result(command: command, alias: alias, remote: remote)
             return (result, rank, preferred.firstIndex(of: command) ?? preferred.count, offset)
         }
         if let options, words.count >= 2 {
@@ -353,6 +358,15 @@ enum CommandSearch {
 }
 
 extension ShortcutCommand {
+    var remoteTitle: String? {
+        switch self {
+        case .copyPhotos: Self.downloadTitle
+        case .moveToTrash: RemoteFileJobKind.trash.title
+        case .trashFolder: RemoteFileJobKind.folderTrash.title
+        default: nil
+        }
+    }
+
     static let downloadTitle = "Download Selected…"
     static let downloadSymbol = "arrow.down.circle"
     static let downloadHelp = "Download photos selected on the Contact Sheet to this Mac"

@@ -3,6 +3,47 @@ import Testing
 @testable import FrameReviewMetadata
 
 struct MetadataRulesTests {
+    @Test func changedBytesRoundTripWithoutRetainingAnUnchangedImageTail() throws {
+        let tail = Data(repeating: 0x7a, count: 64 * 1024)
+        for count in [0, 1, 4095, 4096, 4097, 8200] {
+            let original = Data(repeating: 0xaa, count: count) + tail
+            let updated = Data(repeating: 0xbb, count: count + 3) + tail
+            for (before, after) in [(original, updated), (updated, original), (updated, updated)] {
+                var ranges = [(Int, Range<Int>, Range<Int>)]()
+                let suffix = MetadataDelta.differences(from: before, to: after) { ranges.append(($0, $1, $2)) }
+                if before == after { #expect(ranges.isEmpty) }
+                else { #expect(suffix == tail.count) }
+                var result = before
+                for (offset, source, output) in ranges.reversed() {
+                    try MetadataDelta.replace(in: &result, at: offset, count: source.count,
+                                              with: after.subdata(in: output), expecting: before.subdata(in: source))
+                }
+                #expect(result == after)
+            }
+        }
+        var bytes = Data([1, 2])
+        #expect(throws: XMPStoreError.self) {
+            try MetadataDelta.replace(in: &bytes, at: 1, count: 1, with: Data(), expecting: Data([3]))
+        }
+        #expect(bytes == Data([1, 2]))
+    }
+
+    @Test func damagedMarksBlockOnlyTheirOwnFallback() {
+        var marks = ReviewMarks()
+        marks.inherit(ReviewMarks(classLabel: "Purple", blocksRatingFallback: true))
+        marks.inherit(ReviewMarks(rating: .whole(5), label: "Red", tagged: true))
+        #expect(marks.result.unreadable == [.rating])
+        #expect(marks.result.rating == nil)
+        #expect(marks.result.label == "Red")
+        #expect(marks.result.tagged == true)
+        var fallback = ReviewMarks()
+        fallback.inherit(ReviewMarks(classLabel: "Purple"))
+        var literal = XMPMetadata()
+        fallback.apply(to: &literal)
+        #expect(fallback.result.label == "Purple")
+        #expect(literal.label == nil)
+    }
+
     @Test func fileRoleNamesDoNotChangeTheArchiveProtocol() {
         #expect(MetadataReadOrder.default.title == "Sidecar → Developed → RAW (Default)")
         #expect(MetadataReadOrder.default.wire == ["XMP Sidecar", "Developed Image", "RAW"])

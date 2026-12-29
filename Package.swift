@@ -1,5 +1,14 @@
 // swift-tools-version: 6.4
 import PackageDescription
+import Foundation
+
+// SwiftPM and Xcode use the same release number, including source-only Linux builds.
+let config = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Config/Version.xcconfig")
+let settings = try String(contentsOf: config, encoding: .utf8)
+guard let line = settings.split(separator: "\n").first(where: { $0.hasPrefix("CURRENT_PROJECT_VERSION = ") }),
+      let build = Int32(line.dropFirst("CURRENT_PROJECT_VERSION = ".count)), build > 0 else {
+    fatalError("Missing release build in Config/Version.xcconfig")
+}
 
 let package = Package(
     name: "SlugApp",
@@ -34,7 +43,8 @@ let package = Package(
             linkerSettings: [.linkedLibrary("expat"), .linkedFramework("CoreFoundation", .when(platforms: [.macOS])), .linkedFramework("CoreServices", .when(platforms: [.macOS]))]
         ),
         .target(name: "FrameReviewMetadata", dependencies: ["CAdobeXMP"]),
-        .target(name: "SlugWire", dependencies: ["FrameReviewMetadata"]),
+        .target(name: "CSlugBuild", cSettings: [.define("SLUG_RELEASE_BUILD", to: String(build))]),
+        .target(name: "SlugWire", dependencies: ["FrameReviewMetadata", "CSlugBuild"]),
         .target(name: "SlugWorker", dependencies: ["SlugWire", "FrameReviewMetadata", "CSlugPlatform"]),
         .executableTarget(name: "SlugServer", dependencies: ["SlugWorker", "SlugWire"]),
         .testTarget(name: "SlugWorkerTests", dependencies: ["SlugWorker", "SlugWire", "FrameReviewMetadata"]),

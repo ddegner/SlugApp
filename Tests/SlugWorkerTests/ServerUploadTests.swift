@@ -80,7 +80,7 @@ extension SlugWorkerTests {
                 try send(worker, next, 0, jpeg)
                 try send(worker, next, 1, seed.prefix(11))
                 if stop { _ = try worker.execute(.continueCopy(progress: next, stop: true)) }
-                else { _ = try worker.execute(.hello(version: 1)) }
+                else { _ = try worker.execute(.hello(version: SlugWire.version)) }
                 let stopped = try result(worker, .outcome(job: cursor.job))
                 XCTAssertTrue(stopped.complete && stopped.stopped == true)
                 XCTAssertEqual(stopped.saved, ["Brief.pdf"])
@@ -134,7 +134,7 @@ extension SlugWorkerTests {
             XCTAssertFalse(fm.fileExists(atPath: root.appendingPathComponent("First.jpg").path))
             XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("Brief.pdf")), seed)
             let reader = try SlugWorker(root: root, expected: Directory.identifier(root), state: state)
-            _ = try reader.execute(.hello(version: 1))
+            _ = try reader.execute(.hello(version: SlugWire.version))
             _ = try listing(reader)
             XCTAssertThrowsError(try reader.execute(.beginUpload(job: UUID(), destination: [], groups: [lead])))
         }

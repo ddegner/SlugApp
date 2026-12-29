@@ -49,7 +49,7 @@ For metadata qualification, export absolute paths to disposable copies of compat
 
 ```sh
 python3 tools/qualification/run-model-tests.py Build/Qualification --serial-models --require-cameras
-python3 tools/qualification/check-camera-tests.py Build/Qualification/pure-models.log
+python3 tools/qualification/check-camera-tests.py Build/Qualification/pure-models.log Build/Qualification/ServerSessionTests.log
 ```
 
 The second command repeats the [required camera checks](required-camera-tests.json) independently. Ordinary development runs can skip absent camera fixtures. Keep second-volume tests and optional additional camera models separate from the four required samples. Run the [save-mode matrix](../../docs/jpeg-raw-compatibility.md#save-mode-matrix) to check target selection and actual file contents.
@@ -147,3 +147,11 @@ Use a 2,000-photo folder created by `MakePhotoFixtures.swift` so all 41 calibrat
 The completion gate is a repeatable 20% improvement in warm-preview p95, with first viewport, caption latency, and peak memory within 5% or demonstrated measurement uncertainty. A 50 ms warm-preview p95 remains the longer-term target. Keep decode, submission, display-link acknowledgment, and observed pixels separate.
 
 A qualification report must explicitly identify missing authorized camera RAW/JPEG fixtures, incomplete input delivery, unperformed ingest verification, or a soak shorter than the requested duration.
+
+### Matched server releases
+
+Use an owner-only SLUG_TEST_ROOT and TMPDIR on the target volume. The [installation check](slug-install-check.py) takes a signed macOS worker or a pinned Linux Docker image ID, a small JPEG and optionally --previous followed by the previous protocol 1 worker or image. It creates a private install with a path containing spaces. It checks command and directory pins, both greeting mismatches, a real save, reconnect, Undo, retained storage and rollback without changing SSH keys or the live share.
+
+Run the [batch comparison](slug-server-metrics.py) with `--batches`, the release executable and a small JPEG. Add `--progress` to use the Mac app's requests and measure the intervals between worker replies. On Linux use a wrapper with the same three arguments that mounts the supplied folders into the isolated container and forwards stdin and stdout. Time Save and Undo separately for 50, 100, 200, 500 and 2,000 photographs. Check the original bytes after Undo. Compare the sum of the incremental log and final receipt per photo. The test fails when bytes per photo diverge by 20% or more. Compare elapsed times only on the same host under comparable load.
+
+Run [the interruption test](slug-wire-smoke.py) directly against the worker process. On Linux run it inside the builder with the executable copied into the runtime image. Killing a Docker client can leave the worker running. After the first verified companion a pending second intent must block Undo. Without an outstanding intent only the verified companion can be reversed.

@@ -17,9 +17,11 @@ A shortcut opens directly at the chosen folder. Its path in both windows starts 
 
 ## Review and edit
 
-**Archive-1** opens the dedicated Photos folder in Slug Server Test. Four editable JPEGs are at the top level. Try adding **Camera Originals** as a second shortcut for the four corresponding RAW files. They are copies of public samples. The personal archive is outside this share. **File → Recheck Folder** refreshes an already open listing.
+Start in a test folder with copies of a few photographs, including a RAW and JPEG pair. **File → Recheck Folder** refreshes an open listing.
 
 Click a thumbnail or use the arrows to browse. Use Space or ⌘-click to select and Return to inspect. In Details, type a caption, headline, credit, keywords or another editorial field. Slug saves a single photograph after a short pause or when you leave the editor. For a selection, check the fields you want to change and use **Apply** or **Discard**. The selection stays on the Contact Sheet while you edit the photograph in Preview.
+
+**Can I stop a long save?** Open Activity and choose **Stop** beside **Saving metadata**. Slug keeps the photographs already saved and reports how far it got. **Undo** reverses the verified changes together. If the connection drops, reconnect to check the result before applying any edits again.
 
 **Can I review a RAW without a JPEG?** Yes, when the host supports the camera file. On Linux the worker tries the camera preview first. If it is missing, damaged or too small, the worker can render the RAW for Fit. The result may look different from the camera JPEG and take longer to appear. Only the preview travels to the Mac. In a pair, Slug still tries your preferred image first.
 
@@ -81,7 +83,7 @@ See [keeping Slug and Slug Server in step](slug-server-maintenance.md) for the s
 
 ## Include subfolders
 
-Choose **File → Include Subfolders** to review a shoot spread across several folders on one Contact Sheet. It works with read-only access. This Mac remembers the choice for each server folder. Opening a triangle in the sidebar still just shows the folders beneath it. If the command is unavailable on an older server, update the worker.
+Choose **File → Include Subfolders** to review a shoot spread across several folders on one Contact Sheet. It works with read-only access. This Mac remembers the choice for each server folder. Opening a triangle in the sidebar still just shows the folders beneath it.
 
 Slug keeps your selection and focus on photos that stay in view. Photos brought into view by the switch don’t count as arrivals. Nearby thumbnails, Fit previews and editable fields load as you browse. Files with the same name in different folders stay separate. A rating, caption or Undo goes back to the folder that owns the photo. If you hide subfolders, include them again to undo an edit there.
 
@@ -111,7 +113,7 @@ Watch **Upload Files** in Activity. The worker checks each block and waits for t
 
 ## Export selected photos
 
-Select the photos and press **E**. Choose a [saved destination](export-extensions.md) and check the matching count. If you select A and B and inspect C in Preview, Export still sends A and B. You can export from a read-only share. Update the worker if Slug asks for a newer version.
+Select the photos and press **E**. Choose a [saved destination](export-extensions.md) and check the matching count. If you select A and B and inspect C in Preview, Export still sends A and B. You can export from a read-only share.
 
 - For an extension such as Local Folder or SFTP, Slug prepares the requested files on the Mac. A JPEG-only delivery can skip the paired RAW. A caption, date or location used for naming or sharing may require other files. The extension receives only the file types and fields you approved.
 - For an editor, WordPress or Capture One, choose where to keep the copies on the Mac. Capture One looks for catalogs in that folder. A **Move and Open** preset becomes **Save and Open** and copies the whole photo group into its configured folders. Server originals stay in place. Edits to these copies stay on the Mac.
@@ -161,7 +163,7 @@ Check **Save as server template** to remember this parent, folder pattern, file 
 
 Stay in the source folder to use **Undo** and **Redo**. Undo hides the verified copies in their destination folders so Redo can restore them. They still occupy disk space. Slug refuses to undo a copy someone has changed. Choosing **Open destination in Contact Sheet** leaves the source folder and clears its Undo history. The destination opens only after a successful copy.
 
-This command requires write access and a worker with Copy on Server support. You can still use **Download Selected…** with an older worker or a read-only connection. The default **⌘Y** shortcut stays with Download Selected. You can assign a separate shortcut to Copy on Server in Settings.
+This command requires write access and a worker with Copy on Server support. You can still use **Download Selected…** with a read-only connection. The default **⌘Y** shortcut stays with Download Selected. You can assign a separate shortcut to Copy on Server in Settings.
 
 ## Download selected photos
 
@@ -192,12 +194,17 @@ The Mac launches the worker over an authenticated SSH connection. One worker can
 
 The server uses the same capture grouping and image metadata renderer as Slug. The **Save changes to** menu offers seven combinations of RAW, Developed and Sidecar. Choose **Use Metadata Settings** to follow the Mac’s preferences again. The worker sends Fit previews up to 2,048 pixels. For pairs, the worker follows the paired-image preference for Fit and falls back to the other file if needed. **Zoom to Eye** detects an eye in the server preview and requests original pixels when it zooms. A small embedded preview can limit detection. Thumbnails, Fit lookahead and eye detection use previews only. Some cameras or file layouts cannot be written safely. A refusal appears in Activity. An image replacement on Linux may change its filesystem creation time. Capture metadata and image modification times are preserved.
 
-Camera reads use the [shared header reader](../Sources/FrameReviewMetadata/CameraHeader.swift) for JPEG, TIFF and TIFF-based RAW files, Canon CR3, Fujifilm RAF and HEIF images. The worker checks the listed revision and reads specific byte ranges. A missing field stays blank. For camera-dependent sorts it accepts up to 12 photos per request, allowing visible photos and saves to use the connection between batches. Earlier workers can still supply file size and editorial metadata. Update the worker to enable camera and crop sorts.
+Camera reads use the [shared header reader](../Sources/FrameReviewMetadata/CameraHeader.swift) for JPEG, TIFF and TIFF-based RAW files, Canon CR3, Fujifilm RAF and HEIF images. The worker checks the listed revision and reads specific byte ranges. A missing field stays blank. For camera-dependent sorts it accepts up to 12 photos per request, allowing visible photos and saves to use the connection between batches. Earlier workers can still supply file size and editorial metadata.
 
 ## Change summary
 
 | Governing principle | Expected behavior | Regression test |
 | --- | --- | --- |
+| Protect the archive | Undo and Redo check the folder, each photo and every companion before changing a batch. A verified restoration remains valid after reconnect. | [Worker identity](../Tests/SlugWorkerTests/HistoryParityTests.swift), [replaced subfolder](../Tests/SlugWorkerTests/DirectoryTreeTests.swift) and [Mac history](../Tests/FrameReviewAppTests/ServerHistoryIdentityTests.swift) |
+| Keep shared rules together | A Red JPEG or a deliberate clear wins over a numeric Color Class. Owners, destinations and read priority agree across all seven save policies. | [Reader comparisons](../Tests/FrameReviewAppTests/ServerHistoryIdentityTests.swift) and [four cameras](../Tests/SlugWorkerTests/SlugWorkerTests.swift) |
+| Account for every edit | Retain changed bytes within each host’s budget. Recover verified files from an interrupted log and identify any pending file. | [Torn records](../Tests/SlugWorkerTests/HistoryParityTests.swift), [worker interruption](../tools/qualification/slug-wire-smoke.py) and [batch growth](../tools/qualification/slug-server-metrics.py) |
+| Define each command once | Searching for Move to Server Trash and Move Folder to Server Trash puts the correct action first. Local shortcuts stay the same. | [Command search](../Tests/FrameReviewAppTests/CommandSearchTests.swift) |
+| Protect the archive | Refuse a mismatched worker before listing. Preserve files and receipts through rollback. | [Connection tests](../Tests/FrameReviewCoreTests/ServerChannelTests.swift) and [disposable installation](../tools/qualification/slug-install-check.py) |
 | [Protect the next keystroke](design-philosophy.md#slug-server) | Send previews and metadata together over one connection. Show visible marks before finishing a large selection and keep saves in order. | [Delayed and lost replies](../Tests/FrameReviewCoreTests/ServerChannelTests.swift), [1,063 photos](../Tests/FrameReviewAppTests/ServerSessionTests.swift) and [mixed worker results](../Tests/SlugWorkerTests/SlugWorkerTests.swift) |
 | [Protect the photographs](design-philosophy.md#1-protect-the-photographs-and-the-archive) | Read Sony tags after an editor moves the metadata directory. Keep RAW embedding restrictions. Report unreadable files together in Issues and Log. | [Relocated Sony metadata and rejected writes](../Tests/SlugWorkerTests/SlugWorkerTests.swift) and [error grouping and acknowledgment](../Tests/FrameReviewAppTests/ServerBatchTemplateTests.swift) |
 | [Protect the photographs and the archive](design-philosophy.md#1-protect-the-photographs-and-the-archive) | Release a stalled writer between commands. Restore tagging on one active sheet without interrupting a save or losing the selection. | [Stalled pipes](../Tests/SlugWorkerTests/WorkerTransportTests.swift), [competing processes](../tools/slug-server/check-writer.py) and [tagging after handoff](../Tests/FrameReviewAppTests/ServerMonitoringTests.swift) |
@@ -266,6 +273,10 @@ Camera reads use the [shared header reader](../Sources/FrameReviewMetadata/Camer
 
 ## Prepare a host
 
+Use the app and worker from the **same release**. Slug checks both the protocol and build before opening a folder. If the numbers differ, update the Mac and the host together. Saved shortcuts and keys stay in place.
+
+The [installation and recovery guide](../tools/slug-server/README.md) ships in Slug-Server.tar.gz with the signed Mac worker, both launchers, the Linux source bundle, checksums, a release manifest and a read-only storage report. Verify the package before pairing. Follow the coordinated upgrade and rollback steps there. Keep unresolved jobs with the release that created them until you have checked every affected photograph.
+
 Use an ordinary account and one private photo directory. Keep programs, configuration and receipts outside the shared directory. Do not point the worker at a volume root or a directory that belongs to another service. Use a trusted SSH host key and a unique client identity. Limit the SSH key to the fixed launch command with OpenSSH's `restrict` option. Do not forward user input to a shell.
 
 ### Linux
@@ -303,7 +314,7 @@ The Linux build uses `libacl1-dev` and the runtime uses `libacl1`. Run the [two-
 
 ### macOS worker
 
-With the repository's Swift toolchain, run `swift build -c release --product slug-server`. Qualification uses APFS. macOS uses ImageIO for previews. Install the binary at a stable private path. Supply three fixed arguments to its forced command, the absolute photo directory, the identity returned by `stat -f '%d:%i' "$PHOTO_ROOT"`, and an owner-only directory outside the photo tree for receipts. Limit the launcher to the exact SSH command `slug-server`. A Mac being used as the client does not need a local worker.
+Use the signed Apple silicon worker with [launch-macos.sh](../tools/slug-server/launch-macos.sh) on APFS. The launcher verifies the pinned executable, photo directory identity and owner-only receipt directory. A client Mac needs only the app. To qualify a build from source, run `swift build -c release --product slug-server` in the full checkout and use the disposable build instructions in [development](development.md#build-and-test).
 
 ## Pair a Mac
 

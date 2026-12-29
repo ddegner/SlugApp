@@ -1,10 +1,12 @@
 import Foundation
 import FrameReviewMetadata
+import CSlugBuild
 
 /// Versioned, length-prefixed records over an authenticated, ordered byte stream.
 /// Clients can refer only to rows issued by the current worker.
 public enum SlugWire {
-    public static let version = 1
+    public static let version = 2
+    public static let build = Int(slug_release_build())
     #if os(Linux)
     public static let renderer = "fit-srgb-5"
     #else
@@ -117,6 +119,7 @@ public struct RemoteFolder: Codable, Sendable {
 
 public struct RemoteHello: Codable, Sendable {
     public let version: Int
+    public let build: Int?
     public let root: String
     public let name: String
     public let writable: Bool
@@ -139,6 +142,7 @@ public struct RemoteHello: Codable, Sendable {
     public let uploadFiles: Bool?
     package init(root: String, name: String, writable: Bool) {
         version = SlugWire.version
+        build = SlugWire.build
         self.root = root
         self.name = name
         self.writable = writable
@@ -166,6 +170,10 @@ public struct RemoteFields: Codable, Sendable {
     public var values: XMPMetadata
     /// nil means the worker did not supply a complete ordered byline.
     public var creators: [String]?
+    /// The displayed mark may be a legacy numeric class. Never write it back as a literal label.
+    public var fallbackLabel: String?
+    public var unreadable: Set<XMPReviewMarks.Field>?
+    public var portableLabel: String? { values.label ?? fallbackLabel }
     public var tagged: Bool?
     public var hasCrop: Bool?
     public var problem: String?
@@ -251,7 +259,7 @@ public struct RemoteFolderInfo: Codable, Sendable {
 }
 
 public enum RemoteCommand: Codable, Sendable {
-    case hello(version: Int)
+    case hello(version: Int, build: Int? = SlugWire.build)
     case ping
     case list(path: [String], known: String?)
     case listTree(path: [String], next: UUID?)
@@ -277,13 +285,15 @@ public enum RemoteCommand: Codable, Sendable {
     case checkExport(targets: [RemotePhotoVersion])
     case download(id: String, name: String, revision: String, offset: Int64)
     case save(job: UUID, ids: [String], policy: MetadataWritePolicy, patch: XMPPatch, order: [String],
-              pasteCreators: [String]? = nil)
+              pasteCreators: [String]? = nil, reportProgress: Bool? = nil)
     case templateFacts(targets: [RemotePhotoVersion], order: [String], captureDate: Bool, place: Bool, gps: Bool)
     case beginTemplate(job: UUID, template: RemoteBatchTemplate)
-    case continueTemplate(progress: RemoteTemplateProgress, stop: Bool)
+    // Preserve the original wire spelling for the shared metadata cursor.
+    case continueTemplate(progress: RemoteMetadataProgress, stop: Bool)
     case reviewJPEG(targets: [RemotePhotoVersion], options: RemoteJPEGImport)
     case writeMetadata(job: UUID, targets: [RemotePhotoVersion], operation: RemoteMetadataOperation)
     case undo(job: UUID, previous: UUID)
+    case resumeHistory(jobs: [UUID])
     case outcome(job: UUID)
 }
 
@@ -305,7 +315,7 @@ public enum RemoteReply: Codable, Sendable {
     case previews([String: Data])
     case chunk(Data, end: Bool)
     case templateFacts([String: RemoteTemplateFacts])
-    case templateProgress(RemoteTemplateProgress)
+    case templateProgress(RemoteMetadataProgress)
     case jpegReview([String: [PairedJPEGMetadataChange]])
     case result(RemoteResult)
     case failure(String)

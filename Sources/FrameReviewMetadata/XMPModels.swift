@@ -584,7 +584,7 @@ public struct XMPReviewMetadata: Sendable {
 }
 
 public struct XMPReviewMarks: Sendable {
-    public enum Field: Hashable, Sendable { case rating, label, tag }
+    public enum Field: String, Codable, Hashable, Sendable { case rating, label, tag }
     public let rating: Int?
     public let label: String?
     public let tagged: Bool?

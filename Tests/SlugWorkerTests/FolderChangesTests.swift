@@ -7,7 +7,7 @@ extension SlugWorkerTests {
     func testOnlyExplicitWatchCanTakeAnAvailableWriterLock() throws {
         try fixture { root, state, owner in
             let waiting = try SlugWorker(root: root, expected: Directory.identifier(root), state: state)
-            guard case .hello(let hello) = try waiting.execute(.hello(version: 1)), !hello.writable else { return XCTFail() }
+            guard case .hello(let hello) = try waiting.execute(.hello(version: SlugWire.version)), !hello.writable else { return XCTFail() }
             _ = try listing(waiting)
             _ = try listing(owner)
             let request = RemoteCommand.watch(path: [], priority: [], requestWriteAccess: true)

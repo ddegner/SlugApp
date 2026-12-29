@@ -56,7 +56,7 @@ public struct RemoteBatchTemplate: Codable, Sendable {
     }
 }
 
-public struct RemoteTemplateProgress: Codable, Sendable, Equatable {
+public struct RemoteMetadataProgress: Codable, Sendable, Equatable {
     public let job: UUID
     public package(set) var checked = 0
     public package(set) var verified = 0

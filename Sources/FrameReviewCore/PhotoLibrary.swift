@@ -218,9 +218,7 @@ public struct PhotoCapture: Identifiable, Hashable, Sendable {
         guard current.isIndependentImage == isIndependentImage,
               current.imageSidecarReason == imageSidecarReason else { return false }
         if comparison == .history {
-            return current.files.count == files.count && files.allSatisfy { file in
-                current.files.contains { $0.matchesAfterMove(file) }
-            }
+            return CaptureGroup.matchesHistory(files, current.files) { $1.matchesAfterMove($0) }
         }
         if comparison == .reviewed, current.sidecar != sidecar { return false }
         func requiresExactVersion(_ file: PhotoFile) -> Bool {
@@ -238,9 +236,8 @@ public struct PhotoCapture: Identifiable, Hashable, Sendable {
     }
 
     public var sidecar: URL {
-        if let existing = files.first(where: { $0.kind == .xmp }) { return existing.url }
-        let base = primary.role == .developedImage ? primary.url : directory.appendingPathComponent(storageStem)
-        return base.appendingPathExtension("xmp")
+        let name = CaptureGroup.sidecarName(for: primary, existing: files.first { $0.kind == .xmp })
+        return directory.appendingPathComponent(name)
     }
     /// Only return a path when this photograph owns the sidecar.
     public var reviewSidecar: URL? {
@@ -248,7 +245,7 @@ public struct PhotoCapture: Identifiable, Hashable, Sendable {
         let url = sidecar
         // Frame.jpg.xmp is reserved for Frame.jpg even when Frame.jpg.NEF
         // arrives first. A new sidecar must survive the scanner's ownership rules.
-        if primary.role == .raw, MediaFileKind.isDevelopedImageSidecar(url.lastPathComponent as NSString) { return nil }
+        guard CaptureGroup.canOwn(url.lastPathComponent, primary: primary) else { return nil }
         return url
     }
 
@@ -1444,7 +1441,7 @@ public enum PhotoLibrary {
             XMPStore.tiffNeedsSidecar(primary.url)
         }
         let owned = reason == .contentCredentials ? files.filter {
-            $0.kind != .xmp || MediaFileKind.isDevelopedImageSidecar($0.name as NSString)
+            $0.kind != .xmp || CaptureGroup.ownsSidecar($0, reason: reason)
         } : files
         return PhotoCapture(id: id, files: owned, directory: directory,
                             storageStem: (primary.name as NSString).deletingPathExtension,

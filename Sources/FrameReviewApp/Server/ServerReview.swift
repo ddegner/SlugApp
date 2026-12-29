@@ -161,6 +161,7 @@ final class ServerReview {
     var queued = 0
     var transferring = false
     var downloadStatus: JobStatus?
+    var saveStatus: JobStatus?
     var copyStatus: JobStatus?
     private(set) var supportsCopyPhotos = false
     private(set) var supportsDuplicatePhotos = false
@@ -194,7 +195,11 @@ final class ServerReview {
     }
     var includeCompanions = true
     var pending: UUID?
-    var historyStore = ReviewUndoHistory()
+    var historyStore = ReviewUndoHistory() {
+        didSet { restorationJobs.removeAll() }
+    }
+    // The worker verifies these receipt IDs. They live only as long as this sheet.
+    @ObservationIgnored var restorationJobs: [UUID] = []
     @ObservationIgnored var submittedSteps = [UUID: SubmittedStep]()
     @ObservationIgnored var layoutReplay: Task<Void, Never>?
     var undo: [UUID] { historyStore.receiptIDs(.undo) }
@@ -572,6 +577,12 @@ final class ServerReview {
                     supportsCropInfo = hello.cropInfo == true
                     supportsBulkMarks = hello.bulkMarks == true
                     watchesFolder = hello.folderChanges == true
+                    for start in stride(from: 0, to: restorationJobs.count, by: 256) {
+                        let jobs = Array(restorationJobs.dropFirst(start).prefix(256))
+                        guard case .ok = try await client.command(.resumeHistory(jobs: jobs)) else {
+                            throw RemoteError("Could not verify the server’s Undo history.")
+                        }
+                    }
                     if let saved = try PendingServerSave.read(at: recoveryFile) {
                         guard saved.root == hello.root, saved.peer == peer else {
                             throw RemoteError("Reconnect to the original server to check the pending save.")
@@ -763,9 +774,12 @@ final class ServerReview {
             reportedReads[key] = nil
         }
         guard let store = workspace?.marksStore else { return }
-        store.setRating(value.values.rating ?? 0, for: key)
-        store.setLabel(KnownLabel(portable: value.values.label), for: key)
-        _ = store.setPortableTag(value.tagged, for: key, version: rows[key]?.revision ?? "")
+        guard value.problem == nil || value.unreadable != nil else { return }
+        if value.unreadable?.contains(.rating) != true { store.setRating(value.values.rating ?? 0, for: key) }
+        if value.unreadable?.contains(.label) != true { store.setLabel(KnownLabel(portable: value.portableLabel), for: key) }
+        if value.unreadable?.contains(.tag) != true {
+            _ = store.setPortableTag(value.tagged, for: key, version: rows[key]?.revision ?? "")
+        }
     }
 
     private var projectsMarks: Bool {
@@ -884,7 +898,10 @@ final class ServerReview {
         if !needsAllFields { filterRemaining = 0; scanIndex = 0 }
         else { filterRemaining = unreadCount }
         finishUntagFolderIfReady()
-        guard updates == nil, queued == 0, pending == nil,
+        // A long save yields the channel between photos. Only read unrelated
+        // visible rows until the receipt supplies the edited rows' revisions.
+        let saving = saveStatus.flatMap { submittedSteps[$0.id]?.action.targets }
+        guard updates == nil, (queued == 0 && pending == nil) || (queued == 1 && saving != nil),
               !wantedFields.isEmpty || filterRemaining > 0 || !pendingNeighbors.isEmpty else { return }
         let token = readToken
         updates = Task { [weak self] in
@@ -896,15 +913,16 @@ final class ServerReview {
                 await Task.yield()
                 while !Task.isCancelled && token == readToken {
                     var batch = [String]()
-                    if let focus = tab.focused?.id, fields[focus] == nil { batch.append(focus) }
-                    for key in viewportFields where wantedFields.contains(key) && !batch.contains(key) {
+                    if let focus = tab.focused?.id, fields[focus] == nil, saving?.contains(focus) != true { batch.append(focus) }
+                    for key in viewportFields where wantedFields.contains(key) && !batch.contains(key) && saving?.contains(key) != true {
                         batch.append(key)
                         if batch.count == 12 { break }
                     }
+                    if saving != nil && batch.isEmpty { return }
                     // A viewport, selection or edit always needs complete fields.
                     // Only a background filter scan can omit the editorial text.
                     let compact = filteringByMarks && batch.isEmpty && wantedFields.isEmpty && unreadCount > 32
-                    let limit = compact ? SlugWire.markBatch : (batch.isEmpty ? 32 : 12)
+                    let limit = saving != nil ? batch.count : (compact ? SlugWire.markBatch : (batch.isEmpty ? 32 : 12))
                     // A mark can preempt this read. Keep every visible row pending
                     // until its reply arrives, even if the filter scan restarts.
                     for key in wantedFields.prefix(limit) where batch.count < limit && !batch.contains(key) {
@@ -1336,6 +1354,10 @@ final class ServerReview {
             let changed = await checking?.value ?? []
             guard let self else { return }
             defer {
+                if saveStatus?.id == job {
+                    saveStatus = nil
+                    cancelFieldReads()
+                }
                 if copyStatus?.id == job {
                     copyStatus = waitingTrash.isEmpty ? nil : waitingTrash.removeFirst()
                     copyStatus?.isQueued = false
@@ -1407,7 +1429,8 @@ final class ServerReview {
                 } else if action == .edit {
                     if toggle { mark = try await resolveToggle(photos, order: readOrder) }
                     command = .save(job: job, ids: photos.map(\.id), policy: destination,
-                                    patch: mark?.patch ?? patch, order: readOrder, pasteCreators: pasteCreators)
+                                    patch: mark?.patch ?? patch, order: readOrder, pasteCreators: pasteCreators,
+                                    reportProgress: photos.count > 1)
                 } else if let previous {
                     command = .undo(job: job, previous: previous)
                 } else { return }
@@ -1423,9 +1446,25 @@ final class ServerReview {
                 pending = job
                 awaitingAction = action
                 do {
+                    if case .save = command, photos.count > 1 {
+                        saveStatus = JobStatus(id: job, workflow: .batchMetadata, phase: .running,
+                            progress: .init(completed: 0, total: photos.count), canStop: true,
+                            titleOverride: "Saving metadata")
+                    }
                     var reply = try await client.command(command)
-                    while case .templateProgress(let cursor) = reply, let template {
-                        reply = try await client.command(template.next(cursor))
+                    while case .templateProgress(let cursor) = reply {
+                        if let template {
+                            reply = try await client.command(template.next(cursor))
+                            continue
+                        }
+                        guard saveStatus?.id == job, cursor.job == job,
+                              cursor.verified > (saveStatus?.progress?.completed ?? 0), cursor.verified < photos.count else {
+                            throw SlugRefusal(reason: "Check the last metadata save before continuing.")
+                        }
+                        saveStatus?.progress = .init(completed: cursor.verified, total: photos.count)
+                        let stop = saveStatus?.phase == .stopping
+                        if !stop { requestFields() }
+                        reply = try await client.command(.continueTemplate(progress: cursor, stop: stop))
                     }
                     while case .copyProgress(let cursor) = reply, cursor.job == job {
                         let stop = copyStatus?.phase == .stopping
@@ -1503,6 +1542,7 @@ final class ServerReview {
             case .label(let color):
                 _ = store.setLabel(color.reviewLabel, for: key)
                 fields[key]?.values.label = color.portableValue
+                fields[key]?.fallbackLabel = nil
             case .tag(let tagged):
                 _ = store.setPortableTag(tagged, for: key, version: saved.revision)
                 fields[key]?.tagged = tagged
@@ -1747,9 +1787,11 @@ final class ServerReview {
             message = details.joined(separator: "\n")
             workspace?.reportMetadataSaveIssue(message ?? "Check the save.", at: tab.lease.url, jobID: result.job)
         } else if result.stopped == true && template == nil {
+            if let advanced { unfinishedEdits.append(advanced) }
+            if current { draftBlocked = true }
             let verified = result.targets?.values.count { $0.state == .saved || $0.state == .unchanged } ?? 0
             let total = result.targets?.count ?? verified
-            message = "Batch Template stopped after \(verified) of \(total) photos. Check the remaining selection before applying again."
+            message = "Metadata save stopped after \(verified) of \(total) photos. Check the remaining selection before applying again."
         } else if savedMetadataJob == result.job {
             let count = result.saved.count
             workspace?.postReviewStatus(count == 0 ? "Metadata already up to date." :

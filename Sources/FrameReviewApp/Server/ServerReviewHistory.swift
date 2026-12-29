@@ -38,10 +38,14 @@ extension ServerReview {
     func finishHistoryStep(_ result: RemoteResult, command: History) {
         let job = result.job
         guard !result.saved.isEmpty, result.hasUndoTargets else {
+            if command != .edit, !result.failures.isEmpty, let step = submittedSteps[job] {
+                historyStore.discardFailedReplay(step.action)
+            }
             abandonHistoryStep(job)
             if !result.saved.isEmpty, command == .edit { historyStore.discardRedo() }
             return
         }
+        if command != .edit || result.copy?.kind == .restore { restorationJobs.append(job) }
         let issued = submittedSteps.removeValue(forKey: job)
         // After relaunch the receipt can be the first action in this session.
         let step = issued?.action ?? historyStore.begin(result.copy?.kind.title ?? "metadata edit", leases: [], targets: [], id: job)

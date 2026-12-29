@@ -86,7 +86,7 @@ struct ServerCopySheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Label("Copy on Server", systemImage: "server.rack").font(.title2.bold())
+                Label(RemoteFileJobKind.copy.title, systemImage: "server.rack").font(.title2.bold())
                 Spacer()
                 templates
             }

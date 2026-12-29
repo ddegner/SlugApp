@@ -126,7 +126,7 @@ final class ServerTemplateJob {
         return (command, warnings.message(lookupAllowed: places.lookupAllowed, results: places.results))
     }
 
-    func next(_ progress: RemoteTemplateProgress) throws -> RemoteCommand {
+    func next(_ progress: RemoteMetadataProgress) throws -> RemoteCommand {
         guard progress.job == execution.jobID, progress.checked <= execution.total, progress.verified < execution.total,
               progress.checked >= execution.checked, progress.verified >= execution.verified,
               progress.checked > execution.checked || progress.verified > execution.verified else {

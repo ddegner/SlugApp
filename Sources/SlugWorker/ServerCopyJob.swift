@@ -218,7 +218,7 @@ final class ServerCopyJob {
         var replacements = [String: String]()
         for (member, installed) in zip(step.members, moved.members) {
             if let before = member.originalRevision {
-                journal.restored(before, to: installed.file.revision)
+                record.restored(before, to: installed.file.revision)
                 if member.file.kind.isImage { replacements[before] = installed.file.revision }
             }
             record.result.saved.append((relative + [installed.file.name]).joined(separator: "/"))
@@ -271,7 +271,7 @@ final class ServerCopyJob {
                 record.result.photos[step.key] = updated
                 var replacements = [String: String]()
                 for (original, moved) in zip(step.members, published.members) {
-                    if let before = original.originalRevision { journal.restored(before, to: moved.file.revision) }
+                    if let before = original.originalRevision { record.restored(before, to: moved.file.revision) }
                     if original.file.kind.isImage { replacements[original.file.revision] = moved.file.revision }
                     if !original.file.name.utf8.elementsEqual(moved.file.name.utf8) {
                         record.result.saved.append((updated.relativeFolder + [moved.file.name]).joined(separator: "/"))
@@ -298,7 +298,7 @@ final class ServerCopyJob {
                     } else {
                         copy = try folder.reverseCopy(member, removing: removing, publishing: &publishing)
                     }
-                    if let before = member.originalRevision { journal.restored(before, to: copy.file.revision) }
+                    if let before = member.originalRevision { record.restored(before, to: copy.file.revision) }
                     saved.members.append(copy)
                     if saved.members.count == 1 { record.copies?.append(saved) }
                     else { record.copies?[progress.completed] = saved }

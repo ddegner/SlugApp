@@ -31,22 +31,12 @@ struct Reversal: Codable {
         afterDigest = try change.after.map(digest)
         length = change.before?.count
         let a = change.before ?? Data(), b = change.after ?? Data()
-        var tail = 0
-        if a.count != b.count {
-            let end = min(a.count, b.count)
-            while end - tail >= 4096,
-                  a[(a.count-tail-4096)..<(a.count-tail)] == b[(b.count-tail-4096)..<(b.count-tail)] {
-                tail += 4096
-            }
-        }
-        suffix = tail
         var saved = [Region](), total = 0
-        for start in stride(from: 0, to: a.count - tail, by: 4096) {
-            let end = min(start + 4096, a.count - tail)
-            if end <= b.count && a[start..<end] == b[start..<end] { continue }
-            total += end - start
+        suffix = try MetadataDelta.differences(from: a, to: b) { offset, original, _ in
+            guard !original.isEmpty else { return }
+            total += original.count
             guard total <= 16 << 20 else { throw RemoteError("The reversible metadata change is too large.") }
-            saved.append(Region(offset: start, original: a.subdata(in: start..<end)))
+            saved.append(Region(offset: offset, original: a.subdata(in: original)))
         }
         regions = saved
     }
@@ -64,15 +54,12 @@ struct Reversal: Codable {
             bytes.count = length - suffix
             if let data { bytes.append(data.suffix(suffix)) }
             for part in regions {
-                guard part.offset >= 0, part.offset <= bytes.count - part.original.count else {
-                    throw XMPStoreError.invalidPacket
-                }
-                bytes.replaceSubrange(part.offset..<(part.offset + part.original.count), with: part.original)
+                try MetadataDelta.replace(in: &bytes, at: part.offset, count: part.original.count, with: part.original)
             }
             guard try digest(bytes) == beforeDigest else { throw XMPStoreError.sourceChanged }
             result = bytes
         }
-        return Directory.Change(name: name, file: file, before: data, after: result)
+        return Directory.Change(name: name, file: file, before: data, after: result, restoresRevision: originalRevision)
     }
 }
 
@@ -89,6 +76,13 @@ struct Receipt: Codable {
     var pendingMove: CopiedGroup?
     var folderProof: FolderProof?
     var trashedAt: Date?
+    var restorations: [String: String]?
+
+    mutating func restored(_ original: String, to current: String) {
+        guard original != current else { return }
+        if restorations == nil { restorations = [:] }
+        restorations?[original] = current
+    }
 }
 
 final class Journal {
@@ -100,8 +94,10 @@ final class Journal {
     // restoring its original bytes. Track only these proven transitions.
     private var restored = [String: String]()
 
-    func restored(_ original: String, to current: String) {
-        if original != current { restored[original] = current }
+    func remember(_ receipt: Receipt) {
+        guard receipt.pending == nil, receipt.result.uncertain == nil,
+              let transitions = receipt.restorations else { return }
+        restored.merge(transitions) { _, latest in latest }
     }
 
     func recognizes(_ original: String, as current: String) -> Bool {
@@ -143,10 +139,18 @@ final class Journal {
         let flags = O_RDONLY | O_NOFOLLOW | O_CLOEXEC
         var fd = openat(handle.fileDescriptor, id.uuidString + ".json", flags)
         if fd < 0 && errno == ENOENT { fd = openat(handle.fileDescriptor, id.uuidString + ".trash", flags) }
+        var progress = false
+        if fd < 0 && errno == ENOENT {
+            fd = openat(handle.fileDescriptor, id.uuidString + ".progress", flags)
+            progress = fd >= 0
+            // A writer may have compacted the log between the two opens.
+            if fd < 0 && errno == ENOENT { fd = openat(handle.fileDescriptor, id.uuidString + ".json", flags) }
+        }
         if fd < 0 && errno == ENOENT { return nil }
         guard fd >= 0 else { throw RemoteError("The receipt cannot be read.") }
         let input = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        let receipt = try JSONDecoder().decode(Receipt.self, from: input.readToEnd() ?? Data())
+        let data = try input.readToEnd() ?? Data()
+        let receipt = try progress ? MetadataLog.recover(data) : JSONDecoder().decode(Receipt.self, from: data)
         guard receipt.result.job == id else { throw RemoteError("Invalid save record.") }
         return receipt
     }
@@ -166,5 +170,6 @@ final class Journal {
         guard renameat(fd, tmp, fd, receipt.result.job.uuidString + suffix) == 0, fsync(fd) == 0 else {
             throw RemoteError("Could not commit the save record.")
         }
+        if receipt.result.complete { remember(receipt) }
     }
 }

@@ -345,6 +345,9 @@ extension Workspace {
             }
         }
         if let server = serverReview {
+            if let status = server.saveStatus, includingBriefMetadataJobs || jobActivityClock.visibleIDs.contains(status.id) {
+                statuses.append(status)
+            }
             for job in server.templateRuns {
                 var status = job.execution.jobStatus
                 status.isQueued = !job.started
@@ -432,6 +435,11 @@ extension Workspace {
             printJobStatus?.canStop = false
             printTask?.cancel()
         case .batchMetadata, .embedMetadata:
+            if serverReview?.saveStatus?.id == current.id {
+                serverReview?.saveStatus?.phase = .stopping
+                serverReview?.saveStatus?.canStop = false
+                return
+            }
             if let job = serverReview?.templateRuns.first(where: { $0.execution.jobID == current.id }) {
                 job.execution.stopRequested = true
                 return

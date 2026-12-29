@@ -106,7 +106,7 @@ extension SlugWorkerTests {
             try SlugWorker(root: photos, expected: Directory.identifier(photos), state: state)
         }
         func permit(_ worker: SlugWorker) throws -> Bool {
-            guard case .hello(let h) = try worker.execute(.hello(version: 1)) else { return false }
+            guard case .hello(let h) = try worker.execute(.hello(version: SlugWire.version)) else { return false }
             return h.writable
         }
         var first: SlugWorker? = try make()

@@ -3,6 +3,21 @@ import Testing
 @testable import FrameReviewApp
 
 struct CommandSearchTests {
+    @Test func serverTrashCommandsUseTheirDisplayedNames() {
+        for (command, title) in [(ShortcutCommand.moveToTrash, "Move to Server Trash"),
+                                 (.trashFolder, "Move Folder to Server Trash")] {
+            func find(_ text: String, remote: Bool) -> [CommandSearch.Result] {
+                CommandSearch.results(for: text, among: ShortcutCommand.allCases,
+                                      bindings: ShortcutPreset.builtIns[0].bindings, remote: remote)
+            }
+            let match = find(title, remote: true).first
+            #expect(match?.command == command)
+            #expect(match?.title == title)
+            #expect(find("Trash", remote: true).contains { $0.command == command })
+            #expect(find(command.title, remote: false).first?.title == command.title)
+        }
+    }
+
     @Test func controlSearchTeachesTheLocationAndKeepsTheCommandFirst() {
         let options = CommandSearch.OptionIndex(creatorFields: ["Credit", "Caption Writer", "Credit"])
         func lookup(_ query: String) -> [CommandSearch.Result] {

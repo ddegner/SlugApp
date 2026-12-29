@@ -57,12 +57,19 @@ Format smoke tests covered Sony a7 III ARW, Canon EOS R CR3, Nikon Z 6 NEF, Fuji
 
 ### Publish a GitHub release
 
-Use a Mac with Xcode and an authenticated GitHub CLI. Sign Slug: with Developer ID, notarize it with Apple, and staple the ticket to the app before creating the final ZIP. Run the publisher with the release tag and release notes.
+Build the app, its RAW helper and both workers from one clean revision. Increase both values in Config/Version.xcconfig for the release and use fresh build directories. The app and worker must report the same build number. Run the full Mac tests and qualify the [two host installations](../tools/slug-server/README.md) before distribution.
 
-```sh
-python3 tools/publish-release.py v0.1.17 /path/to/signed-app.zip --notes-file release-notes.md
-```
+On Apple silicon, sign the release worker using the same Developer ID as Slug with identifier com.degner.slug-server. Record the fingerprint from source-id.py and the full image ID from the tested Linux host. Use those recorded values when packaging. Sign the app, notarize the distribution with Apple and staple the app ticket before making its ZIP. Keep the exact signed worker for retries.
 
-The command verifies the archived app’s Developer ID signature and stapled ticket, then runs Apple’s pre-distribution checks. It stages `Slug-macOS-arm64.zip` and its matching `.zip.sha256` file, verifies both uploads in the GitHub draft, and publishes the release. Keep the ZIP name the same on every release so the download link in the README always fetches the latest version.
+~~~sh
+codesign --force --options runtime --timestamp --identifier com.degner.slug-server --sign "$SIGNING_IDENTITY" "$WORKER"
+"$WORKER" --build
+python3 -IB tools/slug-server/source-id.py
+python3 -IB tools/publish-release.py "$TAG" "$APP_ZIP" --notes-file release-notes.md \
+  --server-worker "$WORKER" --server-image "$QUALIFIED_IMAGE_ID" \
+  --server-source-id "$QUALIFIED_SOURCE_SHA256" --prepare-only Build/ReleaseAssets
+~~~
 
-Pass `--target <build-commit>` to create a missing tag from the build's source. Use `--prerelease` for a prerelease or `--draft` to leave the verified release in Drafts. If an upload is interrupted, rerun the same command to resume the draft. For a local check, `--prepare-only Build/ReleaseAssets` writes both files without contacting GitHub.
+The local check validates the app and embedded helper versions, signatures, app ticket and distribution policy. It checks the signed arm64 worker, release source fingerprint and Docker ID format. Keep Slug-macOS-arm64.zip and Slug-Server.tar.gz with their matching SHA-256 files. The server archive contains checksums, a manifest, both launchers, the macOS worker, Linux sources and operator instructions. Extract a clean copy, verify SHA256SUMS and run the [installation check](../tools/qualification/slug-install-check.py) before publishing.
+
+Only run without --prepare-only when ready to upload with the authenticated GitHub CLI. Use --draft to leave the verified files in a draft. Use --target for the build commit when creating a missing tag and --prerelease for a prerelease. With no draft option the publisher publishes after verifying all uploads. Resume an interrupted upload with the same command and signed artifacts. Preserve the stable filenames used by the download links.

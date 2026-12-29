@@ -25,7 +25,7 @@ final class SlugWorkerTests: XCTestCase {
             try fm.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         }
         let worker = try SlugWorker(root: photos, expected: Directory.identifier(photos), state: state)
-        guard case .hello(let hello) = try worker.execute(.hello(version: 1)), hello.writable else {
+        guard case .hello(let hello) = try worker.execute(.hello(version: SlugWire.version)), hello.writable else {
             return XCTFail("Fixture must run on a supported volume")
         }
         try test(photos, state, worker)
@@ -271,7 +271,7 @@ final class SlugWorkerTests: XCTestCase {
         try fixture { root, state, worker in
             try jpeg.write(to: root.appendingPathComponent("A.jpg"))
             let second = try SlugWorker(root: root, expected: Directory.identifier(root), state: state)
-            guard case .hello(let hello) = try second.execute(.hello(version: 1)) else { return XCTFail() }
+            guard case .hello(let hello) = try second.execute(.hello(version: SlugWire.version)) else { return XCTFail() }
             XCTAssertFalse(hello.writable)
             let id = try XCTUnwrap(listing(worker).photos.first?.id)
             let job = UUID()
@@ -302,7 +302,8 @@ final class SlugWorkerTests: XCTestCase {
             try jpeg.write(to: jpg)
             let directory = try Directory(root: folder, expected: Directory.identifier(folder), path: [])
             let item = try XCTUnwrap(directory.info("A.jpg"))
-            XCTAssertThrowsError(try directory.publish("A.jpg", replacing: item, with: Data([1])) { _ in
+            XCTAssertThrowsError(try directory.publish("A.jpg", replacing: item, with: Data([1]),
+                                                       syncBeforeExchange: { try $0?.synchronize() }) { _ in
                 throw POSIXError(.ENOSPC)
             })
             XCTAssertEqual(try Data(contentsOf: jpg), jpeg)
@@ -376,15 +377,18 @@ final class SlugWorkerTests: XCTestCase {
                     for f in after.files where f.kind.isImage {
                         XCTAssertEqual(f.modified, photo.files.first(where: { $0.name == f.name })?.modified)
                     }
-                    guard case .fields(let fields) = try worker.execute(.fields(ids: [after.id], order: order)) else { return XCTFail() }
-                    XCTAssertEqual(fields[after.id]?.values.caption, "Café by the sea")
+                    for priority in MetadataReadOrder.allCases {
+                        guard case .fields(let fields) = try worker.execute(.fields(ids: [after.id], order: priority.wire))
+                        else { return XCTFail() }
+                        XCTAssertEqual(fields[after.id]?.values.caption, "Café by the sea", priority.rawValue)
+                        XCTAssertEqual(fields[after.id]?.values.headline, "Projection check", priority.rawValue)
+                        XCTAssertEqual(fields[after.id]?.values.credit, "Untouched", priority.rawValue)
+                    }
                     if policy.embedsDevelopedImage {
                         let text = Data("Café by the sea".utf8)
                         let iim = Data([0x1c, 2, 120, 0, UInt8(text.count)]) + text
                         XCTAssertNotNil(try Data(contentsOf: jpg).range(of: iim), "JPEG IPTC caption")
                     }
-                    XCTAssertEqual(fields[after.id]?.values.headline, "Projection check")
-                    XCTAssertEqual(fields[after.id]?.values.credit, "Untouched")
                     let undo = try result(worker, .undo(job: UUID(), previous: outcome.job))
                     XCTAssertTrue(undo.failures.isEmpty)
                     XCTAssertEqual(try digest(Data(contentsOf: source)), try digest(Data(contentsOf: raw)))

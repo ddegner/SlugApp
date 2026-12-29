@@ -507,15 +507,8 @@ public actor XMPStore {
         _ current: MetadataFileContents, version: ImageMetadataReaderVersion = .current
     ) throws -> (XMPPacket, XMPSnapshot, XMPStoreError?) {
         let packet = try XMPPacket(current.data, metadataReaderVersion: version)
-        do {
-            return (packet, try packet.snapshot(version: current.version), nil)
-        } catch let error as XMPStoreError {
-            let snapshot = XMPSnapshot(
-                metadata: packet.readableAuthoritativeFields(), version: current.version,
-                hasExplicitKeywords: packet.owns(.keywords), hasExplicitLabel: packet.owns(.label)
-            )
-            return (packet, snapshot, error)
-        }
+        let (snapshot, error) = try packet.reviewSnapshot(version: current.version)
+        return (packet, snapshot, error)
     }
 
     /// Copies literal editorial values. A supplied inspector patch is staged in memory against its saved version.
@@ -639,7 +632,7 @@ public actor XMPStore {
             appends = appends.filter { !packet.ownsEditorialField($0.key) && layer.metadata.iptc[$0.key] == nil }
             layers.append((packet, layer))
         }
-        return layers.reversed().reduce(XMPMetadata()) { $1.0.overlay($1.1, on: $0) }
+        return MetadataRules.orderedValues(layers)
     }
 
     /// A malformed stored packet must not turn into an empty, inheritable layer.
@@ -762,40 +755,6 @@ public actor XMPStore {
         return marks.result
     }
 
-    private struct ReviewMarks {
-        var rating: XMPPacket.ImageRating?
-        var label: String?
-        var classLabel: String?
-        var tagged: Bool?
-        var blocksLabelFallback = false
-        var blocksRatingFallback = false
-        var blocksTagFallback = false
-
-        var portableLabel: String? { label ?? (blocksLabelFallback ? nil : classLabel) }
-
-        var result: XMPReviewMarks {
-            var unreadable = Set<XMPReviewMarks.Field>()
-            if blocksRatingFallback && rating == nil { unreadable.insert(.rating) }
-            if blocksLabelFallback && label == nil { unreadable.insert(.label) }
-            if blocksTagFallback && tagged == nil { unreadable.insert(.tag) }
-            return XMPReviewMarks(rating: rating?.integer, label: portableLabel, tagged: tagged, unreadable: unreadable)
-        }
-
-        func applyRating(to values: inout XMPMetadata) {
-            values.rating = rating?.integer
-            if case .fractional(let text) = rating {
-                values.fractionalRating = text
-            } else {
-                values.fractionalRating = nil
-            }
-        }
-
-        func apply(to values: inout XMPMetadata) {
-            applyRating(to: &values)
-            values.label = label.flatMap { $0.isEmpty ? nil : $0 }
-        }
-    }
-
     /// Both the inspector and the lightweight mark reader stop at the first
     /// owner of each field. Reuse an already decoded primary when available.
     private func resolveReviewMarks(
@@ -816,17 +775,8 @@ public actor XMPStore {
             switch source {
             case .sidecar:
                 guard let sidecar else { continue }
-                func read<T>(_ value: () throws -> T?) throws -> T? {
-                    if allowsPartialSidecar { return try? value() }
-                    return try value()
-                }
-                marks = try ReviewMarks(rating: needsRating ? read(sidecar.imageRating) : nil,
-                                    label: needsLabel ? read(sidecar.labelText) : nil,
-                                    classLabel: needsLabel ? sidecar.photoMechanicReviewLabel() : nil,
-                                    tagged: needsTag ? sidecar.photoMechanicReviewTag() : nil,
-                                    blocksLabelFallback: needsLabel && sidecar.owns(.label),
-                                    blocksRatingFallback: needsRating && sidecar.owns(.rating),
-                                    blocksTagFallback: needsTag && sidecar.owns(.photoMechanicTag))
+                marks = try ReviewMarks(sidecar, rating: needsRating, label: needsLabel,
+                                        tag: needsTag, allowPartial: allowsPartialSidecar)
             case .image(let image):
                 marks = try readEmbeddedReviewMarks(image, readsRating: needsRating, readsLabel: needsLabel,
                                                    readsColorClass: needsLabel && result.classLabel == nil, readsTag: needsTag,
@@ -834,19 +784,7 @@ public actor XMPStore {
                                                    nativeImage: image == sources.primary ? primaryNativeImage : nil,
                                                    metadataReaderVersion: metadataReaderVersion)
             }
-            if needsRating {
-                result.rating = marks.rating
-                result.blocksRatingFallback = marks.rating != nil || marks.blocksRatingFallback
-            }
-            if needsLabel {
-                result.label = marks.label
-                result.classLabel = result.classLabel ?? marks.classLabel
-                result.blocksLabelFallback = marks.label != nil || marks.blocksLabelFallback
-            }
-            if needsTag {
-                result.tagged = marks.tagged
-                result.blocksTagFallback = marks.tagged != nil || marks.blocksTagFallback
-            }
+            result.inherit(marks)
         }
         return result
     }
@@ -1934,7 +1872,9 @@ public actor XMPStore {
         let sidecar = try destination.snapshot(version: current.version)
         // Exclude the import source from the comparison, keeping the normal review
         // order and field ownership for the two files that can receive the edit.
-        let targets = policy.projectionTargets(in: capture).filter { $0.kind == .raw }
+        let destinations = capture.destinations(policy, order: readOrder)
+        try destinations.validate()
+        let targets = destinations.images.filter { $0.kind == .raw }
         let rawSources = ReviewMetadataSources(sidecar: capture.reviewSidecar, primary: capture.primary.url, pairedRaster: nil)
         let (rawPacket, raw) = try Self.readEmbeddedSource(capture.primary.url)
         let rawMarks = try resolveReviewMarks(from: rawSources, sidecar: nil, readsLabel: true, primaryTIFFPacket: rawPacket)
@@ -1983,10 +1923,12 @@ public actor XMPStore {
     ) throws -> CaptureMetadataWritePlan {
         ReviewTrace.record("metadata_plan_begin")
         defer { ReviewTrace.record("metadata_plan_end") }
-        let policy = policy.resolved(for: capture)
-        let readOrder = readOrder.resolved(for: capture)
-        let targets = policy.projectionTargets(in: capture)
-        let checksAuthority = !policy.writesSidecar || readOrder.sources.first != .sidecar
+        let destinations = capture.destinations(policy, order: readOrder)
+        try destinations.validate()
+        let policy = destinations.policy
+        let readOrder = destinations.order
+        let targets = destinations.images
+        let checksAuthority = destinations.checksAuthority
         let plan = try planSidecarWrite(
             MetadataRules.captureClears(in: patch), to: capture.sidecar, sourceFiles: capture.files.filter { $0.kind.isImage },
             inheritingKeywordsFrom: capture.primary, fixedDateTimeZone: fixedDateTimeZone, locale: locale, calendar: calendar,
@@ -2011,25 +1953,15 @@ public actor XMPStore {
         targets: Set<URL>, writesSidecar: Bool, onOverride: ((MetadataReadOrder.Source) -> Void)? = nil,
         sidecarData: () throws -> Data?
     ) throws -> URL? {
-        guard !recipe.isEmpty else { return nil }
         let sources = ReviewMetadataSources(sidecar: nil, primary: primary, pairedRaster: paired)
-        for source in order.sources {
-            if source == .sidecar {
-                if writesSidecar { return nil }
-                if MetadataRules.ownsEditedFields(recipe, packet: try XMPPacket(sidecarData())) {
-                    guard let onOverride else { throw XMPStoreError.sidecarOverridesEmbeddedMetadata }
-                    onOverride(source)
-                }
-            } else if let image = sources.image(for: source) {
-                if targets.contains(image) { return image }
-                let embedded = try readEmbeddedSource(image)
-                if MetadataRules.ownsEditedFields(recipe, packet: embedded.packet, values: embedded.snapshot.metadata) {
-                    guard let onOverride else { throw XMPStoreError.metadataSourceOverridesSave(source.rawValue) }
-                    onOverride(source)
-                }
-            }
+        return try MetadataRules.validatePriority(
+            recipe, order: order, primaryExtension: primary.pathExtension, image: sources.image(for:),
+            targets: targets, writesSidecar: writesSidecar, onOverride: onOverride,
+            sidecar: { try XMPPacket(sidecarData()) }
+        ) { image in
+            let embedded = try readEmbeddedSource(image)
+            return (embedded.packet, embedded.snapshot.metadata)
         }
-        throw XMPStoreError.requiresAuthoritativeEmbedding(primary.pathExtension)
     }
 
     private func captureWritePlan(
@@ -2037,11 +1969,6 @@ public actor XMPStore {
         readOrder: MetadataReadOrder, importSource: URL? = nil
     ) throws -> CaptureMetadataWritePlan {
         let sidecarPlan = CaptureMetadataWritePlan(sidecarWrite: sidecarWrite, mode: .sidecar(targets: targets), authoritativeImage: nil)
-        if let unsupported = capture.files.first(where: {
-            policy.requestsProjection(of: $0, in: capture) && MetadataEmbeddingFormat(image: $0) == nil
-        }) {
-            throw XMPStoreError.unsupportedMetadataProjection(unsupported.url.pathExtension)
-        }
         if policy.writesSidecar, readOrder.sources.first == .sidecar, targets.isEmpty { return sidecarPlan }
         guard let recipe = sidecarWrite.prepared?.projection, !recipe.isEmpty else {
             return policy.writesSidecar ? sidecarPlan

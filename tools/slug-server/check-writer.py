@@ -2,12 +2,15 @@
 import argparse
 from contextlib import ExitStack
 import json
+import runpy
 import os
 from pathlib import Path
 import struct
 import subprocess
 import tempfile
 import time
+
+greeting = runpy.run_path(str(Path(__file__).resolve().parents[1] / "slug-server/release.py"))["greeting"]
 
 
 def call(process, command):
@@ -38,7 +41,7 @@ def check(base, worker):
         def connect(writable):
             process = stack.enter_context(subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                                            stderr=subprocess.PIPE))
-            hello = call(process, {"hello": {"version": 1}})["hello"]["_0"]
+            hello = call(process, {"hello": greeting})["hello"]["_0"]
             assert hello["writable"] is writable, hello
             call(process, {"list": {"path": []}})
             return process

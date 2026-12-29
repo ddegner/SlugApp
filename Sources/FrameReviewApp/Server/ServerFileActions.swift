@@ -6,7 +6,7 @@ extension RemoteFileJobKind {
         switch self {
         case .copy: "Copy on Server"
         case .upload: "Upload Files"
-        case .duplicate: "Duplicate Photos"
+        case .duplicate: ShortcutCommand.duplicatePhotos.title
         case .rename: "Rename Photos"
         case .trash: "Move to Server Trash"
         case .restore: "Restore from Server Trash"

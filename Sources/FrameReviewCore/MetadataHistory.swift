@@ -164,49 +164,16 @@ struct MetadataByteChanges: Sendable {
     init?(from before: Data, to after: Data, budget: MetadataHistoryBudget) {
         let receiptOverhead = 512
         guard budget.claim(receiptOverhead) else { return nil }
-        let blockSize = 4_096
-        let shared = min(before.count, after.count)
         var changes: [Block] = []
         var cost = 0
-        func append(_ offset: Int, before lhs: Range<Int>, after rhs: Range<Int>) -> Bool {
-            let next = lhs.count + rhs.count + 64
-            guard budget.claim(next) else { return false }
-            cost += next
-            changes.append(Block(offset: offset, before: before.subdata(in: lhs), after: after.subdata(in: rhs)))
-            return true
-        }
-        let fits = before.withUnsafeBytes { left in
-            after.withUnsafeBytes { right in
-                var suffix = 0
-                if before.count != after.count, let l = left.baseAddress, let r = right.baseAddress {
-                    // Align a shifted unchanged tail so JPEG header insertions do not store the scan data.
-                    while suffix + blockSize <= shared,
-                          memcmp(l + before.count - suffix - blockSize,
-                                 r + after.count - suffix - blockSize, blockSize) == 0 {
-                        suffix += blockSize
-                    }
-                    while suffix < shared, left[before.count - suffix - 1] == right[after.count - suffix - 1] {
-                        suffix += 1
-                    }
-                }
-                let common = shared - suffix
-                if let l = left.baseAddress, let r = right.baseAddress {
-                    for offset in stride(from: 0, to: common, by: blockSize) {
-                        let count = min(blockSize, common - offset)
-                        if memcmp(l + offset, r + offset, count) != 0 {
-                            let range = offset..<(offset + count)
-                            guard append(offset, before: range, after: range) else { return false }
-                        }
-                    }
-                }
-                if before.count != after.count {
-                    return append(common, before: common..<(before.count - suffix), after: common..<(after.count - suffix))
-                }
-                return true
+        do {
+            try MetadataDelta.differences(from: before, to: after) { offset, lhs, rhs in
+                let next = lhs.count + rhs.count + 64
+                guard budget.claim(next) else { throw XMPStoreError.tooLarge }
+                cost += next
+                changes.append(Block(offset: offset, before: before.subdata(in: lhs), after: after.subdata(in: rhs)))
             }
-        }
-        guard fits else {
-            changes.removeAll()
+        } catch {
             budget.release(cost + receiptOverhead)
             return nil
         }
@@ -232,12 +199,8 @@ struct MetadataByteChanges: Sendable {
         for block in values.reversed() {
             let expected = direction == .undo ? block.after : block.before
             let replacement = direction == .undo ? block.before : block.after
-            guard block.offset >= 0, block.offset <= result.count - expected.count else { throw XMPStoreError.conflict }
-            let range = block.offset..<(block.offset + expected.count)
-            guard range.upperBound <= result.count, result[range].elementsEqual(expected) else {
-                throw XMPStoreError.conflict
-            }
-            result.replaceSubrange(range, with: replacement)
+            try MetadataDelta.replace(in: &result, at: block.offset, count: expected.count,
+                                      with: replacement, expecting: expected)
         }
         return result
     }

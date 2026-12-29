@@ -4,12 +4,12 @@ import hashlib
 from pathlib import Path
 
 
-def inspect(root, list_files):
-    paths = ["Package.swift", "ThirdParty/AdobeXMPCore", "Sources/FrameReviewMetadata",
+def sources(root, tools=()):
+    paths = ["Package.swift", "Config/Version.xcconfig", "Sources/CSlugBuild", "ThirdParty/AdobeXMPCore", "Sources/FrameReviewMetadata",
              "Sources/SlugWire", "Sources/SlugWorker", "Sources/SlugServer",
              "Sources/CSlugPlatform", "Sources/CVips", "Tests/SlugWorkerTests"]
     files = []
-    for name in paths:
+    for name in [*paths, *tools]:
         node = root / name
         if not node.exists() or node.is_symlink():
             raise ValueError("Missing source or link at " + name)
@@ -17,10 +17,15 @@ def inspect(root, list_files):
         for item in items:
             if item.is_symlink():
                 raise ValueError("Unexpected link at " + str(item))
-            if item.is_file() and item.name != ".DS_Store" and not item.name.startswith("._"):
+            if item.is_file() and item.name != ".DS_Store" and not item.name.startswith("._") and "__pycache__" not in item.parts:
                 files.append(item.relative_to(root).as_posix())
+    return sorted(files)
+
+
+def inspect(root, list_files):
+    files = sources(root)
     combined = hashlib.sha256()
-    for path in sorted(files):
+    for path in files:
         content_id = hashlib.sha256((root / path).read_bytes()).hexdigest()
         line = f"{content_id}  {path}\n"
         if list_files:

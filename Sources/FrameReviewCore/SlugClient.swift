@@ -48,8 +48,9 @@ actor ServerChannel {
         defer { release(.exclusive) }
         invalidate()
         let transport = try connect()
-        guard case .hello(let hello) = try transport.request(.hello(version: SlugWire.version)),
-              hello.version == SlugWire.version else { throw RemoteError("Upgrade Slug Server to match this app.") }
+        let hello: RemoteHello
+        do { hello = try SlugProfile.greeting(from: transport) }
+        catch { transport.close(); throw error }
         self.transport = transport
         self.session = session
         return hello

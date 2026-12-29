@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 import hashlib
 import json
+import runpy
 import os
 from pathlib import Path
 import shutil
@@ -10,6 +11,8 @@ import subprocess
 import sys
 import tempfile
 import uuid
+
+greeting = runpy.run_path(str(Path(__file__).resolve().parents[1] / "slug-server/release.py"))["greeting"]
 
 worker, exiftool, samples = map(Path, sys.argv[1:])
 manifest = json.loads((Path(__file__).parents[1] / "compatibility/fixture-sources.json").read_bytes())
@@ -47,7 +50,7 @@ def exercise(folder, receipts, path, original, policy="raw"):
     with subprocess.Popen([worker, folder, f"{root.st_dev}:{root.st_ino}", receipts],
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
         try:
-            hello = request(proc, "hello", version=1)
+            hello = request(proc, "hello", **greeting)
             assert hello["writable"]
             photo, = request(proc, "list", path=[])["photos"]
             patch = {key: {"unchanged": {}} for key in

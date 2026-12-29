@@ -226,7 +226,7 @@ extension SlugWorkerTests {
             XCTAssertEqual(permissions?.intValue, 0o700)
             for (name, data) in files { XCTAssertEqual(try Data(contentsOf: trash.appendingPathComponent(name)), data) }
             let reader = try SlugWorker(root: root, expected: Directory.identifier(root), state: state)
-            _ = try reader.execute(.hello(version: 1))
+            _ = try reader.execute(.hello(version: SlugWire.version))
             let batch = try XCTUnwrap(batches(reader).first)
             XCTAssertEqual(batch.id, job)
             XCTAssertEqual(batch.files, files.count)

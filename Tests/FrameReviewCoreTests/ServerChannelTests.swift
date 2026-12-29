@@ -6,12 +6,20 @@ import Testing
 /// Hold the actual length-prefixed replies so ordering is independent of RTT.
 private final class DelayedConnection: SlugConnection, Sendable {
     private let pipe = Pipe()
+    let wrongBuild: Bool
+    init(wrongBuild: Bool = false) { self.wrongBuild = wrongBuild }
     private let sent = Mutex([String]())
     var requests: [String] { sent.withLock { $0 } }
 
     func send(_ command: RemoteCommand) throws -> FileHandle {
         switch command {
-        case .hello: try respond(.hello(RemoteHello(root: "test", name: "Photos", writable: true)))
+        case .hello:
+            var hello = RemoteHello(root: "test", name: "Photos", writable: true)
+            if wrongBuild {
+                let old = Data(#"{"version":2,"build":-1,"root":"test","name":"Photos","writable":true,"renderer":"old"}"#.utf8)
+                hello = try JSONDecoder().decode(RemoteHello.self, from: old)
+            }
+            try respond(.hello(hello))
         case .fields: sent.withLock { $0.append("fields") }
         case .previews: sent.withLock { $0.append("previews") }
         case .download(_, _, _, let offset): sent.withLock { $0.append(String(offset)) }
@@ -37,6 +45,14 @@ private final class DelayedConnection: SlugConnection, Sendable {
 }
 
 struct ServerChannelTests {
+    @Test func refusesAMismatchedWorkerBeforeListing() async {
+        let connection = DelayedConnection(wrongBuild: true)
+        await #expect(throws: RemoteError.self) {
+            _ = try await ServerChannel().open(session: UUID()) { connection }
+        }
+        #expect(connection.requests.isEmpty)
+    }
+
     @Test(arguments: [true, false])
     func previewsAndFieldsShareARoundTripAndSavesWait(fieldsFirst: Bool) async throws {
         let connection = DelayedConnection(), channel = ServerChannel(), session = UUID()

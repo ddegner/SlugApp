@@ -4,6 +4,44 @@
 
 Local signed builds and app tests used Apple silicon with macOS 27.2.1. App tests used generated or public camera fixtures and temporary destinations.
 
+## Slug Server Save and Undo · 28–29 December 2026
+
+**[Protect the next keystroke and account for every edit](design-philosophy.md#slug-server).** Saving a caption on the server keeps the accepted order and gives the photographer one Undo. The worker may wait for the private file and its intent together. It still verifies and syncs each changed file before proceeding. Undo keeps the entire removed sidecar in its intent and commits the checked removal with one directory sync.
+
+**What the photographer sees.** A long Save shows progress and Stop in Activity. A preview and visible metadata for a different photo can run between replies. A separate Mac-to-Archive-1 check stopped a selection of 40 after 11 photos. The first progress reply took 954 ms, the unrelated preview 86 ms, fields 53 ms and acknowledgement of Stop another 160 ms. Undo restored the 11 changes together. Waiting for the next progress reply is part of the delay if Stop is pressed during a write.
+
+**[2,000-photo timings](slug-server-save-performance.md).** On Archive-1 over SSH, Save took 167.09 s before and 166.54 s after. Undo took 185.02 s before and 169.97 s after. Together they fell from 352.11 s to 336.51 s, a 4.4% reduction. Save was effectively tied over SSH. The full report includes individual waits, the direct worker comparison, SSH progress traffic and a separate check of replacements.
+
+**Regression checks.** The [worker tests](../Tests/SlugWorkerTests/HistoryParityTests.swift), [Mac session tests](../Tests/FrameReviewAppTests/ServerSessionTests.swift) and [process checks](../tools/qualification/slug-wire-smoke.py) exercised sync failures, stopping, dropped replies, duplicate IDs, stale progress, unchanged photos, conflicts, Undo and Redo. The filtered Mac run passed 90 XCTest and 216 Swift Testing cases. The Linux release worker passed 91 tests. A lost Save reply recovered 13 verified photos on Linux and 32 on macOS. Both passed Undo, Redo and final Undo after reconnecting. The shared source and worker tests matched across hosts, with 214 files and SHA-256 `f95a43d739c1ba4408b9c1f89f128d27d128d06fc1169684c27b712dbc977a3d`. Disposable builds on Archive-1 also checked four forced exits and a simulated full disk. See the [recovery results](slug-server-save-performance.md#recovery-checks).
+
+**Limits.** Tests used isolated build 80 workers and generated or public camera fixtures. The comparison used the app’s wire requests over SSH. GUI rendering, sudden power loss and a deployed matched pair were outside this run. The existing installation stayed in place.
+
+## Slug Server 0.1.74 (80) · 28 December 2026
+
+**Protect the photographs.** The [history regressions](../Tests/SlugWorkerTests/HistoryParityTests.swift) exercise replacement images, pairs and identical replacement sidecars. They also verify a later conflict stops the whole Undo and a verified reversal survives reconnect. The [Mac comparison](../Tests/FrameReviewAppTests/ServerHistoryIdentityTests.swift) checks selection and history after replacement, compares local destinations with published server files and reads each save through all six priorities.
+
+**Use the same photographic rules.** The disposable serial Mac run completed without failures, with 12 skipped XCTest cases and all eight required camera checks passing. The separate grouped Mac runner passed all 107 groups, including 87 worker tests and 191 server session tests. The Linux release runner passed 88 tests on Btrfs. Both workers exercised seven save policies on four cameras. ExifTool 13.55 independently confirmed image data and capture time, XMP and paired JPEG IPTC. Undo restored the tested originals byte for byte. Comparing the workers' 384 and 2,048 pixel previews in sRGB on a 64 by 64 grid, the largest mean absolute difference per channel across the eight RAW and JPEG inputs was 1.50 and 0.42 respectively, on a 0–255 scale. This comparison covers decoded pixels. A photographer’s display still needs a visual check.
+
+**Account for every edit.** The [process checks](../tools/qualification/slug-wire-smoke.py) covered lost replies and interruption between companions. A separate disposable build injected a full disk after publishing an uploaded RAW and exited after syncing a paired JPEG. The first receipt identified the verified RAW and the failure. The second identified the JPEG as uncertain. Exiting before the next batch intent let the reconnected worker undo only the first verified photo. No test hooks are present in the release worker.
+
+**Bound the recovery work.** The [batch check](../tools/qualification/slug-server-metrics.py) wrote a caption to one sidecar per small JPEG, counted the log plus final receipt, then verified Undo. The times below cover the save. Both hosts were doing other qualification work and the Linux runtime was limited to four CPUs and 3 GiB of memory. Performance will vary with storage and load.
+
+| Photos | APFS seconds | APFS bytes/photo | Btrfs seconds | Btrfs bytes/photo |
+| ---: | ---: | ---: | ---: | ---: |
+| 50 | 0.057 | 1,680 | 9.019 | 1,533 |
+| 100 | 0.120 | 1,676 | 23.173 | 1,524 |
+| 200 | 0.213 | 1,673 | 29.370 | 1,526 |
+| 500 | 0.609 | 1,673 | 72.562 | 1,521 |
+| 2,000 | 2.639 | 1,671 | 189.500 | 1,525 |
+
+The 2,000-photo save still took over three minutes on the mounted Linux volume. Repeated single-photo saves used ordinary receipts. Across 24 subsequent caption saves the median was 2.11 ms on APFS and 426 ms on Btrfs. The previous workers measured 2.10 ms and 438 ms in the same check.
+
+**Release both ends together.** The signed app and RAW helper both reported 0.1.74 (80). Both workers reported build 80. The common fingerprint covered 214 files and matched across hosts. Two packaging runs from the same signed inputs produced identical server archives. Extracted checksums, the [installation checks](../tools/qualification/slug-install-check.py), writer handoff and rollback to a previous protocol 1 worker passed on both platforms. The signed Mac app refused a connection to the older installed worker before browsing.
+
+**Check the connection.** A temporary test used the Mac’s ServerChannel over SSH with the matched Docker worker and a separate private launcher. Three successive sessions each completed five concurrent preview and field reads across four pairs. Save, Undo, Redo and final Undo produced four complete receipts, each with four verified targets and no failures. All eight original hashes matched after the final Undo. The test folders and image tags were removed. The existing client pairing and installed worker stayed in place.
+
+**Still to qualify.** Review a matched installation in the signed app on the Pro and Air. The Air was offline. Confirm real display color and sustained browsing. Complete distribution signing and notarization before publishing.
+
 ## Metadata read order and save destinations · 28 December 2026
 
 **[Do what was commanded](design-philosophy.md#2-do-what-was-commanded).** The photographer chooses where to save. For an ordinary edit, verify the requested destinations and display the field from the configured read order. An unselected file can supply the visible value without blocking a save. Keep the separate preflight checks for transfers and reviewed imports.

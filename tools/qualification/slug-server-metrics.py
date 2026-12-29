@@ -1,6 +1,7 @@
 """Measure previews, metadata or folder changes on disposable photos."""
 import argparse
 import json
+import runpy
 import os
 from pathlib import Path
 import shutil
@@ -9,6 +10,10 @@ import struct
 import subprocess
 import tempfile
 import time
+import threading
+import uuid
+
+greeting = runpy.run_path(str(Path(__file__).resolve().parents[1] / "slug-server/release.py"))["greeting"]
 
 def ask(command):
     request = json.dumps(command).encode()
@@ -117,43 +122,123 @@ def measure_folder(root, jpeg, folder_info):
     assert removed["removed"] == [photos[-1]["id"]] and not removed["updates"]
     assert measure("idle again", check, 8) is None
 
+def measure_batch(count):
+    listing = ask({"list": {"path": []}})[0]["folder"]["_0"]
+    ids = [row["id"] for row in listing["photos"]]
+    assert len(ids) == count
+    job = str(uuid.uuid4()).upper()
+    patch = {field: {"unchanged": {}} for field in
+             ("rating", "label", "headline", "creator", "credit", "copyright", "keywords")}
+    patch["caption"] = {"set": {"_0": "Qualification caption"}}
+    command = {"save": {"job": job, "ids": ids, "policy": "sidecar", "patch": patch,
+                        "order": ["XMP Sidecar", "Developed Image", "RAW"]}}
+    if args.progress:
+        command["save"]["reportProgress"] = True
+    # Keep a read handle across compaction so we can count every byte written
+    # to both files without a diagnostic command in the shipping worker.
+    finished = threading.Event()
+    handles = []
+
+    def observe():
+        while not finished.is_set():
+            try:
+                handles.append((journal / (job + ".progress")).open("rb"))
+                return
+            except FileNotFoundError:
+                finished.wait(0.0005)
+
+    observer = threading.Thread(target=observe)
+    observer.start()
+    try:
+        start = last = time.perf_counter()
+        response = ask(command)[0]
+        verified = 0
+        intervals = []
+        while "templateProgress" in response:
+            cursor = response["templateProgress"]["_0"]
+            assert args.progress and cursor["job"] == job and verified < cursor["verified"] < count
+            verified = cursor["verified"]
+            now = time.perf_counter()
+            intervals.append(now - last)
+            last = now
+            response = ask({"continueTemplate": {"progress": cursor, "stop": False}})[0]
+        end = time.perf_counter()
+        elapsed = end - start
+        intervals.append(end - last)
+        result = response["result"]["_0"]
+    finally:
+        finished.set()
+        observer.join()
+    assert result["job"] == job and result["complete"] and not result["failures"] and not result.get("uncertain")
+    assert len(set(result["saved"])) == count and all(result["targets"][key]["state"] == "saved" for key in ids)
+    assert handles, "No incremental log observed"
+    with handles.pop() as stream:
+        written = os.fstat(stream.fileno()).st_size + (journal / (job + ".json")).stat().st_size
+    assert not (journal / (job + ".progress")).exists()
+    assert len(list(root.glob("*.xmp"))) == count
+    print(f"{count} photos, Save {elapsed:.3f} s, {written:,} journal bytes, {written/count:.1f} per photo", flush=True)
+    if args.progress:
+        print(f"{len(intervals)} replies, median {statistics.median(intervals)*1000:.1f} ms, "
+              f"longest {max(intervals)*1000:.1f} ms", flush=True)
+    undo = str(uuid.uuid4()).upper()
+    start = time.perf_counter()
+    inverse = ask({"undo": {"job": undo, "previous": job}})[0]["result"]["_0"]
+    elapsed = time.perf_counter() - start
+    assert inverse["job"] == undo and inverse["complete"] and not inverse["failures"] and not inverse.get("uncertain")
+    assert set(inverse["saved"]) == set(result["saved"]) and len(inverse["saved"]) == count
+    original = args.jpeg.read_bytes()
+    assert len(list(root.iterdir())) == count and all((root / f"p{i:04d}.jpg").read_bytes() == original for i in range(count))
+    print(f"{count} photos, Undo {elapsed:.3f} s, original bytes verified", flush=True)
+    return written/count
+
+
 parser = argparse.ArgumentParser(description=__doc__)
 mode = parser.add_mutually_exclusive_group()
+mode.add_argument("--batches", action="store_true", help="time caption saves and verify Undo through 2,000 photos")
+parser.add_argument("--progress", action="store_true", help="use the app's progress requests with --batches")
 mode.add_argument("--watch", action="store_true", help="check changes to 2,000 copies of a small JPEG")
 mode.add_argument("--subfolders", action="store_true", help="put 12 same-named RAW and JPEG pairs in separate folders")
 parser.add_argument("worker")
 parser.add_argument("jpeg", type=Path)
 parser.add_argument("compare", nargs="*")
 args = parser.parse_args()
+if args.progress and not args.batches:
+    parser.error("--progress requires --batches")
 
 for binary in [args.worker, *args.compare]:
-    with tempfile.TemporaryDirectory(prefix="slug-timing-", dir=os.environ.get("SLUG_TEST_ROOT")) as run:
-        root, journal = Path(run) / "Photos", Path(run) / "Journal"
-        root.mkdir(mode=0o700)
-        journal.mkdir(mode=0o700)
-        if args.watch:
-            for index in range(2000):
-                shutil.copyfile(args.jpeg, root / f"p{index:04d}.jpg")
-        else:
-            for index in range(12):
-                folder = root
-                stem = f"Test{index:03d}"
-                if args.subfolders:
-                    folder = root / stem
-                    folder.mkdir()
-                    stem = "Photo"
-                shutil.copyfile(os.environ["FRAME_REVIEW_TEST_SONY_ARW"], folder / (stem + ".ARW"))
-                shutil.copyfile(args.jpeg, folder / (stem + ".jpg"))
-        st = root.stat()
-        print(Path(binary).parent.name, flush=True)
-        with subprocess.Popen([binary, str(root), f"{st.st_dev}:{st.st_ino}", str(journal)],
-                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as worker:
-            try:
-                hello, _ = ask({"hello": {"version": 1}})
-                if args.watch:
-                    assert hello["hello"]["_0"].get("folderChanges"), "Worker lacks folder monitoring"
-                    measure_folder(root, args.jpeg, hello["hello"]["_0"].get("folderInfo"))
-                else:
-                    measure_pairs(args.subfolders)
-            finally:
-                worker.stdin.close()
+    samples = []
+    for count in ([50, 100, 200, 500, 2000] if args.batches else [2000]):
+        with tempfile.TemporaryDirectory(prefix="slug-timing-", dir=os.environ.get("SLUG_TEST_ROOT")) as run:
+            root, journal = Path(run) / "Photos", Path(run) / "Journal"
+            root.mkdir(mode=0o700)
+            journal.mkdir(mode=0o700)
+            if args.watch or args.batches:
+                for index in range(count):
+                    shutil.copyfile(args.jpeg, root / f"p{index:04d}.jpg")
+            else:
+                for index in range(12):
+                    folder = root
+                    stem = f"Test{index:03d}"
+                    if args.subfolders:
+                        folder = root / stem
+                        folder.mkdir()
+                        stem = "Photo"
+                    shutil.copyfile(os.environ["FRAME_REVIEW_TEST_SONY_ARW"], folder / (stem + ".ARW"))
+                    shutil.copyfile(args.jpeg, folder / (stem + ".jpg"))
+            st = root.stat()
+            print(Path(binary).parent.name, flush=True)
+            with subprocess.Popen([binary, str(root), f"{st.st_dev}:{st.st_ino}", str(journal)],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as worker:
+                try:
+                    hello, _ = ask({"hello": greeting})
+                    if args.batches:
+                        samples.append(measure_batch(count))
+                    elif args.watch:
+                        assert hello["hello"]["_0"].get("folderChanges"), "Worker lacks folder monitoring"
+                        measure_folder(root, args.jpeg, hello["hello"]["_0"].get("folderInfo"))
+                    else:
+                        measure_pairs(args.subfolders)
+                finally:
+                    worker.stdin.close()
+    if samples:
+        assert max(samples) < 1.2 * min(samples), "Journal bytes per photo grew with the batch"

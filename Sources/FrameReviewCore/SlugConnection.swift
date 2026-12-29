@@ -107,6 +107,15 @@ public struct SlugProfile: Codable, Sendable, Hashable, Identifiable {
     }
 
     /// Setup runs inside the signed app, under the same sandbox as the Contact Sheet.
+    static func greeting(from transport: any SlugConnection) throws -> RemoteHello {
+        let mismatch = RemoteError("Install Slug Server build \(SlugWire.build) to match this Mac. Update both together.")
+        do {
+            guard case .hello(let hello) = try transport.request(.hello(version: SlugWire.version)),
+                  hello.version == SlugWire.version, hello.build == SlugWire.build else { throw mismatch }
+            return hello
+        } catch is SlugRefusal { throw mismatch }
+    }
+
     public static func handleSetup(_ arguments: [String]) {
         guard let flag = arguments.dropFirst().first, ["--slug-pair", "--slug-check"].contains(flag) else { return }
         do {
@@ -116,9 +125,8 @@ public struct SlugProfile: Codable, Sendable, Hashable, Identifiable {
             } else if flag == "--slug-check", arguments.count == 2 {
                 let transport = try SlugTransport(profile: load())
                 defer { transport.close() }
-                guard case .hello(let hello) = try transport.request(.hello(version: SlugWire.version)),
-                      hello.version == SlugWire.version,
-                      case .folder(let root) = try transport.request(.list(path: [], known: nil))
+                let hello = try greeting(from: transport)
+                guard case .folder(let root) = try transport.request(.list(path: [], known: nil))
                 else { throw RemoteError("Incompatible server.") }
                 print("Slug Server connected. \(hello.name) \(hello.root), writable \(hello.writable), \(root.photos.count) photographs.")
                 if let photo = root.photos.first {

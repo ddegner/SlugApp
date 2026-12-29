@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import json
+import runpy
 import os
 from pathlib import Path
 import struct
@@ -10,6 +11,8 @@ import sys
 import tempfile
 import time
 import uuid
+
+greeting = runpy.run_path(str(Path(__file__).resolve().parents[1] / "slug-server/release.py"))["greeting"]
 
 def emit(proc, request):
     value = json.dumps(request).encode()
@@ -28,7 +31,8 @@ def connect():
     state = root.stat()
     worker = subprocess.Popen([sys.argv[1], str(root), f"{state.st_dev}:{state.st_ino}", str(receipts)],
                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    response = request(worker, {"hello": {"version": 1}})
+    response = request(worker, {"hello": greeting})
+    assert response["hello"]["_0"]["build"] == greeting["build"], response
     assert response["hello"]["_0"]["writable"], response
     assert response["hello"]["_0"]["cameraInfo"], response
     assert response["hello"]["_0"]["folderChanges"], response
@@ -206,6 +210,41 @@ with tempfile.TemporaryDirectory(prefix="slug-probe-", dir=os.environ.get("SLUG_
     finally:
         close(worker)
 
+    # Drop a real multi-photo save reply. Only the confirmed prefix may be
+    # undone, and a repeated job ID must never continue the interrupted save.
+    worker = connect()
+    job = str(uuid.uuid4()).upper()
+    try:
+        rows = request(worker, {"list": {"path": [nested.name]}})["folder"]["_0"]["photos"]
+        ids = [row["id"] for row in rows[:35]]
+        save = {"save": {"job": job, "ids": ids, "policy": "sidecar", "order": order,
+                         "patch": nested_patch, "reportProgress": True}}
+        emit(worker, save)
+        worker.stdout.close()
+    finally:
+        close(worker)
+    worker = connect()
+    try:
+        request(worker, {"list": {"path": [nested.name]}})
+        result = request(worker, {"outcome": {"job": job}})["result"]["_0"]
+        count = len(result["saved"])
+        assert 0 < count < len(ids) and result["complete"] and result["stopped"] and not result.get("uncertain"), result
+        assert [result["targets"][i]["state"] for i in ids] == ["saved"] * count + ["unattempted"] * (len(ids) - count)
+        saved = {path.name: path.read_bytes() for path in nested.glob("*.xmp")}
+        assert set(saved) == set(result["saved"]) and all(b"Nested photo" in data for data in saved.values())
+        assert request(worker, save)["result"]["_0"] == result
+        assert {path.name: path.read_bytes() for path in nested.glob("*.xmp")} == saved
+        previous = job
+        for expected in ({}, saved, {}):
+            current = str(uuid.uuid4()).upper()
+            result = request(worker, {"undo": {"job": current, "previous": previous}})["result"]["_0"]
+            assert result["complete"] and not result["failures"] and set(result["saved"]) == set(saved)
+            assert {path.name: path.read_bytes() for path in nested.glob("*.xmp")} == expected
+            previous = current
+        print(f"Lost Save reply recovered {count} verified photos. Undo, Redo and final Undo verified.")
+    finally:
+        close(worker)
+
     # Lose the first publication reply, then query a *new* process. The Mac
     # must be able to undo the verified photo without repeating an append.
     worker = connect()
@@ -249,7 +288,7 @@ with tempfile.TemporaryDirectory(prefix="slug-probe-", dir=os.environ.get("SLUG_
         close(worker)
 
     # Optional fault injection on a disposable copy of the pinned Sony sample.
-    # The worker journals the sidecar before computing the RAW reversal.
+    # Stop after the sidecar. The RAW intent may race the kill signal.
     if len(sys.argv) == 4:
         raw = root / "Pair.ARW"
         original = Path(sys.argv[3]).read_bytes()
@@ -269,7 +308,7 @@ with tempfile.TemporaryDirectory(prefix="slug-probe-", dir=os.environ.get("SLUG_
             while time.monotonic() < deadline:
                 if record.exists():
                     state = json.loads(record.read_bytes())["result"]
-                    if state["targets"][photo["id"]]["state"] == "partial":
+                    if state["saved"] == ["Pair.xmp"] and not state["complete"]:
                         worker.kill()
                         break
                     if state["complete"]:
@@ -282,15 +321,31 @@ with tempfile.TemporaryDirectory(prefix="slug-probe-", dir=os.environ.get("SLUG_
         worker = connect()
         try:
             result = request(worker, {"outcome": {"job": job}})["result"]["_0"]
-            assert not result["complete"] and result.get("uncertain") is None, result
+            assert not result["complete"], result
             assert result["saved"] == ["Pair.xmp"] and photo["id"] in result["photos"], result
-            assert result["targets"][photo["id"]]["state"] == "partial"
-            assert raw.read_bytes() == original and raw.with_suffix(".xmp").is_file()
+            sidecar = raw.with_suffix(".xmp")
+            before = sidecar.read_bytes()
+            assert raw.read_bytes() == original
             request(worker, {"list": {"path": []}})
-            undo = request(worker, {"undo": {"job": str(uuid.uuid4()), "previous": job}})["result"]["_0"]
-            assert undo["complete"] and not undo["failures"] and undo["saved"] == ["Pair.xmp"], undo
-            assert raw.read_bytes() == original and not raw.with_suffix(".xmp").exists()
-            print("Interrupted between companion writes. Only the verified XMP was undone. RAW unchanged.")
+            response = request(worker, {"undo": {"job": str(uuid.uuid4()), "previous": job}})
+            status = result["targets"][photo["id"]]["state"]
+            if result.get("uncertain") is None:
+                assert status == "partial"
+                undo = response["result"]["_0"]
+                assert undo["complete"] and not undo["failures"] and undo["saved"] == ["Pair.xmp"], undo
+                assert not sidecar.exists()
+                print("Interrupted between companion writes. Only the verified XMP was undone. RAW unchanged.")
+            else:
+                assert status == "uncertain" and result["uncertain"] == raw.name, result
+                assert "failure" in response and sidecar.read_bytes() == before
+                # Keep the uncertain pair intact. Continue on a fresh disposable copy.
+                held = root / "Interrupted"
+                held.mkdir()
+                sidecar.rename(held / sidecar.name)
+                raw.rename(held / raw.name)
+                raw.write_bytes(original)
+                print("Interrupted after RAW intent. Undo refused. Both files preserved.")
+            assert raw.read_bytes() == original
 
             # A source preference must survive transport and change the
             # rendered pixels when both members of the pair can be decoded.

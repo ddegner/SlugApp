@@ -1,13 +1,19 @@
 import Foundation
 import FrameReviewMetadata
 
+extension PhotoCapture {
+    func destinations(_ policy: MetadataWritePolicy, order: MetadataReadOrder = .default) -> MetadataDestinations<PhotoFile> {
+        MetadataDestinations(primary: primary, files: files, reason: imageSidecarReason, policy: policy,
+                             order: order, sidecarIsCurrent: sidecarIsCurrent())
+    }
+}
+
 extension MetadataWritePolicy {
     /// RAW and paired photos follow the selected destinations. Standalone
     /// developed images embed by default. Keep an existing, owned XMP in sync
     /// when enabled, but never create a redundant copy of the embedded fields.
     func resolved(for capture: PhotoCapture) -> Self {
-        resolved(primary: capture.primary.kind, requiresSidecar: capture.requiresImageSidecar,
-                 hasSidecar: capture.files.contains { $0.kind == .xmp }, sidecarIsCurrent: capture.sidecarIsCurrent())
+        capture.destinations(self).policy
     }
 
     public func writesSidecar(for capture: PhotoCapture) -> Bool {
@@ -25,9 +31,7 @@ extension MetadataWritePolicy {
 
     public func projectionTargets(in capture: PhotoCapture) -> [PhotoFile] {
         guard !capture.hasAmbiguousCompanions else { return [] }
-        return capture.files.filter {
-            requestsProjection(of: $0, in: capture) && MetadataEmbeddingFormat(image: $0) != nil
-        }.sorted { lhs, rhs in lhs.kind == .raw && rhs.kind != .raw }
+        return capture.destinations(self).images.filter { MetadataEmbeddingFormat(image: $0) != nil }
     }
 }
 

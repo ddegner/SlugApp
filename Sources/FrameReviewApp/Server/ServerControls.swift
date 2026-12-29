@@ -12,7 +12,7 @@ struct ServerFolderActions: View {
             .disabled(!download.isEnabled)
             .accessibilityIdentifier("slug-download")
         let copy = server.copyAction(in: .grid)
-        Button("Copy on Server…", systemImage: "server.rack", action: copy.perform)
+        Button(ShortcutCommand.copyOnServer.title, systemImage: "server.rack", action: copy.perform)
             .disabled(!copy.isEnabled)
             .accessibilityIdentifier("slug-copy-on-server")
         Button("Server Trash…", systemImage: "trash", action: server.showTrash)

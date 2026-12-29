@@ -431,7 +431,7 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
         case .ingest: "Ingest…"
         case .rename: "Rename Selection…"
         case .copyPhotos: "Copy Photos…"
-        case .copyOnServer: "Copy on Server…"
+        case .copyOnServer: RemoteFileJobKind.copy.title + "…"
         case .duplicatePhotos: "Duplicate Photos"
         case .exportPhotos: "Export Photos…"
         case .exportPrimaryDestination: "Export to First Destination…"

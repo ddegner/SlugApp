@@ -65,7 +65,10 @@ extension SlugWorkerTests {
             XCTAssertEqual(Set(redone.saved), Set(save.saved))
             _ = try listing(worker)
             XCTAssertThrowsError(try worker.execute(.checkExport(targets: [RemotePhotoVersion(last)])))
-            XCTAssertThrowsError(try worker.execute(.undo(job: UUID(), previous: redone.job)))
+            let refused = try result(worker, .undo(job: UUID(), previous: redone.job))
+            XCTAssertTrue(refused.complete && refused.saved.isEmpty && !refused.failures.isEmpty)
+            let recorded = try result(worker, .outcome(job: refused.job))
+            XCTAssertEqual(recorded.failures, refused.failures)
         }
     }
 
@@ -177,7 +180,10 @@ extension SlugWorkerTests {
             try fm.moveItem(at: child, to: backup)
             try fm.copyItem(at: backup, to: child)
             _ = try treeListing(worker)
-            XCTAssertThrowsError(try worker.execute(.undo(job: UUID(), previous: saved.job)))
+            let refused = try result(worker, .undo(job: UUID(), previous: saved.job))
+            XCTAssertTrue(refused.complete && refused.saved.isEmpty && !refused.failures.isEmpty)
+            let recorded = try result(worker, .outcome(job: refused.job))
+            XCTAssertEqual(recorded.failures, refused.failures)
             for directory in [backup, child] {
                 XCTAssertTrue(fm.fileExists(atPath: directory.appendingPathComponent("A.jpg.xmp").path))
             }

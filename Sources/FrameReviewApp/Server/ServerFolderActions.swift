@@ -49,7 +49,7 @@ struct ServerFolderEditMenu: View {
             item(.renameFolder, "Rename…", "pencil")
             item(.duplicateFolder, "Duplicate", "plus.square.on.square")
             item(.moveServerFolder, "Move Folder…", "folder")
-            item(.trashFolder, "Move Folder to Server Trash", "trash")
+            item(.trashFolder, RemoteFileJobKind.folderTrash.title, "trash")
         }
     }
 

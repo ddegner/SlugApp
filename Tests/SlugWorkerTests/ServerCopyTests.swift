@@ -140,7 +140,7 @@ extension SlugWorkerTests {
             XCTAssertFalse(try runCopy(worker, copy(rows, to: pinned)).failures.isEmpty)
             XCTAssertEqual(try fm.contentsOfDirectory(atPath: real.path), [])
             let reader = try SlugWorker(root: root, expected: Directory.identifier(root), state: state)
-            _ = try reader.execute(.hello(version: 1))
+            _ = try reader.execute(.hello(version: SlugWire.version))
             XCTAssertThrowsError(try parent(reader))
             XCTAssertThrowsError(try reader.execute(copy(rows, to: pinned)))
         }

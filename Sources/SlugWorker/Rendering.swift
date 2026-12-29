@@ -145,12 +145,14 @@ extension DirectoryReading {
         guard let priority = MetadataReadOrder(wire: order) else { throw RemoteError("Unknown read order.") }
         var members = photo.files
         if reason == .contentCredentials {
-            members.removeAll { $0.kind == .xmp && !MediaFileKind.isDevelopedImageSidecar($0.name as NSString) }
+            members.removeAll { $0.kind == .xmp && !CaptureGroup.ownsSidecar($0, reason: reason) }
         }
         if let name = replacements.keys.first(where: { $0.lowercased().hasSuffix(".xmp") }),
            !members.contains(where: { $0.name == name }) {
             members.append(RemoteFile(name: name, kind: .xmp, revision: "", bytes: 0, modified: .distantPast))
         }
+        var layers = [(XMPPacket, XMPSnapshot)]()
+        var marks = [ReviewMarks]()
         for source in priority.resolved(requiresSidecar: reason != nil).sources.reversed() {
             let kind: MediaFileKind = switch source {
             case .sidecar: .xmp
@@ -169,7 +171,9 @@ extension DirectoryReading {
                     let fallback = try XMPPacket(nil)
                     let inherited = XMPSnapshot(metadata: legacy, version: .missing,
                                                 hasExplicitKeywords: !legacy.keywords.isEmpty, hasExplicitLabel: legacy.label != nil)
-                    fields.values = fallback.overlay(inherited, on: fields.values)
+                    layers.insert((fallback, inherited), at: 0)
+                    marks.insert(ReviewMarks(rating: legacy.rating.map(XMPPacket.ImageRating.whole),
+                                             label: legacy.label), at: 0)
                     if !byline.isEmpty { fields.creators = byline }
                 } else {
                     let bytes = try replacements[item.name] ?? contents(item, limit: kind == .xmp ? 16 << 20 : 512 << 20)
@@ -180,18 +184,31 @@ extension DirectoryReading {
                 do {
                     if let crop = try packet.cropState() { fields.hasCrop = crop }
                 } catch { fields.hasCrop = nil }
-                let snapshot = try packet.snapshot(version: .missing)
-                fields.values = packet.overlay(snapshot, on: fields.values)
+                let (snapshot, problem) = try packet.reviewSnapshot(version: .missing)
+                if let problem {
+                    if !replacements.isEmpty { throw problem }
+                    fields.problem = "Could not read all metadata in \(item.name)."
+                }
+                layers.insert((packet, snapshot), at: 0)
+                marks.insert(try ReviewMarks(packet, allowPartial: true), at: 0)
                 if packet.owns(.creator) { fields.creators = try? packet.editorialCreators() }
-                if !snapshot.hasExplicitLabel, let label = packet.photoMechanicReviewLabel() { fields.values.label = label }
-                if let tag = packet.photoMechanicReviewTag() { fields.tagged = tag }
             } catch {
                 fields.hasCrop = nil
                 if kind == .xmp || replacements[item.name] != nil { throw error }
                 if reason != nil { continue }
                 fields.problem = "Could not read embedded metadata in \(item.name)."
+                marks.insert(ReviewMarks(blocksLabelFallback: true, blocksRatingFallback: true,
+                                         blocksTagFallback: true), at: 0)
             }
         }
+        var resolved = ReviewMarks()
+        for mark in marks { resolved.inherit(mark) }
+        fields.values = MetadataRules.orderedValues(layers)
+        resolved.apply(to: &fields.values)
+        fields.tagged = resolved.tagged
+        if !resolved.blocksLabelFallback { fields.fallbackLabel = resolved.classLabel }
+        let unreadable = resolved.result.unreadable
+        if fields.problem != nil || !unreadable.isEmpty { fields.unreadable = unreadable }
         return fields
     }
 
@@ -208,6 +225,7 @@ extension Directory {
         let file: RemoteFile?
         let before: Data?
         let after: Data?
+        var restoresRevision: String? = nil
         var verify: (Data) throws -> Void = { _ in }
     }
 
@@ -233,19 +251,19 @@ extension Directory {
             ? SavedEmbeddingFields(fractionalRating: recipe.fractionalRating, creatorSequence: recipe.creatorSequence,
                                    localized: recipe.localized ?? []) : nil
         let reason = try sidecarReason(primary)
-        let xmp = photo.files.first { $0.kind == .xmp &&
-            (reason != .contentCredentials || MediaFileKind.isDevelopedImageSidecar($0.name as NSString)) }
+        guard let priority = MetadataReadOrder(wire: order) else { throw RemoteError("Unknown read order.") }
+        let plan = MetadataDestinations(primary: primary, files: photo.files, reason: reason, policy: policy,
+                                        order: priority, sidecarIsCurrent: true)
+        try plan.validate()
+        let xmp = plan.sidecar
         let sidecar = try xmp.map { try contents($0, limit: 16 << 20) }
         let sidePacket = try XMPPacket(sidecar)
-        let standalone = primary.kind == .raster
-        let requiresSidecar = reason != nil
-        let resolved = policy.resolved(primary: primary.kind, requiresSidecar: requiresSidecar,
-                                       hasSidecar: xmp != nil, sidecarIsCurrent: true)
+        let resolved = plan.policy
         var edits = [Change]()
         var expected = [XMPMetadata]()
         if resolved.writesSidecar {
-            let name = xmp?.name ?? (standalone ? primary.name : (primary.name as NSString).deletingPathExtension) + ".xmp"
-            guard SlugWire.isLeaf(name), standalone || !MediaFileKind.isDevelopedImageSidecar(name as NSString),
+            let name = plan.sidecarName
+            guard SlugWire.isLeaf(name), CaptureGroup.canOwn(name, primary: primary),
                   try info(name)?.revision == xmp?.revision else { throw XMPStoreError.invalidLocation }
             let before = try sidePacket.snapshot(version: .missing)
             let replacement = try MetadataRenderer.replacementPacket(
@@ -257,10 +275,8 @@ extension Directory {
             // The renderer verified this snapshot against the serialized bytes. A newly
             // created xml:lang node may not resolve in the mutable FoundationXML tree.
             expected.append((replacement?.snapshot ?? before).metadata)
-        } else if xmp != nil, importing, order.first == MetadataReadOrder.Source.sidecar.rawValue {
-            try MetadataRules.validateEmbeddedAuthority(recipe, sidecar: sidePacket)
         }
-        for item in photo.files where item.kind.isImage && resolved.requestsProjection(of: item.kind, extension: item.suffix) {
+        for item in plan.images {
             guard let format = MetadataEmbeddingFormat(fileExtension: item.suffix, kind: item.kind) else {
                 throw RemoteError("This \(MetadataReadOrder.Source.raw.title) file format does not support embedding.")
             }
@@ -275,11 +291,9 @@ extension Directory {
         let outputs = Dictionary(uniqueKeysWithValues: edits.compactMap { change in change.after.map { (change.name, $0) } })
         // Verify the requested files. A value in an unselected file controls
         // display only. Reviewed imports still include their source JPEG.
-        let destinations = photo.files.filter { item in
-            item.kind == .xmp ? resolved.writesSidecar : resolved.requestsProjection(of: item.kind, extension: item.suffix)
-        }
+        let destinations = plan.images + (resolved.writesSidecar ? [xmp].compactMap { $0 } : [])
         let verification = importing ? photo : RemotePhoto(id: photo.id, files: destinations, ambiguous: false)
-        let effective = try fields(verification, order: order, replacements: outputs, reason: reason)
+        let effective = try fields(verification, order: plan.order.wire, replacements: outputs, reason: reason)
         if let creators = recipe.creatorSequence, effective.creators != creators {
             throw XMPStoreError.sidecarOverridesEmbeddedMetadata
         }
@@ -339,7 +353,7 @@ extension Directory {
             throw RemoteError("Cannot read metadata from the \(MetadataReadOrder.Source.raw.title) file \(primary.name).")
         }
         let raw = try rawPacket.snapshot(version: .missing)
-        let label = raw.metadata.label ?? (raw.hasExplicitLabel ? nil : rawPacket.photoMechanicReviewLabel())
+        let label = try ReviewMarks(rawPacket, rating: false, tag: false, allowPartial: true).portableLabel
         let policy = MetadataWritePolicy(embedsDevelopedImage: false, embedsRAW: options.policy.embedsRAW,
                                          writesSidecar: options.policy.writesSidecar)
         let embedsRAW = policy.requestsProjection(of: .raw, extension: primary.suffix)
@@ -350,12 +364,13 @@ extension Directory {
             rawFirst: priority.sources.first { $0 != .developedImage } == .raw,
             writesSidecar: policy.writesSidecar, embedsRAW: embedsRAW
         )
-        // The JPEG already supplies each imported value. A higher-priority
-        // RAW which is not being changed must not mask the reviewed fields.
-        if !embedsRAW, priority.sources.first == .raw,
-           MetadataRules.ownsEditedFields(recipe, packet: rawPacket, values: raw.metadata) {
-            throw XMPStoreError.metadataSourceOverridesSave(MetadataReadOrder.Source.raw.rawValue)
-        }
+        // The JPEG supplies the reviewed values without becoming a destination.
+        try MetadataRules.validatePriority(
+            recipe, order: priority, primaryExtension: primary.suffix,
+            image: { $0 == .raw ? primary.name : jpeg.name },
+            targets: embedsRAW ? [primary.name, jpeg.name] : [jpeg.name], writesSidecar: policy.writesSidecar,
+            sidecar: { destination }, embedded: { _ in (rawPacket, raw.metadata) }
+        )
         let edits = try changes(photo, policy: policy, recipe: recipe, order: options.order, importing: true)
         return (differences, edits)
     }

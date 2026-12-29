@@ -140,7 +140,7 @@ extension SlugWorkerTests {
             XCTAssertEqual(removal.folder?.opened, [])
             XCTAssertFalse(FileManager.default.fileExists(atPath: source.path))
             let reader = try SlugWorker(root: root, expected: Directory.identifier(root), state: state)
-            _ = try reader.execute(.hello(version: 1))
+            _ = try reader.execute(.hello(version: SlugWire.version))
             guard case .trashBatches(let items) = try reader.execute(.listTrashWithFolders) else { return XCTFail("Missing Server Trash") }
             // Earlier clients understand only photo batches.
             guard case .trashBatches(let legacy) = try reader.execute(.listTrash) else { return XCTFail("Missing list") }

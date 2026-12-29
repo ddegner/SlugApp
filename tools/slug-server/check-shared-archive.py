@@ -1,12 +1,15 @@
 """Exercise the Linux worker as a different UID on a disposable Btrfs or ext4 folder."""
 import argparse
 import json
+import runpy
 import os
 from pathlib import Path
 import struct
 import subprocess
 import tempfile
 import uuid
+
+greeting = runpy.run_path(str(Path(__file__).resolve().parents[1] / "slug-server/release.py"))["greeting"]
 
 
 def call(proc, command):
@@ -51,7 +54,7 @@ def exercise(stage, image, jpeg, policy, access, shared, allowed):
                 "-e", f"SLUG_SHARED_ARCHIVE={int(shared)}", image, "/Photos",
                 f"{state.st_dev}:{state.st_ino}", "/receipts"]
         with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as worker:
-            assert call(worker, {"hello": {"version": 1}})["hello"]["_0"]["writable"]
+            assert call(worker, {"hello": greeting})["hello"]["_0"]["writable"]
             rows = call(worker, {"list": {"path": []}})["folder"]["_0"]["photos"]
             row, = rows
             patch = {f: {"unchanged": {}} for f in ("label", "headline", "creator", "credit", "copyright", "keywords")}

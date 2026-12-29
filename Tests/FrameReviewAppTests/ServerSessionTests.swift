@@ -590,6 +590,35 @@ struct ServerSessionTests {
         }
     }
 
+    @Test func aLongSaveCanStopWithoutLosingItsPlaceOrSplittingUndo() async throws {
+        try await fixture(count: 40) { root, workspace, session, server in
+            let target = Array(server.tab.captures.dropLast())
+            let other = try #require(server.tab.captures.last)
+            let focus = server.tab.focused?.id
+            let selection = server.tab.selection
+            await session.holdSaves(true)
+            defer { Task { await session.holdSaves(false) } }
+            let task = workspace.registerReviewMark(.rating(4), for: target, in: server.tab, mode: .grid)
+            try await eventually { server.saveStatus != nil }
+            let status = try #require(server.saveStatus)
+            server.requestViewportFields([other.id])
+            try await eventually { server.fields[other.id] != nil }
+            workspace.stopJob(status)
+            #expect(server.saveStatus?.phase == .stopping)
+            await session.holdSaves(false)
+            await task?.value
+            #expect(server.saveStatus == nil && server.pending == nil)
+            #expect(server.message?.contains("stopped") == true)
+            #expect(server.tab.focused?.id == focus && server.tab.selection == selection)
+            let files = try FileManager.default.contentsOfDirectory(atPath: root.path)
+            #expect((1...32).contains(files.filter { $0.hasSuffix(".xmp") }.count))
+            #expect(server.undo.count == 1)
+            server.history(.undo)
+            try await eventually { !server.busy }
+            #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).count == 40)
+        }
+    }
+
     @Test func realBatchNamesUnattemptedPhotos() async throws {
         try await fixture(count: 3) { root, workspace, session, server in
             await session.delayReads(true)

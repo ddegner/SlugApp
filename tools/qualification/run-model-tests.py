@@ -69,10 +69,13 @@ def main(stage):
     results = []
     groups = [("pure-models", "^(FrameReviewCoreTests\\.|(" + "|".join(map(re.escape, pure)) + ")/)", False)]
     groups.insert(0, ("metadata", r"^FrameReviewMetadataTests\.", False))
+    groups.insert(1, ("slug-worker", r"^SlugWorkerTests\.", False))
     groups += [(suite.split(".")[-1], "^" + re.escape(suite) + "/", True) for suite in native]
     discovered = re.findall(r"^([A-Za-z0-9_]+Tests\.[^\s/]+/.*)$", discovery.read_text(), re.M)
     unmatched = [test for test in discovered if sum(bool(re.search(pattern, test)) for _, pattern, _ in groups) != 1]
     empty = [group for group, pattern, _ in groups if not any(re.search(pattern, test) for test in discovered)]
+    if arguments.require_cameras and "FrameReviewAppTests.ServerSessionTests" not in native:
+        sys.exit("Camera qualification requires the server comparison suite.")
     if unmatched or empty or not suites:
         sys.exit(f"Qualification coverage incomplete. Unmatched or duplicated tests {unmatched}, empty groups {empty}.")
     for name, pattern, serial in groups:
@@ -89,9 +92,9 @@ def main(stage):
         command = base + ["--skip-build", "--filter", pattern] + (["--no-parallel"] if serial else [])
         path = arguments.output / (name + ".log")
         code = run(command, path, 180)
-        if name == "pure-models" and arguments.require_cameras and code == 0:
+        if name == "ServerSessionTests" and arguments.require_cameras and code == 0:
             check = Path(__file__).with_name("check-camera-tests.py")
-            code = subprocess.run([sys.executable, check, path]).returncode
+            code = subprocess.run([sys.executable, check, arguments.output / "pure-models.log", path]).returncode
         if code == 0 and not re.search(r"(?:Executed [1-9]\d* tests?|Test run with [1-9]\d* tests?)", path.read_text(errors="replace")):
             print(f"No executed tests for {name}", file=sys.stderr)
             code = 1
