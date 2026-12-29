@@ -28,7 +28,9 @@ struct CommandSearchTests {
                                   ("look up missing location data", .autoLocation), ("natural earth", .autoLocation),
                                   ("offline city data", .cities), ("overture maps", .cities), ("add country", .cities),
                                   ("geoapify", .online), ("look up missing cities online", .online),
-                                  ("geoapify api", .geoKey), ("caption writer", .creator("Caption Writer")),
+                                  ("geoapify api", .geoKey), ("reverse geocoding api", .geoKey),
+                                  ("photo GPS on ingest", .autoLocation), ("use my location", .cities),
+                                  ("caption writer", .creator("Caption Writer")),
                                   ("shortcut set", .shortcutSet), ("files to copy", .components),
                                   ("photo orientation", .orientation), ("errors only", .errors),
                                   ("add destination", .addDestination), ("incremental ingest", .incremental)] {

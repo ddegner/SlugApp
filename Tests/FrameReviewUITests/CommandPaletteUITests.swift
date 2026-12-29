@@ -318,12 +318,12 @@ final class CommandPaletteUITests: XCTestCase {
         let app = fixture.app
         let search = try await openPalette(in: fixture)
         search.typeText("geoapify api")
-        let option = result("control-Settings → Location Data → Geoapify API key", in: app)
+        let option = result("control-Settings → Location Data → Geoapify API key for reverse geocoding", in: app)
         try await fixture.wait { option.isHittable }
         option.click()
         let field = app.secureTextFields["locationAPIKey"]
         try await fixture.wait { field.isHittable && field.isEnabled }
-        XCTAssertEqual(app.switches["locationOnline"].value as? Int, 0)
+        XCTAssertEqual(app.descendants(matching: .any)["locationOnline"].firstMatch.value as? Int, 0)
         XCTAssertTrue(app.buttons["Save Key"].exists)
         XCTAssertFalse(app.buttons["Enable"].exists)
     }

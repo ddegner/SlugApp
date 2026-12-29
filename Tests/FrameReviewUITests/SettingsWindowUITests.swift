@@ -16,7 +16,7 @@ final class SettingsWindowUITests: XCTestCase {
         app.launchEnvironment["FRAME_REVIEW_UI_APPEARANCE"] = appearance.rawValue
         try await fixture.start(openPreview: false)
         app.typeKey(",", modifierFlags: .command)
-        let window = app.windows.containing(.any, identifier: "Keyboard Shortcuts").firstMatch
+        let window = app.windows.containing(.button, identifier: "Keyboard Shortcuts").firstMatch
         try await fixture.wait { window.exists }
         let width = window.frame.width
         let panes = [
@@ -28,9 +28,9 @@ final class SettingsWindowUITests: XCTestCase {
         ]
 
         for (name, control) in panes {
-            let tab = window.descendants(matching: .any)[name].firstMatch
+            let tab = window.toolbars.buttons[name].firstMatch
             try await fixture.wait { tab.exists && tab.isHittable }
-            if name != "Review" { tab.click() }
+            tab.click()
             try await fixture.wait { control.exists && control.isHittable }
             XCTAssertEqual(window.frame.width, width, name)
             if name == "Location Data" {
@@ -48,9 +48,20 @@ final class SettingsWindowUITests: XCTestCase {
             }
             if name == "Creator Details" {
                 let country = window.textFields["Country"]
-                try await fixture.wait { country.exists && country.isHittable }
-                XCTAssertEqual(window.textFields["Credit"].label, "Credit")
-                XCTAssertLessThan(country.frame.maxY, control.frame.minY)
+                let heading = window.staticTexts["Default Fields"]
+                let credit = window.textFields["Credit"]
+                try await fixture.wait { credit.isHittable && country.isHittable && heading.exists }
+                XCTAssertEqual(credit.label, "Credit")
+                XCTAssertEqual(control.frame.midY, heading.frame.midY, accuracy: 2)
+                XCTAssertGreaterThan(control.frame.midX, window.frame.maxX - 60)
+                XCTAssertLessThan(control.frame.maxY, credit.frame.minY)
+                XCTAssertTrue(window.buttons["Save Details"].isHittable)
+                XCTAssertLessThan(country.frame.maxY, window.buttons["Save Details"].frame.minY)
+                control.click()
+                let sheet = window.sheets.firstMatch
+                try await fixture.wait { sheet.staticTexts["Shown"].exists && sheet.buttons["Cancel"].isHittable }
+                sheet.buttons["Cancel"].click()
+                try await fixture.wait { !sheet.exists && control.isHittable }
             }
             let image = XCTAttachment(screenshot: window.screenshot())
             image.name = "\(appearance == .aqua ? "Light" : "Dark")-\(name)"
@@ -65,24 +76,41 @@ final class SettingsWindowUITests: XCTestCase {
         let app = fixture.app
         try await fixture.start(openPreview: false)
         app.typeKey(",", modifierFlags: .command)
-        let tab = app.windows.descendants(matching: .any)["Location Data"].firstMatch
+        let tab = app.windows.toolbars.buttons["Location Data"].firstMatch
         try await fixture.wait { tab.isHittable }
         tab.click()
         let gps = app.switches["locationGPS"]
-        let online = app.switches["locationOnline"]
+        let online = app.descendants(matching: .any)["locationOnline"].firstMatch
         let countries = app.buttons["locationCountries"]
         try await fixture.wait { gps.isHittable && countries.isHittable && online.isHittable && online.isEnabled }
         XCTAssertEqual(gps.value as? Int, 1)
+        XCTAssertTrue(app.staticTexts["Fill missing place names from photo GPS on ingest"].exists)
         XCTAssertEqual(online.value as? Int, 0)
         countries.click()
         let file = app.buttons["Import File…"]
         try await fixture.wait { file.isHittable && app.buttons["From Download Link…"].isHittable }
+        let picker = app.popUpButtons["locationCountry"]
+        let install = app.buttons["locationInstallCountry"]
+        XCTAssertTrue(app.buttons["locationUseMac"].isHittable)
+        XCTAssertTrue(picker.isHittable)
+        let placeholder = picker.value as? String
+        picker.click()
+        app.typeKey(.downArrow, modifierFlags: [])
+        app.typeKey(.return, modifierFlags: [])
+        try await fixture.wait { install.isHittable && install.isEnabled }
+        XCTAssertNotEqual(picker.value as? String, placeholder)
+        XCTAssertTrue(app.staticTexts["City boundaries can take several hundred MB to download."].exists)
+        let image = XCTAttachment(screenshot: app.windows.containing(.any, identifier: "locationCountry").firstMatch.screenshot())
+        image.name = "Overture country selection"
+        image.lifetime = .keepAlways
+        add(image)
         app.buttons["Done"].click()
         try await fixture.wait { !file.exists && online.isHittable }
         online.click()
         let key = app.secureTextFields["locationAPIKey"]
         let enable = app.buttons["Enable"]
         try await fixture.wait { key.isHittable && enable.exists }
+        XCTAssertEqual(key.label, "Geoapify API key for reverse geocoding")
         XCTAssertTrue(app.staticTexts["Send GPS coordinates to Geoapify?"].exists)
         XCTAssertFalse(enable.isEnabled)
         XCTAssertEqual(online.value as? Int, 0)

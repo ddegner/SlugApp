@@ -135,15 +135,8 @@ struct LocationDataSettings: View {
     @State private var isDownloading = false
     @State private var message: String?
 
-    private var bundledCityPacks: [URL] {
-        (Bundle.main.urls(forResourcesWithExtension: "sqlite", subdirectory: "Location Packs") ?? [])
-            .sorted { countryName(for: $0).localizedStandardCompare(countryName(for: $1)) == .orderedAscending }
-    }
-
-    private var availableCityPacks: [URL] {
-        let installed = Set(packs.map(\.countryCode))
-        return bundledCityPacks.filter { !installed.contains(countryCode(for: $0)) }
-    }
+    private static let bundledCityPacks = Bundle.main.urls(forResourcesWithExtension: "sqlite",
+                                                           subdirectory: "Location Packs") ?? []
 
     var body: some View {
         SettingsForm {
@@ -248,6 +241,8 @@ struct LocationDataSettings: View {
 
     private var countryPacks: some View {
         VStack(alignment: .leading, spacing: 12) {
+            LocationCountryPicker(installed: Set(packs.map(\.countryCode)), bundled: Self.bundledCityPacks,
+                                  install: installCountry)
             ForEach(packs, id: \.countryCode) { pack in
                 HStack {
                     VStack(alignment: .leading, spacing: 3) {
@@ -265,18 +260,6 @@ struct LocationDataSettings: View {
                     .help("Remove the offline city pack for \(countryName(pack.countryCode))")
                 }
             }
-            ForEach(isLoadingPacks ? [] : availableCityPacks, id: \.self) { url in
-                HStack {
-                    Text(countryName(for: url))
-                    Spacer()
-                    Button("Install") {
-                        update("Installing city pack…") {
-                            try await library.install(from: url, expectingCountry: countryCode(for: url))
-                        }
-                    }
-                    .accessibilityLabel("Install \(countryName(for: url))")
-                }
-            }
             HStack {
                 Button("From Download Link…") { showsDownloadPrompt = true }
                 Button("Import File…") { showsImporter = true }
@@ -289,11 +272,20 @@ struct LocationDataSettings: View {
         .padding(.leading, 20)
     }
 
-    private func countryCode(for url: URL) -> String {
-        url.deletingPathExtension().lastPathComponent
+    private func installCountry(_ code: String, bundled: URL?) {
+        if let bundled {
+            update("Installing city pack…") {
+                try await library.install(from: bundled, expectingCountry: code)
+            }
+        } else {
+            let name = countryName(code)
+            update("Checking Overture Maps for \(name)…", downloading: true) {
+                try await LocationPackDownload.install(country: code, into: library) { status in
+                    activity = "\(name) · \(status)"
+                }
+            }
+        }
     }
-
-    private func countryName(for url: URL) -> String { countryName(countryCode(for: url)) }
 
     private func countryName(_ code: String) -> String {
         Locale.current.localizedString(forRegionCode: code) ?? code
@@ -317,6 +309,7 @@ struct LocationDataSettings: View {
             } catch is CancellationError {
                 return
             } catch {
+                guard !Task.isCancelled else { return }
                 message = error.localizedDescription
             }
         }

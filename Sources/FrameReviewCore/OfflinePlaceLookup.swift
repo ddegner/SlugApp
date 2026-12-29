@@ -48,6 +48,81 @@ public enum OfflinePlaceError: LocalizedError, Equatable, Sendable {
     }
 }
 
+/// Writes a private staging file. Only the pack library publishes it, after inspection.
+final class CityPackWriter {
+    private let db: OpaquePointer
+    private let country: String
+    private var hasCities = false
+
+    init(url: URL, country: String, release: String, attribution: String) throws {
+        try Data().write(to: url, options: .withoutOverwriting)
+        var connection: OpaquePointer?
+        let status = sqlite3_open_v2(url.path, &connection, SQLITE_OPEN_READWRITE, nil)
+        guard let connection else { throw OfflinePlaceError.invalidPack }
+        do {
+            try PlaceDatabase.check(status)
+            let setup = """
+                BEGIN;
+                PRAGMA application_id=\(PlaceDatabase.applicationID);
+                PRAGMA user_version=\(PlaceDatabase.formatVersion);
+                \(PlaceDatabase.schema.values.joined(separator: ";"));
+                """
+            try PlaceDatabase.check(sqlite3_exec(connection, setup, nil, nil, nil))
+            try PlaceDatabase.statement("INSERT INTO manifest VALUES(?,?,?)", in: connection) { stmt in
+                try PlaceDatabase.bind(country, to: stmt, at: 1)
+                try PlaceDatabase.bind(release, to: stmt, at: 2)
+                try PlaceDatabase.bind(attribution, to: stmt, at: 3)
+                try PlaceDatabase.check(sqlite3_step(stmt), expected: SQLITE_DONE)
+            }
+        } catch {
+            sqlite3_close(connection)
+            throw error
+        }
+        db = connection
+        self.country = country
+    }
+
+    deinit { sqlite3_close(db) }
+
+    func insert(feature: String, name: String, bounds: [Double], polygon: UnsafeRawBufferPointer) throws {
+        try Task.checkCancellation()
+        guard bounds.count == 4, (32...PlaceDatabase.maximumGeometryBytes).contains(polygon.count) else {
+            throw OfflinePlaceError.invalidPack
+        }
+        var length = compressBound(uLong(polygon.count))
+        var blob = Data(count: 4 + Int(length))
+        try blob.withUnsafeMutableBytes { (output: UnsafeMutableRawBufferPointer) in
+            output.storeBytes(of: UInt32(polygon.count).littleEndian, as: UInt32.self)
+            let status = compress2(output.baseAddress?.advanced(by: 4).assumingMemoryBound(to: UInt8.self), &length,
+                                   polygon.baseAddress?.assumingMemoryBound(to: UInt8.self), uLong(polygon.count), Z_DEFAULT_COMPRESSION)
+            guard status == Z_OK else { throw OfflinePlaceError.invalidPack }
+        }
+        try PlaceDatabase.statement("INSERT INTO places(kind,country,feature,name,geometry) VALUES('city',?,?,?,?)", in: db) { stmt in
+            try PlaceDatabase.bind(country, to: stmt, at: 1)
+            try PlaceDatabase.bind(feature, to: stmt, at: 2)
+            try PlaceDatabase.bind(name, to: stmt, at: 3)
+            try blob.withUnsafeBytes { bytes in
+                try PlaceDatabase.check(sqlite3_bind_blob(stmt, 4, bytes.baseAddress, Int32(length + 4), nil))
+                try PlaceDatabase.check(sqlite3_step(stmt), expected: SQLITE_DONE)
+            }
+        }
+        try PlaceDatabase.statement("INSERT INTO bounds VALUES(?,?,?,?,?)", in: db) { stmt in
+            try PlaceDatabase.check(sqlite3_bind_int64(stmt, 1, sqlite3_last_insert_rowid(db)))
+            for (index, value) in bounds.enumerated() {
+                try PlaceDatabase.check(sqlite3_bind_double(stmt, Int32(index + 2), value))
+            }
+            try PlaceDatabase.check(sqlite3_step(stmt), expected: SQLITE_DONE)
+        }
+        hasCities = true
+    }
+
+    func finish() throws {
+        try Task.checkCancellation()
+        guard hasCities else { throw OvertureCityPack.Issue.noCities }
+        try PlaceDatabase.check(sqlite3_exec(db, "COMMIT", nil, nil, nil))
+    }
+}
+
 /// An open, read-only snapshot. Packs are resolved explicitly and no network requests are made.
 public struct OfflinePlaceLookup: Sendable {
     private let baseline: PlaceDatabase
@@ -167,11 +242,11 @@ private struct PlaceMatches {
 }
 
 private final class PlaceDatabase: @unchecked Sendable {
-    private static let applicationID = 0x4652504C
-    private static let formatVersion = 1
+    fileprivate static let applicationID = 0x4652504C
+    fileprivate static let formatVersion = 1
     private static let maximumBytes = 1_000_000_000
-    private static let maximumGeometryBytes = 32 * 1_024 * 1_024
-    private static let schema = [
+    fileprivate static let maximumGeometryBytes = 32 * 1_024 * 1_024
+    fileprivate static let schema = [
         "manifest": "CREATE TABLE manifest(country TEXT NOT NULL, release TEXT NOT NULL, attribution TEXT NOT NULL)",
         "places": "CREATE TABLE places(id INTEGER PRIMARY KEY,kind TEXT NOT NULL,country TEXT NOT NULL,"
                   + "feature TEXT NOT NULL,name TEXT NOT NULL,geometry BLOB NOT NULL)",
@@ -301,7 +376,7 @@ private final class PlaceDatabase: @unchecked Sendable {
         }
     }
 
-    private static func statement<T>(_ sql: String, in connection: OpaquePointer,
+    fileprivate static func statement<T>(_ sql: String, in connection: OpaquePointer,
                                      _ run: (OpaquePointer) throws -> T) throws -> T {
         var statement: OpaquePointer?
         try check(sqlite3_prepare_v2(connection, sql, -1, &statement, nil))
@@ -318,7 +393,7 @@ private final class PlaceDatabase: @unchecked Sendable {
         return value
     }
 
-    private static func bind(_ value: String, to stmt: OpaquePointer, at index: Int32) throws {
+    fileprivate static func bind(_ value: String, to stmt: OpaquePointer, at index: Int32) throws {
         try check(sqlite3_bind_text(stmt, index, value, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self)))
     }
 
@@ -329,7 +404,7 @@ private final class PlaceDatabase: @unchecked Sendable {
         return false
     }
 
-    private static func check(_ status: Int32, expected: Int32 = SQLITE_OK) throws {
+    fileprivate static func check(_ status: Int32, expected: Int32 = SQLITE_OK) throws {
         guard status == expected else { throw OfflinePlaceError.invalidPack }
     }
 

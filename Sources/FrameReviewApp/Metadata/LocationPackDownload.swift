@@ -5,6 +5,27 @@ enum LocationPackDownload {
     // Frame Review's SQLite pack reader enforces the same limit.
     private static let maximumByteCount: Int64 = 1_000_000_000
 
+    static func install(country: String, into library: LocationPackLibrary,
+                        status: @escaping @MainActor @Sendable (String) -> Void) async throws -> [OfflinePlacePack] {
+        let manager = FileManager.default
+        let folder = manager.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try manager.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: folder) }
+        let file = folder.appending(path: "Cities.sqlite")
+        try await OvertureCityPack.download(country: country, to: file) { progress in
+            switch progress {
+            case .checking(let done, let count):
+                await status("Checking coverage… \(done) of \(count)")
+            case .downloading(let done, let total):
+                let size = ByteCountFormatter.string(fromByteCount: Int64(total), countStyle: .file)
+                await status("Downloading \(size)… \(done * 100 / total)%")
+            }
+        }
+        try Task.checkCancellation()
+        await status("Installing city pack…")
+        return try await library.install(from: file, expectingCountry: country)
+    }
+
     static func url(from text: String) -> URL? {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let components = URLComponents(string: text),

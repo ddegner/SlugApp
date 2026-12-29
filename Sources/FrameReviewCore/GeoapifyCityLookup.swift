@@ -1,5 +1,13 @@
 import Foundation
 
+final class NoRedirects: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                    completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
 public struct GeoapifyCitySuggestion: Equatable, Sendable {
     public let city: String
     public let region: String?
@@ -42,7 +50,7 @@ public actor GeoapifyCityLookup {
 
         public var errorDescription: String? {
             switch self {
-            case .missingAPIKey: "Add a Geoapify API key in Location Data settings."
+            case .missingAPIKey: "Add a Geoapify API key for reverse geocoding in Location Data settings."
             case .authorization: "Geoapify rejected the API key. Check Location Data settings."
             case .quota: "Geoapify lookup reached its request limit. Offline location data is still available."
             case .unavailable: "Geoapify lookup was unavailable. Offline location data is still available."
@@ -299,14 +307,6 @@ public actor GeoapifyCityLookup {
                       result.distance.map({ (0...25_000).contains($0) }) ?? true else { return false }
                 return confidence != nil || result.distance != nil
             }
-        }
-    }
-
-    private final class NoRedirects: NSObject, URLSessionTaskDelegate {
-        func urlSession(_ session: URLSession, task: URLSessionTask,
-                        willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
-                        completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
-            completionHandler(nil)
         }
     }
 

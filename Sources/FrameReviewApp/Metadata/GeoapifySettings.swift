@@ -107,8 +107,8 @@ struct GeoapifyLocationSettings: View {
 
     var body: some View {
         LocationSourceRow(
-            source: Text("[\(CommandOption.online.title)](https://www.geoapify.com/)"),
-            coverage: "Online",
+            source: Text("[\(CommandOption.online.title)](https://apidocs.geoapify.com/docs/geocoding/reverse-geocoding/)"),
+            coverage: "Online · Reverse geocoding",
             example: Text("If no city matches offline"),
             detail: "High-confidence city matches only",
             fallback: true
@@ -116,7 +116,7 @@ struct GeoapifyLocationSettings: View {
             if hasKey && editor == nil {
                 Button("Key…") { editor = .manage }
                     .buttonStyle(.bordered)
-                    .accessibilityLabel("Manage Geoapify API key")
+                    .accessibilityLabel("Manage \(CommandOption.geoKey.title)")
             }
             Toggle("Look up missing cities online", isOn: online)
                 .toggleStyle(.switch)
@@ -143,7 +143,7 @@ struct GeoapifyLocationSettings: View {
     private func keyEditor(_ mode: Editor) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                let label = hasKey ? "Replacement API key" : CommandOption.geoKey.title
+                let label = CommandOption.geoKey.title
                 Text(label).accessibilityHidden(true)
                 SecureField(label, text: $keyInput)
                     .labelsHidden()
@@ -155,9 +155,9 @@ struct GeoapifyLocationSettings: View {
                 if working {
                     ProgressView().controlSize(.small).accessibilityLabel("Accessing macOS Keychain")
                 }
-                Link("Get a Key", destination: URL(string: "https://www.geoapify.com/get-started-with-maps-api/")!)
+                Link("Get a Key", destination: URL(string: "https://myprojects.geoapify.com/")!)
                     .buttonStyle(.link)
-                    .accessibilityLabel("Get a Geoapify API Key")
+                    .accessibilityLabel("Get a \(CommandOption.geoKey.title)")
             }
             HStack {
                 if mode == .enable {

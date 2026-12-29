@@ -119,25 +119,32 @@ struct CreatorDefaultsSettings: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            HStack(spacing: 4) {
+                Text("Default Fields")
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                InspectorEditButton(title: CommandOption.creatorFields.title) { editingFields = true }
+                    .focusable(false)
+                    .commandOption(.creatorFields)
+            }
+            .padding(.leading, 30)
+            .padding(.trailing, 20)
+            .padding(.top, 12)
+            .padding(.bottom, 4)
             // A grouped Form adds a second accessibility label to each editor in the grid.
             ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("Default Fields")
-                        .font(.headline)
-                        .accessibilityAddTraits(.isHeader)
-                        .padding(.horizontal, 10)
-                    MetadataFieldsGrid(workspace.metadataLayout(for: .creator).assignment) { field in
-                        MetadataTemplateFieldRow(template: $template, field: field)
-                            .commandOption(.creator(field.title))
-                    }
-                    .padding(10)
-                    .background(.quaternary.opacity(0.35), in: .rect(cornerRadius: 12))
+                MetadataFieldsGrid(workspace.metadataLayout(for: .creator).assignment) { field in
+                    MetadataTemplateFieldRow(template: $template, field: field)
+                        .commandOption(.creator(field.title))
                 }
-                .padding(20)
+                .environment(\.isSidebarTemplate, true)
+                .font(SidebarTypography.item)
+                .padding(10)
+                .background(.quaternary.opacity(0.35), in: .rect(cornerRadius: 12))
+                .padding([.horizontal, .bottom], 20)
             }
             SettingsFooter {
-                Button(CommandOption.creatorFields.title) { editingFields = true }
-                    .commandOption(.creatorFields)
                 Spacer()
                 if let error = template.validationError {
                     Text(error.localizedDescription).font(.callout).foregroundStyle(.red)

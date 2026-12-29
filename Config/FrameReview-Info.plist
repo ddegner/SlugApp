@@ -30,6 +30,12 @@
     <string>public.app-category.photography</string>
     <key>NSAppleEventsUsageDescription</key>
     <string>Allow this app to add selected photos to Capture One catalogs and send files through apps such as Transmit.</string>
+    <key>NSLocationUsageDescription</key>
+    <string>Suggest an offline city pack for the country this Mac is in. Your location stays on this Mac.</string>
+    <key>NSLocationWhenInUseUsageDescription</key>
+    <string>Suggest an offline city pack for the country this Mac is in. Your location stays on this Mac.</string>
+    <key>NSLocationDefaultAccuracyReduced</key>
+    <true/>
     <key>AppSubtitle</key>
     <string>$(APP_SUBTITLE)</string>
     <key>AppAboutText</key>
