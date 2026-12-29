@@ -47,6 +47,9 @@ struct FrameReviewApp: App {
                             let configuration = ReviewLaunchConfiguration.current
                             workspace = Workspace(supportDirectory: configuration.supportDirectory,
                                                   startup: snapshot, defaults: configuration.defaults)
+                            #if SLUG_GITHUB
+                            workspace?.updates.start()
+                            #endif
                         }
                 }
             }
@@ -326,9 +329,21 @@ private final class ReviewApplicationDelegate: NSObject, NSApplicationDelegate, 
             return .terminateCancel
         }
         isWaitingToQuit = true
-        let preparation = workspace.prepareToQuit(confirm: Self.confirmQuit)
+        #if SLUG_GITHUB
+        let finishExport = workspace.updates.driver.phase.waitForExport
+        #else
+        let finishExport = false
+        #endif
+        let preparation = workspace.prepareToQuit(finishExport: finishExport, confirm: Self.confirmQuit)
         Task { @MainActor in
             let finished = await preparation.value
+            #if SLUG_GITHUB
+            // An update can finish downloading during a quit decision or a slow save.
+            if finished, workspace.updates.driver.phase.waitForExport, workspace.exports.isWorking {
+                await workspace.exports.waitForCompletion()
+                await workspace.jobLog.flush()
+            }
+            #endif
             isWaitingToQuit = false
             sender.reply(toApplicationShouldTerminate: finished)
         }
@@ -353,6 +368,11 @@ private final class ReviewApplicationDelegate: NSObject, NSApplicationDelegate, 
         case .finishMove:
             alert.messageText = "Finish Move and Open before quitting?"
             alert.informativeText = "Slug: will finish moving the photos and open them in the selected application before quitting."
+            action = "Finish and Quit"
+            destructive = false
+        case .finishExport:
+            alert.messageText = "Finish exporting before quitting?"
+            alert.informativeText = "Slug: will wait for the exporter to finish and save the results before quitting."
             action = "Finish and Quit"
             destructive = false
         case .interruptExport(let includesTransfer, let isRename):

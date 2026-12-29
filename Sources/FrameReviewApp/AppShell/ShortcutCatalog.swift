@@ -189,6 +189,9 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
     case folderBack, folderForward, jumpToNewest
     case openFolderInFinder, folderInfo, copyFolderPath, duplicateFolder, renameFolder, trashFolder, moveServerFolder
     case settings, reviewSettings, metadataSettings, locationSettings
+    #if SLUG_GITHUB
+    case checkForUpdates
+    #endif
     case ingest, rename, copyPhotos, copyOnServer, duplicatePhotos, exportPhotos
     case exportPrimaryDestination, exportSecondaryDestination, exportThirdDestination, exportFourthDestination
     case printPhotos, revealInFinder, moveToTrash
@@ -225,7 +228,14 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
         }
     }
 
-    static let configurableCommands = allCases.filter {
+    // Shortcut sets can move between distributions.
+    #if SLUG_GITHUB
+    static let sharedCommands = allCases.filter { $0 != .checkForUpdates }
+    #else
+    static let sharedCommands = allCases
+    #endif
+
+    static let configurableCommands = sharedCommands.filter {
         $0.nativeChord == nil && $0 != .tag && $0 != .untag
     }
 
@@ -281,6 +291,9 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
 
     var scope: ShortcutScope {
         switch self {
+        #if SLUG_GITHUB
+        case .checkForUpdates: .application
+        #endif
         case .openFolder, .openSlugServer, .addServerFolder, .ingest, .settings, .shortcutSettings, .setCreatorDetails,
              .reviewSettings, .metadataSettings, .locationSettings, .showContactSheet, .showPreview, .showLog,
              .showShortcutHelp, .printKeyboardShortcuts, .customizeExportPlugins: .application
@@ -333,6 +346,9 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
              .findByFilename, .findCommands, .undoReview, .redoReview: "Edit"
         case .openParentFolder: "File"
         case .settings: AppMetadata.displayName
+        #if SLUG_GITHUB
+        case .checkForUpdates: AppMetadata.displayName
+        #endif
         case .shortcutSettings, .reviewSettings, .metadataSettings, .locationSettings: "Settings"
         case .duplicateFolder, .renameFolder, .trashFolder, .moveServerFolder, .folderInfo, .openFolderInFinder, .copyFolderPath: "Folder Context Menu"
         case .editFieldLayout: "Details"
@@ -424,6 +440,9 @@ enum ShortcutCommand: String, CaseIterable, Codable, Identifiable, Sendable {
         case .trashFolder: FolderMutation.trash.title
         case .moveServerFolder: "Move Folder…"
         case .settings: "Settings"
+        #if SLUG_GITHUB
+        case .checkForUpdates: "Check for Updates…"
+        #endif
         case .reviewSettings: "Review Settings"
         case .metadataSettings: "Metadata Settings"
         case .locationSettings: "Location Data Settings"

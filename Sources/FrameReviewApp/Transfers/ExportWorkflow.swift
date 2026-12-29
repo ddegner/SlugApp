@@ -567,6 +567,10 @@ final class ExportWorkflow {
         }
     }
 
+    func waitForCompletion() async {
+        await task?.value
+    }
+
     func stopForQuit() async {
         // Once submitted, macOS owns the handoff. Wait for its acknowledgment.
         if serverHandoff?.canStop == true { applicationOpenTask?.cancel() }

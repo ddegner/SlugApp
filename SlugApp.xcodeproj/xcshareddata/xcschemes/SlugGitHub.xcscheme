@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Scheme LastUpgradeVersion="2720" version="1.7">
+  <BuildAction parallelizeBuildables="YES" buildImplicitDependencies="YES">
+    <PreActions>
+      <ExecutionAction ActionType="Xcode.IDEStandardExecutionActionsCore.ExecutionActionType.ShellScriptAction">
+        <ActionContent title="Prepare pinned Sparkle" scriptText="/usr/bin/python3 -IB &quot;$PROJECT_DIR/tools/sparkle.py&quot;&#10;">
+          <EnvironmentBuildable>
+            <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="F20000000000000000000004" BuildableName="Slug:.app" BlueprintName="SlugGitHub" ReferencedContainer="container:SlugApp.xcodeproj"/>
+          </EnvironmentBuildable>
+        </ActionContent>
+      </ExecutionAction>
+    </PreActions>
+    <BuildActionEntries>
+      <BuildActionEntry buildForTesting="YES" buildForRunning="YES" buildForProfiling="YES" buildForArchiving="YES" buildForAnalyzing="YES">
+        <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="F20000000000000000000004" BuildableName="Slug:.app" BlueprintName="SlugGitHub" ReferencedContainer="container:SlugApp.xcodeproj"/>
+      </BuildActionEntry>
+    </BuildActionEntries>
+  </BuildAction>
+  <TestAction buildConfiguration="GitHub"/>
+  <LaunchAction buildConfiguration="GitHub" selectedDebuggerIdentifier="Xcode.DebuggerFoundation.Debugger.LLDB" selectedLauncherIdentifier="Xcode.DebuggerFoundation.Launcher.LLDB">
+    <BuildableProductRunnable runnableDebuggingMode="0">
+      <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="F20000000000000000000004" BuildableName="Slug:.app" BlueprintName="SlugGitHub" ReferencedContainer="container:SlugApp.xcodeproj"/>
+    </BuildableProductRunnable>
+  </LaunchAction>
+  <ProfileAction buildConfiguration="GitHub">
+    <BuildableProductRunnable runnableDebuggingMode="0">
+      <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="F20000000000000000000004" BuildableName="Slug:.app" BlueprintName="SlugGitHub" ReferencedContainer="container:SlugApp.xcodeproj"/>
+    </BuildableProductRunnable>
+  </ProfileAction>
+  <AnalyzeAction buildConfiguration="GitHub"/>
+  <ArchiveAction buildConfiguration="GitHub" revealArchiveInOrganizer="YES"/>
+</Scheme>

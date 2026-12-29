@@ -779,7 +779,11 @@ enum WorkspaceSettingsPane {
 
     var height: CGFloat {
         switch self {
+        #if SLUG_GITHUB
+        case .review: 476
+        #else
         case .review: 312
+        #endif
         case .metadata: 460
         case .locationData: 448
         case .creatorDefaults, .shortcuts: 612
@@ -848,6 +852,9 @@ struct SettingsView: View {
                 Toggle("Open Ingest when a memory card is connected", isOn: $workspace.preferences.opensIngestForMemoryCards)
                     .commandOption(.card)
             }
+            #if SLUG_GITHUB
+            GitHubUpdateSettings(updates: workspace.updates)
+            #endif
         }
         .onChange(of: workspace.preferences) { _, _ in workspace.savePreferences() }
     }

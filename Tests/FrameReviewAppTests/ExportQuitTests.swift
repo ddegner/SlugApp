@@ -5,6 +5,40 @@ import Testing
 
 @MainActor
 struct ExportQuitTests {
+    @Test func preparedUpdateWaitsForTheExporterWithoutInterruptingIt() async throws {
+        let fixture = try await Fixture()
+        defer { fixture.remove() }
+        let id = try await fixture.start(hold: true)
+        let workspace = fixture.workspace
+        let stayed = await workspace.prepareToQuit(finishExport: true) { prompt in
+            #expect(prompt == .finishExport)
+            return false
+        }.value
+        #expect(!stayed && !workspace.isQuitting && fixture.workflow.isWorking)
+
+        var prompts: [Workspace.QuitPrompt] = []
+        let quit = workspace.prepareToQuit(finishExport: true) { prompt in
+            prompts.append(prompt)
+            return true
+        }
+        try await Self.waitUntil { !prompts.isEmpty }
+        #expect(prompts == [.finishExport])
+        #expect(workspace.isQuitting && !workspace.isStoppingTransferForQuit)
+        #expect(!fixture.hasStopMarker(id))
+        let repeated = workspace.prepareToQuit { _ in
+            Issue.record("A repeated Quit must share the ongoing preparation.")
+            return false
+        }
+        try fixture.releaseHelper()
+        #expect(await quit.value)
+        #expect(await repeated.value)
+        #expect(!fixture.workflow.isWorking)
+        let receipt = try await fixture.reopened.record(id)
+        #expect(receipt.runnerReturned && receipt.interruptedOnQuit != true)
+        #expect(receipt.accepted == 1 && receipt.pending == 1)
+        #expect(!fixture.hasStaging(id))
+    }
+
     @Test(arguments: [false, true])
     func keepWorkingLeavesTheExportAndAnyTransferRunning(_ includesTransfer: Bool) async throws {
         let fixture = try await Fixture()

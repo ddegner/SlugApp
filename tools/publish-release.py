@@ -18,7 +18,8 @@ import tarfile
 import zipfile
 
 
-REPOSITORY = "ddegner/SlugApp"
+SPARKLE = runpy.run_path(str(Path(__file__).with_name("sparkle.py")))
+REPOSITORY = SPARKLE["REPOSITORY"]
 SERVER = Path(__file__).resolve().parent / "slug-server"
 RELEASE = runpy.run_path(str(SERVER / "release.py"))
 BUNDLE = runpy.run_path(str(SERVER / "bundle.py"))
@@ -80,6 +81,7 @@ def verify_distribution(archive):
         verify_versions(app)
         subprocess.run(["/usr/bin/xcrun", "stapler", "validate", app], check=True)
         subprocess.run(["/usr/bin/syspolicy_check", "distribution", app], check=True)
+        return SPARKLE["verify_github_app"](app)
 
 
 def archive_and_checksum(archive):
@@ -190,8 +192,10 @@ def prepare_assets(args, directory):
 
     archive = directory / ARCHIVE_NAME
     shutil.copyfile(source, archive)
-    verify_distribution(archive)
+    info = verify_distribution(archive)
     assets = archive_and_checksum(archive)
+    feed = SPARKLE["write_appcast"](archive, tag, info, SPARKLE["release_signer"](), args.prerelease)
+    assets[feed] = sha256(feed)
     assets.update(prepare_server(args, directory))
     return assets
 

@@ -24,6 +24,12 @@ enum ReviewWindow: String, Codable {
 
 @MainActor @Observable
 final class Workspace {
+    #if SLUG_GITHUB
+    let updates = GitHubUpdates { version in
+        (try? SlugWire.checkVersion(app: version, server: SlugWire.version)) == nil && !SlugProfile.accounts().isEmpty
+    }
+    #endif
+
     typealias FolderScanner = (URL, [PhotoCapture]?, (@Sendable (FolderScanMilestone) -> Void)?)
         -> AsyncThrowingStream<FolderScan, any Error>
 
@@ -175,7 +181,7 @@ final class Workspace {
     var runningTransfer: Bool { transferTask != nil || exports.applicationMoveTask != nil }
 
     enum QuitPrompt: Equatable {
-        case finishTemplate, discardTemplate, finishMove
+        case finishTemplate, discardTemplate, finishMove, finishExport
         case interruptExport(includesTransfer: Bool, isRename: Bool)
         case stopTransfer(isRename: Bool)
         case stopPrint(settingsOpen: Bool)
@@ -519,7 +525,8 @@ final class Workspace {
         }
     }
 
-    func prepareToQuit(confirm: @escaping @MainActor (QuitPrompt) -> Bool = { _ in false }) -> Task<Bool, Never> {
+    func prepareToQuit(finishExport: Bool = false,
+                       confirm: @escaping @MainActor (QuitPrompt) -> Bool = { _ in false }) -> Task<Bool, Never> {
         if let quitPreparation { return quitPreparation }
         serverReview?.endMetadataEditing()
         let move = exports.applicationMoveTask
@@ -539,6 +546,10 @@ final class Workspace {
                   selectionMetadataState.departure == nil, pendingMetadataEdit() == nil else { return false }
             if let move {
                 guard confirm(.finishMove), case .success = await move.result else { return false }
+            }
+            if finishExport && exports.isWorking {
+                guard confirm(.finishExport) else { return false }
+                await exports.waitForCompletion()
             }
             let hasTransfer = transferTask != nil || transferCommitTask != nil || dialog?.acceptedInputs != nil
                 || !transferWorkflow.inlinePreparations.isEmpty || dialog?.isStartingIngest == true

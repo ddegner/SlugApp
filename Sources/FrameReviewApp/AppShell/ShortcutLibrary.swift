@@ -422,7 +422,7 @@ private struct ShortcutSetDocument: Codable {
         schemaVersion = 1
         name = preset.name
         basePresetID = preset.basePresetID
-        commands = ShortcutCommand.allCases.map { CommandBinding(command: $0, binding: preset.bindings[$0]) }
+        commands = ShortcutCommand.sharedCommands.map { CommandBinding(command: $0, binding: preset.bindings[$0]) }
     }
 
     func validatedBindings() throws -> [ShortcutCommand: ShortcutChord] {
@@ -441,7 +441,7 @@ private struct ShortcutSetDocument: Codable {
                 throw ShortcutLibraryError.conflict(conflict)
             }
         }
-        let missing = Set(ShortcutCommand.allCases).subtracting(seen)
+        let missing = Set(ShortcutCommand.sharedCommands).subtracting(seen)
         let surveyCommands: [ShortcutCommand] = [.survey, .surveyOnSecondDisplay, .untagAll, .removeFromSurvey]
         // A previous release can omit an entire group. Reject truncated groups.
         let groups: [Set<ShortcutCommand>] = [

@@ -13,6 +13,13 @@
 		F00000000000000000000025 /* ThirdParty/LibRaw in Resources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000024 /* ThirdParty/LibRaw */; };
 		F10000000000000000000001 /* FrameReviewCore in Frameworks */ = {isa = PBXBuildFile; productRef = F0000000000000000000000E /* FrameReviewCore */; };
 		F10000000000000000000002 /* FrameReviewRawPreviewService.xpc in Embed XPC Services */ = {isa = PBXBuildFile; fileRef = F00000000000000000000017 /* FrameReviewRawPreviewService.xpc */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		F2000000000000000000000F /* FrameReviewCore in Frameworks */ = {isa = PBXBuildFile; productRef = F0000000000000000000000E /* FrameReviewCore */; };
+		F20000000000000000000014 /* Config/FrameReview.icon in Resources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000013 /* Config/FrameReview.icon */; };
+		F20000000000000000000021 /* FrameReviewRawPreviewService.xpc in Embed XPC Services */ = {isa = PBXBuildFile; fileRef = F00000000000000000000017 /* FrameReviewRawPreviewService.xpc */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		F20000000000000000000033 /* Sparkle.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F20000000000000000000030 /* Sparkle.framework */; };
+		F20000000000000000000034 /* Sparkle.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = F20000000000000000000030 /* Sparkle.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		F20000000000000000000035 /* Sparkle-LICENSE.txt in Resources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000031 /* Sparkle-LICENSE.txt */; };
+		F20000000000000000000036 /* GitHubUpdates.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000032 /* GitHubUpdates.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -29,6 +36,13 @@
 			proxyType = 1;
 			remoteGlobalIDString = F10000000000000000000010;
 			remoteInfo = FrameReviewUITestHost;
+		};
+		F20000000000000000000023 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = F00000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = F00000000000000000000016;
+			remoteInfo = FrameReviewRawPreviewService;
 		};
 /* End PBXContainerItemProxy section */
 
@@ -55,6 +69,28 @@
 			name = "Embed XPC Services";
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		F20000000000000000000020 /* Embed XPC Services */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = Contents/XPCServices;
+			dstSubfolderSpec = 1;
+			files = (
+				F20000000000000000000021 /* FrameReviewRawPreviewService.xpc in Embed XPC Services */,
+			);
+			name = "Embed XPC Services";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		F20000000000000000000037 /* Embed Frameworks */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 10;
+			files = (
+				F20000000000000000000034 /* Sparkle.framework in Embed Frameworks */,
+			);
+			name = "Embed Frameworks";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
@@ -66,6 +102,11 @@
 		F00000000000000000000024 /* ThirdParty/LibRaw */ = {isa = PBXFileReference; lastKnownFileType = folder; path = ThirdParty/LibRaw; sourceTree = "<group>"; };
 		F10000000000000000000003 /* FrameReviewUITestHost.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; path = FrameReviewUITestHost.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		F10000000000000000000004 /* FrameReviewUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = FrameReviewUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		F2000000000000000000000A /* Slug:.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "Slug:.app"; sourceTree = BUILT_PRODUCTS_DIR; };
+		F20000000000000000000012 /* Config/SlugGitHub.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Config/SlugGitHub.xcconfig; sourceTree = "<group>"; };
+		F20000000000000000000030 /* Sparkle.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; path = "Build/Sparkle/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework"; sourceTree = "<group>"; };
+		F20000000000000000000031 /* Sparkle-LICENSE.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "Build/Sparkle/Sparkle-LICENSE.txt"; sourceTree = "<group>"; };
+		F20000000000000000000032 /* GitHubUpdates.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Sources/SlugGitHub/GitHubUpdates.swift"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -98,6 +139,15 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		F20000000000000000000009 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F20000000000000000000033 /* Sparkle.framework in Frameworks */,
+				F2000000000000000000000F /* FrameReviewCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -106,6 +156,10 @@
 			children = (
 				F00000000000000000000005 /* Sources/FrameReviewApp */,
 				F00000000000000000000012 /* Config/FrameReview.xcconfig */,
+				F20000000000000000000012 /* Config/SlugGitHub.xcconfig */,
+				F20000000000000000000032 /* GitHubUpdates.swift */,
+				F20000000000000000000031 /* Sparkle-LICENSE.txt */,
+				F20000000000000000000030 /* Sparkle.framework */,
 				F00000000000000000000013 /* Config/FrameReview.icon */,
 				F00000000000000000000018 /* Sources/FrameReviewRawPreviewService */,
 				F00000000000000000000019 /* Config/FrameReviewRawPreviewService.xcconfig */,
@@ -119,6 +173,7 @@
 			isa = PBXGroup;
 			children = (
 				F0000000000000000000000A /* Slug:.app */,
+				F2000000000000000000000A /* Slug:.app */,
 				F10000000000000000000003 /* FrameReviewUITestHost.app */,
 				F10000000000000000000004 /* FrameReviewUITests.xctest */,
 				F00000000000000000000017 /* FrameReviewRawPreviewService.xpc */,
@@ -218,6 +273,32 @@
 			productReference = F10000000000000000000004 /* FrameReviewUITests.xctest */;
 			productType = "com.apple.product-type.bundle.ui-testing";
 		};
+		F20000000000000000000004 /* SlugGitHub */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = F20000000000000000000007 /* Build configuration list for PBXNativeTarget "SlugGitHub" */;
+			buildPhases = (
+				F20000000000000000000008 /* Sources */,
+				F20000000000000000000009 /* Frameworks */,
+				F20000000000000000000015 /* Resources */,
+				F20000000000000000000020 /* Embed XPC Services */,
+				F20000000000000000000037 /* Embed Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				F20000000000000000000022 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				F00000000000000000000005 /* Sources/FrameReviewApp */,
+			);
+			name = SlugGitHub;
+			packageProductDependencies = (
+				F0000000000000000000000E /* FrameReviewCore */,
+			);
+			productName = "Slug:";
+			productReference = F2000000000000000000000A /* Slug:.app */;
+			productType = "com.apple.product-type.application";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -245,6 +326,7 @@
 				F10000000000000000000010 /* FrameReviewUITestHost */,
 				F10000000000000000000011 /* FrameReviewUITests */,
 				F00000000000000000000004 /* SlugApp */,
+				F20000000000000000000004 /* SlugGitHub */,
 				F00000000000000000000016 /* FrameReviewRawPreviewService */,
 			);
 		};
@@ -264,6 +346,15 @@
 			buildActionMask = 2147483647;
 			files = (
 				F00000000000000000000025 /* ThirdParty/LibRaw in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		F20000000000000000000015 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F20000000000000000000035 /* Sparkle-LICENSE.txt in Resources */,
+				F20000000000000000000014 /* Config/FrameReview.icon in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -319,6 +410,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		F20000000000000000000008 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F20000000000000000000036 /* GitHubUpdates.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -336,6 +435,11 @@
 			isa = PBXTargetDependency;
 			target = F00000000000000000000016 /* FrameReviewRawPreviewService */;
 			targetProxy = F00000000000000000000023 /* PBXContainerItemProxy */;
+		};
+		F20000000000000000000022 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = F00000000000000000000016 /* FrameReviewRawPreviewService */;
+			targetProxy = F20000000000000000000023 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -378,6 +482,16 @@
 			};
 			name = Release;
 		};
+		F20000000000000000000011 /* GitHub */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				DEAD_CODE_STRIPPING = YES;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEPLOYMENT_POSTPROCESSING = YES;
+				SDKROOT = macosx;
+			};
+			name = GitHub;
+		};
 		F0000000000000000000001B /* Debug */ = {
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = F00000000000000000000019 /* Config/FrameReviewRawPreviewService.xcconfig */;
@@ -391,6 +505,13 @@
 			buildSettings = {
 			};
 			name = Release;
+		};
+		F2000000000000000000001C /* GitHub */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = F00000000000000000000019 /* Config/FrameReviewRawPreviewService.xcconfig */;
+			buildSettings = {
+			};
+			name = GitHub;
 		};
 		F10000000000000000000014 /* Debug */ = {
 			isa = XCBuildConfiguration;
@@ -448,6 +569,37 @@
 			};
 			name = Release;
 		};
+		F2000000000000000000000B /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = F20000000000000000000012 /* Config/SlugGitHub.xcconfig */;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = FrameReview;
+				ENABLE_TESTABILITY = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) DEBUG";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		F2000000000000000000000C /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = F20000000000000000000012 /* Config/SlugGitHub.xcconfig */;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = FrameReview;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+			};
+			name = Release;
+		};
+		F2000000000000000000000D /* GitHub */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = F20000000000000000000012 /* Config/SlugGitHub.xcconfig */;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = FrameReview;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+			};
+			name = GitHub;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -456,6 +608,7 @@
 			buildConfigurations = (
 				F00000000000000000000010 /* Debug */,
 				F00000000000000000000011 /* Release */,
+				F20000000000000000000011 /* GitHub */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
@@ -474,6 +627,7 @@
 			buildConfigurations = (
 				F0000000000000000000001B /* Debug */,
 				F0000000000000000000001C /* Release */,
+				F2000000000000000000001C /* GitHub */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
@@ -492,6 +646,16 @@
 			buildConfigurations = (
 				F10000000000000000000016 /* Debug */,
 				F10000000000000000000017 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		F20000000000000000000007 /* Build configuration list for PBXNativeTarget "SlugGitHub" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F2000000000000000000000B /* Debug */,
+				F2000000000000000000000C /* Release */,
+				F2000000000000000000000D /* GitHub */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

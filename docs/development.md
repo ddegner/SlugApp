@@ -67,6 +67,20 @@ The Release app links the `FrameReviewCore` Swift package. The test suite exerci
 
 Format smoke tests covered Sony a7 III ARW, Canon EOS R CR3, Nikon Z 6 NEF, Fujifilm X-T4 RAF, and Ricoh GR III DNG. Other camera models depend on macOS decoder support.
 
+### Mac distribution builds
+
+Use **SlugApp / Release** for the Mac App Store. This target has no Sparkle dependency, setup action, installer entitlement or update controls. It also remains the default local build. Use **SlugGitHub / GitHub** for direct distribution. Keep their product directories separate.
+
+~~~sh
+xcodebuild -project SlugApp.xcodeproj -scheme SlugGitHub -configuration GitHub \
+  -derivedDataPath Build/GitHubDerivedData build
+tools/qualification/run-update-tests.sh
+~~~
+
+The GitHub scheme [downloads the pinned Sparkle binary](../tools/sparkle.py) on the first build, checks the SHA-256 from the upstream package manifest, and prepares its Info.plist and entitlements from the shared inputs in `Build/Sparkle`. Only this target embeds the framework and license. Use Xcode Archive and Developer ID export to sign all nested services, including the Sparkle helpers. See [Sparkle’s sandbox signing guide](https://sparkle-project.org/documentation/sandboxing/#code-signing). Verify both Slug and the RAW service against `Config/Version.xcconfig` before distribution.
+
+The disposable update runner builds both schemes from a clean copy, inspects the binaries, signatures, entitlements and versions, and exercises Sparkle’s callbacks and signed files with a temporary key. Run `tools/qualification/run-tests.sh --filter ExportQuitTests` for the exporter wait. Before the first public rollout, test a signed upgrade between two builds on a test Mac. Cancel Quit during an export, then finish and quit. Confirm that the receipt is complete and the new app and RAW service open on the next launch.
+
 ### Build and sign a server release
 
 Use one clean revision and fresh output paths. Run the [Mac suite and isolated SSH tests](../tools/qualification/README.md#slug-server) on APFS and Linux ext4 and Btrfs. Check compatibility and rollback with the previous patch. Keep the previous signed artifacts.
@@ -91,7 +105,9 @@ Distribute the public key and fingerprint independently. Follow [Linux signature
 
 ### Publish a GitHub release
 
-Verify the versions in `Config/Version.xcconfig`. Sign and notarize Slug and staple the app ticket before creating the ZIP. Use the package and signed, unpacked Linux release directories from the same revision. Use an independently trusted allowed_signers file. Prepare the complete set locally first.
+Use the **SlugGitHub** archive. Sign and notarize Slug and staple the app ticket before creating the ZIP. Use `ditto -c -k --sequesterRsrc --keepParent "$APP" "$APP_ZIP"` to preserve the framework links. Use the package and signed, unpacked Linux release directories from the same revision. Use an independently trusted allowed_signers file. Prepare the complete set locally first.
+
+The release signer uses the Sparkle Keychain account `com.degner.framereview.github`. Keep a secure backup of this key outside the checkout and CI. On a new signing Mac, restore the same key with Sparkle’s [key management tools](https://sparkle-project.org/documentation/#3-seal-your-updates-for-security). Check the public key with `Build/Sparkle/bin/generate_keys --account com.degner.framereview.github -p`. The publisher requires a match with the key embedded in the app. A lost key prevents existing clients from accepting automatic updates.
 
 ~~~sh
 python3 -IB tools/publish-release.py "$TAG" "$APP_ZIP" --notes-file release-notes.md \
@@ -99,6 +115,8 @@ python3 -IB tools/publish-release.py "$TAG" "$APP_ZIP" --notes-file release-note
   --linux-signers "$SIGNERS" --prepare-only Build/ReleaseAssets
 ~~~
 
-The publisher checks the Mac app and RAW service versions, the package ticket and signer, the extracted CLI and worker, both signed Linux manifests, image IDs, processor architectures and the source fingerprint. Keep `Slug-macOS-arm64.zip`, `Slug-Server.pkg`, both `Slug-Server-linux-ARCH.tar.gz` archives, `Slug-Server-source.tar.gz`, their checksums and `Slug-Server-version.json` together. The last file supplies the public update advisory.
+The publisher checks the Mac app and RAW service versions, the package ticket and signer, the extracted CLI and worker, both signed Linux manifests, image IDs, processor architectures and the source fingerprint. Keep `Slug-macOS-arm64.zip`, `Slug-Server.pkg`, both `Slug-Server-linux-ARCH.tar.gz` archives, `Slug-Server-source.tar.gz`, their checksums, `appcast.xml` and `Slug-Server-version.json` together. The JSON file supplies the server advisory.
+
+The publisher signs the final ZIP and the appcast. Each appcast points to that tag’s ZIP. Clients read `releases/latest/download/appcast.xml` and compare `CFBundleVersion`. Leave stable releases on Sparkle’s default channel. `--prerelease` marks both the GitHub release and its appcast entry (channel `beta`). The current client subscribes only to stable releases. A future beta client will need a feed that includes prereleases.
 
 Only run without --prepare-only when ready to upload with the authenticated GitHub CLI. Use --draft to leave the verified files in a draft. Use --target for the build commit when creating a missing tag and --prerelease for a prerelease. With no draft option the publisher publishes after verifying all uploads. Resume an interrupted upload with the same command and signed artifacts. Preserve the stable filenames used by the download links.

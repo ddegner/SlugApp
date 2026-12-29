@@ -17,7 +17,7 @@ public enum SlugWire {
     }
 
     /// Every patch of a release speaks the same commands and can recover its receipts.
-    package static func checkVersion(app: String, server: String) throws {
+    public static func checkVersion(app: String, server: String) throws {
         guard let client = versionNumbers(app)?.prefix(2), let worker = versionNumbers(server)?.prefix(2) else {
             throw RemoteError("Invalid Slug version. Check the versions of Slug and Slug Server.")
         }

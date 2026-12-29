@@ -1,0 +1,8 @@
+#include "FrameReview.xcconfig"
+
+INFOPLIST_FILE = Build/Sparkle/FrameReview-Info.plist
+CODE_SIGN_ENTITLEMENTS = Build/Sparkle/FrameReview.entitlements
+SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) SLUG_GITHUB
+LD_RUNPATH_SEARCH_PATHS = $(inherited) @executable_path/../Frameworks
+ENABLE_HARDENED_RUNTIME = YES
+FRAMEWORK_SEARCH_PATHS = $(inherited) "$(SRCROOT)/Build/Sparkle/Sparkle.xcframework/macos-arm64_x86_64"

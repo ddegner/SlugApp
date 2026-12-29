@@ -52,6 +52,9 @@ struct ReviewCommands: Commands {
         }
         CommandGroup(replacing: .appInfo) {
             Button("About \(AppMetadata.displayName)", action: AppMetadata.showAboutPanel)
+            #if SLUG_GITHUB
+            item(.checkForUpdates)
+            #endif
         }
         // These are single-window scenes. macOS can omit the document File
         // menu and all its key equivalents when no WindowGroup owns it.

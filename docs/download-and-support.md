@@ -7,7 +7,17 @@ Slug: is a Mac app for reviewing photo folders, captioning selects, and making v
 1. Download the ZIP and its SHA-256 file from [Releases](https://github.com/ddegner/SlugApp/releases). Private builds require access to the release repository.
 2. Save both files in the same folder and run `shasum -a 256 -c <checksum-file>` in that folder, replacing `<checksum-file>` with the downloaded SHA-256 filename.
 3. Unzip the archive, drag **Slug:** into Applications, and open it there.
-4. To upgrade, quit the app and replace it in Applications. Use **Open Folder** again if macOS asks you to renew access to a folder.
+4. For an older copy without **Check for Updates…**, quit and replace it in Applications once. Use **Open Folder** again if macOS asks you to renew folder access.
+
+## Updates
+
+The GitHub download checks for stable releases each time you open Slug and once a day while it stays open. It downloads updates in the background and installs them when you quit. If an export is running and an update is ready, choose **Finish and Quit** to let the exporter finish or **Keep Working** to stay in Slug. The app stays closed after the update.
+
+Choose **Check for Updates…** from the app menu or Find Commands to check now. **Settings → Review → Software Update** shows the result. Turn off **Automatically download updates** there to check and download manually. An update already prepared will still install on quit.
+
+If you use Slug Server, compatible patches update automatically with this setting enabled. When the first two version numbers change, coordinate the [server upgrade](slug-server-operations.md#security-updates) before choosing **Update This Mac**. This updates only the Mac app. Slug Server and every connected Mac need matching major and minor versions.
+
+Copies installed from the Mac App Store receive updates through the App Store.
 
 ## Work with files
 

@@ -371,6 +371,14 @@ extension Workspace {
         guard !isQuitting else { return .unavailable }
         switch command {
         case .showLog: return action { self.openJobLog() }
+        #if SLUG_GITHUB
+        case .checkForUpdates:
+            return action(presentSettings != nil) {
+                self.settingsPane = .review
+                self.presentSettings?()
+                self.updates.check()
+            }
+        #endif
         case .showShortcutHelp:
             return action(presentShortcutHelp != nil) { self.presentShortcutHelp?() }
         case .printKeyboardShortcuts:
