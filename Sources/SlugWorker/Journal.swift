@@ -122,7 +122,6 @@ final class Journal {
             throw RemoteError("Receipts require an owner-only directory.")
         }
         self.url = url
-        tryWriteAccess(directory: directory)
     }
 
     /// The original, pinned receipts directory remains the only authority.
@@ -130,7 +129,7 @@ final class Journal {
     @discardableResult
     func tryWriteAccess(directory: Directory) -> Bool {
         if !writable {
-            writable = slug_supported_volume(directory.fd) == 1 && slug_lock(handle.fileDescriptor) == 0
+            writable = slug_supported_volume(directory.fd) == 1 && ServerAccess.lock(handle)
         }
         return writable
     }

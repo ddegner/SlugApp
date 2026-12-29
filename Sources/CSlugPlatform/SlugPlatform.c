@@ -1,6 +1,5 @@
 #define _GNU_SOURCE
 #include "SlugPlatform.h"
-#include <sys/file.h>
 #include <sys/xattr.h>
 #include <unistd.h>
 #include <stdlib.h>
@@ -23,7 +22,6 @@
 #include <libraw/libraw.h>
 #endif
 
-int slug_lock(int fd) { return flock(fd, LOCK_EX | LOCK_NB); }
 
 int slug_digest(const void *data, size_t length, uint8_t out[32]) {
 #ifdef __APPLE__

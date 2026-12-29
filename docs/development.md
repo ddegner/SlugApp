@@ -2,7 +2,7 @@
 
 The **[design philosophy](design-philosophy.md)** sets the priorities. The **[design reference](design-reference.md)** is the current specification for behavior, code responsibilities and verification. If a plan, review or old test disagrees, follow these two documents.
 
-[Review a feature change](#reviewing-a-feature-change) · [Document guide](#document-guide) · [Run](#run) · [Build and test](#build-and-test) · [Publish a release](#publish-a-github-release)
+[Review a feature change](#reviewing-a-feature-change) · [Document guide](#document-guide) · [Run](#run) · [Versioning](#versioning) · [Build and test](#build-and-test) · [Publish a release](#publish-a-github-release)
 
 ## Reviewing a feature change
 
@@ -23,6 +23,7 @@ If the intended behavior changes, update the [design reference](design-reference
 | **Current specification** | Read the [philosophy](design-philosophy.md) first. Look up [interface cues](design-reference.md#interface), [keyboard behavior](design-reference.md#interaction), [command targets](design-reference.md#targets), [metadata](design-reference.md#metadata), [jobs](design-reference.md#jobs), [code ownership](design-reference.md#code) and [verification criteria](design-reference.md#verification) in the reference. |
 | **Guides** | For photographers, see [installation](download-and-support.md), the [user guide](guide.md), [Find Commands](command-search.md), [location data](offline-location-packs.md) and [export extensions](export-extensions.md). For implementation details, see [review architecture](swiftui-review-architecture.md) and [Print Layout](photo-printing.md). |
 | **Feature comparisons** | The [normal and remote folder matrix](folder-feature-matrix.md) compares review, editing, delivery and recovery in macOS folders and Slug Server at the time of the review. |
+| **Slug: Server proposals** | The [implementation plan](slug-server-release-plan.md) starts with compatibility across patch updates. The [website plan](slug-server-website-plan.md) includes draft copy and setup pages for Mac and Linux. |
 | **Proposals** | Use the [interaction review](interaction-review.md), [window examples](window-design-principles.md), [command ideas](command-palette-ideas.md), [tethered review and card ingest research](tethering-research.md) and [functional design](workflow-research/06-functional-design.md) to explore alternatives. They also describe existing behavior for comparison. |
 | **Historical plans and reviews** | The [implementation plan](implementation-plan.md), [Mac refactor](slug-architecture-plan.md), [working notes](frame-review-working-notes.md), [SwiftUI checkpoint](swiftui-implementation-status.md), [codebase report](codebase-recon-report.md), [Antigravity review](antigravity-review.md) and [sidebar follow-up](sidebar-review-followup.md) explain earlier decisions. The [workflow research](workflow-research/README.md) describes another app. |
 | **Verification records** | [Local results](verification.md), [Save & Next timings](save-and-next.md), [format qualification](jpeg-raw-compatibility.md) and [fixture results](jpeg-raw-fixture-matrix.md) describe specific runs. Use the [benchmark method](benchmark-method.md) and [qualification procedures](../tools/qualification/README.md) to repeat them. |
@@ -32,6 +33,17 @@ Label new plans and reviews at the top. If a document mixes findings and proposa
 ## Run
 
 Build this checkout and open `Build/Release/Slug:.app`, or open `SlugApp.xcodeproj` in Xcode 27.2 and run the **SlugApp** scheme. The app targets macOS 27 on arm64. The local build uses sandboxed folder access. Reauthorize a folder through **Open Folder** if a rebuilt app loses access to a bookmark.
+
+## Versioning
+
+While Slug: is at `0.X.Y`, the main app and Slug: Server share the same minor release `0.X`. Choose the increase in [Version.xcconfig](../Config/Version.xcconfig) from the changes since the last push.
+
+- **Any feature change or breaking change in either product** increases `X` and resets `Y` to zero. For example, 0.2.7 becomes 0.3.0.
+- **Compatible fixes and maintenance only** increase `Y`. For example, 0.2.7 becomes 0.2.8.
+
+Increase `CURRENT_PROJECT_VERSION` once per pushed change set as usual. Count a prepared increase once. The app and its RAW helper must match exactly.
+
+The [server check](design-reference.md#slug-server) accepts any two patches of the same major and minor release starting with 0.2.0. Update existing 0.1.x installations and their clients together for this transition. Keep commands, stored receipts and Undo compatible across patches.
 
 ## Build and test
 
@@ -57,12 +69,13 @@ Format smoke tests covered Sony a7 III ARW, Canon EOS R CR3, Nikon Z 6 NEF, Fuji
 
 ### Publish a GitHub release
 
-Build the app, its RAW helper and both workers from one clean revision. Increase both values in Config/Version.xcconfig for the release and use fresh build directories. The app and worker must report the same build number. Run the full Mac tests and qualify the [two host installations](../tools/slug-server/README.md) before distribution.
+Build the app, its RAW helper and both workers from one clean revision. Increase both values in Config/Version.xcconfig for the release and use fresh build directories. Verify each artifact against its own full version and build. The current combined archive packages one revision. For a local installation with the management CLI, build a [host release](../tools/slug-server/README.md#set-up-from-a-trusted-source-tree) on each platform. Use the [isolated SSH check](../tools/qualification/README.md#slug-server) on both. Build the administration tool with `--product slug-server` and the restricted worker with `--product slug-server-worker`. Only the worker goes in `--server-worker`. Run the full Mac tests and qualify the [two host installations](../tools/slug-server/README.md) before distribution.
 
 On Apple silicon, sign the release worker using the same Developer ID as Slug with identifier com.degner.slug-server. Record the fingerprint from source-id.py and the full image ID from the tested Linux host. Use those recorded values when packaging. Sign the app, notarize the distribution with Apple and staple the app ticket before making its ZIP. Keep the exact signed worker for retries.
 
 ~~~sh
 codesign --force --options runtime --timestamp --identifier com.degner.slug-server --sign "$SIGNING_IDENTITY" "$WORKER"
+"$WORKER" --version
 "$WORKER" --build
 python3 -IB tools/slug-server/source-id.py
 python3 -IB tools/publish-release.py "$TAG" "$APP_ZIP" --notes-file release-notes.md \

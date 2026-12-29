@@ -20,16 +20,15 @@ struct ServerCopyTemplate: Codable, Equatable {
 extension ServerReview {
     func copyAction(in mode: ReviewMode) -> ReviewCommandAction {
         let reason: String
-        if !connected { reason = "Reconnect to the server." }
-        else if !supportsCopyPhotos { reason = "Update Slug Server to copy within the share." }
+        if !hasSession { reason = "Reconnect to the server." }
         else if !writable { reason = "Copy on Server requires write access." }
         else if !canStartCommand || !canEdit { reason = "Finish the current operation first." }
         else { reason = "Select up to 2,000 photos to copy." }
-        let photos = supportsCopyPhotos && canEdit && canStartCommand ? workspace?.fileTargets(in: mode) ?? [] : []
+        let photos = hasSession && canEdit && canStartCommand ? workspace?.fileTargets(in: mode) ?? [] : []
         return .init(isEnabled: (1...2000).contains(photos.count), reason: reason) {
             [weak self, generation] in
             guard let self, let workspace, workspace.serverReview === self, canStartCommand, canEdit,
-                  supportsCopyPhotos, self.generation == generation, let scope = copyScope,
+                  self.generation == generation, let scope = copyScope,
                   workspace.serverCopyDraft == nil else { return }
             let selected = photos.compactMap { tab.byID[$0.id] == $0 ? rows[$0.id] : nil }
             guard selected.count == photos.count, !selected.contains(where: \.ambiguous) else {
@@ -142,7 +141,7 @@ final class ServerCopyDraft: Identifiable {
 
     var current: Bool {
         server.workspace?.serverReview === server && server.copyScope == scope && server.generation == generation &&
-        server.supportsCopyPhotos && server.canEdit && server.canStartCommand &&
+        server.canEdit && server.canStartCommand &&
         !request.failedSave && request.inputs.captures.count == keys.count &&
         request.inputs.captures.allSatisfy { server.tab.byID[$0.id] == $0 }
     }

@@ -97,6 +97,8 @@ def prepare_server(worker, image, source_id, directory):
     requirement = DEVELOPER_ID.replace("com.degner.framereview", "com.degner.slug-server")
     subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "-R", requirement, worker], check=True)
     subprocess.run(["/usr/bin/lipo", worker, "-verify_arch", "arm64"], check=True)
+    if subprocess.check_output([worker, "--version"], text=True).strip() != RELEASE["version"]:
+        raise ValueError("The signed macOS worker has a different version.")
     if subprocess.check_output([worker, "--build"], text=True).strip() != str(RELEASE["build"]):
         raise ValueError("The signed macOS worker has a different build.")
     source = directory / "linux-source.tar.gz"
@@ -105,7 +107,7 @@ def prepare_server(worker, image, source_id, directory):
     parts.update({"slug-server": worker, source.name: source})
     manifest = directory / "release.json"
     manifest.write_text(json.dumps({
-        "version": RELEASE["version"], "build": RELEASE["build"], "protocol": RELEASE["greeting"]["version"],
+        "version": RELEASE["version"], "build": RELEASE["build"],
         "source_sha256": fingerprint, "qualified_image": image, "worker_sha256": sha256(worker),
         "linux_source_sha256": sha256(source)
     }, indent=2, sort_keys=True) + "\n")

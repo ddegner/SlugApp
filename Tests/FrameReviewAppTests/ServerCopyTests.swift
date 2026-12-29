@@ -114,7 +114,7 @@ extension ServerSessionTests {
         }
     }
 
-    @Test func serverCopyRefusesStaleSourcesAndRespectsReadOnlyAndOldWorkers() async throws {
+    @Test func serverCopyRefusesStaleSourcesAndRespectsReadOnlyAcrossPatches() async throws {
         try await fixture { root, workspace, session, server in
             server.tab.selection = Set(server.tab.visible.map(\.id))
             let draft = try await openServerCopy(server)
@@ -129,11 +129,11 @@ extension ServerSessionTests {
             server.writable = false
             #expect(!server.copyAction(in: .grid).isEnabled && server.downloadAction.isEnabled)
             server.stop()
-            await session.hideCopySupport()
-            let older = try await attach(workspace, session)
-            older.tab.selection = Set(older.tab.visible.map(\.id))
-            #expect(!older.supportsCopyPhotos && !older.copyAction(in: .grid).isEnabled)
-            #expect(older.downloadAction.isEnabled)
+            await session.changeAppPatch()
+            let updated = try await attach(workspace, session)
+            updated.tab.selection = Set(updated.tab.visible.map(\.id))
+            #expect(updated.copyAction(in: .grid).isEnabled)
+            #expect(updated.downloadAction.isEnabled)
         }
     }
 

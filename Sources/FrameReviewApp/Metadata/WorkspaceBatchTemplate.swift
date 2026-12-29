@@ -135,8 +135,8 @@ extension Workspace {
             throw BatchTemplateReviewError("Open the folder with the selected photos.")
         }
         if input.tab.isRemote {
-            guard let server = serverReview, server.tab === input.tab, server.supportsBatchTemplates else {
-                throw BatchTemplateReviewError("Update Slug Server to apply templates.")
+            guard let server = serverReview, server.tab === input.tab, server.hasSession else {
+                throw BatchTemplateReviewError("Connect to Slug Server to apply templates.")
             }
             guard input.selected.count <= 2000 else { throw BatchTemplateReviewError("Select up to 2,000 photos.") }
             let ids = Set(input.selected.map(\.id))

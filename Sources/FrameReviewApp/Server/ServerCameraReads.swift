@@ -23,7 +23,7 @@ extension ServerReview {
         let key = file.url.deletingLastPathComponent().lastPathComponent
         let token = generation
         guard request.leaseID == ObjectIdentifier(tab.lease), tab.byID[key]?.primary == file,
-              supportsCameraInfo, connected, !loading, let row = rows[key] else { return .empty }
+              hasSession, !loading, let row = rows[key] else { return .empty }
         let facts: RemoteCameraFacts
         if let cached = cameraReads.lookup(key, source: file) {
             facts = cached
@@ -87,9 +87,9 @@ extension ServerReview {
             return
         }
         guard connected, !loading, tab.dateTask == nil else { return }
-        guard supportsCameraInfo else {
+        guard hasSession else {
             tab.sort = .filename
-            workspace?.notice = "Update Slug Server to sort by capture time. Sorting by filename."
+            workspace?.notice = "Connect to Slug Server to sort by capture time. Sorting by filename."
             return
         }
         let pending = tab.captures.filter { tab.datedRevisions[$0.id] != $0.primary.revision }

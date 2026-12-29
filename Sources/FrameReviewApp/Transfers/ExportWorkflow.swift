@@ -657,7 +657,7 @@ extension Workspace {
         } else if let source = source ?? activeTab?.lease {
             let remote = source.url.isFileURL ? nil : serverReview
             if !source.url.isFileURL {
-                guard let remote, remote.tab.lease === source, remote.supportsExport,
+                guard let remote, remote.tab.lease === source, remote.hasSession,
                       remote.imageReadProblem(for: photos) == nil,
                       photos.allSatisfy({ remote.tab.byID[$0.id] == $0 }) else {
                     notice = "Check the connected folder and selection before exporting."

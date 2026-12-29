@@ -57,17 +57,13 @@ extension SlugWorkerTests {
         }
     }
 
-    func testPreviousGreetingDoesNotAdvertiseNewRequests() throws {
-        let old = Data(#"{"version":1,"root":"1:1","name":"photos","writable":false,"renderer":"old"}"#.utf8)
-        let hello = try JSONDecoder().decode(RemoteHello.self, from: old)
-        XCTAssertNil(hello.cameraInfo)
-        XCTAssertNil(hello.cropInfo)
-        XCTAssertNil(hello.folderChanges)
-        XCTAssertNil(hello.savedMetadata)
-        XCTAssertNil(hello.batchTemplates)
-        XCTAssertNil(hello.exportSources)
-        XCTAssertNil(hello.folderInfo)
-        XCTAssertNil(hello.subfolders)
+    func testGreetingRequiresAReleaseAndCarriesNoFeatureSwitches() throws {
+        let old = Data(#"{"version":2,"build":82,"root":"1:1","name":"photos","writable":false,"renderer":"old"}"#.utf8)
+        XCTAssertThrowsError(try JSONDecoder().decode(RemoteHello.self, from: old))
+        let hello = RemoteHello(root: "1:1", name: "photos", writable: false)
+        let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(hello))
+        let fields = try XCTUnwrap(json as? [String: Any])
+        XCTAssertEqual(Set(fields.keys), ["version", "build", "root", "name", "writable", "renderer"])
     }
 
     func testDelayedThumbnailDoesNotRejectOtherTiles() throws {

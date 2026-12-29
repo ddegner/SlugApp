@@ -5,7 +5,7 @@ import Observation
 extension ServerReview {
     func startBatchTemplate(input: MetadataBatchInput, preparation: MetadataTemplatePreparation,
                             run: MetadataTemplateRun, sequenceStart: Int) throws -> BatchTemplateExecution {
-        guard let workspace, input.tab === tab, supportsBatchTemplates, canEdit else {
+        guard let workspace, input.tab === tab, canEdit else {
             throw BatchTemplateReviewError("Connect to a writable Slug Server to apply templates.")
         }
         let job = try ServerTemplateJob(input: input, preparation: preparation, run: run, sequenceStart: sequenceStart)

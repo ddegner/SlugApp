@@ -112,14 +112,6 @@ struct ReviewCustomSort: Sendable {
     var needsMarks: Bool { variables.contains { if case .mark = $0 { true } else { false } } }
     var needsCrop: Bool { variables.contains(.crop) }
 
-    func remoteSortProblem(cameraInfo: Bool, cropInfo: Bool) -> String? {
-        if !cameraInfo && (needsCameraFacts || needsCaptureDate) {
-            return "Update Slug Server to sort by camera data, dimensions or capture time."
-        }
-        if needsCrop && !cropInfo { return "Update Slug Server to sort by crop." }
-        return nil
-    }
-
     func readCameraFacts(for capture: PhotoCapture) async -> ReviewSortCameraFacts? {
         guard needsCameraFacts else { return nil }
         let source = imageFactsSource(for: capture)

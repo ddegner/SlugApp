@@ -57,7 +57,7 @@ final class ServerFolderInfo {
 
 extension ServerReview {
     private func canInspectFolder(_ target: [String]) -> Bool {
-        guard supportsFolderInfo, connected, !loading, target.starts(with: basePath),
+        guard hasSession, !loading, target.starts(with: basePath),
               let workspace, workspace.serverReview === self, !workspace.hasReviewModal, !workspace.isQuitting else { return false }
         if path.starts(with: target) { return true }
         guard let name = target.last else { return false }
@@ -65,7 +65,7 @@ extension ServerReview {
     }
 
     func infoAction(for target: [String], in window: ReviewWindow) -> ReviewCommandAction {
-        let reason = supportsFolderInfo ? "Choose a connected server folder." : "Update Slug Server to get folder info."
+        let reason = "Choose a connected server folder."
         let token = generation
         return .init(isEnabled: canInspectFolder(target), reason: reason) { [weak self] in
             guard let self, generation == token, canInspectFolder(target) else { return }

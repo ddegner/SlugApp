@@ -4,17 +4,24 @@ import Foundation
 
 // SwiftPM and Xcode use the same release number, including source-only Linux builds.
 let config = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Config/Version.xcconfig")
-let settings = try String(contentsOf: config, encoding: .utf8)
-guard let line = settings.split(separator: "\n").first(where: { $0.hasPrefix("CURRENT_PROJECT_VERSION = ") }),
-      let build = Int32(line.dropFirst("CURRENT_PROJECT_VERSION = ".count)), build > 0 else {
-    fatalError("Missing release build in Config/Version.xcconfig")
+let settings = try String(contentsOf: config, encoding: .utf8).split(separator: "\n")
+func setting(_ key: String) -> String {
+    let prefix = key + " = "
+    return settings.first { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) } ?? ""
+}
+let version = setting("MARKETING_VERSION")
+let parts = version.split(separator: ".", omittingEmptySubsequences: false)
+guard parts.count == 3, parts.allSatisfy({ part in Int(part).map { $0 >= 0 && String($0) == part } == true }),
+      let build = Int32(setting("CURRENT_PROJECT_VERSION")), build > 0 else {
+    fatalError("Invalid version or build in Config/Version.xcconfig")
 }
 
 let package = Package(
     name: "SlugApp",
     platforms: [.macOS("27.0")],
     products: [
-        .executable(name: "slug-server", targets: ["SlugServer"]),
+        .executable(name: "slug-server", targets: ["SlugServerCLI"]),
+        .executable(name: "slug-server-worker", targets: ["SlugServer"]),
     ],
     targets: [
         .target(
@@ -43,11 +50,16 @@ let package = Package(
             linkerSettings: [.linkedLibrary("expat"), .linkedFramework("CoreFoundation", .when(platforms: [.macOS])), .linkedFramework("CoreServices", .when(platforms: [.macOS]))]
         ),
         .target(name: "FrameReviewMetadata", dependencies: ["CAdobeXMP"]),
-        .target(name: "CSlugBuild", cSettings: [.define("SLUG_RELEASE_BUILD", to: String(build))]),
+        .target(name: "CSlugBuild", cSettings: [
+            .define("SLUG_RELEASE_BUILD", to: String(build)),
+            .define("SLUG_RELEASE_VERSION", to: version),
+        ]),
         .target(name: "SlugWire", dependencies: ["FrameReviewMetadata", "CSlugBuild"]),
         .target(name: "SlugWorker", dependencies: ["SlugWire", "FrameReviewMetadata", "CSlugPlatform"]),
+        .target(name: "SlugServerAdmin", dependencies: ["SlugWire"]),
+        .executableTarget(name: "SlugServerCLI", dependencies: ["SlugServerAdmin"]),
         .executableTarget(name: "SlugServer", dependencies: ["SlugWorker", "SlugWire"]),
-        .testTarget(name: "SlugWorkerTests", dependencies: ["SlugWorker", "SlugWire", "FrameReviewMetadata"]),
+        .testTarget(name: "SlugWorkerTests", dependencies: ["SlugServerAdmin", "SlugWorker", "SlugWire", "FrameReviewMetadata"]),
     ],
     swiftLanguageModes: [.v6],
     cxxLanguageStandard: .cxx17

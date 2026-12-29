@@ -205,7 +205,7 @@ public actor SlugClient {
         let hello = try await channel.open(session: token) { try SlugTransport(profile: profile) }
         guard session == token else { throw CancellationError() }
         peerID = profile.namespace
-        namespace = [profile.namespace, hello.root, hello.renderer, String(hello.version)].joined(separator: "|")
+        namespace = [profile.namespace, hello.root, hello.renderer].joined(separator: "|")
         return hello
     }
 

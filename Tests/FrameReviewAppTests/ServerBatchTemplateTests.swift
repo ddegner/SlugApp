@@ -133,7 +133,7 @@ extension ServerSessionTests {
         }
     }
 
-    @Test func remoteBatchTemplateChecksCapabilitiesDraftsAndLoadHistory() async throws {
+    @Test func remoteBatchTemplateChecksPermissionsDraftsAndLoadHistory() async throws {
         try await fixture(count: 2) { _, workspace, session, server in
             let tab = server.tab
             let first = tab.visible[0]
@@ -166,11 +166,12 @@ extension ServerSessionTests {
             numbered.editTemplateText("{sequence}", for: .caption)
             #expect(throws: BatchTemplateReviewError.self) { try workspace.startBatchTemplate(numbered, sequenceStart: -1) }
             #expect(await session.saveCount == 0)
-            await session.hideTemplateSupport()
+            await session.changeAppPatch()
             workspace.disconnectServer()
-            let older = try await attach(workspace, session)
-            #expect(!older.supportsBatchTemplates && older.canEdit)
-            #expect(action().disabledReason?.contains("Update") == true)
+            let updated = try await attach(workspace, session)
+            #expect(updated.canEdit)
+            updated.tab.selection = Set(updated.tab.visible.map(\.id))
+            #expect(action().isEnabled)
         }
     }
 

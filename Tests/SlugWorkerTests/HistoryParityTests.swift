@@ -10,14 +10,46 @@ import FrameReviewMetadata
 @testable import SlugWorker
 
 extension SlugWorkerTests {
-    func testOldClientCannotBrowseOrRegainAccessByWatching() throws {
-        try fixture { _, _, worker in
-            for hello in [RemoteCommand.hello(version: 1, build: nil),
-                          .hello(version: SlugWire.version, build: SlugWire.build - 1)] {
-                XCTAssertThrowsError(try worker.execute(hello))
-                XCTAssertThrowsError(try listing(worker))
-                XCTAssertThrowsError(try worker.execute(.watch(path: [], priority: [], requestWriteAccess: true)))
+    func testReleaseMatchesMajorAndMinorOnly() throws {
+        try SlugWire.checkVersion(app: "0.2.0", server: "0.2.7")
+        try SlugWire.checkVersion(app: "0.2.7", server: "0.2.0")
+        for other in ["0.3.0", "0.20.0", "1.2.0"] {
+            XCTAssertThrowsError(try SlugWire.checkVersion(app: "0.2.7", server: other)) { error in
+                XCTAssertTrue(error.localizedDescription.contains("Update Slug on this Mac to \(other.dropLast())x"))
+                XCTAssertTrue(error.localizedDescription.contains(other))
             }
+            XCTAssertThrowsError(try SlugWire.checkVersion(app: other, server: "0.2.7")) { error in
+                XCTAssertTrue(error.localizedDescription.contains("Update Slug Server"))
+                XCTAssertTrue(error.localizedDescription.contains("0.2.7"))
+            }
+        }
+        for invalid in ["", "0", "0.2", "0..2", "0.2.", "0.2.-1", "0.2.1.0", "0.2.1beta", "0.02.0", " 0.2.0"] {
+            XCTAssertThrowsError(try SlugWire.checkVersion(app: invalid, server: "0.2.0"))
+            XCTAssertThrowsError(try SlugWire.checkVersion(app: "0.2.0", server: invalid))
+        }
+    }
+
+    func testWrongReleaseCannotAcquireWriterBrowseOrRegainAccessByWatching() throws {
+        try fixture { root, state, _ in
+            let receipts = state.appendingPathComponent("other")
+            try FileManager.default.createDirectory(at: receipts, withIntermediateDirectories: false,
+                                                    attributes: [.posixPermissions: 0o700])
+            let rejected = try SlugWorker(root: root, expected: Directory.identifier(root), state: receipts)
+            for version in ["999.2.0", "0.20", "invalid"] {
+                XCTAssertThrowsError(try rejected.execute(.hello(version: version)))
+                XCTAssertThrowsError(try listing(rejected))
+                XCTAssertThrowsError(try rejected.execute(.watch(path: [], priority: [], requestWriteAccess: true)))
+                XCTAssertThrowsError(try rejected.execute(.undo(job: UUID(), previous: UUID())))
+            }
+            let accepted = try SlugWorker(root: root, expected: Directory.identifier(root), state: receipts)
+            let parts = SlugWire.version.split(separator: ".")
+            let patch = "\(parts[0]).\(parts[1]).\(parts[2] == "0" ? 7 : 0)"
+            guard case .hello(let reply) = try accepted.execute(.hello(version: patch, build: SlugWire.build + 1))
+            else { return XCTFail() }
+            XCTAssertTrue(reply.writable)
+            XCTAssertEqual(reply.version, SlugWire.version)
+            XCTAssertEqual(reply.build, SlugWire.build)
+            _ = try listing(accepted)
         }
     }
 
@@ -194,7 +226,7 @@ extension SlugWorkerTests {
                         revisions: [first.id: first.revision])),
                       case .previews(let stale) = try worker.execute(.previews(ids: [first.id], size: 384,
                         revisions: [first.id: "unrelated"])),
-                      case .trashBatches = try worker.execute(.listTrashWithFolders) else { return XCTFail() }
+                      case .trashBatches = try worker.execute(.listTrash) else { return XCTFail() }
                 XCTAssertNotNil(current[first.id])
                 XCTAssertTrue(stale.isEmpty)
                 let pending = try XCTUnwrap(ids.last)

@@ -229,20 +229,20 @@ extension ServerSessionTests {
         }
     }
 
-    @Test func remoteExportNeedsAnUpdatedWorkerAndAnUnchangedConnection() async throws {
+    @Test func remoteExportRequiresTheOriginalConnectionEvenAcrossCompatiblePatches() async throws {
         try await fixture { root, workspace, session, server in
             let folder = try exportFolder(root)
             let draft = try editorDraft(workspace, server)
             workspace.exports.chooseServerFolder = { _, _ in folder }
             server.stop()
-            await session.hideExportSupport()
-            let legacy = try await attach(workspace, session)
-            legacy.tab.selection = Set(legacy.tab.visible.map(\.id))
+            await session.changeAppPatch()
+            let updated = try await attach(workspace, session)
+            updated.tab.selection = Set(updated.tab.visible.map(\.id))
             await #expect(throws: (any Error).self) {
                 try await workspace.sendToApplication(draft) { _, _, _ in Issue.record("Unexpected launch") }
             }
             workspace.exports.draft = nil
-            #expect(!workspace.exportAction(in: .grid).isEnabled)
+            #expect(workspace.exportAction(in: .grid).isEnabled)
             #expect(await session.downloads.isEmpty)
         }
     }

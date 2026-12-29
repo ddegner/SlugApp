@@ -175,7 +175,7 @@ struct PhotoContextActions {
             }
         case .batchTemplate:
             let writable = tab.isRemote
-                ? workspace.serverReview?.canEdit == true && workspace.serverReview?.supportsBatchTemplates == true
+                ? workspace.serverReview?.canEdit == true
                 : tab.canWrite
             let canEdit = canSelect && writable && workspace.windowCommands(for: window)?.revealDetails != nil
             return .init(isEnabled: canEdit, reason: "Select writable photos.") {

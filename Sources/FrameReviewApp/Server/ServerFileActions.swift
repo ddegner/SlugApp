@@ -110,20 +110,8 @@ extension ServerReview {
         try await client.command(.copyParent(path: path, retaining: commands.compactMap(\.destinationToken)))
     }
 
-    func supportsFileJob(_ kind: RemoteFileJobKind) -> Bool {
-        switch kind {
-        case .copy: supportsCopyPhotos
-        case .upload: supportsUploadFiles
-        case .duplicate: supportsDuplicatePhotos
-        case .rename: supportsRenamePhotos
-        case .trash, .restore: supportsTrashPhotos
-        case .folderDuplicate, .folderRename, .folderMove, .folderTrash, .folderRestore: supportsFolderJobs
-        }
-    }
-
     func fileProblem(_ photos: [PhotoCapture], for kind: RemoteFileJobKind) -> String? {
-        guard connected else { return "Reconnect to the server." }
-        guard supportsFileJob(kind) else { return "Update Slug Server to use \(kind.title)." }
+        guard hasSession else { return "Reconnect to the server." }
         guard writable else { return "\(kind.title) requires write access." }
         guard canEdit && canStartCommand else {
             return "Finish the current operation first."

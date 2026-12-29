@@ -3,7 +3,13 @@
 set -euo pipefail
 umask 077
 cd -P "$(dirname "$0")"
-[[ $# == 0 && "$SSH_ORIGINAL_COMMAND" == slug-server ]] || exit 64
+[[ "$SSH_ORIGINAL_COMMAND" == slug-server ]] || exit 64
+unset SLUG_CLIENT_ID
+if (( $# )); then
+  [[ $# == 2 && "$1" == --client && "$2" =~ ^[A-F0-9-]{36}$ ]] || exit 64
+  export SLUG_CLIENT_ID="$2"
+fi
+[[ ! -e disabled ]] || exit 64
 IFS= read -r root < photo-root
 IFS= read -r expected < photo-id
 IFS= read -r worker < worker.sha256

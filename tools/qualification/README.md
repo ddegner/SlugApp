@@ -4,6 +4,15 @@ Run from the repository root on macOS with the supported Xcode selected. Use dis
 
 ## Slug Server
 
+Test the [host CLI](../slug-server/README.md#prepare-one-share) on an ordinary Mac or Linux account with OpenSSH client and server tools. Use the same steps on APFS and Linux ext4 or Btrfs. Set `SLUG_TEST_ROOT` and `TMPDIR` to a private disposable directory on the test volume. Choose an unused `release` directory inside it.
+
+~~~sh
+tools/slug-server/build.sh "$SLUG_TEST_ROOT/release"
+python3 -IB tools/qualification/slug-ssh-check.py "$SLUG_TEST_ROOT/release"
+~~~
+
+The [SSH test](slug-ssh-check.py) starts its own loopback-only sshd on an ephemeral port. OpenSSH checks every parent of its authorization file, so the test creates a temporary owner-only folder under the account’s home. Set `SLUG_SSH_HOME` to that real home if the runner overrides `HOME`. The test uses generated host and client keys. It leaves system SSH settings and the user’s keys alone. It checks repeat setup, command restrictions, simultaneous sessions, revocation, updates and rollback, captions, Undo, transfer, Rename, Trash, Restore and offline unshare. The test removes its own fixtures and keys on exit. Remove the disposable build directory and any new unused test image after the run. Keep any image already used by another installation.
+
 See [host preparation and worker verification](../../docs/slug-server.md#verification-and-removal) for the camera suite and the pinned Linux build. The optional independent metadata comparison uses ExifTool only on copies of the four public fixtures. Supply an absolute path to the ExifTool executable. Run with a current Mac toolchain from the repository root.
 
 ```sh
@@ -13,8 +22,8 @@ See [host preparation and worker verification](../../docs/slug-server.md#verific
     trap 'rm -rf "$run"' EXIT
     export TMPDIR="$run/" SLUG_TEST_ROOT="$run"
     python3 -IB tools/qualification/slug-camera-fixtures.py "$run/cameras"
-    swift build --scratch-path "$run/Build" --product slug-server
-    python3 -IB tools/qualification/slug-metadata-compare.py "$run/Build/debug/slug-server" \
+    swift build --scratch-path "$run/Build" --product slug-server-worker
+    python3 -IB tools/qualification/slug-metadata-compare.py "$run/Build/debug/slug-server-worker" \
         "$(command -v exiftool)" "$run/cameras"
 )
 ```
@@ -150,7 +159,13 @@ A qualification report must explicitly identify missing authorized camera RAW/JP
 
 ### Matched server releases
 
-Use an owner-only SLUG_TEST_ROOT and TMPDIR on the target volume. The [installation check](slug-install-check.py) takes a signed macOS worker or a pinned Linux Docker image ID, a small JPEG and optionally --previous followed by the previous protocol 1 worker or image. It creates a private install with a path containing spaces. It checks command and directory pins, both greeting mismatches, a real save, reconnect, Undo, retained storage and rollback without changing SSH keys or the live share.
+Use an owner-only SLUG_TEST_ROOT and TMPDIR on the target volume. The [installation check](slug-install-check.py) takes a signed macOS worker or a pinned Linux Docker image ID and a small JPEG. Build the local CLI with `--product slug-server` and the restricted worker with `--product slug-server-worker`. Run from the checkout matching the first worker.
+
+~~~sh
+python3 -IB tools/qualification/slug-install-check.py "$WORKER" "$JPEG" --admin "$ADMIN" --other-patch "$SECOND_WORKER"
+~~~
+
+Repeat from the second patch with both workers reversed. The test uses temporary paths containing spaces, checks the launcher and directory pins, refuses administration over SSH and tests different patches, malformed greetings, different major and minor releases, a real save, reconnect and Undo. With `--admin`, it exercises guided setup and checks that repeating setup leaves the receipt intact. Omit it to exercise a manual install. With `--other-patch`, it performs Undo using a different worker. Use `--previous` with a protocol 1 worker for the separate legacy rollback check. The test never edits SSH keys or the live share.
 
 Run the [batch comparison](slug-server-metrics.py) with `--batches`, the release executable and a small JPEG. Add `--progress` to use the Mac app’s requests and measure the intervals between worker replies for both Save and Undo. On Linux use a wrapper with the same three arguments that mounts the supplied folders into the isolated container and forwards stdin and stdout. Time Save and Undo separately for 50, 100, 200, 500 and 2,000 photographs. Check the original bytes after Undo. Compare the sum of the incremental log and final receipt per photo. The test fails when bytes per photo diverge by 20% or more. Compare elapsed times only on the same host under comparable load.
 

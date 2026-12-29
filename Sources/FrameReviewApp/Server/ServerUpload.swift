@@ -24,7 +24,7 @@ struct ServerDropTarget {
     var current: Bool {
         guard server.generation == generation, server.tab.id == tabID,
               let workspace = server.workspace, workspace.serverReview === server, !workspace.hasReviewModal,
-              server.supportsUploadFiles, server.canEdit, server.canStartCommand,
+              server.hasSession, server.canEdit, server.canStartCommand,
               path.starts(with: server.basePath), path.allSatisfy(SlugWire.isLeaf) else { return false }
         return server.path.starts(with: path) ||
             path.last.map { server.folders[Array(path.dropLast())]?.contains($0) == true } == true
@@ -33,7 +33,7 @@ struct ServerDropTarget {
     /// Avoid downloading our own file promises just to upload them again.
     func copy(_ selection: PhotoFileSelection) -> Bool {
         let captures = selection.captures
-        guard current, server.tab.lease === selection.lease, server.supportsCopyPhotos,
+        guard current, server.tab.lease === selection.lease,
               (1...2000).contains(captures.count),
               captures.allSatisfy({ server.tab.byID[$0.id] == $0 && server.rows[$0.id]?.ambiguous == false }) else { return false }
         let keys = captures.map(\.id)
@@ -41,7 +41,6 @@ struct ServerDropTarget {
             guard let row = server.rows[key] else { return false }
             return server.path + row.relativeFolder == path
         }
-        guard !sameParent || server.supportsDuplicatePhotos else { return false }
         let request: ServerFileRequest = sameParent ? .duplicate : .dropCopy(path)
         server.message = nil
         return server.enqueue(.edit, patch: XMPPatch(), keys: keys, files: request) != nil

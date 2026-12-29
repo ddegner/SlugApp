@@ -2,7 +2,6 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <sys/stat.h>
-int slug_lock(int fd);
 int slug_relocate(int from, const char *name, int to, const char *target);
 int slug_exchange(int dir, const char *stage, const char *target, int exists);
 int slug_copy_attributes(int file, int original);

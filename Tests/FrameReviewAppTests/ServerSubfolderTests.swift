@@ -84,7 +84,7 @@ extension ServerSessionTests {
         }
     }
 
-    @Test func remoteSubfoldersWorkReadOnlyAndStayDisabledOnAnOlderServer() async throws {
+    @Test func remoteSubfoldersWorkReadOnlyAndSurviveAPatchUpdate() async throws {
         try await fixture { root, workspace, session, server in
             _ = try addDay("Read Only", in: root)
             server.writable = false
@@ -92,11 +92,10 @@ extension ServerSessionTests {
             try await eventually { !server.loading && server.tab.visible.count == 2 }
             #expect(!server.canEdit && server.tab.includesSubfolders)
             server.stop()
-            await session.hideSubfolders()
-            let old = try await attach(workspace, session)
-            #expect(!old.supportsSubfolders && !old.tab.includesSubfolders)
-            #expect(old.tab.visible.count == 1)
-            #expect(!workspace.reviewCommandAction(.includeSubfolders, surfaceMode: .grid).isEnabled)
+            await session.changeAppPatch()
+            let updated = try await attach(workspace, session)
+            #expect(updated.tab.includesSubfolders && updated.tab.visible.count == 2)
+            #expect(workspace.reviewCommandAction(.includeSubfolders, surfaceMode: .grid).isEnabled)
         }
     }
 

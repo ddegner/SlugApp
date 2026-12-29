@@ -34,11 +34,7 @@ actor InProcessServer: ServerSession {
     func holdUpload(_ value: Bool) { pauseUpload = value }
     var copyPublications = 0
     private var pauseCopy = false
-    private var legacyDuplicate = false
-    func hideDuplicateSupport() { legacyDuplicate = true }
-    private var legacyCopy = false
     func holdCopy(_ held: Bool) { pauseCopy = held }
-    func hideCopySupport() { legacyCopy = true }
     var templatePublications = 0
     private var pauseTemplate = false
     func holdTemplate(_ held: Bool) { pauseTemplate = held }
@@ -47,10 +43,6 @@ actor InProcessServer: ServerSession {
     private var pauseInfo = false
     func holdInfo(_ value: Bool) { pauseInfo = value }
     var stoppedInfo = 0
-    private var legacyFolderInfo = false
-    func hideFolderInfo() { legacyFolderInfo = true }
-    private var legacySubfolders = false
-    func hideSubfolders() { legacySubfolders = true }
     private var pauseTree = false
     private var refuseTree = false
     private(set) var treePages = 0
@@ -58,10 +50,6 @@ actor InProcessServer: ServerSession {
         refuseTree = refuse
         pauseTree = !refuse
     }
-    private var legacyExports = false
-    func hideExportSupport() { legacyExports = true }
-    private var legacyTemplates = false
-    func hideTemplateSupport() { legacyTemplates = true }
     var reads = [String]()
     var fieldBatches = [[String]]()
     var previews = [Int]()
@@ -102,23 +90,18 @@ actor InProcessServer: ServerSession {
     func holdSaves(_ value: Bool) { holdSaveResponse = value }
     func renderPreviews(using media: MediaPipeline) { previewMedia = media }
 
+    private var appVersion = SlugWire.version
+
+    func changeAppPatch() {
+        let parts = SlugWire.version.split(separator: ".")
+        appVersion = "\(parts[0]).\(parts[1]).\(parts[2] == "0" ? 1 : 0)"
+    }
+
     func connect() async throws -> RemoteHello {
         if let parent { visit = nil; return try await parent.connect() }
         connections += 1
-        guard case .hello(let hello) = try worker.execute(.hello(version: SlugWire.version)) else {
+        guard case .hello(let hello) = try worker.execute(.hello(version: appVersion)) else {
             throw RemoteError("Missing greeting")
-        }
-        if legacyTemplates || legacyExports || legacyFolderInfo || legacySubfolders || legacyCopy || legacyDuplicate {
-            var payload = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(hello)) as? [String: Any])
-            if legacyTemplates { payload["batchTemplates"] = nil }
-            if legacyExports { payload["exportSources"] = nil }
-            if legacyFolderInfo { payload["folderInfo"] = nil }
-            if legacyDuplicate {
-                for key in ["duplicatePhotos", "renamePhotos", "trashPhotos", "folderJobs", "uploadFiles"] { payload[key] = nil }
-            }
-            if legacyCopy { payload["copyPhotos"] = nil }
-            if legacySubfolders { payload["subfolders"] = nil }
-            return try JSONDecoder().decode(RemoteHello.self, from: JSONSerialization.data(withJSONObject: payload))
         }
         return hello
     }
@@ -482,7 +465,7 @@ struct ServerSessionTests {
         }
     }
 
-    @Test func lostReplyAllowsDepartureAndRestoresUndoAfterRelaunch() async throws {
+    @Test func lostReplyAllowsDepartureAndRestoresUndoAfterAnAppPatch() async throws {
         try await fixture { root, workspace, session, server in
             let key = try #require(server.tab.focused?.id)
             await session.dropNextReply()
@@ -492,6 +475,7 @@ struct ServerSessionTests {
             let job = try #require(server.pending)
             #expect(!server.connected && workspace.leaveSlugServer())
             #expect(try PendingServerSave.read(at: workspace.pendingServerSave)?.job == job)
+            await session.changeAppPatch()
             let reopened = testWorkspace(supportDirectory: workspace.pendingServerSave.deletingLastPathComponent())
             let review = try await attach(reopened, session)
             defer { review.stop() }

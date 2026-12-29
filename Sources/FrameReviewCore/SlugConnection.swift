@@ -48,9 +48,7 @@ public struct SlugProfile: Codable, Sendable, Hashable, Identifiable {
         guard [host,user].allSatisfy({ text in
             !text.isEmpty && !text.hasPrefix("-") && text.utf8.count < 256 &&
             text.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "._-".contains($0)) }
-        }), let bytes = Data(base64Encoded: key), bytes.count == 51,
-              bytes.starts(with: [0,0,0,11] + Array("ssh-ed25519".utf8) + [0,0,0,32]),
-              bytes.base64EncodedString() == key else { throw RemoteError("Invalid server profile.") }
+        }), SlugWire.validEd25519Key(key) else { throw RemoteError("Invalid server profile.") }
     }
 
     static func load(id: UUID? = nil, in root: URL = directory) throws -> Self {
@@ -108,12 +106,17 @@ public struct SlugProfile: Codable, Sendable, Hashable, Identifiable {
 
     /// Setup runs inside the signed app, under the same sandbox as the Contact Sheet.
     static func greeting(from transport: any SlugConnection) throws -> RemoteHello {
-        let mismatch = RemoteError("Install Slug Server build \(SlugWire.build) to match this Mac. Update both together.")
         do {
-            guard case .hello(let hello) = try transport.request(.hello(version: SlugWire.version)),
-                  hello.version == SlugWire.version, hello.build == SlugWire.build else { throw mismatch }
-            return hello
-        } catch is SlugRefusal { throw mismatch }
+            switch try transport.request(.hello(version: SlugWire.version)) {
+            case .hello(let hello):
+                try SlugWire.checkVersion(app: SlugWire.version, server: hello.version)
+                return hello
+            case .failure(let reason): throw RemoteError(reason)
+            default: throw RemoteError("Expected a Slug Server greeting.")
+            }
+        } catch is DecodingError {
+            throw RemoteError("Cannot read the Slug Server version. Check the server release.")
+        }
     }
 
     public static func handleSetup(_ arguments: [String]) {
@@ -128,7 +131,7 @@ public struct SlugProfile: Codable, Sendable, Hashable, Identifiable {
                 let hello = try greeting(from: transport)
                 guard case .folder(let root) = try transport.request(.list(path: [], known: nil))
                 else { throw RemoteError("Incompatible server.") }
-                print("Slug Server connected. \(hello.name) \(hello.root), writable \(hello.writable), \(root.photos.count) photographs.")
+                print("Slug Server \(hello.version) (\(hello.build)) connected. \(hello.name) \(hello.root), writable \(hello.writable), \(root.photos.count) photographs.")
                 if let photo = root.photos.first {
                     guard case .previews(let images) = try transport.request(.previews(ids: [photo.id], size: 384)),
                           images[photo.id] != nil else { throw RemoteError("Preview unavailable.") }

@@ -171,7 +171,7 @@ extension Workspace {
 
 extension ServerReview {
     func finderProblem(for photos: [PhotoCapture]) -> String? {
-        guard supportsExport else { return "Update Slug Server to download files for Finder." }
+        guard hasSession else { return "Connect to Slug Server to download files for Finder." }
         guard finderHandoff == nil else { return "Finish the current Finder transfer first." }
         return imageReadProblem(for: photos)
     }

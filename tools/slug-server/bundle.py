@@ -23,9 +23,9 @@ def archive(destination, files):
 def bundle(root, destination):
     sources = runpy.run_path(str(root / "tools/slug-server/source-id.py"))["sources"]
     tools = ["tools/slug-server/" + name for name in (
-        "Dockerfile", "README.md", "bundle.py", "bundle.sh", "check-shared-archive.py",
+        "Dockerfile", "README.md", "build.sh", "bundle.py", "bundle.sh", "check-shared-archive.py",
         "check-writer.py", "launch-linux.sh", "launch-macos.sh", "release.py", "source-id.py", "storage-report.py")]
-    tools += ["tools/qualification/slug-install-check.py", "tools/qualification/slug-camera-fixtures.py", "tools/qualification/slug-wire-smoke.py",
+    tools += ["tools/qualification/slug-ssh-check.py", "tools/qualification/slug-install-check.py", "tools/qualification/slug-camera-fixtures.py", "tools/qualification/slug-wire-smoke.py",
               "tools/qualification/slug-server-metrics.py", "tools/qualification/slug-metadata-compare.py",
               "tools/compatibility/fixture-sources.json"]
     files = {path: root / path for path in sources(root, tools)}

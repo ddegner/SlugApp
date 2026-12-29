@@ -205,11 +205,11 @@ extension ServerSessionTests {
             server.open([])
             try await eventually { !server.loading }
             #expect(!target.current)
-            await session.hideDuplicateSupport()
+            await session.changeAppPatch()
             workspace.disconnectServer()
-            let older = try await attach(workspace, session)
-            #expect(older.connected && !older.supportsUploadFiles)
-            #expect(!workspace.canReceiveDrop(at: older.tab.lease.url))
+            let updated = try await attach(workspace, session)
+            #expect(updated.connected)
+            #expect(workspace.canReceiveDrop(at: updated.tab.lease.url))
         }
     }
 

@@ -130,7 +130,6 @@ final class ServerReview {
     var path = [String]()
     private(set) var navigation = ServerFolderHistory()
     var folders = [[String]: [String]]()
-    private(set) var supportsFolderChildren = false
     private(set) var folderProblems = [[String]: String]()
     @ObservationIgnored private var folderReads = [[String]: Task<Void, Never>]()
     var folderRevision = UUID()
@@ -145,17 +144,10 @@ final class ServerReview {
     var fields = [String: RemoteFields]()
     @ObservationIgnored private var metadataReadJob = UUID()
     @ObservationIgnored private var reportedReads = [String: (revision: String, problem: String)]()
-    private(set) var supportsCameraInfo = false
-    private(set) var supportsSavedMetadata = false
-    private(set) var supportsBatchTemplates = false
-    private(set) var supportsExport = false
-    private(set) var supportsFolderInfo = false
-    private(set) var supportsSubfolders = false
     private(set) var subfolderScan: JobStatus?
     @ObservationIgnored private var loadingTree: Task<RemoteFolder, Error>?
     private(set) var shareName = ""
     var templateRuns: [ServerTemplateJob] = []
-    private(set) var supportsCropInfo = false
     @ObservationIgnored var cameraReads = ServerCameraReads()
     var connected = false
     var writable = false
@@ -168,12 +160,6 @@ final class ServerReview {
     var downloads = [ServerDownload]()
     var choosingDownload: ServerImageRequest?
     var downloadStatus: JobStatus? { downloads.first?.status }
-    private(set) var supportsCopyPhotos = false
-    private(set) var supportsDuplicatePhotos = false
-    private(set) var supportsRenamePhotos = false
-    private(set) var supportsTrashPhotos = false
-    private(set) var supportsFolderJobs = false
-    private(set) var supportsUploadFiles = false
     private var trashSelections: [PhotoFileSelection] {
         commands.compactMap { $0.files == .trash && $0.action == .edit ? $0.request.inputs : nil }
     }
@@ -279,6 +265,7 @@ final class ServerReview {
     }
     var unresolved: String?
     private var greeting: RemoteHello?
+    var hasSession: Bool { connected && greeting != nil }
     private var rootID: String?
     private var order: [String] { (workspace?.preferences.metadataReadOrder ?? .default).wire }
     @ObservationIgnored private var updates: Task<Void, Never>?
@@ -294,10 +281,8 @@ final class ServerReview {
     @ObservationIgnored private var scanIndex = 0
     // A filter result can project marks, but cannot authorize editing a caption.
     private var marksOnly = Set<String>()
-    private var supportsBulkMarks = false
     var filterRemaining = 0
     @ObservationIgnored private var heartbeat: Task<Void, Never>?
-    @ObservationIgnored private var watchesFolder = false
     @ObservationIgnored private var observation: Task<Set<String>, Never>?
     @ObservationIgnored private var stopped = false
     @ObservationIgnored private var awaitingAction: History = .edit
@@ -462,7 +447,7 @@ final class ServerReview {
     /// Both windows and overlapping shortcuts share a single read of each disclosed folder.
     func loadChildren(of row: ServerFolderRow) {
         let target = row.path
-        guard connected, supportsFolderChildren, !loading, !stopped, matches(row.folder),
+        guard hasSession, !loading, !stopped, matches(row.folder),
               target.starts(with: row.folder.path), row.folder.parked == nil,
               folders[target] == nil, folderReads[target] == nil else { return }
         folderProblems[target] = nil
@@ -520,32 +505,13 @@ final class ServerReview {
         peerID = peer
         folders.removeAll()
         folderProblems.removeAll()
-        supportsFolderChildren = hello.folderChildren == true
         writable = hello.writable
-        supportsCameraInfo = hello.cameraInfo == true
-        supportsSavedMetadata = hello.savedMetadata == true
-        supportsBatchTemplates = hello.batchTemplates == true
-        supportsExport = hello.exportSources == true
-        supportsFolderInfo = hello.folderInfo == true
-        supportsSubfolders = hello.subfolders == true
-        supportsCopyPhotos = hello.copyPhotos == true
-        supportsDuplicatePhotos = hello.duplicatePhotos == true
-        supportsRenamePhotos = hello.renamePhotos == true
-        supportsTrashPhotos = hello.trashPhotos == true
-        supportsFolderJobs = hello.folderJobs == true
-        supportsUploadFiles = hello.uploadFiles == true
         shareName = hello.name
-        supportsCropInfo = hello.cropInfo == true
-        supportsBulkMarks = hello.bulkMarks == true
-        watchesFolder = hello.folderChanges == true
     }
 
     private func listing(_ destination: [String], recursive: Bool, using client: any ServerSession,
                          canStop: Bool) async throws -> (RemoteFolder, String?) {
         let token = generation
-        guard !recursive || supportsSubfolders else {
-            throw RemoteError("Update Slug Server to review photos from subfolders.")
-        }
         var fallback: String?
         let folder: RemoteFolder
         if recursive {
@@ -891,7 +857,7 @@ final class ServerReview {
     }
 
     private var filteringByMarks: Bool {
-        supportsBulkMarks && projectsMarks && tab.customSortRequest?.needsRemoteFields != true
+        hasSession && projectsMarks && tab.customSortRequest?.needsRemoteFields != true
     }
 
     var hasReadAllMarks: Bool {
@@ -1126,7 +1092,7 @@ final class ServerReview {
     func cameraBatch(_ ids: [String], preferJPEG: Bool) async throws -> [String: RemoteCameraFacts] {
         let token = generation
         _ = await observation?.value
-        guard supportsCameraInfo, acceptsRead(token) else { throw CancellationError() }
+        guard hasSession, acceptsRead(token) else { throw CancellationError() }
         do {
             let reply = try await client.command(.camera(ids: ids, preferJPEG: preferJPEG))
             guard acceptsRead(token) else { throw CancellationError() }
@@ -1796,7 +1762,7 @@ final class ServerReview {
                 for (old, new) in verified where images.contains(new) { replacements[old] = new }
             }
         }
-        // A live connection to an older worker still has the original rows.
+        // A live review can also match the original rows when a receipt lacks revisions.
         if replacements.isEmpty, !result.saved.isEmpty {
             for prior in rows.values {
                 guard let updated = result.photos[prior.id] else { continue }
@@ -2036,7 +2002,7 @@ extension ServerReview {
         if let observation { _ = await observation.value; if job == nil { return } }
         let token = generation
         let completingFiles = job != nil && copyStatus?.id == job
-        guard watchesFolder, completingFiles || (isActive && !busy && !renderingPrint), pending == nil, unresolved == nil else {
+        guard completingFiles || (isActive && !busy && !renderingPrint), pending == nil, unresolved == nil else {
             do { _ = try await client.command(.ping) }
             catch is CancellationError { return }
             catch { if !Task.isCancelled, token == generation, connected { offline(error) } }
@@ -2046,7 +2012,7 @@ extension ServerReview {
         for key in [tab.previewFocus, tab.focus, tab.reference].compactMap({ $0 }) + draftTargets.prefix(12) {
             if let id = rows[key]?.id, !priority.contains(id) { priority.append(id) }
         }
-        // Older workers ignore the optional field. A parked review only pings.
+        // A parked review only pings.
         let requestingAccess = !writable
         let request = RemoteCommand.watch(path: path, priority: priority, requestWriteAccess: requestingAccess ? true : nil)
         let work = Task(priority: .utility) { [weak self, client] () -> Set<String> in
@@ -2202,7 +2168,7 @@ extension ServerReview {
     }
 
     func includesSubfolders(at target: [String]) -> Bool {
-        guard supportsSubfolders, let key = scopeKey(target) else { return false }
+        guard let key = scopeKey(target) else { return false }
         return workspace?.saved.serverFoldersIncludingSubfolders?.contains(key) == true
     }
 
@@ -2218,8 +2184,8 @@ extension ServerReview {
     func subfolderAction(for target: [String]) -> ReviewCommandAction {
         let checked = target == path ? tab.includesSubfolders : includesSubfolders(at: target)
         let token = generation
-        let reason = supportsSubfolders ? "Finish the current work before changing folders." : "Update Slug Server to include subfolders."
-        let enabled = supportsSubfolders && canNavigate && target.starts(with: basePath)
+        let reason = hasSession ? "Finish the current work before changing folders." : "Connect to Slug Server to include subfolders."
+        let enabled = hasSession && canNavigate && target.starts(with: basePath)
         return .init(isEnabled: enabled, isChecked: checked, reason: reason) { [weak self] in
             guard let self, enabled, generation == token, workspace?.serverReview === self,
                   canNavigate, !stopped, workspace?.hasReviewModal == false else { return }

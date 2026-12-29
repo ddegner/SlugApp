@@ -50,7 +50,7 @@ struct ServerReviewTests {
         #expect(workspace.tabs.map(\.id) == [local.id])
         tab.choose(first.id, in: .grid, gesture: .toggle)
         #expect(workspace.reviewCommandAction(.copyPhotos, surfaceMode: .grid).isEnabled)
-        // A listing alone is not a worker capability advertisement.
+        // A listing alone cannot authorize new server requests.
         for command in [ShortcutCommand.moveToTrash, .rename, .exportPhotos, .revealInFinder, .copyToClipboard, .folderInfo, .renameFolder] {
             #expect(!workspace.reviewCommandAction(command, surfaceMode: .grid).isEnabled)
         }

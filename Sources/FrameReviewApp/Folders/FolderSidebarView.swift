@@ -308,8 +308,7 @@ struct FolderSidebarView: View {
     }
 
     private func canDisclose(_ row: ServerFolderRow) -> Bool {
-        guard row.folder.parked == nil, let server = workspace.serverConnection(for: row.folder), server.connected else { return false }
-        return server.supportsFolderChildren || server.folders[row.path] != nil
+        row.folder.parked == nil && workspace.serverConnection(for: row.folder)?.connected == true
     }
 
     private func isRemoteExpanded(_ row: ServerFolderRow) -> Bool {
@@ -324,7 +323,7 @@ struct FolderSidebarView: View {
         return Binding(get: { isRemoteExpanded(row) }, set: { expanded in
             guard !isInteractionBlocked else { return }
             workspace.serverFolders.setExpanded(expanded, for: row)
-            // The first connection and older workers need a full listing.
+            // The first connection needs a full listing.
             if expanded && !canDisclose(row) { openRemote(row) }
         })
     }

@@ -153,7 +153,7 @@ extension ServerSessionTests {
         }
     }
 
-    @Test func folderOnServerProtectsShortcutRootsAndEarlierWorkers() async throws {
+    @Test func folderOnServerProtectsShortcutRootsAndRespectsWriteAccess() async throws {
         try await fixture { root, workspace, session, server in
             try makeFolder("Child", in: root)
             await server.checkFolder()
@@ -165,13 +165,12 @@ extension ServerSessionTests {
             server.writable = false
             #expect(!server.folderEdit(.renameFolder, at: ["Child"], in: .contactSheet).isEnabled)
             server.stop()
-            await session.hideDuplicateSupport()
-            let old = try await attach(workspace, session)
-            #expect(!old.supportsFolderJobs)
+            await session.changeAppPatch()
+            let updated = try await attach(workspace, session)
             for command in commands {
-                #expect(!old.folderEdit(command, at: ["Child"], in: .contactSheet).isEnabled)
+                #expect(updated.folderEdit(command, at: ["Child"], in: .contactSheet).isEnabled)
             }
-            #expect(old.folders[[]] == ["Child"])
+            #expect(updated.folders[[]] == ["Child"])
         }
     }
 

@@ -136,24 +136,14 @@ public final class SlugWorker {
 
     private func executeHere(_ command: RemoteCommand, allowGreeting: Bool = false) throws -> RemoteReply {
         try directory.confirm()
-        if case .hello(let version, let build) = command {
+        if case .hello(let version, _) = command {
             guard allowGreeting else { throw RemoteError("Invalid greeting.") }
-            visits.removeAll()
-            writing = nil
+            let first = !ready
             ready = false
-            guard version == SlugWire.version, build == SlugWire.build else {
-                throw RemoteError("This worker is build \(SlugWire.build). Install the matching Slug app and server together.")
-            }
-            activeMetadata = nil
-            activeFolder = nil
-            visit.issuedFolders = IssuedFolders()
-            activeCopy = nil
-            activeUpload = nil
-            visit.destinations.removeAll()
-            visit.folderSize = nil
-            visit.scanning = nil
+            try SlugWire.checkVersion(app: version, server: SlugWire.version)
+            if first { journal.tryWriteAccess(directory: root) }
             ready = true
-            return .hello(RemoteHello(root: directory.rootID, name: displayName, writable: journal.writable))
+            return .hello(RemoteHello(root: root.rootID, name: displayName, writable: journal.writable))
         }
         guard ready else { throw RemoteError("Connect before browsing.") }
         defer {
@@ -334,11 +324,9 @@ public final class SlugWorker {
                 else { choice = nil }
                 try folder.prepare(operation, source: source, base: base, issued: visit.issuedFolders, choice: choice)
             }
-        case .listTrash, .listTrashWithFolders:
-            let folders: Bool
-            if case .listTrashWithFolders = command { folders = true } else { folders = false }
+        case .listTrash:
             let publishing = activeFolder?.progress.job ?? activeCopy?.progress.job
-            return .trashBatches(try journal.trashBatches(in: directory, includeFolders: folders, excluding: publishing))
+            return .trashBatches(try journal.trashBatches(in: directory, excluding: publishing))
         case .beginTrash(let job, let targets):
             if let prior = try priorCopy(job) { return prior }
             let removal = ServerCopyJob(job: job, directory: directory, journal: journal,

@@ -509,7 +509,7 @@ struct MetadataInspector: View {
         guard !requested.isEmpty else { return nil }
         if tab.isRemote {
             guard let server, server.connected, !server.loading,
-                  server.supportsCameraInfo, requested.contains(where: { $0 != .fileSize }) else { return nil }
+                  server.hasSession, requested.contains(where: { $0 != .fileSize }) else { return nil }
         }
         let includeImageFacts = requested.contains { field in
             field != .captureDate && field != .captureTime && field != .fileSize

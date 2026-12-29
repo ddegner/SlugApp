@@ -6,7 +6,7 @@ settings = dict(line.split(" = ", 1) for line in (root / "Config/Version.xcconfi
                 if " = " in line)
 version = settings["MARKETING_VERSION"]
 build = int(settings["CURRENT_PROJECT_VERSION"])
-greeting = {"version": 2, "build": build}
+greeting = {"version": version, "build": build}
 
 if __name__ == "__main__":
     print(build)

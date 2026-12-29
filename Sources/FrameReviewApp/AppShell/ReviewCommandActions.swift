@@ -400,9 +400,6 @@ extension Workspace {
             if let format = command.embed { return server.embeddingAction(format, in: surfaceMode) }
             switch command {
             case .batchTemplate:
-                guard server.supportsBatchTemplates else {
-                    return .init(isEnabled: false, reason: "Update Slug Server to apply templates.") {}
-                }
                 guard server.canEdit else {
                     return .init(isEnabled: false, reason: "Connect to a writable Slug Server to apply templates.") {}
                 }
@@ -441,8 +438,8 @@ extension Workspace {
                     self.captionFocusRequest = (window, UUID())
                 }
             case .sortCaptureTime:
-                guard server.supportsCameraInfo else {
-                    return .init(isEnabled: false, reason: "Update Slug Server to sort by capture time.") {}
+                guard server.hasSession else {
+                    return .init(isEnabled: false, reason: "Connect to Slug Server to sort by capture time.") {}
                 }
             case .closeFolder: return action { self.disconnectServer() }
             case .reconnectFolder, .recheckFolder:
@@ -662,8 +659,8 @@ extension Workspace {
                       clicked: PhotoCapture? = nil) -> ReviewCommandAction {
         let photos = selection(in: mode)
         if let server = serverReview, exports.draft == nil, !exports.isWorking {
-            guard server.supportsExport else {
-                return .init(isEnabled: false, reason: "Update Slug Server to export photos.") {}
+            guard server.hasSession else {
+                return .init(isEnabled: false, reason: "Connect to Slug Server to export photos.") {}
             }
             if !photos.isEmpty, let issue = server.imageReadProblem(for: photos) {
                 return .init(isEnabled: false, reason: issue) {}

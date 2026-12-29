@@ -30,7 +30,8 @@ struct CustomSortResult: Sendable {
 
 extension Workspace {
     func remoteSortProblem(_ sort: ReviewCustomSort) -> String? {
-        sort.remoteSortProblem(cameraInfo: serverReview?.supportsCameraInfo == true, cropInfo: serverReview?.supportsCropInfo == true)
+        guard serverReview?.hasSession != true, sort.needsCameraFacts || sort.needsCaptureDate || sort.needsCrop else { return nil }
+        return "Connect to Slug Server to use this sort."
     }
 
     func reviewSortTitle(for tab: ReviewTab) -> String {

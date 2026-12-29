@@ -65,7 +65,7 @@ extension ServerReview {
     fileprivate func printDimensions(
         _ photos: [PrintPhoto], selection: PrintSelection
     ) async throws -> [Int: CGSize] {
-        guard supportsCameraInfo else { return [:] }
+        guard hasSession else { return [:] }
         var sizes = [Int: CGSize]()
         var pending = [(index: Int, row: RemotePhoto)]()
         func add(_ facts: RemoteCameraFacts, at index: Int) {

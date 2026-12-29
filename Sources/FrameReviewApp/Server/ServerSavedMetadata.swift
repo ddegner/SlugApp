@@ -19,7 +19,6 @@ extension RemoteMetadataOperation {
 
 extension ServerReview {
     private func savedMetadataProblem(_ photos: [PhotoCapture]) -> String? {
-        guard supportsSavedMetadata else { return "Update Slug Server to use this metadata command." }
         guard canEdit, canStartCommand, !draft.isPaste else {
             return writable ? "Finish the current edit or operation first." : "Connect with write access to change metadata."
         }

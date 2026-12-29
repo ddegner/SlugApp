@@ -7,6 +7,7 @@ extension ServerSessionTests {
     @Test func heartbeatRestoresTaggingInPlaceOnlyAfterWriterLeaves() async throws {
         try await withServerFolders(count: 2) { root, state in
             var owner: InProcessServer? = try InProcessServer(root: root, state: state)
+            try #require(try await owner?.connect().writable == true)
             let workspace = testWorkspace()
             let session = try InProcessServer(root: root, state: state)
             let server = try await attach(workspace, session)
@@ -76,6 +77,7 @@ extension ServerSessionTests {
             // Hold the actual lock. Changing a local flag on the writer would
             // let its next watch correctly confirm it still owns the lock.
             let owner = try InProcessServer(root: root, state: state)
+            try #require(try await owner.connect().writable)
             let workspace = testWorkspace()
             let session = try InProcessServer(root: root, state: state)
             let server = try await attach(workspace, session)

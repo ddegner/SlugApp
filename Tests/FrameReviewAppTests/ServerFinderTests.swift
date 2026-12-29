@@ -317,15 +317,14 @@ extension ServerSessionTests {
         }
     }
 
-    @Test func remoteFolderInfoStaysUnavailableForAnOlderWorker() async throws {
+    @Test func remoteFolderInfoIsAvailableAcrossPatches() async throws {
         try await fixture { _, workspace, session, server in
             server.stop()
-            await session.hideFolderInfo()
-            let old = try await attach(workspace, session)
-            #expect(!old.supportsFolderInfo)
-            #expect(!workspace.reviewCommandAction(.folderInfo, surfaceMode: .grid).isEnabled)
+            await session.changeAppPatch()
+            let updated = try await attach(workspace, session)
+            try #require(updated.connected)
+            #expect(workspace.reviewCommandAction(.folderInfo, surfaceMode: .grid).isEnabled)
             #expect(await session.infoRequests == 0)
-            #expect(old.supportsExport)
         }
     }
 }

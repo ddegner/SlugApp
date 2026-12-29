@@ -32,7 +32,6 @@ extension SlugWorkerTests {
             let reader = try SlugWorker(root: root, expected: Directory.identifier(root), state: state)
             guard case .hello(let hello) = try reader.execute(.hello(version: SlugWire.version)) else { return XCTFail() }
             XCTAssertFalse(hello.writable)
-            XCTAssertEqual(hello.folderChildren, true)
             for session in [reader, worker] {
                 let id = try XCTUnwrap(listing(session).photos.first?.id)
                 guard case .folderChildren(let path, let names) = try session.execute(.folderChildren(path: ["Shoot"])) else {
@@ -141,10 +140,7 @@ extension SlugWorkerTests {
             XCTAssertFalse(FileManager.default.fileExists(atPath: source.path))
             let reader = try SlugWorker(root: root, expected: Directory.identifier(root), state: state)
             _ = try reader.execute(.hello(version: SlugWire.version))
-            guard case .trashBatches(let items) = try reader.execute(.listTrashWithFolders) else { return XCTFail("Missing Server Trash") }
-            // Earlier clients understand only photo batches.
-            guard case .trashBatches(let legacy) = try reader.execute(.listTrash) else { return XCTFail("Missing list") }
-            XCTAssertTrue(legacy.isEmpty)
+            guard case .trashBatches(let items) = try reader.execute(.listTrash) else { return XCTFail("Missing Server Trash") }
             XCTAssertEqual(items.first?.id, job)
             XCTAssertEqual(items.first?.isFolder, true)
             XCTAssertEqual(items.first?.files, 4)
@@ -157,7 +153,7 @@ extension SlugWorkerTests {
             let restore = try runFolder(.restoreTrash(job: UUID(), previous: job), on: worker)
             XCTAssertEqual(restore.folder?.destination, ["Shoot"])
             XCTAssertEqual(try Data(contentsOf: source.appendingPathComponent("Day/A.jpg")), jpeg)
-            guard case .trashBatches(let empty) = try worker.execute(.listTrashWithFolders) else { return XCTFail("Missing list") }
+            guard case .trashBatches(let empty) = try worker.execute(.listTrash) else { return XCTFail("Missing list") }
             XCTAssertTrue(empty.isEmpty)
             let again = try runFolder(.undo(job: UUID(), previous: restore.job), on: worker)
             XCTAssertTrue(again.complete && !again.saved.isEmpty)
@@ -254,11 +250,11 @@ extension SlugWorkerTests {
             XCTAssertEqual(renamed.folder?.opened, ["Trip"])
             try exampleFolder(root)
             _ = try worker.execute(.list(path: ["Shoot"], known: nil))
-            guard case .trashBatches(let wrong) = try worker.execute(.listTrashWithFolders) else { return XCTFail("Missing list") }
+            guard case .trashBatches(let wrong) = try worker.execute(.listTrash) else { return XCTFail("Missing list") }
             XCTAssertTrue(wrong.isEmpty)
             XCTAssertThrowsError(try worker.execute(.restoreTrash(job: UUID(), previous: photoJob.job)))
             _ = try worker.execute(.list(path: ["Trip"], known: nil))
-            guard case .trashBatches(let actual) = try worker.execute(.listTrashWithFolders) else { return XCTFail("Missing list") }
+            guard case .trashBatches(let actual) = try worker.execute(.listTrash) else { return XCTFail("Missing list") }
             XCTAssertEqual(Set(actual.map(\.id)), [photoJob.job, folderJob.job])
             for job in [photoJob.job, folderJob.job] {
                 let result = try runFolder(.restoreTrash(job: UUID(), previous: job), on: worker)

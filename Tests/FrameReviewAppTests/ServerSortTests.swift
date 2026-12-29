@@ -297,7 +297,7 @@ struct ServerSortTests {
         #expect(tab.visible.map(\.filename) == ["C.dng", "B.tif", "A.arw"])
     }
 
-    @Test func unsupportedSecondaryKeysDisableOnlyTheAffectedRemoteSort() async throws {
+    @Test func sortsNeedingServerDataWaitForAGreeting() async throws {
         let workspace = testWorkspace()
         let server = ServerReview(workspace: workspace, session: SortSession([:]))
         workspace.serverReview = server
@@ -311,7 +311,7 @@ struct ServerSortTests {
         workspace.customSortAction(presets[0], in: tab).perform()
         await tab.customSortTask?.value
         #expect(tab.visible.map(\.filename) == ["C.dng", "B.tif", "A.arw"])
-        // A server without a camera capability must never receive a new wire command.
+        // Wait for a validated greeting before requesting additional data.
         #expect(!workspace.reviewCommandAction(.sortCaptureTime, surfaceMode: .grid).isEnabled)
         for variable in ["{iso}", "{width}", "{hascrop}", "{time}", "{date}"] {
             presets[0].secondary = variable

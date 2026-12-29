@@ -87,13 +87,13 @@ extension ServerSessionTests {
             server.writable = false
             #expect(!server.duplicateAction(in: .grid).isEnabled)
             server.stop()
-            await session.hideDuplicateSupport()
-            let legacy = try await attach(workspace, session)
-            legacy.tab.selection = Set(legacy.tab.visible.map(\.id))
-            #expect(!legacy.supportsDuplicatePhotos && !legacy.duplicateAction(in: .grid).isEnabled)
-            #expect(!legacy.supportsRenamePhotos && !legacy.supportsTrashPhotos && !legacy.canShowTrash)
-            #expect(!legacy.trashAction(legacy.tab.visible).isEnabled)
-            #expect(legacy.copyAction(in: .grid).isEnabled && legacy.downloadAction.isEnabled)
+            await session.changeAppPatch()
+            let updated = try await attach(workspace, session)
+            updated.tab.selection = Set(updated.tab.visible.map(\.id))
+            #expect(updated.duplicateAction(in: .grid).isEnabled)
+            #expect(updated.canShowTrash)
+            #expect(updated.trashAction(updated.tab.visible).isEnabled)
+            #expect(updated.copyAction(in: .grid).isEnabled && updated.downloadAction.isEnabled)
         }
     }
 

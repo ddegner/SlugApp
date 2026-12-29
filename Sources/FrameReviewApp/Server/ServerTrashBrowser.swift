@@ -3,7 +3,7 @@ import SwiftUI
 
 extension ServerReview {
     var canShowTrash: Bool {
-        supportsTrashPhotos && canStartCommand && workspace?.serverReview === self && workspace?.hasReviewModal == false
+        canStartCommand && workspace?.serverReview === self && workspace?.hasReviewModal == false
     }
 
     func showTrash() {
@@ -27,14 +27,13 @@ final class ServerTrashBrowser: Identifiable {
 
     private var current: Bool {
         server.generation == generation && server.workspace?.serverReview === server &&
-        server.workspace?.serverTrash === self && server.canStartCommand && server.supportsTrashPhotos
+        server.workspace?.serverTrash === self && server.canStartCommand
     }
 
     func load() async {
         guard current else { return }
         do {
-            let request: RemoteCommand = server.supportsFolderJobs ? .listTrashWithFolders : .listTrash
-            guard case .trashBatches(let batches) = try await server.client.command(request) else {
+            guard case .trashBatches(let batches) = try await server.client.command(.listTrash) else {
                 throw RemoteError("Could not read Server Trash.")
             }
             if current { self.batches = batches }
@@ -42,7 +41,7 @@ final class ServerTrashBrowser: Identifiable {
     }
 
     func canRestore(_ batch: RemoteTrashBatch) -> Bool {
-        current && server.canEdit && (!batch.isFolder || server.supportsFolderJobs) && batch.problem == nil && batches?.contains(where: { $0.id == batch.id }) == true
+        current && server.canEdit && batch.problem == nil && batches?.contains(where: { $0.id == batch.id }) == true
     }
 
     func restore(_ batch: RemoteTrashBatch) {

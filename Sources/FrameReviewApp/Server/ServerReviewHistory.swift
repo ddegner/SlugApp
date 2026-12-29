@@ -68,8 +68,8 @@ extension ServerReview {
     func canReplay(_ step: ReviewHistoryAction) -> Bool {
         guard canStartCommand, !dirty, !commands.contains(where: { $0.action != .edit }), workspace?.serverReview === self else { return false }
         switch step.effect {
-        case .serverEdit(_, let nested, let files):
-            return canEdit && (!nested || tab.includesSubfolders) && (files.map(supportsFileJob) ?? true)
+        case .serverEdit(_, let nested, _):
+            return canEdit && (!nested || tab.includesSubfolders)
         case .arrangement, .surveyRows, .templateLoad: return true
         case nil: return !step.settled && (submittedSteps[step.id] == nil || canEdit)
         default: return false

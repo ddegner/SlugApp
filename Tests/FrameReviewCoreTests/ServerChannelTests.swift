@@ -6,20 +6,19 @@ import Testing
 /// Hold the actual length-prefixed replies so ordering is independent of RTT.
 private final class DelayedConnection: SlugConnection, Sendable {
     private let pipe = Pipe()
-    let wrongBuild: Bool
-    init(wrongBuild: Bool = false) { self.wrongBuild = wrongBuild }
+    private let greeting: RemoteReply
+    init(version: String = SlugWire.version, build: Int = SlugWire.build) {
+        greeting = .hello(RemoteHello(root: "test", name: "Photos", writable: true, version: version, build: build))
+    }
+    init(refusal: String) { greeting = .failure(refusal) }
     private let sent = Mutex([String]())
     var requests: [String] { sent.withLock { $0 } }
 
     func send(_ command: RemoteCommand) throws -> FileHandle {
         switch command {
-        case .hello:
-            var hello = RemoteHello(root: "test", name: "Photos", writable: true)
-            if wrongBuild {
-                let old = Data(#"{"version":2,"build":-1,"root":"test","name":"Photos","writable":true,"renderer":"old"}"#.utf8)
-                hello = try JSONDecoder().decode(RemoteHello.self, from: old)
-            }
-            try respond(.hello(hello))
+        case .hello(let version, let build):
+            #expect(version == SlugWire.version && build == SlugWire.build)
+            try respond(greeting)
         case .fields: sent.withLock { $0.append("fields") }
         case .previews: sent.withLock { $0.append("previews") }
         case .download(_, _, _, let offset): sent.withLock { $0.append(String(offset)) }
@@ -45,11 +44,35 @@ private final class DelayedConnection: SlugConnection, Sendable {
 }
 
 struct ServerChannelTests {
-    @Test func refusesAMismatchedWorkerBeforeListing() async {
-        let connection = DelayedConnection(wrongBuild: true)
+    @Test func allowsADifferentPatchAndBuild() async throws {
+        let parts = SlugWire.version.split(separator: ".")
+        let patch = "\(parts[0]).\(parts[1]).\(parts[2] == "0" ? 7 : 0)"
+        let connection = DelayedConnection(version: patch, build: SlugWire.build + 9)
+        let hello = try await ServerChannel().open(session: UUID()) { connection }
+        #expect(hello.version == patch)
+        #expect(hello.build == SlugWire.build + 9)
+    }
+
+    @Test(arguments: ["999.2.0", "0.20", ""])
+    func refusesAMismatchedWorkerBeforeListing(version: String) async {
+        let connection = DelayedConnection(version: version)
         await #expect(throws: RemoteError.self) {
             _ = try await ServerChannel().open(session: UUID()) { connection }
         }
+        #expect(connection.requests.isEmpty)
+    }
+
+    @Test func preservesTheReasonForRefusalAndClosesTheChannel() async {
+        let message = "The configured archive is unavailable."
+        let connection = DelayedConnection(refusal: message)
+        let channel = ServerChannel()
+        do {
+            _ = try await channel.open(session: UUID()) { connection }
+            Issue.record("A refused worker opened a session.")
+        } catch {
+            #expect(error.localizedDescription == message)
+        }
+        #expect(await channel.session == nil)
         #expect(connection.requests.isEmpty)
     }
 

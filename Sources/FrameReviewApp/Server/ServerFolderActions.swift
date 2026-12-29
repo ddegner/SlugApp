@@ -3,15 +3,14 @@ import FrameReviewCore
 
 extension ServerReview {
     func canChangeFolder(_ source: [String]) -> Bool {
-        guard supportsFolderJobs, canStartCommand, canEdit, workspace?.serverReview === self,
+        guard hasSession, canStartCommand, canEdit, workspace?.serverReview === self,
               source.starts(with: basePath), source.count > basePath.count, let name = source.last else { return false }
         return path.starts(with: source) || folders[Array(source.dropLast())]?.contains(name) == true
     }
 
     func folderEdit(_ command: ShortcutCommand, at source: [String], in window: ReviewWindow) -> ReviewCommandAction {
         let reason: String?
-        if !supportsFolderJobs { reason = "Update Slug Server to change folders." }
-        else if source == basePath { reason = "Choose a folder inside this shortcut." }
+        if source == basePath { reason = "Choose a folder inside this shortcut." }
         else if !writable { reason = "Folder changes require write access." }
         else if !canChangeFolder(source) || workspace?.hasReviewModal == true { reason = "Check the folder or finish the current operation." }
         else { reason = nil }

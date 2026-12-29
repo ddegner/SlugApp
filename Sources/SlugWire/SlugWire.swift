@@ -5,8 +5,32 @@ import CSlugBuild
 /// Versioned, length-prefixed records over an authenticated, ordered byte stream.
 /// Clients can refer only to rows issued by the current worker.
 public enum SlugWire {
-    public static let version = 2
+    public static let version = String(cString: slug_release_version())
     public static let build = Int(slug_release_build())
+
+    package static func validEd25519Key(_ key: String) -> Bool {
+        guard let bytes = Data(base64Encoded: key), bytes.count == 51 else { return false }
+        return bytes.starts(with: [0,0,0,11] + Array("ssh-ed25519".utf8) + [0,0,0,32]) &&
+            bytes.base64EncodedString() == key
+    }
+
+    /// Every patch of a release speaks the same commands and can recover its receipts.
+    package static func checkVersion(app: String, server: String) throws {
+        func series(_ version: String) throws -> (Int, Int) {
+            let parts = version.split(separator: ".", omittingEmptySubsequences: false)
+            guard parts.count == 3,
+                  let major = Int(parts[0]), let minor = Int(parts[1]), let patch = Int(parts[2]),
+                  major >= 0, minor >= 0, patch >= 0, version == "\(major).\(minor).\(patch)" else {
+                throw RemoteError("Invalid Slug version. Check the versions of Slug and Slug Server.")
+            }
+            return (major, minor)
+        }
+        let client = try series(app), worker = try series(server)
+        guard client != worker else { return }
+        let action = client < worker ? "Update Slug on this Mac" : "Update Slug Server on the archive computer"
+        let required = client < worker ? worker : client
+        throw RemoteError("Slug \(app) and Slug Server \(server) are incompatible. \(action) to \(required.0).\(required.1).x.")
+    }
     #if os(Linux)
     public static let renderer = "fit-srgb-5"
     #else
@@ -118,51 +142,20 @@ public struct RemoteFolder: Codable, Sendable {
 }
 
 public struct RemoteHello: Codable, Sendable {
-    public let version: Int
-    public let build: Int?
+    public let version: String
+    public let build: Int
     public let root: String
     public let name: String
     public let writable: Bool
     public let renderer: String
-    public let cameraInfo: Bool?
-    public let cropInfo: Bool?
-    public let bulkMarks: Bool?
-    public let folderChanges: Bool?
-    public let savedMetadata: Bool?
-    public let batchTemplates: Bool?
-    public let exportSources: Bool?
-    public let folderInfo: Bool?
-    public let folderChildren: Bool?
-    public let subfolders: Bool?
-    public let copyPhotos: Bool?
-    public let duplicatePhotos: Bool?
-    public let renamePhotos: Bool?
-    public let trashPhotos: Bool?
-    public let folderJobs: Bool?
-    public let uploadFiles: Bool?
-    package init(root: String, name: String, writable: Bool) {
-        version = SlugWire.version
-        build = SlugWire.build
+
+    package init(root: String, name: String, writable: Bool, version: String = SlugWire.version, build: Int = SlugWire.build) {
+        self.version = version
+        self.build = build
         self.root = root
         self.name = name
         self.writable = writable
         renderer = SlugWire.renderer
-        cameraInfo = true
-        cropInfo = true
-        bulkMarks = true
-        folderChanges = true
-        savedMetadata = true
-        batchTemplates = true
-        exportSources = true
-        folderInfo = true
-        folderChildren = true
-        subfolders = true
-        copyPhotos = true
-        duplicatePhotos = true
-        renamePhotos = true
-        trashPhotos = true
-        folderJobs = true
-        uploadFiles = true
     }
 }
 
@@ -259,7 +252,7 @@ public struct RemoteFolderInfo: Codable, Sendable {
 }
 
 public enum RemoteCommand: Codable, Sendable {
-    case hello(version: Int, build: Int? = SlugWire.build)
+    case hello(version: String, build: Int = SlugWire.build)
     case ping
     // A second listing on the same stream while the original has accepted work.
     indirect case visit(id: UUID, request: RemoteCommand)
@@ -276,7 +269,6 @@ public enum RemoteCommand: Codable, Sendable {
     case copyParent(path: [String], retaining: [UUID]? = nil)
     case beginFolder(job: UUID, source: [String], base: [String], operation: RemoteFolderOperation)
     case listTrash
-    case listTrashWithFolders
     case beginTrash(job: UUID, targets: [RemotePhotoVersion])
     case restoreTrash(job: UUID, previous: UUID)
     case beginRename(job: UUID, targets: [RemoteRename])

@@ -6,7 +6,7 @@ from pathlib import Path
 
 def sources(root, tools=()):
     paths = ["Package.swift", "Config/Version.xcconfig", "Sources/CSlugBuild", "ThirdParty/AdobeXMPCore", "Sources/FrameReviewMetadata",
-             "Sources/SlugWire", "Sources/SlugWorker", "Sources/SlugServer",
+             "Sources/SlugWire", "Sources/SlugWorker", "Sources/SlugServer", "Sources/SlugServerAdmin", "Sources/SlugServerCLI",
              "Sources/CSlugPlatform", "Sources/CVips", "Tests/SlugWorkerTests"]
     files = []
     for name in [*paths, *tools]:

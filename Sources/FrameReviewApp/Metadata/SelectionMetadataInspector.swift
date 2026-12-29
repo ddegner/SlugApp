@@ -32,7 +32,7 @@ struct EditorialMetadataInspector: View {
         let available = draft.availableFields
         InspectorMetadataEditor {
             header(available.intersection(layout.visibleMetadataFields(includingExtended: true)))
-            if !draft.isPaste && (remote == nil || remote?.supportsBatchTemplates == true && remote?.writable == true) {
+            if !draft.isPaste && (remote == nil || remote?.writable == true) {
                 TemplateEditor(workspace: workspace, mode: mode, direct: draft)
             }
         } fields: {

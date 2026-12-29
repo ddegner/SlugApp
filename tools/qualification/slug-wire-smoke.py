@@ -32,19 +32,9 @@ def connect():
     worker = subprocess.Popen([sys.argv[1], str(root), f"{state.st_dev}:{state.st_ino}", str(receipts)],
                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     response = request(worker, {"hello": greeting})
-    assert response["hello"]["_0"]["build"] == greeting["build"], response
-    assert response["hello"]["_0"]["writable"], response
-    assert response["hello"]["_0"]["cameraInfo"], response
-    assert response["hello"]["_0"]["folderChanges"], response
-    assert response["hello"]["_0"]["folderJobs"], response
-    assert response["hello"]["_0"]["uploadFiles"], response
-    assert response["hello"]["_0"]["savedMetadata"], response
-    assert response["hello"]["_0"]["batchTemplates"], response
-    assert response["hello"]["_0"]["exportSources"], response
-    assert response["hello"]["_0"]["folderInfo"], response
-    assert response["hello"]["_0"]["subfolders"], response
-    assert response["hello"]["_0"]["copyPhotos"], response
-    assert response["hello"]["_0"]["duplicatePhotos"] and response["hello"]["_0"]["renamePhotos"], response
+    hello = response["hello"]["_0"]
+    assert hello["version"].rsplit(".", 1)[0] == greeting["version"].rsplit(".", 1)[0], response
+    assert hello["writable"], response
     return worker
 
 def close(proc):
@@ -131,8 +121,7 @@ with tempfile.TemporaryDirectory(prefix="slug-probe-", dir=os.environ.get("SLUG_
         assert not list(root.glob("*.xmp"))
         print("Reconciled interrupted save. Undo verified. A and B downloaded unchanged.")
 
-        # Exercise the optional ordered byline over the same v1 stream as
-        # the legacy save above, then verify the worker's serialized reply.
+        # Exercise the ordered byline and verify the worker's serialized reply.
         rows = request(worker, {"list": {"path": []}})["folder"]["_0"]["photos"]
         source, = [row for row in rows if row["files"][0]["name"] == "C.jpg"]
         byline = ["Alex One", "Dana Two"]
@@ -545,7 +534,7 @@ with tempfile.TemporaryDirectory(prefix="slug-probe-", dir=os.environ.get("SLUG_
             close(worker)
             worker = connect()
             request(worker, {"list": {"path": ["Selects"]}})
-            batches = request(worker, {"listTrashWithFolders": {}})["trashBatches"]["_0"]
+            batches = request(worker, {"listTrash": {}})["trashBatches"]["_0"]
             assert any(b["id"] == parked["job"] and b["directory"] for b in batches)
             file_job({"restoreTrash": {"job": str(uuid.uuid4()), "previous": parked["job"]}})
             for name, data in files.items():

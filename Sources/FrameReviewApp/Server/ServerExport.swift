@@ -95,7 +95,7 @@ final class ServerExportSource {
         if reservation == nil { reserve(inputs) }
         defer { release() }
         guard let server, let reservation, reservation.request.inputs === inputs, server.tab.lease === inputs.lease,
-              server.supportsExport, !request.failedSave else {
+              server.hasSession, !request.failedSave else {
             throw RemoteError("Check the saved photos and try again from the original server folder.")
         }
         let fields = try naming?.validate().fields ?? []

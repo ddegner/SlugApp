@@ -102,7 +102,7 @@ extension Directory {
 extension Journal {
     /// Only removal receipts have the .trash extension. A restored group
     /// leaves its original private directory empty and drops out of this list.
-    func trashBatches(in root: Directory, includeFolders: Bool, excluding publishing: UUID?) throws -> [RemoteTrashBatch] {
+    func trashBatches(in root: Directory, excluding publishing: UUID?) throws -> [RemoteTrashBatch] {
         try root.confirm()
         let fd = openat(handle.fileDescriptor, ".", O_DIRECTORY | O_RDONLY | O_CLOEXEC)
         try check(fd)
@@ -121,7 +121,7 @@ extension Journal {
                   job != publishing, let receipt = try lookup(job), let date = receipt.trashedAt,
                   receipt.rootID == root.rootID, receipt.result.copy?.removed == true else { continue }
             if receipt.result.copy?.kind.isFolder == true {
-                if includeFolders, let batch = folderBatch(receipt, in: root, date: date) { batches.append(batch) }
+                if let batch = folderBatch(receipt, in: root, date: date) { batches.append(batch) }
                 continue
             }
             guard receipt.result.copy?.kind.usesTrash == true else { continue }
