@@ -311,6 +311,23 @@ final class CommandPaletteUITests: XCTestCase {
         XCTAssertEqual(sidecar.value as? Int, 1)
     }
 
+    func testCommandBarRevealsGeoapifyKeyWithoutEnablingOnlineLookup() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        try await fixture.start(openPreview: false)
+        let app = fixture.app
+        let search = try await openPalette(in: fixture)
+        search.typeText("geoapify api")
+        let option = result("control-Settings → Location Data → Geoapify API key", in: app)
+        try await fixture.wait { option.isHittable }
+        option.click()
+        let field = app.secureTextFields["locationAPIKey"]
+        try await fixture.wait { field.isHittable && field.isEnabled }
+        XCTAssertEqual(app.switches["locationOnline"].value as? Int, 0)
+        XCTAssertTrue(app.buttons["Save Key"].exists)
+        XCTAssertFalse(app.buttons["Enable"].exists)
+    }
+
     func testCommandSearchOffersFeatureAndBugActionsOnlyWithoutMatches() async throws {
         let fixture = try ReviewUIFixture()
         defer { fixture.stop() }

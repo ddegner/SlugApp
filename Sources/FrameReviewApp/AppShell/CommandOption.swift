@@ -42,10 +42,13 @@ struct CommandOption: Hashable, Sendable {
         Self(.metadataSettings, source.title, section: saveChangesTo,
              aliases: aliases + " save metadata to " + source.fileExtensions.joined(separator: " ").lowercased())
     }
-    static let autoLocation = Self(.locationSettings, "Look up missing location data", aliases: "gps lookup automatic")
-    static let cities = Self(.locationSettings, "Offline City Data", aliases: "location packs download")
-    static let geoKey = Self(.locationSettings, "Geoapify API key", section: "Online Fallback")
-    static let online = Self(.locationSettings, "Look up missing cities online", section: "Online Fallback", aliases: "geoapify gps")
+    static let autoLocation = Self(.locationSettings, "Fill missing place names from each photo’s GPS",
+                                   aliases: "look up missing location data lookup automatic natural earth")
+    static let cities = Self(.locationSettings, "Add Country…", section: "Overture Maps",
+                             aliases: "offline city data location packs download import file boundaries")
+    static let geoKey = Self(.locationSettings, "Geoapify API key", aliases: "online fallback")
+    static let online = Self(.locationSettings, "Geoapify",
+                             aliases: "look up missing cities online fallback gps if no city matches offline")
     static let creatorFields = Self(.setCreatorDetails, "Edit Fields…", aliases: "customize creator defaults")
     static let shortcutSet = Self(.shortcutSettings, "Shortcut Set", aliases: "keyboard preset")
     static let shortcutSearch = Self(.shortcutSettings, "Search commands or shortcuts")

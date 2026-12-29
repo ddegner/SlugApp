@@ -78,8 +78,13 @@ enum GeoapifySettings {
 }
 
 struct GeoapifyLocationSettings: View {
+    private enum Editor { case manage, enable }
+
+    let lookupEnabled: Bool
     let onChange: () -> Void
+    @Environment(\.commandGuide) private var guide
     @AppStorage(GeoapifySettings.enabledPreferenceKey) private var enabled = false
+    @State private var editor: Editor?
     @State private var keyInput = ""
     @State private var hasKey = false
     @State private var working = false
@@ -89,11 +94,54 @@ struct GeoapifyLocationSettings: View {
         !working && !keyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    private var online: Binding<Bool> {
+        Binding(get: { enabled && hasKey }, set: { request in
+            if request && !hasKey {
+                editor = .enable
+            } else {
+                enabled = request
+                onChange()
+            }
+        })
+    }
+
     var body: some View {
-        Section {
-            Toggle(CommandOption.online.title, isOn: $enabled)
+        LocationSourceRow(
+            source: Text("[\(CommandOption.online.title)](https://www.geoapify.com/)"),
+            coverage: "Online",
+            example: Text("If no city matches offline"),
+            detail: "High-confidence city matches only",
+            fallback: true
+        ) {
+            if hasKey && editor == nil {
+                Button("Key…") { editor = .manage }
+                    .buttonStyle(.bordered)
+                    .accessibilityLabel("Manage Geoapify API key")
+            }
+            Toggle("Look up missing cities online", isOn: online)
+                .toggleStyle(.switch)
+                .labelsHidden()
+                .help("Send GPS coordinates to Geoapify only when no offline city matches.")
+                .disabled(!lookupEnabled || working || editor == .enable)
+                .accessibilityIdentifier("locationOnline")
                 .commandOption(.online)
-                .onChange(of: enabled) { _, _ in onChange() }
+        }
+        .task { updateKeyState { try GeoapifySettings.hasSavedAPIKey() } }
+        .onChange(of: guide?.request?.id, initial: true) {
+            if guide?.request?.option == .geoKey { editor = .manage }
+        }
+        .onDisappear { closeEditor() }
+
+        if let editor { keyEditor(editor) }
+        if let message { Text(message).foregroundStyle(.orange) }
+        if editor != nil || (enabled && hasKey) {
+            Text("[Powered by Geoapify](https://www.geoapify.com/)  ·  [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright)")
+                .font(.caption)
+        }
+    }
+
+    private func keyEditor(_ mode: Editor) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
             HStack {
                 let label = hasKey ? "Replacement API key" : CommandOption.geoKey.title
                 Text(label).accessibilityHidden(true)
@@ -101,14 +149,9 @@ struct GeoapifyLocationSettings: View {
                     .labelsHidden()
                     .textFieldStyle(.roundedBorder)
                     .reviewInputOutline()
+                    .accessibilityIdentifier("locationAPIKey")
                     .commandOption(.geoKey)
                     .onSubmit(saveKey)
-                    .disabled(working)
-                Button(hasKey ? "Replace Key" : "Save Key", action: saveKey)
-                    .disabled(!canSaveKey)
-                if hasKey {
-                    Button("Remove Key", role: .destructive, action: removeKey).disabled(working)
-                }
                 if working {
                     ProgressView().controlSize(.small).accessibilityLabel("Accessing macOS Keychain")
                 }
@@ -116,45 +159,46 @@ struct GeoapifyLocationSettings: View {
                     .buttonStyle(.link)
                     .accessibilityLabel("Get a Geoapify API Key")
             }
-            .buttonStyle(.bordered)
-            if hasKey { Text("API key saved in the macOS Keychain").foregroundStyle(.secondary) }
-            if let message { Text(message).foregroundStyle(.orange) }
-        } header: {
-            Text("Online Fallback")
-        } footer: {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Online lookup sends GPS coordinates to Geoapify only when no offline city matches.")
-                if enabled && !working && !hasKey {
-                    Text("Add a Geoapify API key to start looking up missing cities.")
+            HStack {
+                if mode == .enable {
+                    Text("Send GPS coordinates to Geoapify?")
+                } else if hasKey {
+                    Button("Remove Key", role: .destructive, action: removeKey)
                 }
-                Text("[Powered by Geoapify](https://www.geoapify.com/)  ·  [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright)")
+                Spacer()
+                Button("Cancel", action: closeEditor).keyboardShortcut(.cancelAction)
+                Button(mode == .enable ? "Enable" : hasKey ? "Replace Key" : "Save Key", action: saveKey)
+                    .disabled(!canSaveKey)
             }
         }
-        .task {
-            updateKeyState {
-                try GeoapifySettings.hasSavedAPIKey()
-            }
-        }
-        .onDisappear { keyInput = "" }
+        .buttonStyle(.bordered)
+        .disabled(working)
+        .padding(.leading, 20)
+    }
+
+    private func closeEditor() {
+        editor = nil
+        keyInput = ""
+        message = nil
     }
 
     private func saveKey() {
-        guard canSaveKey else { return }
+        guard let editor, canSaveKey else { return }
         let key = keyInput
-        updateKeyState(notify: true) {
+        updateKeyState(setEnabled: editor == .enable || (hasKey && enabled)) {
             try GeoapifySettings.saveAPIKey(key)
             return true
         }
     }
 
     private func removeKey() {
-        updateKeyState(notify: true) {
+        updateKeyState(setEnabled: false) {
             try GeoapifySettings.removeAPIKey()
             return false
         }
     }
 
-    private func updateKeyState(notify: Bool = false, _ readOrUpdate: @escaping @Sendable () throws -> Bool) {
+    private func updateKeyState(setEnabled: Bool? = nil, _ readOrUpdate: @escaping @Sendable () throws -> Bool) {
         guard !working else { return }
         working = true
         message = nil
@@ -162,11 +206,13 @@ struct GeoapifyLocationSettings: View {
             defer { working = false }
             do {
                 hasKey = try await Task.detached(priority: .userInitiated, operation: readOrUpdate).value
-                if notify {
-                    keyInput = ""
+                if let setEnabled {
+                    enabled = setEnabled
+                    closeEditor()
                     onChange()
                 }
             } catch {
+                if editor == nil { editor = .manage }
                 message = error.localizedDescription
             }
         }
