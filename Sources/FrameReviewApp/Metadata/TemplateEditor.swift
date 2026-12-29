@@ -61,7 +61,24 @@ struct TemplateEditor: View {
     }
 
     var body: some View {
-        attachFileDialogs(content)
+        content
+            .fileImporter(isPresented: $fileDialogs.showsOpenPanel, allowedContentTypes: [TemplateEditorFile.contentType]) { result in
+                handleOpenTemplate(result)
+            }
+            .fileDialogConfirmationLabel("Open Template")
+            .fileDialogMessage("Open XMP Metadata Template")
+            .fileExporter(
+                isPresented: $fileDialogs.showsExportPanel,
+                document: fileDialogs.pendingExport,
+                contentTypes: [TemplateEditorFile.contentType],
+                defaultFilename: TemplateEditorFile.defaultFilename
+            ) { result in
+                handleExportTemplate(result)
+            } onCancellation: {
+                fileDialogs.cancelExport()
+            }
+            .fileDialogConfirmationLabel("Export Template")
+            .fileDialogMessage("Export XMP Metadata Template")
             .sheet(isPresented: $editingFields) {
                 MetadataFieldsLayoutSheet(workspace: workspace, location: .batch)
             }
@@ -88,27 +105,6 @@ struct TemplateEditor: View {
         .padding(.horizontal, InspectorSpacing.inset)
         .padding(.vertical, 4)
         .disabled(isFileOperationActive)
-    }
-
-    private func attachFileDialogs<Content: View>(_ view: Content) -> some View {
-        view
-            .fileImporter(isPresented: $fileDialogs.showsOpenPanel, allowedContentTypes: [TemplateEditorFile.contentType]) { result in
-                handleOpenTemplate(result)
-            }
-            .fileDialogConfirmationLabel("Open Template")
-            .fileDialogMessage("Open XMP Metadata Template")
-            .fileExporter(
-                isPresented: $fileDialogs.showsExportPanel,
-                document: fileDialogs.pendingExport,
-                contentTypes: [TemplateEditorFile.contentType],
-                defaultFilename: TemplateEditorFile.defaultFilename
-            ) { result in
-                handleExportTemplate(result)
-            } onCancellation: {
-                fileDialogs.cancelExport()
-            }
-            .fileDialogConfirmationLabel("Export Template")
-            .fileDialogMessage("Export XMP Metadata Template")
     }
 
     private var editor: some View {
@@ -176,29 +172,21 @@ struct TemplateEditor: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("batch-template-editor")
         .onExitCommand { workspace.focusPhoto(in: window) }
-        .onChange(of: selection?.scope) { resetFeedback(); session.accepted = nil }
-        .onChange(of: session.editing.draft) { resetFeedback() }
-        .onChange(of: session.slug) { resetFeedback() }
-        .onChange(of: session.sequence) { resetFeedback() }
-    }
-
-    private func resetFeedback() {
-        session.locationWarning = nil
-        session.status = nil
-        session.issues = nil
+        .onChange(of: selection?.scope) { session.resetFeedback(); session.accepted = nil }
+        .onChange(of: session.editing.draft) { session.resetFeedback() }
+        .onChange(of: session.slug) { session.resetFeedback() }
+        .onChange(of: session.sequence) { session.resetFeedback() }
     }
 
     @ViewBuilder
     private func promptActions(_ prompt: Prompt) -> some View {
+        TextField("Template Name", text: $templateName)
+        Button("Cancel", role: .cancel) {}
         switch prompt {
         case .saveNamed:
-            TextField("Template Name", text: $templateName)
-            Button("Cancel", role: .cancel) {}
             Button(existingTemplateName ? "Replace" : "Save", action: saveNamedTemplate)
                 .disabled(trimmedTemplateName.isEmpty)
         case .renameNamed(let preset):
-            TextField("Template Name", text: $templateName)
-            Button("Cancel", role: .cancel) {}
             Button("Rename") { renameTemplate(preset) }
                 .disabled(trimmedTemplateName.isEmpty)
         }
@@ -331,7 +319,7 @@ struct TemplateEditor: View {
     }
 
     private func reportTemplateError(_ title: String, _ error: any Error) {
-        workspace.reviewStatusMessage.postWarning("\(title). \(error.localizedDescription)")
+        workspace.reviewStatusMessage.post("\(title). \(error.localizedDescription)", warning: true)
     }
 
     private func openTemplateFile() {
@@ -349,38 +337,27 @@ struct TemplateEditor: View {
     }
 
     private func handleOpenTemplate(_ result: Result<URL, any Error>) {
-        switch result {
-        case .success(let url):
-            guard fileReadTask == nil else { return }
-            fileReadTask = Task {
-                defer { fileReadTask = nil }
-                do {
-                    let template = try await Task.detached(priority: .userInitiated) {
-                        try TemplateEditorFile.read(from: url)
-                    }.value
-                    try Task.checkCancellation()
-                    requestLoad(.file(template, filename: url.lastPathComponent))
-                } catch is CancellationError {
-                    return
-                } catch {
-                    reportTemplateError("Could Not Open Template", error)
-                }
-            }
-        case .failure(let error):
-            if !isUserCancelledError(error) {
-                reportTemplateError("Could Not Open Template", error)
+        guard fileReadTask == nil else { return }
+        fileReadTask = Task {
+            defer { fileReadTask = nil }
+            do {
+                let url = try result.get()
+                let template = try await Task.detached(priority: .userInitiated) {
+                    try TemplateEditorFile.read(from: url)
+                }.value
+                try Task.checkCancellation()
+                requestLoad(.file(template, filename: url.lastPathComponent))
+            } catch {
+                if !isUserCancelledError(error) { reportTemplateError("Could Not Open Template", error) }
             }
         }
     }
 
     private func handleExportTemplate(_ result: Result<URL, any Error>) {
         switch fileDialogs.finishExport(result) {
-        case .exported(let status):
-            workspace.postReviewStatus(status)
-        case .failed(let message):
-            workspace.reviewStatusMessage.postWarning("Could Not Export Template. \(message)")
-        case nil:
-            break
+        case .exported(let status): workspace.postReviewStatus(status)
+        case .failed(let message): workspace.reviewStatusMessage.post("Could Not Export Template. \(message)", warning: true)
+        case nil: break
         }
     }
 

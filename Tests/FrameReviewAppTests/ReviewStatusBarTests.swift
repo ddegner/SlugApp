@@ -5,6 +5,15 @@ import Testing
 @testable import FrameReviewApp
 
 struct ReviewStatusBarTests {
+    @MainActor @Test func temporaryWarningCannotDismissOrReclassifyNewerFeedback() {
+        let status = ReviewStatusMessage()
+        let old = status.post("Template unavailable", warning: true)
+        #expect(status.warning == "Template unavailable")
+        status.post("Saved template")
+        status.dismiss(old)
+        #expect(status.text == "Saved template" && status.warning == nil)
+    }
+
     @Test func contactSheetAndPreviewStoreTheirOwnAlignmentOrderAndVisibility() throws {
         let suite = testDefaultsDomain("FrameReview.StatusBar.\(UUID().uuidString)")
         let defaults = try #require(UserDefaults(suiteName: suite))

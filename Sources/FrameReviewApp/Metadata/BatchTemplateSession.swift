@@ -19,23 +19,15 @@ final class BatchTemplateSession {
     var initialized = false
     var slug = ""
     var sequence = "00001"
-    var revision = UUID()
+    private(set) var revision = UUID()
     var accepted: HiddenMetadataChanges?
-    @ObservationIgnored private var activeRuns: [UUID: Task<Void, Never>] = [:]
-    private var activeRunCount = 0
-    @ObservationIgnored private var latestRunID: UUID?
-    var execution: BatchTemplateExecution?
+    private var activeRuns: [UUID: Task<Void, Never>] = [:]
+    private(set) var execution: BatchTemplateExecution?
     var locationWarning: String?
     var status: String?
     var issues: BatchTemplateResult?
 
-    var hasActiveRuns: Bool { activeRunCount > 0 }
-    var busy: Bool { hasActiveRuns }
-
-    var preparation: Task<Void, Never>? {
-        _ = activeRunCount
-        return latestRunID.flatMap { activeRuns[$0] } ?? activeRuns.values.first
-    }
+    var busy: Bool { !activeRuns.isEmpty }
 
     func waitForAllRuns() async {
         while let next = activeRuns.values.first {
@@ -52,8 +44,12 @@ final class BatchTemplateSession {
 
     func reset() {
         revision = UUID()
-        latestRunID = nil
+        execution = nil
         accepted = nil
+        resetFeedback()
+    }
+
+    func resetFeedback() {
         status = nil
         issues = nil
         locationWarning = nil
@@ -102,36 +98,20 @@ final class BatchTemplateSession {
         guard let selection, workspace.metadataLayout(for: .batch) == fields.layout, editing.draft == fields.templateToApply,
               workspace.preferences.automaticLocationLookupEnabled == fields.lookupAllowed,
               applyAction(fields, to: selection, in: workspace).isEnabled else { return }
-        status = nil
-        locationWarning = nil
-        issues = nil
-        let submittedOrigin = origin
-        let submittedSaved = editing.saved
-        let submittedDraft = editing.draft
-        let submittedRevision = revision
+        resetFeedback()
+        let submitted = BatchTemplateLoad.State(self)
         do {
             let job = try workspace.startBatchTemplate(fields.templateToApply, slug: slug, sequenceStart: sequenceStart ?? 1,
                                                         matching: selection)
-            let runID = job.jobID
-            latestRunID = runID
             execution = job
-            let task = Task {
-                defer {
-                    activeRuns.removeValue(forKey: runID)
-                    activeRunCount = activeRuns.count
-                    if execution?.jobID == runID {
-                        execution = nil
-                    }
-                }
+            activeRuns[job.jobID] = Task {
+                defer { activeRuns[job.jobID] = nil }
                 await job.waitForCompletion()
-                // Never let a late run reset a newer loaded template, clear newer edits,
-                // or overwrite a newer run's status and issues.
-                let editorMatchesSubmission = latestRunID == runID
-                    && revision == submittedRevision
-                    && origin == submittedOrigin
-                    && editing.saved == submittedSaved
-                    && editing.draft == submittedDraft
-                guard editorMatchesSubmission else { return }
+                // Older runs still finish, but only the current submission owns feedback.
+                guard execution === job else { return }
+                execution = nil
+                guard origin == submitted.origin,
+                      editing.saved == submitted.editing.saved, editing.draft == submitted.editing.draft else { return }
                 if let error = job.preparationError { status = error; return }
                 guard let result = job.result else { return }
                 if result.isSuccessful {
@@ -148,8 +128,6 @@ final class BatchTemplateSession {
                     locationWarning = result.locationWarning
                 }
             }
-            activeRuns[runID] = task
-            activeRunCount = activeRuns.count
         } catch {
             status = error.localizedDescription
         }

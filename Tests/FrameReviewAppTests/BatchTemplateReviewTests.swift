@@ -47,6 +47,12 @@ struct BatchTemplateReviewTests {
             workspace.saveSelectionMetadata()
             try await #require(session.saveTask).value
             try #require(session.execution?.result?.outcomes.map(\.status) == [.saved, .partial, .unwritten])
+            let notice = workspace.reviewStatusMessage.post("Template unavailable", warning: true)
+            let warning = try #require(workspace.reviewWarning(in: .contactSheet))
+            workspace.reviewStatusMessage.dismiss(notice)
+            #expect(warning.lines.first == "Template unavailable")
+            #expect(warning.issues.map(\.status) == [.partial, .unwritten])
+            #expect(warning.lines.filter { $0 == "2 of 3 photos need attention." }.count == 1)
             let partial = frames[1]
             let saved = try await workspace.metadata.read(partial.sidecar)
             workspace.discardSelectionMetadataEdits()
@@ -1395,7 +1401,7 @@ struct BatchTemplateReviewTests {
                                              lookupAllowed: workspace.preferences.automaticLocationLookupEnabled)
             let untouched = try Data(contentsOf: frames[2].sidecar)
             editor.apply(fields, to: selection, in: workspace)
-            let preparation = try #require(editor.preparation)
+            try #require(editor.busy)
             if departure == .closeTab {
                 workspace.close(tab)
                 #expect(workspace.activeTab == nil)
@@ -1410,7 +1416,7 @@ struct BatchTemplateReviewTests {
                 #expect(workspace.isQuitting == finished)
                 if finished { #expect(!editor.busy) }
             }
-            await preparation.value
+            await editor.waitForAllRuns()
             #expect(editor.status == nil && editor.issues == nil)
             #expect(try await workspace.metadata.read(frames[0].sidecar).metadata.caption == "Original selection")
             #expect(try await workspace.metadata.read(frames[1].sidecar).metadata.caption == "Original selection")
@@ -1661,11 +1667,12 @@ struct BatchTemplateReviewTests {
             let stale = editor.applyAction(fields, to: first, in: workspace)
             #expect(!stale.isEnabled && stale.disabledReason != nil)
             apply.perform()
-            #expect(editor.preparation == nil)
+            #expect(!editor.busy)
             #expect(!editor.applyAction(fields, to: BatchTemplateSelection(tab: tab), in: workspace).isEnabled)
             tab.selection = [frames[0].id]
             editor.apply(fields, to: first, in: workspace)
-            try await #require(editor.preparation).value
+            try #require(editor.busy)
+            await editor.waitForAllRuns()
             #expect(editor.issues == nil && editor.status == nil)
             #expect(try await workspace.metadata.read(frames[0].sidecar).metadata.headline == "Race 00017")
             #expect(try await workspace.metadata.read(frames[0].sidecar).metadata.iptc[.altText] == .text("Accessible description"))
@@ -1679,7 +1686,8 @@ struct BatchTemplateReviewTests {
             editor.editing.draft.setTemplateFieldChecked(false, for: .iptc(.altText))
             let omitted = BatchTemplateFields(layout: layout, template: editor.editing.draft, lookupAllowed: fields.lookupAllowed)
             editor.apply(omitted, to: group, in: workspace)
-            try await #require(editor.preparation).value
+            try #require(editor.busy)
+            await editor.waitForAllRuns()
             let second = try await workspace.metadata.read(frames[2].sidecar).metadata
             #expect(second.headline == "Race 00018")
             #expect(second.iptc[.altText] == nil)

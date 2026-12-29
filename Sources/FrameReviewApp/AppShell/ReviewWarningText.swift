@@ -26,44 +26,55 @@ struct ReviewWarningText: View {
         .popover(isPresented: $showingDetails, arrowEdge: .top) {
             ReviewPopoverSurface(owner: workspace.reviewWindow(for: window), width: 380) { cap in
                 ReviewPopoverScroll(cap: cap, fitsContent: true) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(verbatim: warning.text).textSelection(.enabled)
-                        if warning.text.contains(ReviewWarning.keywordQuotes) {
-                            Text("Put a keyword containing a comma in matching double quotes.").foregroundStyle(.secondary)
-                        }
-                        if let conflict = warning.conflict {
-                            if let error = conflict.readError {
-                                Text("File contents unknown. \(error)").textSelection(.enabled)
-                            } else {
-                                ForEach(conflict.differences, id: \.field) { change in
-                                    Text("\(change.field.title) in file · \(change.inFile ?? "Empty")")
-                                        .textSelection(.enabled)
-                                }
-                            }
-                        }
-                        if let issues = warning.issues { BatchTemplateIssuesView(result: issues) }
-                        recovery
-                        if workspace.tagSaveIssue != nil {
-                            Button("Retry Tag Save") { workspace.retryTagSave() }
-                        }
-                        ForEach(workspace.workspaceRecoveryNotices) { notice in
-                            Text(verbatim: notice.message).textSelection(.enabled)
-                            HStack {
-                                Button("Reveal in Finder") {
-                                    NSWorkspace.shared.activateFileViewerSelecting([notice.fileURL])
-                                }
-                                if !notice.blocksSaving {
-                                    Button("Dismiss") { workspace.dismissWorkspaceRecoveryNotice(notice.id) }
-                                }
-                            }
-                        }
-                    }
-                    .controlSize(.small)
-                    .font(.callout)
+                    details
                 }
             }
         }
         .onChange(of: warning.text) { showingDetails = false }
+    }
+
+    private var details: some View {
+        LazyVStack(alignment: .leading, spacing: 8) {
+            Text(verbatim: warning.text).textSelection(.enabled)
+            if warning.hasInvalidKeywords {
+                Text("Put a keyword containing a comma in matching double quotes.").foregroundStyle(.secondary)
+            }
+            if let error = warning.conflict?.readError {
+                Text("File contents unknown. \(error)").textSelection(.enabled)
+            } else {
+                ForEach(warning.conflict?.differences ?? [], id: \.field) { change in
+                    Text("\(change.field.title) in file · \(change.inFile ?? "Empty")").textSelection(.enabled)
+                }
+            }
+            ForEach(warning.issues) { issue in
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack {
+                        Text(verbatim: issue.affectedFile?.lastPathComponent ?? issue.filename)
+                            .lineLimit(1).truncationMode(.middle)
+                        Spacer(minLength: 5)
+                        Text(issue.status.title)
+                    }.fontWeight(.medium)
+                    if let detail = issue.detail { Text(verbatim: detail).font(.caption).foregroundStyle(.secondary) }
+                }
+            }
+            recovery
+            if workspace.tagSaveIssue != nil {
+                Button("Retry Tag Save") { workspace.retryTagSave() }
+            }
+            ForEach(workspace.workspaceRecoveryNotices) { notice in
+                Text(verbatim: notice.message).textSelection(.enabled)
+                HStack {
+                    Button("Reveal in Finder") {
+                        NSWorkspace.shared.activateFileViewerSelecting([notice.fileURL])
+                    }
+                    if !notice.blocksSaving {
+                        Button("Dismiss") { workspace.dismissWorkspaceRecoveryNotice(notice.id) }
+                    }
+                }
+            }
+        }
+        .controlSize(.small)
+        .font(.callout)
     }
 
     @ViewBuilder private var recovery: some View {
@@ -87,43 +98,15 @@ struct ReviewWarningText: View {
                 }
             }
             .disabled(workspace.editingPhoto(in: window) != photo || workspace.marksStore.entry(for: photo.id).isPending)
-        case .selection(let session):
+        case .selection(let scope):
             Button("Reload") {
-                guard workspace.selectionMetadataScope(in: workspace.reviewMode(for: window)) == session.scope else { return }
-                workspace.reloadSelectionMetadata(in: session.scope)
+                guard workspace.selectionMetadataScope(in: workspace.reviewMode(for: window)) == scope else { return }
+                workspace.reloadSelectionMetadata(in: scope)
             }
         case .server(let server):
             ServerEditRecovery(server: server)
         case nil:
             EmptyView()
-        }
-    }
-}
-
-private struct BatchTemplateIssuesView: View {
-    let result: BatchTemplateResult
-
-    var body: some View {
-        LazyVStack(alignment: .leading, spacing: 8) {
-            ForEach(result.outcomes.filter { $0.status.needsAttention }) { row($0) }
-        }
-    }
-
-    private func row(_ issue: BatchTemplateResult.Outcome) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack {
-                Text(verbatim: issue.affectedFile?.lastPathComponent ?? issue.filename)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Spacer(minLength: 5)
-                Text(issue.status.title)
-            }
-            .font(.callout.weight(.medium))
-            if let detail = issue.detail {
-                Text(verbatim: detail)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
         }
     }
 }

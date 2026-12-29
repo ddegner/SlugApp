@@ -467,24 +467,16 @@ final class ReviewUndoHistory {
 
 @MainActor @Observable
 final class ReviewStatusMessage {
-    private(set) var text: String?
-    private(set) var isWarning = false
-
-    func postWarning(_ message: String) {
-        post(message)
-        isWarning = true
-    }
-
-    @ObservationIgnored private var currentID: UUID?
+    private var current: (id: UUID, text: String, warning: Bool)?
+    var text: String? { current?.text }
+    var warning: String? { current?.warning == true ? text : nil }
     @ObservationIgnored private var expiration: Task<Void, Never>?
 
     @discardableResult
-    func post(_ text: String, duration: Duration? = nil) -> UUID {
+    func post(_ text: String, duration: Duration? = nil, warning: Bool = false) -> UUID {
         expiration?.cancel()
         let id = UUID()
-        currentID = id
-        isWarning = false
-        self.text = text
+        current = (id, text, warning)
         let readingTime = Duration.milliseconds(max(3_000, text.count * 55))
         expiration = Task { [weak self] in
             do { try await Task.sleep(for: duration ?? readingTime) } catch { return }
@@ -494,11 +486,9 @@ final class ReviewStatusMessage {
     }
 
     func dismiss(_ id: UUID?) {
-        guard let id, currentID == id else { return }
-        currentID = nil
+        guard let id, current?.id == id else { return }
+        current = nil
         expiration?.cancel()
         expiration = nil
-        text = nil
-        isWarning = false
     }
 }
