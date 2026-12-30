@@ -90,9 +90,9 @@ struct ExportEmailSheet: View {
                     .border(Color.secondary.opacity(0.3))
             }
             .disabled(saving || issue != nil)
-            if let issue { Text(issue).foregroundStyle(.orange) }
+            if let issue { Text(issue).foregroundStyle(Color.reviewWarning) }
             else if !ExportEmailRequest.containsLinkLine(link, in: text) {
-                Text("Keep the folder link on a line of its own.").foregroundStyle(.orange)
+                Text("Keep the folder link on a line of its own.").foregroundStyle(Color.reviewWarning)
             }
             HStack {
                 Spacer()

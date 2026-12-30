@@ -834,11 +834,10 @@ final class ReviewInteractionUITests: XCTestCase {
         try await fixture.start(openPreview: false)
         let app = fixture.app
         let sheet = app.windows["review"]
-        let heading = sheet.staticTexts["metadata-editing-target"]
         let caption = sheet.textViews["Caption"]
         func editing(_ index: Int) -> Bool {
-            let name = ReviewUIFixture.filename(index)
-            return heading.exists && (heading.value as? String == name || heading.label == name)
+            let details = "Details for \(ReviewUIFixture.filename(index))"
+            return sheet.descendants(matching: .any).matching(NSPredicate(format: "label == %@", details)).firstMatch.exists
                 && caption.exists && caption.debugDescription.contains("Keyboard Focused")
         }
 
@@ -846,6 +845,7 @@ final class ReviewInteractionUITests: XCTestCase {
         app.typeKey(.rightArrow, modifierFlags: [])
         app.typeKey("i", modifierFlags: [])
         try await fixture.wait { editing(1) }
+        XCTAssertFalse(sheet.staticTexts["metadata-editing-target"].exists)
         caption.typeText("Chosen photo")
         app.typeKey("]", modifierFlags: .command)
         try await fixture.wait { editing(2) && fixture.gridPhoto(2).isSelected }
@@ -858,6 +858,7 @@ final class ReviewInteractionUITests: XCTestCase {
         app.typeKey("i", modifierFlags: [])
         let inspected = fixture.preview.textViews["Caption"]
         try await fixture.wait { inspected.exists && inspected.debugDescription.contains("Keyboard Focused") }
+        XCTAssertFalse(fixture.preview.staticTexts["metadata-editing-target"].exists)
         inspected.typeText("Inspected photo")
         app.typeKey("s", modifierFlags: .command)
         try await fixture.wait { (try? self.savedMetadata("description", for: 3, in: fixture)) == "Inspected photo" }
@@ -889,6 +890,7 @@ final class ReviewInteractionUITests: XCTestCase {
             XCTAssertTrue(fixture.preview.buttons[title].exists)
         }
         assertNoMarksInMetadataEditor(fixture.preview)
+        XCTAssertFalse(fixture.preview.staticTexts["metadata-editing-target"].exists)
         XCTAssertFalse(fixture.preview.staticTexts["Replace Metadata"].exists)
         let staged = fixture.preview.textViews["selection-caption"]
         XCTAssertEqual(staged.value as? String, "Copied photo caption")
@@ -931,7 +933,8 @@ final class ReviewInteractionUITests: XCTestCase {
         try await fixture.wait { review.buttons["Apply"].isEnabled && review.checkBoxes["include-metadata-Caption"].exists }
         XCTAssertFalse(review.buttons["Apply to 2 Photos"].exists)
         XCTAssertTrue(review.buttons["Check Populated Fields"].exists)
-        XCTAssertTrue(review.staticTexts["metadata-editing-target"].exists)
+        let count = review.staticTexts["metadata-editing-target"]
+        XCTAssertTrue(count.value as? String == "2 selected photos" || count.label == "2 selected photos")
         assertNoMarksInMetadataEditor(review)
         fixture.app.menuBars.menuBarItems["Review"].click()
         fixture.app.menuItems["Next Photo"].click()
@@ -939,7 +942,7 @@ final class ReviewInteractionUITests: XCTestCase {
         XCTAssertFalse(decision.exists)
         XCTAssertTrue(review.buttons["Apply"].isEnabled)
         fixture.app.menuBars.menuBarItems["Window"].click()
-        fixture.app.menuItems["Preview"].click()
+        fixture.app.menuItems["Preview"].firstMatch.click()
         try await fixture.wait {
             decision.buttons["Apply to 2 Photos"].exists && decision.buttons["Discard"].exists
         }

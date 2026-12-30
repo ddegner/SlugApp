@@ -88,6 +88,8 @@ struct ReviewPanes<Folders: View, Canvas: View, Details: View, Filmstrip: View>:
     @State private var adjustments: [ReviewResizablePane: CGFloat] = [:]
     @State private var previousVisible: Set<ReviewResizablePane> = []
     @State private var previousFrames: [ReviewResizablePane: CGRect] = [:]
+    @FocusState private var foldersFocused: Bool
+    @Environment(\.reviewPalette) private var palette
 
     private var adjusted: ReviewSplitConfiguration {
         var value = configuration
@@ -111,20 +113,29 @@ struct ReviewPanes<Folders: View, Canvas: View, Details: View, Filmstrip: View>:
                 onHidePanes != nil ? presentation.visible.contains(pane) : sizes[pane] != nil
             }
             layout {
-                ReviewPaneSlot { folders().reviewWindowControl() }.modifier(PaneVisibility(
-                    visible: sizes[.folders] != nil,
-                    environmentVisible: paneEnvironmentVisible(.folders)
-                ))
-                ReviewPaneSlot { canvas() }
-                ReviewPaneSlot { details().reviewWindowControl() }.modifier(PaneVisibility(
-                    visible: sizes[.details] != nil,
-                    environmentVisible: paneEnvironmentVisible(.details)
-                ))
-                if Filmstrip.self != EmptyView.self {
-                    ReviewPaneSlot { filmstrip() }.modifier(PaneVisibility(
-                        visible: sizes[adjusted.filmstripPane] != nil,
-                        environmentVisible: paneEnvironmentVisible(adjusted.filmstripPane)
+                ReviewPaneSlot { folders().focused($foldersFocused) }
+                    .foregroundStyle(palette.secondary)
+                    .background { ReviewSidebarBackground(edge: .trailing) }
+                    .modifier(PaneVisibility(
+                        visible: sizes[.folders] != nil,
+                        environmentVisible: paneEnvironmentVisible(.folders)
                     ))
+                ReviewPaneSlot { canvas() }
+                    .environment(\.reviewPhotosSubdued, foldersFocused)
+                ReviewPaneSlot { details() }
+                    .foregroundStyle(palette.secondary)
+                    .background { ReviewSidebarBackground(edge: .leading) }
+                    .modifier(PaneVisibility(
+                        visible: sizes[.details] != nil,
+                        environmentVisible: paneEnvironmentVisible(.details)
+                    ))
+                if Filmstrip.self != EmptyView.self {
+                    ReviewPaneSlot { filmstrip() }
+                        .environment(\.reviewPhotosSubdued, foldersFocused)
+                        .modifier(PaneVisibility(
+                            visible: sizes[adjusted.filmstripPane] != nil,
+                            environmentVisible: paneEnvironmentVisible(adjusted.filmstripPane)
+                        ))
                 }
             }
             .overlay {
@@ -265,12 +276,10 @@ struct ReviewDetailsPane: View {
     let workspace: Workspace
     let window: ReviewWindow
     var coalescesBackgroundPresentation = false
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.reviewPaneIsVisible) private var isVisible
 
     var body: some View {
-        Rectangle()
-            .fill(ReviewTheme.sidebarBackground(in: colorScheme))
+        Color.clear
             .overlay(alignment: .topLeading) {
                 if isVisible, workspace.windowRouter.isPresented(window) {
                     let mode = workspace.reviewMode(for: window)

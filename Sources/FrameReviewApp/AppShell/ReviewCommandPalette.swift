@@ -121,6 +121,7 @@ private struct ReviewCommandPalette: View {
     @State private var options = CommandSearch.OptionIndex()
     @Environment(\.dismiss) private var dismiss
     @FocusState private var searchFocused: Bool
+    @Environment(\.reviewPalette) private var palette
     @State private var query = ""
     @State private var prompt: CommandPalettePrompt?
     @State private var suggestions: [ShortcutCommand] = []
@@ -320,7 +321,7 @@ private struct ReviewCommandPalette: View {
         // Keep the search vocabulary unless the action has a context-specific title.
         let title = result.choice == nil && action.title != command.title ? action.title ?? result.title : result.title
         let highlighted = selected && enabled
-        let foreground = highlighted ? Color(nsColor: .alternateSelectedControlTextColor) : Color.primary
+        let foreground = highlighted ? palette.selectionText(focused: searchFocused) : palette.primary
         return Button {
             selection = result.rowID
             invoke(result)
@@ -352,7 +353,7 @@ private struct ReviewCommandPalette: View {
             .background {
                 if selected {
                     RoundedRectangle(cornerRadius: 7)
-                        .fill(enabled ? Color(nsColor: .selectedContentBackgroundColor) : Color.secondary.opacity(0.14))
+                        .fill(enabled ? palette.selection(focused: searchFocused) : Color.secondary.opacity(0.14))
                 }
             }
         }
@@ -382,11 +383,11 @@ private struct ReviewCommandPalette: View {
                 Image(systemName: action == .feature ? "arrow.up.right" : "chevron.right")
                     .accessibilityHidden(true)
             }
-            .foregroundStyle(selected ? Color(nsColor: .alternateSelectedControlTextColor) : Color.primary)
+            .foregroundStyle(selected ? palette.selectionText(focused: searchFocused) : palette.primary)
             .padding(.horizontal, 11)
             .frame(height: Self.rowHeight)
             .contentShape(.rect)
-            .background(selected ? Color(nsColor: .selectedContentBackgroundColor) : .clear, in: .rect(cornerRadius: 7))
+            .background(selected ? palette.selection(focused: searchFocused) : .clear, in: .rect(cornerRadius: 7))
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier(action == .feature ? "commandPaletteFeature" : "commandPaletteReportBug")

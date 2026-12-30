@@ -12,11 +12,14 @@ struct ReviewWarningText: View {
     var body: some View {
         Button { showingDetails.toggle() } label: {
             HStack(spacing: 3) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(Color.reviewWarning)
+                    .accessibilityHidden(true)
                 Text(verbatim: warning.text.replacingOccurrences(of: "\n", with: " · ")).lineLimit(1)
                 Image(systemName: "chevron.down").imageScale(.small).accessibilityHidden(true)
             }
             .font(.caption)
-            .foregroundStyle(.orange)
+            .foregroundStyle(.primary)
         }
         .buttonStyle(.plain)
         .focusable(false)

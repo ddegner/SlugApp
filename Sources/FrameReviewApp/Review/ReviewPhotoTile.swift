@@ -1,14 +1,54 @@
 import AppKit
 import FrameReviewCore
 
+/// Keep a solid matte under the image, leaving the space around it clear for selection.
+final class PhotoPixelsView: NSView {
+    var imageArea = CGRect.zero { didSet { if imageArea != oldValue { fitImage() } } }
+    var image: CGImage? {
+        didSet {
+            layer?.contents = image
+            fitImage()
+            updateMatte()
+        }
+    }
+    var placeholder: CGColor? { didSet { updateMatte() } }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateMatte()
+    }
+
+    private var needsMatte: Bool {
+        guard let image else { return false }
+        switch image.alphaInfo {
+        case .none, .noneSkipFirst, .noneSkipLast: return false
+        default: return true
+        }
+    }
+
+    private func updateMatte() {
+        guard needsMatte else { layer?.backgroundColor = image == nil ? placeholder : nil; return }
+        let matte = ReviewTheme.isDark(effectiveAppearance) ? ReviewTheme.canvas : NSColor.white
+        layer?.backgroundColor = matte.cgColor
+    }
+
+    private func fitImage() {
+        guard needsMatte, let image, !imageArea.isEmpty else { frame = imageArea; return }
+        let width = CGFloat(image.width), height = CGFloat(image.height)
+        let scale = min(imageArea.width / width, imageArea.height / height)
+        frame = imageArea.insetBy(dx: (imageArea.width - width * scale) / 2,
+                                 dy: (imageArea.height - height * scale) / 2)
+    }
+}
+
 final class AccessiblePhotoTile: PhotoHoverSurface {
     var onPress: (() -> Void)?
     var onAppearanceChange: (() -> Void)?
-    let pixelsView = NSView()
+    let pixelsView = PhotoPixelsView()
 
     override func layout() {
         super.layout()
-        pixelsView.frame = PhotoTileGeometry(bounds).imageArea
+        pixelsView.imageArea = PhotoTileGeometry(bounds).imageArea
     }
 
     override func accessibilityLabel() -> String? {
@@ -46,7 +86,7 @@ final class PhotoTile: NSCollectionViewItem {
     }
 
     private let surface = AccessiblePhotoTile(frame: NSRect(x: 0, y: 0, width: 174, height: 181))
-    private var pixelsView: NSView { surface.pixelsView }
+    private var pixelsView: PhotoPixelsView { surface.pixelsView }
     private let overlay = PhotoTileOverlay()
     private var lastPresentation: Presentation?
     var thumbnailMetadata: PhotoTileOverlay.Metadata? { overlay.metadata }
@@ -96,10 +136,7 @@ final class PhotoTile: NSCollectionViewItem {
         return true
     }
 
-    var thumbnailImage: CGImage? {
-        guard let image = pixelsView.layer?.contents, CFGetTypeID(image as CFTypeRef) == CGImage.typeID else { return nil }
-        return (image as! CGImage)
-    }
+    var thumbnailImage: CGImage? { pixelsView.image }
 
     var dragImage: NSImage? { thumbnailImage.map { NSImage(cgImage: $0, size: .zero) } }
     var showsThumbnailPlaceholder = false
@@ -122,7 +159,7 @@ final class PhotoTile: NSCollectionViewItem {
         pixelsView.layer?.contentsGravity = .resizeAspect
         surface.setAccessibilityElement(true)
         surface.setAccessibilityRole(.cell)
-        pixelsView.frame = PhotoTileGeometry(surface.bounds).imageArea
+        pixelsView.imageArea = PhotoTileGeometry(surface.bounds).imageArea
         overlay.frame = surface.bounds
         overlay.autoresizingMask = [.width, .height]
         for element in [pixelsView, overlay] {
@@ -196,9 +233,9 @@ final class PhotoTile: NSCollectionViewItem {
             return
         }
         if sourceChanged {
-            pixelsView.layer?.contents = retainedThumbnail ?? workspace.media.peekCachedThumbnail(for: request)?.image
-        } else if pixelsView.layer?.contents == nil, let retainedThumbnail {
-            pixelsView.layer?.contents = retainedThumbnail
+            pixelsView.image = retainedThumbnail ?? workspace.media.peekCachedThumbnail(for: request)?.image
+        } else if pixelsView.image == nil, let retainedThumbnail {
+            pixelsView.image = retainedThumbnail
         }
         guard load == nil else { return }
         updateThumbnailPresentation()
@@ -210,14 +247,14 @@ final class PhotoTile: NSCollectionViewItem {
             defer { withExtendedLifetime(lease) {} }
             do {
                 let useLocalGridParallelism = priority == .visible && lease.isOnInternalVolume
-                if useLocalGridParallelism, self?.pixelsView.layer?.contents == nil,
+                if useLocalGridParallelism, self?.pixelsView.image == nil,
                    let embedded = await workspace.media.embeddedGridThumbnail(for: request),
                    !Task.isCancelled, let self, self.request == request {
-                    pixelsView.layer?.contents = embedded.image
+                    pixelsView.image = embedded.image
                     updateThumbnailPresentation()
                     imageReady?()
                 }
-                if useLocalGridParallelism, self?.pixelsView.layer?.contents != nil {
+                if useLocalGridParallelism, self?.pixelsView.image != nil {
                     // While sweeping, sharpen only tiles that are still visible after the motion slows.
                     while deferThumbnailUpgrade() {
                         try await Task.sleep(for: .milliseconds(60))
@@ -258,9 +295,8 @@ final class PhotoTile: NSCollectionViewItem {
     }
 
     private func updateThumbnailPresentation() {
-        guard let layer = pixelsView.layer else { return }
         let waitingForIngest = pendingIngestFilename != nil
-        let placeholder = waitingForIngest || (showsThumbnailPlaceholder && lastPresentation != nil && layer.contents == nil)
+        let placeholder = waitingForIngest || (showsThumbnailPlaceholder && lastPresentation != nil && pixelsView.image == nil)
         let unavailable = placeholder && imageState == .failed
         overlay.thumbnailUnavailable = unavailable
         var background: CGColor?
@@ -269,7 +305,7 @@ final class PhotoTile: NSCollectionViewItem {
                 background = NSColor.labelColor.withAlphaComponent(0.075).cgColor
             }
         }
-        if layer.backgroundColor != background { layer.backgroundColor = background }
+        if pixelsView.placeholder != background { pixelsView.placeholder = background }
 
         let status: String? = if waitingForIngest { "Waiting for ingest" }
             else if placeholder { unavailable ? "Thumbnail unavailable" : "Thumbnail loading" }
@@ -283,8 +319,8 @@ final class PhotoTile: NSCollectionViewItem {
 
     @discardableResult
     private func display(_ image: ReviewImage) -> Bool {
-        guard let layer = pixelsView.layer, request != nil else { return false }
-        layer.contents = image.image
+        guard request != nil else { return false }
+        pixelsView.image = image.image
         imageState = .displayed
         updateThumbnailPresentation()
         imageReady?()
@@ -313,7 +349,7 @@ final class PhotoTile: NSCollectionViewItem {
         request = nil
         imageLease = nil
         imageState = .needsLoad
-        pixelsView.layer?.contents = nil
+        pixelsView.image = nil
         overlay.metadata = nil
         surface.photoHelp = nil
         surface.toolTip = nil

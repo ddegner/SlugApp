@@ -94,7 +94,6 @@ struct JobLogView: View {
     }
 
     let workspace: Workspace
-    @Environment(\.colorScheme) private var colorScheme
     @State private var query = JobLogQuery(includesFileEvents: false)
     @State private var snapshot: JobLogSnapshot?
     @State private var displayedRequest: ReadRequest?
@@ -120,7 +119,7 @@ struct JobLogView: View {
             let entriesInScope = displayedRequest?.sharesScope(with: request) == true ? snapshot?.entries ?? [] : []
             let selectedJob = activeJob(in: jobs, entries: entriesInScope)
             filters(jobs)
-                .modifier(ReviewWindowSurface(color: ReviewTheme.sidebar))
+                .modifier(ReviewWindowSurface(panel: true))
             Divider()
             if let snapshot, displayedRequest?.sharesScope(with: request) == true {
                 if snapshot.entries.isEmpty {
@@ -141,7 +140,7 @@ struct JobLogView: View {
                    entry.hasEntryDetails {
                     Divider()
                     details(entry)
-                        .modifier(ReviewWindowSurface(color: ReviewTheme.sidebar))
+                        .modifier(ReviewWindowSurface(panel: true))
                 }
             } else {
                 ProgressView()
@@ -324,7 +323,7 @@ struct JobLogView: View {
                 HStack(spacing: 5) {
                     if event.severity != .info {
                         Image(systemName: event.severity == .error ? "exclamationmark.circle" : "exclamationmark.triangle")
-                            .foregroundStyle(event.severity == .error ? Color.red : Color.orange)
+                            .foregroundStyle(event.severity == .error ? Color.red : .reviewWarning)
                             .accessibilityLabel(event.severity.rawValue)
                     }
                     Text(verbatim: activityTitle(event)).lineLimit(1)
@@ -337,7 +336,7 @@ struct JobLogView: View {
             .width(min: 235, ideal: 340)
         }
         .alternatingRowBackgrounds(.disabled)
-        .scrollContentBackground(colorScheme == .dark ? .hidden : .automatic)
+        .scrollContentBackground(.hidden)
         .accessibilityLabel("Job Log")
         .onCopyCommand {
             guard let text = JobLogEvent.encodedRows(entriesSelected(in: selection)) else { return [] }

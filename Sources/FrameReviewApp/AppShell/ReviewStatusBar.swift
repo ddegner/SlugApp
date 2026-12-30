@@ -1,9 +1,13 @@
+import AppKit
 import FrameReviewCore
 import SwiftUI
 
 enum ReviewStatusBarItem: String, Identifiable {
     case progress, statusMessages, folderPath, alignmentDivider, thumbnailSize, photoCount
     case linkZoom, previewZoom, framePosition, log
+    case tagFilter, ratingFilter, colorFilter
+
+    static let filters: [Self] = [.tagFilter, .ratingFilter, .colorFilter]
 
     var id: Self { self }
 
@@ -19,6 +23,9 @@ enum ReviewStatusBarItem: String, Identifiable {
         case .previewZoom: "Zoom"
         case .framePosition: "Photo Position"
         case .log: "Issues and Log"
+        case .tagFilter: ReviewToolbarFilter.tag.title
+        case .ratingFilter: ReviewToolbarFilter.stars.title
+        case .colorFilter: ReviewToolbarFilter.colors.title
         }
     }
 }
@@ -48,8 +55,9 @@ struct ReviewStatusBarLayout: Equatable {
     init(window: ReviewWindow, data: Data = Data()) {
         let left: [ReviewStatusBarItem] = [.progress, .folderPath]
         let extras = window.optionalStatusBarItems
-        order = left + [.alignmentDivider, .statusMessages] + extras + [.log]
-        hidden = Set(extras)
+        let filters = ReviewStatusBarItem.filters
+        order = left + [.alignmentDivider, .statusMessages] + extras + filters + [.log]
+        hidden = Set(extras + filters)
 
         guard let saved = try? JSONDecoder().decode(Saved.self, from: data) else { return }
         var remaining = Set(order)
@@ -63,6 +71,8 @@ struct ReviewStatusBarLayout: Equatable {
         hidden = savedHidden.union(hidden.intersection(remaining))
         let needsDivider = !savedOrder.isEmpty && remaining.remove(.alignmentDivider) != nil
         order = savedOrder + order.filter { remaining.contains($0) }
+        // Offer the new groups just before the Log in existing layouts, too.
+        if remaining.isSuperset(of: filters) { move(filters, before: .log) }
         if needsDivider {
             // Keep the order of customized layouts from before the alignment divider.
             let lastLeft = order.lastIndex { left.contains($0) } ?? -1
@@ -90,9 +100,20 @@ struct ReviewStatusBarLayout: Equatable {
         else { hidden.insert(item) }
     }
 
+    var showsAllFilters: Bool {
+        get { ReviewStatusBarItem.filters.allSatisfy(isVisible) }
+        set {
+            for item in ReviewStatusBarItem.filters { setVisible(newValue, for: item) }
+        }
+    }
+
     mutating func move(_ items: [ReviewStatusBarItem], before target: ReviewStatusBarItem?) {
         _ = order.moveSidebarItems(items, before: target, by: \.self)
     }
+}
+
+extension FocusedValues {
+    @Entry var isCustomizingStatusBar: Binding<Bool>?
 }
 
 struct ReviewFooter<Content: View>: View {
@@ -129,7 +150,7 @@ struct ReviewFooter<Content: View>: View {
         )
     }
 
-    private var canCustomize: Bool { !workspace.hasReviewModal && !workspace.isQuitting }
+    private var canCustomize: Bool { !workspace.reviewInteractionBlocked }
 
     var body: some View {
         let warning = workspace.reviewWarning(in: window)
@@ -139,7 +160,7 @@ struct ReviewFooter<Content: View>: View {
                 ReviewWarningText(workspace: workspace, window: window, warning: warning)
                     .padding(.horizontal, 12)
                     .frame(maxWidth: .infinity, minHeight: height, alignment: .trailing)
-                    .background(ReviewTheme.sidebarBackground(in: colorScheme))
+                    .background { ReviewBarBackground() }
                     .accessibilityIdentifier("review-status-bar")
             }
         } else {
@@ -150,18 +171,10 @@ struct ReviewFooter<Content: View>: View {
     private func bar(warning: ReviewWarning?) -> some View {
         VStack(spacing: 0) {
             Divider()
-            Group {
-                if isCustomizing {
-                    ReviewStatusBarEditor(layout: layoutBinding, window: window) {
-                        isCustomizing = false
-                    }
-                } else {
-                    HStack(spacing: 8) {
-                        let items = cached.layout.items(showWarning: warning != nil, showIssues: workspace.reviewActivity.issueCount > 0)
-                        ForEach(items) { item in
-                            itemView(item, warning: warning)
-                        }
-                    }
+            HStack(spacing: 8) {
+                let items = cached.layout.items(showWarning: warning != nil, showIssues: workspace.reviewActivity.issueCount > 0)
+                ForEach(items) { item in
+                    itemView(item, warning: warning)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -169,6 +182,7 @@ struct ReviewFooter<Content: View>: View {
             .padding(.trailing, 12)
             .frame(height: height)
             .contentShape(Rectangle())
+            .focusedSceneValue(\.isCustomizingStatusBar, canCustomize ? $isCustomizing : nil)
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Status Bar")
             .accessibilityIdentifier("review-status-bar")
@@ -177,13 +191,9 @@ struct ReviewFooter<Content: View>: View {
                     Button("Customize Status Bar…", action: customize)
                 }
             }
-            .contextMenu {
-                if isCustomizing {
-                    Button("Done Customizing Status Bar") { isCustomizing = false }
-                } else {
-                    Button("Customize Status Bar…", action: customize)
-                        .disabled(!canCustomize)
-                }
+            .contextMenu { customizationMenu }
+            .popover(isPresented: $isCustomizing, arrowEdge: .bottom) {
+                ReviewStatusBarEditor(layout: layoutBinding, window: window, owner: workspace.reviewWindow(for: window))
             }
             .onChange(of: layoutData, initial: true) { _, data in
                 guard data != cached.data else { return }
@@ -197,8 +207,23 @@ struct ReviewFooter<Content: View>: View {
                     ExportEmailSheet(workflow: workspace.exports, record: record, link: link)
                 }
             }
-            .background(ReviewTheme.background(ReviewTheme.sidebar, in: colorScheme, light: .bar))
+            .background { ReviewBarBackground() }
         }
+    }
+
+    @ViewBuilder
+    private var customizationMenu: some View {
+        ForEach(cached.layout.order.filter { $0 != .alignmentDivider }) { item in
+            ReviewStatusBarToggle(item: item, layout: layoutBinding)
+                .disabled(!canCustomize)
+        }
+        Divider()
+        Button(cached.layout.showsAllFilters ? "Hide All Filters" : "Show All Filters") {
+            layoutBinding.wrappedValue.showsAllFilters.toggle()
+        }
+        .disabled(!canCustomize)
+        Button("Customize Status Bar…", action: customize)
+            .disabled(!canCustomize)
     }
 
     private func customize() {
@@ -223,11 +248,21 @@ struct ReviewFooter<Content: View>: View {
                 .reviewWindowControl()
         case .alignmentDivider:
             Spacer(minLength: 0)
+        case .tagFilter: filterControl(.tag)
+        case .ratingFilter: filterControl(.stars)
+        case .colorFilter: filterControl(.colors)
         case .log:
             ReviewActivityControl(workspace: workspace, window: window, pane: .issues)
         default:
             content(item).reviewWindowControl().layoutPriority(1)
         }
+    }
+
+    private func filterControl(_ filter: ReviewToolbarFilter) -> some View {
+        ReviewToolbarFilterControl(filter: filter, workspace: workspace, inStatusBar: true)
+            .modifier(ReviewToolbarInk())
+            .environment(\.reviewToolbarSize, .small)
+            .layoutPriority(1)
     }
 
     @ViewBuilder
@@ -253,82 +288,86 @@ struct ReviewFooter<Content: View>: View {
     }
 }
 
+private struct ReviewStatusBarToggle: View {
+    let item: ReviewStatusBarItem
+    @Binding var layout: ReviewStatusBarLayout
+
+    var body: some View {
+        Toggle(item.title, isOn: Binding(
+            get: { layout.isVisible(item) },
+            set: { layout.setVisible($0, for: item) }
+        ))
+    }
+}
+
 private struct ReviewStatusBarEditor: View {
     @Binding var layout: ReviewStatusBarLayout
     let window: ReviewWindow
-    let done: () -> Void
+    let owner: NSWindow?
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        let items = layout.visibleItems
-        HStack(spacing: 8) {
-            ScrollView(.horizontal) {
-                HStack(spacing: 6) {
-                    ForEach(items) { item in
-                        dragItem(item, among: items)
-                    }
-                    .reorderable()
+        let items = layout.order
+        let defaults = ReviewStatusBarLayout(window: window)
+        let rowHeight: CGFloat = 24
+        ReviewPopoverSurface(owner: owner, width: 280) { cap in
+            Text("Status Bar").font(.headline)
+            List {
+                ForEach(items) { item in
+                    row(item, among: items)
                 }
-                .reorderContainer(for: ReviewStatusBarItem.self) { difference in
-                    let target: ReviewStatusBarItem? = switch difference.destination.position {
-                    case .before(let item): item
-                    case .end: nil
-                    }
-                    layout.move(difference.sources, before: target)
+                .onMove { offsets, destination in
+                    layout.move(offsets.map { items[$0] }, before: items.dropFirst(destination).first)
                 }
             }
-            Menu("Show Items") {
-                ForEach(layout.order.filter { $0 != .alignmentDivider }) { item in
-                    Toggle(item.title, isOn: Binding(
-                        get: { layout.isVisible(item) },
-                        set: { layout.setVisible($0, for: item) }
-                    ))
-                }
-                Divider()
-                Button("Restore Defaults") { layout = ReviewStatusBarLayout(window: window) }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .environment(\.defaultMinListRowHeight, rowHeight)
+            .frame(height: min(cap, CGFloat(items.count) * rowHeight + 6))
+            HStack {
+                Button("Restore Defaults") { layout = defaults }
+                    .disabled(layout == defaults)
+                Spacer()
+                Button("Done") { dismiss() }
+                    .keyboardShortcut(.defaultAction)
             }
-            .menuStyle(.borderlessButton)
-            .help("Show or hide status bar items")
-            Button("Done", action: done)
-                .buttonStyle(.borderedProminent)
         }
-        .font(.caption)
-        .controlSize(.small)
-        .onExitCommand(perform: done)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("review-status-bar-editor")
+        .onExitCommand { dismiss() }
     }
 
-    private func dragItem(_ item: ReviewStatusBarItem, among items: [ReviewStatusBarItem]) -> some View {
+    private func row(_ item: ReviewStatusBarItem, among items: [ReviewStatusBarItem]) -> some View {
         let index = items.firstIndex(of: item)
-        let divider = item == .alignmentDivider
-        return Group {
-            if divider {
-                HStack(spacing: 4) {
-                    Label("Left", systemImage: "arrow.left")
-                    Rectangle().fill(.secondary.opacity(0.5)).frame(width: 1, height: 13)
-                    Text("Right")
-                    Image(systemName: "arrow.right")
+        return HStack {
+            if item == .alignmentDivider {
+                HStack(spacing: 6) {
+                    Label("Left", systemImage: "arrow.up")
+                    Divider().frame(height: 12)
+                    Label("Right", systemImage: "arrow.down")
                 }
+                .font(.callout)
                 .foregroundStyle(.secondary)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(item.title)
+                .accessibilityHint("Items above the divider align left. Items below it align right.")
             } else {
-                Label(item.title, systemImage: "line.3.horizontal")
+                ReviewStatusBarToggle(item: item, layout: $layout).toggleStyle(.checkbox)
+            }
+            Spacer()
+            Image(systemName: "line.3.horizontal")
+                .foregroundStyle(.tertiary)
+                .accessibilityHidden(true)
+        }
+        .contentShape(Rectangle())
+        .help("Drag to reorder \(item.title)")
+        .accessibilityActions {
+            if let index, index > 0 {
+                Button("Move Earlier") { layout.move([item], before: items[index - 1]) }
+            }
+            if let index, index + 1 < items.count {
+                Button("Move Later") { layout.move([item], before: items.dropFirst(index + 2).first) }
             }
         }
-            .fixedSize()
-            .padding(.horizontal, 7)
-            .frame(height: 24)
-            .background(.quaternary.opacity(divider ? 0.5 : 1), in: RoundedRectangle(cornerRadius: 5))
-            .contentShape(Rectangle())
-            .pointerStyle(.grabIdle)
-            .help(divider ? "Items on each side align with that edge of the window." : "Drag to reorder \(item.title)")
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(item.title)
-            .accessibilityHint(divider ? "Items before the divider align left. Items after it align right." : "")
-            .accessibilityActions {
-                if let index, index > 0 {
-                    Button("Move Earlier") { layout.move([item], before: items[index - 1]) }
-                }
-                if let index, index + 1 < items.count {
-                    Button("Move Later") { layout.move([item], before: items.dropFirst(index + 2).first) }
-                }
-            }
     }
 }

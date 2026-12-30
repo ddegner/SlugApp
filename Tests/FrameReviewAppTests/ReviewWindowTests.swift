@@ -134,7 +134,8 @@ struct ReviewWindowTests {
         }
     }
 
-    @Test func toolbarTagAndRatingSymbolsStayWhiteWhenFiltersChange() async throws {
+    @Test(arguments: [ColorScheme.light, .dark])
+    func toolbarTagAndRatingSymbolsStayNeutralWhenFiltersChange(_ scheme: ColorScheme) async throws {
         try await withReview { workspace, tab, _ in
             tab.scope = .picks
             tab.enabledRatings = [3, 4, 5]
@@ -143,17 +144,19 @@ struct ReviewWindowTests {
                                   styleMask: .borderless, backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
             defer { window.close() }
-            for (filter, count) in [(ReviewToolbarFilter.tag, 2), (.stars, 6)] {
+            @MainActor func symbolLevels(_ filter: ReviewToolbarFilter, count: Int, active: Bool) throws -> [CGFloat] {
+                let palette = ReviewPalette(dark: scheme == .dark, active: active, increased: false)
                 let host = NSHostingView(rootView: ReviewToolbarFilterControl(filter: filter, workspace: workspace)
-                    .background(Color.black)
-                    .environment(\.colorScheme, .dark)
-                    .environment(\.appearsActive, true))
+                    .modifier(ReviewToolbarInk())
+                    .background(palette.toolbar)
+                    .environment(\.colorScheme, scheme)
+                    .environment(\.appearsActive, active))
                 window.contentView = host
                 window.setContentSize(host.fittingSize)
                 host.layoutSubtreeIfNeeded()
                 let image = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
                 host.cacheDisplay(in: host.bounds, to: image)
-                var brightest = Array(repeating: CGFloat.zero, count: count)
+                var levels = Array(repeating: CGFloat.zero, count: count)
                 var tint: CGFloat = 0
                 for x in 0..<image.pixelsWide {
                     let cell = x * count / image.pixelsWide
@@ -161,17 +164,57 @@ struct ReviewWindowTests {
                         guard let pixel = image.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
                         let r = pixel.redComponent, g = pixel.greenComponent, b = pixel.blueComponent
                         tint = max(tint, max(r, g, b) - min(r, g, b))
-                        brightest[cell] = max(brightest[cell], r)
+                        levels[cell] = max(levels[cell], scheme == .dark ? r : 1 - r)
                     }
                 }
                 #expect(tint < 0.05)
-                #expect(brightest.allSatisfy { $0 > 0.95 })
+                return levels
+            }
+            for (filter, count) in [(ReviewToolbarFilter.tag, 2), (.stars, 6)] {
+                // AppKit converts the bitmap to the display's color profile. Compare like for like.
+                let active = try symbolLevels(filter, count: count, active: true)
+                let inactive = try symbolLevels(filter, count: count, active: false)
+                for (front, back) in zip(active, inactive) {
+                    #expect(front < 0.88)
+                    if scheme == .dark { #expect(front - back > 0.035) }
+                    #expect(front > 0.45)
+                    #expect(back > 0.45)
+                }
             }
         }
     }
 
     @Test(arguments: [ReviewWindow.contactSheet, .preview])
+    func statusBarFilterGesturesWorkWithoutAVisibleToolbar(in role: ReviewWindow) async throws {
+        try await checkFilterGestures(in: role, usingStatusBar: true)
+    }
+
+    @Test func narrowStatusBarCanCollapseTheFiltersToMakeRoomForWarnings() async throws {
+        try await withReview { workspace, _, _ in
+            var layout = ReviewStatusBarLayout(window: .preview)
+            layout.showsAllFilters = true
+            layout.setVisible(true, for: .previewZoom)
+            layout.setVisible(false, for: .statusMessages)
+            let savedLayout = layout.data
+            workspace.defaults.set(savedLayout, forKey: ReviewWindow.preview.statusBarLayoutKey)
+            workspace.reviewStatusMessage.post("Could not save the caption for the current photo", warning: true)
+            let host = NSHostingController(rootView: ReviewFooter(workspace: workspace, window: .preview, height: 34) { _ in
+                // Reserve the width of a fully populated Compare footer.
+                Color.clear.frame(width: 280)
+            })
+            let size = host.sizeThatFits(in: NSSize(width: 620, height: 35))
+            #expect(size.width <= 620)
+            #expect(size.height <= 35)
+            #expect(workspace.defaults.data(forKey: ReviewWindow.preview.statusBarLayoutKey) == savedLayout)
+        }
+    }
+
+    @Test(arguments: [ReviewWindow.contactSheet, .preview])
     func toolbarFilterClicksDragsAndMenusOperateOnOneGroupAtATime(in role: ReviewWindow) async throws {
+        try await checkFilterGestures(in: role, usingStatusBar: false)
+    }
+
+    private func checkFilterGestures(in role: ReviewWindow, usingStatusBar: Bool) async throws {
         // The test host runs in the background. Keep focus in the user's application.
         final class FilterWindow: NSWindow {
             var simulateKeyWindow = true
@@ -190,9 +233,18 @@ struct ReviewWindowTests {
             }
             // The Contact Sheet toolbar is already mounted when the first folder opens.
             if role == .contactSheet { workspace.folderTabs.activate(nil) }
-            let content = Color.clear.toolbar(id: toolbarID) {
+            if usingStatusBar {
+                var layout = ReviewStatusBarLayout(window: role)
+                layout.showsAllFilters = true
+                workspace.defaults.set(layout.data, forKey: role.statusBarLayoutKey)
+            }
+            let content = Color.clear.safeAreaInset(edge: .bottom) {
+                if usingStatusBar {
+                    ReviewFooter(workspace: workspace, window: role, height: 32) { _ in EmptyView() }
+                }
+            }.toolbar(id: toolbarID) {
                 ToolbarItem(id: role.toolbarTitleIdentifier.rawValue) { Text("Photos") }
-                reviewToolbarFilterItems(in: role, workspace: workspace, colorScheme: .light)
+                reviewToolbarFilterItems(in: role, workspace: workspace)
             }
             let host = NSHostingController(rootView: content)
             host.sceneBridgingOptions = [.toolbars]
@@ -216,9 +268,17 @@ struct ReviewWindowTests {
             func event(_ filter: ReviewToolbarFilter, cell: Int, type: NSEvent.EventType,
                        flags: NSEvent.ModifierFlags = []) throws -> (NSView, NSEvent) {
                 let id = filter.identifier(in: role)
-                let item = toolbar.items.first { $0.itemIdentifier.rawValue == id }?.view
-                let target = filter == .tag ? item : item.flatMap {
-                    descendants($0).first { $0 is ReviewFilterCommandClickArea.EventView }
+                let target: NSView?
+                if usingStatusBar && filter != .tag {
+                    let strips = descendants(host.view).filter { $0 is ReviewFilterCommandClickArea.EventView }
+                        .sorted { $0.convert(NSPoint.zero, to: host.view).x < $1.convert(NSPoint.zero, to: host.view).x }
+                    try #require(strips.count == 2)
+                    target = strips[filter == .stars ? 0 : 1]
+                } else {
+                    let item = toolbar.items.first { $0.itemIdentifier.rawValue == id }?.view
+                    target = filter == .tag ? item : item.flatMap {
+                        descendants($0).first { $0 is ReviewFilterCommandClickArea.EventView }
+                    }
                 }
                 let area = try #require(target, "Missing click area for \(id)")
                 let count = switch filter { case .tag: 2; case .stars: 6; case .colors: 9 }
@@ -260,6 +320,12 @@ struct ReviewWindowTests {
                 #expect(tab.enabledColors == ReviewTab.allColors)
             }
             #expect(tab.visible == photos)
+            // Exercise the same rating and color gestures with the native toolbar hidden.
+            if usingStatusBar {
+                toolbar.isVisible = false
+                host.view.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+            }
             for flags in [NSEvent.ModifierFlags.option, .command] {
                 try click(.stars, cell: 4, flags: flags)
                 #expect(tab.enabledRatings == [4])
@@ -274,7 +340,7 @@ struct ReviewWindowTests {
                 try click(.colors, cell: 8, flags: flags)
                 #expect(tab.enabledColors == ReviewTab.allColors)
             }
-            // Command-click can target a visible toolbar without activating its window.
+            // Command-click can target a visible strip without activating its window.
             window.simulateKeyWindow = false
             try click(.stars, cell: 3, flags: .command)
             #expect(tab.enabledRatings == [3])
@@ -555,12 +621,52 @@ struct ReviewWindowTests {
         #expect(tile.view.layer?.backgroundColor == nil)
     }
 
+    @Test(arguments: [ColorScheme.light, .dark], [false, true])
+    func flatToolbarStaysDistinctFromSidebars(_ scheme: ColorScheme, increased: Bool) throws {
+        for active in [true, false] {
+            let palette = ReviewPalette(dark: scheme == .dark, active: active, increased: increased)
+            let renderer = ImageRenderer(content: VStack(spacing: 0) {
+                Rectangle().fill(palette.toolbar).frame(height: 40)
+                Rectangle().fill(palette.sidebar).frame(height: 80)
+            }.frame(width: 16))
+            let bitmap = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+            // Average across each row to account for dithering in the light sidebar.
+            func grayLevel(_ y: Int) throws -> CGFloat {
+                let samples = try (0..<bitmap.pixelsWide).map { x in
+                    try #require(bitmap.colorAt(x: x, y: y)).redComponent
+                }
+                return samples.reduce(0, +) * 255 / CGFloat(samples.count)
+            }
+            let bar = try grayLevel(0)
+            #expect(try grayLevel(20) == bar)
+            #expect(try grayLevel(39) == bar)
+            let side = try grayLevel(40)
+            if scheme == .dark {
+                #expect(bar.rounded() == 0x23)
+                #expect(side.rounded() == 0x1D)
+                #expect(try grayLevel(119) == side)
+                #expect(palette.sheet == ReviewTheme.gray(0x1C))
+                #expect(palette.preview == ReviewTheme.gray(0x12))
+            } else {
+                #expect(bar.rounded() == (active ? 0xEC : (increased ? 0xDC : 0xD7)))
+                #expect(side - bar >= (active ? 9 : 7))
+                #expect(palette.preview == palette.sheet)
+            }
+        }
+    }
+
     @Test func windowContrastFollowsActivationAndRespectsIncreaseContrast() {
         var environment = EnvironmentValues()
         environment.appearsActive = true
         let active = environment.reviewWindowContrast
         #expect(active.controls == 1)
         #expect(active.indicators == 1)
+        let palette = environment.reviewPalette
+        environment.reviewPhotosSubdued = true
+        #expect(environment.reviewPalette == palette)
+        #expect(environment.reviewWindowContrast.indicators < 1)
+        #expect(environment.reviewWindowContrast.windowActive)
+        environment.reviewPhotosSubdued = false
         environment.appearsActive = false
         let inactive = environment.reviewWindowContrast
         #expect(0 < inactive.indicators && inactive.indicators < inactive.controls)
@@ -586,6 +692,11 @@ struct ReviewWindowTests {
                 let corners = try #require(mounts.layer?.sublayers?.last as? CAShapeLayer)
                 let current = try #require(corners.path)
                 @MainActor func verify(_ contrast: ReviewWindowContrast) throws {
+                    let palette = ReviewPalette(dark: false, active: contrast.windowActive, increased: contrast.increased)
+                    controller.setSheetBackground(palette.sheet)
+                    #expect(scroll.drawsBackground)
+                    #expect(scroll.backgroundColor == palette.sheet)
+                    #expect(grid.backgroundColors == [palette.sheet])
                     #expect(abs(mounts.alphaValue - contrast.indicators) < 0.001)
                     let tiles = grid.visibleItems().compactMap { $0 as? PhotoTile }
                     try #require(!tiles.isEmpty)

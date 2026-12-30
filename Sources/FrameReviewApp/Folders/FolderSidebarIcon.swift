@@ -6,10 +6,11 @@ struct FolderSidebarIcon: View {
     let includesSubfolders: Bool
     var isHovered = false
     var sidebarFocused = false
+    @Environment(\.appearsActive) private var appearsActive
     @State private var isPointerHovered = false
     private static let image = NSWorkspace.shared.icon(for: .folder)
 
-    private var showsColor: Bool { sidebarFocused || isHovered || isPointerHovered }
+    private var showsColor: Bool { appearsActive && (sidebarFocused || isHovered || isPointerHovered) }
 
     var body: some View {
         ZStack {

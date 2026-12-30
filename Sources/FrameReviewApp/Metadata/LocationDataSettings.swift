@@ -179,7 +179,7 @@ struct LocationDataSettings: View {
                             }
                         }
                     }
-                    if let message { Text(message).foregroundStyle(.orange) }
+                    if let message { Text(message).foregroundStyle(Color.reviewWarning) }
                     GeoapifyLocationSettings(lookupEnabled: automaticallyLooksUpLocation, onChange: onChange)
                 } header: {
                     HStack(spacing: 12) {

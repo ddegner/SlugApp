@@ -1209,8 +1209,9 @@ struct BatchTemplateReviewTests {
                 if firstPaste {
                     try #require(!workspace.metadataSaveAction(in: .grid).isEnabled)
                     let draft = try #require(session?.draft ?? workspace.editorialPastes[targets[0].id]?.draft)
-                    let heading = NSHostingView(rootView: MetadataInspector.targetHeading(targets[0].filename))
-                    let checklistTop = host.frame.height - heading.fittingSize.height
+                    let headingHeight = count > 1
+                        ? NSHostingView(rootView: MetadataInspector.selectionHeading(count)).fittingSize.height : 0
+                    let checklistTop = host.frame.height - headingHeight
                     if method == .checkCaption {
                         try click(NSPoint(x: 15, y: checklistTop - 42))
                     } else {

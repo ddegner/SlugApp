@@ -110,7 +110,7 @@ struct ContactSheetFolderShelf: View {
         .padding(.horizontal, 10)
         .frame(maxWidth: .infinity)
         .frame(height: Self.height)
-        .background(.regularMaterial)
+        .background { ReviewBarBackground() }
         .overlay(alignment: .bottom) { Divider() }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Folder Shelf")

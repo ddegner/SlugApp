@@ -197,7 +197,7 @@ struct IPTCFieldsEditor: View {
     var labelFont = Font.caption.weight(.semibold)
     /// Grey text shown in an empty text field, such as the value that applies when it stays empty.
     var placeholder: String? = nil
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.reviewPalette) private var palette
     @State private var recordRows = IPTCEditableRows<IPTCRecord>()
 
     var body: some View {
@@ -260,7 +260,7 @@ struct IPTCFieldsEditor: View {
                     .font(.caption)
             } else if !isSidebarTemplate && !day.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Text(CaptionTemplate.ValidationError.invalidFixedDay.localizedDescription)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(Color.reviewWarning)
                     .font(.caption)
             }
         }
@@ -360,14 +360,13 @@ struct IPTCFieldsEditor: View {
                 }
             }
                 .textFieldStyle(.roundedBorder)
-                .focusEffectDisabled()
                 .reviewInputOutline()
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityLabel(title)
                 .ingestMetadataTabStop(position)
             if let focus {
                 editor
-                    .foregroundStyle(ReviewTheme.text(in: colorScheme, selected: focus.wrappedValue == target))
+                    .foregroundStyle(palette.text(focused: focus.wrappedValue == target))
                     .focused(focus, equals: target)
                     .reviewMetadataFocus(.iptc(target), scope: captureID, isFocused: focus.wrappedValue == target) {
                         focus.wrappedValue = target
@@ -401,7 +400,6 @@ struct IPTCListRows: View {
                               prompt: Text(prompt ?? ""), axis: .vertical)
                         .lineLimit(1...3)
                         .textFieldStyle(.roundedBorder)
-                        .focusEffectDisabled()
                         .reviewInputOutline()
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .focused($focusedRow, equals: index)

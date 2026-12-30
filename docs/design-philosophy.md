@@ -53,7 +53,7 @@ Keep the photographs, files, fields, order and destination the photographer chos
 
 **Export always uses the selection.** Every destination requires at least one selected photograph.
 
-**Among thumbnails, I edit my selection. With nothing selected, I edit the focused image. When inspecting one photograph, I edit that photograph.** This holds for tags, stars, colors, captions and pasted metadata. Details names the photo or counts the group I’m editing.
+**Among thumbnails, I edit my selection. With nothing selected, I edit the focused image. When inspecting one photograph, I edit that photograph.** This holds for tags, stars, colors, captions and pasted metadata. When I edit a group, Details tells me how many photos will change.
 
 I can click or arrow through photos on the Contact Sheet or Light Table and caption each one without selecting it. Once I select A, I can click C while finishing A’s caption. Ordinary browsing keeps my choices. When I’ve selected just one thumbnail, Save & Next moves my selection and focus to the next editable photo.
 

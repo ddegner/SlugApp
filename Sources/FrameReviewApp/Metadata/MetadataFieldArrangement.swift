@@ -15,6 +15,7 @@ struct MetadataFieldsLayoutSheet: View {
     @State private var droppingInLibrary = false
     @FocusState private var searching: Bool
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.reviewPalette) private var palette
 
     init(workspace: Workspace, location: MetadataLocation) {
         self.workspace = workspace
@@ -58,7 +59,7 @@ struct MetadataFieldsLayoutSheet: View {
                 }
                 .id(draft.location)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(.background)
+                .background(palette.input)
                 Divider()
                 library.frame(maxWidth: .infinity, maxHeight: .infinity)
             }

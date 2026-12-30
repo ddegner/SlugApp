@@ -105,6 +105,7 @@ struct IngestChoiceRow<Actions: View, Feedback: View>: View {
     @ViewBuilder let feedback: () -> Feedback
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.reviewPalette) private var palette
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -113,18 +114,18 @@ struct IngestChoiceRow<Actions: View, Feedback: View>: View {
                     HStack(spacing: 6) {
                         Image(systemName: symbol)
                             .frame(width: 17)
-                            .foregroundStyle(ReviewTheme.secondaryText(in: colorScheme))
+                            .foregroundStyle(palette.secondary)
                             .accessibilityHidden(true)
                         Text(verbatim: name)
                             .fontWeight(checked ? .semibold : .regular)
-                            .foregroundStyle(ReviewTheme.text(in: colorScheme, selected: checked))
+                            .foregroundStyle(palette.text(focused: isCursor))
                             .lineLimit(1)
                             .truncationMode(.middle)
                         Spacer(minLength: 6)
                         if let detail {
                             Text(verbatim: detail)
                                 .font(.caption)
-                                .foregroundStyle(ReviewTheme.secondaryText(in: colorScheme))
+                                .foregroundStyle(palette.secondary)
                                 .fixedSize()
                         }
                     }
@@ -152,7 +153,7 @@ struct IngestChoiceRow<Actions: View, Feedback: View>: View {
             }
         }
         .overlay {
-            if isCursor {
+            if isCursor && palette.active {
                 RoundedRectangle(cornerRadius: 5)
                     .strokeBorder(Color.accentColor, lineWidth: 2)
                     .padding(1)

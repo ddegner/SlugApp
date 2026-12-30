@@ -25,6 +25,7 @@ struct EditorialMetadataInspector: View {
     @State private var retainedRows: Set<InspectorField> = []
     @FocusState private var applyFocused: Bool
     @Environment(\.reviewPaneIsVisible) private var isVisible
+    @Environment(\.colorSchemeContrast) private var contrast
 
     private var windowRole: ReviewWindow { mode.window }
 
@@ -126,7 +127,8 @@ struct EditorialMetadataInspector: View {
 
     private func row(_ field: InspectorField, title: InspectorFieldTitle, available: Bool) -> some View {
         let checked = draft.checked.contains(field)
-        let dimmed = !checked && available
+        let editing = fieldFocus.wrappedValue == field || iptcFocus.wrappedValue.map { InspectorField.iptc($0.field) } == field
+        let dimmed = !checked && available && !editing && contrast != .increased
         let mutedPaste = dimmed && draft.isPaste
         let value = value(for: field)
         let included = Binding(get: { draft.checked.contains(field) }, set: { checked in
@@ -154,7 +156,7 @@ struct EditorialMetadataInspector: View {
             if field == .metadata(.creator), value != .empty, let creators = draft.clipboard?.snapshot.creators,
                creators.count > 1 {
                 Text("With " + creators.dropFirst().joined(separator: ", "))
-                    .font(.caption).foregroundStyle(.secondary).opacity(checked ? 1 : 0.55)
+                    .font(.caption).foregroundStyle(.secondary).opacity(dimmed ? 0.55 : 1)
             }
         }
     }

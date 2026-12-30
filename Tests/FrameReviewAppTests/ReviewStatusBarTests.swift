@@ -62,6 +62,32 @@ struct ReviewStatusBarTests {
     }
 
     @Test(arguments: [ReviewWindow.contactSheet, .preview])
+    func addingFiltersPreservesOldLayoutsAndEachGroupsPosition(window: ReviewWindow) {
+        let previous = Data("""
+        {
+          "order": ["folderPath", "alignmentDivider", "progress", "statusMessages", "log"],
+          "hidden": ["statusMessages", "log"]
+        }
+        """.utf8)
+        var layout = ReviewStatusBarLayout(window: window, data: previous)
+        #expect(layout.visibleItems == [.folderPath, .alignmentDivider, .progress])
+        layout.setVisible(true, for: .ratingFilter)
+        layout.move([.ratingFilter], before: .alignmentDivider)
+        #expect(!layout.showsAllFilters)
+        layout.showsAllFilters = true
+        #expect(layout.visibleItems == [.folderPath, .ratingFilter, .alignmentDivider, .progress, .tagFilter, .colorFilter])
+        #expect(layout.items(showWarning: true, showIssues: true) == [
+            .folderPath, .ratingFilter, .alignmentDivider, .progress, .statusMessages, .tagFilter, .colorFilter, .log
+        ])
+        layout.showsAllFilters = false
+        var restored = ReviewStatusBarLayout(window: window, data: layout.data)
+        #expect(restored.visibleItems == [.folderPath, .alignmentDivider, .progress])
+        restored.setVisible(true, for: .ratingFilter)
+        #expect(restored.visibleItems == [.folderPath, .ratingFilter, .alignmentDivider, .progress])
+        #expect(ReviewStatusBarLayout(window: window, data: restored.data) == restored)
+    }
+
+    @Test(arguments: [ReviewWindow.contactSheet, .preview])
     func restoringDefaultsShowsTwoControlsOnEachSide(window: ReviewWindow) {
         let restored = ReviewStatusBarLayout(window: window)
         #expect(restored.visibleItems == [.progress, .folderPath, .alignmentDivider, .statusMessages, .log])
@@ -120,7 +146,8 @@ struct ReviewStatusBarTests {
         """.utf8)
         let layout = ReviewStatusBarLayout(window: .contactSheet, data: data)
         #expect(layout.order == [
-            .log, .progress, .folderPath, .alignmentDivider, .statusMessages, .thumbnailSize, .photoCount
+            .tagFilter, .ratingFilter, .colorFilter, .log, .progress, .folderPath, .alignmentDivider,
+            .statusMessages, .thumbnailSize, .photoCount
         ])
         #expect(!layout.visibleItems.contains(.thumbnailSize))
         #expect(ReviewStatusBarLayout(window: .preview, data: Data([0])) == ReviewStatusBarLayout(window: .preview))

@@ -84,7 +84,7 @@ struct ServerTrashSheet: View {
                                 Text("\(items) · \(batch.files) \(batch.files == 1 ? "file" : "files")")
                                 Text(batch.examples.joined(separator: ", ") + (batch.count > batch.examples.count ? "…" : ""))
                                     .foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle)
-                                if let problem = batch.problem { Text(problem).foregroundStyle(.orange) }
+                                if let problem = batch.problem { Text(problem).foregroundStyle(Color.reviewWarning) }
                             }
                             Spacer()
                             Button("Restore") { browser.restore(batch) }
@@ -94,6 +94,7 @@ struct ServerTrashSheet: View {
                         .padding(.vertical, 5)
                     }
                     .frame(height: 270)
+                    .scrollContentBackground(.hidden)
                 }
             } else {
                 ProgressView("Checking Server Trash…").frame(maxWidth: .infinity, minHeight: 100)
@@ -106,6 +107,7 @@ struct ServerTrashSheet: View {
         }
         .padding(20)
         .frame(width: 560)
+        .modifier(ReviewWindowSurface(panel: true))
         .task { await browser.load() }
     }
 }

@@ -14,12 +14,14 @@ struct FolderSidebarAppearanceTests {
         let focused = try iconBitmap(includesSubfolders: false, sidebarFocused: true)
         let stacked = try iconBitmap(includesSubfolders: true)
         let focusedStack = try iconBitmap(includesSubfolders: true, sidebarFocused: true)
+        let inactive = try iconBitmap(includesSubfolders: true, isHovered: true, sidebarFocused: true, active: false)
 
         #expect(chromaticPixels(resting) == 0)
         #expect(chromaticPixels(hovered) > 10)
         #expect(chromaticPixels(focused) == chromaticPixels(hovered))
         #expect(chromaticPixels(stacked) == 0)
         #expect(chromaticPixels(focusedStack) > 10)
+        #expect(chromaticPixels(inactive) == 0)
         try save(resting, name: "icon-resting")
         try save(hovered, name: "icon-hovered")
     }
@@ -67,10 +69,10 @@ struct FolderSidebarAppearanceTests {
         for scheme in [ColorScheme.light, .dark] {
             let view = FolderSidebarView(workspace: workspace)
                 .defaultAppStorage(defaults)
+                .frame(width: 250, height: 280)
+                .background { ReviewSidebarBackground(edge: .trailing) }
                 .environment(\.appearsActive, true)
                 .preferredColorScheme(scheme)
-                .frame(width: 250, height: 280)
-                .background(scheme == .dark ? Color(nsColor: ReviewTheme.sidebar) : Color(nsColor: .windowBackgroundColor))
             let host = NSHostingView(rootView: view)
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 250, height: 280),
                                   styleMask: [.titled], backing: .buffered, defer: false)
@@ -203,10 +205,11 @@ struct FolderSidebarAppearanceTests {
 
     }
 
-    private func iconBitmap(includesSubfolders: Bool, isHovered: Bool = false, sidebarFocused: Bool = false) throws -> NSBitmapImageRep {
+    private func iconBitmap(includesSubfolders: Bool, isHovered: Bool = false, sidebarFocused: Bool = false,
+                            active: Bool = true) throws -> NSBitmapImageRep {
         let renderer = ImageRenderer(content: FolderSidebarIcon(
             includesSubfolders: includesSubfolders, isHovered: isHovered, sidebarFocused: sidebarFocused
-        ).padding(8))
+        ).padding(8).environment(\.appearsActive, active))
         renderer.scale = 2
         return NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
     }

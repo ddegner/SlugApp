@@ -41,6 +41,7 @@ struct ExportWindowView: View {
     @State private var pendingAppPreset: (ExportNativePackage, ExportNativePackage.Preset)?
     @Environment(\.undoManager) private var undoManager
     @FocusState private var listFocused: Bool
+    @Environment(\.reviewPalette) private var palette
 
     private var workflow: ExportWorkflow { workspace.exports }
     private var openingApp: Bool { workflow.openingApplication }
@@ -51,7 +52,7 @@ struct ExportWindowView: View {
                 destinationList(draft)
                     .disabled(!workflow.canChangeDestination)
                 if let issue = draft.error {
-                    Text(verbatim: issue).foregroundStyle(.orange).font(.callout)
+                    Text(verbatim: issue).foregroundStyle(Color.reviewWarning).font(.callout)
                         .lineLimit(3).help(issue).textSelection(.enabled)
                 }
                 if draft.hasFileSelection {
@@ -145,14 +146,14 @@ struct ExportWindowView: View {
                                 Spacer(minLength: 2)
                                 if let shortcut {
                                     Text(verbatim: shortcut.displayLabel).font(.callout)
-                                        .foregroundStyle(selected ? Color.white : Color.secondary)
+                                        .foregroundStyle(selected ? palette.selectionText(focused: listFocused) : palette.secondary)
                                         .accessibilityHidden(true)
                                 }
                             }
                             .padding(.horizontal, 10).padding(.vertical, 7)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .foregroundStyle(selected ? Color.white : Color.primary)
-                            .background(selected ? Color.accentColor : Color.clear, in: .rect(cornerRadius: 7))
+                            .foregroundStyle(selected ? palette.selectionText(focused: listFocused) : palette.primary)
+                            .background(selected ? palette.selection(focused: listFocused) : .clear, in: .rect(cornerRadius: 7))
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain).focusable(false)
@@ -468,7 +469,7 @@ struct JobLogExportDetails: View {
                 ProgressView().controlSize(.small).accessibilityLabel("Loading Export Result")
             }
             if let error = workflow.jobError(for: jobID) {
-                Text(verbatim: error).foregroundStyle(.orange).textSelection(.enabled)
+                Text(verbatim: error).foregroundStyle(Color.reviewWarning).textSelection(.enabled)
             }
         }
         .font(.callout)
@@ -490,10 +491,10 @@ struct JobLogExportDetails: View {
         if workflow.activity?.jobID != record.id {
             let status = JobStatus.exportOutcome(record).terminalOutcome
             if status.phase != .done {
-                Text(status.phase.title).foregroundStyle(status.phase == .stopped ? Color.secondary : .orange)
+                Text(status.phase.title).foregroundStyle(status.phase == .stopped ? Color.secondary : .reviewWarning)
             }
         }
-        if let message = record.failureReason { Text(verbatim: message).foregroundStyle(.orange) }
+        if let message = record.failureReason { Text(verbatim: message).foregroundStyle(Color.reviewWarning) }
     }
 
     private func photoResults(_ record: ExportJobRecord) -> some View {

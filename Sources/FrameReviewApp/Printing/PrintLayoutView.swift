@@ -51,7 +51,7 @@ struct PrintLayoutView: View {
             if let message = blockingIssue {
                 Text(message)
                     .font(.callout)
-                    .foregroundStyle(Color.orange)
+                    .foregroundStyle(Color.reviewWarning)
                     .textSelection(.enabled)
                     .accessibilityIdentifier("Print Status")
             }

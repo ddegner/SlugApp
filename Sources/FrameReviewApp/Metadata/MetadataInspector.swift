@@ -239,10 +239,8 @@ struct MetadataInspector: View {
     ) -> some View {
         let editingSelection = scope != nil
         return VStack(spacing: 0) {
-            switch snapshot.target {
-            case .group(let ids): Self.selectionHeading(ids.count)
-            case .single(let photo): Self.targetHeading(photo.filename)
-            case .none: EmptyView()
+            if case .group(let ids) = snapshot.target {
+                Self.selectionHeading(ids.count)
             }
             if let editor {
                 editorialInspector(editor, session: session, snapshot: snapshot)
@@ -256,6 +254,8 @@ struct MetadataInspector: View {
                 content(capture, snapshot: snapshot, layout: fields, camera: camera)
             }
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(snapshot.capture.map { Text("Details for \($0.filename)") } ?? Text("Details"))
         .background {
             let acceptsShortcuts = isPaneVisible && (editor != nil || tab.isRemote
                 ? focusedGroupField != nil || focusedGroupIPTC != nil
@@ -284,14 +284,9 @@ struct MetadataInspector: View {
     }
 
     static func selectionHeading(_ count: Int) -> some View {
-        targetHeading(count == 1 ? "1 selected photo" : "\(count.formatted()) selected photos")
-    }
-
-    static func targetHeading(_ title: String) -> some View {
-        Text(verbatim: title)
+        Text(verbatim: count == 1 ? "1 selected photo" : "\(count.formatted()) selected photos")
             .font(SidebarTypography.sectionHeading)
             .lineLimit(1)
-            .truncationMode(.middle)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, Self.chromeInset)
             .padding(.vertical, 4)

@@ -73,6 +73,8 @@ struct PrintLayoutInspector: View {
             }
         }
         .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
+        .background { ReviewSidebarBackground(edge: .leading) }
         .pickerStyle(.menu)
         .id(model.type)
     }

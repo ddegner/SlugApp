@@ -1,9 +1,15 @@
 import SwiftUI
 
 extension View {
-    func transferField() -> some View {
-        background(Color(nsColor: .textBackgroundColor).opacity(0.65), in: RoundedRectangle(cornerRadius: 9))
-            .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(.primary.opacity(0.15), lineWidth: 1) }
+    func transferField() -> some View { modifier(TransferFieldSurface()) }
+}
+
+private struct TransferFieldSurface: ViewModifier {
+    @Environment(\.reviewPalette) private var palette
+
+    func body(content: Content) -> some View {
+        content.background(palette.input, in: RoundedRectangle(cornerRadius: 9))
+            .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(palette.edge, lineWidth: 1) }
     }
 }
 
@@ -43,6 +49,7 @@ struct TransferNameField<Template: Equatable>: View {
     var filename = false
     @State private var selection: TextSelection?
     @FocusState private var focused: Bool
+    @Environment(\.appearsActive) private var appearsActive
 
     private var templateMenu: some View {
         Menu {
@@ -135,7 +142,7 @@ struct TransferNameField<Template: Equatable>: View {
             }
         }
         .overlay {
-            if focused {
+            if focused && appearsActive {
                 RoundedRectangle(cornerRadius: 9).strokeBorder(Color.accentColor.opacity(0.8), lineWidth: 1.5)
                     .allowsHitTesting(false)
             }

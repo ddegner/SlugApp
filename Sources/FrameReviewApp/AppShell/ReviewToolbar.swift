@@ -28,10 +28,23 @@ enum ReviewToolbarSize: String {
 }
 
 @MainActor
-func reviewToolbarItem<Content: View>(_ id: String, in colorScheme: ColorScheme,
-                                      @ViewBuilder content: () -> Content) -> some CustomizableToolbarContent {
-    ToolbarItem(id: id, placement: .automatic) { content().reviewWindowControl() }
-        .sharedBackgroundVisibility(colorScheme == .dark ? .hidden : .automatic)
+func reviewToolbarItem<Content: View>(_ id: String, @ViewBuilder content: () -> Content) -> some CustomizableToolbarContent {
+    ToolbarItem(id: id, placement: .automatic) { content().modifier(ReviewToolbarInk()) }
+        .sharedBackgroundVisibility(.hidden)
+}
+
+struct ReviewToolbarInk: ViewModifier {
+    @Environment(\.reviewPalette) private var palette
+    @Environment(\.isFocused) private var focused
+    @State private var hovered = false
+
+    func body(content: Content) -> some View {
+        let emphasized = palette.increased || (palette.active && (hovered || focused))
+        content
+            .foregroundStyle(emphasized ? palette.primary : palette.toolbarText)
+            .saturation(emphasized ? 1 : (palette.active ? 0.55 : 0.28))
+            .onHover { hovered = $0 }
+    }
 }
 
 extension ReviewWindow {
@@ -83,6 +96,14 @@ final class ReviewToolbarPalette: NSObject, NSToolbarDelegate {
 
 enum ReviewToolbarFilter: String, CaseIterable {
     case tag, stars, colors
+
+    var title: String {
+        switch self {
+        case .tag: "Tag Filter"
+        case .stars: "Rating Filter"
+        case .colors: "Color Label Filter"
+        }
+    }
 
     func identifier(in window: ReviewWindow) -> String {
         "\(window.toolbarItemPrefix).filter-\(rawValue)"
@@ -138,13 +159,13 @@ extension ReviewWindow {
 
 @MainActor
 func reviewToolbarFilterItems(
-    in window: ReviewWindow, workspace: Workspace, colorScheme: ColorScheme
+    in window: ReviewWindow, workspace: Workspace
 ) -> some CustomizableToolbarContent {
     ForEach(ReviewToolbarFilter.allCases, id: \.self) { filter in
         if window == .contactSheet && filter != .tag {
             ToolbarSpacer(.fixed, placement: .automatic)
         }
-        reviewToolbarItem(filter.identifier(in: window), in: colorScheme) {
+        reviewToolbarItem(filter.identifier(in: window)) {
             ReviewToolbarFilterControl(filter: filter, workspace: workspace)
         }
         .visibilityPriority(.high)
@@ -364,7 +385,7 @@ struct ReviewSidePaneToggle: View {
                 .modifier(ReviewToolbarCapsule(inset: 7, selected: isOn))
         }
         .toggleStyle(.button)
-        .modifier(ReviewToolbarButtonAppearance())
+        .buttonStyle(ReviewToolbarPressStyle())
         .accessibilityLabel(pane.actionTitle(visible: isOn))
         .help(workspace.shortcutHelp(pane.actionTitle(visible: isOn), for: pane.command))
     }
@@ -372,7 +393,6 @@ struct ReviewSidePaneToggle: View {
 
 struct ReviewToolbarLabel: View {
     @Environment(\.reviewToolbarSize) private var size
-    @Environment(\.colorScheme) private var colorScheme
     let title: String
     let systemImage: String
 
@@ -384,7 +404,6 @@ struct ReviewToolbarLabel: View {
     var body: some View {
         Label {
             Text(title)
-                .foregroundStyle(ReviewTheme.text(in: colorScheme))
         } icon: {
             Image(systemName: systemImage)
                 .resizable()
@@ -396,41 +415,25 @@ struct ReviewToolbarLabel: View {
 }
 
 struct ReviewToolbarCapsule: ViewModifier {
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.reviewPalette) private var palette
     @Environment(\.reviewToolbarSize) private var size
     var inset: CGFloat = 0
     var selected = false
 
-    func body(content: Content) -> some View {
-        if colorScheme == .dark {
-            content
-                .padding(.horizontal, inset)
-                .frame(minWidth: size.buttonHeight, minHeight: size.buttonHeight)
-                .background {
-                    Capsule()
-                        .fill(LinearGradient(
-                            colors: [.white.opacity(selected ? 0.16 : 0.07), .white.opacity(selected ? 0.10 : 0.027)],
-                            startPoint: .top, endPoint: .bottom
-                        ))
-                        .overlay { Capsule().strokeBorder(.white.opacity(selected ? 0.30 : 0.15)) }
-                }
-                .clipShape(Capsule())
-                .contentShape(Capsule())
-        } else {
-            content
-        }
+    private var fill: Color {
+        if palette.dark { return .white.opacity(selected ? 0.16 : (palette.active ? 0.055 : 0.025)) }
+        return selected ? .black.opacity(0.1) : .white.opacity(palette.active ? 0.42 : 0.18)
     }
-}
-
-struct ReviewToolbarButtonAppearance: ViewModifier {
-    @Environment(\.colorScheme) private var colorScheme
 
     func body(content: Content) -> some View {
-        if colorScheme == .dark {
-            content.buttonStyle(ReviewToolbarPressStyle())
-        } else {
-            content
-        }
+        content
+            .padding(.horizontal, inset)
+            .frame(minWidth: size.buttonHeight, minHeight: size.buttonHeight)
+            .background {
+                Capsule().fill(fill)
+                    .overlay { Capsule().strokeBorder(palette.edge, lineWidth: 0.75) }
+            }
+            .contentShape(Capsule())
     }
 }
 
@@ -438,24 +441,19 @@ struct ReviewToolbarPressStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .background {
-                if configuration.isPressed { Capsule().fill(.white.opacity(0.22)) }
+                if configuration.isPressed { Capsule().fill(.primary.opacity(0.12)) }
             }
             .opacity(configuration.isPressed ? 0.8 : 1)
     }
 }
 
 struct ReviewToolbarMenuAppearance: ViewModifier {
-    @Environment(\.colorScheme) private var colorScheme
     @State private var hovering = false
 
     func body(content: Content) -> some View {
-        if colorScheme == .dark {
-            content.menuStyle(.borderlessButton).menuIndicator(.hidden)
-                .modifier(ReviewToolbarCapsule(selected: hovering))
-                .onHover { hovering = $0 }
-        } else {
-            content
-        }
+        content.menuStyle(.borderlessButton).menuIndicator(.hidden)
+            .modifier(ReviewToolbarCapsule(selected: hovering))
+            .onHover { hovering = $0 }
     }
 }
 
@@ -493,7 +491,7 @@ struct ReviewToolbarButton: View {
             }
             .modifier(ReviewToolbarCapsule(inset: 7))
         }
-        .modifier(ReviewToolbarButtonAppearance())
+        .buttonStyle(ReviewToolbarPressStyle())
         .accessibilityLabel(title)
         .accessibilityValue(value ?? "")
         .help(help ?? title)
@@ -581,9 +579,9 @@ struct ReviewToolbarActionButton: View {
 @MainActor
 func reviewToolbarActionItem(
     _ action: ReviewToolbarAction, in window: ReviewWindow,
-    workspace: Workspace, colorScheme: ColorScheme
+    workspace: Workspace
 ) -> some CustomizableToolbarContent {
-    reviewToolbarItem(action.identifier(in: window), in: colorScheme) {
+    reviewToolbarItem(action.identifier(in: window)) {
         ReviewToolbarActionButton(workspace: workspace, action: action, window: window)
     }
 }
@@ -639,6 +637,7 @@ struct ReviewComparisonMenu: View {
 struct ReviewToolbarCommands: Commands {
     let workspace: Workspace
     @FocusedValue(\.reviewToolbarWindow) private var reviewWindow
+    @FocusedBinding(\.isCustomizingStatusBar) private var isCustomizingStatusBar
     @Binding var contactSheetLayout: ReviewToolbarLayout
     @Binding var previewLayout: ReviewToolbarLayout
     @Binding var contactSheetSize: ReviewToolbarSize
@@ -662,6 +661,9 @@ struct ReviewToolbarCommands: Commands {
             .disabled(toolbar == nil)
             Toggle("Large Toolbar Icons", isOn: largeIcons)
                 .disabled(toolbar == nil)
+            Divider()
+            Button("Customize Status Bar…") { isCustomizingStatusBar = true }
+                .disabled(isCustomizingStatusBar == nil)
         }
     }
 

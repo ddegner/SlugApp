@@ -55,7 +55,7 @@ struct IngestSourcesSection: View {
                     }
                 } feedback: {
                     if let problem = source?.problem {
-                        Text(verbatim: problem).font(.caption).foregroundStyle(.orange)
+                        Text(verbatim: problem).font(.caption).foregroundStyle(Color.reviewWarning)
                     }
                 }
                 .contextMenu {

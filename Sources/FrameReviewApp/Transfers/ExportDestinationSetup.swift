@@ -83,9 +83,10 @@ struct ExportDestinationSetup: View {
                 }
             }
             .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
             .frame(minHeight: formHeight)
             if let error = form.error {
-                Text(verbatim: error).foregroundStyle(.orange).font(.callout)
+                Text(verbatim: error).foregroundStyle(Color.reviewWarning).font(.callout)
             }
             HStack {
                 Spacer()
@@ -96,6 +97,7 @@ struct ExportDestinationSetup: View {
         }
         .padding(16)
         .frame(minWidth: 430, idealWidth: 470)
+        .modifier(ReviewWindowSurface(panel: true))
         .fileImporter(isPresented: $choosingFile, allowedContentTypes: choosingApp
                       ? [.applicationBundle] : [.folder]) { result in
             do {

@@ -30,10 +30,10 @@ struct ContactSheetZoomSizing {
 /// Draws the visible grid with a single path and the photo being tracked.
 final class ContactSheetZoomOverlay: NSView {
     private let placeholders = CAShapeLayer()
-    private let currentPhoto = NSView()
+    private let currentPhoto = PhotoPixelsView()
     private let caption = PhotoTileOverlay()
     private let mount = ContactSheetMounts(zoomTarget: true)
-    private var image: CGImage?
+    private var contrast = ReviewWindowContrast(active: true, increased: false)
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -61,6 +61,8 @@ final class ContactSheetZoomOverlay: NSView {
     }
 
     func applyWindowContrast(_ contrast: ReviewWindowContrast) {
+        self.contrast = contrast
+        updateColors()
         mount.alphaValue = contrast.indicators
         caption.alphaValue = contrast.controls
     }
@@ -99,7 +101,7 @@ final class ContactSheetZoomOverlay: NSView {
         if let anchor, let anchorFrame {
             mount.showZoomTarget(anchor.item, grid: grid, in: self, tile: anchorFrame,
                                  isSelected: caption.metadata?.selected == true)
-            currentPhoto.frame = PhotoTileGeometry(anchorFrame).imageArea
+            currentPhoto.imageArea = PhotoTileGeometry(anchorFrame).imageArea
             caption.frame = anchorFrame
         } else {
             mount.removeFromSuperview()
@@ -118,18 +120,16 @@ final class ContactSheetZoomOverlay: NSView {
     }
 
     func setPhoto(_ image: CGImage?) {
-        guard self.image !== image else { return }
-        self.image = image
-        currentPhoto.layer?.contents = image
-        currentPhoto.layer?.backgroundColor = image == nil ? placeholders.fillColor : nil
+        if currentPhoto.image !== image { currentPhoto.image = image }
     }
 
     private func updateColors() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            let background = ReviewTheme.isDark(effectiveAppearance) ? ReviewTheme.canvas : NSColor.windowBackgroundColor
-            layer?.backgroundColor = background.cgColor
+            let palette = ReviewPalette(dark: ReviewTheme.isDark(effectiveAppearance),
+                                        active: contrast.windowActive, increased: contrast.increased)
+            layer?.backgroundColor = palette.sheet.cgColor
             placeholders.fillColor = NSColor.labelColor.withAlphaComponent(0.075).cgColor
-            currentPhoto.layer?.backgroundColor = image == nil ? placeholders.fillColor : nil
+            currentPhoto.placeholder = placeholders.fillColor
             caption.usesDarkTheme = ReviewTheme.isDark(effectiveAppearance)
         }
     }

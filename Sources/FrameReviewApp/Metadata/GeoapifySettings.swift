@@ -133,7 +133,7 @@ struct GeoapifyLocationSettings: View {
         .onDisappear { closeEditor() }
 
         if let editor { keyEditor(editor) }
-        if let message { Text(message).foregroundStyle(.orange) }
+        if let message { Text(message).foregroundStyle(Color.reviewWarning) }
         if editor != nil || (enabled && hasKey) {
             Text("[Powered by Geoapify](https://www.geoapify.com/)  ·  [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright)")
                 .font(.caption)

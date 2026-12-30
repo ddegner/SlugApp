@@ -4,7 +4,6 @@ import SwiftUI
 struct ReviewIssueControl: View {
     let activity: ReviewActivityState
     let showDetails: () -> Void
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         let count = activity.issueCount
@@ -14,7 +13,7 @@ struct ReviewIssueControl: View {
                 if count > 0 { Text("\(count)").monospacedDigit() }
             }
             .font(.system(size: 14, weight: .medium))
-            .foregroundStyle(count == 0 ? Color.secondary : warningColor(in: colorScheme))
+            .foregroundStyle(count == 0 ? Color.secondary : .reviewWarning)
             .frame(minWidth: 28, minHeight: 26).contentShape(Rectangle())
         }
         .buttonStyle(.borderless).help("Show warnings and Log")
@@ -80,13 +79,12 @@ private struct ReviewIssueRow: View {
     let copy: () -> Void
     let openLog: (UUID?) -> Void
     let acknowledge: () -> Void
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         let event = issue.event
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(warningColor(in: colorScheme))
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.reviewWarning)
                 Text(event.workflow.rawValue + (event.severity == .error ? " failed" : " warning"))
                     .font(.headline).accessibilityAddTraits(.isHeader)
                 Spacer()
@@ -130,8 +128,4 @@ private struct ReviewIssueRow: View {
             Text("\(count.completed) of \(count.total) files done").monospacedDigit()
         }.font(.callout)
     }
-}
-
-private func warningColor(in appearance: ColorScheme) -> Color {
-    appearance == .dark ? .yellow : Color(red: 0.52, green: 0.34, blue: 0.02)
 }

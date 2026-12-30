@@ -108,7 +108,7 @@ struct TransferSheet: View {
 
     @ViewBuilder private func feedback(issue: String? = nil, notice: String? = nil) -> some View {
         if let error = draft.error {
-            Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+            Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(Color.reviewWarning)
         } else if let notice {
             Label(notice, systemImage: "checkmark.circle").foregroundStyle(.secondary)
         } else if let issue {

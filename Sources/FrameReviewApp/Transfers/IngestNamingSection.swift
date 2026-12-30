@@ -110,7 +110,7 @@ struct IngestNamingSection: View {
             case .failure(let error):
                 Label(error.localizedDescription, systemImage: "exclamationmark.triangle")
                     .font(.callout)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(Color.reviewWarning)
             }
         }
     }

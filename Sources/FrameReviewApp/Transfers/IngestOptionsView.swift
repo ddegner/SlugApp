@@ -235,7 +235,7 @@ struct IngestWarningLabel: View {
             Image(systemName: "exclamationmark.triangle")
         }
         .font(.caption)
-        .foregroundStyle(.orange)
+        .foregroundStyle(Color.reviewWarning)
     }
 }
 

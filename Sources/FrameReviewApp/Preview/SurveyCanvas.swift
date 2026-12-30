@@ -246,10 +246,8 @@ private struct SurveyPhoto: View {
         let image = cached ?? retained ?? workspace.media.peekCachedThumbnail(for: plan.quick)
         let entry = workspace.marksStore.entry(for: capture.id)
         ZStack {
-            Color(white: 0.12)
-            if let image {
-                Image(decorative: image.image, scale: 1).resizable().scaledToFit()
-            } else if failed {
+            ReviewFittedPhoto(image: image?.image)
+            if image == nil && failed {
                 Label(workspace.displayFilename(for: capture), systemImage: "exclamationmark.triangle").foregroundStyle(.secondary)
             }
             if active {

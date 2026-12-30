@@ -23,12 +23,12 @@ extension EnvironmentValues {
 struct FolderSidebarRowStyle: ViewModifier {
     let row: FolderSidebarView.RowID
     @Environment(\.folderSidebarHighlights) private var highlights
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.reviewPalette) private var palette
 
     func body(content: Content) -> some View {
         content
             .foregroundStyle(row == highlights.keyboard ? Color(nsColor: .alternateSelectedControlTextColor)
-                : ReviewTheme.text(in: colorScheme, selected: row == highlights.opened))
+                : palette.text(focused: highlights.hasFocus))
             .listRowBackground(
                 RoundedRectangle(cornerRadius: 7)
                     .fill(highlights.background(for: row))

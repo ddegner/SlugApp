@@ -242,7 +242,7 @@ struct JobLogTransferActions: View {
             Text(verbatim: job.resultCounts).font(.caption).monospacedDigit().foregroundStyle(.secondary)
         } else if failed > 0 {
             Label("\(failed) failed", systemImage: "exclamationmark.circle")
-                .foregroundStyle(.orange).font(.caption).monospacedDigit()
+                .foregroundStyle(Color.reviewWarning).font(.caption).monospacedDigit()
         }
     }
 
@@ -301,13 +301,13 @@ struct JobLogTransferActions: View {
                 .foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
             if let error = item.error {
                 Text([item.failure?.stage.logTitle, error].compactMap { $0 }.joined(separator: " · "))
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(Color.reviewWarning)
             }
             if let issue = item.stageCleanupIssue {
                 let message = item.residualStage.map { "\(issue) \($0.path)" } ?? issue
-                Text(verbatim: message).foregroundStyle(.orange).textSelection(.enabled)
+                Text(verbatim: message).foregroundStyle(Color.reviewWarning).textSelection(.enabled)
             } else if !running, let stage = item.possibleResidualStage, recovery.job.kind == .copy {
-                Text(verbatim: "A temporary copy may remain at \(stage.path).").foregroundStyle(.orange).textSelection(.enabled)
+                Text(verbatim: "A temporary copy may remain at \(stage.path).").foregroundStyle(Color.reviewWarning).textSelection(.enabled)
             }
         }
         .font(.callout)

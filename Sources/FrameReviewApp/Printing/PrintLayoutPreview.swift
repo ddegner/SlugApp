@@ -9,6 +9,7 @@ struct PrintLayoutPreview: View {
     @State private var manualFactor: CGFloat = 1
     @GestureState private var magnification: CGFloat = 1
     @State private var visibleRect = CGRect.zero
+    @Environment(\.reviewPalette) private var palette
 
     var body: some View {
         VStack(spacing: 0) {
@@ -31,7 +32,7 @@ struct PrintLayoutPreview: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .background(Color(nsColor: .underPageBackgroundColor))
+        .background(palette.active || palette.dark ? Color(nsColor: .underPageBackgroundColor) : palette.panel)
         .onChange(of: model.selection?.id) {
             zoom = .fitAll
             manualFactor = 1
@@ -63,7 +64,7 @@ struct PrintLayoutPreview: View {
         .labelStyle(.iconOnly)
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
-        .background(.background)
+        .background { ReviewBarBackground() }
     }
 
     private func canvas(

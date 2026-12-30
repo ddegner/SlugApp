@@ -112,11 +112,13 @@ struct ServerCopySheet: View {
         }
         .padding(22)
         .frame(width: 488)
+        .modifier(ReviewWindowSurface(panel: true))
     }
 }
 
 struct ServerDestinationBrowser<Draft: ServerDestination>: View {
     @Bindable var draft: Draft
+    @Environment(\.reviewPalette) private var palette
     let height: CGFloat
 
     private var folder: some View {
@@ -179,7 +181,7 @@ struct ServerDestinationBrowser<Draft: ServerDestination>: View {
             Text(draft.server.shareName).font(.headline).lineLimit(1)
             folder
             browser.frame(maxWidth: .infinity).frame(height: height)
-                .background(.background, in: RoundedRectangle(cornerRadius: 6))
+                .background(palette.input, in: RoundedRectangle(cornerRadius: 6))
                 .overlay(RoundedRectangle(cornerRadius: 6).stroke(.separator))
         }
         .task(id: draft.path) {

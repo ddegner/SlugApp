@@ -752,12 +752,14 @@ struct FolderRefreshTests {
         tile.showsThumbnailPlaceholder = true
         defer { tile.cancelVisible() }
         let pixels = try #require(tile.view.subviews.first?.layer)
-        let imageBackground = pixels.backgroundColor
         var displayed = 0
         tile.imageReady = { displayed += 1 }
         tile.show(capture: capture, request: larger,
                   selected: false, focused: false, workspace: workspace, lease: lease)
         #expect(tile.imageState == .displayed)
+        // HEIF can decode with alpha. Keep its matte while sharpening the displayed image.
+        let imageBackground = pixels.backgroundColor
+        #expect(imageBackground == nil || imageBackground?.alpha == 1)
 
         let upgrade = reviewRequest(capture, representation: .thumbnail, pixels: 576, pairedJPEG: true)
         tile.show(capture: capture, request: upgrade,

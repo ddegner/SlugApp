@@ -90,6 +90,7 @@ final class PhotoTileOverlay: NSView {
 
     private static let compactBadge = BadgeStyle(text: .white, background: .black.withAlphaComponent(0.68))
     private static let lightBadge = BadgeStyle(text: .labelColor)
+    private static let lightSecondaryBadge = BadgeStyle(text: ReviewTheme.gray(0x46))
     private static let activeBadge = BadgeStyle(text: ReviewTheme.activeText)
     private static let inactiveBadge = BadgeStyle(text: ReviewTheme.inactiveText)
     private static let badgeHeight: CGFloat = 15
@@ -142,7 +143,8 @@ final class PhotoTileOverlay: NSView {
         let bottom = bounds.minY + max(3, inset - 3)
         let style: BadgeStyle = switch (geometry.compact, usesDarkTheme, metadata.selected || metadata.focused) {
         case (true, _, _): Self.compactBadge
-        case (_, false, _): Self.lightBadge
+        case (_, false, true): Self.lightBadge
+        case (_, false, false): Self.lightSecondaryBadge
         case (_, true, true): Self.activeBadge
         case (_, true, false): Self.inactiveBadge
         }

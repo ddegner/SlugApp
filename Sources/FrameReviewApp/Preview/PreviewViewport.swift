@@ -1,6 +1,22 @@
 import FrameReviewCore
 import SwiftUI
 
+/// A fixed matte keeps the background from showing through translucent pixels.
+struct ReviewFittedPhoto: View {
+    let image: CGImage?
+    var filmstrip = false
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let gray = filmstrip ? (scheme == .dark ? 0.055 : 0.75) : 0.12
+        Color(white: gray).overlay {
+            if let image {
+                Image(decorative: image, scale: 1).resizable().scaledToFit()
+            }
+        }
+    }
+}
+
 struct PreviewViewport: View {
     let workspace: Workspace
     let capture: PhotoCapture?

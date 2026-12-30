@@ -10,7 +10,6 @@ struct PreviewFilmstrip: View {
     @Environment(\.reviewPaneIsVisible) private var isVisible
     @Environment(\.reviewSplitIsResizing) private var isResizing
     @Environment(\.displayScale) private var displayScale
-    @Environment(\.colorScheme) private var colorScheme
     let session: PreviewSession
     @State private var renditionPixels: Int?
     @State private var geometryCache = FilmstripGeometryCache()
@@ -137,7 +136,7 @@ struct PreviewFilmstrip: View {
                 await workspace.loadViewportReviewMarks(visibleCaptures, in: tab)
             }
         }
-        .background(ReviewTheme.background(ReviewTheme.canvas, in: colorScheme, light: Color(nsColor: .windowBackgroundColor)))
+        .background { ReviewSheetBackground(preview: true) }
         .reviewPhotoDrop(workspace: workspace, into: tab.lease.url)
         .onDisappear { geometryCache.cancelPending() }
     }
@@ -411,12 +410,7 @@ private struct PreviewFilmstripTile: View, Equatable {
         let loadPriority = repeating && image != nil ? nil : priority
         let entry = workspace.marksStore.entry(for: capture.id)
         VStack(spacing: 0) {
-            Rectangle().fill(.black.opacity(0.25))
-                .overlay {
-                    if let image {
-                        Image(decorative: image.image, scale: 1).resizable().scaledToFit()
-                    }
-                }
+            ReviewFittedPhoto(image: image?.image, filmstrip: true)
                 .overlay(alignment: .topTrailing) { FilmstripMarks(entry: entry, width: width).padding(6) }
             filename.frame(height: OriginalAspectGeometry.filmstripNameHeight)
         }
@@ -497,7 +491,7 @@ private struct PreviewFilmstripTile: View, Equatable {
                 cancel: { renameSession = nil }
             )
             .padding(3)
-            .background(.background)
+            .background { ReviewBarBackground() }
         } else {
             let name = workspace.displayFilename(for: capture)
             let font = NSFont.systemFont(ofSize: 11, weight: current ? .semibold : .regular)
@@ -539,7 +533,11 @@ struct FilmstripMarks: View {
                 if entry.displayedTag {
                     Image(systemName: "tag.fill").resizable().scaledToFit().frame(width: tagSize, height: tagSize)
                 }
-                if let color { Circle().fill(Color(nsColor: color)).frame(width: swatchSize, height: swatchSize) }
+                if let color {
+                    Circle().fill(Color(nsColor: color))
+                        .overlay { Circle().strokeBorder(.white.opacity(0.72), lineWidth: 0.75) }
+                        .frame(width: swatchSize, height: swatchSize)
+                }
                 if rating < 0 { Text("×") }
                 if rating > 0 {
                     ViewThatFits(in: .horizontal) {

@@ -7,6 +7,94 @@ import Testing
 struct ContactSheetMountTests {
     private let grid = ContactSheetZoomSizing(width: 944).grid(forPreference: 174)
 
+    private func bitmapContext() throws -> CGContext {
+        try #require(CGContext(data: nil, width: 96, height: 48, bitsPerComponent: 8, bytesPerRow: 384,
+                               space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                               bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+    }
+
+    private func testPhoto() throws -> CGImage {
+        let context = try bitmapContext()
+        let colors: [NSColor] = [.white, .black, .red, .green, .blue, .cyan.withAlphaComponent(0.4)]
+        for (index, color) in colors.enumerated() {
+            context.setFillColor(color.cgColor)
+            context.fill(CGRect(x: index * 16, y: 0, width: 16, height: 48))
+        }
+        return try #require(context.makeImage())
+    }
+
+    private func pixels(_ image: CGImage) throws -> Data {
+        let context = try bitmapContext()
+        context.draw(image, in: CGRect(x: 0, y: 0, width: 96, height: 48))
+        let data = Data(bytes: try #require(context.data), count: 384 * 48)
+        // A blank or purely monochrome render must never count as a match.
+        #expect(Array(data[32..<36]) == [255, 255, 255, 255])
+        #expect(Array(data[96..<100]) == [0, 0, 0, 255])
+        #expect(Array(data[160..<164]) == [255, 0, 0, 255])
+        #expect(data[355] == 255)
+        return data
+    }
+
+    @Test(arguments: [ColorScheme.light, .dark])
+    func photoPixelsStayConstantAcrossWindowAndPaneFocus(_ scheme: ColorScheme) throws {
+        let image = try testPhoto()
+        let tile = PhotoTile(nibName: nil, bundle: nil)
+        let surface = try #require(tile.view as? AccessiblePhotoTile)
+        surface.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+        let photo = surface.pixelsView
+        photo.imageArea = CGRect(x: 0, y: 0, width: 96, height: 96)
+        photo.image = image
+        #expect(photo.frame == CGRect(x: 0, y: 24, width: 96, height: 48))
+        let active = ReviewPalette(dark: scheme == .dark, active: true, increased: false)
+        let inactive = ReviewPalette(dark: scheme == .dark, active: false, increased: false)
+        #expect((active.sheet == inactive.sheet) == (scheme == .dark))
+        #expect(active.selection(focused: false) == inactive.selection(focused: true))
+        #expect(active.selection(focused: true) != inactive.selection(focused: true))
+
+        @MainActor func render(active: Bool, subdued: Bool) throws -> [Data] {
+            let palette = ReviewPalette(dark: scheme == .dark, active: active, increased: false)
+            let contrast = ReviewWindowContrast(active: active, increased: false, subdued: subdued)
+            tile.applyWindowContrast(contrast)
+            #expect(tile.thumbnailImage === image)
+            let context = try bitmapContext()
+            context.setFillColor(palette.sheet.cgColor)
+            context.fill(photo.bounds)
+            try #require(photo.layer).render(in: context)
+            var results = [try pixels(#require(context.makeImage()))]
+            for filmstrip in [false, true] {
+                let renderer = ImageRenderer(content: ReviewFittedPhoto(image: image, filmstrip: filmstrip)
+                    .frame(width: 96, height: 48)
+                    .background { ReviewSheetBackground(preview: filmstrip) }
+                    .environment(\.colorScheme, scheme)
+                    .environment(\.appearsActive, active)
+                    .environment(\.reviewPhotosSubdued, subdued))
+                results.append(try pixels(#require(renderer.cgImage)))
+            }
+            return results
+        }
+
+        let initial = try render(active: true, subdued: false)
+        for (active, subdued) in [(true, true), (false, false), (false, true), (true, false)] {
+            let other = try render(active: active, subdued: subdued)
+            #expect(initial == other)
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func blackFilmstripLabelHasAnEdgeOnDarkPhotos(_ active: Bool) throws {
+        let store = ReviewMarksStore()
+        store.setLocalMark(LocalMark(picked: false, label: .trash), for: "photo")
+        let renderer = ImageRenderer(content: FilmstripMarks(entry: store.entry(for: "photo"), width: 96)
+            .background(Color.black)
+            .environment(\.appearsActive, active))
+        renderer.scale = 3
+        let bitmap = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+        let mid = bitmap.pixelsHigh / 2
+        let row = (0..<bitmap.pixelsWide).compactMap { bitmap.colorAt(x: $0, y: mid)?.usingColorSpace(.sRGB)?.redComponent }
+        #expect(row[row.count / 2] < 0.1)
+        #expect(row.filter { $0 > 0.35 }.count >= 2)
+    }
+
     private func elementCount(_ type: CGPathElementType, in path: CGPath) -> Int {
         var count = 0
         path.applyWithBlock { if $0.pointee.type == type { count += 1 } }

@@ -32,6 +32,7 @@ struct ReviewPhotoDropHost<Content: View>: NSViewRepresentable {
         var body: some View {
             content
                 .environment(\.colorScheme, environment.colorScheme)
+                .environment(\.appearsActive, environment.appearsActive)
                 .environment(\.displayScale, environment.displayScale)
                 .environment(\.isEnabled, environment.isEnabled)
                 .environment(\.locale, environment.locale)

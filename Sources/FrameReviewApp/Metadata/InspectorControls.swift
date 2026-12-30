@@ -210,6 +210,9 @@ struct InspectorSwatch: View {
         if let color {
             RoundedRectangle(cornerRadius: size * 0.22)
                 .fill(Color(nsColor: color))
+                .overlay {
+                    RoundedRectangle(cornerRadius: size * 0.22).strokeBorder(.white.opacity(0.65), lineWidth: 0.75)
+                }
                 .frame(width: size, height: size)
         } else {
             Image(systemName: "nosign")
@@ -325,7 +328,7 @@ struct InspectorMetadataInput: View {
     let isFocused: Bool
     var isMixed = false
     var keywordHelp = "Separate keywords with commas. Put a keyword in double quotes to include a comma."
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.reviewPalette) private var palette
 
     var body: some View {
         switch field {
@@ -343,11 +346,10 @@ struct InspectorMetadataInput: View {
         let wraps = field == .copyright || field == .keywords
         let prompt = isMixed ? "Multiple values" : (field == .keywords ? "Separate keywords with commas" : "")
         return TextField(field.title, text: $text, prompt: Text(prompt), axis: wraps ? .vertical : .horizontal)
-            .foregroundStyle(ReviewTheme.text(in: colorScheme, selected: isFocused))
+            .foregroundStyle(palette.text(focused: isFocused))
             .lineLimit(wraps ? 2 : 1, reservesSpace: true)
             .labelsHidden()
             .textFieldStyle(.roundedBorder)
-            .focusEffectDisabled()
             .reviewInputOutline()
             .frame(maxWidth: .infinity, alignment: .leading)
             .metadataProofreading(field == .keywords ? .spelling : nil, text: text)
@@ -376,7 +378,7 @@ struct InspectorLongText: View {
     @Binding var text: String
     var placeholder: String?
     let isFocused: Bool
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.reviewPalette) private var palette
 
     init(_ title: String, text: Binding<String>, placeholder: String? = nil, isFocused: Bool) {
         self.title = title
@@ -401,7 +403,7 @@ struct InspectorLongText: View {
                         .accessibilityHidden(true)
                 }
                 TextEditor(text: $text)
-                    .foregroundStyle(ReviewTheme.text(in: colorScheme, selected: isFocused))
+                    .foregroundStyle(palette.text(focused: isFocused))
                     .scrollContentBackground(.hidden)
                     .focusEffectDisabled()
                     .metadataProofreading(.spellingAndGrammar, text: text, preservesUnderlines: true)
@@ -409,10 +411,15 @@ struct InspectorLongText: View {
                     .accessibilityLabel(title)
             }
             .font(SidebarTypography.item)
-            .background(ReviewTheme.background(ReviewTheme.inputBackground, in: colorScheme,
-                                                light: Color(nsColor: .controlBackgroundColor)),
-                        in: RoundedRectangle(cornerRadius: 6))
-            .reviewInputOutline(light: .quaternary)
+            .background(palette.input, in: RoundedRectangle(cornerRadius: 6))
+            .overlay {
+                let focused = isFocused && palette.active
+                RoundedRectangle(cornerRadius: 6)
+                    .strokeBorder(focused ? Color(nsColor: .keyboardFocusIndicatorColor) : palette.edge,
+                                  lineWidth: focused ? (palette.increased ? 3 : 2) : 1)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
     }
 }
 

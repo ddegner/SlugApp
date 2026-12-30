@@ -7,6 +7,7 @@ struct ReviewFilterCommandClickArea: NSViewRepresentable {
     let workspace: Workspace
     let tabID: UUID?
     let commands: [ReviewFilterCommand]
+    let inStatusBar: Bool
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.layoutDirection) private var layoutDirection
 
@@ -18,7 +19,7 @@ struct ReviewFilterCommandClickArea: NSViewRepresentable {
 
     func updateNSView(_ view: EventView, context: Context) {
         let ordered = layoutDirection == .leftToRight ? commands : Array(commands.reversed())
-        view.configure(workspace: workspace, tabID: tabID, commands: ordered, enabled: isEnabled)
+        view.configure(workspace: workspace, tabID: tabID, commands: ordered, enabled: isEnabled, inStatusBar: inStatusBar)
     }
 
     static func dismantleNSView(_ view: EventView, coordinator: ()) {
@@ -30,6 +31,7 @@ struct ReviewFilterCommandClickArea: NSViewRepresentable {
         private var tabID: UUID?
         private var commands: [ReviewFilterCommand] = []
         private var enabled = false
+        private var inStatusBar = false
         private var monitor: Any?
         private enum Press {
             case isolate(Int)
@@ -39,14 +41,16 @@ struct ReviewFilterCommandClickArea: NSViewRepresentable {
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-        func configure(workspace: Workspace, tabID: UUID?, commands: [ReviewFilterCommand], enabled: Bool) {
-            if self.workspace !== workspace || self.tabID != tabID || self.commands != commands || !enabled {
+        func configure(workspace: Workspace, tabID: UUID?, commands: [ReviewFilterCommand], enabled: Bool, inStatusBar: Bool) {
+            if self.workspace !== workspace || self.tabID != tabID || self.commands != commands
+                || self.inStatusBar != inStatusBar || !enabled {
                 press = nil
             }
             self.workspace = workspace
             self.tabID = tabID
             self.commands = commands
             self.enabled = enabled
+            self.inStatusBar = inStatusBar
         }
 
         override func viewDidMoveToWindow() {
@@ -132,7 +136,7 @@ struct ReviewFilterCommandClickArea: NSViewRepresentable {
 
         private func target(for event: NSEvent) -> (Workspace, ReviewTab, Int)? {
             guard let window, event.window === window,
-                  window.toolbar?.isVisible == true, window.toolbar?.customizationPaletteIsRunning != true,
+                  inStatusBar || window.toolbar?.isVisible == true, window.toolbar?.customizationPaletteIsRunning != true,
                   enabled, !isHiddenOrHasHiddenAncestor,
                   let workspace, let tab = workspace.activeTab, tab.id == tabID, tab.canReviewPhotos,
                   !workspace.isQuitting, !workspace.transferReconnectIsKey,

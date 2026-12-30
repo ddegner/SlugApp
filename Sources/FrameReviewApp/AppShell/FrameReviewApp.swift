@@ -196,13 +196,16 @@ struct FrameReviewApp: App {
 }
 
 struct ReviewWindowSurface: ViewModifier {
-    let color: NSColor
-    @Environment(\.colorScheme) private var colorScheme
-
-    init(color: NSColor = ReviewTheme.canvas) { self.color = color }
+    var panel = false
+    @Environment(\.reviewPalette) private var palette
 
     func body(content: Content) -> some View {
-        content.background(ReviewTheme.background(color, in: colorScheme, light: Color.clear))
+        content
+            .foregroundStyle(palette.primary)
+            .background {
+                if panel { palette.panel }
+                else { ReviewSheetBackground() }
+            }
     }
 }
 
@@ -212,7 +215,6 @@ struct ReviewUtilityWindowTheme: ViewModifier {
         content
             .defaultAppStorage(defaults)
             .modifier(ReviewWindowSurface())
-            .overlay(alignment: .top) { ReviewToolbarShadow() }
             .modifier(ReviewToolbarTheme(hideTitle: false))
             .background {
                 ReviewUtilityWindowRegistration()

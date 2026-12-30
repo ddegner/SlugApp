@@ -432,7 +432,6 @@ struct ShortcutSettingsView: View {
 
 struct ShortcutHelpView: View {
     let library: ShortcutLibrary
-    @Environment(\.colorScheme) private var colorScheme
     @State private var search = ""
     @State private var showsDefaults = false
 
@@ -481,7 +480,7 @@ struct ShortcutHelpView: View {
                     }
                 }
                 .listStyle(.inset(alternatesRowBackgrounds: true))
-                .scrollContentBackground(colorScheme == .dark ? .hidden : .automatic)
+                .scrollContentBackground(.hidden)
                 .accessibilityLabel(showsDefaults ? "Default keyboard shortcuts" : "Active keyboard shortcuts")
             }
         }

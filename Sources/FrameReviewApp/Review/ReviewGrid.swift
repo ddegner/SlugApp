@@ -29,6 +29,7 @@ struct ReviewGrid: NSViewControllerRepresentable {
     var ingestPresentation: IngestGridPresentation? = nil
     @Environment(\.reviewSplitIsResizing) private var isSplitResizing
     @Environment(\.reviewWindowContrast) private var windowContrast
+    @Environment(\.reviewPalette) private var palette
 
     func makeNSViewController(context: Context) -> GridController {
         #if FRAME_REVIEW_PROFILE_PREVIEW
@@ -45,6 +46,7 @@ struct ReviewGrid: NSViewControllerRepresentable {
 
     func updateNSViewController(_ controller: GridController, context: Context) {
         controller.windowContrast = windowContrast
+        controller.setSheetBackground(palette.sheet)
         controller.lease = lease
         controller.setNativeSplitResizing(isSplitResizing)
         controller.update(generation: layout, revealRequest: revealRequest,
@@ -205,12 +207,18 @@ final class GridController: NSViewController, NSCollectionViewDelegate {
 
     required init?(coder: NSCoder) { nil }
 
+    // AppKit paints the document and the empty scroll area separately from the SwiftUI host.
+    func setSheetBackground(_ color: NSColor) {
+        if scroll.backgroundColor != color { scroll.backgroundColor = color }
+        if sheet.backgroundColors.first != color { sheet.backgroundColors = [color] }
+    }
+
     override func loadView() {
         scroll.owner = self
         scroll.documentView = sheet
         scroll.addSubview(thumbnailZoomOverlay, positioned: .above, relativeTo: scroll.contentView)
         scroll.setAccessibilityIdentifier("contact-sheet-scroll")
-        scroll.drawsBackground = false
+        scroll.drawsBackground = true
         scroll.hasHorizontalScroller = false
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
@@ -231,7 +239,6 @@ final class GridController: NSViewController, NSCollectionViewDelegate {
         sheet.isSelectable = true
         sheet.allowsMultipleSelection = true
         sheet.allowsEmptySelection = true
-        sheet.backgroundColors = [.clear]
         sheet.backgroundViewScrollsWithContent = true
         sheet.backgroundView = mounts
         sheet.delegate = self

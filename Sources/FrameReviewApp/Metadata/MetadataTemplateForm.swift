@@ -441,7 +441,7 @@ struct MetadataTemplateApplySummary: View {
             }
             .padding(14)
             .frame(width: 300)
-            .modifier(ReviewWindowSurface(color: ReviewTheme.sidebar))
+            .modifier(ReviewWindowSurface(panel: true))
         }
     }
 
