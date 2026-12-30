@@ -3,6 +3,49 @@ import XCTest
 
 @MainActor
 final class ReviewInteractionUITests: XCTestCase {
+    func testPreviewMarksFollowThePresentedPhotoAndEscapeRestoresTheGrid() async throws {
+        let fixture = try ReviewUIFixture()
+        defer { fixture.stop() }
+        let app = fixture.app
+        try await fixture.start(openPreview: false, selectFirstPhoto: false)
+        let first = fixture.gridPhoto(1)
+        first.doubleClick()
+        try await fixture.expectPhoto(1)
+        let preview = fixture.preview
+        let disclosure = preview.disclosureTriangles["Marks"]
+        try await fixture.wait { disclosure.exists }
+        disclosure.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
+            .withOffset(CGVector(dx: 26, dy: 0)).click()
+        let stars = preview.buttons.matching(NSPredicate(format: "label == %@", "3 stars")).firstMatch
+        let color = preview.buttons.matching(NSPredicate(format: "label == %@", "Color label")).firstMatch
+        try await fixture.wait { stars.exists && color.exists && stars.isEnabled && color.isEnabled }
+        app.typeKey("i", modifierFlags: [])
+        let caption = preview.textViews["Caption"]
+        try await fixture.wait { caption.exists && caption.debugDescription.contains("Keyboard Focused") }
+        app.typeKey(.escape, modifierFlags: [])
+        app.typeKey(.rightArrow, modifierFlags: [])
+        try await fixture.expectPhoto(2)
+        try await fixture.wait { stars.isEnabled && color.isEnabled }
+        app.typeKey(.escape, modifierFlags: [])
+        try await fixture.wait { !preview.exists && first.isHittable }
+        XCTAssertFalse(first.isSelected)
+        first.doubleClick()
+        try await fixture.expectPhoto(1)
+        try await fixture.wait { stars.isEnabled && color.isEnabled }
+        app.typeKey("i", modifierFlags: .command)
+        let overlay = preview.descendants(matching: .any)["preview-marks-rating"]
+        try await fixture.wait { overlay.exists && stars.exists && stars.isEnabled }
+        if NSApplication.shared.isFullKeyboardAccessEnabled {
+            // Follow the native key loop from the photo through Tag and Color.
+            for _ in 0..<3 { app.typeKey(.tab, modifierFlags: .option) }
+            let firstStar = preview.buttons.matching(NSPredicate(format: "label == %@", "1 star")).firstMatch
+            try await fixture.wait { firstStar.exists && firstStar.debugDescription.contains("Keyboard Focused") }
+        }
+        app.typeKey(.escape, modifierFlags: [])
+        try await fixture.wait { !preview.exists && first.isHittable }
+        XCTAssertFalse(first.isSelected)
+    }
+
     func testViewKeysOpenBothComparisonsFromTheContactSheetAndKeepThePair() async throws {
         let fixture = try ReviewUIFixture()
         defer { fixture.stop() }

@@ -240,7 +240,9 @@ struct InspectorLabelPicker: View {
             .contentShape(Rectangle())
             .accessibilityHidden(true)
         }
-        .buttonStyle(.borderless)
+        // Keep mark buttons in SwiftUI. Disabling a focused AppKit button while
+        // the preview changes can reenter layout to find the next key view.
+        .buttonStyle(.plain)
         .controlSize(.small)
         .accessibilityLabel("Color label")
         .accessibilityValue(LocalLabel.accessibilityDescription(for: current))
@@ -304,7 +306,7 @@ struct ReviewMarkRatingButtons: View {
                         .frame(width: 22, height: 24)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.plain)
                 .accessibilityLabel("\(number) star\(number == 1 ? "" : "s")")
                 .accessibilityAddTraits(number == rating ? .isSelected : [])
                 .help(number == rating

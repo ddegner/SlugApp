@@ -452,6 +452,9 @@ struct FolderSidebarView: View {
                                 workspace.serverConnection(for: row.folder)?.loadChildren(of: row)
                             }
                         }, row: remoteRow)
+                        // Each shortcut owns a live tree only while connected. Retire it as
+                        // a unit so a hidden outline never collapses children it can no longer read.
+                        .id(canDisclose(folder.sidebarRoot))
                     }
                 }
             }.listSectionSeparator(.hidden)

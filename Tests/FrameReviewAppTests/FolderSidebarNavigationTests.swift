@@ -306,6 +306,65 @@ struct FolderSidebarNavigationTests {
         #expect(workspace.sidebarRoots.roots.count == 2)
     }
 
+    @Test func disconnectRestoresTheShortcutAfterBrowsingNestedSiblings() async throws {
+        _ = NSApplication.shared
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let archive = try fixture.folder("Archive")
+        let state = try fixture.folder("State")
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: state.path)
+        let profile = try JSONDecoder().decode(SlugProfile.self, from: Data(#"{"host":"studio","user":"editor","hostKey":"test"}"#.utf8))
+        let session = try InProcessServer(root: archive, state: state, peer: profile.namespace)
+        let workspace = fixture.workspace()
+        let shortcut = try workspace.serverFolders.add(ServerFolder(profile: profile, root: Directory.identifier(archive), path: []))
+        for drive in ["A", "B", "C"] { _ = try fixture.folder("Archive/" + drive) }
+        _ = try fixture.folder("Archive/C/Shoot/Photos")
+        let (host, window) = sidebar(workspace, defaults: fixture.defaults)
+        defer { window.close() }
+        let list = try await outline(in: host)
+        let root = list.numberOfRows - 1
+        // Preview reuses its window. A zero-width Folders pane can have unloaded child rows.
+        let preview = NSHostingView(rootView: FolderSidebarView(workspace: workspace, window: .preview)
+            .defaultAppStorage(fixture.defaults).environment(\.reviewPaneIsVisible, false)
+            .frame(width: 0, height: 760))
+        let previewWindow = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 10, height: 760),
+                                     styleMask: [.titled], backing: .buffered, defer: false)
+        previewWindow.isReleasedWhenClosed = false
+        previewWindow.contentView = preview
+        defer { previewWindow.close() }
+        for (visit, name) in ["Photos", "New"].enumerated() {
+            if visit == 1 { _ = try fixture.folder("Archive/C/Shoot/New") }
+            let remote = ServerReview(workspace: workspace, session: session, location: shortcut)
+            workspace.serverReview = remote
+            defer { remote.stop() }
+            remote.attach()
+            remote.open([])
+            try await wait(host) { remote.connected && !remote.loading && list.numberOfRows >= root + 4 }
+            if visit == 0 {
+                list.expandItem(list.item(atRow: root + 3))
+                try await wait(host) { list.numberOfRows == root + 5 }
+                list.expandItem(list.item(atRow: root + 4))
+            }
+            try await wait(host) { list.numberOfRows == root + 6 + visit }
+            workspace.openServerFolder(shortcut, path: ["C", "Shoot", name])
+            try await wait(host) { !remote.loading && list.selectedRow == root + 5 }
+            previewWindow.orderBack(nil)
+            let other = try await outline(in: preview)
+            try await wait(preview) { other.numberOfRows == list.numberOfRows }
+            previewWindow.orderOut(nil)
+            let menu = try contextMenu(in: list, row: root, window: window)
+            let item = try #require(menu.item(withTitle: "Disconnect"))
+            try #require(item.isEnabled)
+            menu.performActionForItem(at: menu.index(of: item))
+            try await wait(host) { list.numberOfRows == root + 1 && workspace.serverReview == nil }
+            await layout(preview)
+            #expect(!remote.connected)
+            #expect(workspace.serverFolders.isExpanded(shortcut.sidebarRoot.child("C").child("Shoot")))
+        }
+        #expect(await session.connections == 2)
+        #expect(await session.disconnects == 2)
+    }
+
     @Test func remoteOutlineKeepsItsBranchesAndSessionWhileBrowsingLocally() async throws {
         _ = NSApplication.shared
         let fixture = try Fixture()
